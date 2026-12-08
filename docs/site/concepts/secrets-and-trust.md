@@ -4,16 +4,17 @@ description: Where jr2 keeps each credential, the keys and tokens it makes, and 
 ---
 
 jr2 keeps each credential of the `secrets` list, the key of `harness.provider.apiKey`, and each key of its own, out of
-the [Sandbox](../reference/glossary.md#sandbox), where [Workspace code](../reference/glossary.md#workspace-code) runs.
-Each one is in a container of a [Custodian](../reference/glossary.md#custodian), outside the Sandbox. A
+the [Sandbox](../reference/glossary.md#sandbox), where [Workspace code](../reference/glossary.md#workspace-code) runs. A
+[Custodian](../reference/glossary.md#custodian), outside the Sandbox, holds the credentials that the work of a Workspace
+uses. The [Orchestrator](../reference/glossary.md#orchestrator) holds the keys of jr2's own. A
+[Command pod](../reference/glossary.md#command-pod) holds only the Effect secrets that its one command names. A
 [Held secret](../reference/glossary.md#held-secret) is a credential that the work of an
 [Agent](../reference/glossary.md#agent) uses: `proxy`, a container of the Custodian, holds it, and the
 [Harness](../reference/glossary.md#harness) holds only its [Stand-in](../reference/glossary.md#stand-in). An
 [Effect secret](../reference/glossary.md#effect-secret) is a credential that an
 [Effect](../reference/glossary.md#effect) uses: an [Effector](../reference/glossary.md#effector) holds it. jr2 also
-makes its own tokens and keys, for each caller of the [Orchestrator](../reference/glossary.md#orchestrator) and of each
-Custodian. Without a token, a caller can see each [Machine](../reference/glossary.md#machine) and where each live run is
-in it, but it cannot control a run.
+makes its own tokens and keys, for each caller of the Orchestrator and of each Custodian. Without a token, a caller can
+see each [Machine](../reference/glossary.md#machine) and where each live run is in it, but it cannot control a run.
 
 ## Why it exists
 
@@ -37,8 +38,9 @@ each place that names it, and to no other place:
 - The Custodian of a Workspace holds a Held secret when its [`workspace()`](../reference/authoring-surface/workspace.md)
   lists the name under `secrets`. It also holds the key of each provider that an Agent of that Workspace uses, and the
   `secret` of each MCP server that an Agent of that Workspace names.
-- The [Instance Custodian](../reference/glossary.md#instance-custodian) holds only the model keys of the Menu-only
-  Agents that its Harness hosts, and the secrets of the MCP servers that they name.
+- The `proxy` container of the [Instance Custodian](../reference/glossary.md#instance-custodian) holds only the model
+  keys of the Menu-only Agents that its Harness hosts, and the secrets of the MCP servers that they name. Its Effector
+  holds Effect secrets, as the next items tell.
 - An Effect claims an Effect secret when it names it with [`secret()`](../reference/authoring-surface/secret.md). An
   `mcp` Effect claims the `secret` of its server for the
   [Instance Effector](../reference/glossary.md#instance-effector).
@@ -212,9 +214,11 @@ socket to the node, which the Fence does not see.
 ## Effect secrets
 
 An Effector holds the value of each Effect secret that its Effects name, as a file of its own mount. The Effector of a
-Workspace's Custodian holds the secrets of that Workspace's Effects and the push credentials of its Repos. The Instance
-Effector holds the secrets of the Effects that run there and of the Hooks. The Orchestrator never holds the value, and
-no Workspace code runs in an Effector. [Effects](effects.md) tells which Effects run in which Effector.
+Workspace's Custodian holds the secrets of each `http` Effect whose body is a Worktree file, and of each `command` that
+names a secret, that the Workspace's body invokes. It also holds the push credentials of the Workspace's Repos. The
+Instance Effector holds the secrets of each other `http` Effect, of each `mcp` Effect and of the Hooks. The Orchestrator
+never holds the value, and no Workspace code runs in an Effector. [Effects](effects.md) tells which Effects run in which
+Effector.
 
 A `command` that names an Effect secret can run the Agent's code, such as `npm run deploy`. Thus it does not run in the
 Effector. It runs in a [Command pod](../reference/glossary.md#command-pod): a pod of its own, on a clone of one commit
@@ -249,12 +253,16 @@ time, and keeps them in the `jr2-instance` Secret.
 | Named Caller token | A [Caller](../reference/glossary.md#caller) that has no access to the cluster, such as a CI job | The scopes that `callers.tokens` gives its name, for the Workflows that each scope names.                                            |
 | Publish token      | `jr2 up`, through the Kubernetes API                                                            | Publish an Assembly to the Orchestrator ([Converge](converge.md#the-assembly)).                                                      |
 | Placement key      | The Orchestrator. It derives one key for each Workspace from the signing key, and stores none.  | Prove to the Harness and the Effector of that Workspace that the caller is the Orchestrator.                                         |
-| Harness key        | The Harness of one Custodian. It makes the key at its start.                                    | Read the Menu and send the picks of the Agents whose Turns run in that Harness. The Orchestrator accepts it for that Workspace only. |
-| Effector key       | The Effector of one Custodian. It makes the key at its start.                                   | Answer the Effects of that Workspace. The Orchestrator accepts it for that Workspace only.                                           |
+| Harness key        | The Harness of one Custodian. See the note below the table.                                     | Read the Menu and send the picks of the Agents whose Turns run in that Harness. The Orchestrator accepts it for that Workspace only. |
+| Effector key       | The Effector of one Custodian. See the note below the table.                                    | Answer the Effects of that Workspace. The Orchestrator accepts it for that Workspace only.                                           |
 
+- The Harness and the Effector of a Workspace's Custodian each make a key pair at their first start. A restart of the
+  container keeps the key, and a new pod has a new one. For the Instance Custodian, `jr2 up` makes each key pair and
+  writes each private key into a Secret that only its container mounts.
 - Each wire between the Orchestrator and a Custodian is mutual TLS: each side proves its key, and no bearer token is
-  sent. The operator reads the public keys of a Custodian from its pod, and gives them to the Orchestrator. The
-  Orchestrator trusts those keys and no other.
+  sent. The operator reads the public keys of a Workspace's Custodian from its pod, and gives them to the Orchestrator.
+  `jr2 up` gives the Orchestrator the public keys of the Instance Custodian in its config. The Orchestrator trusts those
+  keys and no other.
 - The Instance token enters no pod. The CLI reads it from the `jr2-instance` Secret over the Kubernetes API. Thus
   Kubernetes RBAC decides who holds it. The CLI is the Caller `token/instance`. It also sends the name of your
   Kubernetes user, and the run records it as the party that the Caller acts for.
@@ -341,7 +349,8 @@ kept copy with `GET /runs/:runId/conversations`.
   When one Intercepted host is below another, for example `api.corp.example` below `corp.example`, the CA can also sign
   for the other names below the upper host. `proxy` issues one certificate for each of these hosts, then drops the key
   of the CA and never writes it. Thus the Intercepted hosts of a Sandbox do not change while it lives. A new Intercepted
-  host applies to the next Sandbox. A Tunneled host can be added while the Sandbox lives.
+  host applies to the next Sandbox. The Egress list of a Sandbox does not change while it lives either: a changed list
+  applies to the Sandboxes of the next Assembly.
 - The Instance Custodian has no Sandbox, so it has no CA.
 
 ## Read next
