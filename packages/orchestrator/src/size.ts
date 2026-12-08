@@ -13,9 +13,9 @@
 //     (a `customize()` layered over the `workspace()`), then the Instance's `sandbox.resources` — a
 //     default for a Workspace that states none, never an override of one it states — then the kit.
 //   - `splitSize` divides the Size inside the pod: the User Container's split and the Docker
-//     daemon's (ADR-0085) if the Machine states them, and the Harness gets the rest as its own limit,
-//     so an OOM stays per container where it can. It refuses a split that leaves the Harness below
-//     its floor, naming where each number came from, because the fix is an edit of one of them.
+//     daemon's (ADR-0085) if the Machine states them, and the `sandbox` container gets the rest as its
+//     own limit, so an OOM stays per container where it can. It refuses a split that leaves the
+//     `sandbox` container below its floor, naming where each number came from, because the fix is an edit of one of them.
 //
 // Both the provision (sandbox-kube.ts) and `jr2 up` call the same two functions, so a Size the
 // converge admits is a Size the provision composes.
@@ -54,9 +54,9 @@ export type Quantity = string | number;
  * - `<where>.limits.memory: <value> is not a positive quantity (e.g. "2Gi", "512Mi")`, and for
  *   cpu, `<where>.limits.cpu: <value> is not a positive quantity (e.g. "2", "1500m")`
  *
- * `jr2 up` also refuses a Size that leaves the Harness container less than its floor. The message
- * starts with `the Size leaves the Harness container <memory> memory, below its 256Mi floor:` or
- * with `the Size leaves the Harness container no cpu:`. The text that follows names each number
+ * `jr2 up` also refuses a Size that leaves the `sandbox` container less than its floor. The message
+ * starts with `the Size leaves the sandbox container <memory> memory, below its 256Mi floor:` or
+ * with `the Size leaves the sandbox container no cpu:`. The text that follows names each number
  * and where it came from.
  *
  * @example
@@ -96,13 +96,13 @@ export type Size = {
  * task; 2Gi covers `tsc` + vitest, `cargo build` and Playwright at 2 workers. */
 export const KIT_SIZE = { memory: "2Gi", cpu: "1" } as const;
 
-/** The Harness container's floor: a split that leaves it less memory than this is refused. */
+/** The `sandbox` container's floor: a split that leaves it less memory than this is refused. */
 export const HARNESS_FLOOR = "256Mi";
 
-/** `/dev/shm` is 25% of the Harness container's share, never below this (ADR-0060). */
+/** `/dev/shm` is 25% of the `sandbox` container's share, never below this (ADR-0060). */
 export const SHM_FLOOR = "64Mi";
 
-/** The `/work` disk: an ephemeral-storage REQUEST on the Harness container, with no limit and no
+/** The `/work` disk: an ephemeral-storage REQUEST on the `sandbox` container, with no limit and no
  * `sizeLimit` — passing either evicts the pod and loses `/work` (ADR-0060). Kit-fixed. */
 export const WORK_DISK_REQUEST = "10Gi";
 
@@ -267,13 +267,14 @@ export function resolveSize(machine: Size | undefined, instance: Size | undefine
 
 /**
  * One Sandbox pod's resources, as the CR carries them (ADR-0060). Every request equals its limit —
- * the pod is Guaranteed, and the CPU limit is enforced — except the Harness container's
+ * the pod is Guaranteed, and the CPU limit is enforced — except the `sandbox` container's
  * `ephemeral-storage`, a request with no limit, and the preflight's small fixed step.
  */
 export type SizeSplit = {
   /** The whole Size, pod-level (KEP-2837): the ceiling the pod never passes. */
   pod: ResourceRequirements;
-  /** The rest of the Size, after the User Container. */
+  /** The `sandbox` container's part: the rest of the Size, after the User Container and the Docker
+   * daemon. */
   harness: ResourceRequirements;
   /** Only when the Machine states a split for the User Container; otherwise it has no limit of its
    * own and shares the pod's budget. */
@@ -282,9 +283,9 @@ export type SizeSplit = {
    * of its own and shares the pod's budget. */
   dockerd?: ResourceRequirements;
   preflight: ResourceRequirements;
-  /** The `/dev/shm` emptyDir's `sizeLimit`: 25% of the Harness share, minimum 64Mi. */
+  /** The `/dev/shm` emptyDir's `sizeLimit`: 25% of the `sandbox` container's share, minimum 64Mi. */
   shmSizeLimit: string;
-  /** The Harness container's memory limit in bytes — what layer 4 of ADR-0061 guards. */
+  /** The `sandbox` container's memory limit in bytes — what layer 4 of ADR-0061 guards. */
   harnessMemoryBytes: number;
 };
 
@@ -330,7 +331,7 @@ export function splitSize(size: ResolvedSize, user?: Size, dockerd?: Size): Size
   const floor = memoryBytes(HARNESS_FLOOR);
   if (harnessMemory < floor) {
     throw new Error(
-      `the Size leaves the Harness container ${harnessMemory > 0 ? formatMemory(harnessMemory) : "no"} memory, below its ` +
+      `the Size leaves the sandbox container ${harnessMemory > 0 ? formatMemory(harnessMemory) : "no"} memory, below its ` +
         `${HARNESS_FLOOR} floor: memory ${formatMemory(size.memory.bytes)} (${SOURCE_TEXT[size.memory.from]("memory")})` +
         minus("memory") +
         ` — raise the Size's limits.memory, or shrink ${shrink("memory")} (ADR-0060)`,
@@ -338,7 +339,7 @@ export function splitSize(size: ResolvedSize, user?: Size, dockerd?: Size): Size
   }
   if (harnessCpu <= 0) {
     throw new Error(
-      `the Size leaves the Harness container no cpu: cpu ${formatCpu(size.cpu.millis)} ` +
+      `the Size leaves the sandbox container no cpu: cpu ${formatCpu(size.cpu.millis)} ` +
         `(${SOURCE_TEXT[size.cpu.from]("cpu")})` +
         minus("cpu") +
         ` — raise the Size's limits.cpu, or shrink ${shrink("cpu")} (ADR-0060)`,
@@ -401,9 +402,9 @@ export function splitSize(size: ResolvedSize, user?: Size, dockerd?: Size): Size
  *
  * `resources` is checked as a {@link Size}, with the same refusals.
  *
- * `jr2 up` refuses a part that leaves the Harness container less than its floor. The message starts
- * with `the Size leaves the Harness container <memory> memory, below its 256Mi floor:` or with
- * `the Size leaves the Harness container no cpu:`. The text that follows names each number and
+ * `jr2 up` refuses a part that leaves the `sandbox` container less than its floor. The message starts
+ * with `the Size leaves the sandbox container <memory> memory, below its 256Mi floor:` or with
+ * `the Size leaves the sandbox container no cpu:`. The text that follows names each number and
  * where it came from.
  *
  * @example
@@ -433,7 +434,7 @@ export type UserContainer = {
    * (`import.meta.resolve("./sshd")`), which `jr2 up` builds, or a registry ref. It must not be
    * empty. */
   image: string;
-  /** This container's part of the Workspace's Size, as a Size. jr2 takes it from the Harness
+  /** This container's part of the Workspace's Size, as a Size. jr2 takes it from the `sandbox`
    * container's part. A field you leave out gives this container no limit of its own for it: it
    * shares the pod's budget. Default: no part. */
   resources?: Size;
