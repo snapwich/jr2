@@ -49,13 +49,24 @@ end. And a restarted Harness answered a `continue` with no memory of the convers
   with another UID under the name, a recorded pod gone, a recorded pod with a `deletionTimestamp` (its
   `DisruptionTarget` reason `DeletionByTaintManager` or `DeletionByPodGC` is a lost node), and a recorded pod in the
   phase `Failed` or `Succeeded` each make the phase of the Workspace object `Lost`, with the pod, its reason and its
-  message. `Lost` is the last phase of an object: the operator never writes another after it. So `jr2 status` and the
-  `jr2 workspace` verbs read the verdict from the cluster with no Orchestrator, and a pod lost while no Orchestrator
-  runs has its verdict when the Orchestrator starts. agent-sandbox's own conditions on the CR (`Finished`,
-  `PodTerminating`) are not the verdict. The operator's Pod watch selects by a label, and a pod whose label changed
-  leaves it with a DELETED event as a deleted pod does, so before the operator writes `PodDeleted` for a pod that left
-  its watch, it reads the pod by name. A pod lost while no operator runs gets its verdict from the operator's first
-  list, and the admission policy (below) refuses a second Sandbox pod in the meantime.
+  message. The reason is the pod's own where it has one: the kubelet's `Evicted`, or the reason of its
+  `DisruptionTarget` condition. Where the pod has none, the reason is the operator's word for what it saw: `PodDeleted`
+  (the pod is gone), `PodReplaced` (another UID under the name), `PodTerminating` (a `deletionTimestamp`), and
+  `PodFailed` or `PodSucceeded` (the phase). A pod that the kubelet evicts can end with no reason of its own: on
+  Kubernetes 1.36, when each of its containers exits 0 on SIGTERM, it ends `Succeeded` with no reason and no message. So
+  for a pod that ended in place with none, the operator reads the kubelet's `Evicted` Event of that pod, by the pod's
+  UID, and the verdict has the Event's reason and message. The Event can come after the pod's phase, so the operator
+  waits for it until 10 seconds after the pod's last container ended, and reads again each 2 seconds at most. With no
+  Event in that time, the verdict has the phase's word, and its message says that no Event came. The `@kind` tier proves
+  the eviction on the Custodian pod, whose Harness has an `emptyDir` with a size limit; a Sandbox pod has no volume and
+  no limit on which the kubelet evicts, so no scenario evicts one. `Lost` is the last phase of an object: the operator
+  never writes another after it. So `jr2 status` and the `jr2 workspace` verbs read the verdict from the cluster with no
+  Orchestrator, and a pod lost while no Orchestrator runs has its verdict when the Orchestrator starts. agent-sandbox's
+  own conditions on the CR (`Finished`, `PodTerminating`) are not the verdict. The operator's Pod watch selects by a
+  label, and a pod whose label changed leaves it with a DELETED event as a deleted pod does, so before the operator
+  writes `PodDeleted` for a pod that left its watch, it reads the pod by name. A pod lost while no operator runs gets
+  its verdict from the operator's first list, and the admission policy (below) refuses a second Sandbox pod in the
+  meantime.
 - **An admission policy refuses the second pod.** agent-sandbox makes a pod again under the same name when the pod is
   gone: 0.05–0.6 s after a forced delete, and 2.8 s after a graceful one (measured 2026-11-29). jr2's
   ValidatingAdmissionPolicy `jr2-sandbox-created-once`, bound to each namespace with the label `jr2.dev/instance`,
@@ -77,6 +88,17 @@ end. And a restarted Harness answered a `continue` with no memory of the convers
   minutes, ±20% jitter, that moves the Workspace object's `shutdownTime` to 30 minutes after the renewal — the assertion
   that keeps the Sandbox from its end (ADR-0001). A dropped watch is unknown, never loss: fabricating loss would settle
   live runs holding real work the first time the API server hiccuped, so the loop re-lists and reconciles instead.
+- **A Turn's fault waits for the verdict.** When a pod of the pair ends during a Turn, the Harness settles the Turn as
+  its pod ends, so the Turn's fault reaches the Orchestrator before the operator's verdict: 0.28 to 0.38 s before it,
+  when the kubelet evicted a Custodian pod on the `@kind` tier. A fault that went on at once would end the body before
+  `workspace.lost` could reach it, and the teardown would delete the Workspace object before its verdict. So a fault
+  that the end of the pods can give waits up to 20 seconds for the verdict: a conversation that the Harness no longer
+  holds, a connection that failed, and a Submission that failed with no cause of the Harness's own. With a `Lost`
+  verdict in that time, the body gets `workspace.lost` with the cause. With none, the fault goes on. The 20 seconds are
+  longer than the operator's wait for the `Evicted` Event and its last read. Each other fault does not wait: an answer
+  with a status from the Harness, a refused key, a Runaway, a provider limit, a Harness restart in a living pod, a
+  memory kill, and each fault of a Turn on the Instance Harness. A model error that stays after its retries settles as a
+  cut model stream does, so it waits the 20 seconds too.
 - **A Harness restart ends its Turns, not its Workspace and not its conversations.** When the watch sees the restart
   count of the Custodian's `harness` container pass its value at a Turn's admission, every Turn waiting on that Harness
   fails at once: `Turn lost (Harness restarted: <reason>, exit <code>)` — unless the Turn's state is busy or its pick's

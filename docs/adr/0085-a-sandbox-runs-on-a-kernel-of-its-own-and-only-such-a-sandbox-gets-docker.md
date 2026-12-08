@@ -116,13 +116,14 @@ cluster that cannot give that boundary.
   sees one VM, not the Sandboxes that run at once: a `/dev/shm` that holds one and not the next fails that Sandbox's
   start, and the install page tells how to see its size (`df -h /dev/shm`).
 - **jr2 reads a node with a short pod that has no privilege, and records what it reads.** The node read is one pod on
-  each node, in `jr2-system`, on the node's network, with the node's `/dev` read-only. It reads whether the node has
-  KVM, the size of the node's `/dev/shm`, and the vsock listeners of the node's network namespace from the kernel's
-  socket diagnostics, which need no capability. On a node whose kernel has vsock and not the kernel module `vsock_diag`,
-  that request makes the kernel load `vsock_diag`, as `ss -A vsock` does; it stays loaded until the node restarts, and
-  the first converge that makes the read says so under the first-contact confirmation. The pod ends after the read, and
-  jr2 deletes it. A read that cannot tell whether a node has KVM is a refusal, and jr2 records nothing: jr2 never takes
-  a node that it cannot read for a node with no KVM.
+  each node, in `jr2-system`, on the node's network, with the node's `/dev` read-only. The read makes that namespace
+  when the cluster has none, so `jr2 up` reads the nodes of a cluster where no `jr2 cluster init` ran. It reads whether
+  the node has KVM, the size of the node's `/dev/shm`, and the vsock listeners of the node's network namespace from the
+  kernel's socket diagnostics, which need no capability. On a node whose kernel has vsock and not the kernel module
+  `vsock_diag`, that request makes the kernel load `vsock_diag`, as `ss -A vsock` does; it stays loaded until the node
+  restarts, and the first converge that makes the read says so under the first-contact confirmation. The pod ends after
+  the read, and jr2 deletes it. A read that cannot tell whether a node has KVM is a refusal, and jr2 records nothing:
+  jr2 never takes a node that it cannot read for a node with no KVM.
   - **The record.** jr2 writes the facts of each node that a read answered into the ConfigMap `jr2-kata-nodes` of
     `jr2-system`, one entry for each node, by its name: the node's uid, its KVM (`yes`, or `no` with the reason), its
     vsock facts (whether the read of the listeners succeeded, the listeners, the reason when it did not), the size of

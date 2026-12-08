@@ -87,13 +87,14 @@ The layers of `up`:
 - **Secrets**: values declared in config (which may read `process.env`, populated from the uncommitted `.env`) are
   materialized into Secrets that the instance owns, by server-side apply, so that no value is in a
   `last-applied-configuration` annotation (ADR-0059). `up` is the only writer of a Secret of jr2's: the Orchestrator and
-  the operator write none (ADR-0001). Referenced-but-unmanaged Secrets (`envFrom` refs, a `valueFrom` of a secret, git
-  credentials) are **preflighted**: `up` fails naming the missing Secret with the exact creation hint, which turns the
-  `CreateContainerConfigError` hang into an immediate error. Sealed Secrets/External Secrets ride this seam untouched:
-  jr2's contract is "a Secret named X exists", however it got there. `up` also refuses a held secret's name that is a
-  key of an `envFrom` Secret, and names the Secret, the key and the held secret (ADR-0059, R14). A credential that an
-  Agent's work uses is a held secret: `up` writes a literal value into `jr2-held-secrets-<key>` for each placement that
-  names it, which only that placement's `proxy` mounts, and each Effect secret into its placement's own Secret
+  the operator write none (ADR-0001). Referenced-but-unmanaged Secrets (the `envFrom` refs of `harness` and of
+  `sandbox`, a `valueFrom` of a secret, git credentials) are **preflighted**: `up` fails naming the missing Secret with
+  the exact creation hint, which turns the `CreateContainerConfigError` hang into an immediate error. Sealed
+  Secrets/External Secrets ride this seam untouched: jr2's contract is "a Secret named X exists", however it got there.
+  `up` also refuses a held secret's name that is a key of an `envFrom` source, and names the source, the key and the
+  held secret (ADR-0059, R14). A credential that an Agent's work uses is a held secret: `up` writes a literal value into
+  `jr2-held-secrets-<key>` for each placement that names it, which only that placement's `proxy` mounts, and each Effect
+  secret into its placement's own Secret
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). The signing key and the key
   pairs of the Instance Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)) are kept across
   converges: made on first need, never rotated by `up`, because live pods verify against them. `up` makes no CA: the
@@ -150,9 +151,10 @@ The layers of `up`:
     container with the Harness image's `provider-preflight.ts`. The function that gives each Custodian's `proxy` its
     rules gives the check pod's `proxy` its rules too. The check container gets the env of a Harness container: the
     harness config, `harness.env`, `harness.envFrom`, the Stand-ins, and the rest of that container's env, the trust
-    included. It calls `proxy` on the pod's loopback, as the Harness does, and `proxy` swaps each Stand-in and dials
-    through its guard. pi resolves each model and uses its api, as in a Turn. The `harness.catalog` gateway applies. The
-    key never enters the check container, its argv or its log. The check pod runs no Workspace code and has no Sandbox.
+    included. It gets no `sandbox.env` and no `sandbox.envFrom`: those are the Sandbox's (ADR-0059). It calls `proxy` on
+    the pod's loopback, as the Harness does, and `proxy` swaps each Stand-in and dials through its guard. pi resolves
+    each model and uses its api, as in a Turn. The `harness.catalog` gateway applies. The key never enters the check
+    container, its argv or its log. The check pod runs no Workspace code and has no Sandbox.
   - **Its own objects.** The check pod reads no object that an Instance's pod reads. `up` writes copies from the values
     on the host:
     - a ConfigMap with the harness config and the rules of its `proxy`;
