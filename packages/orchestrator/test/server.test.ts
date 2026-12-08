@@ -258,11 +258,6 @@ test("deployed, the data plane is wired even when no registered Machine composes
     const view = (await (await fetch(`${inst.url}/assembly`)).json()) as Record<string, unknown>;
     assert.ok("mounts" in view, "a deployed process reports its mounts");
     assert.deepEqual(
-      api.calls.filter((c) => c.target.startsWith("repos")),
-      [],
-      "no Repo resource is read or written (ADR-0051)",
-    );
-    assert.deepEqual(
       api.calls.filter((c) => c.target === "sandboxes" || c.target === "workspaces"),
       [],
       "no watch on a process whose Assembly composes no Sandbox",

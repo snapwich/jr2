@@ -8,7 +8,7 @@
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { REPOS, SANDBOXES, SECRETS, KubeError, inClusterBaseUrl, kubeClient } from "../src/kube-client.ts";
+import { SANDBOXES, SECRETS, WORKSPACES, KubeError, inClusterBaseUrl, kubeClient } from "../src/kube-client.ts";
 import { watchWorkspaces } from "../src/workspace-watch.ts";
 import type { WorkspaceView } from "../src/workspace-object.ts";
 import { fakeKube } from "./_fake-kube.ts";
@@ -80,18 +80,18 @@ test("REST for jr2's kinds: create (409 on a second), get, list by label, merge 
   const api = fakeKube();
   const client = clientOf(api);
 
-  const made = await client.create(REPOS, NS, {
-    apiVersion: "core.jr2.dev/v1alpha1",
-    kind: "Repo",
+  const made = await client.create(WORKSPACES, NS, {
+    apiVersion: "jr2.dev/v1alpha1",
+    kind: "Workspace",
     metadata: { name: "k" },
   });
   assert.ok(made.metadata?.uid);
   await assert.rejects(
-    () => client.create(REPOS, NS, { metadata: { name: "k" } }),
+    () => client.create(WORKSPACES, NS, { metadata: { name: "k" } }),
     (err: unknown) => err instanceof KubeError && err.status === 409 && err.reason === "AlreadyExists",
   );
-  assert.equal((await client.get(REPOS, NS, "k"))?.metadata?.name, "k");
-  assert.equal(await client.get(REPOS, NS, "absent"), undefined);
+  assert.equal((await client.get(WORKSPACES, NS, "k"))?.metadata?.name, "k");
+  assert.equal(await client.get(WORKSPACES, NS, "absent"), undefined);
 
   await client.create(SANDBOXES, NS, sandbox("a"));
   await client.create(SANDBOXES, NS, sandbox("b", { other: "x" }));

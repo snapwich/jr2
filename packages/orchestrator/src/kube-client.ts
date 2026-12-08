@@ -55,7 +55,6 @@ export const COMMANDS: KubeKind = { group: "jr2.dev", version: "v1alpha1", plura
 export const JR2_API_VERSION = `${WORKSPACES.group}/${WORKSPACES.version}`;
 /** The Sandbox pods, which the Orchestrator reads and never writes (ADR-0063). */
 export const PODS: KubeKind = { group: "", version: "v1", plural: "pods" };
-export const REPOS: KubeKind = { group: "core.jr2.dev", version: "v1alpha1", plural: "repos" };
 export const SECRETS: KubeKind = { group: "", version: "v1", plural: "secrets" };
 export const CONFIGMAPS: KubeKind = { group: "", version: "v1", plural: "configmaps" };
 export const ENDPOINTSLICES: KubeKind = { group: "discovery.k8s.io", version: "v1", plural: "endpointslices" };
