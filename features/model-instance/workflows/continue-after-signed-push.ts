@@ -1,7 +1,7 @@
 // The continue-after-signed-push claim (ADR-0067): after a signed push, a correct Agent continues
 // its work on its branch and leaves the pushed commits as they are, so its next push publishes.
 //
-// `publish` enters a state that runs a SIGNED push from the Workspace's Sandbox Effector to the
+// `publish` enters a state that runs a SIGNED push from the Workspace's Effector to the
 // seed's push remote. The pick is outstanding while it runs; its answer is the push's output, and
 // beside it the paragraph a signed push owes the Agent: its commits were re-created as signed
 // copies with new ids, the branch was moved to them (or not, and why), the files did not change,

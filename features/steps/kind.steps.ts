@@ -331,7 +331,7 @@ async function waitSettled(world: E2EWorld, ms = 360_000): Promise<WsStatus> {
 // the shard.
 Given("the kind instance is serving", { timeout: 1_200_000 }, async function (this: E2EWorld): Promise<void> {
   // The Repo the workflows bind must be reachable from the cluster before the Orchestrator boots
-  // and the cache agent clones it (ADR-0051) — served in-cluster, once per suite (seed.ts).
+  // and the Repo cache clones it (ADR-0051) — served in-cluster, once per suite (seed.ts).
   await ensureSeed();
   // The scripted model's name (ADR-0084): the converge's check pod calls the model by it.
   await this.modelService();
@@ -392,8 +392,8 @@ When(
  * submission was admitted by the Machine's own Agent slot, the pod's Harness has been parked on a
  * provider request ever since (which is exactly what "still thinking" looks like from the
  * Machine's side), and this releases it. Everything downstream is real and in-cluster: pi executes
- * `mcp__jr2__<tool>` as a delivery through the Custodian, outside the pod, which puts the Sandbox token
- * on it, and the Machine moves. Nothing on this side speaks the Menu routes or the Harness wire.
+ * `mcp__jr2__<tool>` as a delivery from the Harness in the Custodian to the Orchestrator's listener for
+ * Harnesses, and the Machine moves. Nothing on this side speaks the Menu routes or the Harness wire.
  *
  * The request is matched by the tool it was OFFERED, never by arrival order — see fake-provider.ts:
  * a request an earlier turn left parked can sit beside the next state's fresh one.
@@ -1200,8 +1200,6 @@ Then(
 // runs in the Sandbox's `sandbox` container, so each probe of Workspace code runs there, with the
 // Sandbox Image's own node (ADR-0037).
 
-/** The runtime's node of the retired layout, where a Harness container had it at this path. */
-const RUNTIME_NODE = "/opt/jr2/bin/node";
 /** The node of the tier's Sandbox Image, on its PATH: jr2 brings no node into a Sandbox, whose
  * `/opt/jr2` holds the guest agent, git-lfs, ripgrep, the git config and the CA files (ADR-0037). */
 const SANDBOX_NODE = "node";
@@ -2490,9 +2488,7 @@ Then("no node holds the unreachable image any more", async function (this: E2EWo
 });
 
 // Each node keeps each image of the map that it held before the sweep. Not each image on each node:
-// a node holds only what `kind load` put there or what a pod of it pulled, and the Custodian's
-// pinned Envoy is pulled only on a Sandbox node (ADR-0084), so on a cluster with workers the
-// control-plane node never had it.
+// a node holds only what `kind load` put there or what a pod of it pulled.
 Then("every node still holds the images this instance's map names", async function (this: E2EWorld): Promise<void> {
   const refs = await imageMapRefs(this);
   const before = this.mapRefsBefore;
@@ -3204,7 +3200,7 @@ Then("the turn behind it is over at the Harness", { timeout: 180_000 }, async fu
 });
 
 /** The human's half of the loop, through the surface a human has (ADR-0011/0013): `jr2 send` into
- * the Gate the run listed. An Agent cannot reach this route at all — a Sandbox token is refused
+ * the Gate the run listed. An Agent cannot reach this route at all — a control token is refused
  * here unconditionally, which is the line between reporting an outcome and approving one's own
  * work. */
 When("I send {string} to the Gate with notes {string}", async function (this: E2EWorld, event: string, notes: string) {
@@ -3469,7 +3465,7 @@ function parseRoutability(text: string, scenario: string): RoutabilityRetry[] {
 /** Read this scenario's retries out of the cluster, before the namespace goes. */
 async function collectRoutability(world: E2EWorld, scenario: string): Promise<void> {
   // ONE source, not two: `allPodLogs` already enumerates every pod in the namespace — the
-  // Orchestrator's, which owns the admission seat, and the Sandbox's, whose Harness container owns
+  // Orchestrator's, which owns the admission seat, and the Custodian's, whose `harness` container owns
   // the surface seat. Adding `deployment/jr2-orchestrator` beside it would count admissions twice.
   routabilityObserved.push(...parseRoutability(await probe(() => allPodLogs(world)), scenario));
 }
@@ -4970,7 +4966,7 @@ async function killedCut(w: E2EWorld, m: string, what: "cut" | "harness"): Promi
       assert.equal(health, "fsck-ok", `the ${where} holds no lock file of git and passes git fsck`);
     }
   } else {
-    assert.ok((await restartsOf(w)) > 0, "the Harness container restarted");
+    assert.ok((await restartsOf(w)) > 0, "the harness container restarted");
   }
   await sendGate(w, "look");
   await openGate(w);

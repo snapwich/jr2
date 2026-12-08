@@ -367,7 +367,7 @@ function followLog(world: E2EWorld, pod: string): Follow {
 }
 
 /** The printed conversation's source: one run's conversations on the Instance Harness (Menu-only
- * Agents), or one Workspace's Harness container followed from Ready. */
+ * Agents), or the `harness` container of one Workspace's Custodian followed from Ready. */
 type LogSource = { run: string } | { follow: Follow };
 
 /** One run's lines of the Instance Harness log, as the trial's evidence kept them (ADR-0023,

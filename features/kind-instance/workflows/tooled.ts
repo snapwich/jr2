@@ -1,7 +1,7 @@
 // The kind tier's Agent-held MCP tools (ADR-0079): an Agent in a Sandbox names two servers of the
 // `mcp` block, `lookup-a` and `lookup-b`, each with the one tool `lookup` allowlisted. The two are
 // one fake server on the host (`features/steps/fake-mcp.ts`), and each has its own secret, bound to
-// one host in one header. So the Sandbox's Custodian holds both values, the Harness container holds
+// one host in one header. So the Sandbox's Custodian holds both values, the `harness` container holds
 // only their Stand-ins, and the Custodian chooses each value by the Stand-in that a call carries
 // (ADR-0059). The scripted model calls each tool, reads each result, and then picks `finish`: an
 // MCP call is no pick, and the Turn goes on after it.

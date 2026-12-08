@@ -12,14 +12,14 @@
 //
 // NO IMAGE IS NAMED HERE (ADR-0038). The `jr2` binary under test runs from this checkout, so its
 // converge builds the Harness, operator, this instance, and `images/default` from source at
-// content-addressed tags and `kind load`s them itself; the Custodian's pinned Envoy a node pulls. Naming a `:local` tag here is exactly the
+// content-addressed tags and `kind load`s them itself. Naming a `:local` tag here is exactly the
 // invisible-stale-image bug that decision deletes.
 //
 // The substitution this tier needs is at the PROVIDER, not the image: the pod runs the STOCK
 // Harness and the only fake left is the model behind this endpoint (`features/steps/fake-provider.ts`).
 // It is a provider that wants a key, over HTTPS — so the tier runs every turn through the Custodian
-// (ADR-0059): `apiKey` is a held secret, bound to this endpoint's host, and the Harness container
-// holds only its Stand-in. The endpoint has a name, `model.<namespace>.svc.cluster.local`: a
+// (ADR-0059): `apiKey` is a held secret, bound to this endpoint's host, and the `harness` container
+// of the Custodian holds only its Stand-in. The endpoint has a name, `model.<namespace>.svc.cluster.local`: a
 // Service of the scenario's namespace with no selector, whose one endpoint is the host, so a turn
 // takes the path of a hosted provider, by name, through the Fence (ADR-0084).
 
@@ -35,7 +35,7 @@ export default defineConfig({
       { match: "seed.jr2-e2e-seed.svc.cluster.local/" },
       // The seed's push remote (ADR-0067, ADR-0051): `push.git` over ssh, the `pushed` workflow's
       // Binding. The deploy key clones and pushes (no `push` field); `sign` names the key the
-      // Sandbox Effector signs with. A scenario that runs `pushed` writes both Secrets from the
+      // Workspace's Effector signs with. A scenario that runs `pushed` writes both Secrets from the
       // seed's keys before `jr2 up` (`steps/kind.steps.ts`); any other scenario's `jr2 up`
       // generates a deploy key nothing authorizes, so that namespace's cache of `push.git` fails
       // its probe and serves anyway (ADR-0048), as `unsynced`'s does.
@@ -45,7 +45,7 @@ export default defineConfig({
         sign: { sshKey: "jr2-e2e-sign-key", name: "jr2 e2e signer", email: "signer@jr2.test" },
       },
       // The seed's GPG push remote (ADR-0068): `gpg.git`, the `gpgsigned` workflow's Binding.
-      // The same deploy key; a GPG key the Sandbox Effector signs with, which the scenario writes
+      // The same deploy key; a GPG key the Workspace's Effector signs with, which the scenario writes
       // from a key it makes on the host before `jr2 up`.
       {
         match: "seed.jr2-e2e-seed.svc.cluster.local/srv/gpg",
@@ -56,12 +56,10 @@ export default defineConfig({
   },
   // The tier's Effect secrets (ADR-0068). `echo-token`: the `called` and `asked` workflows' http
   // Effects name it, so it is placed in the Instance Effector, and the `effected` workflow's
-  // credentialed commands name it, so that Workspace's Sandbox Effector holds its value. The
-  // `shared` workflow's file-body http sends it as a bearer, so the Custodian of that Workspace's pod
-  // holds it, and its Sandbox Effector holds its Stand-in. `echo-bearer`: the `effected` workflow's
-  // file-body http sends it as a bearer, so the Custodian holds it for that Sandbox Effector — a
-  // second name, because one file of the Effector cannot hold both the value a command reads and the
-  // Stand-in the Custodian swaps. Per scenario, from env like the provider key; in-cluster each
+  // credentialed commands name it, so that Workspace's Effector holds its value. The `shared`
+  // workflow's file-body http sends it as a bearer, so the Effector of that Workspace's Custodian
+  // holds it too. `echo-bearer`: the `effected` workflow's file-body http sends it as a bearer, and
+  // that Workspace's Effector holds it. Per scenario, from env like the provider key; in-cluster each
   // reads undefined, which is safe: the Orchestrator never sees an Effect secret.
   //
   // `self-token` is the `dispatched` workflow's (ADR-0071): the target token its dispatch names,
@@ -153,7 +151,7 @@ export default defineConfig({
   // host that a Sandbox calls and that no secret and no binding names:
   //   - the seed's ssh port, for a per-run Repo over ssh (the handoff and LFS push scenarios): its
   //     url is run input, so no binding names it when `jr2 up` derives the list;
-  //   - the seed's LFS server, which the Sandbox Effector's push uploads to, with no credential;
+  //   - the seed's LFS server, which the Workspace's Effector's push uploads to, with no credential;
   //   - the unbound echo, by the name of its Service in the scenario's namespace (an entry is never
   //     an address): a Stand-in sent there arrives as it left (ADR-0059). Its url rides env like the
   //     provider's; in-cluster it reads empty, and the entry is left out.

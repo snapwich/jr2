@@ -1,7 +1,7 @@
-// The kind tier's GPG workflow (ADR-0068): one Workspace whose Sandbox Effector holds a
-// credentialed command AND a GPG-signing push, started together, with no Agent. The Effector's one
-// lock keeps the two from being live at once — a command's child is never alive beside the push's
-// gpg-agent — and both complete. The body's final output carries both outcomes, and the wrapper
+// The kind tier's GPG workflow (ADR-0068): one Workspace with a credentialed command AND a
+// GPG-signing push, started together, with no Agent. The command runs in a Command pod and the push
+// in the Workspace's Effector, so a command's child is never alive beside the push's gpg-agent, and
+// both complete. The body's final output carries both outcomes, and the wrapper
 // forwards it, so a scenario reads them off `jr2 status`.
 //
 // Its one Repo Slot binds the seed's GPG push remote (`steps/seed.ts`), whose `git.credentials`
@@ -42,16 +42,15 @@ const body = jr2Setup({
   actors: {
     cut: worktree(),
     fail: fail(),
-    // In the Harness container: the Agent's own work, committed.
+    // In the Sandbox: the Agent's own work, committed.
     commit: command([
       "sh",
       "-c",
       `printf 'gpg work\\n' > work.txt && git add work.txt && git ${AUTHOR} commit -q -m 'the gpg work'`,
     ]),
-    // In the Sandbox Effector: a credentialed command that takes a moment, so the two overlap in
-    // time unless the lock keeps them apart.
+    // In a Command pod: a credentialed command that takes a moment, so the two overlap in time.
     deploy: command(["sh", "-c", 'sleep 3; echo "deployed with $TOKEN"'], { env: { TOKEN: secret("echo-token") } }),
-    // In the Sandbox Effector: signed with the entry's GPG key.
+    // In the Workspace's Effector: signed with the entry's GPG key.
     publish: push({ sign: true }),
   },
 }).createMachine({
