@@ -7,8 +7,8 @@
 // the operator image → the Isolation case (a node read in jr2-system, or with `operator.manage: false` jr2's record of
 // the nodes alone, and a trial pod on each Sandbox node in the Instance's namespace; found and printed, never
 // installed: `jr2 cluster init` installs Kata, ADR-0085) → the other Kit images → Sandbox Images → Secrets (+
-// preflight of referenced Secrets) → [the provider preflight: a seam] → the namespace's NetworkPolicies of the Fence
-// (ADR-0084) → the operator with its two CRDs → agent-sandbox and its policy → git ssh keys → apply → rollout →
+// preflight of referenced Secrets) → the namespace's NetworkPolicies of the Fence and its check (ADR-0084) → the
+// provider preflight, from a check pod made as a Custodian is made (ADR-0019) → the operator with its two CRDs → agent-sandbox and its policy → git ssh keys → apply → rollout →
 // [the Repo cache and the Instance Custodian: seams] → the Instance Effector → publishing the Assembly to the running
 // Orchestrator (ADR-0069) → a report of live workspaces still on an older image.
 //
@@ -122,6 +122,14 @@ import {
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
 import { checkFence, fenceRefusal } from "../fence-check.ts";
+import {
+  CHECK_CONTAINER,
+  checkHeldSecret,
+  checkPodObjectNames,
+  checkPodObjects,
+  LABEL_PROVIDER_PREFLIGHT,
+  PROVIDER_PREFLIGHT,
+} from "../provider-check.ts";
 import {
   EFFECTOR_KEY_FILE,
   HARNESS_KEY_FILE,
@@ -1282,25 +1290,6 @@ export async function up(args: string[], io: Io): Promise<number> {
     }
   }
 
-  // --- provider preflight (ADR-0019, ADR-0059) -----------------------------------------------------
-  // SEAM (part 2): the check pod is made as a Custodian is made, a `proxy` container and a check container, and it
-  // runs here, before anything that the Instance or the cluster reads is written. The check pod of the old design was
-  // on slot 1 of the Fence's VLANs, through the Instance's Envoy Custodian, which this Kit does not deploy, so this
-  // converge checks no model and no MCP server's list. It says so in one line, as `--skip-provider-preflight` does
-  // (ADR-0019: the skip is never silent).
-  const checkPods = checkPodsOf({ ...config, sandbox: sandboxPlacement }, placementWalk, held.objects.pods);
-  const unchecked = [
-    ...new Set(checkPods.flatMap((p) => p.providers.flatMap((v) => v.models))),
-    ...new Set(checkPods.flatMap((p) => p.mcp.map((m) => `mcp server ${m.server}`))),
-  ];
-  if (unchecked.length > 0) {
-    activity(
-      io,
-      `warning: provider preflight: not run${values["skip-provider-preflight"] === true ? " (--skip-provider-preflight)" : ""}` +
-        ` — this converge checks none of ${unchecked.join(", ")}; a model that does not work fails in a run, as agent.fault`,
-    );
-  }
-
   // --- the Fence (ADR-0084): the namespace's policies, before the first pod of any pair ------------
   // Each pod that runs Workspace code gets no traffic, and each Custodian no connection in, but what the
   // policies of its pair admit; the operator writes those. So a Sandbox or a Command pod whose pair policy
@@ -1346,6 +1335,49 @@ export async function up(args: string[], io: Io): Promise<number> {
       return 1;
     }
   }
+
+  // --- provider preflight (ADR-0019, ADR-0059, ADR-0079): from a check pod made as a Custodian is made ---------------
+  // After the check of the Fence and BEFORE anything else that the Instance or the cluster reads is written: the
+  // operator, a deploy key, the trust, the held objects, the converged ConfigMap, the instance List. The check pod has
+  // its own copies of what it reads, from the values on this host, so a check that fails leaves the Orchestrator, the
+  // Instance's pods, its Assembly and the operator as they were.
+  const checkPods = checkPodsOf({ ...config, sandbox: sandboxPlacement }, placementWalk, held.objects.pods);
+  const custom = config.harness?.provider;
+  if (custom && !checkPods.some((p) => p.providers.some((v) => v.id === custom.id))) {
+    activity(
+      io,
+      `provider: ${custom.baseUrl} configured, but no carried Agent names a "${custom.id}/…" model — skipped`,
+    );
+  }
+  // Each Agent's allowlist of each remote MCP server that it names (ADR-0079): the check pod lists the servers' tools,
+  // and each list is held to these.
+  const mcpUses: McpUse[] = workflows.flatMap((w) =>
+    partsOf([w.machine]).mcpAgents.flatMap((a) =>
+      a.mcp.flatMap((e) => {
+        const server = config.mcp?.[e.server];
+        if (server === undefined || isStdioServer(server)) return [];
+        return [{ workflow: w.name, slot: a.slot, server: e.server, tools: e.tools ?? "*" }];
+      }),
+    ),
+  );
+  const trustData = trustObject({ name, namespace, caBundle: caPem });
+  await preflightProviders(io, kube, {
+    checkPods,
+    skip: values["skip-provider-preflight"] === true,
+    name,
+    namespace,
+    ctx,
+    images: { harness: refs.harness, proxy: refs.proxy },
+    config,
+    heldValues: held.values,
+    harnessJson: harnessConfigJson(config.harness, config.mcp),
+    ...(trustData !== undefined
+      ? { trust: (JSON.parse(trustData) as { data: { "ca.crt": string; "roots.crt": string } }).data }
+      : {}),
+    clusterCidrs: convergedClusterCidrs,
+    priorityClassName: priorityClassNames(config.priorityClasses).control,
+    mcpUses,
+  });
 
   // --- operator (per-cluster, shared): after the provider preflight ------------------------------
   // The public half of the operator's capability key, which the Repo cache's config holds (ADR-0051): the operator
@@ -3114,6 +3146,392 @@ export const CHECK_MODEL_SECONDS = 360;
 /** Each MCP server's bound in the pod: its own budget in the check (`PREFLIGHT_MCP_BUDGET_SECONDS`
  * in `preflight-line.ts`, which a test holds this to). Exported for that test. */
 export const CHECK_MCP_SECONDS = 60;
+const CHECK_RUN_MARGIN_SECONDS = 30;
+/** A leftover a run left with no pod, older than this, is a dead run's, not a live one's. */
+const CHECK_LEFTOVER_SECONDS = 3600;
+
+/**
+ * The provider preflight (ADR-0019, ADR-0059, ADR-0079): each check pod of `checkPodsOf`, one at a time — a pod made
+ * as a Custodian is made (`checkPodObjects`), whose `proxy` holds the providers' keys and the MCP servers' secrets, and
+ * whose check container runs the stock Harness image's `provider-preflight.ts` — that calls each model and lists each
+ * remote MCP server's tools on the path a Turn takes. So no egress to the provider's host, a missing, wrong or empty
+ * key, a model that no endpoint serves, a gateway that does not answer, and an allowlisted tool that a server does not
+ * list each fail HERE. Every check pod runs, a pod that cannot be applied included, and every failure is in one error.
+ * A provider still busy after the retries, and a model that answered but did not call a tool it was not forced to,
+ * are warnings (ADR-0064).
+ *
+ * Each pod reads its own objects, written from the values on this host, and named for this run (`<run>-<n>`), so two
+ * converges in one namespace never read or delete each other's. The ones of an earlier run of this Instance that did
+ * not end go first (`removeCheckLeftovers`). A failed cleanup is a warning and never hides the check's own answer.
+ */
+async function preflightProviders(
+  io: Io,
+  kube: KubeAdmin,
+  opts: {
+    checkPods: CheckPod[];
+    /** `--skip-provider-preflight`: no check pod runs, and one warning line says so. */
+    skip: boolean;
+    name: string;
+    namespace: string;
+    ctx: { context?: string };
+    images: { harness: string; proxy: string };
+    config: JR2Config;
+    /** The literal values of the Held secrets, by name (`resolveHeld`). */
+    heldValues: Readonly<Record<string, string>>;
+    /** The Instance's harness config (`harnessConfigJson`). */
+    harnessJson: string;
+    /** The trust ConfigMap's data (`trustObject`), when there is a `caBundle` (ADR-0020). */
+    trust?: { "ca.crt": string; "roots.crt": string };
+    clusterCidrs: readonly string[];
+    priorityClassName: string;
+    /** Each Agent's allowlist of each remote server it names: what each listing is held to. */
+    mcpUses: readonly McpUse[];
+  },
+): Promise<void> {
+  const { namespace, ctx } = opts;
+  // First, and with no check to run too: the leftovers of an earlier run can hold a key.
+  await removeCheckLeftovers(io, kube, opts.name, namespace, ctx);
+  if (opts.skip) {
+    // Never silent: a converge that checked nothing must not read as one that checked.
+    const models = [...new Set(opts.checkPods.flatMap((p) => p.providers.flatMap((v) => v.models)))];
+    const servers = [...new Set(opts.checkPods.flatMap((p) => p.mcp.map((m) => m.server)))].sort();
+    activity(
+      io,
+      "warning: provider: preflight skipped (--skip-provider-preflight) — " +
+        (models.length ? `these models were not checked: ${models.join(", ")}` : "no model was checked") +
+        (servers.length ? `; these MCP servers' tool lists were not checked: ${servers.join(", ")}` : ""),
+    );
+    return;
+  }
+  if (!opts.checkPods.length) return;
+  const run = randomBytes(4).toString("hex");
+  const faults: string[] = [];
+  /** An MCP result already said: two check pods can list one server, and say it once. */
+  const saidMcp = new Set<string>();
+  for (const [n, checkPod] of opts.checkPods.entries()) {
+    const object = `${PROVIDER_PREFLIGHT}-${run}-${n}`;
+    const models = checkPod.providers.flatMap((p) => p.models);
+    const servers = checkPod.mcp.map((m) => m.server);
+    /** The models whose result is already said, while the pod ran: a final log read that comes back empty must not
+     * turn a result already said into "not checked". */
+    const said = new Set<string>();
+    const live = new Map<string, CheckVerdict>();
+    let lastLive = "";
+    for (const p of checkPod.providers) {
+      const why = p.custom
+        ? "harness.provider has no apiKey"
+        : `no Harness holds a key of "${p.id}"; a credential that pi reads from its env still reaches it`;
+      const holds = p.keys.length
+        ? `through the check pod's proxy, which holds ${p.keys.join(", ")} for ${p.hosts.join(", ")}`
+        : `with no held key (${why}), through the check pod's proxy, as a Turn calls it`;
+      activity(io, `provider: checking ${p.models.join(", ")}, ${holds}`);
+    }
+    for (const m of checkPod.mcp) {
+      const holds = m.secret
+        ? `through the check pod's proxy, which holds ${m.secret}, with its Stand-in`
+        : "with no credential, through the check pod's proxy";
+      activity(io, `mcp: listing the tools of "${m.server}" at ${m.url}, ${holds}`);
+    }
+    activity(
+      io,
+      `provider: the check pod has up to ${CHECK_START_SECONDS / 60} min to start, then up to ` +
+        (models.length
+          ? `${CHECK_MODEL_SECONDS / 60} min for ${models.length === 1 ? "its model" : `each of its ${models.length} models`}`
+          : "") +
+        (models.length && servers.length ? " and " : "") +
+        (servers.length
+          ? `${CHECK_MCP_SECONDS / 60} min for ${servers.length === 1 ? "its MCP server" : `each of its ${servers.length} MCP servers`}`
+          : ""),
+    );
+    const runSeconds =
+      CHECK_MODEL_SECONDS * models.length + CHECK_MCP_SECONDS * servers.length + CHECK_RUN_MARGIN_SECONDS;
+    // The function that gives each Custodian's `proxy` its rules (ADR-0019): the check pod holds the bindings of the
+    // keys and of the MCP servers' secrets that its check uses, and a literal value is in its own Secret.
+    const names = checkPod.manifest.secrets.map((b) => b.name);
+    const part = heldPartOf(
+      {
+        config: opts.config,
+        placements: {
+          sandbox: [],
+          held: [
+            {
+              pod: object,
+              label: "the check pod",
+              names,
+              byProvider: [],
+              egress: { list: [], effector: [], repos: [] },
+            },
+          ],
+        },
+        heldManifest: checkPod.manifest,
+        heldValues: opts.heldValues,
+      },
+      { pod: object, where: "the check pod", granted: [], models, mcp: servers },
+    );
+    const literalSecret = part.secret?.name;
+    const held = part.held.map((h) =>
+      literalSecret !== undefined && h.secret === literalSecret ? { ...h, secret: checkHeldSecret(object) } : h,
+    );
+    // Built before the apply: a fault in jr2 here is jr2's, never the cluster's refusal.
+    const manifest = checkPodObjects({
+      name: opts.name,
+      namespace,
+      object,
+      run,
+      images: opts.images,
+      proxyProbe: KIT_COMMANDS.proxy.probe,
+      proxy: { held, targets: part.targets, harnessHeld: part.harnessHeld },
+      literals: part.secret?.data ?? {},
+      harnessJson: opts.harnessJson,
+      ...(opts.trust !== undefined ? { trust: opts.trust } : {}),
+      clusterCidrs: opts.clusterCidrs,
+      models,
+      servers,
+      priorityClassName: opts.priorityClassName,
+      deadlineSeconds: CHECK_START_SECONDS + runSeconds + 60,
+    });
+    let end: PodEnd | undefined;
+    let refused: string | undefined;
+    try {
+      try {
+        // Server-side: the trust ConfigMap carries every root, past client-side apply's annotation.
+        await applyFirstContact(kube, { manifest, serverSide: true, warn: (line) => activity(io, line), ...ctx });
+      } catch (err) {
+        // A quota, a Pod Security level or a webhook that refuses the pod: this check pod's fault alone.
+        refused = `the cluster refused the check pod's objects: ${errText(err)}`;
+      }
+      if (refused === undefined) {
+        end = await kube.awaitPodEnd({
+          namespace,
+          name: object,
+          container: CHECK_CONTAINER,
+          startSeconds: CHECK_START_SECONDS,
+          runSeconds,
+          onPending: (line) => activity(io, `provider: the check pod is not running yet — ${line}`),
+          // Each model's result as it arrives: a check of several slow models is not silence.
+          onLog: (log: string) => {
+            lastLive = log;
+            for (const [model, verdict] of checkVerdicts(log)) {
+              live.set(model, verdict);
+              if (said.has(model) || verdict.kind === "fault") continue;
+              said.add(model);
+              sayVerdict(io, model, verdict);
+            }
+          },
+          ...ctx,
+        });
+      }
+    } finally {
+      await removeCheckPod(io, kube, object, namespace, ctx);
+    }
+    // The last log read while the pod ran stands in for an empty final read.
+    const output = end?.output || lastLive;
+    const verdicts = checkVerdicts(output);
+    const started = checkStarts(output);
+    const images = { harnessImage: opts.images.harness };
+    for (const p of checkPod.providers) {
+      for (const model of p.models) {
+        const verdict = verdicts.get(model) ?? live.get(model);
+        if (verdict && verdict.kind !== "fault") {
+          if (!said.has(model)) sayVerdict(io, model, verdict);
+          continue;
+        }
+        const pod = () => podFault(end!, checkPod, images);
+        const why =
+          verdict?.reason ??
+          refused ??
+          (started.has(model)
+            ? `the check pod stopped while it checked this model: ${pod()}`
+            : `not checked: the check pod stopped before it reached this model: ${pod()}`);
+        faults.push(providerFault(p, model, why));
+      }
+    }
+    const listings = mcpCheckVerdicts(output);
+    const startedMcp = mcpCheckStarts(output);
+    for (const m of checkPod.mcp) {
+      const verdict = listings.get(m.server);
+      const lines = verdict
+        ? mcpVerdictLines(m, verdict, opts.mcpUses, CHECK_POD_WHERE)
+        : {
+            faults: [
+              `mcp: "${m.server}" at ${m.url} was not checked from ${CHECK_POD_WHERE}: ` +
+                (refused ??
+                  (startedMcp.has(m.server)
+                    ? `the check pod stopped while it listed this server: ${podFault(end!, checkPod, images)}`
+                    : `the check pod stopped before it reached this server: ${podFault(end!, checkPod, images)}`)),
+            ],
+            said: [],
+          };
+      for (const line of lines.said) {
+        if (saidMcp.has(line)) continue;
+        saidMcp.add(line);
+        activity(io, line);
+      }
+      for (const fault of lines.faults) if (!faults.includes(fault)) faults.push(fault);
+    }
+  }
+  if (faults.length) throw new Error(faults.join("\n"));
+}
+
+/** Where a check runs, for a human: a Harness calls out from an ordinary pod of the Instance's namespace through a
+ * `proxy` (ADR-0019, ADR-0052), so one check pod stands for each of them. */
+const CHECK_POD_WHERE = "the check pod";
+
+/** The first apply in a new namespace waits for its `default` ServiceAccount: the namespace controller makes it a
+ * moment after the namespace, and until then a pod is refused. */
+const FIRST_CONTACT_TRIES = 10;
+const FIRST_CONTACT_PAUSE_MS = 1000;
+
+/** `kube.apply`, tried again while the namespace has no `default` ServiceAccount yet. Any other refusal is the
+ * answer. */
+async function applyFirstContact(kube: KubeAdmin, opts: Parameters<KubeAdmin["apply"]>[0]): Promise<void> {
+  for (let n = 1; ; n++) {
+    try {
+      return await kube.apply(opts);
+    } catch (err) {
+      if (n >= FIRST_CONTACT_TRIES || !/serviceaccount "default" not found/i.test(errText(err))) throw err;
+      await new Promise((resolve) => setTimeout(resolve, FIRST_CONTACT_PAUSE_MS));
+    }
+  }
+}
+
+/**
+ * The leftovers of earlier runs of THIS Instance (`preflightProviders`), by label: a check pod past its
+ * `activeDeadlineSeconds` and `CHECK_ENDED_MARGIN_SECONDS`, in any phase; a check pod that ended more than
+ * `CHECK_ENDED_MARGIN_SECONDS` ago; each with its objects; and each object whose pod is gone and that is older than
+ * any check pod lives. A live pod, a pod that ended a short time ago and another Instance's objects stay. Every
+ * failure here is a warning.
+ */
+async function removeCheckLeftovers(
+  io: Io,
+  kube: KubeAdmin,
+  name: string,
+  namespace: string,
+  ctx: { context?: string },
+) {
+  const selector = `${LABEL_PROVIDER_PREFLIGHT},${LABEL_INSTANCE}=${name}`;
+  const since = (at: string | undefined) => (Date.now() - Date.parse(at ?? "")) / 1000;
+  try {
+    type CheckObject = KubeObject & {
+      metadata: { creationTimestamp?: string };
+      spec?: { activeDeadlineSeconds?: number };
+      status?: {
+        phase?: string;
+        containerStatuses?: Array<{ name?: string; state?: { terminated?: { finishedAt?: string } } }>;
+      };
+    };
+    const pods = await kube.listJson<CheckObject>({ kind: "pod", selector, namespace, ...ctx });
+    const named = new Set(pods.map((p) => p.metadata.name));
+    for (const p of pods) {
+      // Past its deadline and the margin, in any phase: a pod that no node took has no start time, so the kubelet
+      // never applies `activeDeadlineSeconds` to it, and its Secret can hold a key.
+      const deadline = (p.spec?.activeDeadlineSeconds ?? 0) + CHECK_ENDED_MARGIN_SECONDS;
+      if (since(p.metadata.creationTimestamp) > deadline) {
+        await removeCheckPod(io, kube, p.metadata.name, namespace, ctx);
+        continue;
+      }
+      if (!["Succeeded", "Failed"].includes(p.status?.phase ?? "")) continue;
+      const finished = p.status?.containerStatuses?.find((c) => c.name === CHECK_CONTAINER)?.state?.terminated
+        ?.finishedAt;
+      if (!(since(finished ?? p.metadata.creationTimestamp) > CHECK_ENDED_MARGIN_SECONDS)) continue;
+      await removeCheckPod(io, kube, p.metadata.name, namespace, ctx);
+    }
+    for (const kind of ["configmap", "secret", "networkpolicy"]) {
+      for (const o of await kube.listJson<CheckObject>({ kind, selector, namespace, ...ctx })) {
+        const owner = o.metadata.name.replace(/-(trust|held)$/, "");
+        if (named.has(owner) || !(since(o.metadata.creationTimestamp) > CHECK_LEFTOVER_SECONDS)) continue;
+        await kube.deleteObject({ kind, name: o.metadata.name, namespace, wait: false, ...ctx });
+      }
+    }
+  } catch (err) {
+    activity(io, `warning: provider: the leftovers of an earlier preflight were not removed (${errText(err)})`);
+  }
+}
+
+/** One check pod's objects, deleted; a failure is a warning, so it hides no check's answer. */
+async function removeCheckPod(io: Io, kube: KubeAdmin, object: string, namespace: string, ctx: { context?: string }) {
+  for (const { kind, name } of checkPodObjectNames(object)) {
+    try {
+      await kube.deleteObject({ kind, name, namespace, wait: false, ...ctx });
+    } catch (err) {
+      activity(
+        io,
+        `warning: provider: ${kind} ${name} was not deleted (${errText(err)}) — the next \`jr2 up\` removes it`,
+      );
+    }
+  }
+}
+
+const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** One model's result that does not fail the converge, said as it comes. */
+function sayVerdict(io: Io, model: string, verdict: CheckVerdict) {
+  if (verdict.kind === "ok") activity(io, `provider: ${model} reachable, and it completed a tool call`);
+  else if (verdict.kind === "busy") {
+    activity(io, `warning: provider: ${model} answered with the key, but is busy — ${verdict.reason} (ADR-0064)`);
+  } else if (verdict.kind === "warn") {
+    activity(io, `warning: provider: ${model} answered with the key — ${verdict.reason}`);
+  }
+}
+
+/** One model's preflight failure: the model, the host, and the likely causes. */
+function providerFault(p: CheckedProvider, model: string, fault: string): string {
+  const hosts = p.hosts.join(", ") || `the host of "${p.id}"`;
+  // A model that loads on first use (Ollama, a large vLLM model) can take longer than the bound. Only where jr2 cannot
+  // know the endpoint: the custom provider, or a gateway.
+  const slow =
+    (p.custom || p.gateway) && /no answer in \d+ s|no verdict in \d+ s|time ran out/.test(fault)
+      ? "  - a model that loads on first use can take longer than the check waits: run `jr2 up` again once it has loaded\n"
+      : "";
+  // The Custodian's 502 names a failed TLS handshake (ADR-0059): then the TLS of the host is the likely cause, and
+  // comes first.
+  const tls = tlsCauses(fault);
+  if (p.custom) {
+    // The custom provider's own causes (ADR-0018): an endpoint that jr2 knows nothing of but its url.
+    return (
+      `provider preflight failed for model "${model}" against ${hosts} (from ${CHECK_POD_WHERE}, as a Turn calls it): ` +
+      `${fault}\n` +
+      slow +
+      tls +
+      // A refused key: the endpoint answered, so the key comes first and the reach is not it.
+      (refusedKey(fault)
+        ? (p.keys.length
+            ? `  - the held secret ${p.keys.join(" or ")} may be wrong (harness.provider.apiKey)\n`
+            : "  - the endpoint wants a key: set harness.provider.apiKey\n") +
+          "  - the model id must be exactly what the endpoint serves (vLLM: GET /v1/models)"
+        : "  - localhost never works from a pod; use a LAN address\n" +
+          "  - the model id must be exactly what the endpoint serves (vLLM: GET /v1/models)\n" +
+          "  - vLLM needs --enable-auto-tool-choice and a matching --tool-call-parser\n" +
+          '  - stop reason "length" means the model ran out of tokens before the call (a thinking model reasons first)' +
+          (p.keys.length ? `\n  - the held secret ${p.keys.join(" or ")} may be wrong (harness.provider.apiKey)` : ""))
+    );
+  }
+  const key = p.keys.length
+    ? `  - the held secret ${p.keys.join(" or ")} may be empty, wrong, or without access to this model (\`secrets\` in jr2.config.ts)\n`
+    : `  - no Harness holds a key of "${p.id}": add its key to \`secrets\`` +
+      (Object.keys(MODEL_KEYS).some((n) => MODEL_KEYS[n]!.providers.includes(p.id))
+        ? ` (${Object.keys(MODEL_KEYS)
+            .filter((n) => MODEL_KEYS[n]!.providers.includes(p.id))
+            .join(" or ")})\n`
+        : `; jr2 knows no key name of "${p.id}" ` +
+          "(when pi does not know the id either, the line above says that it resolves to nothing)\n");
+  // The likely cause first: a provider that refused the key answered, so the egress is not it.
+  const egress = `  - the pods may have no egress to ${hosts} (a NetworkPolicy, a firewall, no route out of the cluster)\n`;
+  const causes = refusedKey(fault) ? key : egress + key;
+  return (
+    `provider preflight failed for model "${model}" toward ${hosts} (from ${CHECK_POD_WHERE}, through its proxy, ` +
+    `as a Turn calls it): ${fault}\n` +
+    slow +
+    tls +
+    causes +
+    (p.gateway
+      ? `  - harness.catalog.${p.id}.baseUrl (${p.gateway}) may not answer, or may not serve "${model.slice(p.id.length + 1)}" ` +
+        "(a LiteLLM model_name alias)\n"
+      : "") +
+    // The certificate's cause, first, already names harness.caBundle.
+    (tls === CERTIFICATE_CAUSE ? "" : "  - a private CA on that path must be in harness.caBundle\n")
+  ).replace(/\n$/, "");
+}
 
 /** One Agent's use of one remote MCP server, as the walk read it: the allowlist, or `"*"`. */
 export type McpUse = { workflow: string; slot: string; server: string; tools: readonly string[] | "*" };
@@ -3173,20 +3591,20 @@ export function mcpVerdictLines(
   if (verdict.kind === "warn") {
     return {
       said: [
-        `warning: mcp: "${m.server}" at ${m.url} did not answer from a pod on ${where} (${verdict.reason}) — its ` +
+        `warning: mcp: "${m.server}" at ${m.url} did not answer from ${where} (${verdict.reason}) — its ` +
           "tool names are not checked; a Turn of an Agent that names it fails if it does not answer then (ADR-0079)",
       ],
       faults: [],
     };
   }
   if (verdict.kind === "fault") {
-    return { said: [], faults: [`mcp: "${m.server}" was not checked on ${where}: ${verdict.reason}`] };
+    return { said: [], faults: [`mcp: "${m.server}" was not checked from ${where}: ${verdict.reason}`] };
   }
   if (verdict.kind === "refused") {
     return {
       said: [],
       faults: [
-        `mcp: "${m.server}" at ${m.url} refused the request from a pod on ${where} (HTTP ${verdict.reason}) — ` +
+        `mcp: "${m.server}" at ${m.url} refused the request from ${where} (HTTP ${verdict.reason}) — ` +
           (m.secret
             ? `a wrong or expired value of ${m.secret}, or a binding of it (hosts, headers, paths) that does not let ` +
               "its Stand-in through to the url"

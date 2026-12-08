@@ -3466,7 +3466,7 @@ test("the MCP check's lines: the CLI reads what the Harness writes, and holds ea
     { workflow: "t", slot: "all", server: "slack", tools: "*" as const },
     { workflow: "t", slot: "other", server: "notes", tools: ["x"] },
   ];
-  assert.deepEqual(mcpVerdictLines(slack, { kind: "listed", tools: ["post", "read"] }, uses, "the Sandbox nodes"), {
+  assert.deepEqual(mcpVerdictLines(slack, { kind: "listed", tools: ["post", "read"] }, uses, "the check pod"), {
     said: [],
     faults: [
       'mcp: workflow "t": Agent "coder", workflow "t": Agent "triage" allowlists the tool "delete", which "slack" ' +
@@ -3474,12 +3474,12 @@ test("the MCP check's lines: the CLI reads what the Harness writes, and holds ea
     ],
   });
   assert.deepEqual(
-    mcpVerdictLines(slack, { kind: "listed", tools: ["delete", "post"] }, uses, "the Sandbox nodes").faults,
+    mcpVerdictLines(slack, { kind: "listed", tools: ["delete", "post"] }, uses, "the check pod").faults,
     [],
   );
   const open = { server: "open", url: "https://mcp.example/mcp" };
   assert.match(
-    mcpVerdictLines(open, { kind: "refused", reason: "401" }, uses, "the Sandbox nodes").faults[0]!,
+    mcpVerdictLines(open, { kind: "refused", reason: "401" }, uses, "the check pod").faults[0]!,
     /needs a credential: give the server a `secret`/,
   );
 });
@@ -6836,4 +6836,144 @@ test("with operator.manage: false, each request of `jr2 up` that names jr2-syste
     assert.ok(pods.length > 0, "the trial pod");
     for (const p of pods) assert.match(p, /^myinst\//, p);
   }
+});
+
+// --- the check pod of the provider preflight: made as a Custodian is made (ADR-0019, ADR-0059, ADR-0079) -----------
+
+const CHECK_MCP_CONFIG =
+  `export default { name: "myinst", secrets: [{ name: "SLACK_TOKEN", value: "xoxb-the-real-token" }], ` +
+  `mcp: { slack: { url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN", timeout: "90s" } } };\n`;
+const checkAdvisor = (tools: string[] | "*"): Record<string, FixtureAgent> => ({
+  advisor: { model: "vllm/qwen-x", workspace: "none", mcp: [{ server: "slack", tools }] },
+});
+
+test("the check pod is made as a Custodian is made: a proxy sidecar holds the value, the check container holds Stand-ins only, and the pod meets restricted (ADR-0019)", async () => {
+  const w = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["post"])));
+  w.kube.checkAnswers["mcp=slack"] = 'listed=["post","read"]';
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  assert.match(w.err.join("\n"), /mcp: "slack" lists 2 tool\(s\); every allowlisted name is there/);
+  assert.equal(w.kube.checkPodsSeen.length, 1, "one check pod ran");
+  const seen = w.kube.checkPodsSeen[0]!;
+  const pod = seen.pod;
+  const list = (
+    JSON.parse(seen.appliedBefore.find((m) => m.includes(`"name":"${pod.metadata.name}"`))!) as {
+      items: Array<Record<string, any>>;
+    }
+  ).items;
+
+  // The check container: the stock Harness image's program, the models then the servers, under tini.
+  const [check] = pod.spec.containers as Array<Record<string, any>>;
+  assert.equal(check!.name, "check");
+  assert.deepEqual(check!.command, [
+    "/usr/local/bin/tini",
+    "--",
+    "/usr/local/bin/node",
+    "/opt/jr2-harness/src/provider-preflight.ts",
+    "vllm/qwen-x",
+    PREFLIGHT_MCP_ARG,
+    "slack",
+  ]);
+  // The env of a Harness in a Custodian, and the Stand-in by its name: never a value, never a Secret.
+  const env = check!.env as Array<{ name: string; value?: string; valueFrom?: unknown }>;
+  assert.deepEqual(
+    env.find((e) => e.name === "SLACK_TOKEN"),
+    { name: "SLACK_TOKEN", value: "jr2-held-SLACK_TOKEN" },
+  );
+  assert.deepEqual(
+    env.find((e) => e.name === "JR2_HELD_SECRETS"),
+    { name: "JR2_HELD_SECRETS", value: "SLACK_TOKEN" },
+  );
+  assert.deepEqual(
+    env.find((e) => e.name === "JR2_PROXY_LOOPBACK"),
+    { name: "JR2_PROXY_LOOPBACK", value: "http://127.0.0.1:9080" },
+  );
+  assert.ok(!JSON.stringify(check).includes("xoxb-the-real-token"), "no value in the check container");
+  assert.ok(!JSON.stringify(check).includes("held-secrets"), "the check container mounts no Secret of values");
+
+  // `proxy`: a native sidecar with its startup probe, the role `instance`, the target of the server with its secret.
+  const [proxy] = pod.spec.initContainers as Array<Record<string, any>>;
+  assert.equal(proxy!.name, "proxy");
+  assert.equal(proxy!.restartPolicy, "Always");
+  assert.deepEqual(proxy!.startupProbe.exec.command, ["/jr2-proxy", "healthcheck"]);
+  const cm = list.find((i) => i.kind === "ConfigMap" && i.metadata.name === pod.metadata.name)!;
+  const proxyFile = JSON.parse(cm.data["proxy.json"]) as Record<string, any>;
+  assert.equal(proxyFile.role, "instance");
+  assert.deepEqual(proxyFile.egress, []);
+  assert.deepEqual(
+    proxyFile.targets.find((t: { id: string }) => t.id === "mcp-slack"),
+    { id: "mcp-slack", url: "https://mcp.slack.example/mcp", secrets: ["SLACK_TOKEN"] },
+  );
+  assert.deepEqual(JSON.parse(cm.data["harness.json"]).mcp, {
+    slack: { url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN", timeoutMs: 90_000 },
+  });
+  // The literal value is in the check pod's own Secret, which only `proxy` mounts, one file by the secret's name.
+  const heldSecret = list.find((i) => i.kind === "Secret")!;
+  assert.equal(heldSecret.metadata.name, `${pod.metadata.name}-held`);
+  assert.equal(Buffer.from(heldSecret.data.SLACK_TOKEN, "base64").toString(), "xoxb-the-real-token");
+  assert.deepEqual(proxyFile.secrets[0], {
+    name: "SLACK_TOKEN",
+    file: "/var/run/jr2/secrets/SLACK_TOKEN",
+    hosts: ["mcp.slack.example"],
+    headers: ["authorization"],
+  });
+  const heldVolume = (pod.spec.volumes as Array<Record<string, any>>).find((v) => v.name === "held-secrets")!;
+  assert.deepEqual(heldVolume.projected.sources, [
+    { secret: { name: heldSecret.metadata.name, items: [{ key: "SLACK_TOKEN", path: "SLACK_TOKEN" }] } },
+  ]);
+  for (const item of list.filter((i) => i.kind !== "Secret")) {
+    assert.ok(!JSON.stringify(item).includes("xoxb-the-real-token"), `no value in the ${item.kind}`);
+  }
+
+  // Its labels are its own, it admits nothing in, it lands where an ordinary pod lands, and it meets restricted.
+  assert.equal(pod.metadata.labels["jr2.dev/role"], undefined, "no policy of a pair or a Custodian selects it");
+  const policy = list.find((i) => i.kind === "NetworkPolicy")!;
+  assert.deepEqual(policy.spec.policyTypes, ["Ingress"]);
+  assert.deepEqual(policy.spec.ingress, []);
+  for (const [k, v] of Object.entries(policy.spec.podSelector.matchLabels as Record<string, string>)) {
+    assert.equal(pod.metadata.labels[k], v, "its policy selects the check pod");
+  }
+  assert.equal(pod.spec.nodeSelector, undefined);
+  assert.equal(pod.spec.tolerations, undefined);
+  assert.equal(pod.spec.priorityClassName, "jr2-control");
+  assert.deepEqual(restrictedViolations(pod as PodLike), []);
+
+  // Before the operator and the instance List, and every object of it is deleted after the check.
+  assert.ok(!seen.appliedBefore.some(isInstanceList), "the check runs before the instance List");
+  for (const item of list) {
+    assert.ok(
+      w.kube.deleted.includes(`myinst/${String(item.kind).toLowerCase()}/${item.metadata.name}`),
+      `the check pod's ${item.kind} ${item.metadata.name} is deleted`,
+    );
+  }
+});
+
+test("a converge whose Agent allowlists a tool the server does not list is refused before anything the Instance reads is written, and a refusal of the server fails it (ADR-0079)", async () => {
+  const missing = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["post", "delete"])));
+  missing.kube.checkAnswers["mcp=slack"] = 'listed=["post","read"]';
+  await assert.rejects(
+    up(["--yes"], missing.io),
+    /mcp: workflow "work": Agent "advisor" allowlists the tool "delete", which "slack" does not list — it lists: post, read/,
+  );
+  assert.equal(missing.kube.applied.find(isInstanceList), undefined, "nothing the Instance reads is applied");
+
+  const refused = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["post"])));
+  refused.kube.checkAnswers["mcp=slack"] = "refused=403";
+  await assert.rejects(
+    up(["--yes"], refused.io),
+    /mcp: "slack" at https:\/\/mcp\.slack\.example\/mcp refused the request from the check pod \(HTTP 403\) — a wrong or expired value of SLACK_TOKEN/,
+  );
+
+  const model = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["post"])));
+  model.kube.checkAnswers["mcp=slack"] = 'listed=["post"]';
+  model.kube.checkAnswers["vllm/qwen-x"] = "fault=401 Unauthorized";
+  await assert.rejects(up(["--yes"], model.io), /provider preflight failed for model "vllm\/qwen-x"/);
+
+  // Skipped: one warning line names the models and the servers that it did not check, and no check pod runs.
+  const skipped = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["delete"])));
+  assert.equal(await up(["--yes", "--skip-provider-preflight"], skipped.io), 0, skipped.err.join("\n"));
+  assert.equal(skipped.kube.checkPodsSeen.length, 0);
+  assert.match(
+    skipped.err.join("\n"),
+    /warning: provider: preflight skipped \(--skip-provider-preflight\) — these models were not checked: vllm\/qwen-x; these MCP servers' tool lists were not checked: slack/,
+  );
 });
