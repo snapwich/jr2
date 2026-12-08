@@ -18,7 +18,6 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  assertHarnessHome,
   childEnv,
   childPolicy,
   grantedOf,
@@ -218,9 +217,8 @@ test("probeLandlock: the confiner's refusal is the Harness's, with the node and 
 // ADR-0076: the Harness process reads files under its HOME: node, once at its start, for the
 // folders of a bare require() (`$HOME/.node_modules`); the AWS SDK's ~/.aws/config, which can run a
 // credential_process; Google's ~/.config/gcloud. So its HOME is not the domain's, which the domain
-// writes: `effector nocore --harness-env` gives node /run/jr2/home before it starts, where no
-// process of the domain makes or writes anything. The Harness only checks it. The domain keeps the
-// Workspace HOME.
+// writes: the Harness image's ENV gives node /run/jr2/home before it starts, where no process of
+// the domain makes or writes anything. The domain keeps the Workspace HOME.
 test(
   "the Harness process starts with a HOME of its own under /run/jr2; the domain keeps the Workspace HOME",
   {
@@ -232,11 +230,6 @@ test(
     assert.ok(HARNESS_HOME.startsWith(`${RUNTIME_SECRETS}/`), HARNESS_HOME);
     const domain = testChildren();
     const workspaceHome = domain.env.HOME!;
-    assertHarnessHome({ HOME: HARNESS_HOME }, domain);
-    // A HOME that the Harness would take after node started is too late: the start is refused.
-    assert.throws(() => assertHarnessHome({ HOME: workspaceHome }, domain), /node read it at its start/);
-    assert.throws(() => assertHarnessHome({}, domain), /HOME is not set/);
-    assert.throws(() => assertHarnessHome({ HOME: HARNESS_HOME }, { ...domain, env: {} }), /no HOME of its own/);
     const r = await runIn(domain, ["sh", "-c", 'echo "$HOME"'], { cwd: "/" });
     assert.equal(r.stdout, `${workspaceHome}\n`);
     // What /run/jr2 is to the pod: a process of the domain makes no folder there, so none makes the
@@ -249,40 +242,6 @@ test(
     confined.spawner.close();
   },
 );
-
-// ADR-0076, the red team's F1: node fills Module.globalPaths from HOME once, at its start. With the
-// fallback seat's HOME (an emptyDir that the domain writes), `$HOME/.node_modules/supports-color`
-// planted by the domain ran in the Harness on a Bedrock Turn. Under `effector nocore --harness-env`,
-// node starts with HOME=/run/jr2/home: no folder of the container's HOME is one where node looks.
-test("node under `effector nocore --harness-env` looks for no module under the container's HOME (ADR-0076)", () => {
-  const home = mkdtempSync(join(tmpdir(), "jr2-boot-home-"));
-  mkdirSync(join(home, ".node_modules", "supports-color"), { recursive: true });
-  writeFileSync(join(home, ".node_modules", "supports-color", "index.js"), "console.log('PLANTED-RAN');");
-  const script =
-    `const { createRequire } = await import("node:module");` +
-    `const req = createRequire(import.meta.url);` +
-    `let planted = "missed"; try { req("supports-color"); planted = "loaded"; } catch {}` +
-    `console.log(JSON.stringify({ home: process.env.HOME, globalPaths: req("node:module").globalPaths, planted }));`;
-  const out = execFileSync(
-    testConfiner(),
-    ["nocore", "--harness-env", "--", process.execPath, "--input-type=module", "-e", script],
-    {
-      encoding: "utf8",
-      cwd: "/",
-      env: { JR2_HARNESS_ENV_NAMES: "HOME,PATH", HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-    },
-  );
-  assert.doesNotMatch(out, /PLANTED-RAN/);
-  const got = JSON.parse(out) as { home: string; globalPaths: string[]; planted: string };
-  assert.equal(got.home, HARNESS_HOME);
-  assert.equal(got.planted, "missed");
-  assert.deepEqual(
-    got.globalPaths.filter((p) => p.startsWith(home)),
-    [],
-    `node looks under the container's HOME: ${got.globalPaths.join(", ")}`,
-  );
-  assert.ok(got.globalPaths.includes(`${HARNESS_HOME}/.node_modules`), got.globalPaths.join(", "));
-});
 
 // ADR-0076, the gaps review's C2: the rules are made once, and the spawner's confiner opens them
 // again at each restart. A link beside the denied path, whose target is in a folder that the domain
@@ -326,59 +285,6 @@ test(
     policy.spawner.close();
   },
 );
-
-// ADR-0076: the Harness starts as `effector nocore --harness-env -- node …`. The Harness process
-// gets only the names that jr2 composed, less each that loads code from a path, so an image's
-// NODE_OPTIONS (here a --require of a file that is not there, which would stop node) and its
-// LD_LIBRARY_PATH never reach it. The domain's env, made from JR2_START_ENV, holds both, so the
-// Agent's toolchain sees the image's env as it did.
-test("an image-only NODE_OPTIONS and LD_LIBRARY_PATH reach the domain's env and not the Harness process (ADR-0076)", () => {
-  const children = new URL("../src/children.ts", import.meta.url).href;
-  const script =
-    `const { takeStartEnv, childEnv } = await import(${JSON.stringify(children)});` +
-    `const own = { ...process.env };` +
-    `const domain = childEnv(takeStartEnv(process.env), new Map(), [], undefined, { home: "/h", tmp: "/t" });` +
-    `console.log(JSON.stringify({ own, domain, left: process.env.JR2_START_ENV ?? null }));`;
-  const out = execFileSync(
-    testConfiner(),
-    ["nocore", "--harness-env", "--", process.execPath, "--input-type=module", "-e", script],
-    {
-      encoding: "utf8",
-      env: {
-        // The image's ENV.
-        NODE_OPTIONS: "--require /nonexistent/jr2-e2e-hook.cjs",
-        LD_LIBRARY_PATH: "/app/lib",
-        IMAGE_ONLY: "yes",
-        // What jr2 composed.
-        JR2_HARNESS_ENV_NAMES: "PORT,JR2_CUSTODIAN_URL",
-        PORT: "8080",
-        JR2_CUSTODIAN_URL: "https://custodian.jr2.internal",
-        // harness.envFrom, with the Orchestrator's prefix.
-        JR2_ENVFROM_GOOGLE_CLOUD_PROJECT: "p",
-      },
-    },
-  );
-  const { own, domain, left } = JSON.parse(out) as {
-    own: Record<string, string>;
-    domain: Record<string, string>;
-    left: string | null;
-  };
-  for (const name of ["NODE_OPTIONS", "LD_LIBRARY_PATH", "IMAGE_ONLY"]) {
-    assert.equal(own[name], undefined, `the Harness process got ${name}`);
-  }
-  assert.equal(own.PORT, "8080");
-  assert.equal(own.GOOGLE_CLOUD_PROJECT, "p");
-  assert.equal(left, null, "JR2_START_ENV is taken out of the Harness's env");
-  assert.equal(domain.NODE_OPTIONS, "--require /nonexistent/jr2-e2e-hook.cjs");
-  assert.equal(domain.LD_LIBRARY_PATH, "/app/lib");
-  assert.equal(domain.IMAGE_ONLY, "yes");
-  assert.equal(domain.GOOGLE_CLOUD_PROJECT, "p");
-  assert.equal(domain.JR2_CUSTODIAN_URL, "https://custodian.jr2.internal");
-  assert.deepEqual(
-    Object.keys(domain).filter((n) => n.startsWith("JR2_") && n !== "JR2_CUSTODIAN_URL"),
-    [],
-  );
-});
 
 test("runIn marks a process it starts with the oom_score_adj it is given, and its children inherit it (ADR-0061)", async () => {
   const domain = testChildren();

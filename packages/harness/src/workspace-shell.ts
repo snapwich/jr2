@@ -2,7 +2,7 @@
 // (`workspace-shell-main.ts`) in the Harness container with `kubectl exec`, started as the Harness
 // is started:
 //
-//   /opt/jr2/bin/effector nocore --harness-env -- /opt/jr2/bin/node --disable-sigusr1 \
+//   /opt/jr2/bin/effector nocore -- /opt/jr2/bin/node --disable-sigusr1 \
 //     /opt/jr2/src/workspace-shell-main.ts [-- <command>...]
 //
 // The client is not in the domain. It asks the Harness, on the shell socket, to start the shell, or

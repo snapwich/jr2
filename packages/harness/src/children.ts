@@ -122,56 +122,12 @@ export const SHELL_SOCKET = `${HARNESS_FOLDER}/shell/shell.sock`;
  * in this process reads files under HOME: node, once at its start, for the folders where a bare
  * require() looks last (`$HOME/.node_modules`, `module-paths.ts`); the AWS SDK's `~/.aws/config`
  * (which can name a `credential_process` to run) for a Bedrock model; Google's `~/.config/gcloud`
- * for Vertex. So `effector nocore --harness-env` gives node this HOME before node starts. Under
+ * for Vertex. So the Harness image's `ENV` gives node this HOME before node starts. Under
  * `/run/jr2`, the domain cannot make, write or link anything there. The folder does not exist, and
  * nothing makes it: `/run/jr2` is a read-only volume, for the Harness too. Each reader takes a HOME
  * that does not exist as one with no files in it. Nothing in this process writes under HOME.
  */
 export const HARNESS_HOME = `${RUNTIME_SECRETS}/home`;
-
-/** Check that the Harness process started with its own HOME and that the domain has another one.
- * `env` is `process.env` in the Harness. A HOME set here, after node started, is too late: node
- * read HOME at its start (`module-paths.ts`). So this changes nothing, and throws instead. */
-export function assertHarnessHome(env: NodeJS.ProcessEnv, policy: ChildPolicy): void {
-  if (env.HOME !== HARNESS_HOME) {
-    throw new Error(
-      `the Harness process's HOME is ${env.HOME ?? "not set"}, not ${HARNESS_HOME}: node read it at its start, so ` +
-        "a module that the Agent's code puts under it would run in the Harness. Start the Harness with " +
-        "`effector nocore --harness-env` (ADR-0076)",
-    );
-  }
-  if (policy.env.HOME === undefined || policy.env.HOME === HARNESS_HOME) {
-    throw new Error(`the domain's env has no HOME of its own: it would share ${HARNESS_HOME} (ADR-0076)`);
-  }
-}
-
-/**
- * The container's whole start env, as data (ADR-0076): `effector nocore --harness-env` gives the
- * Harness process only the names that jr2 composed, less each name that loads code from a path
- * (`NODE_OPTIONS`, `LD_*`, `OPENSSL_CONF` …), and puts the whole start env here, base64 of
- * `NAME=value` entries each ended by a NUL byte. The domain's env is made from it, so the image's
- * `ENV` reaches each program of the Agent as it did. No program reads this name.
- */
-export const START_ENV = "JR2_START_ENV";
-
-/**
- * The container's start env: `JR2_START_ENV` decoded, or, in a start without it (a test, a run on
- * a host), `env` itself. It removes `JR2_START_ENV` from `env`, so that nothing passes it on.
- */
-export function takeStartEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  const data = env[START_ENV];
-  delete env[START_ENV];
-  const out: Record<string, string> = {};
-  if (data === undefined) {
-    for (const [name, value] of Object.entries(env)) if (value !== undefined) out[name] = value;
-    return out;
-  }
-  for (const entry of Buffer.from(data, "base64").toString("utf8").split("\0")) {
-    const eq = entry.indexOf("=");
-    if (eq > 0) out[entry.slice(0, eq)] = entry.slice(eq + 1);
-  }
-  return out;
-}
 
 /** The `JR2_*` names that the domain keeps: `jr2-upload-pack` reads `JR2_CUSTODIAN_URL` for a fetch
  * (ADR-0053), and `JR2_CPUS` is the CPU hint that jr2 sets in the container for a program to read,

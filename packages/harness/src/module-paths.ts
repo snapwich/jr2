@@ -6,7 +6,7 @@
 // `bufferutil`). The domain writes its own HOME, so a folder there would run the domain's code in
 // the Harness process, with the control Stand-in in its memory.
 //
-// `effector nocore --harness-env` starts node with HOME=/run/jr2/home and no NODE_PATH, so each
+// The Harness image's `ENV` starts node with HOME=/run/jr2/home and no NODE_PATH, so each
 // entry is under `/run/jr2` or `/opt/jr2`. This check makes that a mechanism: the Harness refuses
 // to run when an entry is anywhere else (`module-paths-guard.ts`, the first import of `main.ts`,
 // and of each child entry of jr2's that runs node, `project-context-main.ts`). One entry is also
@@ -37,7 +37,7 @@ export function globalPathsFault(
   return (
     `node looks for modules in ${outside.join(", ")}, outside ${roots.join(" and ")}: a module that the ` +
     "Agent's code puts there would run in the Harness process. Start the Harness with " +
-    "`effector nocore --harness-env`, which gives node HOME=/run/jr2/home and no NODE_PATH (ADR-0076)"
+    "HOME=/run/jr2/home and no NODE_PATH, as the Harness image's ENV gives them (ADR-0076)"
   );
 }
 
