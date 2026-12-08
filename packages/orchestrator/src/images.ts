@@ -25,8 +25,9 @@ import { byteOrder } from "./content-hash.ts";
 
 /**
  * Every image ref one converge resolved. `harness` is the kit's own (built from a kit checkout, or
- * the published `<kitversion>` tag); `proxy` is the ref of `jr2-proxy`, the Custodian's container
- * that holds the Held secrets (ADR-0059); `sandbox` is the instance's own docker-context builds —
+ * the published `<kitversion>` tag); `proxy` is the ref of the `jr2-proxy` image, which the `proxy`
+ * container of each Custodian runs; that container holds the Held secrets (ADR-0059); `sandbox` is
+ * the instance's own docker-context builds —
  * one `docker build` straight to a content tag, carrying no jr2 layers at all (ADR-0037).
  *
  * A registry REF is deliberately absent from this map and always will be: it is never built,

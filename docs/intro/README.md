@@ -32,8 +32,8 @@ cd instance && npm run seed        # serves repo/ in-cluster at http://seed.intr
 cd instance && npm run preload     # puts the images jr2 up does not build onto the node
 ```
 
-`npm run preload` loads the seed's two images and the Custodian's Envoy (a Pinned image: `jr2 up` names it by digest and
-never delivers it). It also names any image `jr2 up` delivered that the node no longer holds. `npm start` checks the
+`npm run preload` loads the seed's two images and each published Kit image (one with a registry in its ref) that the
+node does not hold. It also names any image `jr2 up` delivered that the node no longer holds. `npm start` checks the
 same list and the seed, and stops on anything missing.
 
 Then start the model with `LLAMA_ARG_OFFLINE=1 npm run llama`. Without `LLAMA_ARG_OFFLINE=1`, `-hf` asks Hugging Face
