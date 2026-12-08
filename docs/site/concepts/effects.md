@@ -17,11 +17,10 @@ Without an Effect, the Machine can only ask an Agent to do the work. Then the Ma
 Effect gives the Machine its own result, and the Machine routes on it.
 
 An Effect also keeps a credential away from the Agent. A `push` uses a push credential, and an `http` call uses an
-[Effect secret](../reference/glossary.md#effect-secret). The Agent never reads either one, except in a Sandbox with
-rootful Docker access, where Workspace code can read what the Sandbox Effector holds (see
-[Secrets and trust](secrets-and-trust.md#docker-access)). jr2 also records each Effect before it starts, so that a
-restart of the [Orchestrator](../reference/glossary.md#orchestrator) does not do the work two times. A plain
-[xstate](https://xstate.js.org) promise has no such record.
+[Effect secret](../reference/glossary.md#effect-secret). The Agent never reads either one: an Effector holds them,
+outside the Sandbox (see [Secrets and trust](secrets-and-trust.md#effect-secrets)). jr2 also records each Effect before
+it starts, so that a restart of the [Orchestrator](../reference/glossary.md#orchestrator) does not do the work two
+times. A plain [xstate](https://xstate.js.org) promise has no such record.
 
 ## An Effect is an actor slot
 
@@ -125,8 +124,8 @@ a credential. The default timeout of an `http` Effect is 30 seconds.
 [Binding](../reference/glossary.md#binding) of its Repo Slot. Its input names the Worktree, `{ worktree }`, and has no
 branch. jr2 reads the branch from the cut of that path, so an Agent that moves `HEAD` does not change what jr2 pushes.
 It uses the push credential of the `git.credentials` entry that the URL matches (see
-[`git.credentials`](../reference/config.md#git-credentials)). The Agent never reads that credential, except with rootful
-Docker access (see [Secrets and trust](secrets-and-trust.md#docker-access)). These options change what a push publishes:
+[`git.credentials`](../reference/config.md#git-credentials)). The Effector of the Workspace's Custodian holds that
+credential, and the Agent never reads it. These options change what a push publishes:
 
 - `pin`: push the commit that the input names, such as a commit that a [Gate](../reference/glossary.md#gate) approved.
   Without `pin`, jr2 pushes the tip of the Agent's branch when the Effect starts.
@@ -146,9 +145,10 @@ upload fails, the push is `rejected`, and jr2 pushes nothing
 ### `worktree`
 
 [`worktree()`](../reference/authoring-surface/worktree.md) cuts a Worktree, or reads the one that a cut made at that
-path. Its outcomes are `ready`, `refused` and `unknown`. It runs in the Harness container, and it is idempotent. Each
-thing that an Agent's word can cause is `refused`, and nothing changes. [Workspaces](workspaces.md) tells what a
-Worktree is, and [Cut a Worktree](../guides/cut-a-worktree.md) tells how to use it.
+path. Its outcomes are `ready`, `refused` and `unknown`. The Harness runs it in the Sandbox, through the guest agent,
+and it is idempotent. Each thing that an Agent's word can cause is `refused`, and nothing changes.
+[Workspaces](workspaces.md) tells what a Worktree is, and [Cut a Worktree](../guides/cut-a-worktree.md) tells how to use
+it.
 
 ### `dispatch`
 
@@ -193,32 +193,35 @@ sets none. [Call an MCP tool from a Machine](../guides/call-an-mcp-tool-from-a-m
 ## Where an Effect runs
 
 You do not choose where an Effect runs. The kind, and what the Effect names, decide it. Each
-[Effector](../reference/glossary.md#effector) is a container that runs jr2's own process, and the Agent cannot run
-commands in it:
+[Effector](../reference/glossary.md#effector) is a container of a [Custodian](../reference/glossary.md#custodian) that
+runs jr2's own program, and no Workspace code runs in it:
 
-| The Effect                              | Where it runs                                                                       |
-| --------------------------------------- | ----------------------------------------------------------------------------------- |
-| A `command` that names no Effect secret | The [Harness](../reference/glossary.md#harness) container of the Sandbox            |
-| A `worktree()`                          | The Harness container of the Sandbox                                                |
-| A `command` that names an Effect secret | The [Sandbox Effector](../reference/glossary.md#sandbox-effector), against a commit |
-| An `http` Effect                        | The [Instance Effector](../reference/glossary.md#instance-effector)                 |
-| An `http` Effect with a Worktree file   | The Sandbox Effector                                                                |
-| A `push`                                | The Sandbox Effector                                                                |
-| A `dispatch` with no `target`           | The Orchestrator, in its own process                                                |
-| A `dispatch` with a `target`            | The Instance Effector                                                               |
-| An `mcp` Effect                         | The Instance Effector                                                               |
+| The Effect                              | Where it runs                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------- |
+| A `command` that names no Effect secret | The Sandbox, beside the Agent's programs                                              |
+| A `worktree()`                          | The Sandbox, through the [Harness](../reference/glossary.md#harness) of its Custodian |
+| A `command` that names an Effect secret | A [Command pod](../reference/glossary.md#command-pod), against a commit               |
+| An `http` Effect                        | The [Instance Effector](../reference/glossary.md#instance-effector)                   |
+| An `http` Effect with a Worktree file   | The Effector of the Workspace's Custodian                                             |
+| A `push`                                | The Effector of the Workspace's Custodian                                             |
+| A `dispatch` with no `target`           | The Orchestrator, in its own process                                                  |
+| A `dispatch` with a `target`            | The Instance Effector                                                                 |
+| An `mcp` Effect                         | The Instance Effector                                                                 |
 
-A `command` that names no Effect secret runs beside the Agent's [Working tools](../reference/glossary.md#working-tools).
-It runs as the Agent's user, with the tools of the [Sandbox Image](../reference/glossary.md#sandbox-image). The Harness
-confines it with Landlock, as it confines the Agent's shell. It has the same
+A `command` that names no Effect secret runs beside the Agent's [Working tools](../reference/glossary.md#working-tools):
+the Harness asks the [guest agent](../reference/glossary.md#guest-agent) of the Sandbox to start it. It runs as the
+Agent's programs run, with the tools of the [Sandbox Image](../reference/glossary.md#sandbox-image). It has the same
 [Stand-ins](../reference/glossary.md#stand-in) as the Agent's shell, and no credential of its own.
 
-A `command` that names an Effect secret in its `env` runs in the Sandbox Effector, a container in which the Agent runs
-nothing. It does not run in the live Worktree. It runs against one commit: the tip of the branch when it starts, or with
-`pin`, the commit that its input names. When the Worktree held changes that the command did not see, its output has
-`dirty: true`. In a Sandbox with rootful [Docker access](../reference/glossary.md#docker-access),
-[Workspace code](../reference/glossary.md#workspace-code) can read the files of the Sandbox Effector (see
-[Secrets and trust](secrets-and-trust.md#docker-access)).
+A `command` that names an Effect secret in its `env` runs in a Command pod: a pod of its own, which the operator makes
+for that one command, behind the Fence of the Workspace's Sandbox. The pod holds the Effect secrets that the command
+names, and no other secret. It does not run in the live Worktree. It runs on a clone of one commit: the tip of the
+branch when it starts, or with `pin`, the commit that its input names. When the Worktree held changes that the command
+did not see, its output has `dirty: true`. Its image is the Sandbox Image, or the image that the `effector` option of
+the `workspace()` names.
+
+The Effector reads the Sandbox only as data, through the guest agent: the value of a ref, a commit, or the bytes of one
+file. It writes nothing into the Sandbox.
 
 A `command`, a `worktree()`, a `push` and an `http` Effect with a file body need a Workspace. Invoke them from the body
 of a [`workspace()`](../reference/authoring-surface/workspace.md). [Architecture](architecture.md) tells what each
@@ -262,15 +265,15 @@ jr2 records its output. After an Orchestrator restart, jr2 reads the record:
 - An Effect that did not start, starts.
 - An Effect that started follows the rule of its kind.
 
-| Kind                                    | After a restart, when the Effect started                                                                                                                     |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A `command` that names no Effect secret | jr2 attaches to it again. When the Harness does not know it, the outcome is `unknown`. It never runs again.                                                  |
-| A `command` that names an Effect secret | jr2 follows it. When the Sandbox Effector lost it, jr2 runs it again against the same commit. With no commit recorded, the outcome is `unknown`.             |
-| A `worktree()`                          | jr2 attaches to it again. When the Harness does not know it, jr2 sends it again: a cut is idempotent.                                                        |
-| A `push`                                | jr2 follows it. When the Sandbox Effector lost it, jr2 pushes the same commit again, and no other commit. With no commit recorded, the outcome is `unknown`. |
-| An `http` Effect                        | jr2 follows it. When no Effector holds it, jr2 sends it again only if it is `idempotent`. Else the outcome is `unknown`.                                     |
-| An `mcp` Effect                         | As an `http` Effect. jr2 does not read the `idempotentHint` of a tool: only your `idempotent` mark counts.                                                   |
-| A `dispatch`                            | jr2 sends the start again, with the same key. The Orchestrator answers with the run that the key started, and it starts no second run.                       |
+| Kind                                    | After a restart, when the Effect started                                                                                                             |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A `command` that names no Effect secret | jr2 attaches to it again. When the Harness does not know it, the outcome is `unknown`. It never runs again.                                          |
+| A `command` that names an Effect secret | jr2 follows it. When the Effector lost it, jr2 runs it again against the same commit. With no commit recorded, the outcome is `unknown`.             |
+| A `worktree()`                          | jr2 attaches to it again. When the Harness does not know it, jr2 sends it again: a cut is idempotent.                                                |
+| A `push`                                | jr2 follows it. When the Effector lost it, jr2 pushes the same commit again, and no other commit. With no commit recorded, the outcome is `unknown`. |
+| An `http` Effect                        | jr2 follows it. When no Effector holds it, jr2 sends it again only if it is `idempotent`. Else the outcome is `unknown`.                             |
+| An `mcp` Effect                         | As an `http` Effect. jr2 does not read the `idempotentHint` of a tool: only your `idempotent` mark counts.                                           |
+| A `dispatch`                            | jr2 sends the start again, with the same key. The Orchestrator answers with the run that the key started, and it starts no second run.               |
 
 A `command` that names no Effect secret runs the code of the Worktree, and that code can spend a Stand-in. Thus jr2 does
 not run it two times. A `push`, and a `command` that names an Effect secret, run against a commit that jr2 records. Thus
@@ -285,8 +288,8 @@ only when a second call is safe: the call has its own idempotency key, or it onl
 When the run leaves the state, the Effect stops:
 
 - jr2 kills the process group of a `command` that names no Effect secret.
-- The Sandbox Effector stops a `command` that names an Effect secret. It sends `SIGTERM`, waits 5 seconds, then sends
-  `SIGKILL`.
+- The Effector stops a `command` that names an Effect secret: the guest agent of its Command pod sends `SIGTERM` to the
+  command's process group, waits 5 seconds, then sends `SIGKILL`.
 - An `http` Effect, an `mcp` Effect and a `push` have no stop. jr2 stops waiting for the output, but the Effector can
   still finish the work.
 - A `dispatch` with `wait` stops its wait. The run that it started continues.

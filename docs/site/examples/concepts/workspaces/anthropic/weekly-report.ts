@@ -46,7 +46,7 @@ const body = jr2Setup({
       model: "anthropic/claude-haiku-5-5",
       instructions: "You edit reports. You make them shorter and correct each number.",
     }),
-    // The Sandbox Effector reads the file from /work and sends it. The Agents never read the secret.
+    // The Effector of the Custodian reads the file from the Sandbox and sends it. The Agents never read the secret.
     upload: http({
       method: "PUT",
       url: "https://files.example.com/reports",

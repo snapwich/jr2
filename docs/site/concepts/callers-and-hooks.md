@@ -176,7 +176,7 @@ it declares the hosts of its posts, and `jr2 up` adds them to the targets of the
 ## Rules
 
 - The first authenticator that claims a credential decides. A credential that it finds bad gets 401.
-- A Sandbox token, a control token and the publish token are not Callers.
+- The key of a Harness or of an Effector, and the publish token, are not Callers.
 - A request without the scope for the Workflow gets 403. A JWT that gets no scope gets 403 on each route that needs a
   scope.
 - `onBehalfOf` is a claim. jr2 checks it only for a Hook, where the signature covers it.
