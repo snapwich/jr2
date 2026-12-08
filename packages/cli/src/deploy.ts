@@ -14,7 +14,6 @@ import {
   callerTokenDigest,
   callerTokenSecret,
   CA_CONFIGMAP,
-  CONVERSATIONS_VOLUME,
   HOOK_DIGESTS_KEY,
   HOOK_DIGESTS_MOUNT,
   HOOK_DIGESTS_SECRET,
@@ -256,24 +255,6 @@ export function hookDigestsObject(
   };
 }
 
-/** The digest of the Instance Harness's trust files, on its pod template (ADR-0020, ADR-0084). */
-export const ANNOTATION_HELD_DIGEST = "jr2.dev/held-digest";
-
-/** The digest of the `jr2-harness` ConfigMap's text (`harnessConfigJson`), on the Instance
- * Harness's pod template: the Harness reads the text once, at start, so an edit to the custom
- * provider, a gateway or an MCP server (ADR-0079) rolls the pod. The text holds no value, so the
- * digest is not keyed. */
-export const ANNOTATION_HARNESS_CONFIG_DIGEST = "jr2.dev/harness-config-digest";
-
-/** How long the Instance Harness pod is given to stop (ADR-0031's drain): on SIGTERM it stops
- * admitting and finishes the Turns it holds, so the grace is a Turn's worst case. `jr2 up` waits
- * out a rollout that long, and no longer. */
-export const INSTANCE_HARNESS_DRAIN_SECONDS = 600;
-
-/** The Instance Harness's conversations volume (ADR-0031): the StatefulSet's one claim, and the
- * PVC ordinal 0 gets from it — `<claim>-<statefulset>-<ordinal>`. */
-export const INSTANCE_HARNESS_PVC = `${CONVERSATIONS_VOLUME}-${INSTANCE_HARNESS_SERVICE}-0`;
-
 /** The operator's install location — per-cluster, shared by every instance (ADR-0019). */
 export const OPERATOR_NAMESPACE = "jr2-system";
 export const OPERATOR_DEPLOYMENT = "jr2-controller-manager";
@@ -464,9 +445,6 @@ export type HeldObjects = {
   /** Every Custodian the walk found, each with what it holds. */
   pods: HeldPodObjects[];
 };
-
-/** Does any pod hold a secret? */
-export const holdsAny = (held: HeldObjects): boolean => held.pods.some((p) => p.secrets.length > 0);
 
 /** What `jr2 up` does with the state volume claim (ADR-0065): the size to apply and the one line
  * that says what changed, or the refusal's text. */
@@ -1018,10 +996,6 @@ export function instanceSecretDigest(secretData: Record<string, string>): string
   }
   return mac.digest("base64url");
 }
-
-/** The Instance Custodian's pod template digest of its Effector (ADR-0068): an HMAC over every secret input of the
- * Effector, so an edit to one rolls the pod. */
-export const ANNOTATION_EFFECTOR_DIGEST = "jr2.dev/effector-digest";
 
 /** How much more than the longest Effect timeout a stopping replica is given: room for the
  * Orchestrator's next poll to read the outcome it finished. */

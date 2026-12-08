@@ -17,7 +17,6 @@
 //
 // Pure, so that each fact and each refusal is tested with no cluster.
 
-import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import {
   assemblyWorkspaceId,
@@ -763,9 +762,6 @@ export function containerSecretObject(opts: {
     data: Object.fromEntries(Object.entries(opts.secret.data).map(([k, v]) => [k, Buffer.from(v).toString("base64")])),
   };
 }
-
-/** A digest of a text, short: for a label or an annotation that must change when the text does. */
-export const shortDigest = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 // --- the cluster's ranges (ADR-0084) -----------------------------------------------------------------
 
