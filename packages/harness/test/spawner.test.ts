@@ -225,20 +225,3 @@ test("an answer of the right shape is taken", async () => {
   assert.equal((await spawner.read("/x")).toString(), "hello");
   spawner.close();
 });
-
-test("/dev/shm is emptied in the domain: a link there to a denied folder empties nothing in it (ADR-0076)", async () => {
-  const { clearShmInDomain } = await import("../src/memory-guard.ts");
-  const { mkdirSync, readdirSync, symlinkSync } = await import("node:fs");
-  const denied = deniedDir("shm-denied-");
-  writeFileSync(join(denied, "record.json"), "a conversation");
-  const domain = testChildren({ deny: [denied] });
-  const shm = mkdtempSync(join(tmpdir(), "jr2-shm-"));
-  mkdirSync(join(shm, "sem.d"));
-  writeFileSync(join(shm, "sem.d", "x"), "x");
-  writeFileSync(join(shm, "y"), "y");
-  symlinkSync(denied, join(shm, "to-denied"));
-  await clearShmInDomain(domain, shm);
-  assert.deepEqual(readdirSync(shm), []);
-  assert.equal(readFileSync(join(denied, "record.json"), "utf8"), "a conversation");
-  domain.spawner.close();
-});

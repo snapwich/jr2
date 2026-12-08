@@ -30,7 +30,7 @@ import { menuToolName } from "../src/menu-tools.ts";
 import { admissionFault, modelsFor } from "../src/provider.ts";
 import type { AgentDefinition, HarnessSpec } from "../src/spec.ts";
 import { runSubmissionFor } from "../src/turn.ts";
-import { MemoryGuard } from "../src/memory-guard.ts";
+import { formatBytes, KillBoard } from "../src/kill-board.ts";
 import type { HistoryView, MemoryKillsResponse, Notice, Settlement, StreamEvent } from "../src/wire.ts";
 import { startAnthropicGateway, type AnthropicGateway } from "./support/anthropic-gateway.ts";
 import { GUEST_MODE, apartChildren, deniedDir, testChildren, type Apart } from "./support/children.ts";
@@ -124,8 +124,8 @@ let retryApp: Hono;
 /** The same composition waiting the shipped bound for the Orchestrator's sweep (ADR-0024), so a test
  * can send the sweep after the Harness ended the run itself. */
 let sweptApp: Hono;
-/** The same composition with a memory guard that fires as a `bash` call starts (ADR-0061): a
- * scripted cgroup and recorded effects, so nothing is really killed. */
+/** The same composition with a board of memory kills on which a kill of the guard lands as a `bash`
+ * call starts (ADR-0061): what the guest agent's guard sends, so nothing is really killed. */
 let guardedApp: Hono;
 /** The same composition with a work root of its own (ADR-0075), so a Frame's cwd in
  * `<contextWork>/<slot>/<folder>` is a Repo Slot's Worktree and gets its project context (ADR-0062).
@@ -136,18 +136,13 @@ let failingContextApp: Hono;
 let contextWork: string;
 let contextHeld: string;
 const contextLog: string[] = [];
-const firing = { on: false };
-const firingGuard = new MemoryGuard(
-  { limit: () => 2 * 1024 ** 3, usage: () => (firing.on ? 1.95 * 1024 ** 3 : 100 * 1024 ** 2) },
-  { killAgentProcesses: () => 1, clearShm: () => {}, log: () => {} },
-);
+const firingGuard = new KillBoard();
 {
+  // As the guest agent's guard does when a Sandbox passes its limit: one kill with its peak.
   const watch = firingGuard.watch.bind(firingGuard);
   firingGuard.watch = (owner) => {
     const watched = watch(owner);
-    firing.on = true;
-    firingGuard.check();
-    firing.on = false;
+    firingGuard.announce({ peak: formatBytes(1.95 * 1024 ** 3), limit: formatBytes(2 * 1024 ** 3) }, () => {});
     return watched;
   };
 }
@@ -199,7 +194,7 @@ before(async () => {
     identicalCallLimit?: number;
     keepRecentTokens?: number;
     retries?: "harness";
-    guard?: MemoryGuard;
+    guard?: KillBoard;
     sweepWaitMs?: number;
     children?: ChildPolicy;
     projectContext?: { workRoot?: string; entry?: string; log?: (line: string) => void };

@@ -1,10 +1,8 @@
 // Where a memory kill meets the conversations (ADR-0061, ADR-0062): the running `bash` calls that
 // hear its verdict, the listeners that put it on the streams and in the pod's list, and the tellers
-// that hear when a call returned the verdict to its model. Two sources announce kills here: the
-// Harness's own guard (`memory-guard.ts`, the confined child and the Instance Harness), and the
-// guest agent's guard, whose kills come on its connection as events (`guest-kills.ts`, ADR-0084).
-// The notice path to the Agent is the same for both. This module reads no file and starts no
-// process.
+// that hear when a call returned the verdict to its model. The guest agent's guard announces the
+// kills here: they come on its connection as events (`guest-kills.ts`, ADR-0084). This module reads
+// no file and starts no process.
 
 import type { KillCause } from "./wire.ts";
 

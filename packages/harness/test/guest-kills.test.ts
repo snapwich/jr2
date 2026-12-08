@@ -1,6 +1,6 @@
 // The guest agent's memory kills, as the Harness hears them (ADR-0061, ADR-0084): each event is data
 // of the Sandbox, so its shape is checked, its numbers bounded, its rate bounded, and nothing in it
-// throws. A good kill goes on the path of a kill of the Harness's own guard: the running `bash`
+// throws. A good kill goes on the board (`KillBoard`): to the running `bash`
 // calls, the streams, and the pod's list, which is the Harness's own file.
 
 import { test } from "node:test";

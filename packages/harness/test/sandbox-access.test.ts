@@ -33,8 +33,6 @@ const ALLOWED: Readonly<Record<string, string>> = {
   "spawner.ts": "waits for step 2b: the confined child (`effector confine … -- effector spawner`), a local process",
   "children.ts":
     "waits for step 2b: the confined child's rules and probe (`harnessRules`, `probeLandlock`, `ownReal`); the rest is the Harness's own files (Stand-ins, output folder, the Instance Harness's Frame check)",
-  "memory-guard.ts":
-    "waits for step 2b: the guard of the confined child and of the Instance Harness, each in its own container; with a guest agent the guest agent guards the Sandbox's cgroup (Go, ADR-0061) and this module is not used",
   // What must move into the guest agent, or to the Harness's side.
   "project-context.ts":
     "waits for step 2b: the confined child's path alone, the user-context mount checks (stat, mountinfo, lstat); with a guest agent the Harness reads the project context through the guest agent (project-context-guest.ts, ADR-0062)",

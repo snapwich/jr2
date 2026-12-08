@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, createDeflate } from "node:zlib";
 import type { EngineTool } from "../src/engine.ts";
-import type { GuardOwner, GuardWatch } from "../src/memory-guard.ts";
+import type { GuardOwner, GuardWatch } from "../src/kill-board.ts";
 import { workingToolsFor } from "../src/working-tools.ts";
 import { useOutputDir } from "../src/children.ts";
 import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
