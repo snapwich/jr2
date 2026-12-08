@@ -88,7 +88,7 @@ export type BuildPort = {
    * platform, from the registry, and the lines of all of them are given, as {@link imageUser} reads
    * the USER. The converge reads it for {@link gitConfigWarnings}. */
   imageEnv(image: string, platforms: readonly string[]): Promise<string[]>;
-  /** What a Sandbox Effector's image holds for a push (ADR-0068): which of `paths` it has,
+  /** What the image of a Workspace's Effector holds for a push (ADR-0068): which of `paths` it has,
    * links followed, and its `/etc/passwd` (`""` when it has none). Read off a container created and
    * never started, so nothing of the image runs. A multi-platform build is read for its first
    * platform: the files a push needs do not differ by architecture. */

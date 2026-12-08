@@ -17,7 +17,6 @@
 //
 // Pure, so that each fact and each refusal is tested with no cluster.
 
-import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import {
   assemblyWorkspaceId,
@@ -187,7 +186,7 @@ export type ConvergedInput = {
   config: JR2Config;
   walk: PlacementWalk;
   sizes: readonly WalkedSize[];
-  /** Where each secret goes (`secretPlacementsOf`): each Harness pod's names, and each Effector's plan. */
+  /** Where each secret goes (`secretPlacementsOf`): each Custodian's names, and each Effector's plan. */
   placements: Pick<SecretPlacements, "sandbox" | "held">;
   /** The Held secrets, normalized (`heldSecretsOf`): each one's binding, and the literal values by name. */
   heldManifest: HeldManifest;
@@ -406,15 +405,14 @@ function effectorFiles(plan: SandboxEffectorPlan | undefined, key: string): Secr
     );
   };
   for (const s of plan.secrets) add(s.name, s.source);
-  // A secret of a file-body `http` that the old design held in the Custodian toward the Effect's
-  // target: the Effector is a container of the Custodian now, and calls the target itself, so it
-  // holds the value (ADR-0068).
+  // A secret of a file-body `http`: the Effector, a container of the Custodian, calls the Effect's
+  // target itself, so it holds the value (ADR-0068).
   for (const c of plan.custodian) add(c.name, c.binding.source);
   return out;
 }
 
 /**
- * The part of one Harness pod's `proxy` (ADR-0059): its Held secrets, by name and binding, the
+ * The part of one Custodian's `proxy` (ADR-0059): its Held secrets, by name and binding, the
  * Harness's targets (each model provider of its Agents, `model-<id>`, and each remote MCP server,
  * `mcp-<name>`), the names whose Stand-ins the Harness holds, and the Secret of the literal values.
  * For a Workspace's pod and for the Instance Custodian (`instance`) alike.
@@ -763,9 +761,6 @@ export function containerSecretObject(opts: {
     data: Object.fromEntries(Object.entries(opts.secret.data).map(([k, v]) => [k, Buffer.from(v).toString("base64")])),
   };
 }
-
-/** A digest of a text, short: for a label or an annotation that must change when the text does. */
-export const shortDigest = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 // --- the cluster's ranges (ADR-0084) -----------------------------------------------------------------
 

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, readlink, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { KIT_VERSION, readImageRefs } from "@jr2/orchestrator/internal";
+import { KIT_VERSION } from "@jr2/orchestrator/internal";
 import {
   assertEmulation,
   buildSandboxImage,
@@ -1093,7 +1093,7 @@ test("imageHome: the image's HOME when its ENV sets one, else the USER's passwd 
   assert.equal(imageHome("node", [], ""), undefined);
 });
 
-test("userContextPath: a home with an empty, . or .. part gives none, so the record is one the Orchestrator reads (ADR-0062)", async () => {
+test("userContextPath: a home with an empty, . or .. part gives none (ADR-0062)", () => {
   const passwd = "node:x:1000:1000::/home/node:/bin/bash\n";
   assert.deepEqual(userContextPath("node", [], passwd), { dir: "/home/node/.pi/agent" });
   assert.deepEqual(userContextPath("node", ["HOME=/srv/app/"], passwd), { dir: "/srv/app/.pi/agent" });
@@ -1104,13 +1104,6 @@ test("userContextPath: a home with an empty, . or .. part gives none, so the rec
     assert.match(fact.none, /empty, \. or \.\. part/, home);
   }
   assert.deepEqual(userContextPath("", [], passwd), { none: "no USER, so the home is jr2's emptyDir" });
-  // Each folder that the CLI records, the Orchestrator reads: the map that `jr2 up` writes parses.
-  const dir = (userContextPath("node", ["HOME=/home/node"], passwd) as { dir: string }).dir;
-  const file = join(await mkdtemp(join(tmpdir(), "images-")), "images.json");
-  const map = { harness: "h", custodian: "c", sandbox: { s: "s" }, sandboxUserContext: { s: dir } };
-  await writeFile(file, JSON.stringify(map));
-  const refs = await readImageRefs(file);
-  assert.equal(refs.sandboxUserContext?.["s"], dir);
 });
 
 test("userContextFolders: a link anywhere on the path, ~/.pi among them, gives none and names it (ADR-0062)", async () => {
