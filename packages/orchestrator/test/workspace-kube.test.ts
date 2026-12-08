@@ -509,6 +509,38 @@ test("Lost: the provision fails, and Continuity says which pod, its reason and i
   }
 });
 
+test("lossVerdict waits a bounded time for the operator's Lost verdict, and answers at once for a name that the watch does not hold (ADR-0021)", async () => {
+  const { api, port } = cluster();
+  try {
+    await placed(api, port);
+    await port.provision(NAME);
+    assert.equal(await port.lossVerdict!(NAME, 30), undefined, "no verdict in the bound");
+    const started = Date.now();
+    assert.equal(await port.lossVerdict!("ws-unknown", 10_000), undefined);
+    assert.ok(Date.now() - started < 1_000, "a name that the watch does not hold is not waited for");
+    const verdict = port.lossVerdict!(NAME, 10_000);
+    api.setStatus("workspaces", NAME, {
+      ...readyStatus(),
+      phase: "Lost",
+      lost: {
+        pod: "custodian",
+        name: "jr2-custodian-x",
+        uid: "uid-c",
+        reason: "Evicted",
+        message: 'Usage of EmptyDir volume "harness-tmp" exceeds the limit "1Gi". ',
+        at: "2026-12-05T10:00:00Z",
+      },
+    });
+    assert.deepEqual(await verdict, {
+      reason: "Evicted",
+      message: 'the custodian pod jr2-custodian-x: Usage of EmptyDir volume "harness-tmp" exceeds the limit "1Gi". ',
+    });
+    assert.equal((await port.lossVerdict!(NAME, 10_000))?.reason, "Evicted", "a verdict there now answers at once");
+  } finally {
+    port.stop();
+  }
+});
+
 test("a restart of the harness container with its last end reaches harnessRestarts; a memory kill of the Sandbox's container is memoryFault's (ADR-0021, ADR-0061)", async () => {
   const { api, port } = cluster();
   try {

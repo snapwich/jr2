@@ -288,7 +288,8 @@ Then(
     assert.equal(lost.name, pod, JSON.stringify(lost));
     assert.equal(lost.uid, uid, `the verdict names the pod that was recorded: ${JSON.stringify(lost)}`);
     assert.equal(lost.reason, "Evicted", JSON.stringify(lost));
-    // The kubelet's own words for an emptyDir past its sizeLimit, as the pod's status message holds them.
+    // The kubelet's own words for an emptyDir past its sizeLimit: the pod's status message, or the message of the
+    // kubelet's Evicted Event of the pod when the pod ended with no reason of its own (ADR-0021).
     assert.match(
       lost.message,
       /^Usage of EmptyDir volume "harness-tmp" exceeds the limit "1Gi"\.?/,

@@ -44,6 +44,16 @@ import (
 // keyReadBudget bounds the read of the three answers of one Custodian pod.
 const keyReadBudget = 5 * time.Second
 
+// EvictedEventWait bounds how long the operator waits for the kubelet's Evicted Event of a pod of
+// the pair that ended with no reason of its own, from the time that its last container ended
+// (ADR-0021). The kubelet writes the Event before it kills the pod, but the write goes through its
+// event broadcaster, so the Event can come after the pod's phase (on the `@kind` tier it came 2 s
+// before the pod ended). It must be shorter than the Orchestrator's hold of a Turn's fault for the
+// verdict (LOSS_VERDICT_MS, 20 s, in packages/orchestrator/src/actor.ts), less the 2 s between two
+// reads: else the fault of a Turn goes on before the verdict, and the body does not get
+// `workspace.lost`.
+const EvictedEventWait = 10 * time.Second
+
 // Finalizer holds the delete of a Workspace object until its pods are gone, because a retry can
 // take the name of a pod that is still going away (ADR-0021).
 const Finalizer = "jr2.dev/pair"
@@ -77,6 +87,8 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create
+// The kubelet's Evicted Event of a pod of a pair, read past the cache by the pod's UID (ADR-0021).
+// +kubebuilder:rbac:groups="",resources=events,verbs=list
 // The ConfigMaps are read by name past the cache, so the operator needs no list and no watch of
 // each ConfigMap of the cluster: the converged ConfigMaps, and the pair's own config of `proxy`.
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create
@@ -710,12 +722,103 @@ func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Wo
 		pending(obj, "the Custodian pod %s is made", name)
 		return nil, ctrl.Result{Requeue: true}, nil
 	}
-	if lost := ws.Judge(ws.RoleCustodian, name, cs.Pod.UID, pod, cs.Pod, r.now()); lost != nil {
-		lose(obj, lost)
-		return nil, ctrl.Result{}, nil
+	if ended, wait := r.judge(ctx, obj, ws.RoleCustodian, name, cs.Pod.UID, pod, cs.Pod); ended {
+		return nil, ctrl.Result{RequeueAfter: wait}, nil
 	}
 	cs.Pod = ws.CopyPod(pod)
 	return pod, ctrl.Result{}, nil
+}
+
+// judge writes the verdict on one recorded pod of the pair (ws.Judge, ADR-0021). ended is true when
+// the pod is not the live pod that was recorded: then the verdict is written, or, while wait is
+// above 0, the operator waits for the kubelet's Evicted Event of the pod (evictedWords) and writes
+// nothing yet.
+func (r *WorkspaceReconciler) judge(ctx context.Context, obj *jr2v1alpha1.Workspace, role, name, uid string, pod *corev1.Pod, last *jr2v1alpha1.PodState) (ended bool, wait time.Duration) {
+	lost := ws.Judge(role, name, uid, pod, last, r.now())
+	if lost == nil {
+		return false, 0
+	}
+	if wait := r.evictedWords(ctx, pod, lost); wait > 0 {
+		return true, wait
+	}
+	lose(obj, lost)
+	return true, 0
+}
+
+// evictedWords gives the verdict on a pod that ended in place with no reason of its own the reason
+// and the words of the kubelet's Evicted Event of that pod, found by the pod's UID (ADR-0021). On
+// Kubernetes 1.36 a pod that the kubelet evicts, and whose containers all exit 0 on SIGTERM, ends
+// Succeeded with no reason and no message: the Event is the one record of the kubelet's words.
+//
+// The Event can come after the pod's phase, so the operator waits for it until EvictedEventWait
+// after the pod's last container ended: the answer is then the time to the next read, and the
+// verdict is not written. After that time with no Event, the verdict is the pod's phase
+// (`PodSucceeded` or `PodFailed`) with words that say that no Event came. A failed read of the
+// Events is the same as no Event: it must not hold the verdict past the bound.
+func (r *WorkspaceReconciler) evictedWords(ctx context.Context, pod *corev1.Pod, lost *jr2v1alpha1.LostState) time.Duration {
+	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Reason != "" ||
+		(pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed) {
+		return 0
+	}
+	var events corev1.EventList
+	err := r.APIReader.List(ctx, &events, client.InNamespace(pod.Namespace),
+		client.MatchingFields{"involvedObject.uid": string(pod.UID), "reason": "Evicted"})
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "reading the Evicted Event of a pod that ended", "pod", pod.Name)
+	}
+	var found *corev1.Event
+	for i := range events.Items {
+		ev := &events.Items[i]
+		if ev.InvolvedObject.UID != pod.UID || ev.Reason != "Evicted" {
+			continue
+		}
+		if found == nil || eventTime(ev).After(eventTime(found)) {
+			found = ev
+		}
+	}
+	if found != nil {
+		lost.Reason = ws.Bound(found.Reason)
+		lost.Message = ws.Bound(found.Message)
+		return 0
+	}
+	if left := endedAt(pod).Add(EvictedEventWait).Sub(r.now().Time); !endedAt(pod).IsZero() && left > 0 {
+		return min(left, 2*time.Second)
+	}
+	lost.Message = ws.Bound(fmt.Sprintf("the %s pod %s ended %s with no reason of its own, and no Evicted Event of it came in %s",
+		lost.Pod, pod.Name, pod.Status.Phase, EvictedEventWait))
+	return 0
+}
+
+// eventTime is when an Event was last seen.
+func eventTime(ev *corev1.Event) time.Time {
+	switch {
+	case !ev.LastTimestamp.IsZero():
+		return ev.LastTimestamp.Time
+	case !ev.EventTime.IsZero():
+		return ev.EventTime.Time
+	}
+	return ev.CreationTimestamp.Time
+}
+
+// endedAt is when the last container of a pod that ended stopped, else when its Ready condition
+// last changed. Zero when the pod holds neither.
+func endedAt(pod *corev1.Pod) time.Time {
+	var at time.Time
+	for _, list := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for _, cs := range list {
+			if t := cs.State.Terminated; t != nil && t.FinishedAt.After(at) {
+				at = t.FinishedAt.Time
+			}
+		}
+	}
+	if at.IsZero() {
+		for _, c := range pod.Status.Conditions {
+			if c.Type == corev1.PodReady {
+				at = c.LastTransitionTime.Time
+			}
+		}
+	}
+	return at
 }
 
 // errStaleRead stops a pass whose read of the Workspace object is older than the object's live
@@ -859,9 +962,8 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 	if pod != nil && string(pod.UID) == recorded && !ownedBySandbox(pod, cr) {
 		pod = nil // Not the CR's pod: it cannot have the recorded UID; judged as gone.
 	}
-	if lost := ws.Judge(ws.RoleSandbox, obj.Name, recorded, pod, ss.Pod, r.now()); lost != nil {
-		lose(obj, lost)
-		return ctrl.Result{}, nil
+	if ended, wait := r.judge(ctx, obj, ws.RoleSandbox, obj.Name, recorded, pod, ss.Pod); ended {
+		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 	ss.Pod = ws.CopyPod(pod)
 	pairPhase(obj)

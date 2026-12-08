@@ -785,6 +785,24 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       }).catch(() => undefined);
     },
 
+    async lossVerdict(name, withinMs) {
+      const w = workspaces();
+      if (!w.isSynced || w.get(name) === undefined) return undefined;
+      const judge = (view: WorkspaceView | undefined): SandboxLoss | undefined => {
+        const seen = continuityOf(name, view);
+        // Gone is the lease's loss too: `workspace.lost` with the reason `Deleted`.
+        return seen.present
+          ? seen.lost
+          : { reason: "Deleted", message: `the Workspace object "${name}" is gone (ADR-0021)` };
+      };
+      const now = judge(w.get(name));
+      if (now !== undefined) return now;
+      return waitFor<SandboxLoss>(name, judge, {
+        at: Date.now() + withinMs,
+        expire: () => new Error("no verdict"),
+      }).catch(() => undefined);
+    },
+
     async destroy(name) {
       pinned.delete(name);
       memoryLimits.delete(name);

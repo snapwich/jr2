@@ -440,6 +440,15 @@ export interface SandboxPort {
    * lost — never an optional method (ADR-0021).
    */
   memoryFault(name: string, since: Date): Promise<MemoryKill | undefined>;
+  /**
+   * Wait for the operator's verdict that this Workspace is lost (ADR-0021): its object gone, or
+   * `Lost` with the pod, its reason and its words. Resolves the loss as `workspace.lost` carries
+   * it, or undefined when no verdict came in `withinMs`, and at once with undefined for a name that
+   * the watch does not hold. Never rejects. Asked when a Turn's fault can be the loss of the
+   * Workspace's pods: the Harness settles the Turn before its pod ends, so the fault comes before
+   * the verdict. Optional: a backend with no operator has no verdict to wait for.
+   */
+  lossVerdict?(name: string, withinMs: number): Promise<SandboxLoss | undefined>;
   /** Delete the Sandbox CR. Absent is success. */
   destroy(name: string): Promise<void>;
   /** How often to renew. Must be well inside the end that a renewal sets, since a lapsed Lease is

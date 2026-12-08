@@ -434,6 +434,20 @@ const MEMORY_KILLS_READ_MS = 5_000;
  * taken as "held" — unknown is never loss, but a container that is starting is not unknown yet. */
 const HOLDS_READ_MS = 30_000;
 
+/** How long a Turn's fault that can be the loss of its Workspace's pods waits for the operator's
+ * verdict (ADR-0021). The Harness settles the Turn as its pod ends, so the fault comes before the
+ * verdict: 0.28 s and 0.38 s before it when the kubelet evicted a Custodian pod on the `@kind`
+ * tier (2026-12-08). The bound must be longer than the operator's longest wait for a verdict: for a
+ * pod that ended with no reason of its own, it waits for the kubelet's Evicted Event until 10 s
+ * after the pod's last container ended (`EvictedEventWait` in the operator), and reads again each
+ * 2 s. 20 s is that wait, plus its read, plus a margin for the watch. A model error settles as a
+ * cut stream does, so it waits this long in vain. */
+const LOSS_VERDICT_MS = 20_000;
+
+/** How long, after a Lost verdict, the actor waits for the wrapper's `workspace.lost` to stop it
+ * before it faults: the lease delivers the loss on the same watch event, so the stop is at once. */
+const LOSS_STOP_MS = 1_000;
+
 /** A `killMark` for a list that was empty: every kill read after it is the Turn's. Kill ids start
  * `k-`, so it is never one. */
 export const NO_KILLS = "none";
@@ -487,6 +501,12 @@ export type AgentRunOptions = {
    * seam for tests, never an author dial.
    */
   holdsReadMs?: number;
+  /**
+   * How long a Turn's fault that can be the loss of its Workspace's pods waits for the operator's
+   * verdict before it goes to the Machine (ADR-0021). Default 20 s; a seam for tests, never an
+   * author dial.
+   */
+  lossVerdictMs?: number;
 };
 
 /**
@@ -553,6 +573,42 @@ const errorMessage = (err: unknown): string => (err instanceof Error ? err.messa
  */
 function isLostConversation(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { lost?: unknown }).lost === true;
+}
+
+/**
+ * Whether a Turn's fault is one that the end of its Workspace's pods gives (ADR-0021), so that it
+ * waits for the operator's verdict. Read STRUCTURALLY, as {@link isLostConversation} is. Three
+ * faults are: the Harness no longer holds the conversation (404); the connection failed, so no
+ * answer came (an error with a transport `code` under it); a Submission settled `failed` with no
+ * cause of the Harness's own, as the cut of its model stream gives when the pod ends
+ * (`terminated`). A model error settles the same way, so it waits too. Each other fault does not
+ * wait: an answer with a status from the Harness, a refused key or stream read (its pod is live), a
+ * Runaway, a provider limit, a restart, an aborted Submission, and an error of this process.
+ */
+function canBeLossOfPods(err: unknown): boolean {
+  if (isLostConversation(err)) return true;
+  if (typeof err !== "object" || err === null) return false;
+  const settlement = (err as { settlement?: { outcome?: unknown; error?: { type?: unknown } } }).settlement;
+  if (settlement !== undefined) {
+    const type = settlement.error?.type;
+    return (
+      settlement.outcome === "failed" &&
+      type !== SUBMISSION_RUNAWAY &&
+      type !== SUBMISSION_HARNESS_RESTARTED &&
+      providerLimitReason(err) === undefined
+    );
+  }
+  return hasTransportCode(err);
+}
+
+/** Whether an error, or one under it (`cause`, an `AggregateError`'s `errors`), has a transport
+ * `code` (`ECONNRESET`, `UND_ERR_SOCKET`): `fetch` puts the socket's error there. */
+function hasTransportCode(err: unknown, depth = 0): boolean {
+  if (depth > 4 || typeof err !== "object" || err === null) return false;
+  const { code, cause, errors } = err as { code?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof code === "string") return true;
+  if (Array.isArray(errors) && errors.some((nested) => hasTransportCode(nested, depth + 1))) return true;
+  return hasTransportCode(cause, depth + 1);
 }
 
 /** An admission for a kept conversation that the Harness refused: it keeps none (ADR-0062). Read
@@ -663,6 +719,7 @@ export function agentActorWith(
   const runawayBudget = options.runawayBudget ?? 1;
   const memoryKillsReadMs = options.memoryKillsReadMs ?? MEMORY_KILLS_READ_MS;
   const holdsReadMs = options.holdsReadMs ?? HOLDS_READ_MS;
+  const lossVerdictMs = options.lossVerdictMs ?? LOSS_VERDICT_MS;
   // Typed as the union so BOTH shapes typecheck on an invoke: jr2Setup machines write
   // AgentTurnInput (and the config wrapper finalizes it before the actor ever runs); plain
   // setup() machines must pass the finalized shape themselves — checked loudly below.
@@ -1424,6 +1481,21 @@ export function agentActorWith(
         if (sub === undefined) finish();
       });
 
+    // Resolves once this actor stops, or after `ms`. Its own disposer, so `abandon` ends the wait.
+    const untilStopped = (ms: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (stopped) return resolve();
+        const finish = (): void => {
+          clearTimeout(timer);
+          const at = disposers.indexOf(finish);
+          if (at >= 0) disposers.splice(at, 1);
+          resolve();
+        };
+        const timer = setTimeout(finish, ms);
+        timer.unref?.();
+        disposers.push(finish);
+      });
+
     // The Harness keeps no such conversation (ADR-0062): it lost it while the Turn waited, and a
     // `kept` admission found none. Nothing of the Turn is left there, so the Turn is admitted as a
     // Turn on a new conversation: every notice in scope, `include` whatever the scope leaves out,
@@ -1769,6 +1841,33 @@ export function agentActorWith(
             : isLostConversation(err) || restartSettled !== undefined;
         const kill = lostHarness && sandbox !== undefined ? await memoryFault(sandbox) : undefined;
         if (stopped) return;
+        // The loss of the Workspace's pods (ADR-0021): the kubelet evicts the Custodian pod, or the
+        // Sandbox pod, its node goes. The Harness settles the Turn as its pod ends, so this fault
+        // comes before the operator's verdict, and a fault that went on now would end the body
+        // before the verdict could reach it as `workspace.lost`. So a fault that can be that loss
+        // waits a bounded time for the verdict. A Lost verdict is the wrapper's to tell: its lease
+        // sends `workspace.lost` on the same watch event, and the body's route stops this Turn. A
+        // fault that cannot be the loss does not wait: the Turn is on the Instance Harness, the
+        // Harness restarted in a live pod, the kernel killed the Sandbox's container in a live pod,
+        // or the fault is not one that a pod's end gives (`canBeLossOfPods`).
+        const workspaceName = sandbox !== INSTANCE_HARNESS_SERVICE ? sandbox : undefined;
+        const canBeLoss =
+          restarted === undefined && restartSettled === undefined && kill === undefined && canBeLossOfPods(err);
+        let lossWords = "";
+        if (canBeLoss && workspaceName !== undefined && binding.sandbox?.lossVerdict) {
+          const asked = Date.now();
+          const loss = await binding.sandbox.lossVerdict(workspaceName, lossVerdictMs).catch(() => undefined);
+          console.error(
+            `workspace ${workspaceName}: a Turn's fault waited ${Date.now() - asked} ms for the operator's verdict: ` +
+              (loss === undefined ? "none" : `${loss.reason}: ${loss.message}`),
+          );
+          if (stopped) return;
+          if (loss !== undefined) {
+            await untilStopped(LOSS_STOP_MS);
+            if (stopped) return;
+            lossWords = `\n  the Workspace is lost: ${loss.reason}: ${loss.message}`;
+          }
+        }
         if (kill !== undefined && noticeWorkspace !== undefined) {
           // The kill cut this Turn (D4 rule 2): its Agent's next Turn retries the work, and hears it.
           binding.raiseNotice?.(
@@ -1780,7 +1879,7 @@ export function agentActorWith(
           );
         }
         // A restart the Harness came back from keeps the conversation (ADR-0031); a 404 does not.
-        fault(kill !== undefined ? `${kill.reason}\n  ${message}` : message, {
+        fault(kill !== undefined ? `${kill.reason}\n  ${message}` : `${message}${lossWords}`, {
           conversationKept: restarted !== undefined || restartSettled !== undefined,
         });
       }
