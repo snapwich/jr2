@@ -387,8 +387,8 @@ export type EchoRequest = { events: EchoEvent[] };
 // the same paths.
 
 /** One Repo Slot to attach. The Orchestrator resolves the Repo's `identity` and cache `key`
- * (repo-identity.ts); the Harness checks that the key is a plain name and reads it no more. `url` is
- * the Binding's own spelling, which the attach clones over the Sandbox's network (ADR-0051);
+ * (repo-identity.ts); the Harness checks that the key is a plain name and does not use it for other
+ * things. `url` is the Binding's own spelling, which the attach clones over the Sandbox's network (ADR-0051);
  * `ref` is the base that `default/` stays on and a new branch starts from, omitted for the Repo's
  * default branch. */
 export type AttachSlot = {

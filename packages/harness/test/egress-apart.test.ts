@@ -244,13 +244,21 @@ test("the guest agent sets the default ACL on the slot's folder, so a file made 
   assert.ok(!seen.some(({ argv }) => argv[0] === "setfacl"), "no setfacl of the image");
 });
 
-test("the attach gets the base's large files through the cache before the checkout", async () => {
-  const res = await attach()({
+test("the attach gets the base's large files through the cache before the checkout, and a second attach asks for none", async () => {
+  const req = {
     slots: [{ slot: "media", url: "https://example.test/media.git", identity: "example.test/media", key: "k-m" }],
-  });
+  };
+  const lfsFetches = () => seen.filter(({ argv }) => argv[0] === GIT_LFS && argv[1] === "fetch").length;
+  const before = lfsFetches();
+  const res = await attach()(req);
   assert.equal(res.bases.media, "main");
   const text = await inGuest(["cat", join(a.work, "media", "default", "asset.dat")]);
   assert.match(text, /^the large file of media/, "smudged, not the pointer");
+  const asked = lfsFetches();
+  assert.equal(asked, before + 1, "the first attach asks the cache one time");
+  // The base is placed: the second attach finds it and asks for no large file.
+  assert.deepEqual((await attach()(req)).bases, { media: "main" });
+  assert.equal(lfsFetches(), asked, "the second attach asks for no large file");
 });
 
 test("an attach whose base names a large file that the cache cannot get fails, naming the file", async () => {

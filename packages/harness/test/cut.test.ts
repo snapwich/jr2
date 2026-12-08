@@ -20,6 +20,7 @@ import { test, type TestContext } from "node:test";
 import { createHash } from "node:crypto";
 import {
   BRANCH_NAME,
+  CUT_LFS_MARGIN_MS,
   cut as cutWith,
   cutEnv,
   pathFault,
@@ -92,6 +93,7 @@ function lfsStub(dir: string) {
 if [ "$1" = fetch ]; then
   echo "$*" >> '${calls}'
   env | grep '^GIT_CONFIG_' | sort > '${calls}.env'
+  [ -e '${dir}/hang' ] && exec sleep 120
   for f in '${give}'/*; do
     [ -e "$f" ] || continue
     oid=$(basename "$f")
@@ -121,6 +123,8 @@ ${HOST_GIT_LFS === "" ? "echo 'no git-lfs on this host' >&2; exit 9" : `exec '${
         out[env[`GIT_CONFIG_KEY_${n}`]!] = env[`GIT_CONFIG_VALUE_${n}`]!;
       return out;
     },
+    /** From now on, each `fetch` hangs, as a cache that does not answer. */
+    hang: () => writeFileSync(join(dir, "hang"), ""),
     /** From now on, each checkout's filter starts after the clone's store lost its objects. */
     drop: () => writeFileSync(join(dir, "drop"), ""),
     /** The cache gives the object `data` from now on. */
@@ -1223,6 +1227,51 @@ test(
 );
 
 const lfsSkip = HOST_GIT_LFS === "" && "no git-lfs on this host";
+
+test(
+  "a cut whose large files do not come in its timeout is refused, naming the file, before the Effect's timeout (ADR-0075)",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const [data] = media(w, 1);
+    w.lfs.give(data!);
+    w.lfs.hang();
+    run(w.clone, "fetch", "-q", "origin");
+    const same = unchanged(w.clone);
+    // Three seconds for the ask: the rest of the timeout is the cut's margin. The ask's budget is what
+    // is left after the cut's git steps before it, and a loaded host can make those take some seconds.
+    const started = Date.now();
+    const reason = refusal(await w.go({ path: w.path("run"), branch: "media", timeoutMs: CUT_LFS_MARGIN_MS + 3_000 }));
+    assert.ok(Date.now() - started < 20_000, "the ask ended with its budget, before the Effect's timeout");
+    assert.match(
+      reason,
+      /^the cache cannot get \(.*git-lfs did not end within \d+ ms, and was killed\) the large file of [0-9a-f]{40}: assets\/f0\.bin \(/,
+      "the ask went with a budget, and the refusal names the file",
+    );
+    assert.equal(w.lfs.calls().length, 1, "the cut asked one time");
+    assert.equal(existsSync(w.path("run")), false, "nothing is made");
+    same();
+  },
+);
+
+test(
+  "a stale word with every large file held: `ready` with `stale`, and no ask (ADR-0053, ADR-0075)",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const [data] = media(w, 1);
+    w.lfs.give(data!);
+    // The objects come into the clone's store first, by a detached cut of the commit.
+    ready(await w.go({ path: w.path("first"), detach: run(w.seed, "rev-parse", "media") }));
+    assert.equal(w.lfs.calls().length, 1);
+    w.fetches.mode = "stale";
+    const a = ready(await w.go({ path: w.path("again"), branch: "media" }));
+    assert.equal(a.found, "remote");
+    assert.match(a.stale ?? "", /Could not resolve host/);
+    assert.equal(w.lfs.calls().length, 1, "every object was held: no ask");
+    assert.equal(readFileSync(join(a.path, "assets", "f0.bin"), "utf8"), data!.toString());
+  },
+);
 
 test(
   "a large file that went from the store after the cut's ask makes the cut refused, naming the file, with no second ask",

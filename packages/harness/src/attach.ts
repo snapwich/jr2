@@ -34,10 +34,10 @@ import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } f
 import type { AttachRequest, AttachResponse, AttachSlot } from "./wire.ts";
 
 /**
- * Where the attach works (ADR-0051, ADR-0053): the Sandbox's `/work`. The attach runs the image's git, and jr2's static git-lfs by its absolute path
- * (`gitLfs`, default `GUEST_GIT_LFS`, ADR-0037). `cloneUrl` and `gitLfs` are seams of the tests (a
- * url that needs no `proxy`, a git-lfs of the host); the default url is the Repo's own https url
- * (`httpsUrlOf`).
+ * Where the attach works (ADR-0051, ADR-0053): the Sandbox's `/work`. The attach runs the image's
+ * git, and jr2's static git-lfs by its absolute path (`gitLfs`, default `GUEST_GIT_LFS`, ADR-0037).
+ * `cloneUrl` and `gitLfs` are seams of the tests (a url that needs no `proxy`, a git-lfs of the
+ * host); the default url is the Repo's own https url (`httpsUrlOf`).
  */
 export type AttachPaths = {
   workRoot: string;
@@ -419,8 +419,9 @@ async function removeStaleConfigLock(dflt: string, slot: string, env: Env): Prom
  * clone, so a cut of it finds `origin/<default>` and tracks it.
  *
  * The clone has no checkout yet. The base's large files come first, then a forced checkout, so a kill
- * at any step before the checkout leaves a clone that the next attach removes and clones again. A kill after the checkout leaves an index, and the next attach only records the base. No
- * hook runs in this checkout: git-lfs's hooks are for the people and Agents that work in the clone.
+ * at any step before the checkout leaves a clone that the next attach removes and clones again. A
+ * kill after the checkout leaves an index, and the next attach only records the base. No hook runs
+ * in this checkout: git-lfs's hooks are for the people and Agents that work in the clone.
  */
 async function placeDefault(
   dflt: string,

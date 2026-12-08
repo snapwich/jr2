@@ -534,11 +534,11 @@ const FETCH_ARGS = [
 /**
  * The fetch of a cut (ADR-0053, ADR-0075): a plain `git fetch origin` through the guest agent,
  * which the Sandbox's resolver and `proxy` send to the Instance's cache. `stale` is the cache's own
- * word, never git's output: the cut reads the Repo's count of asks at `proxy`
- * before its fetch and the results after it, and one `stale`, or none at all, makes it `stale`. A
- * stale answer asks once more, because a cache that was slow lands before a second budget ends, and
- * the memo then answers for the next
- * cuts in the window. A record that cannot be read is stale too: nothing confirmed the refs.
+ * word, never git's output: the cut reads the Repo's count of asks at `proxy` before its fetch and
+ * the results after it, and one `stale`, or none at all, makes it `stale`. A stale answer asks once
+ * more, because a cache that was slow lands before a second budget ends, and the memo then answers
+ * for the next cuts in the window. A record that cannot be read is stale too: nothing confirmed the
+ * refs.
  */
 async function fetchedOrigin(
   c: Clone,
@@ -970,10 +970,11 @@ async function copyFile(io: StepIO, from: string, to: string, max: number): Prom
  * changed file, not a skip-worktree or assume-unchanged bit, not a sparse checkout, not a commit-graph
  * or a multi-pack-index that an Agent forged (CLEAN), and (below) not a `.gitattributes` in the work
  * tree that the commit does not have. Then the index is copied into the Worktree's admin folder, and
- * a detached Worktree's HEAD is set to `sha`. The one filter that runs is jr2's LFS filter (`lfsPins`),
- * which reads the large files that the cut asked for first from the clone's LFS store. A known limit: a pack index (`.idx`) that an Agent
- * forged in the clone can give a commit the bytes of another object, because git 2.56 reads a pack
- * without a check of the object's hash and no config turns a pack index off.
+ * a detached Worktree's HEAD is set to `sha`. The one filter that runs is jr2's LFS filter
+ * (`lfsPins`), which reads the large files that the cut asked for first from the clone's LFS store.
+ * A known limit: a pack index (`.idx`) that an Agent forged in the clone can give a commit the bytes
+ * of another object, because git 2.56 reads a pack without a check of the object's hash and no
+ * config turns a pack index off.
  *
  * `again`: the folder holds the files of the commit that the cut last wrote there, `again`, and an
  * Agent's changes. The index is seeded from that commit (the record's, never a HEAD that an Agent
