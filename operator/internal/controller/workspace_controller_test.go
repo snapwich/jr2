@@ -33,9 +33,11 @@ import (
 	nodev1 "k8s.io/api/node/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -834,6 +836,163 @@ var _ = Describe("Workspace Controller", func() {
 			Expect(w.Status.Lost.Reason).To(Equal("SandboxGone"))
 		})
 	}
+
+	// noPods makes a ResourceQuota of no pods in the namespace, with the usage that the quota
+	// controller writes: no quota controller runs here.
+	noPods := func() *corev1.ResourceQuota {
+		quota := &corev1.ResourceQuota{
+			ObjectMeta: metav1.ObjectMeta{Name: "no-pods", Namespace: ns},
+			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")}},
+		}
+		Expect(k8sClient.Create(ctx, quota)).To(Succeed())
+		quota.Status = corev1.ResourceQuotaStatus{
+			Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")},
+			Used: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")},
+		}
+		Expect(k8sClient.Status().Update(ctx, quota)).To(Succeed())
+		return quota
+	}
+
+	// quotaWait asserts that the pair waits with the API server's words of the quota (ADR-0064),
+	// then makes the Custodian pod once the quota goes, and comes to Ready.
+	quotaWait := func(name string, quota *corev1.ResourceQuota) {
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending), "a quota's refusal is a wait (ADR-0064): %s", w.Status.Message)
+		Expect(w.Status.Lost).To(BeNil())
+		Expect(w.Status.Custodian.Refusal).To(ContainSubstring("exceeded quota"))
+		Expect(w.Status.Custodian.Pod).To(BeNil())
+		Expect(pod(custodianName(name))).To(BeNil())
+
+		Expect(k8sClient.Delete(ctx, quota)).To(Succeed())
+		clock = clock.Add(15 * time.Second)
+		w = settle(name)
+		Expect(pod(custodianName(name))).NotTo(BeNil(), "the operator makes the Custodian pod once the quota permits it")
+		Expect(w.Status.Custodian.Refusal).To(BeEmpty())
+		setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
+		settle(name)
+		setStatus(agentSandbox(name), true, "10.244.0.8", nil)
+		Expect(settle(name).Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
+	}
+
+	It("waits while a quota refuses the Custodian pod, with the API server's words, and is not Lost", func() {
+		const name = "ws-quota"
+		quota := noPods()
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		quotaWait(name, quota)
+	})
+
+	It("waits while a quota refuses the Custodian pod, when the next pass reads the object as it was before the refusal", func() {
+		const name = "ws-quota-cache"
+		quota := noPods()
+		// The operator's cache can get the write of the intent before the write that clears it
+		// after the refusal. This client gives the next read of the object as the cache shows it
+		// then: with the intent.
+		var stale *jr2v1alpha1.Workspace
+		staleReads := 0
+		wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		c := interceptor.NewClient(wc, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if w, ok := obj.(*jr2v1alpha1.Workspace); ok && stale != nil && key.Name == name {
+					stale.DeepCopyInto(w)
+					stale = nil
+					staleReads++
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
+					return err
+				}
+				if w, ok := obj.(*jr2v1alpha1.Workspace); ok && staleReads == 0 && w.Status.Custodian != nil &&
+					w.Status.Custodian.Pod != nil && w.Status.Custodian.Pod.UID == "" {
+					stale = w.DeepCopy()
+				}
+				return nil
+			},
+		})
+		cached := &WorkspaceReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys, Operator: r.Operator, Now: r.Now,
+			CapabilityKey: r.CapabilityKey}
+
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		for range 8 {
+			_, err := cached.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(staleReads).To(Equal(1), "a pass after the refusal read the object with the intent")
+		quotaWait(name, quota)
+	})
+
+	It("is not Lost after the API server refuses the Sandbox CR, when the next pass reads the object as it was before the refusal", func() {
+		const name = "ws-sbx-refused-cache"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		settle(name)
+		setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
+
+		// The API server refuses the first create of the Sandbox CR, and the pass clears its intent
+		// in a second write. The operator's cache can get the write of the intent before the
+		// write that clears it: this client gives the next read of the object as the cache shows
+		// it then, with the intent.
+		refused := false
+		var stale *jr2v1alpha1.Workspace
+		staleReads := 0
+		wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		c := interceptor.NewClient(wc, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if isSandbox(obj) && !refused {
+					refused = true
+					return apierrors.NewForbidden(schema.GroupResource{Group: ws.SandboxGVK.Group, Resource: "sandboxes"}, obj.GetName(), errors.New("a policy refuses it"))
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if w, ok := obj.(*jr2v1alpha1.Workspace); ok && stale != nil && key.Name == name {
+					stale.DeepCopyInto(w)
+					stale = nil
+					staleReads++
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
+					return err
+				}
+				if w, ok := obj.(*jr2v1alpha1.Workspace); ok && staleReads == 0 && w.Status.Sandbox != nil && w.Status.Sandbox.UID == "" {
+					stale = w.DeepCopy()
+				}
+				return nil
+			},
+		})
+		cached := &WorkspaceReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys, Operator: r.Operator, Now: r.Now,
+			CapabilityKey: r.CapabilityKey}
+
+		for range 8 {
+			// The pass whose create is refused returns the API server's error.
+			_, _ = cached.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		}
+		Expect(refused).To(BeTrue())
+		Expect(staleReads).To(Equal(1), "a pass after the refusal read the object with the intent")
+		w := get(name)
+		Expect(w.Status.Lost).To(BeNil(), "a refused create is not a create that had no answer (ADR-0021): %s", w.Status.Message)
+		Expect(sandboxCR(name)).NotTo(BeNil(), "the operator makes the Sandbox CR after the refusal")
+		setStatus(agentSandbox(name), true, "10.244.0.8", nil)
+		Expect(settle(name).Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
+	})
+
+	It("judges the pair Lost when the status holds the intent of a pod with another name and no such pod is there", func() {
+		const name = "ws-other-intent"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := get(name)
+		w.Status.Custodian = &jr2v1alpha1.CustodianState{Pod: &jr2v1alpha1.PodState{Name: "another-pod"}}
+		Expect(k8sClient.Status().Update(ctx, w)).To(Succeed())
+		w = settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost), "the live status agrees with the read: %s", w.Status.Message)
+		Expect(w.Status.Lost.Pod).To(Equal(ws.RoleCustodian))
+		Expect(pod(custodianName(name))).To(BeNil())
+	})
 
 	It("refuses a status pair id that it did not write", func() {
 		const name = "ws-forged-pair"

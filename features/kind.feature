@@ -907,7 +907,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       And I start the "sandboxed" workflow detached
       Then the run waits for quota in the API server's words
       When the ResourceQuota goes
-      Then the run's Sandbox becomes Ready once agent-sandbox tries again
+      Then the run's Sandbox becomes Ready once the operator tries again
 
   Rule: the cache agent sets the Repo readiness gate of a Sandbox pod, and may change nothing else of a pod
     ADR-0051. A Sandbox pod that mounts a Repo declares the readiness gate jr2.dev/repos, and the cache agent on its
