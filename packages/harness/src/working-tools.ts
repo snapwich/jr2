@@ -102,13 +102,12 @@ export function workingToolsFor(
     createBashToolDefinition(cwd, { operations: bashOps(children), exposeSessionEnvironment: false }),
     home,
   );
-  // On the guest agent's connection the Sandbox does not see this process's output folder: each
-  // whole output is copied into a folder of the Agents' TMPDIR, which is pruned as this one is.
-  const own = files.ownFiles;
-  const sandboxOutput = own ? undefined : sandboxOutputOf(files, children.env.TMPDIR ?? "/tmp");
+  // The Sandbox does not see this process's output folder: each whole output is copied into a
+  // folder of the Agents' TMPDIR, which is pruned as this one is.
+  const sandboxOutput = sandboxOutputOf(files, children.env.TMPDIR ?? "/tmp");
   const bash = pruning(
-    pruning(guarded(own ? piBash : copying(piBash, files, sandboxOutput!.dir), opts.guard, opts.owner), opts.output),
-    sandboxOutput?.folder,
+    pruning(guarded(copying(piBash, files, sandboxOutput.dir), opts.guard, opts.owner), opts.output),
+    sandboxOutput.folder,
   );
   const find = engineTool(createFindToolDefinition(cwd, { operations: findOps(children) }), home);
   const grep = grepTool(cwd, children);

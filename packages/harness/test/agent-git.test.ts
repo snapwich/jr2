@@ -14,7 +14,7 @@ import { AGENT_GIT_CONFIG, childEnv, withGitConfig } from "../src/children.ts";
 const dirs = { home: "/h", tmp: "/t" };
 
 test("childEnv: an Agent's git gets safe.bareRepository=explicit as git config entry 0 when the start env sets none", () => {
-  const env = childEnv({ PATH: "/usr/bin" }, new Map(), [], undefined, dirs);
+  const env = childEnv({ PATH: "/usr/bin" }, new Map(), [], dirs);
   assert.equal(env.GIT_CONFIG_COUNT, "1");
   assert.equal(env.GIT_CONFIG_KEY_0, "safe.bareRepository");
   assert.equal(env.GIT_CONFIG_VALUE_0, "explicit");
@@ -34,7 +34,6 @@ test("childEnv: jr2's entry goes after the image's own GIT_CONFIG_* entries, whi
     },
     new Map(),
     [],
-    undefined,
     dirs,
     (line) => lines.push(line),
   );
@@ -122,7 +121,7 @@ test("a bare repository in a commit runs its fsmonitor on `git status` in its fo
   git(without, bare.evil, "status", "--short");
   assert.ok(existsSync(bare.marker), "the case is real: git without the entry ran the planted fsmonitor");
 
-  const agent = gitEnv(childEnv({ PATH: "/usr/bin" }, new Map(), [], undefined, dirs));
+  const agent = gitEnv(childEnv({ PATH: "/usr/bin" }, new Map(), [], dirs));
   const planted = plantedClone(agent);
   const r = git(agent, planted.evil, "status", "--short");
   assert.ok(!existsSync(planted.marker), `the planted fsmonitor ran: ${readMarker(planted.marker)}`);
@@ -134,7 +133,7 @@ test("a bare repository in a commit runs its fsmonitor on `git status` in its fo
 });
 
 test("with jr2's entry, a push, a clone and a fetch by path, and --git-dir, work on a bare repository (ADR-0080)", () => {
-  const env = gitEnv(childEnv({ PATH: "/usr/bin" }, new Map(), [], undefined, dirs));
+  const env = gitEnv(childEnv({ PATH: "/usr/bin" }, new Map(), [], dirs));
   const root = mkdtempSync(join(tmpdir(), "jr2-agent-git-ok-"));
   const remote = join(root, "remote.git");
   ok(env, root, "init", "-q", "--bare", "-b", "main", remote);

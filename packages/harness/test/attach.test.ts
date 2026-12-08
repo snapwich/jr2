@@ -16,7 +16,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AttachFault, attacher, attachFault } from "../src/attach.ts";
-import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
+import { testChildren } from "./support/children.ts";
 
 const URL_ = "https://example.test/acme/app.git";
 const IDENTITY = "example.test/acme/app";
@@ -216,62 +216,6 @@ test("attachFault refuses a body that is not an AttachRequest, naming what is wr
   }
   assert.match(attachFault({ slots: [slot, slot] }) ?? "", /twice/);
 });
-
-// ADR-0076 (G2): jr2's own git for the attach runs confined. The cache's objects are moved to a
-// store the policy denies, which the cache names in its `objects/info/alternates`: a git that ran
-// unconfined would read them, and the clone would land; the confined one cannot, and the attach
-// fails at its clone.
-test(
-  "the attach's git runs confined: a store the cache names outside its reach is not read (ADR-0076)",
-  {
-    skip:
-      GUEST_MODE &&
-      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
-  },
-  async () => {
-    const l = await layout();
-    const cache = join(l.root, "repos", KEY);
-    const denied = deniedDir("jr2-attach-denied-");
-    execFileSync("cp", ["-a", join(cache, "objects"), join(denied, "objects")]);
-    execFileSync("sh", ["-c", `cd "${join(cache, "objects")}" && rm -rf -- [0-9a-f][0-9a-f] pack/*`]);
-    await writeFile(join(cache, "objects", "info", "alternates"), `${join(denied, "objects")}\n`);
-    assert.ok(l.git(cache, "rev-parse", "main"), "unconfined, git reads the store");
-    const attach = attacher({
-      children: testChildren({ tmp: l.root, repos: join(l.root, "repos"), deny: [denied] }),
-      paths: { workRoot: l.workRoot, reposMount: join(l.root, "repos"), runtime: l.runtime },
-      env: { GIT_CONFIG_GLOBAL: l.globalConfig, GIT_CONFIG_SYSTEM: "/dev/null" },
-    });
-    await assert.rejects(attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY, key: KEY }] }), AttachFault);
-  },
-);
-
-test(
-  "the slot's folder is made in the domain: a /work that links to a denied folder gets nothing there (ADR-0076)",
-  {
-    skip:
-      GUEST_MODE &&
-      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
-  },
-  async () => {
-    const l = await layout();
-    const denied = deniedDir("attach-work-");
-    await symlink(denied, l.workRoot);
-    const attach = attacher({
-      children: testChildren({ tmp: l.root, repos: l.reposMount, deny: [denied] }),
-      paths: { workRoot: l.workRoot, reposMount: l.reposMount, runtime: l.runtime },
-      env: { GIT_CONFIG_GLOBAL: l.globalConfig, GIT_CONFIG_SYSTEM: "/dev/null" },
-    });
-    await assert.rejects(
-      attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY, key: KEY }] }),
-      (err: unknown) => {
-        assert.ok(err instanceof AttachFault);
-        assert.match(err.message, /make the slot's folder/);
-        return true;
-      },
-    );
-    assert.deepEqual(await readdir(denied), [], "the Harness process made no folder through the link");
-  },
-);
 
 // --- Git LFS (ADR-0053) ----------------------------------------------------------------------------------
 

@@ -33,7 +33,7 @@ import { runSubmissionFor } from "../src/turn.ts";
 import { formatBytes, KillBoard } from "../src/kill-board.ts";
 import type { HistoryView, MemoryKillsResponse, Notice, Settlement, StreamEvent } from "../src/wire.ts";
 import { startAnthropicGateway, type AnthropicGateway } from "./support/anthropic-gateway.ts";
-import { GUEST_MODE, apartChildren, deniedDir, testChildren, type Apart } from "./support/children.ts";
+import { apartChildren, testChildren, type Apart } from "./support/children.ts";
 import type { ChildPolicy } from "../src/children.ts";
 import {
   severKeepAliveSockets,
@@ -127,13 +127,11 @@ let sweptApp: Hono;
  * call starts (ADR-0061): what the guest agent's guard sends, so nothing is really killed. */
 let guardedApp: Hono;
 /** The same composition with a work root of its own (ADR-0075), so a Frame's cwd in
- * `<contextWork>/<slot>/<folder>` is a Repo Slot's Worktree and gets its project context (ADR-0062).
- * Its domain is also denied `contextHeld`, which stands for a file under `/run/jr2`. */
+ * `<contextWork>/<slot>/<folder>` is a Repo Slot's Worktree and gets its project context (ADR-0062). */
 let contextApp: Hono;
-/** The same, with a child entry that does not exist: each project context load fails. */
+/** The same, with a bound of 4 bytes: each project context load fails. */
 let failingContextApp: Hono;
 let contextWork: string;
-let contextHeld: string;
 const contextLog: string[] = [];
 const firingGuard = new KillBoard();
 {
@@ -196,7 +194,7 @@ before(async () => {
     guard?: KillBoard;
     sweepWaitMs?: number;
     children?: ChildPolicy;
-    projectContext?: { workRoot?: string; entry?: string; log?: (line: string) => void };
+    projectContext?: { workRoot?: string; maxBytes?: number; log?: (line: string) => void };
   };
   const serverWith = (seams?: Seams, conversationsDir?: string, registry = models): HarnessServer =>
     harnessServer({
@@ -230,7 +228,7 @@ before(async () => {
             retryWindowMs: 5_000,
             retryInitialMs: 1,
           },
-          // Each Working tool's child is confined by the real confiner (ADR-0076); the run's tmpdir,
+          // Each Working tool's child runs through a real guest agent (ADR-0084); the run's tmpdir,
           // where every Frame's cwd here is, is the children's TMPDIR.
           children,
           // No provider-stream retries: a scripted failure must settle on the first attempt. The
@@ -256,8 +254,7 @@ before(async () => {
   sweptApp = appWith({ sweepWaitMs: 10_000 });
   guardedApp = appWith({ guard: firingGuard });
   contextWork = await mkdtemp(join(tmpdir(), "conf-work-"));
-  contextHeld = deniedDir("held-");
-  const contextChildren = testChildren({ tmp: tmpdir(), work: contextWork, deny: [contextHeld] });
+  const contextChildren = testChildren({ tmp: tmpdir(), work: contextWork });
   const contextSeams = { log: (line: string) => void contextLog.push(line) };
   contextApp = appWith({
     children: contextChildren,
@@ -265,13 +262,8 @@ before(async () => {
   });
   failingContextApp = appWith({
     children: contextChildren,
-    // A load that fails: the child's entry is not there; with a guest agent, which has no child
-    // (ADR-0062), a bound on bytes that the AGENTS.md passes.
-    projectContext: {
-      workRoot: contextWork,
-      log: contextSeams.log,
-      ...(GUEST_MODE ? { maxBytes: 4 } : { entry: join(contextWork, "no-such-entry.mjs") }),
-    },
+    // A load that fails: a bound on bytes that the AGENTS.md passes (ADR-0062).
+    projectContext: { workRoot: contextWork, log: contextSeams.log, maxBytes: 4 },
   });
   const openRouter = modelsFor(
     { provider: { ...harness.provider!, baseUrl: `${provider.url.replace(/\/v1$/, "")}/openrouter.ai/v1` } },
@@ -527,31 +519,6 @@ test("the project context: a Worktree's AGENTS.md and .pi/skills are in the syst
   assert.doesNotMatch(systemText(provider.calls[2]), /project_context|<skills>|node --test/);
 });
 
-test(
-  "the project context: an AGENTS.md that links to a file under /run/jr2 fails in the domain, and its content is nowhere in what the provider gets (ADR-0062, ADR-0076)",
-  {
-    skip:
-      GUEST_MODE &&
-      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
-  },
-  async () => {
-    const secret = "held-stand-in-5d2e81";
-    await writeFile(join(contextHeld, "standin"), `${secret}\n`);
-    const dir = join(contextWork, "app", "leak");
-    await mkdir(dir, { recursive: true });
-    await symlink(join(contextHeld, "standin"), join(dir, "AGENTS.md"));
-    provider.reset([{ text: "Looked." }]);
-    sandbox.reset(surfaceWith("review_verdict"));
-    const iid = "conf/project-context-link";
-
-    const admission = await admit(iid, "Look around.", undefined, AGENT, contextApp, { cwd: dir });
-    assert.equal((await settled(iid, admission, AGENT, contextApp)).outcome, "completed");
-    assert.equal(provider.calls.length, 1);
-    assert.doesNotMatch(systemText(provider.calls[0]), /project_context/);
-    assert.ok(!JSON.stringify(provider.calls).includes(secret), "the held file's content is in no request");
-  },
-);
-
 test("the project context: a child that fails gives none, the pod log says so once, and the Turn runs (ADR-0062)", async () => {
   const dir = join(contextWork, "app", "failing");
   await mkdir(dir, { recursive: true });
@@ -571,11 +538,9 @@ test("the project context: a child that fails gives none, the pod log says so on
   assert.equal(lines.length, 1, lines.join("\n"));
   assert.match(
     lines[0]!,
-    GUEST_MODE
-      ? new RegExp(
-          `^jr2 harness: no project context from ${dir}: its read through the guest agent failed: it read more than 4 bytes`,
-        )
-      : new RegExp(`^jr2 harness: no project context from ${dir}: the child that loads it failed: it exited 1`),
+    new RegExp(
+      `^jr2 harness: no project context from ${dir}: its read through the guest agent failed: it read more than 4 bytes`,
+    ),
   );
 });
 

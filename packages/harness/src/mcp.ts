@@ -9,7 +9,7 @@
 //     request through the Custodian, which puts the secret's value in place of the Stand-in that
 //     the request carries (ADR-0059). The Stand-in is read from `/run/jr2/standins/<NAME>`, as every
 //     Stand-in is. One connection for each Harness, which every conversation of the pod uses.
-//   - A stdio server: Workspace code, started through the spawner in the Landlock domain, with only
+//   - A stdio server: Workspace code, started through the guest agent in the Sandbox, with only
 //     the Stand-ins that the `workspace()` grants (`mcp-stdio.ts`, ADR-0076). One process for each
 //     conversation, from its first Turn to the conversation's end or the Harness's. Never shared.
 //

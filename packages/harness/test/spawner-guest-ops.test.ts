@@ -25,9 +25,6 @@ function wire(opts: { maxRead?: number; fileOpMs?: number } = {}) {
   let opened = 0;
   let killed = 0;
   const transport: SpawnerTransport = {
-    backoff: false,
-    localPids: false,
-    ownFiles: false,
     ...(opts.maxRead !== undefined ? { maxRead: opts.maxRead } : {}),
     ...(opts.fileOpMs !== undefined ? { fileOpMs: opts.fileOpMs } : {}),
     restartWords: () => "a new channel is waited for",
@@ -41,7 +38,6 @@ function wire(opts: { maxRead?: number; fileOpMs?: number } = {}) {
         queueMicrotask(() => s.ended(why));
       };
       return {
-        pid: undefined,
         write: (text) => {
           if (ended) return false;
           sent.push(JSON.parse(text) as Sent);
@@ -227,14 +223,10 @@ test("an event on a channel with no taker breaks it, as any frame with no id doe
   const spawner = new Spawner({
     log: () => {},
     transport: {
-      backoff: false,
-      localPids: false,
-      ownFiles: false,
       restartWords: () => "",
       open(s) {
         sink = s;
         return {
-          pid: undefined,
           write: (t) => (sent.push(t), true),
           hold: () => {},
           kill: () => queueMicrotask(() => s.ended("killed")),

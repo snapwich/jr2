@@ -29,21 +29,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
     "the Harness's own files: its key pair in JR2_KEY_DIR, a memory volume of its container (ADR-0058)",
   "output-folder.ts":
     "the Harness's own files: its output folder, where pi writes a long output before it is copied into the Sandbox",
-  // The confined-child path, which goes with the old design.
-  "spawner.ts": "waits for step 2b: the confined child (`effector confine … -- effector spawner`), a local process",
   "children.ts":
-    "waits for step 2b: the confined child's rules and probe (`harnessRules`, `probeLandlock`, `ownReal`); the rest is the Harness's own files (Stand-ins, output folder, the Instance Harness's Frame check)",
-  // What must move into the guest agent, or to the Harness's side.
-  "project-context.ts":
-    "waits for step 2b: the confined child's path alone, the user-context mount checks (stat, mountinfo, lstat); with a guest agent the Harness reads the project context through the guest agent (project-context-guest.ts, ADR-0062)",
-  "project-context-main.ts":
-    "waits for step 2b: the confined child's loader, a Node child that walks AGENTS.md and skills; with a guest agent no child runs (ADR-0062)",
-  "step-io-local.ts":
-    "waits for step 2b: the confined child's seam of jr2's steps, when the cut runs as a program in the Sandbox (node's fs, its git, the flock); with a guest agent each step goes through the guest agent (step-io.ts, ADR-0076)",
-  "handoff-bundle-main.ts":
-    "waits for step 2b: the confined child's bundle step, a Node program in the Sandbox; with a guest agent the Harness runs the step itself (handoff-guest.ts, ADR-0080)",
-  "handoff-land-main.ts":
-    "waits for step 2b: the confined child's land process, a Node program in the Sandbox; with a guest agent the Harness lands the files itself (handoff-guest.ts, ADR-0080)",
+    "the Harness's own files: its output folder, and the Instance Harness's check that a Frame's folder is there",
   "briefing.ts":
     "waits for step 2b: the Sandbox's Size from its cgroup's memory.max: move the data to the Harness's side",
 };
@@ -87,14 +74,8 @@ test("no code path of a guest transport names a path under /opt/jr2 but the gues
       .filter((p) => p !== GUEST && p !== GIT_LFS);
     assert.deepEqual(named, [], `${name} names a path of jr2's runtime volume`);
   }
-  // It takes none of the old composition's paths: the node cache, jr2's LFS and fetch programs,
-  // the cut's lock program, jr2's gitconfig on the runtime volume.
-  const main = codeOf("custodian-main.ts");
-  for (const old of ["POD_PATHS", "POD_CUT_PATHS", "RUNTIME_GITCONFIG", "RUNTIME_BIN", "CONFINER", "readStandIns"]) {
-    assert.doesNotMatch(main, new RegExp(`\\b${old}\\b`), `custodian-main.ts uses ${old}`);
-  }
-  // The attach and the cut of a Custodian name git-lfs alone, by its absolute path: no program of
-  // the old design (jr2-lfs, jr2-upload-pack, the cut's lock).
+  // The attach and the cut of a Custodian name git-lfs alone, by its absolute path: not jr2-lfs or
+  // jr2-upload-pack.
   assert.doesNotMatch(JSON.stringify(CUSTODIAN_ATTACH_PATHS), /\/opt\/jr2/);
   const cutPaths = custodianCutPaths(async () => []);
   assert.equal(cutPaths.gitLfs, GIT_LFS);

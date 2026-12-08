@@ -1,7 +1,7 @@
 // Conformance for MCP tools (ADR-0027, ADR-0079): the claims that the socket-free MCP tests cannot
-// see, driven through the REAL turn loop — pi at the exact pin, the Menu over a real socket to the
-// Custodian's address, a scripted provider, and a stdio MCP server that the real spawner starts in
-// a Landlock domain. An MCP tool call is a step and not a pick: the Turn goes on after it, and the
+// see, driven through the REAL turn loop — pi at the exact pin, the Menu over mutual TLS from a fake
+// Orchestrator's listener for Harnesses, a scripted provider, and a stdio MCP server that a real
+// guest agent starts. An MCP tool call is a step and not a pick: the Turn goes on after it, and the
 // pick after it delivers. The tools block is the Working tools, then the MCP tools, then the Menu,
 // and it is the same bytes on every Turn of the conversation (ADR-0029).
 

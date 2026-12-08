@@ -1,45 +1,34 @@
-// The tests' confiner and spawner (ADR-0076, ADR-0077): the real `effector` binary, built from this
-// checkout with Go, so every test that starts a process of the Harness or does a file tool's I/O
-// does it through the real spawner, in a Landlock domain on the host's kernel, as a pod does. There
-// is no unconfined branch to test against: a host without Go or without Landlock fails these tests,
-// loudly.
+// The tests' domain (ADR-0084): the guest agent, `jr2-guest`, built from this checkout with Go and
+// started here as a local process that dials a guest listener on 127.0.0.1 over TLS. Every test that
+// starts a process of the Harness or does a file tool's I/O does it through the real spawner
+// contract, as a Custodian does. A host without Go fails these tests, loudly. The guest agent of
+// `testChildren` shares this process's files, so a place where a test makes a fixture is where the
+// guest agent looks.
 //
-// With `JR2_TEST_GUEST=1`, the spawner of each `testChildren` is the guest agent instead (ADR-0084):
-// `jr2-guest`, built from this checkout, started here as a local process that dials a guest
-// listener on 127.0.0.1 over TLS. There is no Landlock domain then: a test that asserts a denied
-// path skips in that mode (`GUEST_MODE`), and says why. In that mode the guest agent shares this
-// process's files, so a place where the Harness touches a Sandbox path itself still works.
-//
-// The apart rig (`apartChildren`) does not share them (ADR-0084): it starts `jr2-guest` under
-// `unshare` in user, mount and pid namespaces of its own, with a tmpfs mounted over a folder (the
-// apart root). The files under it exist in the guest agent's view alone; on this process's side the
-// same path is an empty folder, and the guest agent's pids are not this process's. The Agents' HOME,
-// TMPDIR and work folder are under the apart root. A host that refuses `unshare` fails each apart
-// test, with the reason.
+// The apart rig (`apartChildren`) does not share them: it starts `jr2-guest` under `unshare` in
+// user, mount and pid namespaces of its own, with a tmpfs mounted over a folder (the apart root).
+// The files under it exist in the guest agent's view alone; on this process's side the same path is
+// an empty folder, and the guest agent's pids are not this process's. The Agents' HOME, TMPDIR and
+// work folder are under the apart root. A host that refuses `unshare` fails each apart test, with
+// the reason.
 
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { childPolicy, guestChildPolicy, type ChildPolicy } from "../../src/children.ts";
+import { childEnv, guestChildPolicy, grantedOf, type ChildPolicy } from "../../src/children.ts";
 import { GuestListener, GuestTransport } from "../../src/guest-listener.ts";
 import { makeKeyCert } from "../../src/key-cert.ts";
-
-/** True when this run's spawners are the guest agent (`JR2_TEST_GUEST=1`), with no Landlock domain. */
-export const GUEST_MODE = process.env.JR2_TEST_GUEST === "1";
+import { Spawner } from "../../src/spawner.ts";
 
 const EFFECTOR_MODULE = join(dirname(fileURLToPath(import.meta.url)), "../../../../effector");
 
 const built = new Map<string, string>();
 
-/** The effector binary, built once for this test process (Go's build cache makes a rebuild fast). */
-export function testConfiner(): string {
-  return goBuild("effector");
-}
-
-/** The guest agent's binary, `jr2-guest`, built once for this test process. */
+/** The guest agent's binary, `jr2-guest`, built once for this test process (Go's build cache makes
+ * a rebuild fast). */
 export function testGuestBinary(): string {
   return goBuild("jr2-guest");
 }
@@ -177,7 +166,6 @@ export async function apartChildren(
     env?: Record<string, string>;
     standIns?: ReadonlyMap<string, string>;
     granted?: readonly string[];
-    control?: string;
   } = {},
 ): Promise<Apart> {
   const root = mkdtempSync(join(tmpdir(), "jr2-apart-"));
@@ -215,7 +203,6 @@ export async function apartChildren(
       guestChildPolicy({
         transport,
         standIns: opts.standIns ?? new Map(),
-        control: opts.control,
         granted: opts.granted ?? [],
         log: () => {},
       }),
@@ -242,30 +229,12 @@ export async function apartChildren(
   };
 }
 
-let deniedRoot: string | undefined;
-
 /**
- * A new folder for the domain to be denied, as `/run/jr2` is in a pod, NOT under the run's TMPDIR.
- * The rules give a right to each folder beside a denied path and beside each folder above it, as
- * they stand when the spawner starts (ADR-0076): a folder made later directly in a folder ABOVE a
- * denied path has no rule. The tests make their fixtures in TMPDIR all the time, so TMPDIR may not
- * be above a denied path. The folders are removed when the test process exits.
- */
-export function deniedDir(prefix = "denied-"): string {
-  if (deniedRoot === undefined) {
-    deniedRoot = mkdtempSync(join(dirname(tmpdir()), `${basename(tmpdir())}-denied-`));
-    const root = deniedRoot;
-    process.on("exit", () => rmSync(root, { recursive: true, force: true }));
-  }
-  return mkdtempSync(join(deniedRoot, prefix));
-}
-
-/**
- * A domain over a test's own folders: a HOME and a TMPDIR of its own unless it names them, and a
- * folder of its own that stands for `/run/jr2` (`deniedDir`), denied with each of `deny`. `standIns` and
- * `granted` are the held secrets and the `workspace()`'s grant; `control` the control Stand-in,
- * which the domain never gets; `read` the folders in a denied path that it only reads; `env` more of the container's start env. `work` and `repos` are
- * made when the test names none, and need no rule: the domain reaches every path but the denied.
+ * A domain over a test's own folders, through a guest agent of its own: a HOME and a TMPDIR of its
+ * own unless it names them. `standIns` and `granted` are the held secrets and the `workspace()`'s
+ * grant; `env` more of the start env. `work` and `repos` are made when the test names none. The
+ * domain's env is made as `guestChildPolicy` makes it (`childEnv`), from the env given here: the
+ * guest agent of a test runs with this process's env, not a Sandbox's.
  */
 export function testChildren(
   opts: {
@@ -275,14 +244,7 @@ export function testChildren(
     tmp?: string;
     standIns?: ReadonlyMap<string, string>;
     granted?: readonly string[];
-    control?: string;
-    deny?: readonly string[];
-    /** Folders in a path of `deny` that the domain reads and does not write (`OUTPUT_DIR` in a pod). */
-    read?: readonly string[];
     env?: Record<string, string>;
-    /** The confined spawner even with `JR2_TEST_GUEST=1`: for a test of a program that only the
-     * confined child runs (a step's program, `handoff-bundle-main.ts`), which has no guest form. */
-    confined?: boolean;
   } = {},
 ): ChildPolicy {
   const root = mkdtempSync(join(tmpdir(), "jr2-children-"));
@@ -294,19 +256,15 @@ export function testChildren(
   };
   at("work", opts.work);
   at("repos", opts.repos);
-  return childPolicy({
-    env: {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      HOME: at("home", opts.home),
-      TMPDIR: at("tmp", opts.tmp),
-      ...(opts.granted ? { JR2_GRANTED_SECRETS: opts.granted.join(",") } : {}),
-      ...opts.env,
-    },
-    confiner: testConfiner(),
-    standIns: opts.standIns ?? new Map(),
-    control: opts.control,
-    deny: [deniedDir("run-jr2-"), ...(opts.deny ?? [])],
-    read: opts.read ?? [],
-    ...(GUEST_MODE && opts.confined !== true ? { transport: testGuestTransport() } : {}),
-  });
+  const home = at("home", opts.home);
+  const tmp = at("tmp", opts.tmp);
+  const start = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: home,
+    TMPDIR: tmp,
+    ...(opts.granted ? { JR2_GRANTED_SECRETS: opts.granted.join(",") } : {}),
+    ...opts.env,
+  };
+  const env = childEnv(start, opts.standIns ?? new Map(), grantedOf(start.JR2_GRANTED_SECRETS), { home, tmp });
+  return { env, spawner: new Spawner({ transport: testGuestTransport() }) };
 }

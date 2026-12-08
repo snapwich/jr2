@@ -1,11 +1,9 @@
 // The cut: one `worktree()` Effect, on the `command` machinery (ADR-0067, ADR-0075). It answers one
 // JSON line. Each thing an Agent's word can cause is a `refused` answer.
 //
-// Where it runs: with a guest agent, the cut is a step of the Harness (`cutStep`, ADR-0076): this
-// code runs in the Harness process, and each git command and each file operation of the cut goes
-// through the guest agent (`guestStepIO`, step-io.ts). With the confined child, it is a program in
-// the Sandbox (`node cut.ts <json>`, `main` below), with node's own fs (`localStepIO`). The code of
-// the cut is the same on both: it reaches the Sandbox through its seam (`StepIO`) alone.
+// Where it runs: the cut is a step of the Harness (`cutStep`, ADR-0076): this code runs in the
+// Harness process, and each git command and each file operation of the cut goes through the guest
+// agent (`guestStepIO`, step-io.ts). It reaches the Sandbox through that seam (`StepIO`) alone.
 //
 // The rules:
 //
@@ -41,9 +39,8 @@
 //   - A cut at a Handoff (ADR-0080) takes the files that the Orchestrator landed for its Effect id
 //     (`handoff-take.ts`): only `head`'s closure, with fsck, and only the large files whose sha256
 //     is their oid. It removes those files when it settles, whatever its outcome.
-//   - The lock: one cut of a clone at a time. In the Harness it is in the Harness's memory, one for
-//     each clone (ADR-0075). As a program it is a flock on a descriptor no child inherits, so
-//     nothing that outlives the program can hold it.
+//   - The lock: one cut of a clone at a time, in the Harness's memory, one for each clone
+//     (ADR-0075).
 //   - Each file of the Sandbox that the cut reads (its record, an admin folder's `gitdir`, the
 //     alternates) is the Agents' data: read with a bound, and a record out of jr2's form is not
 //     acted on.
@@ -58,12 +55,10 @@
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { pathToFileURL } from "node:url";
-import { LAND_ID, landedFolder } from "./handoff-land-main.ts";
+import { LAND_ID, landedFolder } from "./handoff-form.ts";
 import { takeHandoff } from "./handoff-take.ts";
 import type { GitCall } from "./lfs-pointer.ts";
 import type { StepIO } from "./step-io.ts";
-import { localStepIO } from "./step-io-local.ts";
 import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } from "./proxy-reach.ts";
 import {
   askLfs,
@@ -111,14 +106,12 @@ export type CutAnswer =
     }
   | { outcome: "refused"; reason: string };
 
-/** The seams of the tests. `lock`: the program that takes a flock on its stdin (the program's lock
- * alone; in the Harness the lock is in memory). `gitLfs` and `jr2Lfs`: the two LFS programs
+/** The seams of the tests. `gitLfs` and `jr2Lfs`: the two LFS programs
  * (ADR-0053). `env`: added to the cleared environment. `staleWindowMs`: how long a warned fetch
  * answers for the next cuts. `tmp`: where the cut makes its own folder; the default is the
  * Sandbox's TMPDIR. */
 export type CutPaths = {
   workRoot: string;
-  lock: readonly string[];
   gitLfs: string;
   jr2Lfs: string;
   env?: NodeJS.ProcessEnv;
@@ -137,16 +130,14 @@ export type CutPaths = {
 /** The reach of a cut in a Custodian: `proxy`'s record of the fetches of the Repos. */
 export type CutEgress = { fetches: FetchesReader };
 
-/** The cut of a Harness in a Custodian: the Sandbox's `/work`, over the network (`egress`). Its
- * `lock` is the Harness's (in memory). git-lfs is jr2's static one beside the guest agent, by its
+/** The cut of a Harness in a Custodian: the Sandbox's `/work`, over the network (`egress`). git-lfs is jr2's static one beside the guest agent, by its
  * absolute path (ADR-0053); `gitLfs` is a seam of the tests. No jr2-lfs is run. */
 export function custodianCutPaths(fetches: FetchesReader, workRoot = "/work", gitLfs = GUEST_GIT_LFS): CutPaths {
-  return { workRoot, lock: [], gitLfs, jr2Lfs: "", egress: { fetches } };
+  return { workRoot, gitLfs, jr2Lfs: "", egress: { fetches } };
 }
 
 export const POD_CUT_PATHS: CutPaths = {
   workRoot: "/work",
-  lock: ["/opt/jr2/bin/cut-lock"],
   gitLfs: "/opt/jr2/bin/git-lfs",
   jr2Lfs: "/opt/jr2/bin/jr2-lfs",
 };
@@ -186,7 +177,7 @@ export function pathFault(path: unknown, workRoot: string): string | undefined {
 // --- git, with nothing of the Agent's in the way ------------------------------------------------------
 
 /** sync.ts's CLEAN, and `safe.directory`, because the cleared environment reads no global config.
- * The bundle step of a Handoff (`handoff-bundle-main.ts`, ADR-0080) runs its git with it too.
+ * The bundle step of a Handoff (`handoff-guest.ts`, ADR-0080) runs its git with it too.
  * And no ignore or attributes file of a HOME: git reads `$HOME/.config/git/ignore` and `attributes`
  * (or the same files under `XDG_CONFIG_HOME`) when no config names another file, also with
  * `GIT_CONFIG_GLOBAL=/dev/null`. The cut's HOME is a folder in TMPDIR, which the Agents write. */
@@ -296,9 +287,9 @@ export function cutEnv(
   };
 }
 
-/** The most bytes of one git command's stdout that the cut takes. In the Harness it is less: the
+/** The most bytes of one git command's stdout that the cut takes: at most 64 MiB, because the
  * output is the Sandbox's data, and the Harness's container is small. */
-const maxOut = (io: StepIO, local: number): number => (io.guest ? Math.min(local, 64 << 20) : local);
+const maxOut = (wanted: number): number => Math.min(wanted, 64 << 20);
 
 /** git with the cleared environment, and `extra` added to it and `pins` after CLEAN (`fill`'s own
  * git folder and jr2's LFS filter). */
@@ -315,7 +306,7 @@ function runner(
       argv: [paths.image?.git ?? "git", "-C", cwd, ...CLEAN, ...pins, ...args],
       cwd: "/",
       env,
-      maxOut: maxOut(io, maxBuffer),
+      maxOut: maxOut(maxBuffer),
     });
     return { code: r.code, out: r.out.toString("utf8").trim(), err: r.err || (r.code !== 0 ? (r.fault ?? "") : "") };
   };
@@ -331,7 +322,7 @@ function bytesRunner(io: StepIO, paths: CutPaths, home: string): GitCall {
       cwd: "/",
       env,
       stdin: stdin ?? "",
-      maxOut: maxOut(io, 256 << 20),
+      maxOut: maxOut(256 << 20),
     });
     return { code: r.code, out: r.out, err: r.err || (r.code !== 0 ? (r.fault ?? "") : "") };
   };
@@ -699,7 +690,7 @@ function netLfsOf(io: StepIO, paths: CutPaths, home: string, cwd: string, extra:
       cwd,
       env,
       ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
-      maxOut: maxOut(io, 16 << 20),
+      maxOut: maxOut(16 << 20),
     });
     return { code: r.code, out: r.out, err: [r.err, r.code !== 0 ? (r.fault ?? "") : ""].filter(Boolean).join("\n") };
   };
@@ -716,7 +707,7 @@ function netGitOf(io: StepIO, paths: CutPaths, home: string, cwd: string, extra:
       env,
       ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
       ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
-      maxOut: maxOut(io, 64 << 20),
+      maxOut: maxOut(64 << 20),
     });
     return { code: r.code, out: r.out, err: [r.err, r.code !== 0 ? (r.fault ?? "") : ""].filter(Boolean).join("\n") };
   };
@@ -853,15 +844,10 @@ function describeNoTime(missing: readonly MissingFile[], of: string): string {
 
 const refused = (reason: string): CutAnswer => ({ outcome: "refused", reason: reason.slice(0, 1024) });
 
-/** The cut, in this process: as a step of the Harness when `io` is the guest agent's, or as the
- * program in the Sandbox (the default, `localStepIO`). A cut at a Handoff removes the files that were
+/** The cut, in this process, as a step of the Harness: `io` is the guest agent's. A cut at a Handoff removes the files that were
  * landed for it, however it settles: the Orchestrator carries them again before each start that it
  * sends. */
-export async function cut(
-  req: CutRequest,
-  paths: CutPaths,
-  io: StepIO = localStepIO({ lock: paths.lock, ...(paths.tmp !== undefined ? { tmp: paths.tmp } : {}) }),
-): Promise<CutAnswer> {
+export async function cut(req: CutRequest, paths: CutPaths, io: StepIO): Promise<CutAnswer> {
   try {
     return await cutOnce(req, paths, io);
   } finally {
@@ -1483,24 +1469,4 @@ async function dropLanded(io: StepIO, workRoot: string, id: string): Promise<voi
   await io.remove(folder).catch(() => {});
   await io.remove(`${folder}.part`).catch(() => {});
   await io.removeEmpty(dirname(folder)).catch(() => {});
-}
-
-/** Read the request, cut, and print one JSON line. A fault here is no outcome: a non-zero exit, which
- * the Orchestrator settles `unknown`. */
-export async function main(argv: readonly string[], paths: CutPaths = POD_CUT_PATHS): Promise<void> {
-  const answer = await cut(JSON.parse(argv[0] ?? "{}") as CutRequest, paths);
-  process.stdout.write(`${JSON.stringify(answer)}\n`);
-}
-
-// `node cut.ts <json>`, on the runtime volume of the confined child. Nothing else runs this file as
-// a program; with a guest agent the Harness runs the cut as a step (`cutStep`, cut-step.ts).
-if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  void main(process.argv.slice(2), {
-    ...POD_CUT_PATHS,
-    ...(process.env.JR2_CUT_LOCK ? { lock: JSON.parse(process.env.JR2_CUT_LOCK) as string[] } : {}),
-    ...(process.env.JR2_CUT_WORK ? { workRoot: process.env.JR2_CUT_WORK } : {}),
-    ...(process.env.JR2_CUT_GIT_LFS ? { gitLfs: process.env.JR2_CUT_GIT_LFS } : {}),
-    ...(process.env.JR2_CUT_JR2_LFS ? { jr2Lfs: process.env.JR2_CUT_JR2_LFS } : {}),
-    ...(process.env.JR2_CUT_STALE_MS ? { staleWindowMs: Number(process.env.JR2_CUT_STALE_MS) } : {}),
-  });
 }

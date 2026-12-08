@@ -126,9 +126,8 @@ export type TurnDeps = {
    * CPUs and no Size — a host run. */
   standing?: StandingBriefing;
   /** The project context's load (`project-context.ts`, ADR-0062): its scope (the Workspace's
-   * `projectContext`) and the image user's context mount, which `main.ts` passes; where its failure
-   * is said (default `console.error`, the pod log); and, for a test, another child entry, bounds,
-   * or work root. */
+   * `projectContext`), which `custodian-main.ts` passes; where its failure is said (default
+   * `console.error`, the pod log); and, for a test, bounds or a work root. */
   projectContext?: ContextOptions & {
     log?: (line: string) => void;
   };

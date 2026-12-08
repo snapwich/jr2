@@ -241,8 +241,8 @@ test("the Turn blocks a second pick of one model answer: the first is the first 
   ]);
 });
 
-// ADR-0076: every Agent of a Sandbox shares one Landlock domain, so an engine that runs its loop in
-// a process of the domain could be driven by another Agent's code (its stdin, its environ). jr2
+// ADR-0076: every Agent of a Sandbox shares one domain, so an engine that runs its loop in a
+// process of the domain could be driven by another Agent's code (its stdin, its environ). jr2
 // refuses such an adapter; pi runs its loop in the Harness process.
 test("an adapter whose engine runs in the domain is refused; pi's runs in the Harness process", () => {
   assert.equal(ENGINE_ADAPTER.loop, "harness");

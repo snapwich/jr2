@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { type CutAnswer, type CutRequest } from "../src/cut.ts";
 import { cut } from "./support/steps.ts";
-import { landedFolder } from "../src/handoff-land-main.ts";
+import { landedFolder } from "../src/handoff-form.ts";
 
 const LOCK = ["flock", "-x", "0"];
 const run = (cwd: string, ...args: string[]): string =>
