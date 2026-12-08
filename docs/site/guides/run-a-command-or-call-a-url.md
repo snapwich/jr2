@@ -231,7 +231,7 @@ When you call `command()`, it refuses:
 When a `command` starts, it refuses:
 
 - a state outside a `workspace()`. With no Effect secret in `env`:
-  `command "<slot>" runs in the Harness container of a Workspace, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`.
+  `command "<slot>" runs in the Sandbox of a Workspace, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`.
   With one:
   `command "<slot>" runs in the Effector of a Workspace's Custodian, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
 - no `worktree` under Repo Slots, with no Effect secret in `env`:

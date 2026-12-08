@@ -293,7 +293,7 @@ class Servers {
     if ("command" in spec) {
       const children = this.options.children;
       if (children === undefined) {
-        throw new Error(`it is a stdio server, and this Harness has no domain to start it in (ADR-0079)`);
+        throw new Error(`it is a stdio server, and this Harness has no Sandbox to start it in (ADR-0079)`);
       }
       return new SpawnerStdioTransport({ name: server, argv: [spec.command, ...spec.args], cwd, children });
     }

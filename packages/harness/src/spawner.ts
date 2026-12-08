@@ -431,7 +431,7 @@ export class Spawner implements FileOps {
     const proc = new SpawnedProcess(this, live, id);
     const file = req.argv[0] ?? "";
     if (live === undefined) {
-      proc.fail(new SpawnerGoneError("the spawner is closed: this Harness starts no process"));
+      proc.fail(new SpawnerGoneError("the guest agent's channel is closed: this Harness starts no process"));
       return proc;
     }
     const adj = req.oomScoreAdj;
@@ -594,7 +594,7 @@ export class Spawner implements FileOps {
         new FileOpError("EINVAL", `stream-read ${where}: max ${opts.max} or window ${window} is no count`, where),
       );
     }
-    if (live === undefined) return fail(new SpawnerGoneError("the spawner is closed"));
+    if (live === undefined) return fail(new SpawnerGoneError("the guest agent's channel is closed"));
     live.calls.set(id, call);
     call.granted = window;
     this.#hold(live);
@@ -715,7 +715,7 @@ export class Spawner implements FileOps {
       return { body, done };
     }
     if (live === undefined) {
-      const err = new SpawnerGoneError("the spawner is closed");
+      const err = new SpawnerGoneError("the guest agent's channel is closed");
       call.failed = err;
       rejectDone(err);
       body.destroy(err);
@@ -741,7 +741,7 @@ export class Spawner implements FileOps {
     if (this.#timer) clearTimeout(this.#timer);
     const live = this.#live;
     if (live !== undefined) {
-      this.#gone(live, "the spawner was closed");
+      this.#gone(live, "the guest agent's channel was closed");
       live.channel.end();
     }
     this.#transport.close?.();
@@ -760,7 +760,7 @@ export class Spawner implements FileOps {
 
   #fileOp(kind: FileCall["kind"], path: string, data?: string, max?: number): Promise<unknown> {
     const live = this.#ensure();
-    if (live === undefined) return Promise.reject(new SpawnerGoneError("the spawner is closed"));
+    if (live === undefined) return Promise.reject(new SpawnerGoneError("the guest agent's channel is closed"));
     const id = this.#nextId();
     return new Promise((resolve, reject) => {
       const call: FileCall = { kind, path, resolve, reject, ...(max !== undefined ? { max } : {}) };
@@ -783,7 +783,7 @@ export class Spawner implements FileOps {
 
   #safeOp(kind: SafeCall["kind"], fields: Record<string, unknown>, where: string): Promise<unknown> {
     const live = this.#ensure();
-    if (live === undefined) return Promise.reject(new SpawnerGoneError("the spawner is closed"));
+    if (live === undefined) return Promise.reject(new SpawnerGoneError("the guest agent's channel is closed"));
     const id = this.#nextId();
     return new Promise((resolve, reject) => {
       const call: SafeCall = { kind, path: where, resolve, reject };
@@ -856,7 +856,7 @@ export class Spawner implements FileOps {
         });
       }
       if (call.failed !== undefined) throw call.failed;
-      if (live === undefined) throw new SpawnerGoneError("the spawner is closed");
+      if (live === undefined) throw new SpawnerGoneError("the guest agent's channel is closed");
       call.sent += part.length;
       call.ends.push(call.sent);
       this.#arm(live, id, call);
@@ -965,8 +965,8 @@ export class Spawner implements FileOps {
   /** A frame that breaks the contract: this spawner ends, and a new one starts. */
   #broken(live: Live, why: string): void {
     if (live.dead) return;
-    this.#log(`jr2 harness: the spawner sent ${why}: it is stopped, and its open calls fail (ADR-0076)`);
-    this.#gone(live, `the spawner sent ${why}`);
+    this.#log(`jr2 harness: the guest agent sent ${why}: its channel is stopped, and its open calls fail (ADR-0084)`);
+    this.#gone(live, `the guest agent sent ${why}`);
     live.channel.kill();
   }
 

@@ -443,8 +443,8 @@ export type SyncAnswer =
   | { sync: "skipped" | "busy" | "not-synced"; reason: string };
 
 // --- the exec (a `command` Effect, ADR-0067) ----------------------------------------------------
-// A Machine's `command` Effect runs here, in the Harness container of its Workspace's Sandbox: a
-// child of the Harness process, so the Agent's user and the same Stand-ins, never through a shell.
+// A Machine's `command` Effect that names no Effect secret runs in the Sandbox of its Workspace: the
+// Harness asks the guest agent to start it, as the Agent's user, never through a shell.
 // The Orchestrator names each exec by its Effect's id, so one id runs once whoever asks again.
 // Its gate is the mutual TLS of every Harness route (ADR-0058).
 

@@ -214,7 +214,10 @@ test("a flood of garbage after the hello ends that connection and its open calls
   const junk = Buffer.alloc(8 << 20);
   for (let i = 0; i < junk.length; i++) junk[i] = (i * 2654435761) >>> 24;
   bad.write(junk);
-  await assert.rejects(open, (err: Error) => err instanceof SpawnerGoneError && /the spawner sent/.test(err.message));
+  await assert.rejects(
+    open,
+    (err: Error) => err instanceof SpawnerGoneError && /the guest agent sent/.test(err.message),
+  );
   await closed(bad);
   assert.ok(logs.some((x) => /the next connection of the guest agent is waited for/.test(x)));
   const good = await fakeGuest(port, statOk);

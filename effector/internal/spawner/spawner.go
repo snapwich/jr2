@@ -363,7 +363,7 @@ func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int 
 			return 0
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			_, _ = fmt.Fprintf(stderr, "spawner: the channel failed: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "jr2-guest: the channel failed: %v\n", err)
 			return 2
 		}
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -374,7 +374,7 @@ func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int 
 		}
 		var f inFrame
 		if jerr := json.Unmarshal(line, &f); jerr != nil || f.ID == nil || *f.ID == "" {
-			_, _ = fmt.Fprintf(stderr, "spawner: a frame that is not a JSON object with a string id: %q\n", truncate(line))
+			_, _ = fmt.Fprintf(stderr, "jr2-guest: a frame that is not a JSON object with a string id: %q\n", truncate(line))
 			return 2
 		}
 		s.handle(&f)
@@ -673,7 +673,7 @@ func secretEnv(dir string, refs map[string]SecretRef, plain map[string]string) (
 	}
 	if dir == "" {
 		// Only a Command pod's guest agent reads secret files.
-		return nil, &os.PathError{Op: opSpawn, Path: "secretEnv (this spawner holds no secret file)", Err: syscall.EINVAL}
+		return nil, &os.PathError{Op: opSpawn, Path: "secretEnv (this guest agent holds no secret file)", Err: syscall.EINVAL}
 	}
 	out := make([]string, 0, len(refs))
 	for name, ref := range refs {
@@ -980,7 +980,7 @@ func (s *spawner) readOutput(
 	}
 	if err != nil {
 		// The spawner cannot read the pipes: end the process, and say why on its stderr.
-		s.sendOut(id, "stderr", []byte("spawner: cannot read the output: "+err.Error()+"\n"))
+		s.sendOut(id, "stderr", []byte("jr2-guest: cannot read the output: "+err.Error()+"\n"))
 		_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
 		return <-done
 	}

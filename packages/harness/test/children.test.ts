@@ -89,7 +89,7 @@ test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-in
   });
   assert.deepEqual(lines, [
     "the start env's HTTPS_PROXY, https_proxy, HTTP_PROXY, ALL_PROXY, Https_Proxy, all_proxy, NO_PROXY, NODE_USE_ENV_PROXY: no " +
-      "process of the domain gets them, because each connection of a Sandbox goes through the Fence to the Custodian, " +
+      "process of the Sandbox gets them, because each connection of a Sandbox goes through the Fence to the Custodian, " +
       "so a program needs no proxy setting (ADR-0084)",
   ]);
   assert.throws(

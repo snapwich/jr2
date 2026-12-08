@@ -389,7 +389,7 @@ class GuestChannel implements SpawnerChannel {
       this.#conn.socket.destroy();
       this.#conn.raw.destroy();
     } else {
-      this.#end("the spawner was closed");
+      this.#end("the guest agent's channel was closed");
     }
   }
 

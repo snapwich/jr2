@@ -301,8 +301,8 @@ kubectl -n <namespace> get workspaces.jr2.dev <name> -o jsonpath='{.status.custo
 kubectl -n <namespace> logs -f <custodian pod> -c harness
 ```
 
-The log of the Harness of a Sandbox also tells the story of its run, in lines that start with `[run]`. `jr2 logs` does
-not print these lines:
+The log of the Harness of a Sandbox's Custodian also tells the story of its run, in lines that start with `[run]`.
+`jr2 logs` does not print these lines:
 
 ```text
 jr2 harness serving on :8080
@@ -320,10 +320,10 @@ an Emit. A Turn that runs in a different Harness shows only as `[<agent>] [admit
 `[<agent>] [pick] <pick> <input>`. `<input>` is the JSON of the input of the pick, and it is absent for a pick with no
 input. The lines of the story of the run have no Instance ID.
 
-The log of the Harness of a Sandbox goes away with its Custodian pod. The Workspace deletes its Sandbox and its
-Custodian when its body gets to its final state, and when a [Failure](../reference/glossary.md#failure) goes up through
-it. `jr2 send <run id> --event CANCEL` without `--keep` also deletes it. `jr2 logs` still reads the conversations after
-that.
+The log of the Harness of a Sandbox's Custodian goes away with its Custodian pod. The Workspace deletes its Sandbox and
+its Custodian when its body gets to its final state, and when a [Failure](../reference/glossary.md#failure) goes up
+through it. `jr2 send <run id> --event CANCEL` without `--keep` also deletes it. `jr2 logs` still reads the
+conversations after that.
 
 ::: warning
 

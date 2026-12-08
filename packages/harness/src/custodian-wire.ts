@@ -93,7 +93,9 @@ export function custodianEnvOf(env: Readonly<Record<string, string | undefined>>
   }
   const guestValue = env.JR2_GUEST_VALUE || undefined;
   if (placement !== INSTANCE_PLACEMENT && guestValue === undefined) {
-    throw new Error("JR2_GUEST_VALUE is not set: the Harness of a Sandbox cannot know its guest agent (ADR-0084)");
+    throw new Error(
+      "JR2_GUEST_VALUE is not set: the Harness of a Sandbox's Custodian cannot know its guest agent (ADR-0084)",
+    );
   }
   return {
     placement,

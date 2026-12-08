@@ -248,7 +248,7 @@ test("an adapter whose engine runs in the domain is refused; pi's runs in the Ha
   assert.equal(ENGINE_ADAPTER.loop, "harness");
   assert.equal(piAdapter.loop, "harness");
   const inDomain: EngineAdapter = { ...piAdapter, loop: "domain" };
-  assert.throws(() => refuseEngineInDomain(inDomain), /runs its engine in the domain.*ADR-0076/);
+  assert.throws(() => refuseEngineInDomain(inDomain), /runs its engine in the Sandbox.*ADR-0076/);
   assert.throws(() => refuseEngineInDomain({ ...piAdapter, loop: undefined } as unknown as EngineAdapter), /ADR-0076/);
   assert.equal(refuseEngineInDomain(piAdapter), piAdapter);
 });

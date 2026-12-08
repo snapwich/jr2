@@ -352,7 +352,7 @@ export type AttachError = { error: string; slot?: string };
 export type AttachPending = { attaching: true };
 
 // --- the exec (a `command` Effect, ADR-0067) ----------------------------------------------------
-// A `command` Effect runs in the Harness container of its Workspace's Sandbox, named by its
+// A `command` Effect that names no Effect secret runs in the Sandbox of its Workspace, named by its
 // Effect's id: one id runs once, whoever asks again. On the same wire as every Harness route: its mutual TLS (ADR-0058).
 
 // --- the sync (ADR-0067) ------------------------------------------------------------------------

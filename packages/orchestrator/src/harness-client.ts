@@ -1085,7 +1085,7 @@ export function createExecPort(
  *   secret, command(argv, { env: { NAME: secret("x") }, pin: true }), or drop `pin` ``
  *
  * And when it starts, with no Effect secret in `env`:
- * - outside a `workspace()`: `command "<slot>" runs in the Harness container of a Workspace, and
+ * - outside a `workspace()`: `command "<slot>" runs in the Sandbox of a Workspace, and
  *   its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
  * - no `worktree` under Repo Slots: `` command "<slot>" runs under a Workspace with Repo Slots
  *   (<slots>) and its input names no `worktree`: say which, a Worktree that a cut gave or

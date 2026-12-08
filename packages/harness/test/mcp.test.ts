@@ -523,6 +523,6 @@ test("a Harness with no domain starts no stdio server: the first Turn fails with
         "/work",
         never,
       ),
-    /notes did not answer: it is a stdio server, and this Harness has no domain to start it in/,
+    /notes did not answer: it is a stdio server, and this Harness has no Sandbox to start it in/,
   );
 });

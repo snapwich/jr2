@@ -74,7 +74,7 @@ test('workspace "read" withholds write and edit — bash stays (ADR-0028)', () =
 test("a Harness with no domain gives Working tools to no Agent (ADR-0076): it says so", () => {
   assert.throws(
     () => workingToolsFor(definition, fixtures),
-    /has no domain to run a tool in, so it gives no Working tool/,
+    /has no Sandbox to run a tool in, so it gives no Working tool/,
   );
   assert.deepEqual(workingToolsFor({ ...definition, workspace: "none" }, fixtures), []);
 });

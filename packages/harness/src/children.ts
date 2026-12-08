@@ -55,7 +55,7 @@ export function makeOutputDir(dir: string): void {
 const KEPT_JR2: readonly string[] = ["JR2_CPUS"];
 
 /**
- * The proxy variables (ADR-0084): no process of the domain gets one, whatever the start env holds.
+ * The proxy variables (ADR-0084): no process of the Sandbox gets one, whatever the start env holds.
  * In a Sandbox each connection goes through the Fence to the Custodian, so a proxy variable could
  * only send a program's requests to another host. The list holds the upper-case form of each one;
  * {@link isProxyEnv} is the check, in any ASCII case.
@@ -204,7 +204,7 @@ export function childEnv(
   }
   if (dropped.length > 0) {
     log(
-      `the start env's ${dropped.join(", ")}: no process of the domain gets them, because each connection of a ` +
+      `the start env's ${dropped.join(", ")}: no process of the Sandbox gets them, because each connection of a ` +
         "Sandbox goes through the Fence to the Custodian, so a program needs no proxy setting (ADR-0084)",
     );
   }

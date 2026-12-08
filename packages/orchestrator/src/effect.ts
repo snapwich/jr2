@@ -1336,11 +1336,11 @@ async function drive<I, O>(
     mark({ stage: "started", text: "sent again: the Harness lost it, and a cut is idempotent" });
   }
 
-  // Fresh: nothing was sent. Where it runs is the enclosing Workspace's Harness — refused outside one.
+  // Fresh: nothing was sent. It runs in the Sandbox of the enclosing Workspace — refused outside one.
   const ambient = ambientHandlesFor(self);
   if (!ambient) {
     throw new Error(
-      `command "${slot}" runs in the Harness container of a Workspace, and its state is not inside a ` +
+      `command "${slot}" runs in the Sandbox of a Workspace, and its state is not inside a ` +
         `workspace() — invoke it from a Workspace's body (ADR-0067)`,
     );
   }

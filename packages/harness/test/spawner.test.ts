@@ -115,7 +115,7 @@ for (const [name, reply] of [
     }
     await assert.rejects(
       call.exited,
-      (err: Error) => err instanceof SpawnerGoneError && /the spawner sent/.test(err.message),
+      (err: Error) => err instanceof SpawnerGoneError && /the guest agent sent/.test(err.message),
     );
     // A new call opens a new channel, which breaks again: still no throw out of the Harness.
     await assert.rejects(spawner.stat("/"), SpawnerGoneError);
@@ -129,7 +129,7 @@ test("a stat answer that is not an absolute real path breaks the contract", asyn
   const { spawner } = fake(
     (f) => `{"id":"${f.id}","op":"ok","kind":"file","size":1,"mtimeMs":1,"realpath":"relative"}\n`,
   );
-  await assert.rejects(spawner.stat("/x"), /the spawner sent a stat answer with wrong fields/);
+  await assert.rejects(spawner.stat("/x"), /the guest agent sent a stat answer with wrong fields/);
   spawner.close();
 });
 
@@ -142,7 +142,7 @@ for (const [what, reply] of [
 ] as const) {
   test(`a readdir answer with ${what} breaks the contract`, async () => {
     const { spawner } = fake(reply);
-    await assert.rejects(spawner.readdir("/x"), /the spawner sent a readdir answer with wrong names/);
+    await assert.rejects(spawner.readdir("/x"), /the guest agent sent a readdir answer with wrong names/);
     spawner.close();
   });
 }

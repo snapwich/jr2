@@ -76,8 +76,8 @@ export function workingToolsFor(
   const children = opts.children;
   if (children === undefined) {
     throw new Error(
-      `this Harness has no domain to run a tool in, so it gives no Working tool: workspace "${definition.workspace ?? "write"}" ` +
-        "needs the Harness of a Sandbox (ADR-0031, ADR-0076)",
+      `this Harness has no Sandbox to run a tool in, so it gives no Working tool: workspace "${definition.workspace ?? "write"}" ` +
+        "needs the Harness of a Sandbox's Custodian (ADR-0031, ADR-0084)",
     );
   }
   const files = children.spawner;

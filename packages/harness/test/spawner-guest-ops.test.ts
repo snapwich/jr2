@@ -213,7 +213,7 @@ test("a wrong memory-kill event breaks the channel", async () => {
   const read = w.spawner.read("/a");
   await w.last();
   w.push({ op: "memory-kill", limitBytes: "wrong" });
-  await assert.rejects(read, /the spawner sent a memory-kill event with no limit/);
+  await assert.rejects(read, /the guest agent sent a memory-kill event with no limit/);
   w.spawner.close();
 });
 
@@ -237,7 +237,7 @@ test("an event on a channel with no taker breaks it, as any frame with no id doe
   });
   const read = spawner.read("/a");
   sink!.data(Buffer.from(`${JSON.stringify({ op: "memory-kill", limitBytes: 10, peakBytes: 9 })}\n`));
-  await assert.rejects(read, /the spawner sent a frame with no id/);
+  await assert.rejects(read, /the guest agent sent a frame with no id/);
   spawner.close();
 });
 

@@ -331,7 +331,7 @@ ends `and <n> more` when there are more:
   `the server answered <code>[ (<message>)]`, the server's error for the first of those objects.
 - jr2 cannot write the LFS settings of its scratch repository: `the LFS upload could not be configured`
 - the base of the Binding is not in the Repo cache:
-  `the LFS server could not be read: the Binding's base "<base>" is not in the node cache`
+  `the LFS server could not be read: the push could not fetch the Binding's base "<base>" from the Instance's Repo cache or from the remote`
 - jr2 cannot list the LFS pointers of the commits:
   `the LFS pointers of the commits to publish could not be listed: <why>`
 - `.lfsconfig` names a server that jr2 does not upload to:
