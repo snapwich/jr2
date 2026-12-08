@@ -1657,35 +1657,29 @@ Then("the model was shown the tool result {string}", async function (this: E2EWo
 
 /**
  * ADR-0037's composition, proved in the pod it was assembled for — the only tier that can. Nothing
- * here is a build any more: the runtime is the kit's image mounted as a volume, the uid and
- * the home came from the pod spec, and the umask and PATH came from the Harness PROCESS. Each is a
- * separate silent failure: no `git` and every attach fails; no writable `$HOME` and the attach's
- * `git config --global` dies with `fatal: $HOME not set` INSIDE a turn; a relocated node that
- * cannot find its C++ runtime through $ORIGIN/../lib and the container never serves; no `rg` and
- * the grep Working tool degrades to plain `grep` with nobody the wiser.
+ * here is a build: `/opt/jr2` is a copy at pod time of the guest agent, a static git-lfs, a static
+ * rg, the git config and the CA files; the uid and the home came from the pod spec; and the umask
+ * and PATH came from the guest agent, the command of the `sandbox` container. jr2 brings no node
+ * into a Sandbox, and the Harness is not in the image: it is in the Custodian (ADR-0076). Each is a
+ * separate silent failure: no `git` and every attach fails; no writable `$HOME` and a
+ * `git config --global` dies with `fatal: $HOME not set` INSIDE a turn; no `rg` and the grep Working
+ * tool degrades to plain `grep` with nobody the wiser.
  *
- * Two of the contracts are process-level settings of the Harness itself, made AFTER execve, so an
- * `exec` shell inherits neither and the image carries no jr2 `ENV` at all (ADR-0037). Each needs an
- * observation that can actually see it:
- *   - umask 002 is kernel state, so `/proc/<pid>/status` reports it live. The Harness is NOT PID 1:
- *     tini is (ADR-0061), and the Harness is its one child — found by its command line, which
- *     starts with the runtime's node (tini's own starts with tini). `shareProcessNamespace` stays
- *     off (ADR-0005), so these are the container's processes alone. Defence in depth
- *     behind the attach's default ACL: outside a repo tree only the umask keeps jr2's writes
- *     group-writable. The supplemental gid proves the ownership half (fsGroup) arrived.
- *   - PATH must be APPENDED, so the image's own toolchain wins and jr2's vendored bin is the
- *     fallback — prepending would silently shadow a toolchain someone pinned in their own image.
- *     `/proc/1/environ` CANNOT see this: it is frozen at execve and never reflects an in-process
- *     setenv. What the append exists for is inheritance — Working tools spawn with no env override
- *     — so the honest observation is a CHILD's: a scripted bash turn prints `$PATH`, and the tool
- *     result on the next provider request is what the child saw. (The append itself is
- *     unit-covered in `packages/harness/test/startup.test.ts`; this pins the inheritance leg.)
+ * Two of the contracts are process-level settings that the guest agent makes, so each needs an
+ * observation that can see it:
+ *   - umask 002 is kernel state: `/proc/1/status` reports the guest agent's own, which each program
+ *     that it starts inherits, and a bash Working tool prints the umask that it got. Defence in
+ *     depth behind the default ACL of each Repo Slot: outside a repo tree only the umask keeps a
+ *     write group-writable. The supplemental gid proves the ownership half (fsGroup) arrived.
+ *   - PATH must be APPENDED, so the image's own toolchain wins and jr2's bin is the fallback —
+ *     prepending would silently shadow a toolchain someone pinned in their own image. An `exec`
+ *     shell has the image's PATH, so the honest observation is a CHILD's: a scripted bash turn
+ *     prints `$PATH`, and the tool result on the next provider request is what the child saw.
  * The uid and `$HOME` pin the no-`USER` fallback: images/default declares no user, so the pod must
  * supply uid 1000 and an emptyDir home — the one branch of the composition no image can prove
  * about itself.
  */
-Then("the Harness container satisfies the injection contracts", async function (this: E2EWorld): Promise<void> {
-  const pod = (await waitForReadySandbox(this)).metadata.name;
+Then("the Sandbox container satisfies the injection contracts", async function (this: E2EWorld): Promise<void> {
   const script = [
     `git --version >/dev/null`,
     `[ "$(id -u)" = 1000 ]`,
@@ -1693,19 +1687,15 @@ Then("the Harness container satisfies the injection contracts", async function (
     `touch "$HOME/.jr2-home-probe"`,
     // The work group reached the pod as fsGroup, so every container process holds it (ADR-0005).
     `id -G | tr ' ' '\\n' | grep -qx 2000`,
-    // Absolute, both of them: the vendored pair lives ONLY on the mounted volume, and this shell's
-    // PATH is the image's own — which is exactly the point.
-    `/opt/jr2/bin/node -e ''`,
+    // jr2 brings no node (ADR-0037); its rg is on the copied volume, by its absolute path.
+    `[ ! -e /opt/jr2/bin/node ]`,
     `/opt/jr2/bin/rg --version >/dev/null`,
-    // tini is PID 1 (ADR-0061): it reaps what the memory guard's kill orphans.
-    `[ "$(tr '\\0' ' ' </proc/1/cmdline | cut -d' ' -f1)" = /opt/jr2/bin/tini ]`,
-    // The Harness names its process `jr2-harness` (ADR-0076), so its comm, not its argv, finds it.
-    `harness=; for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = jr2-harness ]; then harness="$p"; fi; done`,
-    `[ -n "$harness" ]`,
-    `printf 'umask=%s\\n' "$(sed -n 's/^Umask:[[:space:]]*//p' "$harness/status")"`,
+    // The guest agent is the container's command, so it is PID 1 (ADR-0037).
+    `printf 'pid1=%s\\n' "$(tr '\\0' ' ' </proc/1/cmdline | cut -d' ' -f1)"`,
+    `printf 'umask=%s\\n' "$(sed -n 's/^Umask:[[:space:]]*//p' /proc/1/status)"`,
     `printf 'node=%s\\n' "$(command -v node)"`,
   ].join("\n");
-  const out = await kubectl(this, ["exec", `pod/${pod}`, "-c", "harness", "--", "sh", "-ec", script]);
+  const out = await sandboxExec(this, ["sh", "-ec", script]);
   const read = (key: string): string =>
     out
       .trim()
@@ -1713,40 +1703,35 @@ Then("the Harness container satisfies the injection contracts", async function (
       .find((line) => line.startsWith(`${key}=`))
       ?.slice(key.length + 1) ?? "";
 
-  assert.equal(read("umask"), "0002", "the Harness runs at umask 002 — ADR-0005's defence in depth outside repo trees");
-
-  const nodePath = read("node");
-  assert.notEqual(
-    nodePath,
-    "/opt/jr2/bin/node",
-    `the image's own node is what a shell resolves; resolved: ${nodePath}`,
+  assert.equal(read("pid1"), "/opt/jr2/bin/jr2-guest", "the guest agent is the command of the sandbox container");
+  assert.equal(
+    read("umask"),
+    "0002",
+    "the guest agent runs at umask 002 — ADR-0005's defence in depth outside repo trees",
   );
-  assert.ok(nodePath, "the image's own node is on PATH");
+  assert.ok(read("node"), "the image's own node is on PATH");
 
-  // The PATH append, observed where it exists: in a CHILD. The marker literal never appears in
-  // the command itself (`%s` splits it), so the only place the regex can match is the tool
-  // RESULT — the output of a bash Working tool the Harness spawned, env-inherited (ADR-0037).
+  // The PATH append and the umask, observed where they exist: in a CHILD. Each marker literal
+  // never appears in the command itself (`%s` splits it), so the only place the regex can match is
+  // the tool RESULT — the output of a bash Working tool the guest agent started (ADR-0037).
   await waitForAttached(this); // the turn cannot exist before the workspace finished attaching
   assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
-  const provider = this.provider;
-  await provider.release("bash", { command: `printf 'jr2-path-%s\\n' "probe:$PATH"` });
-  let childPath = "";
-  for (let i = 0; i < 240 && !childPath; i++) {
-    for (const c of provider.calls) {
-      const m = c.stream ? /jr2-path-probe:([^"\\]+)/.exec(c.raw) : null;
-      if (m) childPath = m[1]!;
-    }
-    if (!childPath) await sleep(500);
-  }
-  assert.ok(childPath, `no provider request ever carried the PATH probe (${provider.calls.length} recorded)`);
+  await this.provider.release("bash", {
+    command: `printf 'jr2-path-%s\\n' "probe:$PATH"; printf 'jr2-umask-%s\\n' "probe:$(umask)"`,
+  });
+  const text = await toolResultWith(this, /jr2-umask-probe:/);
+  const childPath = /jr2-path-probe:(\S+)/.exec(text)?.[1] ?? "";
+  const childUmask = /jr2-umask-probe:(\S+)/.exec(text)?.[1] ?? "";
+  assert.ok(childPath, `the tool result carries the PATH probe: ${text}`);
   assert.ok(
     childPath.endsWith(":/opt/jr2/bin"),
-    `the Harness APPENDS /opt/jr2/bin and its tool children inherit it; the child saw "${childPath}"`,
+    `the guest agent APPENDS /opt/jr2/bin and its children inherit it; the child saw "${childPath}"`,
   );
   assert.ok(
     !childPath.startsWith("/opt/jr2/bin"),
     `…and never prepends it — the image's toolchain must come first; the child saw "${childPath}"`,
   );
+  assert.equal(childUmask, "0002", `a program of the Agent runs at umask 002; the child saw "${childUmask}"`);
 });
 
 /**

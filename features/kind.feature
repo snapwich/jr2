@@ -1125,18 +1125,20 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox becomes Ready
       And the run's Sandbox shares the node's kernel
 
-  Rule: jr2 mounts its runtime into the user's image, and the floor holds inside the pod
+  Rule: jr2 copies its guest agent into the user's image, and the floor holds inside the pod
     ADR-0037. A Sandbox Image is the user's Dockerfile — zero jr2 knowledge, any base — run
-    byte-for-byte: the kit's Harness image is mounted as an image volume at /opt/jr2, and only the
-    container's COMMAND is overridden. So the floor is a composition, not a build, and
-    every line of it is a SILENT failure when wrong: it surfaces inside a turn, as a tool error the
-    model has to interpret. Only a real pod can prove the pieces met.
+    byte-for-byte: an init container copies the guest agent, git-lfs, rg, the git config and the
+    CA files into `/opt/jr2` at pod time, and only the container's COMMAND is overridden, to the
+    guest agent. jr2 brings no node, and the Harness is not in the image: it is in the Custodian
+    (ADR-0076). So the floor is a composition, not a build, and every line of it is a SILENT
+    failure when wrong: it surfaces inside a turn, as a tool error the model has to interpret. Only
+    a real pod can prove the pieces met.
 
-    Scenario: the mounted runtime gives the pod git, a home, node, rg, and an APPENDED PATH
+    Scenario: the copied runtime gives the pod git, a home, rg, umask 002, and an APPENDED PATH
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      And the Harness container satisfies the injection contracts
+      And the Sandbox container satisfies the injection contracts
 
   Rule: exec into the Sandbox lands in the image's own environment
     ADR-0037/0005. `kubectl exec -c sandbox` gives a human the agent's tools, worktrees, and
