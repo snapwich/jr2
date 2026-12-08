@@ -1,14 +1,15 @@
 @kind
 Feature: a workspace() run drives a real Sandbox on kind
   ADR-0012: a Workspace is ALWAYS a real Sandbox — there is no stubbed workspace mode — so this is
-  the one tier where the data plane is real: agent-sandbox's Sandbox CR, a pod running the instance's
-  own Sandbox Image with jr2's runtime injected into it (ADR-0037), the node's Repo cache mounted
-  read-only (ADR-0051), a git worktree inside the pod, and the Harness endpoint the body's agent is
-  admitted against.
+  the one tier where the data plane is real: the Workspace object that the operator composes into
+  agent-sandbox's Sandbox CR and the Sandbox's Custodian pod (ADR-0001), a Sandbox pod that runs the
+  instance's own Sandbox Image with jr2's guest agent as its command (ADR-0037), a clone that the
+  Sandbox makes over the network from the Instance's Repo cache (ADR-0051), a git Worktree inside
+  the Sandbox, and the Harness in the Custodian that the body's Agent is admitted against.
 
-  It is also the only tier where the AGENT is real in the way that matters (ADR-0013): the pod
-  originates its own tool calls. Since ADR-0038 the pod runs the STOCK Harness — pi, the real Menu
-  read through the Custodian, the real Working tools — and the ONLY thing still faked is the model:
+  It is also the only tier where the AGENT is real in the way that matters (ADR-0013): the Harness
+  originates its own tool calls. Since ADR-0038 it is the STOCK Harness — pi, the real Menu, the
+  real Working tools, which run in the Sandbox through the guest agent — and the ONLY thing still faked is the model:
   a scripted OpenAI-compatible endpoint the World serves from the host, over HTTPS, by the name of a
   Service of the scenario's namespace, behind a key only the Custodian holds (ADR-0059). Since
   ADR-0084 a Sandbox's only network is the Fence: each connection and each lookup of the pod goes
@@ -45,7 +46,8 @@ Feature: a workspace() run drives a real Sandbox on kind
     mapper over the door, so its url is run input — a ticket field — and otherwise a way to spend
     the cluster's credential against any host. `git.credentials` is the fence: the kind instance
     admits the seed's host by prefix and nothing else, so the same workflow either provisions a
-    Sandbox whose node cache holds the Repo or faults at attach naming the list.
+    Sandbox that clones the Repo through the Instance's Repo cache or faults at attach naming the
+    list.
 
     Scenario: a url no git.credentials entry admits is refused at attach, naming the fence
       Given the kind instance is serving
@@ -54,23 +56,23 @@ Feature: a workspace() run drives a real Sandbox on kind
       And no Sandbox was re-provisioned for the run
       And no Secret in the namespace has a last-applied-configuration annotation
 
-    Scenario: an admitted url is cloned onto the node the Sandbox lands on, and jr2 status says so
+    Scenario: an admitted url is cloned into the Instance's Repo cache, and jr2 status says so
       Given the kind instance is serving
       When I start the "perrun" workflow with repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" detached
       Then the run's Sandbox becomes Ready
       And the run's Sandbox has repo "app" checked out on branch "feat-e2e"
-      # The cache agent's own account, read the way a human reads it — the Sandbox went Ready only
-      # once the Repo was present and fetched on its node (ADR-0048/0051).
-      And jr2 status reports repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" present on the node
+      # The cache's own account, read the way a human reads it — the Sandbox's clone came through
+      # the cache, which fetched the Repo from its remote first (ADR-0051, ADR-0053).
+      And jr2 status reports repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" in the Instance's Repo cache, fetched and served
 
   Rule: a fetch inside the pod reaches the remote's now
-    ADR-0053. `origin`'s fetch url is a COMMAND, not a path: git runs the program on the runtime
-    volume, which asks the Custodian at jr2's own name (`custodian.jr2.internal`, ADR-0084), waits
-    for the landing, and only then execs `git upload-pack` against the node cache. So the ask
-    crosses the Fence, a Sandbox-token route, an annotation in the pod template, agent-sandbox's copy of it
-    onto the pod, a DaemonSet, and a real remote — and every one of those is real only here. What it buys is the case the grill took: a
-    human pushes a fix, and the Agent's next `git fetch` has it, in seconds rather than at the
-    5-minute interval or the next attach.
+    ADR-0053. `origin` is the Repo's own https url, and the Sandbox's resolver answers its host
+    with the Custodian. `proxy` sends a request for git's fetch service on the path of a Repo of its
+    Workspace to the Instance's Repo cache, which fetches the Repo from its remote first and then
+    answers. So the fetch crosses the Fence, `proxy`, the cache and a real remote — and every one of
+    those is real only here. What it buys: a human pushes a fix, and the Agent's next `git fetch`
+    has it, in seconds rather than at the next attach. A push from the Sandbox is refused with the
+    reason: a Machine's `push` publishes a branch.
 
     The seed is WRITTEN to for the first time (steps/seed.ts), always on a branch of the pushing
     scenario's own: one repository is shared by every worker, so a scenario moves no ref another
@@ -94,16 +96,16 @@ Feature: a workspace() run drives a real Sandbox on kind
       # — a fetch that STARTED before the ask does not (ADR-0053).
       And the Sandbox's ask for repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" is answered by the fetch its status reports
 
-    Scenario: origin fetches through the program and pushes to the remote itself
+    Scenario: origin is the Repo's https url, and a push from the Sandbox is refused with the reason
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       And the run's Sandbox has repo "app" checked out on branch "feat-e2e"
-      # What `git remote -v` shows a human: the program named by absolute path with the Repo's
-      # IDENTITY as its argument — never the cache key, which is a derived directory name (ADR-0004)
-      # — and, on the push line, the Binding's own spelling, unchanged. A push still goes to the
-      # remote with the caller's own credential, never the Agent's (ADR-0005).
-      Then origin in repo "app" fetches through the program and pushes to "http://seed.jr2-e2e-seed.svc.cluster.local/app.git"
+      # What `git remote -v` shows a human: the Repo's own https url, also for a Binding that
+      # spells it http — never the cache key, which is a derived folder name (ADR-0051). A push
+      # goes from a Machine's `push`, with the caller's own credential, never from the Sandbox
+      # (ADR-0053, ADR-0067).
+      Then origin in repo "app" is the https url "https://seed.jr2-e2e-seed.svc.cluster.local/app.git", and a push from the Sandbox is refused with the reason
 
     Scenario: the human's seat fetches the same way, from a read-only runtime
       Given the kind instance is serving
@@ -136,8 +138,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's status shows "done"
       And the run's Sandbox is destroyed
 
-  Rule: a command Effect runs in the Harness container of its Workspace, at most once
-    ADR-0067. `command(argv)` is an actor slot: the Harness spawns argv[0] with no shell, as the
+  Rule: a command Effect runs in its Workspace's Sandbox, through the guest agent, at most once
+    ADR-0067. `command(argv)` is an actor slot: the guest agent spawns argv[0] with no shell, as the
     Agent's user, in the Worktree its input names, and every outcome is output the Machine routes
     on. The `commanded` workflow has no Agent; its body's final output IS the command's output.
 
@@ -213,29 +215,30 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the model answers "advise" with summary "done"
       Then the run's status shows "done"
 
-  Rule: an http Effect is sent once, across an orchestrator restart and an Effector rollout
-    ADR-0068. The intent row names the placement and no replica: after a restart the
-    Orchestrator asks every replica for the Effect's id and follows the one that holds it. A rollout
-    surges: the new replica takes new Effects while the old one finishes the one in flight and stays
-    until its outcome is read. The echo counts each request by the run's marker.
+  Rule: an http Effect is sent once, across an orchestrator restart and a rollout of the Instance Custodian
+    ADR-0068. The intent row names the placement, and a placement has one Effector: the Instance
+    Effector is the `effector` container of the Instance Custodian, one pod of one replica. After an
+    Orchestrator restart, the Orchestrator asks that Effector for the Effect's id and follows it. In
+    a rollout, the old pod's Effector refuses a new start, finishes the Effect in flight and stays
+    until its outcome is read, and a new start waits for the new Effector. The echo counts each
+    request by the run's marker.
 
-    Scenario: two replicas and an orchestrator restart during the call give one send
+    Scenario: an orchestrator restart during the call gives one send
       Given the kind instance is serving
-      And the Instance Effector runs 2 replicas
       When I start the "called" workflow in mode "slow" detached
       Then the echo has received the run's call
       When the orchestrator restarts while the Effect runs
       Then the http Effect's answer is a response from the echo
       And the echo received the run's call exactly once
 
-    Scenario: a rollout during the call gives one send, and the old replica answers it
+    Scenario: a rollout of the Instance Custodian during the call gives one send, and the draining Effector answers it
       Given the kind instance is serving
       When I start the "called" workflow in mode "slow" detached
       Then the echo has received the run's call
-      When the Instance Effector rolls out
+      When the Instance Custodian rolls out
       Then the http Effect's answer is a response from the echo
       And the echo received the run's call exactly once
-      And the Instance Effector's rollout completes
+      And the Instance Custodian's rollout completes
 
   Rule: an Agent's MCP tools and an mcp Effect reach the server with the value, and the Harness holds only Stand-ins
     ADR-0079, ADR-0059. The fake MCP server runs on the host, over HTTPS under the tier's CA, and
@@ -572,12 +575,13 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the run has not settled
 
   Rule: no Workspace code can act as an Agent
-    ADR-0076. Every Agent of a Sandbox runs in its one Harness, and they share a writable /work. So
-    the boundary is not a container: it is that the credential lives only where no Workspace code
-    runs. The Harness process holds the control Stand-in; each program it starts on /work — bash,
-    a test, git — runs confined by Landlock, with an env that holds only the Stand-ins its
-    `workspace()` grants. Each probe here runs as the model's own bash call, so it sees what
-    planted code sees.
+    ADR-0076. Every Agent of a Sandbox runs in the Harness of its Custodian, and their programs
+    share a writable /work in the Sandbox. So the boundary is that the credential lives only where
+    no Workspace code runs: the Harness is in the Custodian, and each program that it starts on
+    /work — bash, a test, git — runs in the Sandbox through the guest agent, with an env that holds
+    only the Stand-ins its `workspace()` grants, behind a Fence that leads only to the Custodian
+    (ADR-0084). Each probe here runs as the model's own bash call, so it sees what planted code
+    sees.
 
     Scenario: an Agent's bash finds no Stand-in of the pod in its env, a file, or the Harness's /proc
       Given the kind instance is serving
@@ -610,12 +614,13 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the Agent's bash held the "PROBE_KEY" Stand-in and no "JR2_PROVIDER_API_KEY"
       And the model's host received the value of "PROBE_KEY", and no Stand-in
 
-  Rule: the domain does not stop the work an Agent normally does
-    ADR-0076, ADR-0077. The domain keeps one thing from the Agent: /run/jr2, and the Harness process.
-    All else that the container's uid can do, the Agent's programs can do. All of them are in one
-    domain, so a later bash call finds and ends a server that an earlier call started. A move into
-    another folder works, because the minimum Landlock ABI (3) has REFER. Each claim here is the model's own
-    tool call, and the step reads the tool result that the model reads.
+  Rule: a Sandbox is an ordinary host, and nothing stops the work an Agent normally does
+    ADR-0076. A Sandbox is an ordinary Linux host to its programs: no program there is confined by
+    jr2, no path is hidden, and a program can do what the container's uid can do. Every program of
+    every Agent is in the one container, so a later bash call finds and ends a server that an
+    earlier call started. The Harness is not there: it is in the Custodian, from the kit's own
+    image. Each claim here is the model's own tool call, and the step reads the tool result that the
+    model reads.
 
     Scenario: a server that one bash call starts, a later bash call finds and ends
       Given the kind instance is serving
@@ -633,7 +638,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Agent's bash writes in "/app", moves files across folders, and prints "E2E_IMAGE_ENV"
       Then the Agent's bash wrote in "/app"
       And each move of the Agent's bash succeeded
-      And the Agent's bash listed "/", "/run" and "/run/jr2"
+      And the Agent's bash listed "/" and "/run"
       And the Agent's bash saw "E2E_IMAGE_ENV" as "from-images-default"
       And the Agent's bash saw the image's LD_LIBRARY_PATH, and the Harness process has none
 
@@ -771,11 +776,11 @@ Feature: a workspace() run drives a real Sandbox on kind
 
   Rule: a Harness answers the Orchestrator alone
     ADR-0058. The Harness wire drives conversations — admit a Turn, read its history, abort it — and
-    its iids are derivable (ADR-0013/0057), so a caller that can reach a Harness must also hold the
-    bearer the Orchestrator derives for that pod, which no pod holds (the Harness keeps only its
-    digest). And a Sandbox reaches no other pod at all: its only network is the Fence (ADR-0084), so
-    the Instance Harness's name gets the resolver's refusal, and its address, slot 0's on the
-    segment, no answer. The bearer is the control; the Fence bounds where a Sandbox may talk.
+    its iids are derivable (ADR-0013/0057), so a caller that can reach a Harness must also prove the
+    key that the Orchestrator derives for that placement, over mutual TLS, which no pod holds. And
+    a Sandbox reaches no other pod at all: its only network is the Fence (ADR-0084), so the Instance
+    Custodian's name gets the resolver's refusal, and its address no answer. The key is the
+    control; the Fence bounds where a Sandbox may talk.
 
     Scenario: the Agent cannot drive its own Harness's wire
       Given the kind instance is serving
@@ -792,7 +797,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox becomes Ready
       # The Instance Harness holds every Menu-only conversation in the Instance (ADR-0031), and the
       # kind instance's advisor converges one in every scenario's namespace.
-      When the Harness container dials the Instance Harness
+      When the Sandbox dials the Instance Harness
       Then the Instance Harness never answered: its name is refused, and its address gets no answer
 
   Rule: a Sandbox's only peer is the Custodian, and each refusal names the Sandbox and the reason
@@ -855,8 +860,9 @@ Feature: a workspace() run drives a real Sandbox on kind
     ADR-0001, ADR-0021, ADR-0063, ADR-0064. The Orchestrator writes agent-sandbox's Sandbox with the whole pod in its
     template, records the first pod's UID with the label that jr2-sandbox-created-once reads, and judges the pod from
     its Pod watch. A pod that is gone or ended makes the Sandbox Lost, with the pod's own reason, written on the
-    Sandbox, also when the pod went while no Orchestrator ran. agent-sandbox deletes a Sandbox at the shutdown time
-    that the Lease moves, and the garbage collector what it owns. A quota's refusal of the pod is a wait, in the API
+    Sandbox, also when the pod went while no Orchestrator ran. The Lease moves the shutdown time of the Workspace
+    object, and the operator copies it to the Sandbox: agent-sandbox deletes the Sandbox at that time, the operator
+    then deletes the Workspace object, and the garbage collector deletes what it owns. A quota's refusal of the pod is a wait, in the API
     server's words. The eviction check is a stand-in Sandbox with the run label, which the Orchestrator judges as its
     own.
 
@@ -945,7 +951,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's body is in "shipping"
       # ONE submission per state: the script rides the provider now, not a second submission, and
       # the Harness queues per conversation in admission order (ADR-0027). The turn `coding` asked
-      # for is over on the pod — not merely forgotten by the Orchestrator: the pick's answer ended its
+      # for is over at the Harness — not merely forgotten by the Orchestrator: the pick's answer ended its
       # run at the step boundary, and the Orchestrator's sweep, which says that the pick was the cause,
       # settled it `ended`, whether it landed before the Harness's own end or after it.
       And the Harness reports 1 of the Agent's turns settled as "ended"
@@ -996,7 +1002,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     ADR-0085. Where a Sandbox node has KVM, `jr2 up` installs jr2's Kata and says so, and each
     Sandbox's pod is one VM on jr2's RuntimeClass: each container on the guest's kernel, the pod's
     seccomp profile held in the guest, each folder on disk a block device of the guest (not a
-    virtio-fs share of the node), and the Repo cache a folder of the read-only view on the node.
+    virtio-fs share of the node), and no folder of the node mounted.
     `@kvm`: the tier's cluster from `deploy/kind.yaml` on a host with KVM. The `kind-nokvm` profile
     leaves it out.
 
@@ -1113,8 +1119,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox becomes Ready
       And the Harness container satisfies the injection contracts
 
-  Rule: exec into the Harness container lands in the image's own environment
-    ADR-0037/0005. `kubectl exec -c harness` gives a human the agent's tools, worktrees, and
+  Rule: exec into the Sandbox lands in the image's own environment
+    ADR-0037/0005. `kubectl exec -c sandbox` gives a human the agent's tools, worktrees, and
     filesystem — and, because jr2 overrides the command and NOTHING else, the environment the
     image's author built: its own WORKDIR, its own tools. images/default puts WORKDIR at
     /srv/jr2-e2e precisely because the retired wrap forced /work, so landing there is proof jr2 built
@@ -1158,10 +1164,11 @@ Feature: a workspace() run drives a real Sandbox on kind
       And every node still holds the images this instance's map names
 
   Rule: the Agent's Working tools reach the Sandbox Image's own toolchain
-    ADR-0027/0037. Working tools execute in the Harness container, and that container runs the
-    Sandbox Image itself with jr2's runtime mounted beside it — which is the entire feature: what an
-    Agent can DO stops being bounded by whatever the stock image happened to carry. `jr2-toolchain`
-    exists only in this instance's `images/default/Dockerfile`.
+    ADR-0027/0037/0076. The Harness is in the Custodian, and each Working tool runs in the Sandbox's
+    `sandbox` container through the guest agent, and that container runs the Sandbox Image itself —
+    which is the entire feature: what an Agent can DO stops being bounded by whatever the stock
+    image happened to carry. `jr2-toolchain` exists only in this instance's
+    `images/default/Dockerfile`.
 
     Scenario: a bash Working tool runs a binary only images/default carries
       Given the kind instance is serving
@@ -1206,12 +1213,12 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the run's Sandbox is destroyed
 
   Rule: a Repo that cannot sync degrades the instance, never the boot
-    ADR-0048. The Orchestrator states its bound Repos at boot and never syncs them; the cache agent
-    does, retries a failure with backoff, and writes git's own words to the resource. The kind
-    instance binds one url its fence admits and nothing serves (`unsynced`), so EVERY scenario's
-    boot carries a Repo that fails its probe — and serves anyway: that is the claim, and the rest
-    of this file passing is its evidence. `jr2 status` names the Repo with the error, and the one
-    run that needs the cache faults at provision naming both, while no other run is held on it.
+    ADR-0051. `jr2 up` tells the Instance's Repo cache of each bound Repo, and the cache probes it
+    and writes git's own words. The kind instance binds one url its fence admits and nothing serves
+    (`unsynced`), so EVERY scenario's converge carries a Repo that fails its probe — and the
+    instance serves anyway: that is the claim, and the rest of this file passing is its evidence.
+    `jr2 status` names the Repo with the error, and the one run that needs the Repo faults at its
+    clone naming the slot and git's error, while no other run is held on it.
 
     Scenario: the instance serves, status names git's error, and the run that needs the Repo faults by name
       Given the kind instance is serving
@@ -1253,7 +1260,8 @@ Feature: a workspace() run drives a real Sandbox on kind
 
     The loop is the claim. One human steers one Agent, so `request_changes` continues the SAME
     conversation rather than briefing a fresh coder — and a conversation is a fact about the
-    Harness on the pod, invisible to the Orchestrator, which sees two invokes either way.
+    Harness in the Workspace's Custodian, invisible to the Orchestrator, which sees two invokes
+    either way.
 
     Scenario: the kit's task Machine walks its review Gate and ends where the human says
       Given the kind instance is serving
@@ -1267,7 +1275,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I send "request_changes" to the Gate with notes "rename the flag to --format"
       # Continuity, not merely a second request: ONE conversation holds the first prompt, the turn
       # that ended on it, and the notes. A coder briefed from scratch would derive another iid, and
-      # the prompt would be nowhere on the pod.
+      # the prompt would be nowhere at the Harness.
       Then the coder's conversation carries the prompt "add a --json flag to the status command" and then the notes "rename the flag to --format"
       When the Agent in the Sandbox calls "finish" with summary "renamed it to --format"
       And I send "approve" to the Gate
@@ -1292,7 +1300,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     it. `/work` is exactly where the retired definition-level `cwd` could only ever have pointed.
 
     The same commit proves git's default identity (ADR-0037): the Sandbox Image sets no git
-    identity, and the command sets none, so the commit succeeds only because the Harness points
+    identity, and the command sets none, so the commit succeeds only because the guest agent points
     git's system level at jr2's file. The author git prints is `jr2 Agent <agent@jr2.invalid>`.
 
     Scenario: a relative path from the model lands in the Worktree, and the commit is on the branch
