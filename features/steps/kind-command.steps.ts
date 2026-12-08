@@ -3,7 +3,9 @@
 // port of its Command pod while the Workspace's Agent works. The step first proves that the port
 // answers: a probe in the Command pod itself dials the pod's own address and gets the listener's
 // line. Then the Agent's bash, which runs in the Sandbox as planted code does, dials the same
-// address and port, and gets no connection. The policies that state it are read too.
+// address and port, and gets no connection. After that dial, the probe in the Command pod gets the
+// line again from the same pod, at the same address, with no restart of the command, so the port
+// answered for the whole time of the Sandbox's dial. The policies that state it are read too.
 
 import { Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
@@ -30,35 +32,57 @@ s.on("end",()=>done({}));s.on("error",e=>done({err:e.code||e.message}));`;
 
 type ProbeSeen = { connected: boolean; bytes: string; err?: string };
 
-/** The Command pod of the run and its address, kept for the steps after. */
-const listeners = new WeakMap<E2EWorld, { pod: string; address: string }>();
+/** The Command pod of the run as the first probe saw it: its name, address, uid and the restart
+ * count of its `command` container, kept for the steps after. */
+type Listener = { pod: string; address: string; uid: string; restarts: number };
+const listeners = new WeakMap<E2EWorld, Listener>();
+
+/** The REPLY_PROBE run in the Command pod's own `command` container against its own address. */
+async function probeInPod(world: E2EWorld, pod: string, address: string): Promise<ProbeSeen> {
+  const out = await kubectl(world, [
+    "exec",
+    `pod/${pod}`,
+    "-c",
+    "command",
+    "--",
+    "node",
+    "-e",
+    REPLY_PROBE,
+    address,
+    String(LISTEN_PORT),
+  ]);
+  return probeJson<ProbeSeen>(out, "CMD-PROBE ");
+}
+
+/** The pod's address, uid and the restart count of its `command` container. */
+async function podState(world: E2EWorld, pod: string): Promise<Omit<Listener, "pod">> {
+  const view = JSON.parse(await kubectl(world, ["get", "pod", pod, "-o", "json"])) as {
+    metadata: { uid: string };
+    status: { podIP?: string; containerStatuses?: Array<{ name: string; restartCount: number }> };
+  };
+  const command = view.status.containerStatuses?.find((c) => c.name === "command");
+  assert.ok(command, `the Command pod ${pod} has a command container`);
+  return { address: view.status.podIP ?? "", uid: view.metadata.uid, restarts: command.restartCount };
+}
 
 Then(
   "the credentialed command listens in its Command pod, and a probe in that pod gets its answer at the pod's address",
   { timeout: 360_000 },
   async function (this: E2EWorld): Promise<void> {
     const pod = await runningCommandPod(this);
-    const address = (await kubectl(this, ["get", "pod", pod, "-o", "jsonpath={.status.podIP}"])).trim();
+    const { address } = await podState(this, pod);
     assert.ok(address, `the Command pod ${pod} has an address`);
-    listeners.set(this, { pod, address });
     // The control: the port answers at the pod's address, so a later "no connection" is the Fence's
     // and not a listener that is not there. The command can start after its pod is Running.
     let seen: ProbeSeen | undefined;
     for (const deadline = Date.now() + 120_000; Date.now() < deadline; await sleep(1000)) {
-      const out = await kubectl(this, [
-        "exec",
-        `pod/${pod}`,
-        "-c",
-        "command",
-        "--",
-        "node",
-        "-e",
-        REPLY_PROBE,
-        address,
-        String(LISTEN_PORT),
-      ]);
-      seen = probeJson<ProbeSeen>(out, "CMD-PROBE ");
-      if (seen.bytes.includes(LISTENER_LINE)) return;
+      seen = await probeInPod(this, pod, address);
+      if (seen.bytes.includes(LISTENER_LINE)) {
+        // The state after the answer: the last step compares it, so a restart between the two
+        // probes shows.
+        listeners.set(this, { pod, ...(await podState(this, pod)) });
+        return;
+      }
     }
     assert.fail(`the command never answered at ${address}:${LISTEN_PORT} in its Command pod: ${JSON.stringify(seen)}`);
   },
@@ -116,6 +140,20 @@ Then(
     );
     assert.ok(!seen.bytes.includes(LISTENER_LINE), `the listener answered the Sandbox: ${JSON.stringify(seen)}`);
     assert.equal(targetAnswered(seen.bytes), false, `the Command pod answered the Sandbox: ${JSON.stringify(seen)}`);
+
+    // The control again, after the Sandbox's dial: the same pod, at the same address, with no
+    // restart of its command, still answers. So the listener was live for the whole dial, and the
+    // dial's end is the Fence's, not a pod or a command that went.
+    const after = await probeInPod(this, listener.pod, listener.address);
+    assert.ok(
+      after.bytes.includes(LISTENER_LINE),
+      `after the Sandbox's dial, the command did not answer in its Command pod: ${JSON.stringify(after)}`,
+    );
+    assert.deepEqual(
+      await podState(this, listener.pod),
+      { address: listener.address, uid: listener.uid, restarts: listener.restarts },
+      "the Command pod is the same pod, at the same address, with no restart of its command",
+    );
 
     const { pair } = await liveWorkspace(this);
     const labels = JSON.parse(

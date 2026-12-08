@@ -435,7 +435,8 @@ Feature: a workspace() run drives a real Sandbox on kind
     `listening` workflow's credentialed command listens on a port of its Command pod while the
     Workspace's Agent works. A probe in the Command pod gets the listener's answer at the pod's own
     address, so the port is open; the Agent's bash then dials the same address and port and gets no
-    connection.
+    connection; and after that dial the same probe in the same pod gets the answer again, with no
+    restart of the command, so the port was open for the whole dial.
 
     Scenario: the Agent's bash gets no connection to a Command pod whose port answers in the pod
       Given the kind instance is serving
