@@ -10,9 +10,8 @@ import (
 	"testing"
 )
 
-// tokenSchemesTable is effector/testdata/token-schemes.json: the one table of the swap's token schemes, which
-// packages/orchestrator also reads, so the swap of `proxy` and the check of `jr2 up` cannot drift apart unseen
-// (ADR-0059, ADR-0068).
+// tokenSchemesTable is effector/testdata/token-schemes.json: the table of the swap's token schemes and of the
+// header values that the swap of `proxy` changes or keeps (ADR-0059).
 type tokenSchemesTable struct {
 	Schemes []string `json:"schemes"`
 	Cases   []struct {

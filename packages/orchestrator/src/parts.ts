@@ -612,9 +612,6 @@ export type CarriedEffect = {
         /** The secrets that sit in its url's path alone, never in a header or its auth. The
          * Effector holds each, so they bind no host of the Custodian's (ADR-0068, ADR-0084). */
         urlSecrets?: string[];
-        /** Each secret that rides a header (its auth: `authorization`), by the header's lowercase
-         * name, and the form it rides in: what the Custodian swaps for a Workspace's Effector (ADR-0068). */
-        headerSecrets?: HeaderSecret[];
         idempotent: boolean;
         file?: true;
         open?: Array<"url" | "secret">;
@@ -1052,76 +1049,6 @@ export function placedEffectsOf(root: AnyStateMachine): CarriedEffect[] {
   return effects;
 }
 
-/**
- * The schemes whose credential is the raw token, which the Custodian swaps with no `scheme` stated
- * (ADR-0059): `Bearer` (OAuth 2.0), `Token` (`gh`, GitHub), `ApiKey` and `Bot` (common APIs), `SSWS`
- * (Okta). `TokenSchemes` of effector/internal/proxy is the same list, and
- * effector/testdata/token-schemes.json holds it for a test on each side.
- */
-export const TOKEN_SCHEMES: readonly string[] = ["Bearer", "Token", "ApiKey", "Bot", "SSWS"];
-
-/** The lowercase of the ASCII letters alone: a scheme is ASCII, and no other rune folds to one. */
-const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
-
-/** Whether `lead` is a scheme of {@link TOKEN_SCHEMES}, in any ASCII case, and one space. */
-function tokenSchemeLead(lead: string): boolean {
-  if (!lead.endsWith(" ")) return false;
-  const scheme = asciiLower(lead.slice(0, -1));
-  return TOKEN_SCHEMES.some((t) => t.toLowerCase() === scheme);
-}
-
-/**
- * One secret in one header of an http Effect, and its form (ADR-0059's swap): `value` (the secret
- * alone), `scheme` (a scheme of {@link TOKEN_SCHEMES}, in any case, one space, the secret), `basic` (the password of a `basic`
- * auth whose user is text), or `other` (any other mix of text and secrets, another scheme among
- * them, which the Custodian does not swap: a Workspace's Effector refuses it). `url`: the url's path of the same Effect also names the
- * secret, so a Workspace's Effector must hold its value too, and refuses it (ADR-0068).
- */
-export type HeaderSecret = {
-  secret: string;
-  header: string;
-  form: "value" | "scheme" | "basic" | "other";
-  url?: true;
-};
-
-/** The form a header's parts give a secret in it (`HeaderSecret`). */
-function headerForms(header: string, text: readonly TextPart[]): HeaderSecret[] {
-  const secrets = [...new Set(text.flatMap((p) => ("secret" in p ? [p.secret] : [])))];
-  const one = secrets.length === 1 ? secrets[0]! : undefined;
-  const last = text.at(-1);
-  const lead = text.length === 2 && "text" in text[0]! ? text[0].text : undefined;
-  const form: HeaderSecret["form"] =
-    one === undefined
-      ? "other"
-      : text.length === 1
-        ? "value"
-        : lead !== undefined && last !== undefined && "secret" in last && tokenSchemeLead(lead)
-          ? "scheme"
-          : "other";
-  return secrets.map((secret) => ({ secret, header, form }));
-}
-
-/** Each secret that rides a header of an http Effect, with its form (`CarriedEffect.headerSecrets`). */
-function headerSecretsOf(parts: Extract<EffectParts, { kind: "http" }>): { headerSecrets?: HeaderSecret[] } {
-  const out: HeaderSecret[] = [];
-  for (const [name, text] of Object.entries(parts.headers)) out.push(...headerForms(name.toLowerCase(), text));
-  const auth = parts.auth;
-  if (auth !== undefined) {
-    if ("bearer" in auth) out.push({ secret: auth.bearer.secret, header: "authorization", form: "scheme" });
-    else if ("basic" in auth) {
-      const user = auth.basic.user.flatMap((p) => ("secret" in p ? [p.secret] : []));
-      const password = headerForms("authorization", auth.basic.password);
-      for (const s of user) out.push({ secret: s, header: "authorization", form: "other" });
-      for (const p of password) {
-        out.push({ ...p, form: p.form === "value" && user.length === 0 ? "basic" : "other" });
-      }
-    } else out.push(...headerForms("authorization", auth.text));
-  }
-  if (out.length === 0) return {};
-  const inUrl = new Set(parts.url === open ? [] : parts.url.flatMap((p) => ("secret" in p ? [p.secret] : [])));
-  return { headerSecrets: out.map((h) => (inUrl.has(h.secret) ? { ...h, url: true as const } : h)) };
-}
-
 /** The secrets of an http Effect that sit in its url alone (`CarriedEffect.urlSecrets`), when any. */
 function urlSecretsOf(parts: Extract<EffectParts, { kind: "http" }>): { urlSecrets?: string[] } {
   if (parts.url === open) return {};
@@ -1179,8 +1106,6 @@ export function carriedEffectOf(
       ...(openParts.length ? { open: openParts as Array<"url" | "secret"> } : {}),
       secrets: [...parts.secrets],
       ...urlSecretsOf(parts),
-      // Only a Workspace's Effector needs it: the Custodian holds its header secrets (ADR-0068).
-      ...(parts.file ? headerSecretsOf(parts) : {}),
       idempotent: parts.idempotent,
       timeoutMs: parts.timeoutMs,
       ...(parts.file ? { file: true as const } : {}),

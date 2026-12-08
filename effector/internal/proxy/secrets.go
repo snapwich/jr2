@@ -94,7 +94,7 @@ var errNoSwap = errors.New("no swap")
 // encoding, so that the Stand-in can stand where the token stands. `Bearer` is OAuth 2.0's
 // (RFC 6750); `Token` is what `gh` and GitHub's API take; `ApiKey` and `Bot` are what common APIs
 // (Elastic, Discord) take; `SSWS` is Okta's. effector/testdata/token-schemes.json holds the same
-// list, and packages/orchestrator checks an http Effect's header against it.
+// list, with the cases that a test of the swap reads.
 var TokenSchemes = []string{"Bearer", "Token", "ApiKey", "Bot", "SSWS"}
 
 // asciiEqualFold says whether a and b are equal when ASCII case is ignored. strings.EqualFold also

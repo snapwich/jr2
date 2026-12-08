@@ -1,5 +1,5 @@
 {
-  "about": "The one table of the swap's token schemes (ADR-0059). Two readers check against it: effector/internal/proxy (the swap of `proxy`) and packages/orchestrator (the form of an http Effect's header secret, which `jr2 up` checks before the Custodian holds it, ADR-0068). `schemes` is the default list, in its order. Each case is a header value: `lead`, the Stand-in, then `tail`. `swapped` says whether a secret that states no `scheme` and no `basic` swaps it.",
+  "about": "The table of the swap's token schemes (ADR-0059). The tests of effector/internal/proxy (the swap of `proxy`) check against it. `schemes` is the default list, in its order. Each case is a header value: `lead`, the Stand-in, then `tail`. `swapped` says whether a secret that states no `scheme` and no `basic` swaps it.",
   "schemes": ["Bearer", "Token", "ApiKey", "Bot", "SSWS"],
   "cases": [
     { "lead": "Bearer ", "swapped": true },
