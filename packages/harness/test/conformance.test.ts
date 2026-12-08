@@ -36,13 +36,12 @@ import { startAnthropicGateway, type AnthropicGateway } from "./support/anthropi
 import { GUEST_MODE, apartChildren, deniedDir, testChildren, type Apart } from "./support/children.ts";
 import type { ChildPolicy } from "../src/children.ts";
 import {
-  CONTROL_STAND_IN,
   severKeepAliveSockets,
-  startFakeCustodian,
+  startFakeOrchestrator,
   startFakeProvider,
   until,
   type FakeProvider,
-  type FakeSandbox,
+  type FakeOrchestrator,
 } from "./support/rig.ts";
 
 const AGENT = "reviewer";
@@ -101,7 +100,7 @@ const definitions: Record<string, AgentDefinition> = {
 const frameCwd: Record<string, string | undefined> = { [AGENT]: tmpdir() };
 
 let provider: FakeProvider;
-let sandbox: FakeSandbox;
+let sandbox: FakeOrchestrator;
 let app: Hono;
 /** The same composition under a toy step budget (ADR-0035) — proving `exceeded 256 steps` at the
  * shipped bound would run 256 provider rounds. The knob is a test seam, never an author surface. */
@@ -168,7 +167,7 @@ const onRejection = (reason: unknown) => rejections.push(reason);
 
 before(async () => {
   provider = await startFakeProvider();
-  sandbox = await startFakeCustodian(surfaceWith("review_verdict"));
+  sandbox = await startFakeOrchestrator(surfaceWith("review_verdict"));
   const harness: HarnessSpec = {
     provider: {
       id: "fake",
@@ -221,12 +220,11 @@ before(async () => {
         const { retries, guard, sweepWaitMs: _sweepWaitMs, ...turnSeams } = seams ?? {};
         return runSubmissionFor({
           models: registry,
-          // Over HTTPS at jr2's own name, under the pod's CA, as on the Fence (ADR-0059, ADR-0084).
+          // The Orchestrator's listener for Harnesses, over mutual TLS with pinned keys (ADR-0058).
           menu: {
-            url: sandbox.https.url,
-            token: CONTROL_STAND_IN,
-            fetch: sandbox.https.fetch,
-            // Each read is a new HTTPS connection (control-fetch.ts), and a loaded host can take longer
+            url: sandbox.reach.url,
+            fetch: sandbox.reach.fetch,
+            // Each read is a new TLS connection (`pinnedFetch`), and a loaded host can take longer
             // than a short window to make one: the retries of a stopping Orchestrator's 503 then run out
             // before its answer. The window bounds time only; the count of reads stays exact.
             retryWindowMs: 5_000,
@@ -305,7 +303,7 @@ after(async () => {
   // Client sockets first: the fake's close would otherwise wait out a keep-alive on sockets
   // nothing will reuse.
   await severKeepAliveSockets();
-  await (sandbox as FakeSandbox | undefined)?.close();
+  await (sandbox as FakeOrchestrator | undefined)?.close();
   await (provider as FakeProvider | undefined)?.close();
   await (anthropicGateway as AnthropicGateway | undefined)?.close();
 });
@@ -676,8 +674,8 @@ test('workspace "none" is the Menu-only shape: no Working tools offered, settled
   assert.doesNotMatch(lastUserText(provider.calls[0]), /Working directory/);
   // …and the pick alone is what settled the turn: it reached the Orchestrator as a delivery.
   assert.deepEqual(sandbox.delivered, [{ type: "review_verdict", verdict: "approved" }]);
-  // Both the read and the pick carried the Stand-in: the token itself is the Custodian's (ADR-0059).
-  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === `Bearer ${CONTROL_STAND_IN}`));
+  // Neither the read nor the pick carried a bearer: the key of the connection is the credential (ADR-0058).
+  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === ""));
 });
 
 test("the Frame's cwd is re-read per Submission: two turns of one conversation work in different directories (ADR-0057)", async () => {
@@ -1477,8 +1475,8 @@ test("a Menu pick reaches the Orchestrator and its receipt reaches the model; th
   assert.equal((await settled(iid, admission)).outcome, "aborted");
 
   assert.deepEqual(sandbox.delivered, [{ type: "review_verdict", verdict: "approved" }]);
-  // Both the read and the pick carried the Stand-in: the token itself is the Custodian's (ADR-0059).
-  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === `Bearer ${CONTROL_STAND_IN}`));
+  // Neither the read nor the pick carried a bearer: the key of the connection is the credential (ADR-0058).
+  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === ""));
   // The receipt ended the Turn, so the run asked nothing more: the log holds what the model read.
   assert.equal(provider.calls.length, 1);
   const [receipt] = pickAnswers(iid);
@@ -2136,8 +2134,8 @@ test("a turn compacts MID-flight: the cut lands between two requests of ONE Subm
   assert.ok(carriesSummary(provider.calls[5]), "the NEXT request kept the cut context too");
   // The turn went on to its pick: a compacted turn still concludes (ADR-0006).
   assert.deepEqual(sandbox.delivered, [{ type: "review_verdict", verdict: "approved" }]);
-  // Both the read and the pick carried the Stand-in: the token itself is the Custodian's (ADR-0059).
-  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === `Bearer ${CONTROL_STAND_IN}`));
+  // Neither the read nor the pick carried a bearer: the key of the connection is the credential (ADR-0058).
+  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === ""));
   // One Submission, one settlement — the cut settles nothing, and it leaves no history entry: jr2
   // records what was SAID, and Compaction changes only what the model sees (ADR-0036).
   const view = await history(iid, compactApp);
@@ -2423,8 +2421,8 @@ test("a healthy turn is untouched: varied calls, a sub-K repeat, then the pick (
   // The pick ended the Turn (ADR-0024): no Runaway. No Orchestrator swept here, so the wait ran out.
   assert.deepEqual(settlement.error, { type: "submission_aborted", message: NO_SWEEP_MESSAGE });
   assert.deepEqual(sandbox.delivered, [{ type: "review_verdict", verdict: "approved" }]);
-  // Both the read and the pick carried the Stand-in: the token itself is the Custodian's (ADR-0059).
-  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === `Bearer ${CONTROL_STAND_IN}`));
+  // Neither the read nor the pick carried a bearer: the key of the connection is the credential (ADR-0058).
+  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === ""));
 });
 
 // ─── the outstanding pick (ADR-0024, ADR-0013) ─────────────────────────────────────────────────────

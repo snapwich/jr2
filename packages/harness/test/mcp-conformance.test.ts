@@ -22,12 +22,11 @@ import type { Settlement, StreamEvent } from "../src/wire.ts";
 import type { Surface } from "../src/menu.ts";
 import { testChildren } from "./support/children.ts";
 import {
-  CONTROL_STAND_IN,
   severKeepAliveSockets,
-  startFakeCustodian,
+  startFakeOrchestrator,
   startFakeProvider,
   type FakeProvider,
-  type FakeSandbox,
+  type FakeOrchestrator,
 } from "./support/rig.ts";
 
 const STDIO_SERVER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "mcp-stdio-server.mjs");
@@ -62,14 +61,14 @@ const definitions: Record<string, AgentDefinition> = {
 };
 
 let provider: FakeProvider;
-let sandbox: FakeSandbox;
+let sandbox: FakeOrchestrator;
 let app: Hono;
 let host: McpHost;
 const printed = new Map<string, string>();
 
 before(async () => {
   provider = await startFakeProvider();
-  sandbox = await startFakeCustodian(surface);
+  sandbox = await startFakeOrchestrator(surface);
   const spec: HarnessSpec = {
     provider: {
       id: "fake",
@@ -99,11 +98,10 @@ before(async () => {
     runSubmissionFor: (seat) =>
       runSubmissionFor({
         models,
-        // Over HTTPS at jr2's own name, under the pod's CA, as on the Fence (ADR-0059, ADR-0084).
+        // The Orchestrator's listener for Harnesses, over mutual TLS with pinned keys (ADR-0058).
         menu: {
-          url: sandbox.https.url,
-          token: CONTROL_STAND_IN,
-          fetch: sandbox.https.fetch,
+          url: sandbox.reach.url,
+          fetch: sandbox.reach.fetch,
           retryWindowMs: 50,
           retryInitialMs: 1,
         },

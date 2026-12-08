@@ -1,12 +1,12 @@
-// Menu tests (ADR-0013/0027/0029/0059): `readMenu` against the surface the Orchestrator serves, as
-// the Custodian relays it — no pi here (menu-tools.test.ts). Asserted: the bare name (sanitized like
-// flue did), the encoded-iid path, the Stand-in as the bearer on both routes, the event's schema as
+// Menu tests (ADR-0013/0027/0029/0058): `readMenu` against the surface the Orchestrator serves, as
+// the Harness reads it — no pi here (menu-tools.test.ts). Asserted: the bare name (sanitized like
+// flue did), the encoded-iid path, the stated slot and no bearer on both routes, the event's schema as
 // the item's parameters, the Menu and the Allowed picks read apart — and an older Orchestrator's
 // `accepts` read as both (ADR-0029's skew) — a pick as one delivery whose receipt reads as prose and
 // names the Allowed picks, that a turn that is over reads as NO surface rather than an empty Menu
 // (ADR-0026), that a pick against a settled turn fails, that a poll event refuses the turn, and
-// the surface read's retry ladder (ADR-0042) — including the Custodian's own word that the
-// Orchestrator never answered, and a stopping Orchestrator's 503 — while a pick is never retried.
+// the surface read's retry ladder (ADR-0042) — including a stopping Orchestrator's 503 — while a pick
+// is never retried.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,8 +21,6 @@ import {
   type Surface,
 } from "../src/menu.ts";
 
-/** The control Stand-in (ADR-0076): secret, held by the Harness process alone. */
-const STAND_IN = "Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx5";
 /** The slot the Harness states for the conversation (ADR-0076). */
 const SLOT = "root/reviewer";
 
@@ -50,7 +48,7 @@ const SURFACE: Surface = {
 
 type Call = { url: string; method: string; headers: Record<string, string>; body?: string };
 
-/** A fetch that answers like the Custodian relaying the Orchestrator. */
+/** A fetch that answers like the Orchestrator's listener for Harnesses. */
 function fakeFetch(answer: (call: Call) => Response | Promise<Response>): { fetch: typeof fetch; calls: Call[] } {
   const calls: Call[] = [];
   return {
@@ -69,8 +67,7 @@ function fakeFetch(answer: (call: Call) => Response | Promise<Response>): { fetc
 }
 
 const opts = (f: typeof fetch) => ({
-  url: "https://custodian.jr2.internal/",
-  token: STAND_IN,
+  url: "https://orchestrator.test:9443/",
   slot: SLOT,
   fetch: f,
   log: () => {},
@@ -101,9 +98,10 @@ test("the surface becomes the Menu: the bare name, sanitized, the event's schema
     required: ["verdict"],
     additionalProperties: false,
   });
-  // The iid is ONE path segment on the wire, and the bearer is the Stand-in — never a token.
-  assert.equal(calls[0]!.url, "https://custodian.jr2.internal/agents/run-1%2Freviewer/surface");
-  assert.equal(calls[0]!.headers.authorization, `Bearer ${STAND_IN}`);
+  // The iid is ONE path segment on the wire, and no bearer goes: the key of the connection is the
+  // credential (ADR-0058).
+  assert.equal(calls[0]!.url, "https://orchestrator.test:9443/agents/run-1%2Freviewer/surface");
+  assert.equal(calls[0]!.headers.authorization, undefined);
   assert.equal(calls[0]!.headers["x-jr2-slot"], SLOT, "the stated slot rides the read (ADR-0076)");
 });
 
@@ -121,7 +119,7 @@ test("the Orchestrator's mark on a Chart pick rides the item, for the Turn part 
   assert.deepEqual([...briefingsOf(menu)], [["run_chart", "A Chart is a workflow written as data."]]);
 });
 
-test("a pick is one delivery with the Stand-in, and the receipt comes back as prose", async () => {
+test("a pick is one delivery, and the receipt comes back as prose", async () => {
   const receipt: DeliveryReceipt = {
     delivered: true,
     event: "review_verdict",
@@ -134,8 +132,8 @@ test("a pick is one delivery with the Stand-in, and the receipt comes back as pr
   const prose = await menu[0]!.pick({ verdict: "approved" });
   const post = calls[1]!;
   assert.equal(post.method, "POST");
-  assert.equal(post.url, "https://custodian.jr2.internal/agents/run-1%2Freviewer/events");
-  assert.equal(post.headers.authorization, `Bearer ${STAND_IN}`);
+  assert.equal(post.url, "https://orchestrator.test:9443/agents/run-1%2Freviewer/events");
+  assert.equal(post.headers.authorization, undefined);
   assert.equal(post.headers["x-jr2-slot"], SLOT, "the stated slot rides the pick (ADR-0076)");
   assert.deepEqual(JSON.parse(post.body!), { type: "review_verdict", verdict: "approved" });
   assert.equal(prose, receiptProse(receipt));
@@ -321,17 +319,7 @@ test("a surface read that never got an answer is retried, and what it cost is lo
   const { fetch } = fakeFetch(() => {
     n += 1;
     if (n === 1) throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
-    if (n === 2) {
-      // The Custodian's own word: it could not reach the Orchestrator's Service (custodian.ts).
-      return Response.json(
-        {
-          error: "the Orchestrator never answered through the Custodian",
-          detail: "delayed_connect_error",
-          flags: "UF",
-        },
-        { status: 502, headers: { "x-jr2-custodian": "unreachable" } },
-      );
-    }
+    if (n === 2) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
     return Response.json(SURFACE);
   });
   const menu = await menuOf(
@@ -340,7 +328,7 @@ test("a surface read that never got an answer is retried, and what it cost is lo
   );
   assert.equal(menu.length, 2);
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /^jr2\.routability seat=surface attempts=3 ms=\d+ last=custodian:UF url=/);
+  assert.match(lines[0]!, /^jr2\.routability seat=surface attempts=3 ms=\d+ last=ECONNRESET url=/);
 
   // A first-time read stays silent.
   lines.length = 0;
@@ -353,7 +341,7 @@ test("a surface read with no answer is ended and retried; a window that closes o
   const lines: string[] = [];
   const { fetch } = fakeFetch(() => {
     n += 1;
-    // Accepted, and never answered: a hung Custodian or Orchestrator.
+    // Accepted, and never answered: a hung Orchestrator.
     if (n === 1) return new Promise<Response>(() => {});
     return Response.json(SURFACE);
   });
@@ -381,11 +369,11 @@ test("a surface read with no answer is ended and retried; a window that closes o
 
 test("a surface read whose window closes names the address and the reason, not `fetch failed`", async () => {
   const { fetch } = fakeFetch(() => {
-    throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED custodian.jr2.internal:443") });
+    throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 10.96.0.10:9443") });
   });
   await assert.rejects(
     () => readMenu({ ...opts(fetch), retryInitialMs: 1, retryMaxMs: 1, retryWindowMs: 5 }, "run-1/reviewer"),
-    /the Orchestrator never answered https:\/\/custodian\.jr2\.internal\/agents\/run-1%2Freviewer\/surface: connect ECONNREFUSED/,
+    /the Orchestrator never answered https:\/\/orchestrator\.test:9443\/agents\/run-1%2Freviewer\/surface: connect ECONNREFUSED/,
   );
 });
 
@@ -404,7 +392,7 @@ test("the Submission's signal ends a read in flight at once (ADR-0024 hot path)"
   assert.ok(Date.now() - started < 20_000);
 });
 
-test("over a real socket: the Menu reads and delivers through whatever answers at the Custodian's address", async () => {
+test("over a real socket: the Menu reads and delivers through whatever answers at the Orchestrator's address", async () => {
   const seen: string[] = [];
   const server = createServer((req, res) => {
     seen.push(`${req.method} ${req.url} ${req.headers.authorization} ${req.headers["x-jr2-slot"]}`);
@@ -424,11 +412,11 @@ test("over a real socket: the Menu reads and delivers through whatever answers a
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
-    const menu = await menuOf({ url, token: STAND_IN, slot: SLOT }, "run-1/reviewer");
+    const menu = await menuOf({ url, slot: SLOT }, "run-1/reviewer");
     await menu[1]!.pick({});
     assert.deepEqual(seen, [
-      `GET /agents/run-1%2Freviewer/surface Bearer ${STAND_IN} ${SLOT}`,
-      `POST /agents/run-1%2Freviewer/events Bearer ${STAND_IN} ${SLOT}`,
+      `GET /agents/run-1%2Freviewer/surface undefined ${SLOT}`,
+      `POST /agents/run-1%2Freviewer/events undefined ${SLOT}`,
     ]);
   } finally {
     server.closeAllConnections();
@@ -436,7 +424,7 @@ test("over a real socket: the Menu reads and delivers through whatever answers a
   }
 });
 
-test("the delivery poll of an outstanding pick carries the control Stand-in and the stated slot (ADR-0076)", async () => {
+test("the delivery poll of an outstanding pick carries the stated slot and no bearer (ADR-0058, ADR-0076)", async () => {
   const { fetch, calls } = fakeFetch((call) => {
     if (call.method === "GET" && call.url.endsWith("/surface")) return Response.json(SURFACE);
     if (call.method === "POST") {
@@ -459,7 +447,7 @@ test("the delivery poll of an outstanding pick carries the control Stand-in and 
   const menu = await menuOf(opts(fetch), "run-1/reviewer");
   await menu[0]!.pick({ verdict: "approved" });
   const poll = calls.find((c) => c.url.includes("/deliveries/"))!;
-  assert.equal(poll.url, "https://custodian.jr2.internal/agents/run-1%2Freviewer/deliveries/d-7");
-  assert.equal(poll.headers.authorization, `Bearer ${STAND_IN}`);
+  assert.equal(poll.url, "https://orchestrator.test:9443/agents/run-1%2Freviewer/deliveries/d-7");
+  assert.equal(poll.headers.authorization, undefined);
   assert.equal(poll.headers["x-jr2-slot"], SLOT);
 });

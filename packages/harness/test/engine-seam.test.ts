@@ -40,7 +40,7 @@ const models = modelsFor(
   {},
 );
 
-/** The Custodian's surface read, answered in process: a Menu with nothing in it. */
+/** The Orchestrator's surface read, answered in process: a Menu with nothing in it. */
 const fetchSurface: typeof fetch = async () =>
   new Response(JSON.stringify({ instanceId: "i", runId: "r", menu: [], allowed: [] }), {
     headers: { "content-type": "application/json" },
@@ -98,7 +98,7 @@ test("a Turn runs on any EngineAdapter: the part it opens, the run it gives, the
   const printed: string[] = [];
   const turn = runSubmissionFor({
     models,
-    menu: { url: "http://custodian.invalid", token: "t", fetch: fetchSurface },
+    menu: { url: "https://orchestrator.test:9443", fetch: fetchSurface },
     children,
     agentName: "coder",
     instanceId: "i",
@@ -220,7 +220,7 @@ test("the Turn blocks a second pick of one model answer: the first is the first 
   };
   const turn = runSubmissionFor({
     models,
-    menu: { url: "http://custodian.invalid", token: "t", fetch: fetchSurface },
+    menu: { url: "https://orchestrator.test:9443", fetch: fetchSurface },
     children,
     agentName: "coder",
     instanceId: "i",

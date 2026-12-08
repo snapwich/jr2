@@ -305,12 +305,6 @@ test("the pod paths the Harness reads are the ones the Orchestrator mounts: @jr2
   assert.equal(harness.CONVERSATIONS_DIR, names.CONVERSATIONS_DIR);
 });
 
-test("the Harness's name for the Custodian is the one its resolver answers and its leaf names: @jr2/orchestrator's JR2_CUSTODIAN_NAME (ADR-0084)", async () => {
-  const control = await import("../src/control-fetch.ts");
-  const names = await import("@jr2/orchestrator/internal");
-  assert.equal(control.CUSTODIAN_URL, `https://${names.JR2_CUSTODIAN_NAME}`);
-});
-
 // operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
 // converge and `jr2 up` refuse a Held secret's name from it too, so the Harness cannot let a Stand-in
 // take a name that the domain's env, the trust or the proxy owns (ADR-0059, ADR-0084).
