@@ -572,6 +572,72 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(w.Status.Lost.Message).To(Equal("The node was low on resource: memory."))
 	})
 
+	// The kubelet can evict a pod whose containers all exit 0 on SIGTERM: on Kubernetes 1.36 that pod
+	// ends Succeeded with no reason and no message of its own, and only the kubelet's Evicted Event
+	// of the pod holds the kubelet's reason and words (ADR-0021).
+	endedInPlace := func(name string, at time.Time) *corev1.Pod {
+		p := pod(name)
+		p.Status.Phase = corev1.PodSucceeded
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "harness", State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "Completed", FinishedAt: metav1.NewTime(at)},
+		}}}
+		Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		return p
+	}
+	evictedEvent := func(p *corev1.Pod, message string) {
+		Expect(k8sClient.Create(ctx, &corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: p.Name + ".evicted", Namespace: ns},
+			InvolvedObject: corev1.ObjectReference{
+				Kind: "Pod", Namespace: ns, Name: p.Name, UID: p.UID, APIVersion: "v1",
+			},
+			Reason: "Evicted", Message: message, Type: corev1.EventTypeWarning,
+			Source: corev1.EventSource{Component: "kubelet"},
+		})).To(Succeed())
+	}
+
+	It("judges a pod that ended with no reason of its own Lost with the kubelet's Evicted Event of it", func() {
+		const name = "ws-evicted-event"
+		ready(name)
+		cust := endedInPlace(custodianName(name), clock)
+		const words = `Usage of EmptyDir volume "harness-tmp" exceeds the limit "1Gi". `
+		evictedEvent(cust, words)
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Pod).To(Equal(ws.RoleCustodian))
+		Expect(w.Status.Lost.UID).To(Equal(string(cust.UID)))
+		Expect(w.Status.Lost.Reason).To(Equal("Evicted"))
+		Expect(w.Status.Lost.Message).To(Equal(words))
+	})
+
+	It("waits a bounded time for the Evicted Event of a pod that ended with no reason of its own", func() {
+		const name = "ws-evicted-late"
+		ready(name)
+		sp := endedInPlace(name, clock)
+		w := settle(name)
+		Expect(w.Status.Phase).NotTo(Equal(jr2v1alpha1.PhaseLost), "the Event can come after the pod's phase")
+
+		By("an Event that comes inside the bound gives the verdict its reason and words")
+		clock = clock.Add(EvictedEventWait / 2)
+		evictedEvent(sp, "The node was low on resource: ephemeral-storage.")
+		w = settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Reason).To(Equal("Evicted"))
+		Expect(w.Status.Lost.Message).To(Equal("The node was low on resource: ephemeral-storage."))
+	})
+
+	It("judges a pod that ended with no reason of its own and no Evicted Event Lost by its phase, after the bound", func() {
+		const name = "ws-ended-no-event"
+		ready(name)
+		endedInPlace(name, clock)
+		Expect(settle(name).Status.Phase).NotTo(Equal(jr2v1alpha1.PhaseLost))
+		clock = clock.Add(EvictedEventWait + time.Second)
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Pod).To(Equal(ws.RoleSandbox))
+		Expect(w.Status.Lost.Reason).To(Equal("PodSucceeded"))
+		Expect(w.Status.Lost.Message).To(Equal("the sandbox pod " + name + " ended Succeeded with no reason of its own, and no Evicted Event of it came in 30s"))
+	})
+
 	It("does not take a pod that another controller owns as the Sandbox's pod", func() {
 		const name = "ws-foreign"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
