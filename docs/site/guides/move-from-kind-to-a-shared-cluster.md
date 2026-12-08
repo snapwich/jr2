@@ -403,13 +403,12 @@ jr2 sets no image pull secret on its pods. The nodes must pull from the registry
 credentials on the nodes or with anonymous pulls.
 
 The [Kit images](../reference/glossary.md#kit-image) do not go to `registry`. The image of the Orchestrator is one of
-them. The nodes pull them from `ghcr.io/snapwich`, the Envoy image of the Custodian from `docker.io`, and the controller
-of agent-sandbox from `registry.k8s.io`. When `jr2 cluster init` installs Kata, the nodes also pull the images of
-kata-deploy from `ghcr.io/kata-containers` and `quay.io`. When the nodes cannot reach those registries, see
-[Mirror the Kit images](mirror-the-kit-images.md).
+them. The nodes pull them from `ghcr.io/snapwich`, and the controller of agent-sandbox from `registry.k8s.io`. When
+`jr2 cluster init` installs Kata, the nodes also pull the images of kata-deploy from `ghcr.io/kata-containers` and
+`quay.io`. When the nodes cannot reach those registries, see [Mirror the Kit images](mirror-the-kit-images.md).
 
-`jr2 up` also checks each model that an Agent names, from a pod in the cluster. That pod uses the Harness Kit image, so
-it needs no other image.
+`jr2 up` also checks each model that an Agent names, from a pod in the cluster. That pod uses the Kit images of a
+[Custodian](../reference/glossary.md#custodian), so it needs no other image.
 
 ## Choose the platforms
 
@@ -542,6 +541,8 @@ it continues. In CI, add `--yes`.
 jr2 up --context <context>
 ```
 
+<!-- output: not run -->
+
 ```text
 → .env: JR2_REGISTRY, …
 jr2 up — instance "my-instance" → context <context> / namespace my-instance
@@ -551,7 +552,7 @@ kubernetes: v1.36.1 (floor 1.35, ADR-0037)
 …
 first contact: deploy instance "my-instance" to context <context> (create namespace "my-instance")? [y/N] y
 platforms: linux/amd64 (from 1 schedulable node(s))
-images: installed kit — the published v<version> Harness, operator and Orchestrator, pulled from ghcr.io/snapwich
+images: installed kit — the published v<version> Kit images orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, pulled from ghcr.io/snapwich
 …
 priority: the Instance's own — control "platform-critical", sandbox "batch-low"
 …
