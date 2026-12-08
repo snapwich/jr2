@@ -26,10 +26,9 @@ import { fileURLToPath } from "node:url";
 import { attacher } from "../src/attach.ts";
 import { CUT_LFS_MARGIN_MS, type CutAnswer, type CutRequest } from "../src/cut.ts";
 import { cut } from "./support/steps.ts";
-import { landedFolder } from "../src/handoff-land-main.ts";
+import { landedFolder } from "../src/handoff-form.ts";
 import { testChildren } from "./support/children.ts";
 
-const LOCK = ["flock", "-x", "0"];
 const here = fileURLToPath(new URL(".", import.meta.url));
 const operator = resolve(here, "../../../operator");
 const IDENTITY = "example.test/app";
@@ -201,7 +200,6 @@ async function world(t: TestContext) {
   const clone = join(workRoot, "app", "default");
   const paths = {
     workRoot,
-    lock: LOCK,
     gitLfs: join(b, "git-lfs"),
     jr2Lfs: join(b, "jr2-lfs"),
     env: { PATH: process.env.PATH, JR2_CUSTODIAN_URL: c.url },

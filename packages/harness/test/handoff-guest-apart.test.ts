@@ -105,7 +105,7 @@ before(async () => {
   await sh(child, `chmod 755 ${child.root}/bin/jr2-lfs`);
   childPaths = {
     workRoot: child.work,
-    lock: [],
+
     gitLfs: "/nonexistent/git-lfs",
     jr2Lfs: join(child.root, "bin", "jr2-lfs"),
   };

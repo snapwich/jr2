@@ -228,9 +228,6 @@ function digest(b: Buffer): Buffer {
  * guest agent's next connection: the guest agent dials again by itself.
  */
 export class GuestTransport implements SpawnerTransport {
-  readonly backoff = false;
-  readonly localPids = false;
-  readonly ownFiles = false;
   readonly maxFrame: number;
   readonly maxRead: number;
   readonly fileOpMs: number;
@@ -300,7 +297,6 @@ export class GuestTransport implements SpawnerTransport {
 }
 
 class GuestChannel implements SpawnerChannel {
-  readonly pid = undefined;
   readonly #sink: ChannelSink;
   readonly #listener: GuestListener;
   readonly #unwait: () => void;

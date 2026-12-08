@@ -1,5 +1,5 @@
 // A stdio MCP server for the tests (ADR-0079): one JSON-RPC message on each line of stdin and of
-// stdout. The Harness starts it through the spawner, in the Landlock domain. Its tools tell the
+// stdout. The Harness starts it through the guest agent, in the Sandbox. Its tools tell the
 // test what the process holds: `echo` the arguments it got, `env` its environment, `pid` its
 // process id, `read` a file's bytes, and `exit` ends the process.
 //

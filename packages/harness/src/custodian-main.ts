@@ -1,7 +1,7 @@
 // The Harness in a Custodian (ADR-0058, ADR-0076, ADR-0084): the composition that `main.ts` runs
 // when `JR2_PLACEMENT` is set. The Harness is a container of the Sandbox's Custodian pod, outside
 // the Sandbox. So:
-//   - it runs no Landlock probe, no confiner and no memory guard of its own: each program of an
+//   - it runs no memory guard of its own: each program of an
 //     Agent runs in the Sandbox, through the guest agent, and the guest agent's guard sends its
 //     kills on the connection (ADR-0061);
 //   - the Agents' env comes from the guest agent's `env` op, as data of the Sandbox;
@@ -153,7 +153,6 @@ if (!menuOnly) {
     children = await guestChildPolicy({
       transport: new GuestTransport(listener),
       standIns: sandboxStandIns(process.env),
-      control: undefined,
       granted: grantedOf(process.env[GRANTED_SECRETS_ENV]),
       log: (line) => console.error(line),
     });

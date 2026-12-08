@@ -18,8 +18,7 @@ const surface = (allowed: string[] | undefined, menu = ["abandon", "ask_review",
 function opts(answer: (url: string, init?: RequestInit) => Response | Promise<Response>, extra?: Partial<MenuOptions>) {
   const urls: string[] = [];
   const options: MenuOptions = {
-    url: "http://custodian.invalid",
-    token: "stand-in",
+    url: "https://orchestrator.test:9443",
     slot: "root/coder",
     toolName: (name) => `mcp__jr2__${name}`,
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
@@ -58,7 +57,7 @@ test("between: says the new list once, then records it as read", async () => {
     heard: [],
   });
   assert.equal(await between(options, "run-1/coder", told), undefined, "already said");
-  assert.deepEqual(urls, Array(3).fill("http://custodian.invalid/agents/run-1%2Fcoder/surface"));
+  assert.deepEqual(urls, Array(3).fill("https://orchestrator.test:9443/agents/run-1%2Fcoder/surface"));
 });
 
 test("between, the ask-again rule: a model that STOPPED is not restated an empty list; a model answer that ran tools is", async () => {
@@ -78,13 +77,13 @@ test("between, the ask-again rule: a model that STOPPED is not restated an empty
   );
 });
 
-test("between: every failure is silence — 404 (Turn over), 503, the Custodian's unreachable, a transport throw, a timeout", async () => {
+test("between: every failure is silence — 404 (Turn over), 503, 502, a transport throw, a timeout", async () => {
   const told = new ToldPicks();
   told.heard(["x"]);
   const answers: Array<() => Response | Promise<Response>> = [
     () => json(404, { error: "no live agent surface" }),
     () => json(503, { error: "stopping" }),
-    () => json(502, { detail: "refused" }, { "x-jr2-custodian": "unreachable" }),
+    () => json(502, { detail: "refused" }),
     () => {
       throw new TypeError("fetch failed");
     },
@@ -188,7 +187,7 @@ test("between, the ask-again rule holds for a notice: a STOPPED model with nothi
 });
 
 // ADR-0076: every control request states the conversation's slot, and the acknowledgment is one.
-test("the step read and the acknowledgment carry the control Stand-in and the stated slot", async () => {
+test("the step read and the acknowledgment carry the stated slot and no bearer (ADR-0058)", async () => {
   const seen: Array<{ url: string; method: string; headers: Headers; body?: string }> = [];
   const { options } = opts((url, init) => {
     seen.push({ url, method: init?.method ?? "GET", headers: new Headers(init?.headers), body: init?.body as string });
@@ -200,10 +199,10 @@ test("the step read and the acknowledgment carry the control Stand-in and the st
   assert.equal(await ackNotices(options, "run-1/root/coder", []), true, "nothing heard: no request");
   assert.equal(seen.length, 2);
   for (const s of seen) {
-    assert.equal(s.headers.get("authorization"), "Bearer stand-in");
+    assert.equal(s.headers.get("authorization"), null);
     assert.equal(s.headers.get("x-jr2-slot"), "root/coder");
   }
-  assert.equal(seen[1]!.url, "http://custodian.invalid/agents/run-1%2Froot%2Fcoder/notices");
+  assert.equal(seen[1]!.url, "https://orchestrator.test:9443/agents/run-1%2Froot%2Fcoder/notices");
   assert.equal(seen[1]!.method, "POST");
   assert.deepEqual(JSON.parse(seen[1]!.body!), { heard: ["k-1", "k-2"] });
 });

@@ -1,38 +1,27 @@
-// The spawner's client (ADR-0076): how the Harness of a Sandbox starts each process that a model
-// drives, and does each file tool's I/O. The Harness starts ONE spawner at its start, confined:
+// The spawner's client (ADR-0076, ADR-0084): how the Harness of a Custodian starts each process
+// that a model drives, and does each file tool's I/O, in the Sandbox. The guest agent of the Sandbox
+// (`jr2-guest`) serves the spawner contract on one TLS connection that it opened to the Harness
+// (`guest-listener.ts`, ADR-0058). Every process that it starts is in the Sandbox, which the
+// Harness is not in.
 //
-//   effector confine <harness-rules> -- effector spawner
+// A frame is one JSON object on one line, bytes in base64 (the spawner's package comment,
+// `effector/internal/spawner`, is the contract). Each frame that the guest agent sends is DATA OF
+// THE SANDBOX. The client checks each one against what it asked: a frame that is not JSON, names no
+// call that is open, or has a wrong field ends that channel. Each open call then fails with a clear
+// error, and the client waits for the guest agent's next connection. A process that the guest
+// agent started runs on. Nothing that a frame holds can stop the Harness or put the client out of
+// step.
 //
-// A process inherits its parent's Landlock domain, so every process that the spawner starts is in
-// the one domain, which the Harness is not in. The processes of the domain see, signal and trace
-// each other, as one user's processes do; they cannot read `/run/jr2`, and they cannot trace the
-// Harness or read its `/proc/<pid>/environ` or `mem`.
+// What the client sends is what the Sandbox may hold: argv, cwd, the domain's env (`children.ts`),
+// and a file's bytes. It sends nothing else.
 //
-// The channel is the spawner's stdin and stdout. Node's `stdio: "pipe"` makes each a socket, and a
-// socket cannot be opened again through `/proc/<spawner>/fd/N`, so no process of the domain can put
-// a frame on it. A frame is one JSON object on one line, bytes in base64 (the spawner's package
-// comment, `effector/internal/spawner`, is the contract).
-//
-// The spawner is in the domain, so each frame that it sends is DATA OF THE DOMAIN. The client
-// checks each one against what it asked: a frame that is not JSON, names no call that is open, or
-// has a wrong field ends that spawner. Each open call then fails with a clear error, and a new
-// spawner starts. A process that the old spawner started runs on. Nothing that a frame holds can
-// stop the Harness or put the client out of step.
-//
-// What the client sends is what the domain may hold: argv, cwd, the domain's env (`children.ts`,
-// never the control Stand-in), and a file's bytes. It sends nothing else.
-//
-// The channel is a seam (`SpawnerTransport`): the stdio of the confined child above, or one TLS
-// connection that the guest agent of a Sandbox opened to the Harness (`guest-listener.ts`,
-// ADR-0058, ADR-0084). The frames and every check of them are the same on both. On the guest
-// agent's connection a "restart" is to wait for its next connection.
-//
-// On the guest agent's connection the transport also bounds what the Sandbox can make the Harness
-// hold (`maxFrame`, and the queue of `guest-listener.ts`): the Harness's container is small, and
-// every byte that the guest agent sends is data of the Sandbox. There each `read` has a `max`
-// (`maxRead`), so a file too large for one frame is a clear error and not a dead connection, and
-// each file op has a time (`fileOpMs`): a guest agent that does not answer fails that call, and the
-// connection ends, because the two sides no longer agree on what is open.
+// The channel is a seam (`SpawnerTransport`): the guest agent's connection, or a test's fake. The
+// transport also bounds what the Sandbox can make the Harness hold (`maxFrame`, and the queue of
+// `guest-listener.ts`): the Harness's container is small, and every byte that the guest agent sends
+// is data of the Sandbox. There each `read` has a `max` (`maxRead`), so a file too large for one
+// frame is a clear error and not a dead connection, and each file op has a time (`fileOpMs`): a
+// guest agent that does not answer fails that call, and the connection ends, because the two sides
+// no longer agree on what is open.
 //
 // The safe file ops (ADR-0076) name a root and a path beneath it, and the serving side opens the
 // path with openat2 beneath the root: no link, no `..`, no other mount (the contract's words). A
@@ -42,9 +31,8 @@
 //
 // The guest agent also sends events, frames with no id that answer no call: its memory kills
 // (ADR-0061). A transport whose client takes them (`onEvent`) gives each one to it, which checks it;
-// on the confined child's channel a frame with no id still breaks the channel.
+// with no `onEvent` a frame with no id breaks the channel.
 
-import { spawn, type ChildProcess } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
 import { Readable, Writable } from "node:stream";
 
@@ -179,10 +167,6 @@ export type SpawnRequest = {
    * makes it the kernel's first choice at the memory limit. The Harness never writes a
    * `/proc/<pid>` path for a pid that a frame gave it (ADR-0084). -1000 to 1000. */
   oomScoreAdj?: number;
-  /** A pseudo-terminal of this size, in characters, as its stdin, stdout and stderr and its
-   * controlling terminal, in a session of its own: a person's shell (`workspace-shell.ts`). Its
-   * output comes to `onStdout`, and `write` types on it. */
-  tty?: { rows: number; cols: number };
   /** The process group ends with the connection: the guest agent kills it (SIGKILL) and reaps its
    * process before it dials again (the contract's `tied`). A step's git (step-io.ts) is tied, so
    * no git of a step runs on beside the next step of its clone (ADR-0075, ADR-0076). */
@@ -202,8 +186,6 @@ export interface Spawned {
   end(): void;
   /** A signal to its whole process group. Nothing when the group has ended. */
   signal(signal: NodeJS.Signals): void;
-  /** The size of its terminal (a spawn with `tty`). Nothing for a spawn without one, or that ended. */
-  resize(rows: number, cols: number): void;
   /** Stop reading its output until `resume`: its pipes or its terminal fill, and its writes block.
    * The output that the spawner read before the pause still comes. Nothing for a spawn that ended. */
   pause(): void;
@@ -222,10 +204,8 @@ export type ChannelSink = {
   ended(why: string): void;
 };
 
-/** One channel to a spawner: the stdio of a confined child, or one connection of the guest agent. */
+/** One channel to a spawner: one connection of the guest agent. */
 export interface SpawnerChannel {
-  /** The pid of a spawner that this process started. Undefined on the guest agent's connection. */
-  readonly pid: number | undefined;
   /** Send one frame's text. False when the channel cannot take it. */
   write(text: string): boolean;
   /** Hold the event loop open while a call is open on the channel, and only then. */
@@ -240,19 +220,9 @@ export interface SpawnerChannel {
 export interface SpawnerTransport {
   /** A new channel. It gives each chunk that it reads to `sink.data`, and calls `sink.ended` once. */
   open(sink: ChannelSink): SpawnerChannel;
-  /** True: a channel that lived a short time is opened again after a pause that doubles (a child
-   * that restarts). False: at once (the guest agent's next connection is waited for). */
-  readonly backoff: boolean;
-  /** True when a pid that the spawner gives names a process of this Harness's pid namespace (the
-   * confined child). False on the guest agent's connection: its pids are of the Sandbox, and they
-   * are data of the Sandbox, so the Harness never signals one itself (ADR-0084). */
-  readonly localPids: boolean;
-  /** True when the spawner sees this process's files (the confined child): a path that this process
-   * writes is one that the domain reads. False on the guest agent's connection: the Sandbox's files
-   * are not the Harness's, so the Harness reaches them through the spawner alone (ADR-0084). */
-  readonly ownFiles: boolean;
-  /** What comes after a channel ended, for the log: "a new spawner starts in 200 ms (ADR-0076)". */
-  restartWords(pauseMs: number): string;
+  /** What comes after a channel ended, for the log: "the next connection of the guest agent is
+   * waited for (ADR-0084)". */
+  restartWords(): string;
   /** Free what the transport holds, at the client's close. */
   close?(): void;
   /** The longest frame that the client reads on this transport. Default: the longest string that
@@ -265,36 +235,19 @@ export interface SpawnerTransport {
   readonly fileOpMs?: number;
 }
 
-export type SpawnerOptions = (
-  | {
-      /** How the spawner starts: `[confiner, "confine", ...rules, "--", effector, "effector", "spawner"]`. */
-      argv: readonly string[];
-      /** The spawner's own env. Each spawn names its child's whole env, so the spawner needs none. */
-      env?: Readonly<Record<string, string>>;
-      transport?: undefined;
-    }
-  | {
-      /** Another channel: the guest agent's connection (`GuestTransport`). */
-      transport: SpawnerTransport;
-      argv?: undefined;
-    }
-) & {
+export type SpawnerOptions = {
+  /** The channel: the guest agent's connection (`GuestTransport`), or a test's fake. */
+  transport: SpawnerTransport;
   /** Where the client says what went wrong. Default: `console.error`. */
   log?: (line: string) => void;
   /** Takes each event: a frame with no id whose op is `memory-kill` (the guest agent's, ADR-0061).
    * It gives why the event is wrong, which breaks the channel, or undefined. Omitted, an event
    * breaks the channel, as any frame with no id does. */
   onEvent?: (frame: Record<string, unknown>) => string | undefined;
-  /** The pause before a restart after a spawner that lived a short time, doubled to `maxRestartMs`. */
-  restartMs?: number;
-  maxRestartMs?: number;
 };
 
 /** The longest frame the client reads: the longest string that V8 holds. A longer one ends the spawner. */
 const MAX_FRAME = bufferConstants.MAX_STRING_LENGTH;
-
-/** A spawner that lived this long was healthy: the next restart starts from the first pause. */
-const HEALTHY_MS = 10_000;
 
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const ERRNO = /^E[A-Z0-9]{1,20}$/;
@@ -376,7 +329,6 @@ type Live = {
   chunks: Buffer[];
   length: number;
   dead: boolean;
-  bornAt: number;
 };
 
 class SpawnedProcess implements Spawned {
@@ -432,13 +384,6 @@ class SpawnedProcess implements Spawned {
     this.#owner.sendOn(this.#live, { op: "stdin-end", id: this.#id });
   }
 
-  resize(rows: number, cols: number): void {
-    // The spawner answers a wrong size with an error frame, which for a spawn breaks the channel:
-    // a size that it refuses is not sent.
-    if (!isTermSize(rows) || !isTermSize(cols)) return;
-    this.#owner.sendOn(this.#live, { op: "resize", id: this.#id, rows, cols });
-  }
-
   pause(): void {
     this.#owner.sendOn(this.#live, { op: "pause", id: this.#id });
   }
@@ -449,16 +394,9 @@ class SpawnedProcess implements Spawned {
 
   signal(signal: NodeJS.Signals): void {
     // On the spawner that started it, by its id: the spawner knows the group for some minutes
-    // after its exit. When that spawner is gone, the Harness signals the group itself: a process
-    // outside the domain may signal into it. Not on the guest agent's wire: there the pid is the
-    // Sandbox's word, and in the Harness's pod it could name the Harness's own group (ADR-0084).
-    if (this.#owner.sendOn(this.#live, { op: "signal", id: this.#id, signal })) return;
-    if (this.pid === undefined || !this.#owner.localPids) return;
-    try {
-      process.kill(-this.pid, signal);
-    } catch {
-      // The group has ended.
-    }
+    // after its exit. When that connection is gone, nothing is sent: the pid is the Sandbox's word,
+    // and in the Harness's pod it could name the Harness's own group (ADR-0084).
+    this.#owner.sendOn(this.#live, { op: "signal", id: this.#id, signal });
   }
 }
 
@@ -473,35 +411,17 @@ export class Spawner implements FileOps {
   #live: Live | undefined;
   #closed = false;
   #seq = 0;
-  #restartMs: number;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(opts: SpawnerOptions) {
     this.#opts = opts;
     this.#log = opts.log ?? ((line) => console.error(line));
-    this.#transport =
-      opts.transport ?? new ConfinedChildTransport(opts.argv, opts.env ?? {}, (line) => this.#log(line));
-    this.#restartMs = opts.restartMs ?? 100;
+    this.#transport = opts.transport;
     this.#ensure();
   }
 
   get #maxFrame(): number {
     return this.#transport.maxFrame ?? MAX_FRAME;
-  }
-
-  /** Whether the spawner sees this process's files (`SpawnerTransport`). */
-  get ownFiles(): boolean {
-    return this.#transport.ownFiles;
-  }
-
-  /** Whether a pid that the spawner gives is of this process's pid namespace (`SpawnerTransport`). */
-  get localPids(): boolean {
-    return this.#transport.localPids;
-  }
-
-  /** The pid of the spawner that runs now, if one does and this process started it. */
-  get pid(): number | undefined {
-    return this.#live?.channel.pid;
   }
 
   /** Start `req` in the domain. */
@@ -512,10 +432,6 @@ export class Spawner implements FileOps {
     const file = req.argv[0] ?? "";
     if (live === undefined) {
       proc.fail(new SpawnerGoneError("the spawner is closed: this Harness starts no process"));
-      return proc;
-    }
-    if (req.tty && (!isTermSize(req.tty.rows) || !isTermSize(req.tty.cols))) {
-      proc.fail(new SpawnError(file, "EINVAL", `${req.tty.rows}x${req.tty.cols} is no terminal size`));
       return proc;
     }
     const adj = req.oomScoreAdj;
@@ -533,7 +449,6 @@ export class Spawner implements FileOps {
       cwd: req.cwd,
       stdin: req.stdin === true,
       ...(req.oomScoreAdj !== undefined ? { oomScoreAdj: req.oomScoreAdj } : {}),
-      ...(req.tty ? { tty: { rows: req.tty.rows, cols: req.tty.cols } } : {}),
       ...(req.tied === true ? { tied: true } : {}),
     });
     return proc;
@@ -998,7 +913,6 @@ export class Spawner implements FileOps {
       chunks: [],
       length: 0,
       dead: false,
-      bornAt: Date.now(),
     } as unknown as Live;
     this.#live = live;
     live.channel = this.#transport.open({
@@ -1019,16 +933,13 @@ export class Spawner implements FileOps {
     if (this.#live !== live) return;
     this.#live = undefined;
     if (this.#closed) return;
-    // A spawner that lived a short time starts again after a pause that doubles; one that lived
-    // long starts again at once. A call that comes before the pause ends starts it at once.
-    const pause = !this.#transport.backoff || Date.now() - live.bornAt >= HEALTHY_MS ? 0 : this.#restartMs;
-    this.#restartMs =
-      pause === 0 ? (this.#opts.restartMs ?? 100) : Math.min(this.#restartMs * 2, this.#opts.maxRestartMs ?? 5_000);
-    this.#log(`jr2 harness: ${why}; ${this.#transport.restartWords(pause)}`);
+    // The next channel opens at once: on the guest agent's transport it waits for the next
+    // connection.
+    this.#log(`jr2 harness: ${why}; ${this.#transport.restartWords()}`);
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#ensure();
-    }, pause);
+    }, 0);
     this.#timer.unref?.();
   }
 
@@ -1370,94 +1281,6 @@ export class Spawner implements FileOps {
     live.calls.delete(id);
     this.#hold(live);
   }
-}
-
-/**
- * The confined child (ADR-0076): `effector confine <rules> -- effector spawner`, its stdin and stdout
- * the channel. A child that ends is started again.
- */
-class ConfinedChildTransport implements SpawnerTransport {
-  readonly backoff = true;
-  readonly localPids = true;
-  readonly ownFiles = true;
-  restartWords(pauseMs: number): string {
-    return `a new spawner starts${pauseMs > 0 ? ` in ${pauseMs} ms` : ""} (ADR-0076)`;
-  }
-  readonly #argv: readonly string[];
-  readonly #env: Readonly<Record<string, string>>;
-  readonly #log: (line: string) => void;
-
-  constructor(argv: readonly string[], env: Readonly<Record<string, string>>, log: (line: string) => void) {
-    this.#argv = argv;
-    this.#env = env;
-    this.#log = log;
-  }
-
-  open(sink: ChannelSink): SpawnerChannel {
-    const [file, ...args] = this.#argv;
-    // `pipe` is a socketpair for each of the three: the channel cannot be opened again by path.
-    const child = spawn(file!, args, { env: { ...this.#env }, stdio: ["pipe", "pipe", "pipe"] });
-    child.stdout?.on("data", (chunk: Buffer) => sink.data(chunk));
-    // Its stderr is its own words about the channel: to the pod log, a line at a time, bounded.
-    let said = "";
-    child.stderr?.setEncoding("utf8").on("data", (text: string) => {
-      said = (said + text).slice(-8192);
-      const lines = said.split("\n");
-      said = lines.pop() ?? "";
-      for (const line of lines) if (line.trim() !== "") this.#log(`jr2 harness: ${line.slice(0, 1000)}`);
-    });
-    // A write to a spawner that has ended is the exit's to report.
-    child.stdin?.on("error", () => {});
-    child.on("error", (err) => sink.ended(`the spawner did not start (${err.message})`));
-    child.on("exit", (code, signal) =>
-      sink.ended(`the spawner exited (${signal !== null ? `signal ${signal}` : `code ${code}`})`),
-    );
-    return new ChildChannel(child);
-  }
-}
-
-class ChildChannel implements SpawnerChannel {
-  readonly #child: ChildProcess;
-  constructor(child: ChildProcess) {
-    this.#child = child;
-  }
-
-  get pid(): number | undefined {
-    return this.#child.pid;
-  }
-
-  write(text: string): boolean {
-    const stdin = this.#child.stdin;
-    if (stdin === null || stdin.destroyed || !stdin.writable) return false;
-    stdin.write(text);
-    return true;
-  }
-
-  hold(held: boolean): void {
-    const child = this.#child;
-    child.unref();
-    for (const s of [child.stdin, child.stderr]) (s as { unref?: () => void } | null)?.unref?.();
-    const out = child.stdout as { ref?: () => void; unref?: () => void } | null;
-    if (held) out?.ref?.();
-    else out?.unref?.();
-  }
-
-  kill(): void {
-    try {
-      this.#child.kill("SIGKILL");
-    } catch {
-      // Gone already.
-    }
-  }
-
-  end(): void {
-    this.#child.stdin?.end();
-  }
-}
-
-/** A terminal's rows or columns: what the spawner takes (1 to 65535). */
-function isTermSize(n: number): boolean {
-  return Number.isInteger(n) && n >= 1 && n <= 0xffff;
 }
 
 /** The bounds on a start env that a spawner answers (ADR-0084): the kernel's own for one string
