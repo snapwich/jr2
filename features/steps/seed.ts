@@ -1078,6 +1078,27 @@ export async function lfsTransferSessions(name: string): Promise<string[]> {
     .map((l) => l.split(" ")[1] ?? "");
 }
 
+/**
+ * A shell script that reports what a git repository holds of a git that ended in the middle: one
+ * `lock <path>` line for each lock file of git (`*.lock`) under `dir`, then `fsck-ok` when
+ * `git fsck` finds the repository whole, or `fsck-failed` and git's words. A dangling object is not
+ * a fault: a killed git can leave one, and git's own gc removes it.
+ */
+export function gitHealthScript(dir: string): string {
+  assert.match(dir, /^\/[A-Za-z0-9._/-]+$/);
+  return [
+    `find ${dir} -name '*.lock' -print | sed 's/^/lock /'`,
+    `if out=$(git -c safe.directory='*' -C ${dir} fsck --no-progress --no-dangling 2>&1); then echo fsck-ok; ` +
+      `else echo fsck-failed; echo "$out"; fi`,
+  ].join("\n");
+}
+
+/** {@link gitHealthScript} for a repository of {@link ownSeedRepo}: the remote. */
+export async function seedRepoHealth(name: string): Promise<string> {
+  assert.match(name, /^[a-z0-9][a-z0-9-]{0,80}$/);
+  return (await inSeed(gitHealthScript(`/srv/${name}.git`))).trim();
+}
+
 /** What a seed repository holds on a branch, or "" when it has none. */
 export async function seedRepoTip(name: string, branch: string): Promise<string> {
   assert.match(name, /^[a-z0-9][a-z0-9-]{0,80}$/);

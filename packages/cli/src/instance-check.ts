@@ -43,6 +43,7 @@ import {
 } from "@jr2/orchestrator/internal";
 import { convergedConfigRefusals } from "./converged.ts";
 import { activity, type Io } from "./output.ts";
+import { dialedNamesOf, shortServiceNameWarnings } from "./service-names.ts";
 import { tscTypecheck } from "./typecheck.ts";
 
 /** What the walk found, for the layers of `jr2 up` that come after it. */
@@ -243,6 +244,10 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
       );
     }
   }
+  // A short name of a cluster Service in what an Effector dials (ADR-0068, ADR-0071, ADR-0079): the
+  // dial guard looks a name up with no search list (ADR-0084), so the call gets no answer. A warning,
+  // never a refusal: the cluster's DNS can serve the name as it is.
+  for (const line of shortServiceNameWarnings(dialedNamesOf(workflows, config))) activity(io, `warning: ${line}`);
   // Each state that can fail the run (ADR-0073): every state that invokes a `fail()` slot, in the
   // registered Machine and in each Machine it composes, read, never run — so an author sees which
   // ends of a Workflow are `failed` and not `done` before a run.
