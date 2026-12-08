@@ -49,11 +49,12 @@ for one Turn, because then the name of the Agent would not tell what it is.
 ## The Working tools
 
 The [Working tools](../reference/glossary.md#working-tools) are the file and shell tools of an Agent: read, write, edit,
-bash, grep and find. The [Harness](../reference/glossary.md#harness) runs them in its own container. Each program that
-they start, and the file I/O of read, write and edit, runs confined with Landlock. It can do all that the user of the
-container can do, but it cannot read what the Harness holds. [Secrets and trust](secrets-and-trust.md) tells why, and
-what changes with [Docker access](../reference/glossary.md#docker-access). The `workspace` field selects the Working
-tools:
+bash, grep and find. The [Harness](../reference/glossary.md#harness) is outside the
+[Sandbox](../reference/glossary.md#sandbox), and runs each of them in the Sandbox, through the
+[guest agent](../reference/glossary.md#guest-agent). Each program that they start, and the file I/O of read, write and
+edit, runs at the user of the `sandbox` container. It can do all that this user can do, and it cannot reach what the
+Harness holds, because the Harness is in a different pod. [Secrets and trust](secrets-and-trust.md) tells why, and what
+[Docker access](../reference/glossary.md#docker-access) changes. The `workspace` field selects the Working tools:
 
 - `"write"` gives all the Working tools.
 - `"read"` gives no write tool and no edit tool. The Agent keeps bash, so a command can still write a file. A review
@@ -61,11 +62,10 @@ tools:
   [Workspaces](workspaces.md) tells how.
 - `"none"` gives no Working tools. The Agent reads its prompt and picks from its Menu. This is a Menu-only Agent.
 
-The field also tells where the Turn runs. An Agent with `"write"` or `"read"` works in the
-[Sandbox](../reference/glossary.md#sandbox) of a Workspace, so a state invokes it in the body of a
-[`workspace()`](../reference/authoring-surface/workspace.md). A Menu-only Agent has no Sandbox. Its Turn runs on the
-[Instance Harness](../reference/glossary.md#instance-harness), also when a `workspace()` holds it.
-[Architecture](architecture.md) shows where each Harness runs.
+The field also tells where the Turn runs. An Agent with `"write"` or `"read"` works in the Sandbox of a Workspace, so a
+state invokes it in the body of a [`workspace()`](../reference/authoring-surface/workspace.md). A Menu-only Agent has no
+Sandbox. Its Turn runs on the [Instance Harness](../reference/glossary.md#instance-harness), also when a `workspace()`
+holds it. [Architecture](architecture.md) shows where each Harness runs.
 
 ## The MCP tools
 
