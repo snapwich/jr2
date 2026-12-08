@@ -1,11 +1,11 @@
 ---
 title: An Agent in a Sandbox
-description: A coder Agent fixes a bug in your fork of jr2, in a Sandbox. You push its branch, and approve.
+description: A coder Agent fixes a bug in your fork of jr2, in a Sandbox. You read the work, and approve it.
 ---
 
 At the end of this page, a coder [Agent](../reference/glossary.md#agent) has fixed a bug in your fork of jr2. The Agent
 works in a [Sandbox](../reference/glossary.md#sandbox): a pod of its own, with a git checkout of your fork. You go into
-the Sandbox and read the work. You ask for one more change, push the branch by hand, and approve the work.
+the Sandbox and read the work. You ask for one more change, and approve the work.
 
 ## Before you start
 
@@ -16,8 +16,8 @@ the Sandbox and read the work. You ask for one more change, push the branch by h
 
 ## Fork jr2
 
-The Agent works on a [Repo](../reference/glossary.md#repo) that you can push to, so you fork jr2. Your fork holds the
-tutorial fixture, `docs/site/tutorial/greet/`. It is a small Node CLI with one bug, and its test `trims the name` fails.
+The Agent works on a [Repo](../reference/glossary.md#repo) of your own, so you fork jr2. Your fork holds the tutorial
+fixture, `docs/site/tutorial/greet/`. It is a small Node CLI with one bug, and its test `trims the name` fails.
 
 1. Open `https://github.com/snapwich/jr2`.
 2. Click **Fork**.
@@ -32,22 +32,6 @@ Make sure that the fork has the release tag of your Kit. `<you>` is your GitHub 
 2. Find the tag `v<version>`, such as `v0.4.1`.
 
 If the page shows no tags, delete the fork. Fork again with **Copy the main branch only** cleared.
-
-## Make a token for the fork
-
-The Agent cannot push. You push its branch by hand, so you need a token for your fork. On GitHub, make a fine-grained
-personal access token:
-
-1. Click your profile picture, then **Settings**.
-2. Click **Developer settings**, then **Personal access tokens**, then **Fine-grained tokens**.
-3. Click **Generate new token**.
-4. In **Repository access**, select **Only select repositories**.
-5. Select `<you>/jr2`.
-6. In **Permissions**, set **Contents** to **Read and write**.
-7. Click **Generate token**.
-8. Copy the token.
-
-Keep the token in a safe place. You use it on this page and on the next page.
 
 ## Install @jr2/machines
 
@@ -103,30 +87,6 @@ Make the file `workflows/task.ts`. Replace `<you>` and `<version>` in it:
   fixture.
 - The file name gives the [Workflow](../reference/glossary.md#workflow) its name: `task`.
 
-## Let the Sandbox reach GitHub
-
-A Sandbox reaches only the names that its [Egress list](../reference/glossary.md#egress-list) permits. You push the
-branch from the Sandbox, so the Sandbox must reach `github.com`.
-
-::: tabs key:provider
-
-== Anthropic
-
-Open `jr2.config.ts`. Add this entry to the object that `defineConfig()` gets: `egress: ["github.com"],`. Keep the other
-lines.
-
-The model key is a [Held secret](../reference/glossary.md#held-secret), so the Sandbox reaches the Anthropic API with no
-entry.
-
-== Local
-
-Open `jr2.config.ts`. Add `"github.com"` to the `egress` entry that [Connect a model](connect-a-model.md) added:
-`egress: ["github.com", "<address>:8000"],`. Keep the other lines.
-
-The endpoint has no key, so it keeps its entry. The coder calls the model from the Sandbox.
-
-:::
-
 ## Converge the Instance
 
 [`jr2 up`](../reference/cli.md#up) converges the Instance with the new Workflow:
@@ -134,6 +94,8 @@ The endpoint has no key, so it keeps its entry. The coder calls the model from t
 ```sh
 jr2 up
 ```
+
+<!-- output: not run -->
 
 ```text
 …
@@ -143,14 +105,19 @@ seats: workflow "task" — who may send what, per state (ADR-0015)
 …
 sandbox image "default": building jr2-sandbox-my-instance-default:5e601a543032-amd64
   no USER declared — the pod's uid-1000 fallback applies
-  user context: none (no USER, so the home is jr2's emptyDir)
-  kind load → cluster "jr2"
+…
+isolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node jr2-control-plane
+…
+setup on context kind-jr2: … [y/N] y
+…
+fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-deny-custodian-ingress, jr2-custodian-from-orchestrator and jr2-orchestrator
+fence: holds — a pod of the role sandbox reached none of …
 …
 agent-sandbox: applying v1.0.12 (registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103)
-agent-sandbox: applying the admission policies jr2-sandbox-created-once and jr2-repo-gate, each with its binding
-agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition was denied (ADR-0051)
 …
-repos: 1 bound Repo(s) — the Orchestrator creates their Repo resources at boot and at each publish (ADR-0069); the cache agent clones on first need (`jr2 status` reports sync state)
+repo cache: applying jr2-repo-cache (image …)
+repo cache: https://github.com/<you>/jr2.git reaches
+…
 converged — `jr2 run <workflow>` when ready
 ```
 
@@ -158,14 +125,19 @@ converged — `jr2 run <workflow>` when ready
 [Sandbox Image](../reference/glossary.md#sandbox-image) from `images/default/Dockerfile`, and loads it into the kind
 cluster. If you did not bind an Open part, `jr2 up` stops and prints the `customize()` line that binds it.
 
-This `jr2 up` installs no Kata Containers: `jr2 cluster init` installed them on the kind node in [Install](install.md),
-when the node has KVM, so that each Sandbox runs on a kernel of its own. This `jr2 up` adds a privileged init container
-to the Repo cache, which makes a read-only view of the cache on the node for the Sandboxes. It also installs
-agent-sandbox, the controller that makes the pod of each Sandbox, and two admission policies of jr2 beside it: one
-refuses a second pod for a Sandbox, and one limits what the Repo cache can change on a pod. It lists each part that it
-installs in this order, and asks you first. Type `y` to install. Each `jr2 up` prints the
-[Isolation case](../reference/glossary.md#isolation-case) of the Instance. When the node has no KVM, each Sandbox uses
-the kernel of the node, and the line is a warning. When the node has KVM and no Kata, the line names `jr2 cluster init`.
+This `jr2 up` does these things too:
+
+- It prints the [Isolation case](../reference/glossary.md#isolation-case) of the Instance. `jr2 cluster init` installed
+  Kata Containers on the kind node in [Install](install.md), when the node has KVM, so each Sandbox runs on a kernel of
+  its own. When the node has no KVM, each Sandbox uses the kernel of the node, and the line is a warning.
+- It installs agent-sandbox, the controller of the life of each Sandbox, with an admission policy of jr2 that refuses a
+  second pod for a Sandbox. These are parts of the cluster, so `jr2 up` lists each part and asks you first. Type `y` to
+  install.
+- It checks the [Fence](../reference/glossary.md#fence). A short pod, made as a Sandbox is made, tries to reach the
+  network. The line `fence: holds` tells that the pod reached nothing. When the pod reaches a target, `jr2 up` refuses
+  to converge and names the network of the cluster.
+- It applies the Repo cache of the Instance, one pod that clones your fork and answers each fetch of a Sandbox. The line
+  `reaches` tells that the cache can read your fork.
 
 ## Start the run
 
@@ -313,45 +285,11 @@ delivered request_changes to gate "body.review" on ffbe7d18-f772-4197-8c66-61e38
 The coder continues the same conversation, with your notes as its next prompt. The Sandbox and the branch stay. Run
 `jr2 status <run id>` again until `gates` holds the `review` Gate. The new `summary` tells what the coder changed.
 
-## Push the branch
-
-`task` does not push, and the Agent has no credential to push with. While the run waits at `review`, you push the branch
-from the Sandbox. Open a shell in the Sandbox again:
-
-```sh
-jr2 workspace shell <workspace>
-```
-
-In the Sandbox, go to the Worktree. Then push the branch. `<branch>` is the `branch` that you copied:
-
-```sh
-cd <worktree>
-git push origin <branch>
-```
-
-`git push` asks for a user name and a password. Give `<you>` as the user name. Give the token as the password.
-
-```text
-Username for 'https://github.com': <you>
-Password for 'https://<you>@github.com':
-…
-To https://github.com/<you>/jr2.git
- * [new branch]      jr2/task-b6316ef4-306f-4de1-bd29-dfecaacfb035 -> jr2/task-b6316ef4-306f-4de1-bd29-dfecaacfb035
-```
-
-`origin` fetches through the Repo cache of the node, and pushes to your fork. The push goes out through the
-[Custodian](../reference/glossary.md#custodian), because the Egress list permits `github.com`. Open your fork on GitHub
-to see the branch. Then leave the Sandbox:
-
-```sh
-exit
-```
-
 ## Approve the work
 
 ::: warning
 
-`approve` ends the run and removes the Sandbox. A commit that you did not push is lost.
+`approve` ends the run and removes the Sandbox. `task` publishes nothing, so the commits of the coder are lost.
 
 :::
 
@@ -405,11 +343,14 @@ The list has no row, because the run removed its Sandbox.
 - You used `jr2 workspace shell` to go into the Sandbox. The shell runs as the Agent runs, so it cannot read the
   credential of the Agent. The guide [Look inside a Sandbox](../guides/look-inside-a-sandbox.md) gives the same
   commands.
-- The Sandbox could reach only `github.com`, the model and the routes of jr2. The Custodian refuses each other name. See
+- The only network of the Sandbox leads to its [Custodian](../reference/glossary.md#custodian). The Sandbox can reach
+  only the names on its [Egress list](../reference/glossary.md#egress-list). This Instance has no list, so the Sandbox
+  can reach only the routes of jr2: each fetch of your fork goes to the Repo cache. The Agent's model calls start in the
+  [Harness](../reference/glossary.md#harness), in the Custodian, so the model needs no entry. See
   [The network of a Sandbox](../concepts/workspaces.md#the-network-of-a-sandbox) and
   [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md).
-- You pushed by hand, because `task` does not push. On the next page, a Machine pushes the branch with an
-  [Effect](../reference/glossary.md#effect).
+- A `git push` from the Sandbox gets a refusal from the Custodian, with the reason. The branch stays in the Sandbox. On
+  the next page, a Machine pushes the branch with an [Effect](../reference/glossary.md#effect), after you approve.
 
 ## Next
 

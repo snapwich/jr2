@@ -79,16 +79,20 @@ jr2 up
 `jr2 up` checks the folder with the TypeScript compiler before it changes the cluster. Then it converges the cluster of
 your current kubectl context. The first time, it asks before it makes the namespace. Type `y`:
 
+<!-- output: not run -->
+
 ```text
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 agents: (none) (carried by 1 workflow machine(s))
 assembly: staging
 assembly: 50e6f81e3bfb (kit v<version>; 1 workflow(s): ping)
-kubernetes: v1.36.1 (floor 1.35, ADR-0037)
+kubernetes: v1.36.1 (floor 1.30, ADR-0037)
 first contact: deploy instance "my-instance" to context kind-jr2 (create namespace "my-instance")? [y/N] y
 platforms: linux/amd64 (from 1 schedulable node(s))
-images: installed kit — the published v<version> Harness, operator and Orchestrator, pulled from ghcr.io/snapwich
+images: installed kit — the published v<version> Kit images orchestrator, operator, pulled from ghcr.io/snapwich
+…
+fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-deny-custodian-ingress, jr2-custodian-from-orchestrator and jr2-orchestrator
 …
 orchestrator: waiting for rollout
 orchestrator: verified — 1 pod(s) running ghcr.io/snapwich/jr2-orchestrator:<version>
@@ -105,8 +109,10 @@ converged — `jr2 run <workflow>` when ready
 different. It changes each time that your Workflows or your config change.
 
 The namespace is `my-instance`, because `jr2.config.ts` sets no `name`. The first `jr2 up` takes longer than the next
-ones, because the cluster pulls the images of the Orchestrator and of the operator. If `jr2 up` stops with `refusing:`,
-read [Fix a failed converge](../guides/fix-a-failed-converge.md).
+ones, because the cluster pulls the images of the Orchestrator and of the operator. The `fence:` line is the
+NetworkPolicies of the namespace. They are there before the first pod of a Sandbox, so that a Sandbox can send only to
+its [Custodian](../reference/glossary.md#custodian). If `jr2 up` stops with `refusing:`, read
+[Fix a failed converge](../guides/fix-a-failed-converge.md).
 
 ## Run ping
 

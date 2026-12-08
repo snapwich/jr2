@@ -130,11 +130,11 @@ solves, so that a reader sees what jr2 does for them before they read a Concept.
    the Sandbox, and the world outside. A bracket labelled `jr2 up` holds the Orchestrator and the Sandbox: it is the
    cluster, and `jr2 up` sets it up. The Orchestrator band holds the example Machine, in the state `review`. The Menu of
    the reviewer shows the events out of `review`, so that the reader sees where a Menu comes from. Two lines join
-   `approval` and You: a Gate asks you, and you answer. The Agents are in the Harness, in the Sandbox. The Custodian is
-   a band of its own in the bracket, under the Sandbox, because it is outside every Sandbox. The lines out of the
-   Sandbox, from the Harness and the Effector, go to the Custodian: the Fence. The lines to the world outside start at
-   the Held secrets and the Egress list of the Custodian. The Custodian and the Effector each hold any key: the model
-   key and a git credential are examples only.
+   `approval` and You: a Gate asks you, and you answer. The Sandbox holds the Worktree and the programs that the Agents
+   run. The Custodian is a band of its own in the bracket, under the Sandbox, because it is outside every Sandbox. It
+   holds the Harness, where the Agents are, the Effector and `proxy`. The line out of the Sandbox goes to the Custodian:
+   the Fence. The lines to the world outside start at the Held secrets and the Egress list of the Custodian, and at the
+   Effector. The Custodian holds any key: the model key and a git credential are examples only.
 3. One section for each problem, in the order of the diagram from top to bottom. A section states the problem, then says
    how jr2 answers it, then links to the Concept. The answer starts with the part of the diagram that solves the
    problem. The problems are:
@@ -149,11 +149,11 @@ solves, so that a reader sees what jr2 does for them before they read a Concept.
       Turn, so that an Agent does one thing at a time.
    4. **Isolation.** The Sandbox band. A filesystem sandbox is not isolation. An Agent that works on a Repo works in a
       Sandbox: a pod with its own filesystem, network and processes, one for each Workspace. A Menu-only Agent has no
-      Sandbox. Then the Fence: all that a Sandbox sends arrives at the Custodian, which carries only what the Egress
-      list permits. Then the keys: the Custodian holds the Held secrets. The Effector uses the Effect secrets: the
-      Instance Effector holds their values, and for a Sandbox Effector the Custodian holds the value of each secret that
-      goes in a header, the token of a push over https too. Tell when a key is a Held secret, when it is an Effect
-      secret, and that one key can be both. When a Lease lapses, agent-sandbox removes what the Agents left behind.
+      Sandbox. jr2 keeps no Harness and no secret of its own in a Sandbox. Then the Fence: all that a Sandbox sends
+      arrives at the Custodian, which carries only what the Egress list permits. Then the keys: `proxy`, in the
+      Custodian, holds the Held secrets, and the Effector, in the Custodian too, holds the Effect secrets. Tell when a
+      key is a Held secret, when it is an Effect secret, and that one key can be both. When a Lease lapses,
+      agent-sandbox removes what the Agents left behind.
    5. **Model agnostic.** The line from the Held secrets of the Custodian to the model provider. One Harness, jr2's own,
       speaks to each provider. An Agent is a model and its instructions.
    6. **Distribution.** The bracket: the compute is in your cluster. The Orchestrator holds only the Actor, and the
@@ -173,14 +173,14 @@ The sources are the talk (`docs/intro/slides/index.html`) and "The problems" in 
 
 The six pages are one tutorial. The reader does each page in order, and each page adds one idea:
 
-| Page                                | The reader                                                                                        | The new idea                                |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| Install                             | installs the tools and the jr2 CLI, and makes the kind cluster                                    | none                                        |
-| Create an Instance                  | runs `jr2 init`, reads the folder, runs `jr2 up` and `ping`, opens the Console                    | Instance, Workflow, converge                |
-| Connect a model                     | adds the model to `jr2.config.ts` and `.env`, and runs `jr2 up` again                             | Held secret, custom provider                |
-| A model decides                     | writes `triage.ts`, runs it, and answers the `clarify` Gate                                       | Agent, Menu, Gate                           |
-| An Agent in a Sandbox               | forks jr2, binds `task`, permits `github.com`, runs it, sends `request_changes`, pushes, approves | Workspace, Sandbox, Egress list, Open parts |
-| Have your Assistant write a Machine | asks the Assistant for `fix`, reads its graph, runs it, approves                                  | Assistant, `AGENTS.md`, Effect              |
+| Page                                | The reader                                                                                         | The new idea                                |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Install                             | installs the tools and the jr2 CLI, and makes the kind cluster                                     | none                                        |
+| Create an Instance                  | runs `jr2 init`, reads the folder, runs `jr2 up` and `ping`, opens the Console                     | Instance, Workflow, converge                |
+| Connect a model                     | adds the model to `jr2.config.ts` and `.env`, and runs `jr2 up` again                              | Held secret, custom provider                |
+| A model decides                     | writes `triage.ts`, runs it, and answers the `clarify` Gate                                        | Agent, Menu, Gate                           |
+| An Agent in a Sandbox               | forks jr2, binds `task`, runs it, reads the work in the Sandbox, sends `request_changes`, approves | Workspace, Sandbox, Egress list, Open parts |
+| Have your Assistant write a Machine | makes a token, asks the Assistant for `fix`, reads its graph, runs it, approves                    | Assistant, `AGENTS.md`, Effect              |
 
 Each page has these parts, in this order:
 
@@ -287,14 +287,21 @@ and at the end (`anchorOf` in `build/reference/context.ts`). The table gives the
 | `authoring-surface/`, `machines.md`, `hooks.md` | a function or a const | the name                                         | `jr2Setup` is `jr2setup`: the page `authoring-surface/jr2setup.md`             |
 | each Reference page                             | a type                | `type-`, then the name                           | `RepoSlot` is `type-reposlot`: the page `authoring-surface/type-reposlot.md`   |
 | `authoring-surface/`                            | a group               | `group-`, then its title                         | `Effects` is `group-effects`: the page `authoring-surface/group-effects.md`    |
-| `config.md`                                     | a field               | the path, without `[]`, with `name` for `<name>` | `harness.provider.baseUrl` is `#harness-provider-baseurl`                      |
-| `cli.md`                                        | a command             | the command, without `jr2`                       | `jr2 kit push` is `#kit-push`                                                  |
+| `config.md`, `config/`                          | a field               | the path, without `[]`, with `name` for `<name>` | `harness.provider.baseUrl` is `#harness-provider-baseurl`                      |
+| `cli.md`, `cli/`                                | a command             | the command, without `jr2`                       | `jr2 kit push` is `#kit-push`                                                  |
 | `cli.md`                                        | a section             | its title                                        | `#global-options`, `#run-ids`, `#env`, `#output`, `#exit-codes`                |
 | `http-api.md`                                   | a route               | the method and the path                          | `POST /runs/:runId/gates/:gate/events` is `#post-runs-runid-gates-gate-events` |
 | `http-api.md`                                   | an access band        | `band-`, then the band                           | `#band-open`, `#band-guarded`, `#band-instanceonly`                            |
 | `mechanism-events.md`                           | an event              | the event type                                   | `agent.fault` is `#agent-fault`                                                |
 | `glossary.md`                                   | a term                | the rule in [Links](#links)                      | `Repo Slot` is `#repo-slot`                                                    |
 
+- `config.md` is the contents page of the config. Each field has its anchor there, with a link to the page of its
+  top-level field, `reference/config/<anchor of the top-level field>.md`, which holds the field in full with the same
+  anchor. Link to the field's page, such as `../reference/config/harness.md#harness-provider-baseurl`. A link to the
+  contents page, such as `../reference/config.md#harness-provider-baseurl`, finds the field's line there.
+- `cli.md` is the contents page of the CLI. Each command has its anchor there, with its synopsis, and a page of its own,
+  `reference/cli/<anchor>.md`, with its flags, its env vars and its output. Link to the command's page, such as
+  `../reference/cli/kit-push.md`. A link to `../reference/cli.md#kit-push` finds the command's entry there.
 - A flag has no anchor. Link to its command.
 - An anchor in an ADR is the slug that GitHub gives its heading.
 - `docs:build` fails on an anchor that is not in a Reference page, in the Glossary or in an ADR. It does not check an
@@ -572,12 +579,13 @@ one tight list of the kind of its layout.
     - review → code: `changes`
 - ↓ `review` gives the reviewer a Turn and its Menu · ↑ the reviewer picks `approved`
 - **Sandbox**: one pod for each Workspace
+  - **programs**: what the reviewer runs
+- ↓ programs → Custodian: the Fence
+- **Custodian**: one pod for each Sandbox
   - **Harness**: runs each Turn
     - **reviewer**: its Menu: `approved` `changes`
-- ↓ Harness → Custodian: the Fence
-- **Instance**
-  - **Custodian**: holds the model key
-- ↓ Custodian → Outside
+  - **proxy**: holds the model key
+- ↓ proxy → Outside
 - **Outside**
   - model provider
 
@@ -776,12 +784,11 @@ The user must decide these items. Until then, obey the rule for each item.
   in these steps:
   1. Make the kind cluster `jr2` with `just dist-kind-up`, on a host with KVM, with no other step. The recipe makes the
      cluster from the file of page 1 (`kind-jr2.yaml`), as page 1 tells the reader, and adds one patch that only the
-     stand-in Kit image registry of `just dist-up` needs. The first `jr2 up` of an Instance with a Harness pod installs
-     the prerequisites of the Fence (jr2's admission policies, Multus, and the DaemonSet that puts the CNI plugins on
-     each node and loads the rule table), and the first `jr2 up` of an Instance with a Sandbox installs agent-sandbox,
-     as they do for the reader. Then run `just dist-up`. Use the `jr2` that it installs, because the reader uses the
-     installed CLI, not a checkout. Run its `jr2 cluster init` one time before the first `jr2 up`, as page 1 tells the
-     reader: it installs Kata.
+     stand-in Kit image registry of `just dist-up` needs. The file turns kindnet off, so install Cilium as page 1 tells
+     the reader. The first `jr2 up` installs the operator, and the first `jr2 up` of an Instance with a Sandbox installs
+     agent-sandbox, as they do for the reader. Then run `just dist-up`. Use the `jr2` that it installs, because the
+     reader uses the installed CLI, not a checkout. Run its `jr2 cluster init` one time before the first `jr2 up`, as
+     page 1 tells the reader: it installs Kata.
   2. Make the Instance as the pages tell the reader: `jr2 init my-instance`, with the model of the Local tab. When a
      page needs a fork, use a public GitHub repo that has the `main` and the release tags of jr2, and show it as
      `<you>/jr2`. When a page needs a remote MCP server, serve the fake of `features/steps/fake-mcp.ts` on the host with
@@ -794,17 +801,18 @@ The user must decide these items. Until then, obey the rule for each item.
 
 ### The tools and the cluster
 
-| Fact                | Value                                                                                                                                                                                                                                                                            |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The tools (page 1)  | Node.js 24 or later, Docker, kind and kubectl.                                                                                                                                                                                                                                   |
-| The kernel (page 1) | KVM on Docker's host (`/dev/kvm`), so that a Sandbox runs on a kernel of its own. Without KVM, a Sandbox uses the node's kernel, which needs Linux 6.2 or later with Landlock: the kernel of the computer, or of Docker's VM.                                                    |
-| The Fence on kind   | The first `jr2 up` of an Instance with a Harness pod (page 4) installs jr2's admission policies, Multus, and the DaemonSet that puts the CNI plugins `bridge`, `static` and `tuning` on each node and loads the rule table, after a question. The tutorial has no step for them. |
-| Kata on kind        | `jr2 cluster init` (page 1) installs Kata Containers with jr2's handler on the node, after a question, when the node has KVM. It restarts the node's container runtime once. `jr2 up` installs no Kata.                                                                          |
-| agent-sandbox       | The same `jr2 up` (page 5) installs agent-sandbox v1.0.12, the lifecycle controller of each Sandbox, and jr2's two admission policies of it, after the same question. The tutorial has no step for it.                                                                           |
-| The jr2 CLI         | `npm i -g @jr2/cli`                                                                                                                                                                                                                                                              |
-| The kind cluster    | `kind create cluster --name jr2 --config kind-jr2.yaml`, with the file `kind-jr2.yaml` that page 1 gives. Its kubectl context is `kind-jr2`.                                                                                                                                     |
-| The package manager | npm.                                                                                                                                                                                                                                                                             |
-| The Sandbox Image   | The `images/default/Dockerfile` that `jr2 init` writes. The tutorial does not change it.                                                                                                                                                                                         |
+| Fact                 | Value                                                                                                                                                                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The tools (page 1)   | Node.js 24 or later, Docker, kind, kubectl and the cilium CLI.                                                                                                                                                                                |
+| The kernel (page 1)  | KVM on Docker's host (`/dev/kvm`), so that a Sandbox runs on a kernel of its own. Without KVM, a Sandbox uses the node's kernel, with no kernel boundary, and `jr2 up` gives a warning at each converge.                                      |
+| The network (page 1) | `kind-jr2.yaml` turns kindnet off (`networking.disableDefaultCNI`). Page 1 installs Cilium 1.18.0 with `cilium install --version 1.18.0`, then waits with `cilium status --wait`.                                                             |
+| The Fence on kind    | `jr2 up` writes the NetworkPolicies of the namespace at each converge (page 2). The first `jr2 up` of an Instance with a Sandbox (page 5) checks the Fence with a short pod, and refuses kindnet. The tutorial has no step for it.            |
+| Kata on kind         | `jr2 cluster init` (page 1) installs Kata Containers with jr2's handler on the node, after a question, when the node has KVM. It restarts the node's container runtime once. `jr2 up` installs no Kata.                                       |
+| agent-sandbox        | The first `jr2 up` of an Instance with a Sandbox (page 5) installs agent-sandbox v1.0.12, the lifecycle controller of each Sandbox, and jr2's admission policy `jr2-sandbox-created-once`, after a question. The tutorial has no step for it. |
+| The jr2 CLI          | `npm i -g @jr2/cli`                                                                                                                                                                                                                           |
+| The kind cluster     | `kind create cluster --name jr2 --config kind-jr2.yaml`, with the file `kind-jr2.yaml` that page 1 gives. Its kubectl context is `kind-jr2`.                                                                                                  |
+| The package manager  | npm.                                                                                                                                                                                                                                          |
+| The Sandbox Image    | The `images/default/Dockerfile` that `jr2 init` writes. The tutorial does not change it.                                                                                                                                                      |
 
 `jr2 up` converges into the current kubectl context. `kind create cluster` makes `kind-jr2` the current context.
 
@@ -863,8 +871,8 @@ terminal. The pages do not use `--detach`.
   starts with `warning: secrets[0] (ANTHROPIC_API_KEY) is named by nothing; goes nowhere`. For Local, it prints
   `provider: <url> configured, but no carried Agent names a "local/…" model — skipped`. Page 3 shows this line and says
   that page 4 uses the model. In each tab, page 4's `jr2 up` is the first `jr2 up` that reaches the model:
-  - Anthropic: page 4's `jr2 up` gives the key to the Custodian. Then it asks the model for one tool call through the
-    Custodian, before it converges. It is the first `jr2 up` that reaches the model.
+  - Anthropic: page 4's `jr2 up` asks the model for one tool call from a check pod, whose `proxy` holds the key, before
+    it converges. Then it gives the key to the Instance Custodian. It is the first `jr2 up` that reaches the model.
   - Local: page 4's `jr2 up` checks the endpoint before it converges. It is the first `jr2 up` that reaches the model.
 - Page 3's `jr2 up` publishes `jr2.config.ts` in the Assembly, and the Orchestrator loads it with no restart. Thus the
   port forward stays open. Each page whose `jr2 up` changes only the Instance folder says the same.
@@ -901,19 +909,18 @@ jr2 run triage --input '{"request":"The greeting looks wrong sometimes."}'
 
 ### Page 5: An Agent in a Sandbox
 
-| Fact          | Value                                                                                                                 |
-| ------------- | --------------------------------------------------------------------------------------------------------------------- |
-| The fork      | The reader's fork of `snapwich/jr2`: `https://github.com/<you>/jr2.git`. `<you>` is the GitHub user name.             |
-| The ref       | `v<version>`: the release tag of the Kit that the reader installed.                                                   |
-| The file      | `workflows/task.ts`, so the Workflow is `task`. It binds the shipped Machine `task`.                                  |
-| The Repo Slot | `target`.                                                                                                             |
-| The fixture   | `docs/site/tutorial/greet/` in the fork. Its failing test is `trims the name`.                                        |
-| The branch    | `jr2/task-<instance id>`, which `task` makes when the input has no `branch`. See below.                               |
-| The Gate      | `review`, with the id `body.review`, because `workspace()` runs the body as `body`.                                   |
-| The events    | `request_changes`, with `{ "notes": "<text>" }`, and `approve`, with no input.                                        |
-| The notes     | `{"notes":"Also add a test that trims the name when you pass --shout."}`                                              |
-| The token     | A GitHub fine-grained personal access token for the fork only, with "Contents: Read and write".                       |
-| The egress    | `egress: ["github.com"]` in `jr2.config.ts`. The Local tab has `"<address>:8000"` from page 3, because it has no key. |
+| Fact          | Value                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| The fork      | The reader's fork of `snapwich/jr2`: `https://github.com/<you>/jr2.git`. `<you>` is the GitHub user name. |
+| The ref       | `v<version>`: the release tag of the Kit that the reader installed.                                       |
+| The file      | `workflows/task.ts`, so the Workflow is `task`. It binds the shipped Machine `task`.                      |
+| The Repo Slot | `target`.                                                                                                 |
+| The fixture   | `docs/site/tutorial/greet/` in the fork. Its failing test is `trims the name`.                            |
+| The branch    | `jr2/task-<instance id>`, which `task` makes when the input has no `branch`. See below.                   |
+| The Gate      | `review`, with the id `body.review`, because `workspace()` runs the body as `body`.                       |
+| The events    | `request_changes`, with `{ "notes": "<text>" }`, and `approve`, with no input.                            |
+| The notes     | `{"notes":"Also add a test that trims the name when you pass --shout."}`                                  |
+| The egress    | No `egress` entry. A fetch goes to the Repo cache, and the Harness calls the model from the Custodian.    |
 
 - To fork, clear "Copy the main branch only" on GitHub, so that the fork has the release tags.
 - The Agent's branch starts from the ref. Thus each reader of a release starts from the same fixture.
@@ -932,30 +939,28 @@ jr2 run triage --input '{"request":"The greeting looks wrong sometimes."}'
 
 - The fixture's bug: `greet([" ada "])` gives `hello,  ada `, not `hello, ada`. Only the tutorial owns this bug, and
   `test/tutorial-fixture.test.ts` keeps it.
-- The clone needs no token, because the fork is public. The reader pushes the branch by hand, from the Sandbox, while
-  the run waits at `review`. The push goes through the Custodian, so `github.com` must be on the Egress list. The
-  Anthropic API needs no entry, because the model key is a Held secret. `git push` asks for a user name and a password:
-  give `<you>` and the token.
+- The clone needs no token, because the fork is public. A `git push` from the Sandbox gets 403 from the Custodian, with
+  the reason (ADR-0053). Thus page 5 pushes nothing. Page 6 pushes the branch with a `push` Effect.
 - The branch is named after the seed Instance ID of the run, not after the run id. These are two different ids. Do not
   tell the reader to make the branch name or the Worktree path from the run id. The `review` Gate gives both in its
   `meta`, as `branch` and `worktree`. `jr2 status <run id>` prints them under `gates`, and the drawer of the Console
   shows them.
-- To push, the reader reads `branch` and `worktree` from the Gate. Then the reader finds the Workspace with
-  `jr2 workspace ls`, opens a shell in it with `jr2 workspace shell`, and pushes from the Worktree. `jr2 workspace ls`
-  takes a prefix of the run id. The shell runs as the Agents run, and it cannot read the control Stand-in:
+- To read the work, the reader reads `worktree` from the Gate. Then the reader finds the Workspace with
+  `jr2 workspace ls`, opens a shell in it with `jr2 workspace shell`, and runs the tests in the Worktree.
+  `jr2 workspace ls` takes a prefix of the run id:
 
   ```sh
   jr2 status <run id>
   jr2 workspace ls <run id>
   jr2 workspace shell <workspace>
-  cd <worktree>
-  git push origin <branch>
+  cd <worktree>/docs/site/tutorial/greet
+  node --test
   ```
 
-  `task` cuts the Worktree `/work/<Repo Slot>/task`. `origin` fetches through the Repo cache of the node, and pushes to
-  the fork. The guide "Look inside a Sandbox" gives the same commands.
+  `task` cuts the Worktree `/work/<Repo Slot>/task`. `origin` fetches through the Custodian, from the Repo cache of the
+  Instance. The guide "Look inside a Sandbox" gives the same commands.
 
-- `approve` ends the run and removes the Sandbox. A commit that the reader did not push is lost.
+- `approve` ends the run and removes the Sandbox. `task` publishes nothing, so the commits are lost.
 
 ### The task text
 
@@ -975,14 +980,14 @@ jr2 run task --input '{"prompt":"In docs/site/tutorial/greet, one test fails. Fi
 
 ### Page 6: Have your Assistant write a Machine
 
-| Fact          | Value                                                                                                  |
-| ------------- | ------------------------------------------------------------------------------------------------------ |
-| The Assistant | Claude Code, Codex or Cursor, opened in `my-instance`. It reads the `AGENTS.md` that `jr2 init` wrote. |
-| The file      | `workflows/fix.ts`, so the Workflow is `fix`.                                                          |
-| The Gate      | `review`, with the id `body.review`, because `workspace()` runs the body as `body`.                    |
-| The events    | `request_changes`, with `{ "notes": "<text>" }`, and `approve`, with no input.                         |
-| The token     | The token from page 5, in `.env` as `JR2_GIT_TOKEN=<token>`.                                           |
-| The example   | `examples/get-started/have-your-assistant-write-a-machine/<tab>/fix.ts`: one result that typechecks.   |
+| Fact          | Value                                                                                                                                                              |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The Assistant | Claude Code, Codex or Cursor, opened in `my-instance`. It reads the `AGENTS.md` that `jr2 init` wrote.                                                             |
+| The file      | `workflows/fix.ts`, so the Workflow is `fix`.                                                                                                                      |
+| The Gate      | `review`, with the id `body.review`, because `workspace()` runs the body as `body`.                                                                                |
+| The events    | `request_changes`, with `{ "notes": "<text>" }`, and `approve`, with no input.                                                                                     |
+| The token     | A GitHub fine-grained personal access token for the fork only, with "Contents: Read and write". Page 6 makes it, and puts it in `.env` as `JR2_GIT_TOKEN=<token>`. |
+| The example   | `examples/get-started/have-your-assistant-write-a-machine/<tab>/fix.ts`: one result that typechecks.                                                               |
 
 The reader gives the Assistant this prompt, with `<you>` and `<version>` replaced:
 
@@ -992,8 +997,10 @@ Write a workflow named fix, in workflows/fix.ts. A coder Agent works in a Worksp
 
 - The `git.credentials` entry that `jr2 init` writes names `JR2_GIT_TOKEN`. The `push` Effect uses that token. `jr2 up`
   refuses a push over `https://` when the token is not set.
-- The steps: `jr2 up`, then read the graph in the Console before the run. Then run `fix` with the task text, send
-  `approve` at `review`, and find the branch on the fork.
+- The `push` Effect runs in the Effector of the Custodian, outside the Sandbox, so `github.com` needs no `egress` entry
+  (ADR-0084).
+- The steps: make the token, `jr2 up`, then read the graph in the Console before the run. Then run `fix` with the task
+  text, send `approve` at `review`, and find the branch on the fork.
 - The Assistant of each reader writes a different file. The page shows the prompt, the example result, and what to check
   in the graph.
 - The page ends with a short annotated walk through the example `fix.ts`. It shows how to read the states, the picks,
