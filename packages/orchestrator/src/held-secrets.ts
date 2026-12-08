@@ -397,6 +397,48 @@ export type HeldResolution = {
 };
 
 const NAME = /^[A-Z_][A-Z0-9_]*$/;
+/** A variable name that a shell can read: the operator's `envName` (converged.go). */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+/**
+ * Refuse the first entry of one tier's env (`harness` or `sandbox`) whose shape the operator refuses
+ * at converge: an `env` entry with not exactly one of a `value` and a `valueFrom` (a `value` read
+ * from an unset `process.env` name is none), a name that is not a variable name or that is set two
+ * times, and an `envFrom` source that names not exactly one Secret or ConfigMap, or whose prefix is
+ * no start of a variable name (ADR-0059, ADR-0076).
+ */
+function checkEnvShape(
+  tier: "harness" | "sandbox",
+  source: {
+    env?: readonly (HarnessEnvVar | SandboxEnvVar)[];
+    envFrom?: readonly { prefix?: string; secretRef?: unknown; configMapRef?: unknown }[];
+  },
+): void {
+  const seen = new Set<string>();
+  for (const [i, v] of (source.env ?? []).entries()) {
+    const at = `${tier}.env[${i}]`;
+    if (typeof v.name !== "string" || !ENV_NAME.test(v.name)) {
+      throw new Error(`${at}.name ${JSON.stringify(v.name)} is not a variable name: write [A-Za-z_][A-Za-z0-9_]*`);
+    }
+    if (seen.has(v.name)) throw new Error(`${at}.name ${v.name} is set two times — drop one entry`);
+    seen.add(v.name);
+    const hasValue = v.value !== undefined;
+    const hasRef = v.valueFrom !== undefined;
+    if (hasValue && hasRef) {
+      throw new Error(`${at} (${v.name}) has a value and a valueFrom — write one of them (ADR-0059)`);
+    }
+    if (!hasValue && !hasRef) throw new Error(`${at}.value is empty — set ${v.name} in .env (ADR-0059)`);
+  }
+  for (const [i, ref] of (source.envFrom ?? []).entries()) {
+    const at = `${tier}.envFrom[${i}]`;
+    if ((ref.secretRef === undefined) === (ref.configMapRef === undefined)) {
+      throw new Error(`${at} names no Secret and no ConfigMap, or both — name one: { secretRef: { name } }`);
+    }
+    if (ref.prefix !== undefined && ref.prefix !== "" && !ENV_NAME.test(ref.prefix)) {
+      throw new Error(`${at}.prefix ${ref.prefix} is no start of a variable name: write [A-Za-z_][A-Za-z0-9_]*`);
+    }
+  }
+}
 const HEADER_TOKEN = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const FRAMING_HEADERS = new Set([
   "host",
@@ -467,6 +509,12 @@ export function heldSecretsOf(
     const path = new URL(declared.url).pathname || "/";
     serverHosts.set(declared.secret, [...(serverHosts.get(declared.secret) ?? []), { server, ...target, path }]);
   }
+
+  // The shape of each tier's entries (ADR-0059, ADR-0076), which the operator checks again at converge:
+  // a literal `value` goes into the tier's Secret by the entry's name, so an entry with no value would
+  // name a key that the Secret does not hold, and its container would not start.
+  checkEnvShape("harness", harness);
+  checkEnvShape("sandbox", config.sandbox ?? {});
 
   // jr2's own names first (ADR-0076): a `JR2_` name of `harness.env`, and each name of jr2's among
   // the keys that `harness.envFrom` loads, as the kubelet writes them (`prefix` first). The other

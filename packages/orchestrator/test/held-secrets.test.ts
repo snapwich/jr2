@@ -852,3 +852,58 @@ test("R13 for the Sandbox: no held value and no Secret of the kit's reaches sand
     lookups,
   );
 });
+
+// ADR-0059, ADR-0076: each entry of a tier's env has exactly one of a `value` and a `valueFrom`, a
+// name that a shell can read, and a name of its own. `jr2 up` refuses each fault before the operator
+// does at converge, so no pod waits on a key that its tier's Secret does not hold.
+test("each entry of harness.env and sandbox.env has one value, a variable name and a name of its own (ADR-0059, ADR-0076)", () => {
+  for (const tier of ["harness", "sandbox"] as const) {
+    const at = (env: unknown[], envFrom?: unknown[]): JR2Config =>
+      ({ [tier]: { env, ...(envFrom ? { envFrom } : {}) } }) as JR2Config;
+    assert.match(
+      refusal(at([{ name: "FOO", value: undefined }])),
+      new RegExp(`^${tier}\\.env\\[0\\]\\.value is empty — set FOO in \\.env`),
+    );
+    assert.match(
+      refusal(at([{ name: "FOO" }])),
+      new RegExp(`^${tier}\\.env\\[0\\]\\.value is empty — set FOO in \\.env`),
+    );
+    assert.match(
+      refusal(at([{ name: "FOO", value: "x", valueFrom: { secretKeyRef: { name: "s", key: "k" } } }])),
+      new RegExp(`^${tier}\\.env\\[0\\] \\(FOO\\) has a value and a valueFrom`),
+    );
+    for (const name of ["1BAD", "A-B", "", `A${"B".repeat(128)}`]) {
+      assert.match(
+        refusal(at([{ name, value: "x" }])),
+        new RegExp(`^${tier}\\.env\\[0\\]\\.name .* is not a variable name`),
+      );
+    }
+    assert.match(
+      refusal(
+        at([
+          { name: "FOO", value: "x" },
+          { name: "FOO", value: "y" },
+        ]),
+      ),
+      new RegExp(`^${tier}\\.env\\[1\\]\\.name FOO is set two times`),
+    );
+    assert.match(
+      refusal(at([], [{ prefix: "1X", configMapRef: { name: "c" } }]), { envFromKeys: new Map() }),
+      new RegExp(`^${tier}\\.envFrom\\[0\\]\\.prefix 1X is no start of a variable name`),
+    );
+    assert.match(
+      refusal(at([], [{}]), { envFromKeys: new Map() }),
+      new RegExp(`^${tier}\\.envFrom\\[0\\] names no Secret and no ConfigMap, or both`),
+    );
+    assert.match(
+      refusal(at([], [{ secretRef: { name: "s" }, configMapRef: { name: "c" } }]), { envFromKeys: new Map() }),
+      new RegExp(`^${tier}\\.envFrom\\[0\\] names no Secret and no ConfigMap, or both`),
+    );
+    rules(
+      at([
+        { name: "lower_ok", value: "" },
+        { name: "_X", valueFrom: { configMapKeyRef: { name: "c", key: "k" } } },
+      ]),
+    );
+  }
+});
