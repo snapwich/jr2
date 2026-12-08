@@ -572,6 +572,42 @@ function isLostConversation(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { lost?: unknown }).lost === true;
 }
 
+/**
+ * Whether a Turn's fault is one that the end of its Workspace's pods gives (ADR-0021), so that it
+ * waits for the operator's verdict. Read STRUCTURALLY, as {@link isLostConversation} is. Three
+ * faults are: the Harness no longer holds the conversation (404); the connection failed, so no
+ * answer came (an error with a transport `code` under it); a Submission settled `failed` with no
+ * cause of the Harness's own, as the cut of its model stream gives when the pod ends
+ * (`terminated`). A model error settles the same way, so it waits too. Each other fault does not
+ * wait: an answer with a status from the Harness, a refused key or stream read (its pod is live), a
+ * Runaway, a provider limit, a restart, an aborted Submission, and an error of this process.
+ */
+function canBeLossOfPods(err: unknown): boolean {
+  if (isLostConversation(err)) return true;
+  if (typeof err !== "object" || err === null) return false;
+  const settlement = (err as { settlement?: { outcome?: unknown; error?: { type?: unknown } } }).settlement;
+  if (settlement !== undefined) {
+    const type = settlement.error?.type;
+    return (
+      settlement.outcome === "failed" &&
+      type !== SUBMISSION_RUNAWAY &&
+      type !== SUBMISSION_HARNESS_RESTARTED &&
+      providerLimitReason(err) === undefined
+    );
+  }
+  return hasTransportCode(err);
+}
+
+/** Whether an error, or one under it (`cause`, an `AggregateError`'s `errors`), has a transport
+ * `code` (`ECONNRESET`, `UND_ERR_SOCKET`): `fetch` puts the socket's error there. */
+function hasTransportCode(err: unknown, depth = 0): boolean {
+  if (depth > 4 || typeof err !== "object" || err === null) return false;
+  const { code, cause, errors } = err as { code?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof code === "string") return true;
+  if (Array.isArray(errors) && errors.some((nested) => hasTransportCode(nested, depth + 1))) return true;
+  return hasTransportCode(cause, depth + 1);
+}
+
 /** An admission for a kept conversation that the Harness refused: it keeps none (ADR-0062). Read
  * structurally, as {@link isLostConversation} is: the wire client's `ConversationNotKept`. */
 function isNotKept(err: unknown): boolean {
@@ -1810,14 +1846,10 @@ export function agentActorWith(
         // sends `workspace.lost` on the same watch event, and the body's route stops this Turn. A
         // fault that cannot be the loss does not wait: the Turn is on the Instance Harness, the
         // Harness restarted in a live pod, the kernel killed the Sandbox's container in a live pod,
-        // or the Harness named the fault itself (a runaway, a provider limit).
+        // or the fault is not one that a pod's end gives (`canBeLossOfPods`).
         const workspaceName = sandbox !== INSTANCE_HARNESS_SERVICE ? sandbox : undefined;
         const canBeLoss =
-          restarted === undefined &&
-          restartSettled === undefined &&
-          kill === undefined &&
-          runawayReason(err) === undefined &&
-          providerLimitReason(err) === undefined;
+          restarted === undefined && restartSettled === undefined && kill === undefined && canBeLossOfPods(err);
         let lossWords = "";
         if (canBeLoss && workspaceName !== undefined && binding.sandbox?.lossVerdict) {
           const asked = Date.now();

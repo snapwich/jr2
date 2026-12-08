@@ -540,7 +540,7 @@ test("a Turn's fault in a Workspace waits for the operator's verdict, and a Lost
   const mock = new MockFlueClient();
   const h = harness(mock, { ...baseInput, sandbox: "ws-7" }, { lossVerdictMs: 4_000 }, undefined, { sandbox: port });
   await tick();
-  mock.fault("submission settled failed: terminated");
+  mock.faultSettled("submission_failed", "terminated");
   await tick();
   assert.deepEqual(asked, [{ name: "ws-7", withinMs: 4_000 }], "the fault asks for THIS Workspace's verdict");
   assert.equal(
@@ -565,7 +565,7 @@ test("a Turn's fault after a Lost verdict that stopped no Turn names the loss; w
   const mock = new MockFlueClient();
   const h = harness(mock, { ...baseInput, sandbox: "ws-7" }, { lossVerdictMs: 50 }, undefined, { sandbox: lost.port });
   await tick();
-  mock.fault("submission settled failed: terminated");
+  mock.faultSettled("submission_failed", "terminated");
   // After the verdict, the actor waits 1 s for the wrapper to stop it.
   for (let i = 0; i < 150 && !h.received.some((e) => e.type === "agent.fault"); i++) {
     await new Promise((r) => setTimeout(r, 20));
@@ -582,7 +582,7 @@ test("a Turn's fault after a Lost verdict that stopped no Turn names the loss; w
     sandbox: none.port,
   });
   await tick();
-  other.fault("submission settled failed: terminated");
+  other.faultSettled("submission_failed", "terminated");
   await tick();
   await tick();
   assert.deepEqual(
@@ -627,11 +627,92 @@ test("a Turn's fault that cannot be the loss of the Workspace's pods does not wa
     sandbox: port,
   });
   await tick();
-  menuOnly.fault("submission settled failed: terminated");
+  menuOnly.faultSettled("submission_failed", "terminated");
   await tick();
   await tick();
   assert.ok(c.received.some((e) => e.type === "agent.fault"));
+  // The Harness answered, so its pod was live: an admission refused with a status, a refused key
+  // (no status, no cause: the mutual TLS refused it), a refused stream read, a Submission that the
+  // sweep aborted, and an error of this process (an admission with no prompt).
+  const answered: Array<[string, unknown]> = [
+    ["admission refused", new Error("harness admission failed (400): no such slot")],
+    [
+      "refused key",
+      Object.assign(new Error("harness admission at https://h: peer key — a refused key is refused on every retry"), {
+        lost: false,
+      }),
+    ],
+    [
+      "refused stream read",
+      Object.assign(new Error('harness refused the stream read (403) for submission "sub-1"'), { lost: false }),
+    ],
+    [
+      "aborted Submission",
+      Object.assign(new Error("submission settled aborted"), {
+        settlement: { submissionId: "sub-1", outcome: "aborted", error: { type: "submission_aborted" } },
+      }),
+    ],
+    ["error of this process", new Error("harness admit needs a prompt")],
+  ];
+  for (const [what, err] of answered) {
+    const client = new MockFlueClient();
+    const d = harness(client, { ...baseInput, sandbox: "ws-7" }, undefined, undefined, { sandbox: port });
+    await tick();
+    (client as unknown as { pending: Array<{ reject: (e: unknown) => void }> }).pending.pop()!.reject(err);
+    await tick();
+    await tick();
+    assert.ok(
+      d.received.some((e) => e.type === "agent.fault"),
+      `${what}: the fault goes on at once`,
+    );
+  }
   assert.deepEqual(asked, [], "no fault of these asks for a verdict");
+});
+
+test("a Turn's fault that can be the loss of the Workspace's pods asks for a verdict: a lost conversation, a transport failure, a Submission that failed with no cause of the Harness's own (ADR-0021)", async () => {
+  const cases: Array<[string, unknown]> = [
+    [
+      "lost conversation",
+      Object.assign(new Error('conversation lost: the harness answered 404 for submission "sub-1"'), { lost: true }),
+    ],
+    [
+      "transport failure",
+      new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) }),
+    ],
+    [
+      "never connected",
+      new Error("harness admission never connected to https://h after 9 attempt(s)", {
+        cause: new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }),
+        }),
+      }),
+    ],
+    [
+      "failed Submission",
+      Object.assign(new Error("submission settled failed: terminated"), {
+        settlement: {
+          submissionId: "sub-1",
+          outcome: "failed",
+          error: { type: "submission_failed", message: "terminated" },
+        },
+      }),
+    ],
+  ];
+  for (const [what, err] of cases) {
+    const { port, asked } = verdictSandbox(async () => undefined);
+    const client = new MockFlueClient();
+    const h = harness(client, { ...baseInput, sandbox: "ws-7" }, { lossVerdictMs: 50 }, undefined, { sandbox: port });
+    await tick();
+    (client as unknown as { pending: Array<{ reject: (e: unknown) => void }> }).pending.pop()!.reject(err);
+    for (let i = 0; i < 50 && !h.received.some((e) => e.type === "agent.fault"); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.deepEqual(asked, [{ name: "ws-7", withinMs: 50 }], `${what}: the fault asks for the verdict`);
+    assert.ok(
+      h.received.some((e) => e.type === "agent.fault"),
+      `${what}: with no verdict, the fault goes on`,
+    );
+  }
 });
 
 /** A Sandbox port that plays the watch's word on its Harness (ADR-0021): `restart()` publishes a
