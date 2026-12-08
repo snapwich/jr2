@@ -1,25 +1,15 @@
-// The PKI of the Custodian's leaves (ADR-0059): the CAs, and the leaves the Custodian ends TLS with.
-//
-// Two kinds of CA, one shape of leaf:
-//
-//   the Instance's CA   `jr2 up` keeps it in the `jr2-held-ca` Secret, which no pod mounts, and
-//                       issues the leaves of the Instance Harness and the check pods from it before
-//                       a pod starts. A Custodian holds leaves and no key that could mint one.
-//   a Sandbox's CA      the Orchestrator makes it at provision (`sandboxPki`), with critical name
-//                       constraints for the Sandbox's Intercepted hosts and jr2's own name, issues one
-//                       leaf for each, and drops the key: it exists only in that call's memory, and
-//                       no object holds it. The pod gets the CA's certificate only.
+// A small X.509 writer: a self-signed CA, and a leaf for one host that the CA signs. The e2e tier
+// issues the certificates of its HTTPS fakes (the model provider, the echo server, the MCP server)
+// with it, through `@jr2/cli`'s exports.
 //
 // jr2 WRITES a few fixed certificate shapes and nothing else, so this is a small DER writer over
 // `node:crypto` rather than a dependency: the libraries that write X.509 bring a dozen packages
 // (`@peculiar/x509`) or an ASN.1 parser and pure-JS RSA (`node-forge`) jr2 has no use for. Nor does
-// it shell to `openssl`: that would add a binary to `jr2 up`'s floor, and macOS ships LibreSSL,
+// it shell to `openssl`: that would add a binary to the floor of a host, and macOS ships LibreSSL,
 // whose flags differ. Node VERIFIES what this writes — the tests read every certificate back with
-// `crypto.X509Certificate` and end TLS handshakes with them, and the Custodian suite ends real TLS
-// handshakes with them.
+// `crypto.X509Certificate` and end TLS handshakes with them.
 //
 //   CA         CN=jr2 held-secret CA (<instance>)  CA:true pathLen:0, keyCertSign+cRLSign, SKI   10 years
-//   Sandbox CA CN=jr2 Sandbox CA (<sandbox>)       the same, and critical nameConstraints        10 years
 //   leaf       CN=<host> (an address: no subject)  one DNS or IP SAN (critical for an address),     1 year
 //                                                  CA:false, digitalSignature, serverAuth, AKI, SKI
 //
@@ -36,15 +26,12 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { isIP } from "node:net";
-import { rootCertificates } from "node:tls";
 
 /** One certificate and its key, both PEM. */
 export type Pem = { cert: string; key: string };
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** A leaf is issued again when fewer than this many days remain on it. */
-const RENEW_BEFORE_DAYS = 30;
 
 // ---- DER ----------------------------------------------------------------------------------------
 
@@ -152,45 +139,10 @@ function certificate(tbs: Buffer, signerKeyPem: string): Buffer {
 
 /** The per-Instance CA: `CN=jr2 held-secret CA (<instance>)`, ten years. */
 export function issueCa(instance: string, now: Date = new Date()): Pem {
-  return selfSignedCa(`jr2 held-secret CA (${instance})`, now, []);
+  return selfSignedCa(`jr2 held-secret CA (${instance})`, now);
 }
 
-/**
- * A CA whose critical name constraints permit `hosts` and nothing else (ADR-0059): each DNS name
- * exactly, and each IP literal as one address. A DNS constraint also permits each name below it
- * (RFC 5280 §4.2.1.10), so each name gets an excluded subtree `.<name>` too, unless another of
- * `hosts` is below it. Then that exclusion would also exclude the lower host, so the CA also
- * permits the other names below the upper one: name constraints cannot state that set exactly.
- * With no IP literal among `hosts`, every IPv4 and IPv6 address is excluded; with no name, every
- * DNS name is excluded. Else the CA cannot vouch for a host outside `hosts`, whatever leaf its key
- * signs. Throws on an empty list and on a host that is not a name or an IP literal (a wildcard, a
- * trailing dot).
- */
-export function issueConstrainedCa(cn: string, hosts: readonly string[], now: Date = new Date()): Pem {
-  return selfSignedCa(cn, now, [extension("2.5.29.30", true, nameConstraints(hosts))]);
-}
-
-/** A Sandbox's CA as the pod gets it, and a leaf for each of its Intercepted hosts. No CA key. */
-export type SandboxPki = {
-  /** The CA's certificate, PEM. Its key is not here, and not anywhere else. */
-  ca: string;
-  /** One leaf for each host, by the host in lower case (an IP literal as it was given). */
-  leaves: ReadonlyMap<string, Pem>;
-};
-
-/**
- * A Sandbox's CA and its leaves (ADR-0059): a CA constrained to `hosts` (`issueConstrainedCa`), one
- * leaf for each host, and then no key that can sign another leaf. The CA's key exists only inside
- * this call: it is not returned, so no object that the caller writes can hold it. `hosts` are the
- * Sandbox's Intercepted hosts and jr2's own name.
- */
-export function sandboxPki(sandbox: string, hosts: readonly string[], now: Date = new Date()): SandboxPki {
-  const ca = issueConstrainedCa(`jr2 Sandbox CA (${sandbox})`, hosts, now);
-  const leaves = new Map(unique(hosts).map((host) => [host, issueLeaf(ca, host, now)] as const));
-  return { ca: ca.cert, leaves };
-}
-
-function selfSignedCa(cn: string, now: Date, more: Buffer[]): Pem {
+function selfSignedCa(cn: string, now: Date): Pem {
   const key = p256();
   const subject = name(cn);
   const tbs = seq(
@@ -208,54 +160,11 @@ function selfSignedCa(cn: string, now: Date, more: Buffer[]): Pem {
         // keyCertSign (bit 5) + cRLSign (bit 6): 0b0000_0110, one unused bit.
         extension("2.5.29.15", true, bits(Buffer.from([0x06]), 1)),
         extension("2.5.29.14", false, octets(keyId(key.point))),
-        ...more,
       ),
       true,
     ),
   );
   return { cert: pem(certificate(tbs, key.keyPem)), key: key.keyPem };
-}
-
-/** The hosts, lowercase, each once, in their first order. */
-function unique(hosts: readonly string[]): string[] {
-  return [...new Set(hosts.map((h) => (isIP(h) === 0 ? h.toLowerCase() : h)))];
-}
-
-const DNS_NAME = /^(?=.{1,253}$)([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$/;
-
-/** NameConstraints (RFC 5280 §4.2.1.10): permittedSubtrees [0], excludedSubtrees [1]. */
-function nameConstraints(hosts: readonly string[]): Buffer {
-  const all = unique(hosts);
-  if (all.length === 0) throw new Error("a constrained CA needs at least one host");
-  const names = all.filter((h) => isIP(h) === 0);
-  const addresses = all.filter((h) => isIP(h) !== 0);
-  for (const n of names) {
-    if (!DNS_NAME.test(n)) throw new Error(`${n} is not a host name that a name constraint can state`);
-  }
-  const subtree = (general: Buffer): Buffer => seq(general);
-  const dns = (n: string): Buffer => context(2, Buffer.from(n, "ascii"), false);
-  const ip = (bytes: Buffer, mask: Buffer): Buffer => context(7, Buffer.concat([bytes, mask]), false);
-  const ipBytes = (h: string): Buffer => (isIP(h) === 4 ? Buffer.from(h.split(".").map(Number)) : ipv6Bytes(h));
-  const permitted = [
-    ...names.map((n) => subtree(dns(n))),
-    ...addresses.map((a) => {
-      const bytes = ipBytes(a);
-      return subtree(ip(bytes, Buffer.alloc(bytes.length, 0xff)));
-    }),
-  ];
-  const excluded = [
-    ...names.filter((n) => !names.some((o) => o.endsWith(`.${n}`))).map((n) => subtree(dns(`.${n}`))),
-    // A constraint holds only for its own name form (RFC 5280 §4.2.1.10): with addresses alone, the
-    // permitted subtrees state no DNS name, so every name is excluded ("" is each name).
-    ...(names.length === 0 ? [subtree(dns(""))] : []),
-    ...(addresses.length === 0
-      ? [subtree(ip(Buffer.alloc(4), Buffer.alloc(4))), subtree(ip(Buffer.alloc(16), Buffer.alloc(16)))]
-      : []),
-  ];
-  return seq(
-    context(0, Buffer.concat(permitted), true),
-    ...(excluded.length ? [context(1, Buffer.concat(excluded), true)] : []),
-  );
 }
 
 /** A leaf for one bound host — a DNS name or an IP literal — signed by `ca`, one year. */
@@ -335,65 +244,4 @@ function ipv6Bytes(host: string): Buffer {
   const right = tail === undefined ? [] : groups(tail);
   const all = [...left, ...Array(8 - left.length - right.length).fill("0"), ...right];
   return Buffer.from(all.flatMap((g) => [parseInt(g, 16) >> 8, parseInt(g, 16) & 0xff]));
-}
-
-// ---- reuse --------------------------------------------------------------------------------------
-
-/**
- * Does a leaf `jr2 up` already holds still serve this host? Only when its one SAN names exactly
- * this host, it verifies against the CURRENT CA, its key is its own, and more than 30 days remain.
- * Anything else — a moved host, a rotated CA, an expiring leaf — issues a new one.
- */
-export function leafFits(leaf: Pem, ca: Pem, host: string, now: Date = new Date()): boolean {
-  try {
-    const cert = new X509Certificate(leaf.cert);
-    const issuer = new X509Certificate(ca.cert);
-    if (!cert.verify(issuer.publicKey)) return false;
-    if (!cert.checkPrivateKey(createPrivateKey(leaf.key))) return false;
-    const want = isIP(host) === 0 ? `DNS:${host}` : undefined;
-    if (want !== undefined ? cert.subjectAltName !== want : cert.checkIP(host) === undefined) return false;
-    if (isIP(host) !== 0 && (cert.subjectAltName ?? "").split(",").length !== 1) return false;
-    return new Date(cert.validTo).getTime() - now.getTime() > RENEW_BEFORE_DAYS * DAY;
-  } catch {
-    return false;
-  }
-}
-
-/** A CA `jr2 up` found in the cluster is kept when it parses, is a CA, and its key is its own. */
-export function caFits(ca: Pem, now: Date = new Date()): boolean {
-  try {
-    const cert = new X509Certificate(ca.cert);
-    return (
-      cert.ca && cert.checkPrivateKey(createPrivateKey(ca.key)) && new Date(cert.validTo).getTime() > now.getTime()
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** SHA-256 of a certificate's DER — what the Instance Harness's held digest covers per leaf. */
-export function fingerprint(certPem: string): string {
-  return new X509Certificate(certPem).fingerprint256;
-}
-
-// ---- trust --------------------------------------------------------------------------------------
-
-/**
- * The three bundles a held secret needs, beside the user's own `ca.crt` (ADR-0020, ADR-0059).
- * "Roots" are the Mozilla roots of the Node that runs `jr2 up` — no file on the host, no dependency,
- * and one list whatever engine verifies with it.
- *
- *   extra.crt      caBundle + the jr2 CA      the Harness's NODE_EXTRA_CA_CERTS (adds to Node's roots)
- *   bundle.crt     roots + both               SSL_CERT_FILE and friends (these REPLACE a tool's store)
- *   upstream.crt   roots + caBundle           the Custodian's upstream trust — NEVER the jr2 CA, so
- *                                            it can never accept one of its own leaves from upstream
- */
-export function trustBundles(jr2Ca: string, caBundle?: string): { extra: string; bundle: string; upstream: string } {
-  const roots = rootCertificates.map((c) => (c.endsWith("\n") ? c : `${c}\n`)).join("");
-  const user = caBundle ? (caBundle.endsWith("\n") ? caBundle : `${caBundle}\n`) : "";
-  return {
-    extra: `${user}${jr2Ca}`,
-    bundle: `${roots}${user}${jr2Ca}`,
-    upstream: `${roots}${user}`,
-  };
 }

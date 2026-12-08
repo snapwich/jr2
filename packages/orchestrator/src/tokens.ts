@@ -1,9 +1,8 @@
-// Bearer tokens (ADR-0013), because the Sandbox boundary is otherwise theater. An Agent's `curl`
-// reaches the Custodian by the same path as the Harness, from the same Sandbox, so no network
-// control can tell the two apart. Only authentication closes this, and only the token bounds what a caller may DO (as opposed to where it may talk).
+// Bearer tokens (ADR-0013). An Agent runs code in its Sandbox, so only authentication bounds what a
+// caller may DO; where it may talk is the Fence's (ADR-0084).
 //
-// Three principals. The asymmetry between the first two is the whole design; the third is a door
-// key, not a seat:
+// Three principals. The asymmetry between the first and the third is the whole design; the second
+// is a door key, not a seat:
 //
 //   Instance token  the human/CLI credential: the Caller `token/instance` (ADR-0078), with every
 //                   scope, and the one credential of the routes no scope names. From the instance
@@ -18,33 +17,28 @@
 //                   (`JR2_PUBLISH_TOKEN`), read by `jr2 up` through the kube API only. Every other
 //                   route answers it 403: it is a known token, but not one that route accepts.
 //
-//   Sandbox token   the Custodian's credentials, two of them, each valid on its own routes alone
-//                   (ADR-0076). Both are signed names of a POD hosting Turns — a Sandbox, or the
-//                   Instance Harness's Service name (ADR-0031) — and both live in the Custodian
-//                   container ALONE, which no Workspace code reaches (ADR-0059):
-//     control token   `agent:<pod>.<sig>`. Delivers to `kind: "agent"` registrations whose pod is
-//                   THIS one, and only for the slot the Harness states (`X-Jr2-Slot`), on the
-//                   five agent routes. The Harness process alone holds its secret Stand-in.
-//     fetch token     `<pod>.<sig>`. It opens no route: a fetch inside a Sandbox goes through
-//                   `proxy` to the Instance's cache (ADR-0053), not to this server. Its Stand-in
-//                   is public: it can do nothing.
-//                   Neither is ever a Gate's (a compromised Agent must not approve its own review),
-//                   and neither reaches another pod (`coding.ts`'s iids are derivable and feature
-//                   ids are readable from the Work Source, so a merely run-scoped token would let
-//                   one feature's coder inject a verdict into another feature's reviewer).
+//   control token   `agent:<pod>.<sig>`: the control principal of the Harness of one placement
+//                   (ADR-0076), named by the pod that its registrations record — a Workspace, or
+//                   the Instance Harness's Service name (ADR-0031). The listener for Harnesses
+//                   (`harness-listener.ts`) puts it on each request of a connection whose key it
+//                   proved (ADR-0058), so no Harness holds it. It delivers to `kind: "agent"`
+//                   registrations whose pod is THIS one, and only for the slot that the Harness
+//                   states (`X-Jr2-Slot`), on the five agent routes. It is never a Gate's (a
+//                   compromised Agent must not approve its own review), and it never reaches
+//                   another pod (`coding.ts`'s iids are derivable and feature ids are readable from
+//                   the Work Source, so a merely run-scoped token would let one feature's coder
+//                   inject a verdict into another feature's reviewer).
 //
 // And one bearer the other way (ADR-0058), which is no principal here because this server never
 // checks it:
 //
-//   Harness bearer  what the Orchestrator presents to the Harness in one pod — admit, stream,
+//   Harness bearer  what the Orchestrator presents to a Harness that has no key — admit, stream,
 //                   abort, echo. Derived per placement (`harnessToken`); the Harness holds only
 //                   its sha-256 (`harnessTokenDigest`), so it verifies and mints nothing.
 //
-// The Sandbox token is a SIGNED NAME, not a random string in a table: `<sandbox>.<hmac(key, name)>`,
-// verified by recomputing. Three things fall out that a token table would have to work for — the
-// Orchestrator holds no per-Sandbox state, `provision` stays idempotent (re-minting yields the same
-// token, so a re-applied Secret is a no-op), and a token minted before a restart still verifies
-// after one, which is exactly what ADR-0012's re-attach promises the still-running Custodian.
+// A control token is a SIGNED NAME, not a random string in a table: `agent:<pod>.<hmac(key, name)>`,
+// verified by recomputing. So the Orchestrator holds no state per pod, and a token minted before a
+// restart still verifies after one.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, unwatchFile, watchFile } from "node:fs";
@@ -59,8 +53,8 @@ import { SCOPES, type AnswerGrant, type Scope, type Scopes } from "./config.ts";
 // answers a Caller, "not mine", or "mine, and bad". The first that claims the bearer decides, so a
 // bearer that one claims and finds bad is 401 and never falls through to the next. The Instance
 // token is the first authenticator, the named `jr2c_` tokens the second, and the JWT issuers
-// (callers.ts) the third. The principals inside the Orchestrator (the publish token, the control and fetch tokens)
-// are outside the seam: no authenticator makes a Caller from one of them.
+// (callers.ts) the third. The principals inside the Orchestrator (the publish token and the control
+// token) are outside the seam: no authenticator makes a Caller from one of them.
 
 /** A request's Caller (ADR-0078): who acts, through which authenticator, and what it may do. */
 export type Caller = {
@@ -273,9 +267,6 @@ export type Principal =
   /** `jr2 up`, publishing an Assembly (ADR-0069). Only `PUT /assembly` accepts it: it is not an
    * Instance principal, so it reads no run and starts none. */
   | { kind: "publisher" }
-  /** One Sandbox's fetch token (ADR-0053, ADR-0076): asks for a fetch for that Sandbox, and does
-   * nothing else. */
-  | { kind: "sandbox"; sandbox: string }
   /** One pod's control token (ADR-0076), with the slot the Harness stated for the conversation
    * (`X-Jr2-Slot`): speaks on the agent routes for that slot's registrations in that pod, and for no
    * other. */
@@ -289,21 +280,15 @@ export const SLOT_HEADER = "x-jr2-slot";
  * token we minted, or a control token with no slot (→ 401). */
 export type Authenticator = (bearer: string | undefined, slot?: string) => Promise<Principal | undefined>;
 
-/** The fetch token for one Sandbox: its name, signed. Same name + key → same token, always. The
- * bare form of ADR-0013's Sandbox token; since ADR-0076 it opens the fetch route alone. */
-export function sandboxToken(key: Buffer, sandbox: string): string {
-  return `${sandbox}.${sign(key, sandbox)}`;
-}
-
-/** The domain of a control token's signed name (ADR-0076). No DNS label holds a `:`, so a control
- * token is never read as a fetch token, nor the reverse. */
+/** The domain of a control token's signed name (ADR-0076). No DNS label holds a `:`, so no other
+ * signed name is read as a control token. */
 const CONTROL_PREFIX = "agent:";
 
 /**
- * The control token for one pod (ADR-0076): what the Custodian puts in place of the secret control
- * Stand-in on the agent routes. A signed name like the fetch token — same key, same deterministic
- * re-mint — in its own `agent:` domain. No slot is inside it: the Harness states the slot on each
- * request, and the Orchestrator checks it against the registration's.
+ * The control token for one pod (ADR-0076): what the listener for Harnesses puts on each request
+ * of a Harness whose key it proved (`harness-listener.ts`). A signed name: the same key gives the
+ * same token again. No slot is inside it: the Harness states the slot on each request, and the
+ * Orchestrator checks it against the registration's.
  */
 export function controlToken(key: Buffer, pod: string): string {
   const name = `${CONTROL_PREFIX}${pod}`;
@@ -311,34 +296,14 @@ export function controlToken(key: Buffer, pod: string): string {
 }
 
 /**
- * The secret control Stand-in for one pod (ADR-0076, ADR-0059): the bearer the Harness process
- * alone holds, as a file under `/run/jr2/` that no confined child can read, and that the Custodian
- * swaps for {@link controlToken} on the agent routes. A 43-character base64url HMAC, so no
- * Workspace code can guess it. Its own `control-standin:` domain keeps it apart from every token.
- */
-export function controlStandIn(key: Buffer, pod: string): string {
-  return sign(key, `control-standin:${pod}`);
-}
-
-/**
- * The dial token of an Instance (ADR-0084): what the Orchestrator sends in `x-jr2-dial` when it
- * dials a Harness pod through a Custodian pod, and when it calls a Custodian pod's control process.
- * `jr2 up` writes it in `jr2-custodian-dial`, which the Custodian reads; the Orchestrator derives it
- * again from the kept key. Its own `custodian-dial:` domain keeps it apart from every other token.
- */
-export function custodianDialToken(key: Buffer): string {
-  return sign(key, "custodian-dial:");
-}
-
-/**
  * The Harness bearer for one placement (ADR-0058): what the Orchestrator presents on every Harness
  * wire call — admit, stream, abort, echo — to the Harness in the pod `placement` names (a
- * Sandbox, or `jr2-instance-harness`). The same signed-name idea as the Sandbox token, turned the
+ * Sandbox, or `jr2-instance-harness`). The same signed-name idea as the control token, turned the
  * other way: here the Orchestrator is the CALLER. Deterministic for the same reason — a restarted
  * Orchestrator re-derives the bearer a live Harness already checks against.
  *
- * Domain-separated from `sandboxToken` by the `harness:` prefix, which no DNS-label name can
- * produce, so no Sandbox token ever doubles as a Harness bearer or the reverse.
+ * Domain-separated from `controlToken` by the `harness:` prefix, so no control token ever doubles
+ * as a Harness bearer or the reverse.
  */
 export function harnessToken(key: Buffer, placement: string): string {
   return sign(key, `harness:${placement}`);
@@ -359,7 +324,7 @@ export function harnessTokenDigest(key: Buffer, placement: string): string {
  * Effector with it and verifies every answer; the Effector reads it from a file in its own mount,
  * which `jr2 up` writes (`instance` → the `jr2-instance-effector` Secret). Derived, not stored: a
  * restarted Orchestrator derives the key a live Effector already holds. The `effector:` prefix
- * keeps it apart from every Sandbox token and Harness bearer. The key's bytes are this string's.
+ * keeps it apart from every control token and Harness bearer. The key's bytes are this string's.
  */
 export function effectorKey(key: Buffer, placement: string): string {
   return sign(key, `effector:${placement}`);
@@ -374,9 +339,10 @@ export function mintInstanceToken(): string {
 /**
  * The instance's HMAC signing key, at `<dir>/.jr2/secret` (0600), created on first use.
  *
- * It MUST outlive the process: an Orchestrator restart leaves live Sandboxes running (ADR-0012 re-attach),
- * and their Custodians still hold tokens minted by the process that died. A fresh key would reject
- * every one of them — the Agent would silently lose its only route to its Machine.
+ * It MUST outlive the process: an Orchestrator restart leaves live Sandboxes running (ADR-0012
+ * re-attach), and their Custodians still hold the Harness bearers, the Effector keys and the
+ * placement keys that derive from it. A fresh key would refuse every one of them — the Agent would
+ * silently lose its only route to its Machine.
  */
 export async function loadSigningKey(dir: string): Promise<Buffer> {
   const path = join(dir, ".jr2", "secret");
@@ -395,7 +361,7 @@ export async function loadSigningKey(dir: string): Promise<Buffer> {
 
 /**
  * The instance's authenticator: the principals inside the Orchestrator (the publish token, and any
- * Sandbox token this key signed), then the Caller seam (ADR-0078) in its order — the Instance
+ * control token this key signed), then the Caller seam (ADR-0078) in its order — the Instance
  * token, the named tokens, then `callers`. A token we did not mint resolves to nothing, and the
  * caller is refused — there is no anonymous principal, and no route decides for itself whether it
  * needs one.
@@ -435,23 +401,18 @@ export function createAuthenticator(opts: {
     if (cut <= 0) return caller(bearer);
     const name = bearer.slice(0, cut);
     if (!constantTimeEqual(bearer.slice(cut + 1), sign(opts.signingKey, name))) return caller(bearer);
-    // A control token (ADR-0076), read BEFORE the bare form. A control request states its slot; one
-    // that states none is refused like an unknown token, so no route ever sees a control principal
-    // without a slot.
-    if (name.startsWith(CONTROL_PREFIX)) {
-      const pod = name.slice(CONTROL_PREFIX.length);
-      if (!isPodName(pod) || !slot) return undefined;
-      return { kind: "agent", sandbox: pod, slot };
-    }
-    // The bare fetch token, in its own domain alone: a name in any other domain (`harness:`,
-    // `control-standin:`, `held-standin:` …) is not a Sandbox's, whatever key signed it.
-    if (!isPodName(name)) return undefined;
-    return { kind: "sandbox", sandbox: name };
+    // A control token (ADR-0076). A control request states its slot; one that states none is
+    // refused like an unknown token, so no route ever sees a control principal without a slot. A
+    // name in any other domain (`harness:`, `effector:` …) is no principal, whatever key signed it.
+    if (!name.startsWith(CONTROL_PREFIX)) return undefined;
+    const pod = name.slice(CONTROL_PREFIX.length);
+    if (!isPodName(pod) || !slot) return undefined;
+    return { kind: "agent", sandbox: pod, slot };
   };
 }
 
-/** A pod's name as a token signs it: a DNS-1123 name, so it holds no `:` and no `/` — the marks of
- * every other signed domain (ADR-0076). */
+/** A pod's name as a control token signs it: a DNS-1123 name, so it holds no `:` and no `/` — the
+ * marks of every other signed domain (ADR-0076). */
 function isPodName(name: string): boolean {
   return /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name);
 }
@@ -463,11 +424,11 @@ function isPodName(name: string): boolean {
  * at all (ADR-0013) — AND the slot the Harness stated is the registration's (ADR-0076). The recorded
  * pod is the one hosting the Turn: a Workspace's Sandbox, or `jr2-instance-harness` for a Menu-only
  * registration (ADR-0031). An agent registration with NO pod at all is an explicit-`endpoint` run
- * (the stub Harness on the host, in no pod): no pod's token can claim it. A fetch token never may:
- * it opens the fetch route alone.
+ * (the stub Harness on the host, in no pod): no pod's token can claim it.
  *
- * The slot check finds a routing fault. It is not the boundary: only the Harness process holds the
- * control Stand-in, so only the Harness can state a slot at all (ADR-0076).
+ * The slot check finds a routing fault. It is not the boundary: only the Harness of the placement
+ * proves its key to the listener for Harnesses, so only that Harness can state a slot at all
+ * (ADR-0058, ADR-0076).
  */
 export function mayDeliverToAgent(principal: Principal, registration: { sandbox?: string; slot?: string }): boolean {
   if (isInstancePrincipal(principal)) return true;

@@ -38,7 +38,6 @@
 // observability, though jr2 never reads it (the actor is stopped by then; see actor.ts).
 
 import { agentActorWith } from "./actor.ts";
-import { fenceRouted, routedFetch } from "./custodian-client.ts";
 import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "./dial.ts";
 import { isKeyRefusal } from "./pinned-tls.ts";
 import { harnessTransport, harnessWireOf, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
@@ -172,11 +171,11 @@ export type HarnessClientOptions = {
   token?: string;
   /** The mutual TLS of ADR-0058, for a Harness in a Custodian: this placement's key, and the key that
    * the Harness must prove. Given, every call goes over it (`harnessFetch`), and a key refusal is a
-   * `SettlementFault`, never a retry. Absent, the old path: the bearer, through the old Custodian. */
+   * `SettlementFault`, never a retry. Absent, the old path: the bearer. */
   pinned?: HarnessPinned;
-  /** Injectable for socket-free tests. Default: `routedFetch`, and `fenceRouted(dialFetch())` for
-   * the admission, whose connect is bounded (ADR-0042) because it can be the first call to reach a
-   * Harness pod. Each goes to a slot address through the Custodian pod on its node (ADR-0084). */
+  /** Injectable for socket-free tests. Default: the global `fetch`, and `dialFetch()` for the
+   * admission, whose connect is bounded (ADR-0042) because it can be the first call to reach a
+   * Harness. */
   fetch?: typeof fetch;
   /** Reconnect backoff floor/ceiling (capped exponential, jittered per rung — see `jittered`;
    * network failures only, an answered long-poll re-polls immediately). Defaults 250ms → 5s; tests
@@ -334,15 +333,18 @@ function isTimeout(reason: unknown): boolean {
   return reason instanceof DOMException && reason.name === "TimeoutError";
 }
 
+/** The global `fetch`, read at each call: the `fetch` of the old path, which sends the bearer. */
+const globalFetch: typeof fetch = (input, init) => fetch(input, init);
+
 /** Build the real wire client from connection options. */
 export function createHarnessClient(options: HarnessClientOptions): HarnessClient {
   const pinned = options.pinned;
-  // The new path dials the Harness itself, with its key and no bearer (ADR-0058); the old one goes
-  // through the old Custodian, with the bearer.
-  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  // The new path dials the Harness itself, with its key and no bearer (ADR-0058); the old one sends
+  // the bearer on the global `fetch`.
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const baseUrl = wire.baseUrl;
   const fetchImpl = wire.fetch;
-  const admitFetch = options.fetch ?? (pinned ? fetchImpl : fenceRouted(dialFetch()));
+  const admitFetch = options.fetch ?? (pinned ? fetchImpl : dialFetch());
   const backoffInitialMs = options.backoffInitialMs ?? 250;
   const backoffMaxMs = options.backoffMaxMs ?? 5_000;
   const admitWindowMs = options.admitWindowMs ?? 90_000;
@@ -776,8 +778,8 @@ export function createEchoPush(
   } & HarnessWire,
 ): (events: EchoEvent[]) => Promise<void> {
   // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
-  // only against the stub Harness). The default `fetch` of the old path is `routedFetch`.
-  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  // only against the stub Harness). The default `fetch` of the old path is the global one.
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const fetchImpl = wire.fetch;
   return async (events) => {
     const url = new URL("/echo", wire.baseUrl).toString();
@@ -812,8 +814,8 @@ export function createLiveSetPush(
   } & HarnessWire,
 ): (live: LiveConversation[]) => Promise<LiveSetResponse> {
   // The Instance Harness's wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
-  // only against the stub Harness). The default `fetch` of the old path is `routedFetch`.
-  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  // only against the stub Harness). The default `fetch` of the old path is the global one.
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const fetchImpl = wire.fetch;
   return async (live) => {
     const url = new URL("/agents", wire.baseUrl).toString();
@@ -1005,8 +1007,8 @@ export function createExecPort(
   } & HarnessWire,
 ): ExecPort {
   // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
-  // only against a Harness that checks nothing). The default `fetch` of the old path is `routedFetch`.
-  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  // only against a Harness that checks nothing). The default `fetch` of the old path is the global one.
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const fetchImpl = wire.fetch;
   const headers = { "content-type": "application/json", ...wire.auth };
   const url = (id: string, suffix = "") => new URL(`/exec/${encodeURIComponent(id)}${suffix}`, wire.baseUrl);
@@ -1116,8 +1118,8 @@ export function createExecPort(
  *   field, or the type of its value, such as `number`.
  *
  * And when it starts, with an Effect secret in `env`:
- * - outside a `workspace()`: `command "<slot>" runs in the Sandbox Effector of a Workspace, and its
- *   state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
+ * - outside a `workspace()`: `command "<slot>" runs in the Effector of a Workspace's Custodian, and
+ *   its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
  * - a Workspace with no Repo Slot: `command "<slot>" runs under a Workspace with no Repo Slot: a
  *   command with an Effect secret runs against one commit of a Repo Slot's branch, and there is
  *   none — declare a Repo Slot, or name no secret in its env, and it runs in /work beside the Agent
