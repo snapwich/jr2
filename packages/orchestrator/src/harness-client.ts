@@ -1067,13 +1067,13 @@ export function createExecPort(
  * shell, write it: `["sh", "-c", "…"]`.
  *
  * Where it runs:
- * - With no Effect secret in `env`, in the Harness container of the enclosing Workspace's Sandbox.
- *   It runs in the Worktree that `worktree` of the invoke's input names, or in `/work` in a
- *   Workspace with no Repo Slot. The Agent's Working tools also run in this container.
- * - With an Effect secret in `env`, in the Sandbox Effector, against a commit of the branch. This
- *   is the branch tip when it starts, or with `pin: true` the commit that the invoke's `input.sha`
- *   names. The output then says `dirty: true` when the Worktree held edits that the command did
- *   not see.
+ * - With no Effect secret in `env`, in the enclosing Workspace's Sandbox, beside the Agent. It runs
+ *   in the Worktree that `worktree` of the invoke's input names, or in `/work` in a Workspace with
+ *   no Repo Slot. The Agent's Working tools also run there.
+ * - With an Effect secret in `env`, in a Command pod of that Workspace, which the Effector of its
+ *   Custodian drives, against a commit of the branch. This is the branch tip when it starts, or
+ *   with `pin: true` the commit that the invoke's `input.sha` names. The output then says
+ *   `dirty: true` when the Worktree held edits that the command did not see.
  *
  * Every outcome is output for `onDone`, never an error: `{ outcome: "exited", code, tail }`,
  * `{ outcome: "timeout", tail }`, `{ outcome: "killed", signal, tail }`, or `{ outcome: "unknown",
@@ -1082,8 +1082,9 @@ export function createExecPort(
  * After an Orchestrator restart:
  * - A command with no Effect secret in `env` never runs twice. jr2 attaches to it again, or settles
  *   `unknown`.
- * - A command with an Effect secret in `env` runs again when the Sandbox Effector no longer holds
- *   it. It runs against the same commit. If jr2 has no commit for it, it settles `unknown`.
+ * - A command with an Effect secret in `env` runs again, in a new Command pod, when the Effector no
+ *   longer holds it. It runs against the same commit. If jr2 has no commit for it, it settles
+ *   `unknown`.
  *
  * When the state exits, the command stops: jr2 kills its process group. `onError` is only for a
  * Machine or config defect.
