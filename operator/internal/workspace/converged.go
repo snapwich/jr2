@@ -19,7 +19,6 @@ import (
 	"maps"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -124,17 +123,16 @@ const HarnessEnvSecret = "jr2-harness-env"
 const SandboxEnvSecret = "jr2-sandbox-env"
 
 // UserEnv is the env of one trust tier from the user, in the Kubernetes shapes (ADR-0059,
-// ADR-0076): `harness.env` and `harness.envFrom`, or `sandbox.env` and `sandbox.envFrom`. Each `env`
-// entry has a `valueFrom`. The operator puts the list before jr2's own env in its container, so each
-// name of jr2's wins; Kubernetes gives each `env` entry the higher place over an `envFrom` key of
-// the same name.
+// ADR-0076): `harness.env` and `harness.envFrom`, or `sandbox.env` and `sandbox.envFrom`. Each entry
+// has a `valueFrom`. `jr2 up` writes each key of an `envFrom` source as an entry of its own (a
+// `secretKeyRef` or a `configMapKeyRef`, after its name checks), and an `env` entry wins over an
+// `envFrom` key of the same name. So the operator gives a container no `envFrom`: a key that is
+// added to the source after `jr2 up` reaches no container, and the operator checks each name. The
+// operator puts the list before jr2's own env in its container, so each name of jr2's wins.
 type UserEnv struct {
-	// Env is the tier's `env`: each entry a `valueFrom`.
+	// Env is the tier's env: each entry a `valueFrom`.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
-	// EnvFrom is the tier's `envFrom`: each a Secret or a ConfigMap of the user's.
-	// +optional
-	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 }
 
 // Kit is the Kit images of a pair, each by its full ref (ADR-0044).
@@ -248,6 +246,11 @@ type GitCredential struct {
 	// that `JR2_EFFECTOR_GIT` names (`/run/jr2/git/@git`). Empty: the entry has no push Secret.
 	// +optional
 	Push string `json:"push,omitempty"`
+	// Secrets are the user's Secrets that the entry names (`sshKey`, `push.sshKey`,
+	// `sign.sshKey`, `sign.gpgKey`): the Repo cache and the Effector use their values, so neither
+	// tier of the user's env reads one (ADR-0051, ADR-0059). Empty: the entry names none.
+	// +optional
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 // WorkspaceFacts are the facts of one Workspace of the Assembly.
@@ -408,7 +411,7 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 // once. The map holds the upper-case form of each proxy variable; isReservedEnv is the check.
 var reservedEnv = func() map[string]bool {
 	m := map[string]bool{
-		envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true,
+		envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true, envTLSReject: true,
 		"OMP_NUM_THREADS": true, "PYTHON_CPU_COUNT": true, "GOMAXPROCS": true,
 	}
 	for n := range loaderEnv {
@@ -444,12 +447,14 @@ func isProxyEnv(name string) bool {
 }
 
 // reservedHarnessEnv are the names that `harness.env` and a key of `harness.envFrom` cannot set
-// (ADR-0059, ADR-0076): the roles `trust`, `proxy` and `loader` of testdata/reserved-env.json, and
-// HOME. They reach the Harness process, which trusts no CA (its calls go to `proxy` on the loopback),
-// has no proxy, loads no code from a path, and keeps its own HOME. A test compares the map with the
-// table. The map holds the upper-case form of each proxy variable; isReservedHarnessEnv is the check.
+// (ADR-0059, ADR-0076): the roles `trust`, `proxy` and `loader` of testdata/reserved-env.json, HOME
+// and PATH. They reach the Harness process, which trusts no CA (its calls go to `proxy` on the
+// loopback), has no proxy, loads no code from a path, and keeps its own HOME and PATH (the image's
+// ENTRYPOINT starts node by its full path, and the Harness starts no program by a search of PATH).
+// A test compares the map with the table. The map holds the upper-case form of each proxy variable;
+// isReservedHarnessEnv is the check.
 var reservedHarnessEnv = func() map[string]bool {
-	m := map[string]bool{envHome: true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true}
+	m := map[string]bool{envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true, envTLSReject: true}
 	for n := range proxyEnv {
 		m[n] = true
 	}
@@ -462,12 +467,18 @@ var reservedHarnessEnv = func() map[string]bool {
 	return m
 }()
 
-// loaderEnv are the variables that make node, OpenSSL, glibc or ld.so load code from a path (the
-// role `loader` of testdata/reserved-env.json).
+// envTLSReject is node's switch of its TLS check: `0` makes node trust each certificate (the role
+// `trust` of testdata/reserved-env.json). jr2 sets it nowhere.
+const envTLSReject = "NODE_TLS_REJECT_UNAUTHORIZED"
+
+// loaderEnv are the variables that make node, OpenSSL, glibc or ld.so load code from a path, and
+// the one that makes node write files to a path (NODE_V8_COVERAGE): the role `loader` of
+// testdata/reserved-env.json.
 var loaderEnv = map[string]bool{
 	"LD_PRELOAD": true, "LD_LIBRARY_PATH": true, "LD_AUDIT": true,
 	"NODE_OPTIONS": true, "NODE_PATH": true, "NODE_COMPILE_CACHE": true, "NODE_REPL_EXTERNAL_MODULE": true,
-	"OPENSSL_CONF": true, "OPENSSL_CONF_INCLUDE": true, "OPENSSL_MODULES": true, "OPENSSL_ENGINES": true,
+	"NODE_V8_COVERAGE": true,
+	"OPENSSL_CONF":     true, "OPENSSL_CONF_INCLUDE": true, "OPENSSL_MODULES": true, "OPENSSL_ENGINES": true,
 	"GCONV_PATH": true,
 }
 
@@ -577,6 +588,11 @@ func (c *Converged) check(assembly string) error {
 		if g.Push != "" {
 			if errs := validation.IsDNS1123Subdomain(g.Push); len(errs) > 0 {
 				return fmt.Errorf("gitCredentials[%d].push %q is not a Secret name", i, g.Push)
+			}
+		}
+		for j, n := range g.Secrets {
+			if errs := validation.IsDNS1123Subdomain(n); len(errs) > 0 {
+				return fmt.Errorf("gitCredentials[%d].secrets[%d] %q is not a Secret name", i, j, n)
 			}
 		}
 	}
@@ -701,31 +717,29 @@ func (c *CommandFacts) check() error {
 	return nil
 }
 
-// The bounds of each tier's `env` and `envFrom`.
-const (
-	maxUserEnv     = 128
-	maxUserEnvFrom = 32
-)
+// maxUserEnv is the bound of each tier's env: its `env` entries and the keys of its `envFrom`
+// sources, each an entry of its own (UserEnv). packages/orchestrator (MAX_USER_ENV) refuses above it
+// first.
+const maxUserEnv = 256
 
 // heldRefs are the Secrets, and their keys, whose values the Custodian holds for a Workspace: a Held
-// secret's, an Effect secret's, a push Secret, a Command's secret. A held value reaches neither the
-// Harness nor the Sandbox (ADR-0059, ADR-0068).
+// secret's, an Effect secret's, a push Secret, a Command's secret, a git.credentials Secret. A held
+// value reaches neither the Harness nor the Sandbox (ADR-0059, ADR-0068). keys are the keys held one
+// by one; whole are the Secrets held whole (a push Secret, a git.credentials Secret), of which each
+// key is held, also when another rule holds one key of the same Secret.
 type heldRefs struct {
-	keys    map[[2]string]bool
-	secrets map[string]bool
+	keys  map[[2]string]bool
+	whole map[string]bool
 }
 
-// readsHeld is true when the key of secret is held, or when the whole Secret is (a push Secret).
+// readsHeld is true when the key of secret is held, or when the whole Secret is.
 func (h heldRefs) readsHeld(secret, key string) bool {
-	return h.keys[[2]string{secret, key}] || (h.secrets[secret] && !heldKeysOf(h.keys, secret))
+	return h.whole[secret] || h.keys[[2]string{secret, key}]
 }
 
 func (c *Converged) heldRefs() heldRefs {
-	h := heldRefs{keys: map[[2]string]bool{}, secrets: map[string]bool{}}
-	hold := func(secret, key string) {
-		h.secrets[secret] = true
-		h.keys[[2]string{secret, key}] = true
-	}
+	h := heldRefs{keys: map[[2]string]bool{}, whole: map[string]bool{}}
+	hold := func(secret, key string) { h.keys[[2]string{secret, key}] = true }
 	for _, w := range c.Workspaces {
 		for _, held := range w.Proxy.Held {
 			hold(held.Secret, held.Key)
@@ -734,7 +748,7 @@ func (c *Converged) heldRefs() heldRefs {
 			hold(f.Secret, f.Key)
 		}
 		for _, p := range w.Secrets.Push {
-			h.secrets[p] = true
+			h.whole[p] = true
 		}
 		for _, cf := range w.Commands {
 			for _, f := range cf.Secrets {
@@ -744,36 +758,34 @@ func (c *Converged) heldRefs() heldRefs {
 	}
 	for _, g := range c.GitCredentials {
 		if g.Push != "" {
-			h.secrets[g.Push] = true
+			h.whole[g.Push] = true
+		}
+		for _, n := range g.Secrets {
+			h.whole[n] = true
 		}
 	}
 	return h
 }
 
-// kitSecrets, kitSecretPrefixes and kitSandboxSecretSuffixes name the Secrets of the kit's, which
-// neither tier of the user's env reads (ADR-0059, ADR-0068, ADR-0076): a name of kitSecrets, a name
-// with a prefix of kitSecretPrefixes, or a Sandbox's own (`ws-` and a suffix of
-// kitSandboxSecretSuffixes). testdata/kit-secrets.json is the one table of them, which `jr2 up`
-// refuses first; a test compares these lists with it.
+// kitPrefix and kitSandboxSecretSuffixes name the Secrets and the ConfigMaps of the kit's, which
+// neither tier of the user's env reads (ADR-0059, ADR-0068, ADR-0076): each name that starts with
+// kitPrefix (a Caller's token, the check pods' Secrets, the digests, a `proxy`'s config with its
+// signed capability, and each one that the kit adds later), and a Sandbox's own Secret (`ws-` and a
+// suffix of kitSandboxSecretSuffixes). A tier reads its own literal Secret alone, by each entry's
+// own name. testdata/kit-secrets.json is the one table of them, which `jr2 up` refuses first; a
+// test compares these values with it.
 var (
-	kitSecrets = []string{
-		"jr2-harness-env", "jr2-held-ca", "jr2-held-secrets", "jr2-held-tls", "jr2-instance",
-		"jr2-instance-custodian-harness", "jr2-instance-effector", "jr2-instance-harness-standins",
-		"jr2-instance-harness-token", "jr2-sandbox-env",
-	}
-	kitSecretPrefixes        = []string{"jr2-custodian-", "jr2-effector-", "jr2-git-", "jr2-held-secrets-"}
+	kitPrefix                = "jr2-"
 	kitSandboxSecretSuffixes = []string{"-effector", "-standins", "-token"}
 )
 
+// isKitConfigMap is true for a ConfigMap of the kit's.
+func isKitConfigMap(name string) bool { return strings.HasPrefix(name, kitPrefix) }
+
 // isKitSecret is true for a Secret of the kit's.
 func isKitSecret(name string) bool {
-	if slices.Contains(kitSecrets, name) {
+	if strings.HasPrefix(name, kitPrefix) {
 		return true
-	}
-	for _, p := range kitSecretPrefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
 	}
 	if strings.HasPrefix(name, "ws-") {
 		for _, s := range kitSandboxSecretSuffixes {
@@ -806,14 +818,11 @@ var modelKeys = map[string]bool{
 
 // checkUserEnvs checks the two tiers of the user's env (ADR-0059, ADR-0076). `harness.env` refuses
 // the names of isReservedHarnessEnv; `sandbox.env` refuses the names that a Workspace's env refuses
-// (isReservedEnv, and each `JR2_` name), and the name of each Held secret, whose Stand-in is an env
-// value of that name in the `sandbox` container. `jr2 up` refuses each of these first; the operator
-// checks again, as it trusts no value that it can check.
+// (isReservedEnv, and each `JR2_` name). Each tier refuses the name of each Held secret: one Held
+// secret, one name, and its Stand-in is an env value of that name. `jr2 up` refuses each of these
+// first; the operator checks again, as it trusts no value that it can check.
 func (c *Converged) checkUserEnvs() error {
 	held := c.heldRefs()
-	if err := checkUserEnv("harnessEnv", c.HarnessEnv, isReservedHarnessEnv, nil, HarnessEnvSecret, SandboxEnvSecret, held); err != nil {
-		return err
-	}
 	heldNames := map[string]bool{}
 	for _, w := range c.Workspaces {
 		for _, h := range w.Proxy.Held {
@@ -823,20 +832,40 @@ func (c *Converged) checkUserEnvs() error {
 			heldNames[e.Name] = true
 		}
 	}
+	if err := checkUserEnv("harnessEnv", c.HarnessEnv, isReservedHarnessEnv, heldNames, HarnessEnvSecret, SandboxEnvSecret, held); err != nil {
+		return err
+	}
 	sandboxReserved := func(name string) bool { return strings.HasPrefix(name, "JR2_") || isReservedEnv(name) }
 	return checkUserEnv("sandboxEnv", c.SandboxEnv, sandboxReserved, heldNames, SandboxEnvSecret, HarnessEnvSecret, held)
 }
 
+// valueFromKinds are the kinds of `valueFrom` that an entry of the user's env takes (ADR-0059): a
+// Secret's key, a ConfigMap's key, a field of the pod, a resource of the container. A `fileKeyRef`
+// reads a file of a volume of the pod, and each volume of the pod is jr2's, so it is refused, as each
+// kind that Kubernetes adds later is. packages/orchestrator (VALUE_FROM_KINDS) refuses first.
+var valueFromKinds = []string{"secretKeyRef", "configMapKeyRef", "fieldRef", "resourceFieldRef"}
+
+// oneValueFromKind is true when src sets exactly one kind of valueFromKinds and no other kind.
+func oneValueFromKind(src *corev1.EnvVarSource) bool {
+	set := 0
+	for _, on := range []bool{src.SecretKeyRef != nil, src.ConfigMapKeyRef != nil, src.FieldRef != nil, src.ResourceFieldRef != nil} {
+		if on {
+			set++
+		}
+	}
+	// Each other kind: a copy with the four kinds cleared must be empty.
+	rest := *src
+	rest.SecretKeyRef, rest.ConfigMapKeyRef, rest.FieldRef, rest.ResourceFieldRef = nil, nil, nil, nil
+	return set == 1 && rest == (corev1.EnvVarSource{})
+}
+
 // checkUserEnv refuses, in one tier: a name of jr2's (reserved), a Held secret's name (heldNames), a
 // known model key, a literal value (`jr2 up` writes each one into own), a ref of a Secret whose value
-// the Custodian holds, a ref of a Secret of the kit's (the other tier's included; own by the entry's
-// own name alone), and an `envFrom` prefix that makes names of jr2's.
+// the Custodian holds, a ref of a Secret or a ConfigMap of the kit's (the other tier's literals
+// included; own by the entry's own name alone).
 func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldNames map[string]bool, own, other string, held heldRefs) error {
 	if len(ue.Env) > maxUserEnv {
 		return fmt.Errorf("%s.env holds %d variables, above %d", field, len(ue.Env), maxUserEnv)
-	}
-	if len(ue.EnvFrom) > maxUserEnvFrom {
-		return fmt.Errorf("%s.envFrom holds %d sources, above %d", field, len(ue.EnvFrom), maxUserEnvFrom)
 	}
 	seen := map[string]bool{}
 	for i, e := range ue.Env {
@@ -863,6 +892,9 @@ func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldName
 		if e.ValueFrom == nil {
 			return fmt.Errorf("%s has no valueFrom", at)
 		}
+		if !oneValueFromKind(e.ValueFrom) {
+			return fmt.Errorf("%s.valueFrom is not exactly one of %s: the pod's volumes are jr2's (ADR-0059)", at, strings.Join(valueFromKinds, ", "))
+		}
 		if r := e.ValueFrom.SecretKeyRef; r != nil {
 			if held.readsHeld(r.Name, r.Key) {
 				return fmt.Errorf("%s reads Secret %q, whose value the Custodian holds (ADR-0059)", at, r.Name)
@@ -877,34 +909,11 @@ func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldName
 				return fmt.Errorf("%s reads Secret %q, which is the kit's (ADR-0059, ADR-0076)", at, r.Name)
 			}
 		}
-	}
-	for i, f := range ue.EnvFrom {
-		at := fmt.Sprintf("%s.envFrom[%d]", field, i)
-		if (f.SecretRef == nil) == (f.ConfigMapRef == nil) {
-			return fmt.Errorf("%s names no Secret and no ConfigMap, or both", at)
-		}
-		if f.Prefix != "" && (!envName.MatchString(f.Prefix) || reserved(f.Prefix)) {
-			return fmt.Errorf("%s.prefix %s makes names of jr2's own, or is no start of a variable name", at, f.Prefix)
-		}
-		if f.SecretRef != nil && held.secrets[f.SecretRef.Name] {
-			return fmt.Errorf("%s loads Secret %q, whose value the Custodian holds (ADR-0059)", at, f.SecretRef.Name)
-		}
-		if f.SecretRef != nil && isKitSecret(f.SecretRef.Name) {
-			return fmt.Errorf("%s loads Secret %q, which is the kit's (ADR-0059, ADR-0076)", at, f.SecretRef.Name)
+		if r := e.ValueFrom.ConfigMapKeyRef; r != nil && isKitConfigMap(r.Name) {
+			return fmt.Errorf("%s reads ConfigMap %q, which is the kit's (ADR-0059, ADR-0076)", at, r.Name)
 		}
 	}
 	return nil
-}
-
-// heldKeysOf is true when the Custodian holds keys of secret one by one; false when it holds the
-// whole Secret (a push Secret).
-func heldKeysOf(keys map[[2]string]bool, secret string) bool {
-	for k := range keys {
-		if k[0] == secret {
-			return true
-		}
-	}
-	return false
 }
 
 func checkEnv(field string, env []EnvVar) error {

@@ -76,7 +76,10 @@
       "push": "jr2-git-push-acme"
     },
     {
-      "match": "gitlab.example.com/"
+      "match": "gitlab.example.com/",
+      "secrets": [
+        "gitlab-deploy-key"
+      ]
     }
   ],
   "clusterCidrs": [
@@ -120,12 +123,14 @@
             "key": "zone"
           }
         }
-      }
-    ],
-    "envFrom": [
+      },
       {
-        "secretRef": {
-          "name": "team-env"
+        "name": "REGION",
+        "valueFrom": {
+          "secretKeyRef": {
+            "name": "team-env",
+            "key": "REGION"
+          }
         }
       }
     ]
@@ -149,12 +154,14 @@
             "key": "registry"
           }
         }
-      }
-    ],
-    "envFrom": [
+      },
       {
-        "configMapRef": {
-          "name": "build-env"
+        "name": "REGISTRY",
+        "valueFrom": {
+          "configMapKeyRef": {
+            "name": "build-env",
+            "key": "REGISTRY"
+          }
         }
       }
     ]

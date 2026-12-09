@@ -201,7 +201,8 @@ The User Container is not a second Sandbox Image:
 - jr2 gives it `/work`, which it can write, and `/opt/jr2`, which it can only read. It also gets a system store of CA
   files that holds the CA of the Sandbox. jr2 gives it no other mount, no environment variable and no command.
 - It has no floor: an Alpine base is correct here. It runs as the `USER` of its image, which must be a number above `0`.
-  It does not run as root.
+  When the `USER` also gives a group (`USER 1000:1000`), the group must also be a number above `0`. Each number is at
+  most `2147483647`. It does not run as root.
 - Its user can be different from the user that owns the Worktrees. Thus an image that runs git needs
   `git config --system --add safe.directory '*'`, as the example has.
 - Its traffic goes to the Custodian, as all traffic of the Sandbox does. It reaches only the names that the Egress list
@@ -270,10 +271,20 @@ Workspace code can reach the files and processes of the User Container, and thus
   ``the Sandbox Image context <path> cannot be read (<code>) — a `workspace()` names its image with `import.meta.resolve("./<dir>")`, so that directory must exist beside the Machine's own module (ADR-0037/0049).``
 - `jr2 up` refuses an `images/default` folder that has no `Dockerfile`:
   ``the Instance's `images/default` has no Dockerfile (<path>) — that directory IS a build context (ADR-0037), and it is the Sandbox Image every `workspace()` that names none falls back to.``
-- `jr2 up` refuses a User Container image that runs as root, or whose `USER` is a name. `<why>` is
-  `declares no USER, so it runs as root`, `has USER <user>, and USER <user> runs as root`, or
-  `has USER <user>, and USER <user> is a name: the kubelet cannot prove a name non-root, so give its number`:
+- `jr2 up` refuses a User Container image that runs as root or as root's group, whose `USER` or group is a name, or
+  whose `USER` or group is a number above `2147483647`. `<why>` is one of these:
+  - `declares no USER, so it runs as root`
+  - `has USER <user>, which is not uid or uid:gid`
+  - `has USER <user>, and USER <user> runs as root`
+  - `has USER <user>, and USER <user> is a name: the kubelet cannot prove a name non-root, so give its number`
+  - `has USER <user>, whose uid is above 2147483647, the most that a pod spec takes`
+  - `has USER <user>, and its group <gid> is root's group`
+  - `has USER <user>, and its group <gid> is a name: the kubelet cannot resolve a name, so give its number`
+  - `has USER <user>, whose gid is above 2147483647, the most that a pod spec takes`
+
+  The message is:
   ``workflow "<workflow>": the User Container image "<image>" <why>. The User Container does not run as root (ADR-0005): give the image a numeric USER above 0, such as `USER 1000` ``
+
 - A Sandbox Image from a registry that runs as root, or whose `USER` is a name, faults the run. `<why>` is
   ``its image runs as root: it states no USER, or USER root or 0; give it a numeric USER above 0, such as `USER 1000` ``
   or ``its image's USER is a name, which the kubelet cannot prove non-root; give its number, such as `USER 1000` ``:

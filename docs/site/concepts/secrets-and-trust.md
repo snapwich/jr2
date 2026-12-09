@@ -339,6 +339,15 @@ kept copy with `GET /runs/:runId/conversations`.
   as a proxy or trust variable.
 - A name in `harness.env` or `sandbox.env`, or a key that `harness.envFrom` or `sandbox.envFrom` loads, cannot start
   with `JR2_`, and cannot be a name that jr2 sets.
+- `jr2 up` reads the key names of each Secret and ConfigMap that `harness.envFrom` or `sandbox.envFrom` names, checks
+  them, and gives each container one entry for each key. A changed value reaches the next pod. A key that you add to the
+  Secret or the ConfigMap after `jr2 up` reaches no pod until the next `jr2 up`. An entry of `harness.env` or
+  `sandbox.env` wins over a key of the same name, and of two sources with one key, the later source wins.
+- Neither tier reads a Secret or a ConfigMap whose name starts with `jr2-`: these are jr2's. Neither tier reads a Secret
+  that a [`git.credentials`](../reference/config.md#git-credentials) entry names.
+- A `valueFrom` in `harness.env` or `sandbox.env` holds exactly one of `secretKeyRef`, `configMapKeyRef`, `fieldRef` and
+  `resourceFieldRef`. `jr2 up` refuses a `fileKeyRef`, because each volume of the pod is jr2's.
+- A key of a Secret or a ConfigMap that `harness.envFrom` loads cannot have the name of a held secret.
 - The Orchestrator has no right on a Secret. The operator names a Secret in a pod, and cannot get or list one.
 - `proxy` uses a changed value of a Held secret while the pods run, in about one minute. No pod restarts for it. While a
   value is bad, `proxy` refuses each request that needs it.

@@ -626,11 +626,14 @@ class FakeCluster implements KubeAdmin {
   checkLive?: string;
   /** Lines the pod says while it waits to start, handed to `onPending` as the real wait does. */
   checkPending: string[] = [];
+  /** What happens while `jr2 up` waits on a check pod, before its end: a signal to the process, for one. */
+  onCheckWait?: () => Promise<void>;
   async awaitPodEnd(opts: {
     name: string;
     onPending?: (line: string) => void;
     onLog?: (log: string) => void;
   }): Promise<PodEnd> {
+    await this.onCheckWait?.();
     for (const line of this.checkPending) opts.onPending?.(line);
     if (this.checkLive !== undefined) opts.onLog?.(this.checkLive);
     const list = [...this.applied].reverse().find((m) => m.includes(`"name":"${opts.name}"`))!;
@@ -3526,6 +3529,19 @@ test("R14: a held secret of the user's own whose name is a key of an envFrom Sec
   assert.match(refusal, /^harness\.envFrom\[1\] loads Secret "keys", whose key "KEY" is the env var GATEWAY_KEY/);
   assert.match(refusal, /GATEWAY_KEY is a held secret.*R14/);
   assert.equal(envFromHeldRefusal(config, manifest, new Map([["secret/team", ["OTHER"]]])), undefined);
+});
+
+test("R14: a key of a harness.envFrom ConfigMap that has a held secret's name is refused, as the operator refuses it", () => {
+  const config = { harness: { envFrom: [{ configMapRef: { name: "team" } }] } } as JR2Config;
+  const manifest = { secrets: [{ name: "LINEAR_TOKEN" }] } as unknown as HeldManifest;
+  const refusal = envFromHeldRefusal(config, manifest, new Map([["configmap/team", ["LINEAR_TOKEN"]]])) ?? "";
+  assert.match(
+    refusal,
+    /^harness\.envFrom\[0\] loads ConfigMap "team", whose key "LINEAR_TOKEN" is the env var LINEAR_TOKEN/,
+  );
+  assert.match(refusal, /Drop the key from ConfigMap "team".*R14/);
+  // A Secret of the same name is another source: its keys do not count for the ConfigMap.
+  assert.equal(envFromHeldRefusal(config, manifest, new Map([["secret/team", ["LINEAR_TOKEN"]]])), undefined);
 });
 
 test("caBundle: the PEM rides a jr2-ca ConfigMap; a missing file fails loudly", async () => {
@@ -6657,7 +6673,8 @@ test("with operator.manage: false, each request of `jr2 up` that names jr2-syste
 // ADR-0059, ADR-0076: `harness.env` and `harness.envFrom` reach the `harness` container of each Custodian and the
 // check container of the check pod, and no other container. A literal value is in a Secret of its own, never in a
 // pod spec: `jr2-harness-env` for the Custodians, a Secret of the check pod's own for the check. jr2's own env comes
-// after the user's, so a name of both is jr2's, and an `env` entry wins over an `envFrom` key.
+// after the user's, so a name of both is jr2's. Each key of `harness.envFrom` is an entry of its own, after the
+// name checks, and no container has an `envFrom`: a key added to the source after `jr2 up` reaches no pod.
 test("harness.env and harness.envFrom reach the Harness containers and the check container alone (ADR-0059, ADR-0076)", async () => {
   const root = await mkInstance(
     `export default { name: "myinst", harness: { env: [{ name: "E2E_HARNESS_MARK", value: "harness-mark-1" }, ` +
@@ -6669,22 +6686,23 @@ test("harness.env and harness.envFrom reach the Harness containers and the check
   const w = mkWorld(root);
   w.kube.set("myinst", "secret", "team-env", {
     metadata: { name: "team-env" },
-    data: { REGION: Buffer.from("eu").toString("base64") },
+    // TEAM_ZONE is an `env` entry too, which wins.
+    data: { REGION: Buffer.from("eu").toString("base64"), TEAM_ZONE: Buffer.from("z").toString("base64") },
   });
   assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
   const user = [
     { name: "E2E_HARNESS_MARK", valueFrom: { secretKeyRef: { name: "jr2-harness-env", key: "E2E_HARNESS_MARK" } } },
     { name: "TEAM_ZONE", valueFrom: { configMapKeyRef: { name: "team", key: "zone" } } },
+    { name: "REGION", valueFrom: { secretKeyRef: { name: "team-env", key: "REGION" } } },
   ];
-  const envFrom = [{ secretRef: { name: "team-env" } }];
   const userFirst = (container: Record<string, any>, where: string) => {
     const env = container.env as Array<{ name: string }>;
-    assert.deepEqual(env.slice(0, 2), user, `${where}: the user's env first`);
+    assert.deepEqual(env.slice(0, 3), user, `${where}: the user's env first`);
     assert.ok(
-      env.slice(2).every((e) => e.name.startsWith("JR2_") || e.name === "OPENAI_API_KEY"),
+      env.slice(3).every((e) => e.name.startsWith("JR2_") || e.name === "OPENAI_API_KEY"),
       `${where}: jr2's own env after the user's: ${env.map((e) => e.name).join(", ")}`,
     );
-    assert.deepEqual(container.envFrom, envFrom, `${where}: envFrom`);
+    assert.equal(container.envFrom, undefined, `${where}: no envFrom`);
     assert.ok(!JSON.stringify(container).includes("harness-mark-1"), `${where}: no value in the pod spec`);
   };
   const none = (container: Record<string, any>, where: string) => {
@@ -6711,8 +6729,8 @@ test("harness.env and harness.envFrom reach the Harness containers and the check
   const own = `${seen.pod.metadata.name}-harness-env`;
   const checkUser = structuredClone(user);
   checkUser[0]!.valueFrom.secretKeyRef!.name = own;
-  assert.deepEqual((check!.env as unknown[]).slice(0, 2), checkUser, "the check container: the user's env first");
-  assert.deepEqual(check!.envFrom, envFrom);
+  assert.deepEqual((check!.env as unknown[]).slice(0, 3), checkUser, "the check container: the user's env first");
+  assert.equal(check!.envFrom, undefined, "the check container: no envFrom");
   none(proxy!, "the check pod's proxy");
   const list = (
     JSON.parse(seen.appliedBefore.find((m) => m.includes(`"name":"${own}"`))!) as { items: Array<Record<string, any>> }
@@ -6773,6 +6791,136 @@ test("sandbox.env and sandbox.envFrom reach the converged facts alone: no Harnes
   const w2 = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
   assert.equal(await up(["--yes"], w2.io), 0, w2.err.join("\n"));
   assert.ok(w2.kube.deleted.includes("myinst/secret/jr2-sandbox-env"), "the Secret of no literal is deleted");
+});
+
+// ADR-0019, ADR-0076: each key of an `envFrom` source becomes an entry of its own in each container, so `jr2 up` must
+// know the keys of each source: a ConfigMap that does not exist fails the converge, as a Secret that does not exist does.
+// Before, its keys read as none, and no name check and no model-key check saw them.
+test("a ConfigMap that harness.envFrom or sandbox.envFrom names must exist, and its keys take the tier's name rules (ADR-0019, ADR-0076)", async () => {
+  for (const tier of ["harness", "sandbox"] as const) {
+    const root = await mkInstance(
+      `export default { name: "myinst", ${tier}: { envFrom: [{ configMapRef: { name: "team-cm" } }] } };\n`,
+      "myinst",
+      { coder: { model: "openai/gpt-x", workspace: "none" } },
+    );
+    const missing = mkWorld(root);
+    await assert.rejects(
+      up(["--yes"], missing.io),
+      new RegExp(
+        `${tier}\\.envFrom references ConfigMap "team-cm", which does not exist in namespace "myinst" — create it ` +
+          "first: kubectl -n myinst create configmap team-cm",
+      ),
+    );
+    assert.equal(missing.kube.applied.find(isInstanceList), undefined, "nothing the Instance reads is applied");
+    const loader = mkWorld(root);
+    loader.kube.set("myinst", "configmap", "team-cm", {
+      metadata: { name: "team-cm" },
+      data: { NODE_OPTIONS: "x" },
+    } as never);
+    await assert.rejects(
+      up(["--yes"], loader.io),
+      new RegExp(`${tier}\\.envFrom\\[0\\] loads ConfigMap "team-cm", which carries NODE_OPTIONS`),
+    );
+    // A key that is not a variable name reaches no container, and jr2 up says so.
+    const odd = mkWorld(root);
+    odd.kube.set("myinst", "configmap", "team-cm", {
+      metadata: { name: "team-cm" },
+      data: { "tls.crt": "x", LEVEL: "1" },
+    } as never);
+    assert.equal(await up(["--yes"], odd.io), 0, odd.err.join("\n"));
+    assert.match(
+      odd.err.join("\n"),
+      new RegExp(`warning: ${tier}\\.envFrom: the key "tls\\.crt" of ConfigMap "team-cm" is not a variable name`),
+    );
+  }
+});
+
+test("jr2 up refuses an Instance in jr2-system, the operator's namespace, before it applies anything", async () => {
+  const named = mkWorld(await mkInstance(`export default { name: "jr2-system" };\n`, "jr2-system"));
+  await assert.rejects(
+    up(["--yes"], named.io),
+    /the namespace jr2-system is the operator's, and no Instance converges there/,
+  );
+  assert.deepEqual(named.kube.applied, []);
+  const flag = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  await assert.rejects(up(["--yes", "-n", "jr2-system"], flag.io), /the namespace jr2-system is the operator's/);
+  assert.deepEqual(flag.kube.applied, []);
+});
+
+// ADR-0019: the leftover sweep keeps each object of a check pod that still lives, its Secret of the literals of
+// `harness.env` too, and deletes an old object whose pod is gone.
+test("the leftover sweep keeps the objects of a live check pod, each of its suffixes, and removes an orphan", async () => {
+  const w = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["post"])));
+  w.kube.checkAnswers["mcp=slack"] = 'listed=["post"]';
+  const old = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+  const live = "jr2-provider-preflight-0a0a0a0a-0";
+  w.kube.checkLeftovers = {
+    pod: [
+      {
+        metadata: { name: live, creationTimestamp: old },
+        spec: { activeDeadlineSeconds: 86_400 },
+        status: { phase: "Running" },
+      },
+    ],
+    configmap: [live, `${live}-trust`].map((name) => ({ metadata: { name, creationTimestamp: old } })),
+    secret: [`${live}-held`, `${live}-harness-env`, "jr2-provider-preflight-0b0b0b0b-0-harness-env"].map((name) => ({
+      metadata: { name, creationTimestamp: old },
+    })),
+  };
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  for (const name of [
+    `configmap/${live}`,
+    `configmap/${live}-trust`,
+    `secret/${live}-held`,
+    `secret/${live}-harness-env`,
+  ]) {
+    assert.ok(!w.kube.deleted.includes(`myinst/${name}`), `the live check pod's ${name} is kept`);
+  }
+  assert.ok(
+    w.kube.deleted.includes("myinst/secret/jr2-provider-preflight-0b0b0b0b-0-harness-env"),
+    "an old object whose pod is gone is deleted",
+  );
+});
+
+// ADR-0019, ADR-0059: a check pod's Secrets can hold a literal model key, so a converge that a person stops (Ctrl-C) or
+// a supervisor stops (SIGTERM) while the pod lives deletes its objects before the process ends, and does not leave
+// them to the next `jr2 up`.
+test("a stop signal while the check pod lives deletes each of its objects, then ends the process as the signal would", async (t) => {
+  for (const [signal, code] of [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const) {
+    const w = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["post"])));
+    w.kube.checkAnswers["mcp=slack"] = 'listed=["post"]';
+    const listeners = process.listenerCount(signal);
+    const exits: Array<{ code: number; deleted: string[] }> = [];
+    const exit = t.mock.method(process, "exit", ((c: number) => {
+      exits.push({ code: c, deleted: [...w.kube.deleted] });
+    }) as never);
+    let object = "";
+    w.kube.onCheckWait = async () => {
+      object = /"kind":"Pod","metadata":\{"name":"([^"]+)"/.exec(w.kube.applied.at(-1)!)?.[1] ?? "";
+      assert.equal(process.listenerCount(signal), listeners + 1, "a handler waits while the pod lives");
+      process.emit(signal);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    try {
+      await up(["--yes"], w.io);
+    } finally {
+      exit.mock.restore();
+    }
+    assert.ok(object.startsWith("jr2-provider-preflight-"), object);
+    assert.equal(exits.length, 1, `${signal}: one exit`);
+    assert.equal(exits[0]!.code, code, `${signal}: the exit code is 128 + the signal's number`);
+    for (const suffix of ["", "-trust", "-held", "-harness-env"]) {
+      const kind = suffix === "-trust" ? "configmap" : suffix === "" ? "pod" : "secret";
+      assert.ok(
+        exits[0]!.deleted.includes(`myinst/${kind}/${object}${suffix}`),
+        `${signal}: ${kind} ${object}${suffix}`,
+      );
+    }
+    assert.equal(process.listenerCount(signal), listeners, `${signal}: no handler stays`);
+  }
 });
 
 const CHECK_MCP_CONFIG =

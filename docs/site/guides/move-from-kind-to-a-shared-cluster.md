@@ -452,8 +452,8 @@ These things also change in a shared cluster:
 - The cluster needs the git credentials. See [Give the cluster git credentials](give-the-cluster-git-credentials.md).
 - The cluster needs your Secrets. `jr2.config.ts` can name a Secret in the namespace of the Instance, with `valueFrom`
   in `secrets`, with `valueFrom` in `harness.env` or `sandbox.env`, or with `harness.envFrom` or `sandbox.envFrom`. A
-  Secret that you made on kind is not in the shared cluster. Make each of these Secrets in the namespace of the shared
-  cluster before you converge.
+  Secret that you made on kind is not in the shared cluster. Make each of these Secrets, and each ConfigMap that
+  `harness.envFrom` or `sandbox.envFrom` names, in the namespace of the shared cluster before you converge.
 
 ## Rules
 
@@ -464,6 +464,8 @@ These things also change in a shared cluster:
   `refusing: <context> runs Kubernetes <kubernetes version>; jr2 needs Kubernetes 1.35 or newer (every Sandbox mounts jr2's runtime as an image volume, ADR-0037). Nothing was applied.`
 - `jr2 up` refuses a cluster that does not keep pod-level resources:
   `refusing: <context> (Kubernetes <kubernetes version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
+- `jr2 up` refuses the namespace of the operator, because it holds the operator's own objects:
+  `error: the namespace jr2-system is the operator's, and no Instance converges there — give the Instance another name, or pass -n <namespace>`
 - `jr2 up` refuses a namespace that a different Instance owns:
   `refusing: namespace "<namespace>" on <context> belongs to another instance ("<instance>")`. Give a different
   namespace with `-n`, or a different context.
@@ -484,6 +486,8 @@ These things also change in a shared cluster:
   `error: secrets[<i>].valueFrom names Secret "<name>", which does not exist in the instance's namespace — create it first: kubectl create secret generic <name> --from-literal=<key>=... (ADR-0019, ADR-0059)`.
   For `harness.envFrom` or `sandbox.envFrom`, `<tier>` is `harness` or `sandbox`:
   `error: <tier>.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`.
+  A ConfigMap that `harness.envFrom` or `sandbox.envFrom` names must exist too:
+  `error: <tier>.envFrom references ConfigMap "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create configmap <name> --from-literal=KEY=...`.
 - `priorityClasses` has the keys `control` and `sandbox` only, and each is a name that is not empty:
   `error: <file> at priorityClasses<path>: <problem> — { control?, sandbox? }, each the name of an existing PriorityClass (ADR-0060)`
 

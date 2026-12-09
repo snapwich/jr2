@@ -115,6 +115,19 @@ export type GitCredential = {
   };
 };
 
+/** The user's Secrets that one `git.credentials` entry names: `sshKey`, `push.sshKey`,
+ * `sign.sshKey` and `sign.gpgKey`. The Repo cache and the Effector use their values, so neither tier
+ * of the user's env may read one (ADR-0051, ADR-0059). */
+export function gitCredentialSecrets(entry: GitCredential): string[] {
+  const out = [
+    entry.sshKey,
+    entry.push !== undefined && "sshKey" in entry.push ? entry.push.sshKey : undefined,
+    entry.sign !== undefined && "sshKey" in entry.sign ? entry.sign.sshKey : undefined,
+    entry.sign !== undefined && "gpgKey" in entry.sign ? entry.sign.gpgKey : undefined,
+  ].filter((n): n is string => n !== undefined);
+  return [...new Set(out)];
+}
+
 /** How the cluster authenticates to Repos. */
 export type GitConfig = {
   /** The credential entries, matched by prefix on the Repo identity. A prefix matches only where a
@@ -172,7 +185,8 @@ export function isSshUrl(url: string): boolean {
 }
 
 // An env var of the `harness` containers (ADR-0059, ADR-0076), in the corev1.EnvVar shape — `value`
-// or a `valueFrom` secret/configmap reference, passed through to the pod spec as it is.
+// or a `valueFrom` reference of a Secret, a ConfigMap, a field or a resource, passed through to the pod
+// spec as it is.
 /** One env var of the `harness` container of each Custodian and of the provider check pod, in the
  * Kubernetes `EnvVar` shape. It never reaches the Sandbox. The Harness holds Stand-ins only, so it
  * must not hold a model key: put a model key in `secrets`. */
@@ -184,8 +198,11 @@ export type HarnessEnvVar = {
    * of the Instance, which holds no other value. Write `value` or `valueFrom`. */
   value?: string;
   /** Or a Kubernetes `valueFrom` reference, such as `{ secretKeyRef: { name, key } }`, given to the
-   * container as it is. A reference to a Secret of the kit is refused:
-   * `harness.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Harness's`. */
+   * container as it is. It holds exactly one of `secretKeyRef`, `configMapKeyRef`, `fieldRef` and
+   * `resourceFieldRef`; a `fileKeyRef` is refused, because each volume of the pod is jr2's. A reference to a Secret or a ConfigMap whose name starts with `jr2-` is
+   * refused, because it is the kit's:
+   * `harness.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Harness's`.
+   * So is a Secret that a `git.credentials` entry names. */
   valueFrom?: Record<string, unknown>;
 };
 
@@ -203,7 +220,7 @@ export type HarnessEnvFromSource = {
     /** The name of the Secret. */
     name: string;
   };
-  /** A ConfigMap that you manage, by name: `{ name }`. */
+  /** A ConfigMap that you manage, by name: `{ name }`. `jr2 up` checks that it exists. */
   configMapRef?: {
     /** The name of the ConfigMap. */
     name: string;
@@ -224,8 +241,11 @@ export type SandboxEnvVar = {
    * of the Instance, which holds no other value. Write `value` or `valueFrom`. */
   value?: string;
   /** Or a Kubernetes `valueFrom` reference, such as `{ secretKeyRef: { name, key } }`, given to the
-   * container as it is. A reference to a Secret of the kit is refused:
-   * `sandbox.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Sandbox's`. */
+   * container as it is. It holds exactly one of `secretKeyRef`, `configMapKeyRef`, `fieldRef` and
+   * `resourceFieldRef`; a `fileKeyRef` is refused, because each volume of the pod is jr2's. A reference to a Secret or a ConfigMap whose name starts with `jr2-` is
+   * refused, because it is the kit's:
+   * `sandbox.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Sandbox's`.
+   * So is a Secret that a `git.credentials` entry names. */
   valueFrom?: Record<string, unknown>;
 };
 
@@ -242,7 +262,7 @@ export type SandboxEnvFromSource = {
     /** The name of the Secret. */
     name: string;
   };
-  /** A ConfigMap that you manage, by name: `{ name }`. */
+  /** A ConfigMap that you manage, by name: `{ name }`. `jr2 up` checks that it exists. */
   configMapRef?: {
     /** The name of the ConfigMap. */
     name: string;
@@ -504,14 +524,16 @@ export type HarnessConfig = {
    * Sandbox, so the Agent's programs do not get them. The Harness holds Stand-ins only, so a known
    * model key is refused here: put it in the top-level `secrets` list. A name that starts with
    * `JR2_`, a trust or a proxy variable, a variable that loads code from a path (`NODE_OPTIONS`,
-   * `LD_PRELOAD` and the rest), and `HOME` are jr2's own, and are refused. See {@link HarnessEnvVar}. */
+   * `LD_PRELOAD` and the rest), `HOME` and `PATH` are jr2's own, and are refused. See {@link HarnessEnvVar}. */
   env?: readonly HarnessEnvVar[];
-  // `jr2 up` preflights that each referenced Secret exists (ADR-0019), and refuses one that
-  // carries a known model key (ADR-0059).
+  // `jr2 up` preflights that each referenced Secret and ConfigMap exists (ADR-0019), and refuses one
+  // that carries a known model key (ADR-0059).
   /** Secrets and ConfigMaps that you manage, whose keys all become env vars of the Harness
    * containers, as `env` does, and never of the Sandbox. `jr2 up` reads the key names of each one,
-   * and refuses a key that `env` would refuse. jr2's own env wins over a key of the same name.
-   * See {@link HarnessEnvFromSource}. */
+   * refuses a key that `env` would refuse, and gives each container one entry for each key. A
+   * changed value reaches the next pod; a key that you add after `jr2 up` reaches no pod until the
+   * next `jr2 up`. An entry of `env` wins over a key of the same name, and jr2's own env wins over
+   * both. See {@link HarnessEnvFromSource}. */
   envFrom?: readonly HarnessEnvFromSource[];
   // Only `jr2 up` reads it (host-side): it materializes the `jr2-ca` ConfigMap and runs the
   // provider preflight with the same trust (ADR-0020, ADR-0059).
@@ -579,8 +601,11 @@ export type SandboxConfig = SandboxPlacement & {
    * {@link SandboxEnvVar}. */
   env?: readonly SandboxEnvVar[];
   /** Secrets and ConfigMaps that you manage, whose keys all become env vars of the `sandbox`
-   * container, as `env` does. `jr2 up` reads the key names of each one, and refuses a key that `env`
-   * would refuse. jr2's own env wins over a key of the same name. See {@link SandboxEnvFromSource}. */
+   * container, as `env` does. `jr2 up` reads the key names of each one, refuses a key that `env`
+   * would refuse, and gives the container one entry for each key. A changed value reaches the next
+   * pod; a key that you add after `jr2 up` reaches no pod until the next `jr2 up`. An entry of `env`
+   * wins over a key of the same name, and jr2's own env wins over both. See
+   * {@link SandboxEnvFromSource}. */
   envFrom?: readonly SandboxEnvFromSource[];
   // NEVER an override of a Size a Machine states: a Size is a fact of the Machine, and its one
   // override path is `customize(machine, { resources })` (ADR-0060).

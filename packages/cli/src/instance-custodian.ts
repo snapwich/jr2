@@ -19,7 +19,7 @@
 // `namespacePolicies`) admit this Instance's Orchestrator alone, on 8443 and 8444, and nothing else.
 
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
-import type { EffectorPlan, ContainerEnvEntry, ContainerEnvFromEntry } from "@jr2/orchestrator/internal";
+import type { EffectorPlan, ContainerEnvEntry } from "@jr2/orchestrator/internal";
 import { INSTANCE_CUSTODIAN_HARNESS_SECRET } from "@jr2/orchestrator/internal";
 import type { HeldFact, ProxyTarget } from "./converged.ts";
 
@@ -83,8 +83,9 @@ export type InstanceCustodianInput = {
   proxy: { held: HeldFact[]; targets: ProxyTarget[]; harnessHeld: string[] };
   /** The Instance's harness config (`harnessConfigJson`), names only. */
   harnessJson: string;
-  /** `harness.env` and `harness.envFrom` (`containerEnvOf`), for the `harness` container alone (ADR-0059, ADR-0076). */
-  harnessEnv: { env: ContainerEnvEntry[]; envFrom: ContainerEnvFromEntry[] };
+  /** `harness.env` and each key of `harness.envFrom` as an entry of its own (`containerEnvOf`), for the `harness`
+   * container alone (ADR-0059, ADR-0076). */
+  harnessEnv: ContainerEnvEntry[];
   /** The Effects placed in the Instance Effector, when there are any (`placements.instance`). */
   effector?: EffectorPlan;
   /** With `effector`: the pod's grace, the longest Effect timeout plus the read margin (ADR-0068). */
@@ -171,10 +172,10 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
   const harness = {
     name: "harness",
     image: input.images.harness,
-    // `harness.env` first, then jr2's own env, so a name of both is jr2's; each `env` entry wins over an `envFrom`
-    // key (ADR-0076). Neither `proxy` nor `effector` gets them.
+    // `harness.env` and the keys of `harness.envFrom` first, then jr2's own env, so a name of both is jr2's (ADR-0076).
+    // No `envFrom`: a key added to a source after `jr2 up` reaches no container. Neither `proxy` nor `effector` gets them.
     env: [
-      ...input.harnessEnv.env,
+      ...input.harnessEnv,
       { name: "JR2_PLACEMENT", value: "instance" },
       { name: "JR2_ORCHESTRATOR_KEY", value: input.orchestratorKey },
       { name: "JR2_ORCHESTRATOR_ADDR", value: input.orchestratorAddress },
@@ -186,7 +187,6 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
       // the conversations are on the pod's volume, so a restart keeps them (ADR-0031).
       { name: "JR2_CONVERSATIONS_DIR", value: CONVERSATIONS_DIR },
     ],
-    ...(input.harnessEnv.envFrom.length ? { envFrom: input.harnessEnv.envFrom } : {}),
     ports: [tcp("orch-harness", 8443), tcp("harness-keys", 8080)],
     volumeMounts: [
       { name: "harness-key", mountPath: `${KEY_DIR}/${HARNESS_KEY_FILE}`, subPath: HARNESS_KEY_FILE, readOnly: true },

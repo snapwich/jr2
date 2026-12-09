@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import type { JR2Config } from "../src/config.ts";
 import { MODEL_KEYS } from "../src/model-keys.ts";
+import { HARNESS_ENV_SECRET, SANDBOX_ENV_SECRET } from "../src/names.ts";
 import {
   heldSecretsOf,
   leafStem,
@@ -19,9 +20,9 @@ import {
   LOADER_ENV,
   CONTAINER_ENV,
   RESERVED_HELD_ENV,
-  KIT_SECRETS,
-  KIT_SECRET_PREFIXES,
+  KIT_PREFIX,
   KIT_SANDBOX_SECRET_SUFFIXES,
+  VALUE_FROM_KINDS,
   standIn,
   type HeldLookups,
 } from "../src/held-secrets.ts";
@@ -278,17 +279,19 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
   // The fold is of the proxy names alone, and of ASCII alone: `ſ` (U+017F) is not `S`.
   for (const name of ["HTTPS_PROXY_2", "MY_HTTPS_PROXY", "HTTPſ_PROXY"]) assert.equal(isProxyEnv(name), false, name);
   rules({ harness: { env: [{ name: "Ssl_Cert_File", value: "/x" }] } });
-  // harness.env reaches the Harness alone (ADR-0076): it refuses a loader variable and HOME, and
-  // may set the Sandbox's own names, such as PATH and TMPDIR, which it never reaches.
+  // harness.env reaches the Harness alone (ADR-0076): it refuses a loader variable, HOME and PATH,
+  // and may set the Sandbox's other own names, such as TMPDIR, which it never reaches.
   assert.deepEqual([...LOADER_ENV].sort(), table.of("loader"));
-  for (const name of [...table.of("loader"), "HOME"]) {
+  for (const name of [...table.of("loader"), "HOME", "PATH"]) {
     assert.match(
       refusal({ harness: { env: [{ name, value: "/x" }] } }),
       new RegExp(`^harness\\.env\\[0\\] sets ${name},`),
       name,
     );
   }
-  for (const name of table.of("container", "domain").filter((n) => !n.startsWith("JR2_") && n !== "HOME")) {
+  for (const name of table
+    .of("container", "domain")
+    .filter((n) => !n.startsWith("JR2_") && n !== "HOME" && n !== "PATH")) {
     rules({ harness: { env: [{ name, value: "/x" }] } });
   }
 });
@@ -298,7 +301,7 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
 // (`prefix` first). A prefix that starts with JR2_ makes each key a name of jr2's.
 test("each key that harness.envFrom loads takes the name rules of harness.env (ADR-0059, ADR-0076)", async () => {
   const table = await reservedEnvTable();
-  for (const key of [...table.of("trust", "proxy", "loader"), "HOME", "https_proxy"]) {
+  for (const key of [...table.of("trust", "proxy", "loader"), "HOME", "PATH", "https_proxy"]) {
     assert.match(
       refusal(
         { harness: { envFrom: [{ configMapRef: { name: "c" } }] } },
@@ -315,7 +318,7 @@ test("each key that harness.envFrom loads takes the name rules of harness.env (A
   assert.equal(
     rules(
       { harness: { envFrom: [{ configMapRef: { name: "c" } }] } },
-      { envFromKeys: new Map([["configmap/c", ["PATH", "TMPDIR", "LOG_LEVEL"]]]) },
+      { envFromKeys: new Map([["configmap/c", ["TMPDIR", "OMP_NUM_THREADS", "LOG_LEVEL"]]]) },
     ).manifest.secrets.length,
     0,
   );
@@ -554,15 +557,92 @@ test("R13: the kit's Secrets never reach the Harness, by env or envFrom, whateve
     "jr2-custodian-slot-3",
     "ws-run-1-standins",
     "jr2-custodian-dial",
+    // Each name with the kit's prefix (ADR-0078): a Caller's token, the digests of the Callers and the
+    // Hooks, the capability key, a provider check pod's Secrets (they hold a literal model key), and
+    // each one that the kit adds later.
+    "jr2-caller-ci",
+    "jr2-caller-digests",
+    "jr2-hook-digests",
+    "jr2-capability-key",
+    "jr2-provider-preflight-ab12cd34-0-held",
+    "jr2-provider-preflight-ab12cd34-0-harness-env",
+    "jr2-harness-env",
+    "jr2-sandbox-env",
+    "jr2-anything",
   ]) {
-    assert.match(
-      refusal({ harness: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "k" } } }] } }),
-      new RegExp(`harness\\.env\\[0\\] \\(X\\) reads Secret "${secret}", which is the kit's`),
-    );
-    assert.match(
-      refusal({ harness: { envFrom: [{ secretRef: { name: secret } }] } }),
-      new RegExp(`harness\\.envFrom\\[0\\] loads Secret "${secret}", which is the kit's`),
-    );
+    for (const tier of ["harness", "sandbox"] as const) {
+      assert.match(
+        refusal({ [tier]: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "k" } } }] } }),
+        new RegExp(`${tier}\\.env\\[0\\] \\(X\\) reads Secret "${secret}", which is the kit's`),
+      );
+      assert.match(
+        refusal({ [tier]: { envFrom: [{ secretRef: { name: secret } }] } }),
+        new RegExp(`${tier}\\.envFrom\\[0\\] loads Secret "${secret}", which is the kit's`),
+      );
+    }
+  }
+  // Each ConfigMap with the kit's prefix: a `proxy`'s config holds the pair's signed capability.
+  for (const cm of ["jr2-proxy-abcdefghijkl", "jr2-ca", "jr2-images", "jr2-anything"]) {
+    for (const tier of ["harness", "sandbox"] as const) {
+      assert.match(
+        refusal({ [tier]: { env: [{ name: "X", valueFrom: { configMapKeyRef: { name: cm, key: "k" } } }] } }),
+        new RegExp(`${tier}\\.env\\[0\\] \\(X\\) reads ConfigMap "${cm}", which is the kit's`),
+      );
+      assert.match(
+        refusal(
+          { [tier]: { envFrom: [{ configMapRef: { name: cm } }] } },
+          { envFromKeys: new Map([[`configmap/${cm}`, []]]) },
+        ),
+        new RegExp(`${tier}\\.envFrom\\[0\\] loads ConfigMap "${cm}", which is the kit's`),
+      );
+    }
+  }
+  // The user's own: a name that holds the prefix after its start.
+  rules({ harness: { env: [{ name: "X", valueFrom: { configMapKeyRef: { name: "team-jr2-", key: "k" } } }] } });
+  rules({ sandbox: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: "my-jr2-env", key: "k" } } }] } });
+});
+
+// ADR-0051, ADR-0059: a Secret that a git.credentials entry names holds a deploy key or a signing key,
+// which the Repo cache and the Effector use; neither tier reads it, by env or envFrom.
+test("R13: a Secret that a git.credentials entry names reaches neither tier", () => {
+  const git = {
+    credentials: [
+      { match: "github.com/acme/", sshKey: "acme-clone" },
+      { match: "gitlab.example.com/", push: { sshKey: "gl-push" }, sign: { gpgKey: "gl-gpg", name: "n", email: "e" } },
+      { match: "*", sign: { sshKey: "any-sign", name: "n", email: "e" } },
+    ],
+  } as never;
+  for (const [secret, match] of [
+    ["acme-clone", "github.com/acme/"],
+    ["gl-push", "gitlab.example.com/"],
+    ["gl-gpg", "gitlab.example.com/"],
+    ["any-sign", "*"],
+  ] as const) {
+    for (const tier of ["harness", "sandbox"] as const) {
+      const fromEnv = refusal({
+        git,
+        [tier]: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "identity" } } }] },
+      });
+      assert.match(
+        fromEnv,
+        new RegExp(
+          `${tier}\\.env\\[0\\] reads key "identity" of Secret "${secret}", which the git\\.credentials entry "${match.replace("*", "\\*")}" holds`,
+        ),
+      );
+      const fromEnvFrom = refusal(
+        { git, [tier]: { envFrom: [{ secretRef: { name: secret } }] } },
+        { envFromKeys: new Map([[`secret/${secret}`, []]]) },
+      );
+      assert.match(
+        fromEnvFrom,
+        new RegExp(`${tier}\\.envFrom\\[0\\] loads Secret "${secret}", which the git\\.credentials entry`),
+      );
+      // A git credential cannot be granted to a workspace(): the advice is to drop the entry.
+      for (const message of [fromEnv, fromEnvFrom]) {
+        assert.match(message, /Drop the entry; the Repo cache and the Effector alone use a git credential/);
+        assert.doesNotMatch(message, /workspace\(\)|Move the held key/);
+      }
+    }
   }
 });
 
@@ -907,9 +987,9 @@ test("the Instance Custodian's Harness Secret reaches neither tier (ADR-0059, AD
 test("the kit's Secrets are the table's, which the operator refuses too (ADR-0059, ADR-0076)", async () => {
   const table = JSON.parse(
     await readFile(new URL("../../../operator/testdata/kit-secrets.json", import.meta.url), "utf8"),
-  ) as { names: string[]; prefixes: string[]; sandboxSuffixes: string[] };
-  assert.deepEqual([...KIT_SECRETS].sort(), [...table.names].sort());
-  assert.deepEqual([...KIT_SECRET_PREFIXES].sort(), [...table.prefixes].sort());
+  ) as { prefix: string; ownLiterals: Record<string, string>; sandboxSuffixes: string[] };
+  assert.equal(KIT_PREFIX, table.prefix);
+  assert.deepEqual(table.ownLiterals, { harness: HARNESS_ENV_SECRET, sandbox: SANDBOX_ENV_SECRET });
   assert.deepEqual([...KIT_SANDBOX_SECRET_SUFFIXES].sort(), [...table.sandboxSuffixes].sort());
 });
 
@@ -920,4 +1000,31 @@ test("the known model keys are the operator's table (ADR-0059)", async () => {
     await readFile(new URL("../../../operator/testdata/model-keys.json", import.meta.url), "utf8"),
   ) as { names: string[] };
   assert.deepEqual(Object.keys(MODEL_KEYS).sort(), [...table.names].sort());
+});
+
+// A `valueFrom` of either tier reads a Secret's key, a ConfigMap's key, a field of the pod or a
+// resource of the container. A `fileKeyRef` reads a volume of the pod, and each volume is jr2's.
+test("R13: an entry of either tier takes exactly one valueFrom of four kinds, and the operator takes the same four", async () => {
+  for (const tier of ["harness", "sandbox"] as const) {
+    for (const valueFrom of [
+      { fileKeyRef: { volumeName: "proxy-keys", path: "keys.env", key: "A" } },
+      { fieldRef: { fieldPath: "status.podIP" }, secretKeyRef: { name: "team", key: "A" } },
+      {},
+    ]) {
+      assert.match(
+        refusal({ [tier]: { env: [{ name: "A", valueFrom }] } }),
+        new RegExp(
+          `^${tier}\\.env\\[0\\] \\(A\\) has valueFrom \\{ .*\\}: write exactly one of secretKeyRef, configMapKeyRef, fieldRef, resourceFieldRef`,
+        ),
+      );
+    }
+    rules({ [tier]: { env: [{ name: "POD_IP", valueFrom: { fieldRef: { fieldPath: "status.podIP" } } }] } });
+    rules({ [tier]: { env: [{ name: "CPUS", valueFrom: { resourceFieldRef: { resource: "limits.cpu" } } }] } });
+  }
+  const go = await readFile(new URL("../../../operator/internal/workspace/converged.go", import.meta.url), "utf8");
+  const list = /valueFromKinds = \[\]string\{([^}]*)\}/.exec(go)?.[1] ?? "";
+  assert.deepEqual(
+    list.split(",").map((s) => s.trim().replace(/"/g, "")),
+    [...VALUE_FROM_KINDS],
+  );
 });

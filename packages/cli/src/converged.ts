@@ -23,6 +23,7 @@ import {
   HARNESS_ENV_SECRET,
   SANDBOX_ENV_SECRET,
   containerEnvOf,
+  gitCredentialSecrets,
   heldSecretsSecret,
   isStdioServer,
   matchCredential,
@@ -35,7 +36,7 @@ import {
   type EgressEntry as ConfigEgressEntry,
   type EgressItem,
   type ContainerEnvEntry,
-  type ContainerEnvFromEntry,
+  type EnvFromKeys,
   type HeldManifest,
   type JR2Config,
   type PlacementWalk,
@@ -131,15 +132,17 @@ export type Converged = {
   placement: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
   priorityClass: string;
   trust?: string;
-  gitCredentials?: Array<{ match: string; push?: string }>;
+  gitCredentials?: Array<{ match: string; push?: string; secrets?: string[] }>;
   clusterCidrs: string[];
   harnessConfig?: Record<string, unknown>;
-  /** `harness.env` and `harness.envFrom` (`containerEnvOf`), for the `harness` container of each
-   * Custodian alone (ADR-0059, ADR-0076). A literal value is a key of `jr2-harness-env`, never here. */
-  harnessEnv?: { env?: ContainerEnvEntry[]; envFrom?: ContainerEnvFromEntry[] };
-  /** `sandbox.env` and `sandbox.envFrom` (`containerEnvOf`), for the `sandbox` container of each
-   * Sandbox alone (ADR-0059, ADR-0076). A literal value is a key of `jr2-sandbox-env`, never here. */
-  sandboxEnv?: { env?: ContainerEnvEntry[]; envFrom?: ContainerEnvFromEntry[] };
+  /** `harness.env` and each key of `harness.envFrom` as an entry of its own (`containerEnvOf`), for the
+   * `harness` container of each Custodian alone (ADR-0059, ADR-0076). A literal value is a key of
+   * `jr2-harness-env`, never here. No `envFrom`: a key added to a source after `jr2 up` reaches no pod. */
+  harnessEnv?: { env: ContainerEnvEntry[] };
+  /** `sandbox.env` and each key of `sandbox.envFrom` as an entry of its own (`containerEnvOf`), for the
+   * `sandbox` container of each Sandbox alone (ADR-0059, ADR-0076). A literal value is a key of
+   * `jr2-sandbox-env`, never here. */
+  sandboxEnv?: { env: ContainerEnvEntry[] };
   workspaces: Record<string, WorkspaceFacts>;
 };
 
@@ -152,20 +155,35 @@ export type Converged = {
  */
 export type ResolvedImageRef = { ref: string; fallbackUser: boolean; user?: string };
 
+/** The highest UID and GID that a pod spec takes (`runAsUser`, `runAsGroup`): 2^31 - 1. */
+const MAX_ID = 2147483647;
+
 /**
  * Why a built User Container image may not run, or undefined (ADR-0005): that seat does not run as
  * root, and the operator states `runAsNonRoot` on it with no `runAsUser`. So an image with no
  * `USER`, a `USER` of uid 0, or a `USER` name (the kubelet reads no `/etc/passwd`, so it cannot
- * prove a name non-root) would stop at the kubelet with no word to the run.
+ * prove a name non-root) would stop at the kubelet with no word to the run. The optional `:gid`
+ * takes the same rules: group 0 is root's group, which reads and writes what root's group may, and
+ * a group name is one that the kubelet cannot resolve. Each number is in `1..2147483647`, the range
+ * that a pod spec takes.
  */
 export function userContainerRefusal(user: string): string | undefined {
   if (user === "") return "declares no USER, so it runs as root";
-  const uid = user.split(":")[0]!;
-  if (uid === "root" || (/^\d+$/.test(uid) && Number(uid) === 0))
-    return `has USER ${user}, and USER ${user} runs as root`;
+  const parts = user.split(":");
+  const [uid, gid] = parts as [string, string | undefined];
+  if (parts.length > 2 || gid === "") return `has USER ${user}, which is not uid or uid:gid`;
+  const isRoot = (id: string) => id === "root" || (/^\d+$/.test(id) && Number(id) === 0);
+  if (isRoot(uid)) return `has USER ${user}, and USER ${user} runs as root`;
   if (!/^\d+$/.test(uid)) {
     return `has USER ${user}, and USER ${user} is a name: the kubelet cannot prove a name non-root, so give its number`;
   }
+  if (Number(uid) > MAX_ID) return `has USER ${user}, whose uid is above ${MAX_ID}, the most that a pod spec takes`;
+  if (gid === undefined) return undefined;
+  if (isRoot(gid)) return `has USER ${user}, and its group ${gid} is root's group`;
+  if (!/^\d+$/.test(gid)) {
+    return `has USER ${user}, and its group ${gid} is a name: the kubelet cannot resolve a name, so give its number`;
+  }
+  if (Number(gid) > MAX_ID) return `has USER ${user}, whose gid is above ${MAX_ID}, the most that a pod spec takes`;
   return undefined;
 }
 
@@ -193,6 +211,9 @@ export type ConvergedInput = {
   /** The Held secrets, normalized (`heldSecretsOf`): each one's binding, and the literal values by name. */
   heldManifest: HeldManifest;
   heldValues: Readonly<Record<string, string>>;
+  /** The key names of each `envFrom` source of `harness.envFrom` and `sandbox.envFrom`, as `jr2 up` read
+   * them (`containerEnvOf`). */
+  envFromKeys: EnvFromKeys;
   kit: {
     harness: string;
     proxy: string;
@@ -478,8 +499,8 @@ export function heldPartOf(
  */
 export function convergedOf(input: ConvergedInput): { converged: Converged; secrets: ContainerSecret[] } {
   const { config } = input;
-  const harnessEnv = containerEnvOf(config.harness, HARNESS_ENV_SECRET);
-  const sandboxEnv = containerEnvOf(config.sandbox, SANDBOX_ENV_SECRET);
+  const harnessEnv = containerEnvOf("harness", config.harness, HARNESS_ENV_SECRET, input.envFromKeys);
+  const sandboxEnv = containerEnvOf("sandbox", config.sandbox, SANDBOX_ENV_SECRET, input.envFromKeys);
   const workspaces: Record<string, WorkspaceFacts> = {};
   const secrets: ContainerSecret[] = [];
   const credentials = config.git?.credentials ?? [];
@@ -664,27 +685,15 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
           gitCredentials: credentials.map((c) => ({
             match: c.match,
             ...(input.pushSecrets.get(c.match) !== undefined ? { push: input.pushSecrets.get(c.match)! } : {}),
+            // The user's Secrets that the entry names: the operator refuses each one in each tier of the env too.
+            ...(gitCredentialSecrets(c).length ? { secrets: gitCredentialSecrets(c) } : {}),
           })),
         }
       : {}),
     clusterCidrs: [...input.clusterCidrs],
     ...(input.harnessConfig !== undefined ? { harnessConfig: input.harnessConfig } : {}),
-    ...(harnessEnv.env.length || harnessEnv.envFrom.length
-      ? {
-          harnessEnv: {
-            ...(harnessEnv.env.length ? { env: harnessEnv.env } : {}),
-            ...(harnessEnv.envFrom.length ? { envFrom: harnessEnv.envFrom } : {}),
-          },
-        }
-      : {}),
-    ...(sandboxEnv.env.length || sandboxEnv.envFrom.length
-      ? {
-          sandboxEnv: {
-            ...(sandboxEnv.env.length ? { env: sandboxEnv.env } : {}),
-            ...(sandboxEnv.envFrom.length ? { envFrom: sandboxEnv.envFrom } : {}),
-          },
-        }
-      : {}),
+    ...(harnessEnv.length ? { harnessEnv: { env: harnessEnv } } : {}),
+    ...(sandboxEnv.length ? { sandboxEnv: { env: sandboxEnv } } : {}),
     workspaces,
   };
   return { converged, secrets };

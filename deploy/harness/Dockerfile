@@ -96,5 +96,6 @@ RUN --mount=type=bind,source=deploy/harness/image-check.cjs,target=/tmp/image-ch
     ["/usr/local/bin/node", "/tmp/image-check.cjs"]
 USER 65532:65532
 # tini is process 1 and the Harness its one child. --disable-sigusr1 keeps SIGUSR1 from opening
-# Node's inspector.
-ENTRYPOINT ["/usr/local/bin/tini", "--", "node", "--disable-sigusr1", "/opt/jr2-harness/src/main.ts"]
+# Node's inspector. node by its full path, the one that the root stage copies: tini looks a bare
+# name up on PATH, and PATH is jr2's (`harness.env` cannot set it, ADR-0076).
+ENTRYPOINT ["/usr/local/bin/tini", "--", "/usr/local/bin/node", "--disable-sigusr1", "/opt/jr2-harness/src/main.ts"]

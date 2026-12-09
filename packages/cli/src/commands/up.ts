@@ -60,7 +60,7 @@
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { open, readdir, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { basename, join, relative } from "node:path";
 import {
   callerTokenDigest,
@@ -72,6 +72,8 @@ import {
   SANDBOX_ENV_SECRET,
   containerEnvLiterals,
   containerEnvOf,
+  envFromSkipped,
+  type EnvFromKeys,
   INSTANCE_HARNESS_HELD_POD,
   ORCHESTRATOR_PORT,
   imageContextDigest,
@@ -121,6 +123,7 @@ import {
   CHECK_CONTAINER,
   CHECK_PROXY_CONTAINER,
   checkHeldSecret,
+  checkObjectOwner,
   checkPodObjectNames,
   checkPodObjects,
   checkHarnessEnvSecret,
@@ -283,6 +286,14 @@ export async function up(args: string[], io: Io): Promise<number> {
   const config = (await loadConfig(root)) ?? {};
   const name = config.name ?? basename(root);
   const namespace = (values.namespace as string | undefined) ?? name;
+  // The operator's namespace holds the capability key and the operator's own objects (ADR-0051, ADR-0085): an Instance
+  // there would put its pods, and its user's env, beside them.
+  if (namespace === OPERATOR_NAMESPACE) {
+    throw new Error(
+      `the namespace ${OPERATOR_NAMESPACE} is the operator's, and no Instance converges there — give the Instance ` +
+        "another name, or pass -n <namespace>",
+    );
+  }
   const kube = io.kubeAdmin ?? kubectlAdmin;
   const context = (values.context as string | undefined) ?? (await kube.context());
   if (!context) {
@@ -1052,10 +1063,12 @@ export async function up(args: string[], io: Io): Promise<number> {
   const gitClone = carried.composesSandbox ? gitCloneSecretsOf(config.git?.credentials ?? [], (n) => io.env[n]) : [];
   for (const s of gitClone) activity(io, `git.credentials "${s.match}": clone Secret ${s.name}`);
 
-  // Preflight referenced-but-unmanaged Secrets: turn the CreateContainerConfigError hang into an
+  // Preflight referenced-but-unmanaged Secrets and ConfigMaps: turn the CreateContainerConfigError hang into an
   // immediate, named error (ADR-0019). Sealed/External Secrets ride this seam untouched. The read
-  // keeps each one's key NAMES (never a value), which the held-secret rules check for a model key.
-  // `harness.envFrom` and `sandbox.envFrom` alike: each tier's keys take its own name rules (`heldSecretsOf`).
+  // keeps each one's key NAMES (never a value), which the held-secret rules check for a model key and a name of
+  // jr2's. `harness.envFrom` and `sandbox.envFrom` alike: each tier's keys take its own name rules (`heldSecretsOf`),
+  // and each key becomes an entry of its own in each container (`containerEnvOf`), so a source that cannot be read
+  // fails here, whatever its kind: its keys are not known, and no check could see them.
   const envFromKeys = new Map<string, string[]>();
   for (const [tier, ref] of [
     ...(config.harness?.envFrom ?? []).map((r) => ["harness", r] as const),
@@ -1071,13 +1084,23 @@ export async function up(args: string[], io: Io): Promise<number> {
       namespace,
       ...ctx,
     });
-    if (!found && kind === "secret") {
+    if (!found) {
       throw new Error(
-        `${tier}.envFrom references Secret "${refName}", which does not exist in namespace "${namespace}" — ` +
-          `create it first: kubectl -n ${namespace} create secret generic ${refName} --from-literal=KEY=...`,
+        kind === "secret"
+          ? `${tier}.envFrom references Secret "${refName}", which does not exist in namespace "${namespace}" — ` +
+              `create it first: kubectl -n ${namespace} create secret generic ${refName} --from-literal=KEY=...`
+          : `${tier}.envFrom references ConfigMap "${refName}", which does not exist in namespace "${namespace}" — ` +
+              `create it first: kubectl -n ${namespace} create configmap ${refName} --from-literal=KEY=...`,
       );
     }
-    envFromKeys.set(`${kind}/${refName}`, Object.keys(found?.data ?? {}));
+    envFromKeys.set(`${kind}/${refName}`, Object.keys(found.data ?? {}));
+    for (const key of envFromSkipped(ref, envFromKeys)) {
+      activity(
+        io,
+        `warning: ${tier}.envFrom: the key "${key}" of ${kind === "secret" ? "Secret" : "ConfigMap"} "${refName}" ` +
+          "is not a variable name with its prefix, and no container gets it",
+      );
+    }
   }
 
   // --- private-CA bundle (ADR-0020): read HERE, host-side — the in-cluster config eval never
@@ -1233,6 +1256,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       placements,
       heldManifest: held.manifest,
       heldValues: held.values,
+      envFromKeys,
       kit: {
         harness: refs.harness,
         proxy: refs.proxy,
@@ -1350,6 +1374,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     images: { harness: refs.harness, proxy: refs.proxy },
     config,
     heldValues: held.values,
+    envFromKeys,
     harnessJson: harnessConfigJson(config.harness, config.mcp),
     ...(trustData !== undefined
       ? { trust: (JSON.parse(trustData) as { data: { "ca.crt": string; "roots.crt": string } }).data }
@@ -1839,7 +1864,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       keys: custodianKeys,
       proxy: { held: part.held, targets: part.targets, harnessHeld: part.harnessHeld },
       harnessJson,
-      harnessEnv: containerEnvOf(config.harness, HARNESS_ENV_SECRET),
+      harnessEnv: containerEnvOf("harness", config.harness, HARNESS_ENV_SECRET, envFromKeys),
       ...(effectorPlan !== undefined
         ? {
             effector: effectorPlan,
@@ -2240,11 +2265,12 @@ async function resolveHeld(
 }
 
 /**
- * R14 (ADR-0059): a held secret's name that is also a key of a Secret `harness.envFrom` loads. The
- * Secret's real value would reach the `harness` container's env under the held secret's own name,
- * and the Harness uses a held secret but never holds it (ADR-0076). The key is compared as the kubelet writes it, `prefix` first.
- * The message names the Secret, the key and the held secret, and never a value. Exported for its
- * test.
+ * R14 (ADR-0059): a held secret's name that is also a key of a Secret or a ConfigMap that
+ * `harness.envFrom` loads. The source's real value would reach the `harness` container's env under
+ * the held secret's own name, and the Harness uses a held secret but never holds it (ADR-0076). The
+ * key is compared as the kubelet writes it, `prefix` first. The operator refuses the same name in
+ * the converged facts, so `jr2 up` refuses it first. The message names the source, the key and the
+ * held secret, and never a value. Exported for its test.
  */
 export function envFromHeldRefusal(
   config: JR2Config,
@@ -2253,15 +2279,19 @@ export function envFromHeldRefusal(
 ): string | undefined {
   const held = new Set(manifest.secrets.map((s) => s.name));
   for (const [i, ref] of (config.harness?.envFrom ?? []).entries()) {
-    const secret = ref.secretRef?.name;
-    if (secret === undefined) continue;
-    for (const key of envFromKeys.get(`secret/${secret}`) ?? []) {
+    const source = ref.secretRef
+      ? { lookup: `secret/${ref.secretRef.name}`, where: `Secret "${ref.secretRef.name}"` }
+      : ref.configMapRef
+        ? { lookup: `configmap/${ref.configMapRef.name}`, where: `ConfigMap "${ref.configMapRef.name}"` }
+        : undefined;
+    if (source === undefined) continue;
+    for (const key of envFromKeys.get(source.lookup) ?? []) {
       const name = (ref.prefix ?? "") + key;
       if (!held.has(name)) continue;
       return (
-        `harness.envFrom[${i}] loads Secret "${secret}", whose key "${key}" is the env var ${name} — and ${name} is ` +
+        `harness.envFrom[${i}] loads ${source.where}, whose key "${key}" is the env var ${name} — and ${name} is ` +
         `a held secret. Its Stand-in is a file, so nothing hides that key, and its value would reach the ` +
-        `Harness's env. Drop the key from Secret "${secret}", or rename the held secret (ADR-0059, R14)`
+        `Harness's env. Drop the key from ${source.where}, or rename the held secret (ADR-0059, R14)`
       );
     }
   }
@@ -3099,6 +3129,8 @@ async function preflightProviders(
     config: JR2Config;
     /** The literal values of the Held secrets, by name (`resolveHeld`). */
     heldValues: Readonly<Record<string, string>>;
+    /** The key names of each `envFrom` source (`containerEnvOf`). */
+    envFromKeys: EnvFromKeys;
     /** The Instance's harness config (`harnessConfigJson`). */
     harnessJson: string;
     /** The trust ConfigMap's data (`trustObject`), when there is a `caBundle` (ADR-0020). */
@@ -3206,7 +3238,7 @@ async function preflightProviders(
       proxy: { held, targets: part.targets, harnessHeld: part.harnessHeld },
       literals: part.secret?.data ?? {},
       harnessJson: opts.harnessJson,
-      harnessEnv: containerEnvOf(opts.config.harness, checkHarnessEnvSecret(object)),
+      harnessEnv: containerEnvOf("harness", opts.config.harness, checkHarnessEnvSecret(object), opts.envFromKeys),
       containerEnvLiterals: containerEnvLiterals(opts.config.harness),
       ...(opts.trust !== undefined ? { trust: opts.trust } : {}),
       clusterCidrs: opts.clusterCidrs,
@@ -3217,6 +3249,9 @@ async function preflightProviders(
     });
     let end: PodEnd | undefined;
     let refused: string | undefined;
+    // A person who stops `jr2 up` (Ctrl-C) or a supervisor (SIGTERM) while the check pod lives: its Secrets can hold a
+    // literal model key, so they go first, and not at the next `jr2 up` (`removeCheckLeftovers`).
+    const unhook = removeOnSignals(() => removeCheckPod(io, kube, object, namespace, ctx));
     try {
       try {
         // Server-side: the trust ConfigMap carries every root, past client-side apply's annotation.
@@ -3247,6 +3282,7 @@ async function preflightProviders(
         });
       }
     } finally {
+      unhook();
       await removeCheckPod(io, kube, object, namespace, ctx);
     }
     // The last log read while the pod ran stands in for an empty final read.
@@ -3296,6 +3332,28 @@ async function preflightProviders(
     }
   }
   if (faults.length) throw new Error(faults.join("\n"));
+}
+
+/** The signals that stop `jr2 up` while a check pod lives: Ctrl-C and a supervisor's SIGTERM. */
+const STOPPING_SIGNALS = ["SIGINT", "SIGTERM"] as const;
+
+/**
+ * On each of `STOPPING_SIGNALS`, `remove` runs, then this process exits as that signal would have ended it (128 + its
+ * number). A second signal while `remove` runs takes its default action. Returns the unhook.
+ */
+function removeOnSignals(remove: () => Promise<void>): () => void {
+  const handlers = STOPPING_SIGNALS.map((signal) => {
+    const handler = () => {
+      unhook();
+      void remove().finally(() => process.exit(128 + osConstants.signals[signal]));
+    };
+    process.once(signal, handler);
+    return [signal, handler] as const;
+  });
+  const unhook = () => {
+    for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+  };
+  return unhook;
 }
 
 /** Where a check runs, for a human: a Harness calls out from an ordinary pod of the Instance's namespace through a
@@ -3363,7 +3421,7 @@ async function removeCheckLeftovers(
     }
     for (const kind of ["configmap", "secret", "networkpolicy"]) {
       for (const o of await kube.listJson<CheckObject>({ kind, selector, namespace, ...ctx })) {
-        const owner = o.metadata.name.replace(/-(trust|held)$/, "");
+        const owner = checkObjectOwner(o.metadata.name);
         if (named.has(owner) || !(since(o.metadata.creationTimestamp) > CHECK_LEFTOVER_SECONDS)) continue;
         await kube.deleteObject({ kind, name: o.metadata.name, namespace, wait: false, ...ctx });
       }
