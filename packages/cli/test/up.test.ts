@@ -3531,6 +3531,19 @@ test("R14: a held secret of the user's own whose name is a key of an envFrom Sec
   assert.equal(envFromHeldRefusal(config, manifest, new Map([["secret/team", ["OTHER"]]])), undefined);
 });
 
+test("R14: a key of a harness.envFrom ConfigMap that has a held secret's name is refused, as the operator refuses it", () => {
+  const config = { harness: { envFrom: [{ configMapRef: { name: "team" } }] } } as JR2Config;
+  const manifest = { secrets: [{ name: "LINEAR_TOKEN" }] } as unknown as HeldManifest;
+  const refusal = envFromHeldRefusal(config, manifest, new Map([["configmap/team", ["LINEAR_TOKEN"]]])) ?? "";
+  assert.match(
+    refusal,
+    /^harness\.envFrom\[0\] loads ConfigMap "team", whose key "LINEAR_TOKEN" is the env var LINEAR_TOKEN/,
+  );
+  assert.match(refusal, /Drop the key from ConfigMap "team".*R14/);
+  // A Secret of the same name is another source: its keys do not count for the ConfigMap.
+  assert.equal(envFromHeldRefusal(config, manifest, new Map([["secret/team", ["LINEAR_TOKEN"]]])), undefined);
+});
+
 test("caBundle: the PEM rides a jr2-ca ConfigMap; a missing file fails loudly", async () => {
   const config =
     `export default { name: "myinst", egress: ["vllm.internal"], harness: { caBundle: "ca.crt", ` +

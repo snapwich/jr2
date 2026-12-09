@@ -723,24 +723,23 @@ func (c *CommandFacts) check() error {
 const maxUserEnv = 256
 
 // heldRefs are the Secrets, and their keys, whose values the Custodian holds for a Workspace: a Held
-// secret's, an Effect secret's, a push Secret, a Command's secret. A held value reaches neither the
-// Harness nor the Sandbox (ADR-0059, ADR-0068).
+// secret's, an Effect secret's, a push Secret, a Command's secret, a git.credentials Secret. A held
+// value reaches neither the Harness nor the Sandbox (ADR-0059, ADR-0068). keys are the keys held one
+// by one; whole are the Secrets held whole (a push Secret, a git.credentials Secret), of which each
+// key is held, also when another rule holds one key of the same Secret.
 type heldRefs struct {
-	keys    map[[2]string]bool
-	secrets map[string]bool
+	keys  map[[2]string]bool
+	whole map[string]bool
 }
 
-// readsHeld is true when the key of secret is held, or when the whole Secret is (a push Secret).
+// readsHeld is true when the key of secret is held, or when the whole Secret is.
 func (h heldRefs) readsHeld(secret, key string) bool {
-	return h.keys[[2]string{secret, key}] || (h.secrets[secret] && !heldKeysOf(h.keys, secret))
+	return h.whole[secret] || h.keys[[2]string{secret, key}]
 }
 
 func (c *Converged) heldRefs() heldRefs {
-	h := heldRefs{keys: map[[2]string]bool{}, secrets: map[string]bool{}}
-	hold := func(secret, key string) {
-		h.secrets[secret] = true
-		h.keys[[2]string{secret, key}] = true
-	}
+	h := heldRefs{keys: map[[2]string]bool{}, whole: map[string]bool{}}
+	hold := func(secret, key string) { h.keys[[2]string{secret, key}] = true }
 	for _, w := range c.Workspaces {
 		for _, held := range w.Proxy.Held {
 			hold(held.Secret, held.Key)
@@ -749,7 +748,7 @@ func (c *Converged) heldRefs() heldRefs {
 			hold(f.Secret, f.Key)
 		}
 		for _, p := range w.Secrets.Push {
-			h.secrets[p] = true
+			h.whole[p] = true
 		}
 		for _, cf := range w.Commands {
 			for _, f := range cf.Secrets {
@@ -759,10 +758,10 @@ func (c *Converged) heldRefs() heldRefs {
 	}
 	for _, g := range c.GitCredentials {
 		if g.Push != "" {
-			h.secrets[g.Push] = true
+			h.whole[g.Push] = true
 		}
 		for _, n := range g.Secrets {
-			h.secrets[n] = true
+			h.whole[n] = true
 		}
 	}
 	return h
@@ -840,6 +839,26 @@ func (c *Converged) checkUserEnvs() error {
 	return checkUserEnv("sandboxEnv", c.SandboxEnv, sandboxReserved, heldNames, SandboxEnvSecret, HarnessEnvSecret, held)
 }
 
+// valueFromKinds are the kinds of `valueFrom` that an entry of the user's env takes (ADR-0059): a
+// Secret's key, a ConfigMap's key, a field of the pod, a resource of the container. A `fileKeyRef`
+// reads a file of a volume of the pod, and each volume of the pod is jr2's, so it is refused, as each
+// kind that Kubernetes adds later is. packages/orchestrator (VALUE_FROM_KINDS) refuses first.
+var valueFromKinds = []string{"secretKeyRef", "configMapKeyRef", "fieldRef", "resourceFieldRef"}
+
+// oneValueFromKind is true when src sets exactly one kind of valueFromKinds and no other kind.
+func oneValueFromKind(src *corev1.EnvVarSource) bool {
+	set := 0
+	for _, on := range []bool{src.SecretKeyRef != nil, src.ConfigMapKeyRef != nil, src.FieldRef != nil, src.ResourceFieldRef != nil} {
+		if on {
+			set++
+		}
+	}
+	// Each other kind: a copy with the four kinds cleared must be empty.
+	rest := *src
+	rest.SecretKeyRef, rest.ConfigMapKeyRef, rest.FieldRef, rest.ResourceFieldRef = nil, nil, nil, nil
+	return set == 1 && rest == (corev1.EnvVarSource{})
+}
+
 // checkUserEnv refuses, in one tier: a name of jr2's (reserved), a Held secret's name (heldNames), a
 // known model key, a literal value (`jr2 up` writes each one into own), a ref of a Secret whose value
 // the Custodian holds, a ref of a Secret or a ConfigMap of the kit's (the other tier's literals
@@ -873,6 +892,9 @@ func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldName
 		if e.ValueFrom == nil {
 			return fmt.Errorf("%s has no valueFrom", at)
 		}
+		if !oneValueFromKind(e.ValueFrom) {
+			return fmt.Errorf("%s.valueFrom is not exactly one of %s: the pod's volumes are jr2's (ADR-0059)", at, strings.Join(valueFromKinds, ", "))
+		}
 		if r := e.ValueFrom.SecretKeyRef; r != nil {
 			if held.readsHeld(r.Name, r.Key) {
 				return fmt.Errorf("%s reads Secret %q, whose value the Custodian holds (ADR-0059)", at, r.Name)
@@ -892,17 +914,6 @@ func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldName
 		}
 	}
 	return nil
-}
-
-// heldKeysOf is true when the Custodian holds keys of secret one by one; false when it holds the
-// whole Secret (a push Secret).
-func heldKeysOf(keys map[[2]string]bool, secret string) bool {
-	for k := range keys {
-		if k[0] == secret {
-			return true
-		}
-	}
-	return false
 }
 
 func checkEnv(field string, env []EnvVar) error {

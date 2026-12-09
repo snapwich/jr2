@@ -355,6 +355,10 @@ const FRAMING_HEADERS = new Set([
   "cookie",
 ]);
 
+/** The kinds of `valueFrom` that an entry of `harness.env` or `sandbox.env` takes (ADR-0059). The
+ * operator takes the same kinds (converged.go, `valueFromKinds`). */
+export const VALUE_FROM_KINDS = ["secretKeyRef", "configMapKeyRef", "fieldRef", "resourceFieldRef"] as const;
+
 /**
  * Normalize the Held secrets — the entries of the `secrets` list some pod claims, and the implicit
  * `JR2_PROVIDER_API_KEY` when one claims it (`claimed`, from secret-placement.ts) — into bindings, or
@@ -726,14 +730,21 @@ export function heldSecretsOf(
     const entry = (config.git?.credentials ?? []).find((c) => gitCredentialSecrets(c).includes(secret));
     return entry === undefined ? undefined : `the git.credentials entry "${entry.match}"`;
   };
-  const heldBy = (secret: string, key?: string): string | undefined =>
-    secrets.find(
-      (b) => b.source.kind === "secret" && b.source.secret === secret && (key === undefined || b.source.key === key),
-    )?.name ??
-    (config.secrets ?? []).find(
-      (e) => e.valueFrom?.secretKeyRef.name === secret && (key === undefined || e.valueFrom.secretKeyRef.key === key),
-    )?.name ??
-    gitHolder(secret);
+  // The holder of a held value, and whether it is a git.credentials entry: a git credential is the
+  // Repo cache's and the Effector's alone, so it cannot be granted to a workspace() instead.
+  const heldBy = (secret: string, key?: string): { by: string; git: boolean } | undefined => {
+    const name =
+      secrets.find(
+        (b) => b.source.kind === "secret" && b.source.secret === secret && (key === undefined || b.source.key === key),
+      )?.name ??
+      (config.secrets ?? []).find(
+        (e) => e.valueFrom?.secretKeyRef.name === secret && (key === undefined || e.valueFrom.secretKeyRef.key === key),
+      )?.name;
+    if (name !== undefined) return { by: name, git: false };
+    const git = gitHolder(secret);
+    return git === undefined ? undefined : { by: git, git: true };
+  };
+  const GIT_FIX = "the Repo cache and the Effector alone use a git credential (ADR-0051, ADR-0059)";
   // Each literal of `secrets`, by its name: the claimed ones (`values`), then the others.
   const literals: Record<string, string> = { ...values };
   for (const e of config.secrets ?? []) {
@@ -751,6 +762,17 @@ export function heldSecretsOf(
         ? "the Harness holds Stand-ins only (ADR-0059)"
         : "grant the secret to the workspace() instead (ADR-0059)";
     for (const [i, v] of (source.env ?? []).entries()) {
+      // A `valueFrom` reads a Secret, a ConfigMap or a field of the pod, and no other source: a
+      // `fileKeyRef` reads a file of a volume of the pod, and each volume of the pod is jr2's.
+      if (v.valueFrom !== undefined) {
+        const kinds = Object.keys(v.valueFrom);
+        if (kinds.length !== 1 || !(VALUE_FROM_KINDS as readonly string[]).includes(kinds[0]!)) {
+          throw new Error(
+            `${tier}.env[${i}] (${v.name}) has valueFrom { ${kinds.join(", ")} }: write exactly one of ` +
+              `${VALUE_FROM_KINDS.join(", ")}. The pod's volumes are jr2's (ADR-0059)`,
+          );
+        }
+      }
       const from = v.valueFrom as
         | { secretKeyRef?: { name?: string; key?: string }; configMapKeyRef?: { name?: string } }
         | undefined;
@@ -768,11 +790,12 @@ export function heldSecretsOf(
             "Drop the entry (ADR-0059)",
         );
       }
-      const by = ref?.name !== undefined ? heldBy(ref.name, ref.key) : undefined;
-      if (by !== undefined) {
+      const held = ref?.name !== undefined ? heldBy(ref.name, ref.key) : undefined;
+      if (held !== undefined) {
         throw new Error(
-          `${tier}.env[${i}] reads key "${ref!.key}" of Secret "${ref!.name}", which ${by} holds — ${reader} would ` +
-            `${tier === "harness" ? "hold" : "read"} the value as ${v.name}. Drop the entry; ${fix}`,
+          `${tier}.env[${i}] reads key "${ref!.key}" of Secret "${ref!.name}", which ${held.by} holds — ${reader} ` +
+            `would ${tier === "harness" ? "hold" : "read"} the value as ${v.name}. Drop the entry; ` +
+            (held.git ? GIT_FIX : fix),
         );
       }
       const same = v.value !== undefined ? Object.keys(literals).find((n) => literals[n] === v.value) : undefined;
@@ -799,12 +822,14 @@ export function heldSecretsOf(
             "Drop the entry (ADR-0059)",
         );
       }
-      const by = heldBy(secret);
-      if (by !== undefined) {
+      const held = heldBy(secret);
+      if (held !== undefined) {
         throw new Error(
-          `${tier}.envFrom[${i}] loads Secret "${secret}", which ${by} holds — ${reader} would ` +
-            `${tier === "harness" ? "hold" : "read"} the value. Move the held key to a Secret ${tier}.envFrom does ` +
-            "not load (ADR-0059)",
+          `${tier}.envFrom[${i}] loads Secret "${secret}", which ${held.by} holds — ${reader} would ` +
+            `${tier === "harness" ? "hold" : "read"} the value. ` +
+            (held.git
+              ? `Drop the entry; ${GIT_FIX}`
+              : `Move the held key to a Secret ${tier}.envFrom does not load (ADR-0059)`),
         );
       }
     }

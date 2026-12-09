@@ -2265,11 +2265,12 @@ async function resolveHeld(
 }
 
 /**
- * R14 (ADR-0059): a held secret's name that is also a key of a Secret `harness.envFrom` loads. The
- * Secret's real value would reach the `harness` container's env under the held secret's own name,
- * and the Harness uses a held secret but never holds it (ADR-0076). The key is compared as the kubelet writes it, `prefix` first.
- * The message names the Secret, the key and the held secret, and never a value. Exported for its
- * test.
+ * R14 (ADR-0059): a held secret's name that is also a key of a Secret or a ConfigMap that
+ * `harness.envFrom` loads. The source's real value would reach the `harness` container's env under
+ * the held secret's own name, and the Harness uses a held secret but never holds it (ADR-0076). The
+ * key is compared as the kubelet writes it, `prefix` first. The operator refuses the same name in
+ * the converged facts, so `jr2 up` refuses it first. The message names the source, the key and the
+ * held secret, and never a value. Exported for its test.
  */
 export function envFromHeldRefusal(
   config: JR2Config,
@@ -2278,15 +2279,19 @@ export function envFromHeldRefusal(
 ): string | undefined {
   const held = new Set(manifest.secrets.map((s) => s.name));
   for (const [i, ref] of (config.harness?.envFrom ?? []).entries()) {
-    const secret = ref.secretRef?.name;
-    if (secret === undefined) continue;
-    for (const key of envFromKeys.get(`secret/${secret}`) ?? []) {
+    const source = ref.secretRef
+      ? { lookup: `secret/${ref.secretRef.name}`, where: `Secret "${ref.secretRef.name}"` }
+      : ref.configMapRef
+        ? { lookup: `configmap/${ref.configMapRef.name}`, where: `ConfigMap "${ref.configMapRef.name}"` }
+        : undefined;
+    if (source === undefined) continue;
+    for (const key of envFromKeys.get(source.lookup) ?? []) {
       const name = (ref.prefix ?? "") + key;
       if (!held.has(name)) continue;
       return (
-        `harness.envFrom[${i}] loads Secret "${secret}", whose key "${key}" is the env var ${name} — and ${name} is ` +
+        `harness.envFrom[${i}] loads ${source.where}, whose key "${key}" is the env var ${name} — and ${name} is ` +
         `a held secret. Its Stand-in is a file, so nothing hides that key, and its value would reach the ` +
-        `Harness's env. Drop the key from Secret "${secret}", or rename the held secret (ADR-0059, R14)`
+        `Harness's env. Drop the key from ${source.where}, or rename the held secret (ADR-0059, R14)`
       );
     }
   }

@@ -185,7 +185,8 @@ export function isSshUrl(url: string): boolean {
 }
 
 // An env var of the `harness` containers (ADR-0059, ADR-0076), in the corev1.EnvVar shape — `value`
-// or a `valueFrom` secret/configmap reference, passed through to the pod spec as it is.
+// or a `valueFrom` reference of a Secret, a ConfigMap, a field or a resource, passed through to the pod
+// spec as it is.
 /** One env var of the `harness` container of each Custodian and of the provider check pod, in the
  * Kubernetes `EnvVar` shape. It never reaches the Sandbox. The Harness holds Stand-ins only, so it
  * must not hold a model key: put a model key in `secrets`. */
@@ -197,7 +198,8 @@ export type HarnessEnvVar = {
    * of the Instance, which holds no other value. Write `value` or `valueFrom`. */
   value?: string;
   /** Or a Kubernetes `valueFrom` reference, such as `{ secretKeyRef: { name, key } }`, given to the
-   * container as it is. A reference to a Secret or a ConfigMap whose name starts with `jr2-` is
+   * container as it is. It holds exactly one of `secretKeyRef`, `configMapKeyRef`, `fieldRef` and
+   * `resourceFieldRef`; a `fileKeyRef` is refused, because each volume of the pod is jr2's. A reference to a Secret or a ConfigMap whose name starts with `jr2-` is
    * refused, because it is the kit's:
    * `harness.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Harness's`.
    * So is a Secret that a `git.credentials` entry names. */
@@ -239,7 +241,8 @@ export type SandboxEnvVar = {
    * of the Instance, which holds no other value. Write `value` or `valueFrom`. */
   value?: string;
   /** Or a Kubernetes `valueFrom` reference, such as `{ secretKeyRef: { name, key } }`, given to the
-   * container as it is. A reference to a Secret or a ConfigMap whose name starts with `jr2-` is
+   * container as it is. It holds exactly one of `secretKeyRef`, `configMapKeyRef`, `fieldRef` and
+   * `resourceFieldRef`; a `fileKeyRef` is refused, because each volume of the pod is jr2's. A reference to a Secret or a ConfigMap whose name starts with `jr2-` is
    * refused, because it is the kit's:
    * `sandbox.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Sandbox's`.
    * So is a Secret that a `git.credentials` entry names. */

@@ -417,3 +417,59 @@ func TestNeitherTierSetsAModelKey(t *testing.T) {
 		}
 	}
 }
+
+// A Secret that is held whole (a git.credentials Secret, a push Secret) stays whole when another
+// rule holds one key of it one by one: each of its keys stays held. A Secret of which keys alone
+// are held gives its other keys to a tier.
+func TestAWholeHeldSecretStaysWholeBesideAHeldKey(t *testing.T) {
+	c := Converged{
+		GitCredentials: []GitCredential{{Match: "gitlab.example.com/", Secrets: []string{"deploy"}}},
+		Workspaces: map[string]WorkspaceFacts{"w": {
+			Proxy: ProxyFacts{Held: []HeldSecret{
+				{Name: "TOKEN", Secret: "deploy", Key: "TOKEN"},
+				{Name: "PUSHED", Secret: "push", Key: "TOKEN"},
+				{Name: "TEAM", Secret: "team", Key: "TOKEN"},
+			}},
+			Secrets: ContainerSecrets{Push: []string{"push"}},
+		}},
+	}
+	h := c.heldRefs()
+	for _, ref := range [][2]string{{"deploy", "identity"}, {"deploy", "TOKEN"}, {"push", "password"}, {"team", "TOKEN"}} {
+		if !h.readsHeld(ref[0], ref[1]) {
+			t.Errorf("key %q of Secret %q is not held", ref[1], ref[0])
+		}
+	}
+	if h.readsHeld("team", "OTHER") {
+		t.Error(`key "OTHER" of Secret "team" is held, and no rule holds it`)
+	}
+}
+
+// An entry of either tier reads a Secret's key, a ConfigMap's key, a field of the pod or a resource
+// of the container, and no other kind of valueFrom: a fileKeyRef reads a volume of the pod, and each
+// volume of the pod is jr2's.
+func TestAUserEnvValueFromTakesFourKinds(t *testing.T) {
+	fileKeyRef := map[string]any{"name": "A", "valueFrom": map[string]any{
+		"fileKeyRef": map[string]any{"volumeName": "proxy-keys", "path": "keys.env", "key": "A"},
+	}}
+	two := map[string]any{"name": "A", "valueFrom": map[string]any{
+		"fieldRef":     map[string]any{"fieldPath": "status.podIP"},
+		"secretKeyRef": map[string]any{"name": "team-env", "key": "A"},
+	}}
+	for name, entry := range map[string]map[string]any{"a fileKeyRef": fileKeyRef, "two kinds": two} {
+		for tier, with := range map[string]func(*testing.T, []any, []any) string{"harnessEnv": withHarnessEnv, "sandboxEnv": withSandboxEnv} {
+			_, err := ParseConverged(with(t, []any{entry}, nil), "0123456789ab")
+			if err == nil || !strings.Contains(err.Error(), tier+".env[0].valueFrom is not exactly one of") {
+				t.Errorf("%s in %s: %v", name, tier, err)
+			}
+		}
+	}
+	for name, entry := range map[string]map[string]any{
+		"a fieldRef":         {"name": "POD_IP", "valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "status.podIP"}}},
+		"a resourceFieldRef": {"name": "CPUS", "valueFrom": map[string]any{"resourceFieldRef": map[string]any{"resource": "limits.cpu"}}},
+		"a configMapKeyRef":  keyRef("ZONE", "configMapKeyRef", "team", "ZONE"),
+	} {
+		if _, err := ParseConverged(withSandboxEnv(t, []any{entry}, nil), "0123456789ab"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

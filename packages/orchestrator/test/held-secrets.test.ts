@@ -22,6 +22,7 @@ import {
   RESERVED_HELD_ENV,
   KIT_PREFIX,
   KIT_SANDBOX_SECRET_SUFFIXES,
+  VALUE_FROM_KINDS,
   standIn,
   type HeldLookups,
 } from "../src/held-secrets.ts";
@@ -618,22 +619,29 @@ test("R13: a Secret that a git.credentials entry names reaches neither tier", ()
     ["any-sign", "*"],
   ] as const) {
     for (const tier of ["harness", "sandbox"] as const) {
+      const fromEnv = refusal({
+        git,
+        [tier]: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "identity" } } }] },
+      });
       assert.match(
-        refusal({
-          git,
-          [tier]: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "identity" } } }] },
-        }),
+        fromEnv,
         new RegExp(
           `${tier}\\.env\\[0\\] reads key "identity" of Secret "${secret}", which the git\\.credentials entry "${match.replace("*", "\\*")}" holds`,
         ),
       );
+      const fromEnvFrom = refusal(
+        { git, [tier]: { envFrom: [{ secretRef: { name: secret } }] } },
+        { envFromKeys: new Map([[`secret/${secret}`, []]]) },
+      );
       assert.match(
-        refusal(
-          { git, [tier]: { envFrom: [{ secretRef: { name: secret } }] } },
-          { envFromKeys: new Map([[`secret/${secret}`, []]]) },
-        ),
+        fromEnvFrom,
         new RegExp(`${tier}\\.envFrom\\[0\\] loads Secret "${secret}", which the git\\.credentials entry`),
       );
+      // A git credential cannot be granted to a workspace(): the advice is to drop the entry.
+      for (const message of [fromEnv, fromEnvFrom]) {
+        assert.match(message, /Drop the entry; the Repo cache and the Effector alone use a git credential/);
+        assert.doesNotMatch(message, /workspace\(\)|Move the held key/);
+      }
     }
   }
 });
@@ -992,4 +1000,31 @@ test("the known model keys are the operator's table (ADR-0059)", async () => {
     await readFile(new URL("../../../operator/testdata/model-keys.json", import.meta.url), "utf8"),
   ) as { names: string[] };
   assert.deepEqual(Object.keys(MODEL_KEYS).sort(), [...table.names].sort());
+});
+
+// A `valueFrom` of either tier reads a Secret's key, a ConfigMap's key, a field of the pod or a
+// resource of the container. A `fileKeyRef` reads a volume of the pod, and each volume is jr2's.
+test("R13: an entry of either tier takes exactly one valueFrom of four kinds, and the operator takes the same four", async () => {
+  for (const tier of ["harness", "sandbox"] as const) {
+    for (const valueFrom of [
+      { fileKeyRef: { volumeName: "proxy-keys", path: "keys.env", key: "A" } },
+      { fieldRef: { fieldPath: "status.podIP" }, secretKeyRef: { name: "team", key: "A" } },
+      {},
+    ]) {
+      assert.match(
+        refusal({ [tier]: { env: [{ name: "A", valueFrom }] } }),
+        new RegExp(
+          `^${tier}\\.env\\[0\\] \\(A\\) has valueFrom \\{ .*\\}: write exactly one of secretKeyRef, configMapKeyRef, fieldRef, resourceFieldRef`,
+        ),
+      );
+    }
+    rules({ [tier]: { env: [{ name: "POD_IP", valueFrom: { fieldRef: { fieldPath: "status.podIP" } } }] } });
+    rules({ [tier]: { env: [{ name: "CPUS", valueFrom: { resourceFieldRef: { resource: "limits.cpu" } } }] } });
+  }
+  const go = await readFile(new URL("../../../operator/internal/workspace/converged.go", import.meta.url), "utf8");
+  const list = /valueFromKinds = \[\]string\{([^}]*)\}/.exec(go)?.[1] ?? "";
+  assert.deepEqual(
+    list.split(",").map((s) => s.trim().replace(/"/g, "")),
+    [...VALUE_FROM_KINDS],
+  );
 });
