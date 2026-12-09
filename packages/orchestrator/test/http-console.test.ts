@@ -498,6 +498,13 @@ test("GET /assets/vendor/* serves preact and preact/hooks as browser ESM", async
   assert.match(shell, /"preact\/hooks":\s*"\/assets\/vendor\/hooks\.module\.js"/);
 
   assert.equal((await app.request("/assets/vendor/nope.js")).status, 404, "only the vendored files, nothing else");
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.equal(
+      (await app.request(`/assets/vendor/${name}`)).status,
+      404,
+      `${name} is a key of the prototype, no file`,
+    );
+  }
 });
 
 // ---- Child machines: the observation surface carries the TREE, and still no context --------------
