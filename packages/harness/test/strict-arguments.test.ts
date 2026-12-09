@@ -109,7 +109,7 @@ test("a $ref that names nothing rejects only a value at its place, as pi-ai's do
   assert.throws(() => check({ b: 1 }), /unresolved reference/);
 });
 
-test("a Chart pick: a key that the narrowed grammar leaves out with a line of its own passes, so the grammar says that line (ADR-0070)", () => {
+test("a Chart pick: a key that the narrowed grammar passes to the door, or refuses with a line of its own, passes the argument check (ADR-0070)", () => {
   // The pick's parameters as the surface serves them: the grammar narrowed to a body that lends one
   // Agent and allows no model (the `chart-refusal` claim's body).
   const grammar = narrowedChartSchema({
@@ -129,10 +129,24 @@ test("a Chart pick: a key that the narrowed grammar leaves out with a line of it
     },
   };
   // `agents`, a state `output`, and an `onDone` where nothing settles: the Orchestrator's grammar
-  // refuses each with its own line; the argument check does not hide it.
+  // or its door refuses each with its own line; the argument check does not hide it.
   const args = { chart: { ...chart, agents: { linter: { model: "m", instructions: "i" } } } };
   assert.equal(check(args), args);
-  // Any other key the grammar does not have is still refused here, at its path.
+  // The objects that pass those keys are open in the JSON Schema, so any other key on them passes
+  // here too: the Chart root, a state, and an invoke where nothing settles. The grammar refuses it
+  // at the pick's delivery.
+  const unknownThere = {
+    chart: {
+      ...chart,
+      foo: 1,
+      states: {
+        ...chart.states,
+        work: { ...chart.states.work, onDone: "done", invoke: { ...chart.states.work.invoke, bar: 1 } },
+      },
+    },
+  };
+  assert.equal(check(unknownThere), unknownThere);
+  // A key on any other object of the grammar is still refused here, at its path.
   const loose = {
     chart: {
       ...chart,
