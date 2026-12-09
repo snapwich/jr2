@@ -58,9 +58,8 @@ A Chart is [xstate](https://xstate.js.org)'s own JSON config, with these limits:
   wrapper's root is the route for each Agent of each Chart.
 - Its events, with a JSON Schema for the input of each. An Agent of the Chart picks these events.
 - Its own Agents, under `agents`, each with a model that the Open body allows.
-- Its `context`, and the `output` of its final state. A Chart reads that `output`. A Machine that you write in
-  TypeScript does not: it needs a root `output`. `createMachine` refuses an `output` on a final state directly below the
-  root when the root has none (see [Write a Workflow](../guides/write-a-workflow.md#give-the-run-an-output)).
+- Its `context`, and its `output`, at the root beside `states`. jr2 resolves the `output` when the Chart gets to a final
+  state. A state has no `output`: a Chart has no `onDone` on a state that could read one, and the door refuses it.
 
 A Chart moves data with a [Reference](../reference/glossary.md#reference): a path that jr2 reads when the state starts.
 `{{input.topic}}` reads the input of the Chart, `{{context.notes}}` reads its context, and `{{event.summary}}` reads the
@@ -86,9 +85,10 @@ back to the planner as the answer to its pick, and the planner sends a corrected
 
 The pick of a planner carries the Chart as its parameter. Its schema is
 [`chartSchemaFor(declaration)`](../reference/authoring-surface/chartschemafor.md): the Chart grammar with the lent names
-of this Open body. Thus the model gets the grammar as the parameters of its tool. On each Turn where the pick is an
-[Allowed pick](../reference/glossary.md#allowed-picks), the [Briefing](../reference/glossary.md#briefing) also tells the
-Agent how a Chart runs.
+of this Open body. It has only the fields that this Open body can use: for example, an invoke has no `onDone` when the
+body lends no Effect and no Machine. Thus the model gets the grammar as the parameters of its tool. On each Turn where
+the pick is an [Allowed pick](../reference/glossary.md#allowed-picks), the [Briefing](../reference/glossary.md#briefing)
+also tells the Agent how a Chart runs.
 
 ## Four ways to run a Chart
 

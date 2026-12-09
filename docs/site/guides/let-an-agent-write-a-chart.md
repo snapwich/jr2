@@ -117,6 +117,7 @@ it. Then the Chart ends, and the run ends with the status `done`.
   - ``<path>: <reference> is supplied by nothing: it is not in the initial `context`, and no `set`, `append` or `increment` writes it``,
     then what a write supplies
   - `<path>: "<reference>" is not a reference: it starts at context, event or input (a reference is a path, never an expression)`
+  - ``<path>.output: a state has no `output`; write the Chart's `output` at its root, beside `states`: it is resolved from `context` when the Chart reaches a final state``
   - ``<path>: the lent cut "<slot>" does not state `expect`, so a Chart cannot use it; <fix>``
   - ``<path>: the lent cut "<slot>" states `expect: "existing"` beside the lent force push "<slot>", and together they can force-push any existing branch; <fix>``.
     These two rules also apply to a cut at a [Handoff](../reference/glossary.md#handoff). The cut applies the `expect`

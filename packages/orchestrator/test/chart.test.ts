@@ -211,10 +211,7 @@ test("2. a key outside the grammar is refused at its path", () => {
 });
 
 test("2. an expression in a placeholder fails the grammar", () => {
-  refusedOnce(
-    { ...base(), states: { a: { type: "final", output: "{{context.round + 1}}" } } },
-    /^states\.a\.output: "context\.round \+ 1" is not a reference/,
-  );
+  refusedOnce({ ...base(), output: "{{context.round + 1}}" }, /^output: "context\.round \+ 1" is not a reference/);
 });
 
 test("2. a reference outside the three roots fails the grammar", () => {
@@ -544,16 +541,25 @@ test("6. a final state has no invoke", () => {
   );
 });
 
-test("6. a final state's output is read only directly under the root, and only when the Chart has none", () => {
-  refusedOnce(
-    { initial: "a", states: { a: { initial: "x", states: { x: { type: "final", output: 1 } } } } },
-    /^states\.a\.states\.x\.output: only a final state directly under the Chart's `states` has an output that is read/,
-  );
-  refusedOnce(
+test("2. a state has no `output`: the line says that the Chart's `output` is at its root", () => {
+  const where =
+    "a state has no `output`; write the Chart's `output` at its root, beside `states`: it is resolved from `context` when the Chart reaches a final state";
+  for (const chart of [
+    { initial: "a", states: { a: { type: "final", output: 1 } } },
     { initial: "a", output: 2, states: { a: { type: "final", output: 1 } } },
-    /^states\.a\.output: the Chart has its own `output`, which is what it outputs; this one is never read/,
+  ]) {
+    assert.deepEqual(report(chart), [`states.a.output: ${where}`]);
+  }
+  assert.deepEqual(
+    report({ initial: "a", states: { a: { initial: "x", states: { x: { type: "final", output: 1 } } } } }),
+    [`states.a.states.x.output: ${where}`],
   );
-  admits({ initial: "a", states: { a: { type: "final", output: 1 } } });
+  // Beside another fault of the grammar, the report keeps both lines.
+  assert.deepEqual(report({ initial: "a", states: { a: { type: "final", output: 1, script: "x" } } }), [
+    `states.a.output: ${where}`,
+    "states.a.script: this key is not in the Chart grammar here",
+  ]);
+  admits({ initial: "a", output: 1, states: { a: { type: "final" } } });
 });
 
 test("6. an Agent's invoke takes no onDone: its Turn never settles", () => {
@@ -778,8 +784,9 @@ test("7. a context reference is supplied by a set anywhere", () => {
     initial: "a",
     states: {
       a: { on: { note: { target: "b", actions: [{ type: "set", path: "notes", from: "{{event.text}}" }] } } },
-      b: { type: "final", output: { notes: "{{context.notes}}" } },
+      b: { type: "final" },
     },
+    output: { notes: "{{context.notes}}" },
   });
 });
 
@@ -840,8 +847,9 @@ test("7. onDone supplies event.output, onError event.error", () => {
           onError: { target: "b", actions: [{ type: "set", path: "fault", from: "{{event.error}}" }] },
         },
       },
-      b: { type: "final", output: "{{context.result}}" },
+      b: { type: "final" },
     },
+    output: "{{context.result}}",
   });
   refusedOnce(
     {
@@ -940,7 +948,7 @@ test("7. event.output and event.error are read whole; the error is its message",
 
 test("7. an input key is referenced whole when the door knows only the keys", () => {
   refusedOnce(
-    { ...base(), states: { a: { type: "final", output: "{{input.task.title}}" } } },
+    { ...base(), output: "{{input.task.title}}" },
     /input\.task\.title: the door knows the keys of the Chart's input, not what they hold/,
     { inputKeys: ["task"] },
   );
@@ -948,8 +956,8 @@ test("7. an input key is referenced whole when the door knows only the keys", ()
 
 test("7. a reference nothing supplies is refused naming it", () => {
   refusedOnce(
-    { ...base(), states: { a: { type: "final", output: "{{context.notes}}" } } },
-    /^states\.a\.output: context\.notes is supplied by nothing: it is not in the initial `context`/,
+    { ...base(), output: "{{context.notes}}" },
+    /^output: context\.notes is supplied by nothing: it is not in the initial `context`/,
   );
 });
 
@@ -967,9 +975,9 @@ test("7. an event reference where no event is handled is refused", () => {
 });
 
 test("7. an input reference is checked against the input keys when the door knows them", () => {
-  const chart = { ...base(), states: { a: { type: "final", output: "{{input.repo}}" } } };
+  const chart = { ...base(), output: "{{input.repo}}" };
   admits(chart);
-  refusedOnce(chart, /^states\.a\.output: input\.repo is not in the Chart's input; input keys: task, endpoint$/, {
+  refusedOnce(chart, /^output: input\.repo is not in the Chart's input; input keys: task, endpoint$/, {
     inputKeys: ["task", "endpoint"],
   });
 });
@@ -1204,7 +1212,8 @@ test("the Chart briefing is the grammar's root description, per body: no model a
   assert.ok(
     minted.error!.issues.some(
       (i) =>
-        i.path.join(".") === "agents" &&
+        i.code === "unrecognized_keys" &&
+        i.keys.join() === "agents" &&
         i.message ===
           "this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: coder",
     ),
@@ -1238,6 +1247,120 @@ test("a narrowed grammar shows one Agent state and its pick as `examples`, with 
   );
   assert.equal(json(chartSchema).$defs["jr2.ChartState"]!.examples, undefined);
   assert.equal(json(chartSchema).properties.events!.examples, undefined);
+});
+
+/** A body that lends one Agent and allows no model: the `chart-refusal` claim's body. */
+const agentOnly: OpenBodyDeclaration = { ...decl, lends: { agents: ["coder"] }, allows: { models: [], workspace: [] } };
+
+type JsonSchema = {
+  $defs: Record<string, { anyOf?: unknown[]; properties?: Record<string, unknown>; description?: string }>;
+  properties: Record<string, unknown>;
+};
+
+test("a narrowed grammar's JSON Schema leaves out each field and arm that its body cannot use (ADR-0070)", () => {
+  const narrowed = narrowedChartSchema(agentOnly) as unknown as JsonSchema;
+  const text = JSON.stringify(narrowed);
+  // No lent guard, action or delay: no arm for one.
+  const guardArms = narrowed.$defs["jr2.ChartGuard"]!.anyOf!;
+  assert.equal(guardArms.length, 6, "a name, sentBy, failure/ready, not, and, or");
+  assert.ok(!text.includes('"not":{}'), "no arm whose type is `never`");
+  const actionArms = narrowed.$defs["jr2.ChartAction"]!.anyOf!;
+  assert.equal(actionArms.length, 4, "set, append, increment, clear");
+  assert.doesNotMatch(narrowed.$defs["jr2.ChartAction"]!.description!, /lent/);
+  const after = (narrowed.$defs["jr2.ChartState"]!.properties!.after as { propertyNames: object }).propertyNames;
+  assert.equal("anyOf" in after, false, "an integer of ms only");
+  // No Effect and no Machine: no invoke settles, so no invoke has an `onDone`.
+  assert.deepEqual(Object.keys(narrowed.$defs["jr2.ChartInvoke"]!.properties!), ["src", "id", "input", "onError"]);
+  // No allowed model: no `agents`, and the `src` text does not offer one.
+  assert.equal("agents" in narrowed.properties, false);
+  assert.doesNotMatch(
+    (narrowed.$defs["jr2.ChartInvoke"]!.properties!.src as { description: string }).description,
+    /agents|gate|fail/,
+  );
+
+  // A body that lends each kind keeps each arm and field.
+  const full = narrowedChartSchema(decl) as unknown as JsonSchema;
+  assert.equal(full.$defs["jr2.ChartGuard"]!.anyOf!.length, 7);
+  assert.equal(full.$defs["jr2.ChartAction"]!.anyOf!.length, 5);
+  assert.ok("onDone" in full.$defs["jr2.ChartInvoke"]!.properties!);
+  assert.ok("agents" in full.properties);
+});
+
+test("a JSON value in the grammar is `{}` in its JSON Schema, and zod still refuses what is not JSON (ADR-0070)", () => {
+  const narrowed = narrowedChartSchema(agentOnly) as unknown as JsonSchema & { $defs: Record<string, unknown> };
+  // No recursive union of the six JSON types: no `$defs` entry of zod's own, and no self-reference.
+  assert.deepEqual(Object.keys(narrowed.$defs).sort(), [
+    "jr2.ChartAction",
+    "jr2.ChartGuard",
+    "jr2.ChartInvoke",
+    "jr2.ChartState",
+    "jr2.ChartTransition",
+  ]);
+  const input = narrowed.$defs["jr2.ChartInvoke"]!.properties!.input as Record<string, unknown>;
+  assert.deepEqual(Object.keys(input), ["description"], "any JSON value, with its description");
+  const output = narrowed.properties.output as Record<string, unknown>;
+  assert.deepEqual(Object.keys(output), ["description"]);
+  // The grammar's own check is unchanged: a value that is not JSON is refused.
+  const base = { initial: "a", states: { a: { type: "final" } } };
+  assert.equal(chartSchemaFor(agentOnly).safeParse({ ...base, output: { n: Number.NaN } }).success, false);
+  assert.equal(chartSchema.safeParse({ ...base, output: () => 1 }).success, false);
+  assert.equal(chartSchema.safeParse({ ...base, context: { at: new Date(0) } }).success, false);
+  assert.equal(
+    chartSchema.safeParse({ ...base, states: { a: { type: "final", entry: [{ type: "set", path: "x" }] } } }).success,
+    false,
+    "a `set` has its `from`",
+  );
+  assert.equal(chartSchema.safeParse({ ...base, output: { n: [1, "two", null, { ok: true }] } }).success, true);
+});
+
+test("a key that a narrowed grammar leaves out passes the tool's JSON Schema, and its zod check says the door's line (ADR-0070)", () => {
+  const narrowed = narrowedChartSchema(agentOnly) as unknown as JsonSchema & {
+    additionalProperties?: unknown;
+    $defs: Record<string, { additionalProperties?: unknown }>;
+  };
+  // The JSON Schema does not refuse these keys, so the argument check lets the grammar say why.
+  assert.equal("additionalProperties" in narrowed, false, "`agents` under a body that mints none");
+  assert.equal("additionalProperties" in narrowed.$defs["jr2.ChartState"]!, false, "a state `output`");
+  assert.equal("additionalProperties" in narrowed.$defs["jr2.ChartInvoke"]!, false, "`onDone` with nothing to settle");
+  // A body that mints and settles keeps its root and its invoke closed.
+  const full = narrowedChartSchema(decl) as typeof narrowed;
+  assert.equal(full.additionalProperties, false);
+  assert.equal(full.$defs["jr2.ChartInvoke"]!.additionalProperties, false);
+
+  const lines = (chart: unknown) => {
+    const parsed = chartSchemaFor(agentOnly).safeParse(chart);
+    assert.equal(parsed.success, false);
+    // A union (`invoke` is one invoke or a list) holds its arms' issues: the line is in the first.
+    const flat = (issues: readonly z.core.$ZodIssue[], base: PropertyKey[]): string[] =>
+      issues.flatMap((i) =>
+        i.code === "invalid_union"
+          ? flat(i.errors[0]!, [...base, ...i.path])
+          : [`${[...base, ...i.path].join(".")} ${i.message}`],
+      );
+    return flat(parsed.error!.issues, []);
+  };
+  const turn = { invoke: { src: "coder", input: { prompt: "p" } }, on: { finished: "done" } };
+  const events = { finished: { input: { type: "object" } } };
+  assert.deepEqual(
+    lines({
+      events,
+      agents: { linter: { model: "m", instructions: "i" } },
+      initial: "work",
+      states: {
+        work: { ...turn, invoke: { ...turn.invoke, onDone: "done" } },
+        done: { type: "final", output: "{{context.x}}" },
+      },
+    }),
+    [
+      "states.work.invoke this body lends no Effect and no Machine, so no invoke here settles and none has an `onDone`; an Agent's Turn ends when it picks one of the Chart's `events`: handle that pick in the state's `on`",
+      "states.done a state has no `output`; write the Chart's `output` at its root, beside `states`: it is resolved from `context` when the Chart reaches a final state",
+      " this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: coder",
+    ],
+  );
+  // Any other key there keeps the plain line.
+  assert.deepEqual(lines({ initial: "a", states: { a: { type: "final", script: "x" } } }), [
+    "states.a this key is not in the Chart grammar here",
+  ]);
 });
 
 test("the grammar's JSON Schema ids are jr2's own, so an author's id beside it never collides", () => {
