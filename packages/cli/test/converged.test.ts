@@ -65,7 +65,10 @@ const config: JR2Config = {
   mcp: { linear: { url: "https://mcp.linear.app/mcp", secret: "LINEAR_TOKEN" } },
   egress: ["registry.npmjs.org"],
   git: {
-    credentials: [{ match: "github.com/acme/", token: "ACME_TOKEN" }, { match: "gitlab.example.com/" }],
+    credentials: [
+      { match: "github.com/acme/", token: "ACME_TOKEN" },
+      { match: "gitlab.example.com/", sshKey: "gitlab-deploy-key", push: { sshKey: "gitlab-deploy-key" } },
+    ],
   } as never,
   sandbox: {
     nodeSelector: { "kubernetes.io/arch": "amd64" },
@@ -132,7 +135,12 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
     valueLength: () => 32,
   };
   const placements = secretPlacementsOf(config, walk, lookups);
+  const envFromKeys = new Map([
+    ["secret/team-env", ["TEAM_ZONE", "REGION"]],
+    ["configmap/build-env", ["REGISTRY"]],
+  ]);
   const { manifest, values } = heldSecretsOf(config, placements.claimed, {
+    envFromKeys,
     secretKeys: lookups.secretKeys,
     models: [...coder.models, ...review.models],
   });
@@ -162,6 +170,7 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
     placements,
     heldManifest: manifest,
     heldValues: values,
+    envFromKeys,
     kit: {
       harness:
         "ghcr.io/snapwich/jr2-harness:0.10.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
@@ -225,15 +234,16 @@ test("the writer's output for the fixture Instance is the golden file operator/t
 
 // ADR-0059, ADR-0076: `harness.env` and `harness.envFrom` go to the operator once for the Instance,
 // for the `harness` container of each Custodian. A literal value is never in the ConfigMap: it is a
-// key of the Secret `jr2-harness-env`, by the entry's name.
+// key of the Secret `jr2-harness-env`, by the entry's name. Each key of `harness.envFrom` is an entry
+// of its own, and an `env` entry wins over a key of the same name (TEAM_ZONE).
 test("the converged facts carry harness.env as refs, and no value of it", () => {
   const { converged, secrets } = convergedOf(fixtureInput());
   assert.deepEqual(converged.harnessEnv, {
     env: [
       { name: "TEAM_REGION", valueFrom: { secretKeyRef: { name: "jr2-harness-env", key: "TEAM_REGION" } } },
       { name: "TEAM_ZONE", valueFrom: { configMapKeyRef: { name: "team", key: "zone" } } },
+      { name: "REGION", valueFrom: { secretKeyRef: { name: "team-env", key: "REGION" } } },
     ],
-    envFrom: [{ secretRef: { name: "team-env" } }],
   });
   const text = JSON.stringify(convergedConfigMap({ name: "demo", namespace: "jr2-demo", converged }));
   assert.ok(!text.includes("eu-fixture-region-0005"), "a value of harness.env is in the ConfigMap");
@@ -254,8 +264,8 @@ test("the converged facts carry sandbox.env as refs, and no value of it", () => 
     env: [
       { name: "BUILD_MODE", valueFrom: { secretKeyRef: { name: "jr2-sandbox-env", key: "BUILD_MODE" } } },
       { name: "TEAM_REGISTRY", valueFrom: { configMapKeyRef: { name: "team", key: "registry" } } },
+      { name: "REGISTRY", valueFrom: { configMapKeyRef: { name: "build-env", key: "REGISTRY" } } },
     ],
-    envFrom: [{ configMapRef: { name: "build-env" } }],
   });
   assert.ok(!JSON.stringify(converged.harnessEnv).includes("BUILD_MODE"), "sandbox.env is in the Harness's tier");
   assert.ok(!JSON.stringify(converged.sandboxEnv).includes("TEAM_ZONE"), "harness.env is in the Sandbox's tier");

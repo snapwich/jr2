@@ -72,6 +72,8 @@ import {
   SANDBOX_ENV_SECRET,
   containerEnvLiterals,
   containerEnvOf,
+  envFromSkipped,
+  type EnvFromKeys,
   INSTANCE_HARNESS_HELD_POD,
   ORCHESTRATOR_PORT,
   imageContextDigest,
@@ -283,6 +285,14 @@ export async function up(args: string[], io: Io): Promise<number> {
   const config = (await loadConfig(root)) ?? {};
   const name = config.name ?? basename(root);
   const namespace = (values.namespace as string | undefined) ?? name;
+  // The operator's namespace holds the capability key and the operator's own objects (ADR-0051, ADR-0085): an Instance
+  // there would put its pods, and its user's env, beside them.
+  if (namespace === OPERATOR_NAMESPACE) {
+    throw new Error(
+      `the namespace ${OPERATOR_NAMESPACE} is the operator's, and no Instance converges there — give the Instance ` +
+        "another name, or pass -n <namespace>",
+    );
+  }
   const kube = io.kubeAdmin ?? kubectlAdmin;
   const context = (values.context as string | undefined) ?? (await kube.context());
   if (!context) {
@@ -1052,10 +1062,12 @@ export async function up(args: string[], io: Io): Promise<number> {
   const gitClone = carried.composesSandbox ? gitCloneSecretsOf(config.git?.credentials ?? [], (n) => io.env[n]) : [];
   for (const s of gitClone) activity(io, `git.credentials "${s.match}": clone Secret ${s.name}`);
 
-  // Preflight referenced-but-unmanaged Secrets: turn the CreateContainerConfigError hang into an
+  // Preflight referenced-but-unmanaged Secrets and ConfigMaps: turn the CreateContainerConfigError hang into an
   // immediate, named error (ADR-0019). Sealed/External Secrets ride this seam untouched. The read
-  // keeps each one's key NAMES (never a value), which the held-secret rules check for a model key.
-  // `harness.envFrom` and `sandbox.envFrom` alike: each tier's keys take its own name rules (`heldSecretsOf`).
+  // keeps each one's key NAMES (never a value), which the held-secret rules check for a model key and a name of
+  // jr2's. `harness.envFrom` and `sandbox.envFrom` alike: each tier's keys take its own name rules (`heldSecretsOf`),
+  // and each key becomes an entry of its own in each container (`containerEnvOf`), so a source that cannot be read
+  // fails here, whatever its kind: its keys are not known, and no check could see them.
   const envFromKeys = new Map<string, string[]>();
   for (const [tier, ref] of [
     ...(config.harness?.envFrom ?? []).map((r) => ["harness", r] as const),
@@ -1071,13 +1083,23 @@ export async function up(args: string[], io: Io): Promise<number> {
       namespace,
       ...ctx,
     });
-    if (!found && kind === "secret") {
+    if (!found) {
       throw new Error(
-        `${tier}.envFrom references Secret "${refName}", which does not exist in namespace "${namespace}" — ` +
-          `create it first: kubectl -n ${namespace} create secret generic ${refName} --from-literal=KEY=...`,
+        kind === "secret"
+          ? `${tier}.envFrom references Secret "${refName}", which does not exist in namespace "${namespace}" — ` +
+              `create it first: kubectl -n ${namespace} create secret generic ${refName} --from-literal=KEY=...`
+          : `${tier}.envFrom references ConfigMap "${refName}", which does not exist in namespace "${namespace}" — ` +
+              `create it first: kubectl -n ${namespace} create configmap ${refName} --from-literal=KEY=...`,
       );
     }
-    envFromKeys.set(`${kind}/${refName}`, Object.keys(found?.data ?? {}));
+    envFromKeys.set(`${kind}/${refName}`, Object.keys(found.data ?? {}));
+    for (const key of envFromSkipped(ref, envFromKeys)) {
+      activity(
+        io,
+        `warning: ${tier}.envFrom: the key "${key}" of ${kind === "secret" ? "Secret" : "ConfigMap"} "${refName}" ` +
+          "is not a variable name with its prefix, and no container gets it",
+      );
+    }
   }
 
   // --- private-CA bundle (ADR-0020): read HERE, host-side — the in-cluster config eval never
@@ -1233,6 +1255,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       placements,
       heldManifest: held.manifest,
       heldValues: held.values,
+      envFromKeys,
       kit: {
         harness: refs.harness,
         proxy: refs.proxy,
@@ -1350,6 +1373,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     images: { harness: refs.harness, proxy: refs.proxy },
     config,
     heldValues: held.values,
+    envFromKeys,
     harnessJson: harnessConfigJson(config.harness, config.mcp),
     ...(trustData !== undefined
       ? { trust: (JSON.parse(trustData) as { data: { "ca.crt": string; "roots.crt": string } }).data }
@@ -1839,7 +1863,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       keys: custodianKeys,
       proxy: { held: part.held, targets: part.targets, harnessHeld: part.harnessHeld },
       harnessJson,
-      harnessEnv: containerEnvOf(config.harness, HARNESS_ENV_SECRET),
+      harnessEnv: containerEnvOf("harness", config.harness, HARNESS_ENV_SECRET, envFromKeys),
       ...(effectorPlan !== undefined
         ? {
             effector: effectorPlan,
@@ -3099,6 +3123,8 @@ async function preflightProviders(
     config: JR2Config;
     /** The literal values of the Held secrets, by name (`resolveHeld`). */
     heldValues: Readonly<Record<string, string>>;
+    /** The key names of each `envFrom` source (`containerEnvOf`). */
+    envFromKeys: EnvFromKeys;
     /** The Instance's harness config (`harnessConfigJson`). */
     harnessJson: string;
     /** The trust ConfigMap's data (`trustObject`), when there is a `caBundle` (ADR-0020). */
@@ -3206,7 +3232,7 @@ async function preflightProviders(
       proxy: { held, targets: part.targets, harnessHeld: part.harnessHeld },
       literals: part.secret?.data ?? {},
       harnessJson: opts.harnessJson,
-      harnessEnv: containerEnvOf(opts.config.harness, checkHarnessEnvSecret(object)),
+      harnessEnv: containerEnvOf("harness", opts.config.harness, checkHarnessEnvSecret(object), opts.envFromKeys),
       containerEnvLiterals: containerEnvLiterals(opts.config.harness),
       ...(opts.trust !== undefined ? { trust: opts.trust } : {}),
       clusterCidrs: opts.clusterCidrs,

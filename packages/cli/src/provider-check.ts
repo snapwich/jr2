@@ -19,7 +19,7 @@
 // Custodian's policies give them. It lands where an ordinary pod lands (ADR-0052), with the priority class of the
 // control tier (ADR-0060), and it meets the Pod Security level `restricted`.
 
-import { HARNESS_CONFIG_KEY, type ContainerEnvEntry, type ContainerEnvFromEntry } from "@jr2/orchestrator/internal";
+import { HARNESS_CONFIG_KEY, type ContainerEnvEntry } from "@jr2/orchestrator/internal";
 import type { HeldFact, ProxyTarget } from "./converged.ts";
 import { KIT_POD_SIZES, LABEL_INSTANCE, PREFLIGHT_MCP_ARG } from "./deploy.ts";
 import {
@@ -101,8 +101,9 @@ export function checkPodObjects(opts: {
   literals: Record<string, string>;
   /** The Instance's harness config (`harnessConfigJson`): names, never a value. */
   harnessJson: string;
-  /** `harness.env` and `harness.envFrom` (`containerEnvOf`), a literal as a key of {@link checkHarnessEnvSecret}. */
-  harnessEnv: { env: ContainerEnvEntry[]; envFrom: ContainerEnvFromEntry[] };
+  /** `harness.env` and each key of `harness.envFrom` as an entry of its own (`containerEnvOf`), a literal as a key of
+   * {@link checkHarnessEnvSecret}. */
+  harnessEnv: ContainerEnvEntry[];
   /** The literal values of `harness.env`, by name (`containerEnvLiterals`). */
   containerEnvLiterals: Record<string, string>;
   /** The roots and the user's `caBundle` (`trustObject`'s data), when there is a `caBundle`. */
@@ -172,15 +173,14 @@ export function checkPodObjects(opts: {
     // `harness.env` first, then the harness config, the names of the Held secrets whose Stand-ins it holds, and
     // `proxy`'s loopback. Then each Stand-in by its name, where pi reads a provider's key: the Harness in a Custodian
     // puts it there in its own process, and the check has no step of its own to do so. A Stand-in is no secret
-    // (ADR-0059). A name of jr2's comes after the user's, and an `env` entry wins over an `envFrom` key (ADR-0076).
+    // (ADR-0059). A name of jr2's comes after the user's (ADR-0076), and the container has no `envFrom`.
     env: [
-      ...opts.harnessEnv.env,
+      ...opts.harnessEnv,
       { name: "JR2_HARNESS_JSON", valueFrom: { configMapKeyRef: { name: o, key: HARNESS_CONFIG_KEY } } },
       { name: "JR2_HELD_SECRETS", value: opts.proxy.harnessHeld.join(",") },
       { name: "JR2_PROXY_LOOPBACK", value: `http://${PROXY_LOOPBACK}` },
       ...opts.proxy.harnessHeld.map((name) => ({ name, value: standInOf(name) })),
     ],
-    ...(opts.harnessEnv.envFrom.length ? { envFrom: opts.harnessEnv.envFrom } : {}),
     volumeMounts: [{ name: "check-tmp", mountPath: "/tmp" }],
     resources: {
       requests: { ...KIT_POD_SIZES.checkContainer.requests },

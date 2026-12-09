@@ -253,9 +253,11 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
   [`workspace()`](../reference/authoring-surface/workspace.md) names must exist:
   ``error: the Sandbox Image context <folder> cannot be read (<code>) — a `workspace()` names its image with `import.meta.resolve("./<dir>")`, so that directory must exist beside the Machine's own module (ADR-0037/0049).``
   See [Add tools to the Sandbox](add-tools-to-the-sandbox.md).
-- Each Secret that [`harness.envFrom`](../reference/config.md#harness-envfrom) or
+- Each Secret and each ConfigMap that [`harness.envFrom`](../reference/config.md#harness-envfrom) or
   [`sandbox.envFrom`](../reference/config.md#sandbox-envfrom) names must exist. `<tier>` is `harness` or `sandbox`:
-  `error: <tier>.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`
+  `error: <tier>.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`,
+  or for a ConfigMap:
+  `error: <tier>.envFrom references ConfigMap "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create configmap <name> --from-literal=KEY=...`
 - Each [`secrets`](../reference/config.md#secrets) entry that a pod or an Effect uses needs one value. A variable that
   is not set in `.env` gives no value:
   `error: secrets[<i>] needs exactly one of value or valueFrom — <NAME> has neither, which is what an unset .env variable reads as: set <NAME> in .env, or reference a Secret with valueFrom: { secretKeyRef: { name, key } } (ADR-0059)`.

@@ -23,6 +23,7 @@ import {
   HARNESS_ENV_SECRET,
   SANDBOX_ENV_SECRET,
   containerEnvOf,
+  gitCredentialSecrets,
   heldSecretsSecret,
   isStdioServer,
   matchCredential,
@@ -35,7 +36,7 @@ import {
   type EgressEntry as ConfigEgressEntry,
   type EgressItem,
   type ContainerEnvEntry,
-  type ContainerEnvFromEntry,
+  type EnvFromKeys,
   type HeldManifest,
   type JR2Config,
   type PlacementWalk,
@@ -131,15 +132,17 @@ export type Converged = {
   placement: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
   priorityClass: string;
   trust?: string;
-  gitCredentials?: Array<{ match: string; push?: string }>;
+  gitCredentials?: Array<{ match: string; push?: string; secrets?: string[] }>;
   clusterCidrs: string[];
   harnessConfig?: Record<string, unknown>;
-  /** `harness.env` and `harness.envFrom` (`containerEnvOf`), for the `harness` container of each
-   * Custodian alone (ADR-0059, ADR-0076). A literal value is a key of `jr2-harness-env`, never here. */
-  harnessEnv?: { env?: ContainerEnvEntry[]; envFrom?: ContainerEnvFromEntry[] };
-  /** `sandbox.env` and `sandbox.envFrom` (`containerEnvOf`), for the `sandbox` container of each
-   * Sandbox alone (ADR-0059, ADR-0076). A literal value is a key of `jr2-sandbox-env`, never here. */
-  sandboxEnv?: { env?: ContainerEnvEntry[]; envFrom?: ContainerEnvFromEntry[] };
+  /** `harness.env` and each key of `harness.envFrom` as an entry of its own (`containerEnvOf`), for the
+   * `harness` container of each Custodian alone (ADR-0059, ADR-0076). A literal value is a key of
+   * `jr2-harness-env`, never here. No `envFrom`: a key added to a source after `jr2 up` reaches no pod. */
+  harnessEnv?: { env: ContainerEnvEntry[] };
+  /** `sandbox.env` and each key of `sandbox.envFrom` as an entry of its own (`containerEnvOf`), for the
+   * `sandbox` container of each Sandbox alone (ADR-0059, ADR-0076). A literal value is a key of
+   * `jr2-sandbox-env`, never here. */
+  sandboxEnv?: { env: ContainerEnvEntry[] };
   workspaces: Record<string, WorkspaceFacts>;
 };
 
@@ -193,6 +196,9 @@ export type ConvergedInput = {
   /** The Held secrets, normalized (`heldSecretsOf`): each one's binding, and the literal values by name. */
   heldManifest: HeldManifest;
   heldValues: Readonly<Record<string, string>>;
+  /** The key names of each `envFrom` source of `harness.envFrom` and `sandbox.envFrom`, as `jr2 up` read
+   * them (`containerEnvOf`). */
+  envFromKeys: EnvFromKeys;
   kit: {
     harness: string;
     proxy: string;
@@ -478,8 +484,8 @@ export function heldPartOf(
  */
 export function convergedOf(input: ConvergedInput): { converged: Converged; secrets: ContainerSecret[] } {
   const { config } = input;
-  const harnessEnv = containerEnvOf(config.harness, HARNESS_ENV_SECRET);
-  const sandboxEnv = containerEnvOf(config.sandbox, SANDBOX_ENV_SECRET);
+  const harnessEnv = containerEnvOf("harness", config.harness, HARNESS_ENV_SECRET, input.envFromKeys);
+  const sandboxEnv = containerEnvOf("sandbox", config.sandbox, SANDBOX_ENV_SECRET, input.envFromKeys);
   const workspaces: Record<string, WorkspaceFacts> = {};
   const secrets: ContainerSecret[] = [];
   const credentials = config.git?.credentials ?? [];
@@ -664,27 +670,15 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
           gitCredentials: credentials.map((c) => ({
             match: c.match,
             ...(input.pushSecrets.get(c.match) !== undefined ? { push: input.pushSecrets.get(c.match)! } : {}),
+            // The user's Secrets that the entry names: the operator refuses each one in each tier of the env too.
+            ...(gitCredentialSecrets(c).length ? { secrets: gitCredentialSecrets(c) } : {}),
           })),
         }
       : {}),
     clusterCidrs: [...input.clusterCidrs],
     ...(input.harnessConfig !== undefined ? { harnessConfig: input.harnessConfig } : {}),
-    ...(harnessEnv.env.length || harnessEnv.envFrom.length
-      ? {
-          harnessEnv: {
-            ...(harnessEnv.env.length ? { env: harnessEnv.env } : {}),
-            ...(harnessEnv.envFrom.length ? { envFrom: harnessEnv.envFrom } : {}),
-          },
-        }
-      : {}),
-    ...(sandboxEnv.env.length || sandboxEnv.envFrom.length
-      ? {
-          sandboxEnv: {
-            ...(sandboxEnv.env.length ? { env: sandboxEnv.env } : {}),
-            ...(sandboxEnv.envFrom.length ? { envFrom: sandboxEnv.envFrom } : {}),
-          },
-        }
-      : {}),
+    ...(harnessEnv.length ? { harnessEnv: { env: harnessEnv } } : {}),
+    ...(sandboxEnv.length ? { sandboxEnv: { env: sandboxEnv } } : {}),
     workspaces,
   };
   return { converged, secrets };

@@ -463,9 +463,9 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 	harness := corev1.Container{
 		Name:  "harness",
 		Image: in.C.Kit.Harness.Image,
-		Env:   harnessEnv(in, shareCPU, shareMem),
-		// `harness.envFrom` (ADR-0059, ADR-0076): each `env` entry wins over a key of the same name.
-		EnvFrom: in.C.HarnessEnv.EnvFrom,
+		// No `envFrom`: `jr2 up` writes each key of `harness.envFrom` as an entry of
+		// `harnessEnv` (UserEnv), so that a key added to the source later reaches no container.
+		Env: harnessEnv(in, shareCPU, shareMem),
 		Ports: []corev1.ContainerPort{
 			tcp("guest-harness", PortGuestHarness), tcp("orch-harness", PortOrchHarness), tcp("harness-keys", PortHarnessKeys),
 		},
@@ -935,8 +935,9 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	if floor := resource.MustParse("64Mi"); shm.Cmp(floor) < 0 {
 		shm = floor
 	}
-	// First the Instance's `sandbox.env` (ADR-0059, ADR-0076), then jr2's own, so a name of both is
-	// jr2's; `sandbox.envFrom` is the container's envFrom, below each `env` entry.
+	// First the Instance's `sandbox.env` and the keys of `sandbox.envFrom`, each an entry of its own
+	// (UserEnv, ADR-0059, ADR-0076), then jr2's own, so a name of both is jr2's. No `envFrom`: a key
+	// added to the source after `jr2 up` reaches no container.
 	env := append([]corev1.EnvVar{}, in.C.SandboxEnv.Env...)
 	env = append(env, []corev1.EnvVar{
 		{Name: EnvGuestHarness, Value: net.JoinHostPort(k.Address, strconv.Itoa(PortGuestHarness))},
@@ -974,8 +975,6 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		Image:   in.F.Image,
 		Command: []string{GuestBinary},
 		Env:     env,
-		// `sandbox.envFrom` (ADR-0059, ADR-0076): each `env` entry wins over a key of the same name.
-		EnvFrom: in.C.SandboxEnv.EnvFrom,
 		Resources: corev1.ResourceRequirements{
 			// The Size reserved whole: request = limit (ADR-0060), and the disk of /work.
 			Requests: corev1.ResourceList{corev1.ResourceCPU: shareCPU, corev1.ResourceMemory: shareMem,

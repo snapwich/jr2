@@ -38,7 +38,7 @@
   "gitCredentials": [
     { "match": "github.com/acme/", "push": "jr2-git-push-acme" },
     { "match": "github.com/acme/app", "push": "jr2-git-push-acme-app" },
-    { "match": "gitlab.example.com/" }
+    { "match": "gitlab.example.com/", "secrets": ["gitlab-deploy-key"] }
   ],
   "clusterCidrs": ["10.244.0.0/16", "10.96.0.0/16"],
   "harnessConfig": {
@@ -49,15 +49,15 @@
   "harnessEnv": {
     "env": [
       { "name": "TEAM_REGION", "valueFrom": { "secretKeyRef": { "name": "jr2-harness-env", "key": "TEAM_REGION" } } },
-      { "name": "TEAM_ZONE", "valueFrom": { "configMapKeyRef": { "name": "team", "key": "zone" } } }
-    ],
-    "envFrom": [{ "secretRef": { "name": "team-env" } }]
+      { "name": "TEAM_ZONE", "valueFrom": { "configMapKeyRef": { "name": "team", "key": "zone" } } },
+      { "name": "REGION", "valueFrom": { "secretKeyRef": { "name": "team-env", "key": "REGION" } } }
+    ]
   },
   "sandboxEnv": {
     "env": [
-      { "name": "BUILD_MODE", "valueFrom": { "secretKeyRef": { "name": "jr2-sandbox-env", "key": "BUILD_MODE" } } }
-    ],
-    "envFrom": [{ "configMapRef": { "name": "build-env" } }]
+      { "name": "BUILD_MODE", "valueFrom": { "secretKeyRef": { "name": "jr2-sandbox-env", "key": "BUILD_MODE" } } },
+      { "name": "REGISTRY", "valueFrom": { "configMapKeyRef": { "name": "build-env", "key": "REGISTRY" } } }
+    ]
   },
   "workspaces": {
     "ticket/coder": {
