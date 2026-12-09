@@ -102,3 +102,51 @@ func TestTheGuestAgentIsNotDumpable(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0009, ADR-0058: `jr2-guest relay` is not dumpable either. It runs in the Sandbox beside the
+// Agent's processes and carries a person's connection, so a process of the same uid must not read
+// or write its fds.
+func TestTheRelayIsNotDumpable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root holds CAP_SYS_PTRACE, which passes over PR_SET_DUMPABLE 0")
+	}
+	bin := guestBinary(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			accepted <- c
+		}
+	}()
+	relay := exec.Command(bin, "relay", ln.Addr().String())
+	relay.Env = []string{}
+	// The relay's stdin stays open, so the relay runs until the test ends it.
+	stdin, err := relay.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = relay.Process.Kill(); _ = relay.Wait() })
+	select {
+	case c := <-accepted:
+		defer func() { _ = c.Close() }()
+	case <-time.After(20 * time.Second):
+		t.Fatal("the relay never connected")
+	}
+	proc := "/proc/" + strconv.Itoa(relay.Process.Pid)
+	if f, err := os.Open(proc + "/mem"); err == nil {
+		_ = f.Close()
+		t.Fatal("a process of the same uid opened the relay's /proc/<pid>/mem")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("open %s/mem: %v, want a refusal", proc, err)
+	}
+	if _, err := os.Readlink(proc + "/fd/0"); err == nil || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("readlink %s/fd/0: %v, want a refusal", proc, err)
+	}
+}
