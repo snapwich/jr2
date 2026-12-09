@@ -625,6 +625,33 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(w.Status.Lost.Message).To(Equal("The node was low on resource: ephemeral-storage."))
 	})
 
+	It("takes the words of the kubelet's Evicted Event of the pod alone", func() {
+		const name = "ws-evicted-other"
+		ready(name)
+		sp := endedInPlace(name, clock)
+		for i, forged := range []func(ev *corev1.Event){
+			func(ev *corev1.Event) { ev.InvolvedObject.Kind = "Workspace" },
+			func(ev *corev1.Event) { ev.InvolvedObject.Name = "another-pod" },
+			func(ev *corev1.Event) { ev.Source.Component = "jr2-orchestrator" },
+		} {
+			ev := &corev1.Event{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s.other-%d", sp.Name, i), Namespace: ns},
+				InvolvedObject: corev1.ObjectReference{
+					Kind: "Pod", Namespace: ns, Name: sp.Name, UID: sp.UID, APIVersion: "v1",
+				},
+				Reason: "Evicted", Message: "words that are not the kubelet's", Type: corev1.EventTypeWarning,
+				Source: corev1.EventSource{Component: "kubelet"},
+			}
+			forged(ev)
+			Expect(k8sClient.Create(ctx, ev)).To(Succeed())
+		}
+		clock = clock.Add(EvictedEventWait + time.Second)
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Reason).To(Equal("PodSucceeded"))
+		Expect(w.Status.Lost.Message).NotTo(ContainSubstring("not the kubelet's"))
+	})
+
 	It("judges a pod that ended with no reason of its own and no Evicted Event Lost by its phase, after the bound", func() {
 		const name = "ws-ended-no-event"
 		ready(name)
