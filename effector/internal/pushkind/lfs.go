@@ -305,7 +305,8 @@ func (c *call) lfsEndpoint(ctx context.Context) (string, error) {
 		if c.spec.Base == "" {
 			return "", nil
 		}
-		return "", fmt.Errorf("the LFS server could not be read: the push could not fetch the Binding's base %q from the Instance's Repo cache or from the remote", c.spec.Base)
+		return "", fmt.Errorf("the LFS server could not be read: the push could not fetch the Binding's base %q "+
+			"from the Instance's Repo cache or from the remote", c.spec.Base)
 	}
 	blob := commit + ":.lfsconfig"
 	if _, err := c.repo.Line(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", blob); err != nil {
