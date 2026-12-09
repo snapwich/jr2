@@ -1123,8 +1123,9 @@ export type RunHostOptions = {
   orchestratorName?: string;
   /** How a Harness in a Custodian is dialed, with mutual TLS (ADR-0058) — `startInstance` closes
    * `placementKey` and the Harness keys' seam over the signing key. Handed to every run's binding,
-   * and to the echo pusher below. Absent, or undefined for a placement, the plain path. */
-  harnessPinned?: (placement: string) => HarnessPinned | undefined;
+   * and to the echo pusher below. Absent, the plain path. Given, it throws for a name that is no
+   * placement: a host with Harness keys never dials the plain path. */
+  harnessPinned?: (placement: string) => HarnessPinned;
   /** Where an Effector placement is, and its key (ADR-0068) — `startInstance` derives both, the key
    * from the signing key. Handed to every run's binding; absent, an http Effect faults pointedly. */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
@@ -1395,7 +1396,7 @@ export class RunHost {
   private readonly sandbox?: SandboxPort;
   private readonly instanceHarness?: string;
   private readonly orchestratorName?: string;
-  private readonly harnessPinned?: (placement: string) => HarnessPinned | undefined;
+  private readonly harnessPinned?: (placement: string) => HarnessPinned;
   private readonly effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
   private readonly commandPods?: CommandPods;
   private readonly unrunnableChart?: (name: string) => string | undefined;

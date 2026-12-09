@@ -1770,7 +1770,10 @@ test("the live set goes on the Instance Harness's mutual TLS when the host has a
   const host = new RunHost({
     store: await mkStore(),
     instanceHarness: "http://harness.invalid",
-    harnessPinned: (placement) => (placement === "jr2-instance-harness" ? pinned : undefined),
+    harnessPinned: (placement) => {
+      if (placement !== "jr2-instance-harness") throw new Error(`no placement ${placement}`);
+      return pinned;
+    },
     liveSet: (_endpoint, p) => {
       given.push({ pinned: p });
       return async () => ({ freed: 0 });

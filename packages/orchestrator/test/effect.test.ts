@@ -165,7 +165,10 @@ test("a command goes on its Workspace Harness's mutual TLS when the host has a p
   const pinned = { own: placementKey(Buffer.alloc(32, 1), "ws-1"), harnessKey: "" };
   const host = new RunHost({
     store: await mkStore(),
-    harnessPinned: (placement) => (placement === "ws-1" ? pinned : undefined),
+    harnessPinned: (placement) => {
+      if (placement !== "ws-1") throw new Error(`no placement ${placement}`);
+      return pinned;
+    },
   });
   host.register(defOf(factory));
   const { runId } = await host.start("fx");
@@ -173,6 +176,23 @@ test("a command goes on its Workspace Harness's mutual TLS when the host has a p
   await waitFor(() => fake.starts.length === 1);
   assert.equal(given.length, 1);
   assert.equal(given[0]!.pinned, pinned, "the exec port is given the placement's pinned config");
+  await host.stop(runId);
+});
+
+test("a seam that cannot resolve the placement fails the Effect before any call leaves (ADR-0058)", async () => {
+  const fake = new FakeHarnessExec();
+  const host = new RunHost({
+    store: await mkStore(),
+    harnessPinned: (placement) => {
+      throw new Error(`no mutual TLS for ${placement}`);
+    },
+  });
+  host.register(defOf(fake.factory));
+  const { runId } = await host.start("fx");
+  host.sendToGate(runId, "start", { type: "go", filter: "unit" });
+  await waitFor(() => host.status(runId)?.value === "faulted");
+  assert.match((host.status(runId)?.context as Ctx).fault!, /no mutual TLS for ws-1/);
+  assert.equal(fake.starts.length, 0, "nothing was started on the plain path");
   await host.stop(runId);
 });
 

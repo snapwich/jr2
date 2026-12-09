@@ -67,7 +67,7 @@ import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush } from "./harness-client.ts";
-import { harnessWireOf } from "./harness-transport.ts";
+import { harnessWireOf, type HarnessPinned } from "./harness-transport.ts";
 import { createApp } from "./http.ts";
 import { RunHost } from "./run-host.ts";
 import type { RunRecord, WorkflowDef } from "./run-host.ts";
@@ -370,22 +370,8 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     sandbox: opts.sandbox,
     instanceHarness: opts.instanceHarness,
     ...(opts.orchestratorName !== undefined ? { orchestratorName: opts.orchestratorName } : {}),
-    // A Harness in a Custodian is dialed with mutual TLS (ADR-0058): the placement's derived key,
-    // and the Harness's key that the seam gives. The registration records the Instance Harness's
-    // Service name for `instance`.
-    ...(opts.harnessKeys
-      ? {
-          harnessPinned: (recorded: string) => {
-            const placement = recorded === INSTANCE_HARNESS_SERVICE ? INSTANCE_PLACEMENT : recorded;
-            if (!isPlacement(placement)) return undefined;
-            const keys = opts.harnessKeys!;
-            return {
-              own: placementKey(signingKey, placement),
-              harnessKey: async () => (await keys(placement)) ?? "",
-            };
-          },
-        }
-      : {}),
+    // A Harness in a Custodian is dialed with mutual TLS (ADR-0058).
+    ...(opts.harnessKeys ? { harnessPinned: pinnedHarnesses(signingKey, opts.harnessKeys) } : {}),
     // The Effectors (ADR-0068), each on the mutual TLS with the placement's derived key (ADR-0058):
     // the Instance Effector in the Instance Custodian, with the key that `jr2 up` gives; the Effector of a
     // Sandbox's Custodian at the address and with the key that the status of its Workspace object
@@ -830,6 +816,29 @@ function instanceEffectorOf(
     address: opts.instanceEffector,
     ...(opts.effectorConnect ? { connect: opts.effectorConnect } : {}),
   });
+}
+
+/**
+ * The seam that dials a Harness in a Custodian with mutual TLS (ADR-0058): for the name that a
+ * registration records, the placement's derived key and the Harness's key that `harnessKeys`
+ * gives. The registration records the Instance Harness's Service name for `instance`. A name that
+ * is no placement throws: a host with Harness keys dials no Harness on the plain path, which has
+ * no credential.
+ */
+export function pinnedHarnesses(signingKey: Buffer, harnessKeys: HarnessKeys): (recorded: string) => HarnessPinned {
+  return (recorded) => {
+    const placement = recorded === INSTANCE_HARNESS_SERVICE ? INSTANCE_PLACEMENT : recorded;
+    if (!isPlacement(placement)) {
+      throw new Error(
+        `the Harness of ${JSON.stringify(recorded)} has no mutual TLS: it is not a placement's name, ` +
+          "and this Instance dials no Harness on the plain path (ADR-0058)",
+      );
+    }
+    return {
+      own: placementKey(signingKey, placement),
+      harnessKey: async () => (await harnessKeys(placement)) ?? "",
+    };
+  };
 }
 
 /**

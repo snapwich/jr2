@@ -758,6 +758,17 @@ export function agentActorWith(
     const ambient = ambientHandlesFor(self);
     let endpoint: string;
     let sandbox: string | undefined;
+    // A host with Harness keys dials each Harness on the mutual TLS of the placement that hosts the
+    // Turn (ADR-0058). An address or a placement that the Frame names is not one the host resolved:
+    // refused, so that no Turn goes to a Harness on the plain path or under another pod's key.
+    if (binding.harnessPinned && (input.endpoint !== undefined || input.sandbox !== undefined)) {
+      throw new Error(
+        `turn ${instanceId}: agent "${input.agentName}" names its own Harness ` +
+          `(${input.endpoint !== undefined ? `endpoint ${JSON.stringify(input.endpoint)}` : `sandbox ${JSON.stringify(input.sandbox)}`}): ` +
+          "this Instance dials each Harness on the mutual TLS of the placement that it resolves (ADR-0058), " +
+          "so a Turn takes its Harness from its definition or its enclosing workspace()",
+      );
+    }
     if (input.endpoint) {
       endpoint = input.endpoint;
       sandbox = input.sandbox;
@@ -877,6 +888,7 @@ export function agentActorWith(
 
     // A Harness in a Custodian is dialed with mutual TLS (ADR-0058), keyed by the SAME name that the
     // registration records as its delivery scope: the pod that hosts this Turn.
+    // With the seam, `sandbox` is always set here: the explicit path is refused above.
     const client = portFactory(endpoint, sandbox === undefined ? undefined : binding.harnessPinned?.(sandbox));
     // When this Turn started: a memory kill that ended the Harness before it is not this Turn's
     // (ADR-0061). Undefined from a backend that cannot see the container — and never throws:
