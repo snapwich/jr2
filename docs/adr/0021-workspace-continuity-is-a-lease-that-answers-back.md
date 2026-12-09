@@ -54,12 +54,15 @@ end. And a restarted Harness answered a `continue` with no memory of the convers
   (the pod is gone), `PodReplaced` (another UID under the name), `PodTerminating` (a `deletionTimestamp`), and
   `PodFailed` or `PodSucceeded` (the phase). A pod that the kubelet evicts can end with no reason of its own: on
   Kubernetes 1.36, when each of its containers exits 0 on SIGTERM, it ends `Succeeded` with no reason and no message. So
-  for a pod that ended in place with none, the operator reads the kubelet's `Evicted` Event of that pod, by the pod's
-  UID, and the verdict has the Event's reason and message. The Event can come after the pod's phase, so the operator
-  waits for it until 10 seconds after the pod's last container ended, and reads again each 2 seconds at most. With no
-  Event in that time, the verdict has the phase's word, and its message says that no Event came. The `@kind` tier proves
-  the eviction on the Custodian pod, whose Harness has an `emptyDir` with a size limit; a Sandbox pod has no volume and
-  no limit on which the kubelet evicts, so no scenario evicts one. `Lost` is the last phase of an object: the operator
+  for a pod that ended in place with none, the operator reads the kubelet's `Evicted` Event of that pod, and the verdict
+  has the Event's reason and message. The operator takes only an Event that names the pod by kind, name and UID and
+  whose source or reporting controller is the kubelet: an Event of another object, or one that another component wrote,
+  gives no words to the verdict. RBAC on Events is the control here, because a principal that can create an Event in the
+  namespace can also write the kubelet as its source. The Event can come after the pod's phase, so the operator waits
+  for it until 10 seconds after the pod's last container ended, and reads again each 2 seconds at most. With no Event in
+  that time, the verdict has the phase's word, and its message says that no Event came. The `@kind` tier proves the
+  eviction on the Custodian pod, whose Harness has an `emptyDir` with a size limit; a Sandbox pod has no volume and no
+  limit on which the kubelet evicts, so no scenario evicts one. `Lost` is the last phase of an object: the operator
   never writes another after it. So `jr2 status` and the `jr2 workspace` verbs read the verdict from the cluster with no
   Orchestrator, and a pod lost while no Orchestrator runs has its verdict when the Orchestrator starts. agent-sandbox's
   own conditions on the CR (`Finished`, `PodTerminating`) are not the verdict. The operator's Pod watch selects by a

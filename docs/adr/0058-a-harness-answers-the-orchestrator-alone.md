@@ -109,7 +109,10 @@ each connection: the other side can verify the proof and cannot make it.
 - **The stub Harness checks nothing.** It is a host-side test fixture that is reached by an explicit `endpoint`, and a
   run on the stub path names no placement, so its wire is plain HTTP with no key. This is the second documented
   divergence from the normative model ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)).
-  Conformance tests inject the check, and `auth.test.ts` in `@jr2/harness` pins the routing of the gate.
+  Conformance tests inject the check, and `auth.test.ts` in `@jr2/harness` pins the routing of the gate. A host with
+  Harness keys, which each deployed Instance is, never takes the plain path. Its seam throws for a recorded name that is
+  not a placement, so the Turn, the Effect or the attach that asks for that Harness fails. It also refuses a Turn that
+  states its Turn Placement (`endpoint` or `sandbox`), because the host did not resolve that placement.
 - **The `@kind` tier proves both controls.** A Harness ends the connection of a pod that its NetworkPolicy admits and
   that proves no key of the Orchestrator's. A Sandbox gets no answer from the port of its own Custodian's Harness that
   the Orchestrator calls, from another Custodian or from the Instance Custodian: the Fence drops each of those

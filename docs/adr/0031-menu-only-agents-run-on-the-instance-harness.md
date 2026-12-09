@@ -186,9 +186,9 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
 
 ## Consequences
 
-- **The Agent's resolution grows one arm**: explicit `endpoint` (tests) → `workspace: "none"` → Instance Harness (dialed
-  at the Instance Custodian's stable name) → enclosing `workspace()`'s ambient handles → loud error naming the
-  definition's `workspace` value.
+- **The Agent's resolution grows one arm**: explicit `endpoint` (tests; a host with Harness keys refuses it, ADR-0058) →
+  `workspace: "none"` → Instance Harness (dialed at the Instance Custodian's stable name) → enclosing `workspace()`'s
+  ambient handles → loud error naming the definition's `workspace` value.
 - **A `"none"` conversation survives the Instance Custodian pod's restart**: the StatefulSet restores the endpoint and
   the volume restores the history. A Turn in flight at the restart settles `failed`; nothing is continued silently — a
   Turn whose state is busy is re-admitted with a prompt that says it was cut.

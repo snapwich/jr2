@@ -20,7 +20,8 @@ restore re-attaches to a Submission whose model is already fixed server-side and
 `workspace()`'s `running` state co-invokes a registrar actor that records its handles in a `WeakMap<ActorRef, Handles>`;
 `agentRun` walks `self._parent` to the nearest registered ancestor. Invoked-actor registration (not an entry action) is
 what makes this restore-safe: invoked actors restart on snapshot restore, entry actions do not. Not under a workspace →
-fail loudly, unless input carries an explicit `endpoint` (the dev-stub, workspace-less path). Body-facing workspace
+fail loudly, unless input carries an explicit `endpoint` (the dev-stub, workspace-less path), which a deployed Instance
+(one with Harness keys, [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)) refuses. Body-facing workspace
 handles are `{ repos }`: each is a Repo Slot's folder ([ADR-0012](0012-workspace-wrapper-machine.md)).
 
 **[ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)'s token scoping survives and
