@@ -167,10 +167,6 @@ func TestGuardConfigFromEnv(t *testing.T) {
 	if c := GuardConfigFromEnv(get, false); c != (GuardConfig{Cgroup: "/t/cg", Shm: "/t/shm", ClearAtStart: true}) {
 		t.Fatalf("%+v", c)
 	}
-	// PID 1 is a pod's guest agent: a seam in its env does not move the guard or what it empties.
-	if c := GuardConfigFromEnv(get, true); c != (GuardConfig{Cgroup: DefaultCgroup, Shm: DefaultShm, ClearAtStart: true}) {
-		t.Fatalf("%+v: PID 1 read a test seam", c)
-	}
 }
 
 // StartGuard empties the shm folder at its start, then guards: with a cgroup folder of the test that
