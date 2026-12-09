@@ -352,6 +352,9 @@ func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int 
 	defer s.stopStreams()
 	// A tied spawn ends with the channel, and is reaped before this returns.
 	defer s.endTied()
+	// A paused spawn is resumed at the end of the channel, so that its relay reads its output to the
+	// end and closes its fds. Paused, the relay would wait in EpollWait for ever.
+	defer s.resumeAll()
 	if opts.Attach != nil {
 		detach := opts.Attach(s.send)
 		defer detach()
@@ -924,6 +927,23 @@ func (s *spawner) relay(id string, p *proc, cmd *exec.Cmd, outR, errR *os.File) 
 			delete(s.procs, id)
 		}
 	})
+}
+
+// resumeAll resumes each paused spawn and wakes its relay. The serving loop has ended, so no frame
+// pauses a spawn again.
+func (s *spawner) resumeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.procs {
+		if !p.paused {
+			continue
+		}
+		p.paused = false
+		if p.ctl >= 0 {
+			// Under the lock, so the fd is not closed (and its number used again) during the call.
+			_, _ = syscall.Write(p.ctl, []byte{1})
+		}
+	}
 }
 
 // endTied kills the process group of each tied spawn whose process has not been reaped, and waits
