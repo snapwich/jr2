@@ -150,8 +150,8 @@ export const READY_GUARD = "jr2.ready";
  * The Chart briefing (ADR-0070): jr2's text on how a Chart runs, for whoever writes one. It is the
  * grammar's root description, so it rides `GET /workflows/<wrapper>/chart-schema` and a pick's tool
  * parameters; and the surface marks a pick whose parameter is a Chart with it, so the Harness says
- * it in the Turn part when that pick is Allowed (`AgentSurfaceView`). Each sentence is a fault a
- * measured planner made without it. It names no task and no pick.
+ * it in the Turn part when that pick is Allowed (`AgentSurfaceView`). It is one rule a line, and
+ * each rule is a fault a measured planner made without it. It names no task and no pick.
  */
 export const CHART_BRIEFING = chartBriefing();
 
@@ -163,41 +163,60 @@ export function chartBriefing(narrow?: Narrow): string {
   const lent = narrow?.lentAgents.length ? ` (${narrow.lentAgents.map((n) => `\`${n}\``).join(", ")})` : "";
   const mints = narrow !== undefined && narrow.models.length === 0;
   const gate = narrow?.gate
-    ? ' `src: "gate"` is the kit\'s Gate: the Chart waits there for an outside answer (a human, a webhook), ' +
-      'one of its `events` with `audience: "external"`, not an Agent\'s Turn.'
-    : "";
+    ? [
+        '`src: "gate"` is the kit\'s Gate: the Chart waits there for an outside answer (a human, a webhook), ' +
+          'one of its `events` with `audience: "external"`, not an Agent\'s Turn.',
+      ]
+    : [];
   const fail = narrow?.fail
-    ? ' `src: "fail"` with `input: { reason }` ends the run as a Failure: work that did not succeed, with ' +
-      `the reason for a person; an \`onError\` with the guard \`${FAILURE_GUARD}\` catches it. A final state means done.`
-    : "";
+    ? [
+        '`src: "fail"` with `input: { reason }` ends the run as a Failure: work that did not succeed, with ' +
+          `the reason for a person; an \`onError\` with the guard \`${FAILURE_GUARD}\` catches it. A final state means done.`,
+      ]
+    : [];
   // A declaration is names alone, so this says "a lent Effect that cuts".
   const cut =
     narrow === undefined || narrow.lendsEffects
-      ? ' In a Workspace with Repo Slots, work happens in a Worktree. A lent Effect that cuts one takes `input: { path: "/work/<slot>/<name>", ' +
-        'branch: "<branch>" }`: `<name>` is one folder name that you choose, and it is not the branch. The Open body sets the cut\'s `expect`, ' +
-        "so its input has no `expect`. Give its `onDone` two edges: the guard " +
-        `\`${READY_GUARD}\` on the one that goes on, and one with no guard for a refused cut. Then write that same literal path as \`cwd\` in an ` +
-        "Agent's `input` and as `worktree` in an Effect's `input`: each Turn and each Effect there must say where it works. " +
-        "The slot's folder `/work/<slot>` is not a Worktree."
-      : "";
+      ? [
+          "In a Workspace with Repo Slots, work happens in a Worktree. A lent Effect that cuts one takes " +
+            '`input: { path: "/work/<slot>/<name>", branch: "<branch>" }`: `<name>` is one folder name that you ' +
+            "choose, and it is not the branch. The Open body sets the cut's `expect`, so its input has no `expect`.",
+          `Give the cut's \`onDone\` two edges: the guard \`${READY_GUARD}\` on the one that goes on, and one with no ` +
+            "guard for a refused cut.",
+          "Then write that same literal path as `cwd` in an Agent's `input` and as `worktree` in an Effect's " +
+            "`input`: each Turn and each Effect there must say where it works. The slot's folder `/work/<slot>` is " +
+            "not a Worktree.",
+        ]
+      : [];
   const agents = mints
     ? `A state runs an Agent with \`invoke: { src, input: { prompt } }\`: \`src\` is a lent Agent's name${lent}. ` +
       "This Chart mints no Agent of its own: there is no `agents`."
     : `A state runs an Agent with \`invoke: { src, input: { prompt } }\`: \`src\` is a lent Agent's name${lent} or ` +
       "a key of `agents`; a lent Agent needs no entry in `agents`, which mints new ones.";
-  return (
-    `A Chart is a workflow written as data: states, the events its Agents pick${mints ? "" : ", and the Agents it mints"}. ` +
-    `${agents}${gate}${fail}${cut} An Agent's Turn ends only when it ` +
-    "picks one of the Chart's `events`: declare each pick in `events` with an `input` schema " +
-    '(`{ "type": "object", "properties": { "<field>": { "type": "string" } }, "required": ["<field>"] }`; a field not in ' +
-    "`required` may be absent), and " +
-    "handle it in the `on` of the invoking state or a state above it, with a `target`; `onDone` never fires for an " +
-    "Agent. A value is a reference: `{{input.<key>}}` (the Chart's input), `{{context.<path>}}`, or " +
-    "`{{event.<field>}}` on a transition for the pick it handles. Keep what a pick says with an action " +
-    '`{ "type": "set", "path": "<path>", "from": "{{event.<field>}}" }`, and read it back from ' +
-    '`context`. The Chart ends at a state of `type: "final"`, and its `output` is resolved from `context` then. ' +
-    "A cycle between states needs a guard on one of its edges."
-  );
+  // One rule a line: each is a fault a measured planner made without it (ADR-0070).
+  const rules = [
+    "Give `chart` as a JSON object, never as a string of JSON text.",
+    agents,
+    ...gate,
+    ...fail,
+    ...cut,
+    "An Agent's Turn ends only when it picks one of the Chart's `events`. Declare each pick in `events` with an " +
+      '`input` schema: `{ "type": "object", "properties": { "<field>": { "type": "string" } }, "required": ["<field>"] }`.',
+    "Put each field of a pick that the Chart reads in that event's `required`: a field not in `required` may be absent.",
+    "Handle each pick in the `on` of the invoking state or of a state above it, with a `target`. An Agent's state " +
+      "never ends by `onDone`: `onDone` never fires for an Agent.",
+    "A value is a reference: `{{input.<key>}}` (the Chart's input), `{{context.<path>}}`, or `{{event.<field>}}` " +
+      "on a transition for the pick it handles.",
+    'Keep what a pick says with an action `{ "type": "set", "path": "<path>", "from": "{{event.<field>}}" }`, and ' +
+      "read it back as `{{context.<path>}}`. A `path` has no `context.` prefix.",
+    'The Chart ends at a state of `type: "final"`. Its `output` is at the root of the Chart, beside `states`, and is ' +
+      "resolved from `context` then. A state has no `output`.",
+    "A cycle between states needs a guard on one of its edges.",
+  ];
+  return [
+    `A Chart is a workflow written as data: states, the events its Agents pick${mints ? "" : ", and the Agents it mints"}.`,
+    ...rules.map((rule) => `- ${rule}`),
+  ].join("\n");
 }
 
 /** A Turn's placement (ADR-0057's `AgentTurnPlacement`): never the Chart's to name. The Open body

@@ -1363,6 +1363,28 @@ test("a key that a narrowed grammar leaves out passes the tool's JSON Schema, an
   ]);
 });
 
+test("the Chart briefing is one rule a line, and states the mechanics the door refuses most (ADR-0070)", () => {
+  for (const text of [CHART_BRIEFING, chartBriefingOf(chartSchemaFor(agentOnly))!]) {
+    const [head, ...rules] = text.split("\n");
+    assert.match(head!, /^A Chart is a workflow written as data: /);
+    assert.ok(rules.length >= 9, text);
+    for (const rule of rules) assert.match(rule, /^- \S/);
+    assert.match(text, /\n- Give `chart` as a JSON object, never as a string of JSON text\.\n/);
+    assert.match(text, /An Agent's state never ends by `onDone`/);
+    assert.match(text, /Put each field of a pick that the Chart reads in that event's `required`/);
+    assert.match(text, /A `path` has no `context\.` prefix\./);
+    assert.match(text, /Its `output` is at the root of the Chart, beside `states`.*A state has no `output`\./);
+    // Each rule of the paragraph it replaced stays.
+    assert.match(
+      text,
+      /handle it|Handle each pick in the `on` of the invoking state or of a state above it, with a `target`/,
+    );
+    assert.match(text, /a field not in `required` may be absent/);
+    assert.match(text, /`\{\{event\.<field>\}\}` on a transition for the pick it handles/);
+    assert.match(text, /A cycle between states needs a guard on one of its edges\./);
+  }
+});
+
 test("the grammar's JSON Schema ids are jr2's own, so an author's id beside it never collides", () => {
   const withOwn = z.object({ chart: chartSchema, other: z.object({}).meta({ id: "ChartState" }) });
   const json = z.toJSONSchema(withOwn, { unrepresentable: "any" }) as { $defs: Record<string, unknown> };
