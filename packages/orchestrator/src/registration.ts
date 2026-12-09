@@ -632,12 +632,13 @@ export type RunBinding = {
   instanceHarness?: string;
   /**
    * How the Orchestrator dials the Harness of a placement in a Custodian (ADR-0058): the
-   * placement's derived key and the Harness's public key. Given for a placement, the Agent's wire
-   * goes over mutual TLS. Absent, or undefined for a placement, the plain path, with no credential
-   * (bare unit-test bindings, the stub Harness).
+   * placement's derived key and the Harness's public key. Given, every Harness wire goes over
+   * mutual TLS: it throws for a name that is no placement, and a Turn that names its own `endpoint`
+   * or `sandbox` is refused, so nothing falls back to the plain path. Absent, the plain path, with
+   * no credential (bare unit-test bindings, the stub Harness).
    * `placement` is the name the registration records (`jr2-instance-harness` for the Instance).
    */
-  harnessPinned?: (placement: string) => HarnessPinned | undefined;
+  harnessPinned?: (placement: string) => HarnessPinned;
   /**
    * Where an Effector placement is, and its mutual TLS (ADR-0068, ADR-0058): the Instance Effector's
    * replicas and the Effector of each Sandbox's Custodian, closed over by the host. An http

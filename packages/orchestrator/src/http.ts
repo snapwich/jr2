@@ -729,8 +729,9 @@ const VENDOR_FILES: Record<string, string> = {
 /** Vendor files, read once each — package contents only change with the package. */
 const vendorCache = new Map<string, Promise<Buffer>>();
 function readVendor(name: string): Promise<Buffer> | undefined {
-  const rel = VENDOR_FILES[name];
-  if (!rel) return undefined;
+  // Own keys alone: a name such as `constructor` or `__proto__` reads the prototype, which is no file.
+  if (!Object.hasOwn(VENDOR_FILES, name)) return undefined;
+  const rel = VENDOR_FILES[name]!;
   let body = vendorCache.get(name);
   if (!body) {
     const pkg = createRequire(import.meta.url).resolve("preact/package.json");

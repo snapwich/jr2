@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -922,5 +923,101 @@ func TestReadAndWriteRefuseAFileThatIsNotRegular(t *testing.T) {
 	h.send(map[string]any{"op": "write", "id": "new", "path": filepath.Join(dir, "new"), "data": data})
 	if f := h.next("new"); f["op"] != "ok" {
 		t.Fatalf("%v", f)
+	}
+}
+
+// openFds counts the fds of this process.
+func openFds(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
+}
+
+// session serves one channel in this process: it spawns `sh -c 'read go; echo hi'`, pauses the
+// spawn when pause is true, lets it write and end, and ends the channel. It gives when ServeWith
+// returned.
+func session(t *testing.T, pause bool) {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan int, 1)
+	go func() {
+		code := ServeWith(inR, outW, io.Discard, Options{})
+		// The channel's end, as a connection that closes: a later send of the spawner fails.
+		_ = outW.Close()
+		done <- code
+	}()
+	frames := make(chan map[string]any, 64)
+	go func() {
+		r := bufio.NewReader(outR)
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				close(frames)
+				return
+			}
+			var f map[string]any
+			_ = json.Unmarshal(line, &f)
+			select {
+			case frames <- f:
+			default:
+			}
+		}
+	}()
+	write := func(frame map[string]any) {
+		b, _ := json.Marshal(frame)
+		if _, err := inW.Write(append(b, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := spawnFrame("p", "sh", "-c", "read go; echo hi")
+	f["stdin"] = true
+	write(f)
+	if g := <-frames; g["op"] != "started" {
+		t.Fatalf("not started: %v", g)
+	}
+	if pause {
+		write(map[string]any{"op": "pause", "id": "p"})
+	}
+	write(map[string]any{"op": "stdin", "id": "p", "data": base64.StdEncoding.EncodeToString([]byte("go\n"))})
+	if !pause {
+		for g := range frames {
+			if g["op"] == "exit" {
+				break
+			}
+		}
+	}
+	_ = inW.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the channel did not end")
+	}
+}
+
+// The end of the channel resumes each paused spawn, so that its output is read to the end and its
+// relay ends: no fd and no goroutine of a paused spawn stays after a disconnect. Run it with -race.
+func TestTheEndOfTheChannelResumesAPausedSpawn(t *testing.T) {
+	// A first session that is not paused: the fds and goroutines that the runtime keeps after its
+	// first spawn are in the baseline.
+	session(t, false)
+	settle := func(fds, routines int) bool {
+		for range 1000 {
+			if openFds(t) <= fds && runtime.NumGoroutine() <= routines {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return false
+	}
+	time.Sleep(GraceAfterExit + 100*time.Millisecond)
+	fds, routines := openFds(t), runtime.NumGoroutine()
+	session(t, true)
+	if !settle(fds, routines) {
+		t.Fatalf("after the end of the channel: %d fds (was %d), %d goroutines (was %d)",
+			openFds(t), fds, runtime.NumGoroutine(), routines)
 	}
 }

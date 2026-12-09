@@ -120,7 +120,13 @@ func person(verb string, args []string) int {
 	case verb == "shell":
 		err = guest.Shell(args) // returns only on an error
 	case verb == "relay" && len(args) == 1:
-		err = guest.Relay(args[0], os.Stdin, os.Stdout)
+		// The relay runs in the Sandbox beside the Agent's processes, with a person's connection on
+		// its fds: not dumpable, as the guest agent is, so that no process of the same uid can read
+		// or write them (ADR-0058). The shell needs nothing: its exec makes the process dumpable
+		// again, and it is the person's shell in the Sandbox.
+		if err = guest.NotDumpable(); err == nil {
+			err = guest.Relay(args[0], os.Stdin, os.Stdout)
+		}
 	default:
 		err = fmt.Errorf("usage: jr2-guest, with no arguments (the guest agent; its config is the env %s, %s, "+
 			"%s, %s, %s and %s), jr2-guest shell [-- command [arg...]], or jr2-guest relay <host:port>",

@@ -161,7 +161,10 @@ test("a push's sync goes on its Workspace Harness's mutual TLS when the host has
   const host = new RunHost({
     store: await mkStore(),
     ...target,
-    harnessPinned: (placement) => (placement === "ws-1" ? pinned : undefined),
+    harnessPinned: (placement) => {
+      if (placement !== "ws-1") throw new Error(`no placement ${placement}`);
+      return pinned;
+    },
   });
   host.register({
     name: "fx",

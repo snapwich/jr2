@@ -295,19 +295,77 @@ test("the port is built with the mutual TLS of the placement the Turn resolved �
     { harnessPinned: pinnedFor },
     AMBIENT,
   );
-  const explicit = harness(new MockFlueClient(), { ...baseInput, sandbox: "stub-1" }, undefined, READ, {
-    harnessPinned: pinnedFor,
-  });
   await tick();
 
   // The key and the delivery scope are one name: the pod that hosts the Turn.
   assert.deepEqual(keysOf(none.pinneds), ["key-of:jr2-instance-harness"]);
   assert.deepEqual(keysOf(ambient.pinneds), ["key-of:ws-1"]);
-  assert.deepEqual(keysOf(explicit.pinneds), ["key-of:stub-1"]);
 });
 
-test("no placement name (the stub path) or no host seam → the plain path, never a guessed key", async () => {
-  const stub = harness(new MockFlueClient(), baseInput, undefined, READ, { harnessPinned: pinnedFor });
+test("with the host seam, a Turn that states its Turn Placement (endpoint or sandbox) is refused, never dialed (ADR-0058)", async () => {
+  const cases: Array<[string, AgentRunInput, AmbientHandles | undefined, RegExp]> = [
+    ["an endpoint and no sandbox", baseInput, undefined, /endpoint "http:\/\/sandbox-7/],
+    ["an endpoint and a sandbox", { ...baseInput, sandbox: "stub-1" }, undefined, /endpoint "http:\/\/sandbox-7/],
+    [
+      "a sandbox under a workspace()",
+      { ...baseInput, endpoint: undefined, sandbox: "ws-2" },
+      AMBIENT,
+      /sandbox "ws-2"/,
+    ],
+  ];
+  for (const [what, input, ambient, named] of cases) {
+    const rig = harness(new MockFlueClient(), input, undefined, READ, { harnessPinned: pinnedFor }, ambient);
+    await tick();
+    const errEvent = rig.received.find((e) => e.type.startsWith("xstate.error.actor")) as { error?: Error } | undefined;
+    assert.ok(errEvent, `${what}: the invoke errors at start`);
+    assert.match(String(errEvent?.error?.message), /states its Turn Placement/, what);
+    assert.match(String(errEvent?.error?.message), named, what);
+    assert.deepEqual(rig.endpoints, [], `${what}: no port is built`);
+  }
+});
+
+test("a seam that cannot resolve the placement fails the Turn, never the plain path (ADR-0058)", async () => {
+  const unresolved = (placement: string): HarnessPinned => {
+    throw new Error(`no mutual TLS for ${placement}`);
+  };
+  const rig = harness(
+    new MockFlueClient(),
+    { ...baseInput, endpoint: undefined, cwd: "/work/app/fix" },
+    undefined,
+    READ,
+    { harnessPinned: unresolved },
+    AMBIENT,
+  );
+  await tick();
+  const errEvent = rig.received.find((e) => e.type.startsWith("xstate.error.actor")) as { error?: Error } | undefined;
+  assert.match(String(errEvent?.error?.message), /no mutual TLS for ws-1/);
+  assert.deepEqual(rig.endpoints, [], "no port is built");
+  assert.equal(rig.table.lookup(agentAddress("inst-42")), undefined, "and no surface stays registered");
+});
+
+test("with the host seam, the refusals of a Turn with no Harness do not advise a stated endpoint (ADR-0058)", async () => {
+  const outside = harness(new MockFlueClient(), { ...baseInput, endpoint: undefined }, undefined, READ, {
+    harnessPinned: pinnedFor,
+  });
+  const none = harness(new MockFlueClient(), { ...baseInput, endpoint: undefined }, undefined, NONE, {
+    harnessPinned: pinnedFor,
+  });
+  const stub = harness(new MockFlueClient(), { ...baseInput, endpoint: undefined }, undefined, READ);
+  await tick();
+  const messageOf = (rig: { received: Array<{ type: string }> }) =>
+    String(
+      (rig.received.find((e) => e.type.startsWith("xstate.error.actor")) as { error?: Error } | undefined)?.error
+        ?.message,
+    );
+  assert.match(messageOf(outside), /invoke it inside a workspace\(\)/);
+  assert.doesNotMatch(messageOf(outside), /explicit `endpoint`/);
+  assert.match(messageOf(none), /Instance Harness/);
+  assert.doesNotMatch(messageOf(none), /explicit `endpoint`/);
+  assert.match(messageOf(stub), /explicit `endpoint` \(workspace-less stub path\)/, "the stub tier keeps its advice");
+});
+
+test("no host seam → the plain path, never a guessed key", async () => {
+  const stub = harness(new MockFlueClient(), baseInput, undefined, READ);
   const bare = harness(new MockFlueClient(), { ...baseInput, sandbox: "stub-1" }, undefined, READ);
   await tick();
   assert.deepEqual(stub.pinneds, [undefined]);

@@ -746,7 +746,8 @@ func (r *WorkspaceReconciler) judge(ctx context.Context, obj *jr2v1alpha1.Worksp
 }
 
 // evictedWords gives the verdict on a pod that ended in place with no reason of its own the reason
-// and the words of the kubelet's Evicted Event of that pod, found by the pod's UID (ADR-0021). On
+// and the words of the kubelet's Evicted Event of that pod, found by the pod's UID and then checked
+// for the pod's kind and name and the kubelet as its source (kubeletEvictedEvent, ADR-0021). On
 // Kubernetes 1.36 a pod that the kubelet evicts, and whose containers all exit 0 on SIGTERM, ends
 // Succeeded with no reason and no message: the Event is the one record of the kubelet's words.
 //
@@ -769,7 +770,7 @@ func (r *WorkspaceReconciler) evictedWords(ctx context.Context, pod *corev1.Pod,
 	var found *corev1.Event
 	for i := range events.Items {
 		ev := &events.Items[i]
-		if ev.InvolvedObject.UID != pod.UID || ev.Reason != "Evicted" {
+		if !kubeletEvictedEvent(ev, pod) {
 			continue
 		}
 		if found == nil || eventTime(ev).After(eventTime(found)) {
@@ -787,6 +788,15 @@ func (r *WorkspaceReconciler) evictedWords(ctx context.Context, pod *corev1.Pod,
 	lost.Message = ws.Bound(fmt.Sprintf("the %s pod %s ended %s with no reason of its own, and no Evicted Event of it came in %s",
 		lost.Pod, pod.Name, pod.Status.Phase, EvictedEventWait))
 	return 0
+}
+
+// kubeletEvictedEvent says whether ev is the kubelet's Evicted Event of pod: the pod by kind, name
+// and UID, and the kubelet as its source. An Event of another object, or that another component
+// wrote, does not give a Workspace's verdict its words.
+func kubeletEvictedEvent(ev *corev1.Event, pod *corev1.Pod) bool {
+	return ev.Reason == "Evicted" &&
+		ev.InvolvedObject.Kind == "Pod" && ev.InvolvedObject.Name == pod.Name && ev.InvolvedObject.UID == pod.UID &&
+		(ev.Source.Component == "kubelet" || ev.ReportingController == "kubelet")
 }
 
 // eventTime is when an Event was last seen.

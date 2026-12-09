@@ -110,6 +110,37 @@ test("a flood of events: the first in each window reach the board, the rest are 
   assert.match(lines[1]!, /99990 more memory kill\(s\) of the guest agent were dropped/);
 });
 
+test("a flood of events that each carry a dropped count: the count's line is under the rate too", () => {
+  const lines: string[] = [];
+  const kills = new GuestKills(
+    (l) => lines.push(l),
+    () => 0,
+  );
+  for (let i = 0; i < 1000; i++) kills.receive({ ...guardKill, dropped: 1 });
+  assert.equal(lines.filter((l) => /dropped 1 memory kill\(s\) that it kept/.test(l)).length, RATE.kills);
+  assert.equal(lines.length, RATE.kills + 1, lines.slice(0, 3).join("\n"));
+});
+
+test("the guest agent's count on an event that the rate drops is said at the end of the window", () => {
+  const lines: string[] = [];
+  let now = 0;
+  const kills = new GuestKills(
+    (l) => lines.push(l),
+    () => now,
+  );
+  for (let i = 0; i < RATE.kills; i++) kills.receive(guardKill);
+  kills.receive({ ...guardKill, dropped: 500 });
+  kills.receive({ ...guardKill, dropped: 7 });
+  now = RATE.windowMs;
+  kills.receive(guardKill);
+  assert.ok(
+    lines.some((l) =>
+      /2 more memory kill\(s\) of the guest agent were dropped, and the guest agent had dropped 507 more/.test(l),
+    ),
+    lines.join("\n"),
+  );
+});
+
 test("a listener that throws stops no other, and the event is still taken", () => {
   const lines: string[] = [];
   const kills = new GuestKills((l) => lines.push(l));
