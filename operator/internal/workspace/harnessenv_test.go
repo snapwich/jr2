@@ -106,7 +106,7 @@ func TestTheHarnessEnvReachesTheHarnessContainerAlone(t *testing.T) {
 // does first: it trusts no value of the converged config that it can check (ADR-0059, ADR-0076).
 func TestTheHarnessEnvRefusals(t *testing.T) {
 	tab := readReservedEnvTable(t)
-	refused := append(tab.names("trust", "proxy", "loader"), "HOME", "JR2_MENU_ONLY", "https_proxy")
+	refused := append(tab.names("trust", "proxy", "loader"), "HOME", "PATH", "JR2_MENU_ONLY", "https_proxy")
 	for _, name := range refused {
 		_, err := ParseConverged(withHarnessEnv(t, []any{literal(name)}, nil), "0123456789ab")
 		if err == nil || !strings.Contains(err.Error(), "harnessEnv.env[0].name "+name) {
@@ -114,7 +114,7 @@ func TestTheHarnessEnvRefusals(t *testing.T) {
 		}
 	}
 	for _, name := range append(tab.names("container", "domain"), "E2E_HARNESS_MARK") {
-		if name == "HOME" || strings.HasPrefix(name, "JR2_") {
+		if name == "HOME" || name == "PATH" || strings.HasPrefix(name, "JR2_") {
 			continue
 		}
 		if _, err := ParseConverged(withHarnessEnv(t, []any{literal(name)}, nil), "0123456789ab"); err != nil {
@@ -146,10 +146,11 @@ func TestTheHarnessEnvRefusals(t *testing.T) {
 	}
 }
 
-// harness.env refuses the roles trust, proxy and loader, and HOME: reservedHarnessEnv is the table's.
+// harness.env refuses the roles trust, proxy and loader, HOME and PATH: reservedHarnessEnv is the
+// table's.
 func TestTheHarnessEnvNamesAreTheTable(t *testing.T) {
 	tab := readReservedEnvTable(t)
-	if got, want := sortedKeys(reservedHarnessEnv), sortedStrings(append(tab.names("trust", "proxy", "loader"), "HOME")); !slices.Equal(got, want) {
+	if got, want := sortedKeys(reservedHarnessEnv), sortedStrings(append(tab.names("trust", "proxy", "loader"), "HOME", "PATH")); !slices.Equal(got, want) {
 		t.Errorf("reservedHarnessEnv is %v, the table's is %v", got, want)
 	}
 }

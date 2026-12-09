@@ -132,8 +132,9 @@ export const CREDENTIAL_HEADERS: readonly string[] = [...DEFAULT_CREDENTIAL_HEAD
 /** The env var the custom provider's key rides as (ADR-0018) — held since ADR-0059, and the kit's. */
 export const PROVIDER_KEY_NAME = "JR2_PROVIDER_API_KEY";
 
-/** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust. jr2 sets
- * each one in a Sandbox's container (the operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
+/** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust, or turns its
+ * TLS check off (`NODE_TLS_REJECT_UNAUTHORIZED`). jr2 sets most of them in a Sandbox's container (the
+ * operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
  * choose them. operator/testdata/reserved-env.json is the one table of jr2's own env names; a test
  * compares this list with its role `trust`. */
 export const MECHANISM_ENV: readonly string[] = [
@@ -149,6 +150,7 @@ export const MECHANISM_ENV: readonly string[] = [
   "DENO_CERT",
   "AWS_CA_BUNDLE",
   "UV_NATIVE_TLS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
 ];
 
 /** The proxy variables (ADR-0084): each call of the Harness goes to the Custodian's `proxy` on the
@@ -171,8 +173,9 @@ export function isProxyEnv(name: string): boolean {
   return PROXY_ENV.includes(name.replace(/[a-z]/g, (c) => c.toUpperCase()));
 }
 
-/** The variables that make node, OpenSSL, glibc or ld.so load code from a path (ADR-0076). No held
- * secret (R2) and no name of `harness.env` (R11) takes one: the Harness process loads no code from a
+/** The variables that make node, OpenSSL, glibc or ld.so load code from a path, and the one that makes
+ * node write files to a path (`NODE_V8_COVERAGE`) (ADR-0076). No held secret (R2) and no name of
+ * `harness.env` (R11) takes one: the Harness process loads no code from, and writes nothing to, a
  * path that its env names. operator/testdata/reserved-env.json is the one table of jr2's own env
  * names; a test compares this list with its role `loader`. */
 export const LOADER_ENV: readonly string[] = [
@@ -188,6 +191,7 @@ export const LOADER_ENV: readonly string[] = [
   "OPENSSL_MODULES",
   "OPENSSL_ENGINES",
   "GCONV_PATH",
+  "NODE_V8_COVERAGE",
 ];
 
 /**
@@ -213,7 +217,7 @@ export function harnessEnvNameFault(name: string): string | undefined {
   if (LOADER_ENV.includes(name)) {
     return "a variable that loads code from a path into the Harness process, which loads none (ADR-0076)";
   }
-  if (name === "HOME") return "which the Harness process keeps as its own (ADR-0076)";
+  if (name === "HOME" || name === "PATH") return "which the Harness process keeps as its own (ADR-0076)";
   return undefined;
 }
 

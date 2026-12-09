@@ -278,17 +278,19 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
   // The fold is of the proxy names alone, and of ASCII alone: `ſ` (U+017F) is not `S`.
   for (const name of ["HTTPS_PROXY_2", "MY_HTTPS_PROXY", "HTTPſ_PROXY"]) assert.equal(isProxyEnv(name), false, name);
   rules({ harness: { env: [{ name: "Ssl_Cert_File", value: "/x" }] } });
-  // harness.env reaches the Harness alone (ADR-0076): it refuses a loader variable and HOME, and
-  // may set the Sandbox's own names, such as PATH and TMPDIR, which it never reaches.
+  // harness.env reaches the Harness alone (ADR-0076): it refuses a loader variable, HOME and PATH,
+  // and may set the Sandbox's other own names, such as TMPDIR, which it never reaches.
   assert.deepEqual([...LOADER_ENV].sort(), table.of("loader"));
-  for (const name of [...table.of("loader"), "HOME"]) {
+  for (const name of [...table.of("loader"), "HOME", "PATH"]) {
     assert.match(
       refusal({ harness: { env: [{ name, value: "/x" }] } }),
       new RegExp(`^harness\\.env\\[0\\] sets ${name},`),
       name,
     );
   }
-  for (const name of table.of("container", "domain").filter((n) => !n.startsWith("JR2_") && n !== "HOME")) {
+  for (const name of table
+    .of("container", "domain")
+    .filter((n) => !n.startsWith("JR2_") && n !== "HOME" && n !== "PATH")) {
     rules({ harness: { env: [{ name, value: "/x" }] } });
   }
 });
@@ -298,7 +300,7 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
 // (`prefix` first). A prefix that starts with JR2_ makes each key a name of jr2's.
 test("each key that harness.envFrom loads takes the name rules of harness.env (ADR-0059, ADR-0076)", async () => {
   const table = await reservedEnvTable();
-  for (const key of [...table.of("trust", "proxy", "loader"), "HOME", "https_proxy"]) {
+  for (const key of [...table.of("trust", "proxy", "loader"), "HOME", "PATH", "https_proxy"]) {
     assert.match(
       refusal(
         { harness: { envFrom: [{ configMapRef: { name: "c" } }] } },
@@ -315,7 +317,7 @@ test("each key that harness.envFrom loads takes the name rules of harness.env (A
   assert.equal(
     rules(
       { harness: { envFrom: [{ configMapRef: { name: "c" } }] } },
-      { envFromKeys: new Map([["configmap/c", ["PATH", "TMPDIR", "LOG_LEVEL"]]]) },
+      { envFromKeys: new Map([["configmap/c", ["TMPDIR", "OMP_NUM_THREADS", "LOG_LEVEL"]]]) },
     ).manifest.secrets.length,
     0,
   );

@@ -408,7 +408,7 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 // once. The map holds the upper-case form of each proxy variable; isReservedEnv is the check.
 var reservedEnv = func() map[string]bool {
 	m := map[string]bool{
-		envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true,
+		envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true, envTLSReject: true,
 		"OMP_NUM_THREADS": true, "PYTHON_CPU_COUNT": true, "GOMAXPROCS": true,
 	}
 	for n := range loaderEnv {
@@ -444,12 +444,14 @@ func isProxyEnv(name string) bool {
 }
 
 // reservedHarnessEnv are the names that `harness.env` and a key of `harness.envFrom` cannot set
-// (ADR-0059, ADR-0076): the roles `trust`, `proxy` and `loader` of testdata/reserved-env.json, and
-// HOME. They reach the Harness process, which trusts no CA (its calls go to `proxy` on the loopback),
-// has no proxy, loads no code from a path, and keeps its own HOME. A test compares the map with the
-// table. The map holds the upper-case form of each proxy variable; isReservedHarnessEnv is the check.
+// (ADR-0059, ADR-0076): the roles `trust`, `proxy` and `loader` of testdata/reserved-env.json, HOME
+// and PATH. They reach the Harness process, which trusts no CA (its calls go to `proxy` on the
+// loopback), has no proxy, loads no code from a path, and keeps its own HOME and PATH (the image's
+// ENTRYPOINT starts node by its full path, and the Harness starts no program by a search of PATH).
+// A test compares the map with the table. The map holds the upper-case form of each proxy variable;
+// isReservedHarnessEnv is the check.
 var reservedHarnessEnv = func() map[string]bool {
-	m := map[string]bool{envHome: true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true}
+	m := map[string]bool{envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true, envTLSReject: true}
 	for n := range proxyEnv {
 		m[n] = true
 	}
@@ -462,12 +464,18 @@ var reservedHarnessEnv = func() map[string]bool {
 	return m
 }()
 
-// loaderEnv are the variables that make node, OpenSSL, glibc or ld.so load code from a path (the
-// role `loader` of testdata/reserved-env.json).
+// envTLSReject is node's switch of its TLS check: `0` makes node trust each certificate (the role
+// `trust` of testdata/reserved-env.json). jr2 sets it nowhere.
+const envTLSReject = "NODE_TLS_REJECT_UNAUTHORIZED"
+
+// loaderEnv are the variables that make node, OpenSSL, glibc or ld.so load code from a path, and
+// the one that makes node write files to a path (NODE_V8_COVERAGE): the role `loader` of
+// testdata/reserved-env.json.
 var loaderEnv = map[string]bool{
 	"LD_PRELOAD": true, "LD_LIBRARY_PATH": true, "LD_AUDIT": true,
 	"NODE_OPTIONS": true, "NODE_PATH": true, "NODE_COMPILE_CACHE": true, "NODE_REPL_EXTERNAL_MODULE": true,
-	"OPENSSL_CONF": true, "OPENSSL_CONF_INCLUDE": true, "OPENSSL_MODULES": true, "OPENSSL_ENGINES": true,
+	"NODE_V8_COVERAGE": true,
+	"OPENSSL_CONF":     true, "OPENSSL_CONF_INCLUDE": true, "OPENSSL_MODULES": true, "OPENSSL_ENGINES": true,
 	"GCONV_PATH": true,
 }
 

@@ -104,7 +104,8 @@ export const RESERVED_ENV: readonly string[] = [
   "DENO_CERT",
   "AWS_CA_BUNDLE",
   "UV_NATIVE_TLS",
-  // The variables that load code from a path (the role `loader`).
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  // The variables that load code from a path, and the one that makes node write files to a path (the role `loader`).
   "LD_PRELOAD",
   "LD_LIBRARY_PATH",
   "LD_AUDIT",
@@ -117,6 +118,7 @@ export const RESERVED_ENV: readonly string[] = [
   "OPENSSL_MODULES",
   "OPENSSL_ENGINES",
   "GCONV_PATH",
+  "NODE_V8_COVERAGE",
   "GIT_CONFIG_SYSTEM",
   "GIT_CONFIG_NOSYSTEM",
   "OMP_NUM_THREADS",
