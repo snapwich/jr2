@@ -116,11 +116,12 @@ exit code and message), and the conditions of scheduling (ADR-0063).
 
 **The operator's rights.** Its ClusterRole holds the two kinds of `jr2.dev` and their status, agent-sandbox's `Sandbox`,
 and pods, Services and NetworkPolicies in each Instance's namespace, and it reads the converged ConfigMaps. It holds
-`list` on Events, and no `get` and no `watch` of them: it reads the kubelet's `Evicted` Event of a pod of a pair, by the
-pod's UID ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). It holds no `get` and no `list` on a
-Secret: a pod names a Secret, and the kubelet reads it. It takes the name of each Secret from a converged ConfigMap,
-which the person who runs `jr2 up` wrote, and never from a Workspace object or a Command object. The one Secret that it
-holds is its own signing key of the Repo cache's capabilities, which its Deployment mounts
+`list` on Events, and no `get` and no `watch` of them: it reads the kubelet's `Evicted` Event of a pod of a pair, an
+Event that names the pod by kind, name and UID and that the kubelet wrote
+([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). It holds no `get` and no `list` on a Secret: a
+pod names a Secret, and the kubelet reads it. It takes the name of each Secret from a converged ConfigMap, which the
+person who runs `jr2 up` wrote, and never from a Workspace object or a Command object. The one Secret that it holds is
+its own signing key of the Repo cache's capabilities, which its Deployment mounts
 ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)).
 
 **A policy holds the operator's writes to the namespaces of the Instances.** RBAC cannot name those namespaces, which

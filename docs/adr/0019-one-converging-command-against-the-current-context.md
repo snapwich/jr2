@@ -87,14 +87,14 @@ The layers of `up`:
 - **Secrets**: values declared in config (which may read `process.env`, populated from the uncommitted `.env`) are
   materialized into Secrets that the instance owns, by server-side apply, so that no value is in a
   `last-applied-configuration` annotation (ADR-0059). `up` is the only writer of a Secret of jr2's: the Orchestrator and
-  the operator write none (ADR-0001). Referenced-but-unmanaged Secrets (the `envFrom` refs of `harness` and of
-  `sandbox`, a `valueFrom` of a secret, git credentials) are **preflighted**: `up` fails naming the missing Secret with
-  the exact creation hint, which turns the `CreateContainerConfigError` hang into an immediate error. Sealed
-  Secrets/External Secrets ride this seam untouched: jr2's contract is "a Secret named X exists", however it got there.
-  `up` also refuses a held secret's name that is a key of an `envFrom` source, and names the source, the key and the
-  held secret (ADR-0059, R14). A credential that an Agent's work uses is a held secret: `up` writes a literal value into
-  `jr2-held-secrets-<key>` for each placement that names it, which only that placement's `proxy` mounts, and each Effect
-  secret into its placement's own Secret
+  the operator write none (ADR-0001). Referenced-but-unmanaged Secrets and ConfigMaps (the `envFrom` refs of `harness`
+  and of `sandbox`, a `valueFrom` of a secret, git credentials) are **preflighted**: `up` fails naming the missing
+  Secret or ConfigMap with the exact creation hint, which turns the `CreateContainerConfigError` hang into an immediate
+  error. Sealed Secrets/External Secrets ride this seam untouched: jr2's contract is "a Secret named X exists", however
+  it got there. `up` also refuses a held secret's name that is a key of an `envFrom` source, and names the source, the
+  key and the held secret (ADR-0059, R14). A credential that an Agent's work uses is a held secret: `up` writes a
+  literal value into `jr2-held-secrets-<key>` for each placement that names it, which only that placement's `proxy`
+  mounts, and each Effect secret into its placement's own Secret
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). The signing key and the key
   pairs of the Instance Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)) are kept across
   converges: made on first need, never rotated by `up`, because live pods verify against them. `up` makes no CA: the
@@ -149,11 +149,11 @@ The layers of `up`:
   - **The check pod.** It is made as a Custodian is made, with no Harness in it: a `proxy` container, and a check
     container with the Harness image's `provider-preflight.ts`. The function that gives each Custodian's `proxy` its
     rules gives the check pod's `proxy` its rules too. The check container gets the env of a Harness container: the
-    harness config, `harness.env`, `harness.envFrom`, the Stand-ins, and the rest of that container's env, the trust
-    included. It gets no `sandbox.env` and no `sandbox.envFrom`: those are the Sandbox's (ADR-0059). It calls `proxy` on
-    the pod's loopback, as the Harness does, and `proxy` swaps each Stand-in and dials through its guard. pi resolves
-    each model and uses its api, as in a Turn. The `harness.catalog` gateway applies. The key never enters the check
-    container, its argv or its log. The check pod runs no Workspace code and has no Sandbox.
+    harness config, `harness.env`, the keys of `harness.envFrom` (ADR-0059), the Stand-ins, and the rest of that
+    container's env, the trust included. It gets no `sandbox.env` and no `sandbox.envFrom`: those are the Sandbox's
+    (ADR-0059). It calls `proxy` on the pod's loopback, as the Harness does, and `proxy` swaps each Stand-in and dials
+    through its guard. pi resolves each model and uses its api, as in a Turn. The `harness.catalog` gateway applies. The
+    key never enters the check container, its argv or its log. The check pod runs no Workspace code and has no Sandbox.
   - **Its own objects.** The check pod reads no object that an Instance's pod reads. `up` writes copies from the values
     on the host:
     - a ConfigMap with the harness config and the rules of its `proxy`;
@@ -162,7 +162,7 @@ The layers of `up`:
     - a Secret with the literal `harness.env` values.
 
     A held secret from `valueFrom` stays a reference to the user's Secret. A literal value is thus held twice while the
-    check pod lives. `up` deletes these objects after the check.
+    check pod lives. `up` deletes these objects after the check, and also when it stops on a signal (below).
 
   - **What it checks.** It checks every carried model that a Harness runs, in one check pod. A typo, a retired model and
     a model that the key cannot use are each per model. Each Harness, of a Sandbox's Custodian or of the Instance
@@ -257,8 +257,11 @@ The layers of `up`:
     - A volume cannot mount: the trust ConfigMap or a Secret of the check pod is missing. This is a jr2 defect, and the
       error says to run `up` again. The kubelet says so in a `FailedMount` event. It counts when the kubelet says it
       again (its count or its last time goes up), because the first can be a race with the objects of the same apply.
-  - **Leftovers.** `up` has no signal handler. If `up` stops (Ctrl-C), the kubelet stops a running pod at its
-    `activeDeadlineSeconds`. A pod that no node took has no start time, and that deadline never applies to it. So a
+  - **Leftovers.** While the check pod lives, `up` handles `SIGINT` (Ctrl-C) and `SIGTERM` (a supervisor): it deletes
+    the check pod and each of its objects, because its Secrets can hold a literal model key, and then it exits as the
+    signal would end it (128 and the signal's number). A second signal while it deletes takes the signal's default
+    action. A stop that no handler sees (`SIGKILL`, a lost host) leaves the pod: the kubelet stops a running pod at its
+    `activeDeadlineSeconds`, and a pod that no node took has no start time, so that deadline never applies to it. So a
     later `up` of the same Instance deletes these objects:
     - each check pod that ended more than 10 minutes before: in that time, the run that made the pod can still read its
       log;
@@ -319,7 +322,9 @@ the keyboard.
 - **Cluster = address**: always the current kube context (`--context` to override), never recorded in the repo. The
   instance repo must stay deployable anywhere.
 - **Namespace = identity**: set in `jr2.config.ts` (default: the instance `name`), `-n` overrides. The same namespace on
-  kind and prod is what makes switching painless.
+  kind and prod is what makes switching painless. `up` refuses the namespace `jr2-system`, from the name or from `-n`,
+  before it reads the cluster or applies anything: it is the operator's namespace, and an Instance there would put its
+  pods and its user's env beside the operator's own objects.
 - **Convergence is claimed only of observed state.** Every layer `up` rolls out is checked against the pod actually
   serving — the running image must be the intended one before `up` says `converged`. The staleness labels `up` stamps
   decide whether to spend a build; they are never evidence that the cluster is correct, because a run that reports

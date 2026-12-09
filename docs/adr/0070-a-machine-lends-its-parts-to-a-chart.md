@@ -20,13 +20,15 @@ against by their own maintainers, and the escapes shipped in systems that used t
 ## Decision
 
 - **A Chart is a Machine written as data alone.** States, transitions, invokes, `after` delays, nested and parallel
-  states, a final state's output: xstate's own JSON-serializable config, with every guard, action and delay named
-  (`{ type, params }`) and every `invoke.src` a slot name. It carries no function, no import, no secret name, no url, no
-  argv, no image and no Repo, and it names no Turn's placement: the Open body places every Agent Turn its Chart starts
-  from its own input, as its wrapper placed it (the stub tier's explicit `endpoint`, or the ambient `workspace()`). The
-  grammar is version 1 of a kit schema, `chartSchema`, not xstate's config whole: a state's own `onDone`, a parallel
-  join and an `emit` action are not in it, a nested final state's output is refused because nothing reads it, and a
-  Chart is at most 200 states, 8 deep. A spike against xstate 5.32.2 bound such a chart as a child of a hand-written
+  states, and the Chart's own `output` at its root: xstate's own JSON-serializable config, with every guard, action and
+  delay named (`{ type, params }`) and every `invoke.src` a slot name. It carries no function, no import, no secret
+  name, no url, no argv, no image and no Repo, and it names no Turn's placement: the Open body places every Agent Turn
+  its Chart starts from its own input, as its wrapper placed it (the stub tier's explicit `endpoint`, or the ambient
+  `workspace()`). The grammar is version 1 of a kit schema, `chartSchema`, not xstate's config whole: a state's own
+  `onDone`, a parallel join, an `emit` action and a state's `output` are not in it, and a Chart is at most 200 states, 8
+  deep. A Chart has no state `onDone` to read a state's output, so a state's output could only repeat the Chart's root
+  `output`. The grammar passes a state `output` on, and the door refuses it with a line that says where `output` goes,
+  in one report with each other fault. A spike against xstate 5.32.2 bound such a chart as a child of a hand-written
   wrapper, with lent actors, named guards and actions reading `params`, `sendParent`, `onDone` output and a snapshot
   round-trip.
 - **An Open body is the slot a Chart binds, and a Chart wrapper is the Machine that declares it.** A Machine declares a
@@ -104,22 +106,36 @@ against by their own maintainers, and the escapes shipped in systems that used t
   names, and allowed models as `enum`s, derived from the two facts jr2 already reads. A human writing
   `workflows/<wrapper>/<name>.chart.json` points an editor at it and gets validation and completion; a planner whose
   pick is `{ chart }` gets it as its tool parameters, so the model is constrained at generation time, which is as close
-  to a type as a model can get. A Chart file is admitted by `jr2 up`'s host-side walk with the same door, so its errors
-  surface at the same command as `tsc`'s, one step later. That is what compile-time type safety becomes for a Chart: the
-  wrapper stays TypeScript and typechecked, and the Chart's references into it are checked at a door that sees the live
-  lent set, which a compiler would not. And a name is resolved to text at invoke time and admitted exactly as text would
-  be, and **a name is a binding**: a named Chart was created against one Chart wrapper and runs under that wrapper only,
-  which its name and its path both say. So the by-name path takes the short name alone, `review-loop`, and resolves it
-  among the Charts of the wrapper that is the run's root Workflow, seen through a transparent wrapper; a Chart wrapper
-  that another Machine invokes as a child resolves no name, because the run is not that wrapper's, and there is no way
-  to write another wrapper's. Portability belongs to the text alone: to run one Chart under another wrapper, pass the
-  text one-shot or publish it under that wrapper too. The body actor constructs the live Machine from the text at start
-  and again at restore, which is [ADR-0007](0007-durable-machine-state.md)'s own rule: the text and its hash persist in
-  the body's own snapshot, so the run holds what it ran even if the name is later deleted or republished, and the run's
-  shape stamp ([ADR-0030](0030-a-snapshot-names-the-machine-it-was-written-under.md)) stays its wrapper's, because the
-  Chart is the run's data and not its Machine's shape. At restore the body admits its text again against the parts lent
-  now and compiles it again; a hash that does not match the text, or a text the door now refuses, is drift naming the
-  body slot and the reason. A one-shot Chart lives nowhere but its run, and
+  to a type as a model can get. A narrowed grammar holds only what its body can use: no `onDone` on an invoke where the
+  body lends no Effect and no Machine, no arm of a lent guard or a lent action where the body lends none, no delay name
+  where it lends no delay, no `workspace` on a minted Agent where no Workspace access is allowed, and, in the
+  descriptions of an invoke's `src` and `input`, only the kinds that the body lends. A JSON value of the grammar (an
+  invoke's `input`, the `params` of an action or a guard, the `context`, a state's `meta`, the root `output`) is `{}` in
+  its JSON Schema, not a recursive union of the JSON types, and zod still refuses what is not JSON. Two keys that a
+  planner was measured to write are not in the JSON Schema of a narrowed grammar: a state `output`, and an `onDone` on
+  an invoke where nothing settles. The grammar checks each one and passes it on to the door, which gives its own line
+  for it in its full report: it refuses an `onDone` on an Agent's invoke, and admits one on a Gate's or on `fail`'s, as
+  under the broad grammar. So in a narrowed grammar, each object that passes such a key (each state, and an invoke where
+  nothing settles) has no `additionalProperties: false`, and neither has the root where the body allows no model. A
+  pick's argument check then lets the key through. The cost: it lets each other unknown key on those objects through
+  too, and the grammar refuses that key at the pick's delivery ("this key is not in the Chart grammar here"). The broad
+  grammar's JSON Schema is closed, so an editor marks such a key in a Chart file. A Chart file is admitted by `jr2 up`'s
+  host-side walk with the same door, so its errors surface at the same command as `tsc`'s, one step later. That is what
+  compile-time type safety becomes for a Chart: the wrapper stays TypeScript and typechecked, and the Chart's references
+  into it are checked at a door that sees the live lent set, which a compiler would not. And a name is resolved to text
+  at invoke time and admitted exactly as text would be, and **a name is a binding**: a named Chart was created against
+  one Chart wrapper and runs under that wrapper only, which its name and its path both say. So the by-name path takes
+  the short name alone, `review-loop`, and resolves it among the Charts of the wrapper that is the run's root Workflow,
+  seen through a transparent wrapper; a Chart wrapper that another Machine invokes as a child resolves no name, because
+  the run is not that wrapper's, and there is no way to write another wrapper's. Portability belongs to the text alone:
+  to run one Chart under another wrapper, pass the text one-shot or publish it under that wrapper too. The body actor
+  constructs the live Machine from the text at start and again at restore, which is
+  [ADR-0007](0007-durable-machine-state.md)'s own rule: the text and its hash persist in the body's own snapshot, so the
+  run holds what it ran even if the name is later deleted or republished, and the run's shape stamp
+  ([ADR-0030](0030-a-snapshot-names-the-machine-it-was-written-under.md)) stays its wrapper's, because the Chart is the
+  run's data and not its Machine's shape. At restore the body admits its text again against the parts lent now and
+  compiles it again; a hash that does not match the text, or a text the door now refuses, is drift naming the body slot
+  and the reason. A one-shot Chart lives nowhere but its run, and
   [ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)'s pin covers it by
   construction. Resolving by name is invoke-by-name, which
   [ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md) rejected for Machines; a name here resolves to
@@ -131,20 +147,25 @@ against by their own maintainers, and the escapes shipped in systems that used t
   what a Chart IS, and a measured planner guessed xstate: `onDone` on an Agent, no `events`, the lent Agent redefined
   under `agents`, `input.change` for a prompt, `event.result.value` for a pick's field. Its first Chart drew a ten-line
   report and admitted on the third or fourth. So jr2 says how a Chart runs BEFORE the first Chart, as the **Chart
-  briefing** (`CHART_BRIEFING`, `chartBriefing(narrow)`): one text, jr2's, naming no task and no pick, that reaches
-  every author by one channel each. It is the grammar's root `description`, so `GET /workflows/<wrapper>/chart-schema`
-  and a pick's tool parameters carry it, and a future MCP built on the schema carries it for free. A narrowed grammar's
-  briefing names the lent Agents, and a body that allows no model has NO `agents` in its grammar and a briefing that
-  says so: a planner reads a field it cannot fill as one to fill (measured: eight of ten first Charts minted under a
-  `never` model, and read "must not have additional properties" for it), and a Chart that brings `agents` anyway reads
-  at the door why there is none. The briefing of a body that lends an Effect says how a Chart works under Repo Slots:
-  work happens in a Worktree; a lent cut takes a `path` of `/work/<slot>/<name>` and a `branch`, and `<name>` is not the
-  branch; its `onDone` has an edge with the guard `jr2.ready` and an edge with no guard, for a refused cut; and that one
-  literal path is the `cwd` of each Turn and the `worktree` of each Effect there. And the Agent's surface MARKS a pick
-  whose parameter is a Chart with that grammar's briefing (`SurfaceEvent.briefing`, by schema identity), so the Harness
-  says the text in the Turn part, right before "Allowed now", on every Turn where that pick is Allowed, and on a
-  restatement that opens it ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). Nowhere else: the
-  standing Briefing stays Chart-agnostic, the tools block stays the same bytes on every Turn
+  briefing** (`CHART_BRIEFING`, `chartBriefing(narrow)`): one text, jr2's, that names no task and no pick and states one
+  rule a line. It reaches every author by one channel each. It is the grammar's root `description`, so
+  `GET /workflows/<wrapper>/chart-schema` and a pick's tool parameters carry it, and a future MCP built on the schema
+  carries it for free. A narrowed grammar's briefing names the lent Agents, and a body that allows no model has NO
+  `agents` in its grammar and a briefing that says so: a planner reads a field it cannot fill as one to fill (measured:
+  eight of ten first Charts minted under a `never` model, and read "must not have additional properties" for it), and a
+  planner's Chart that brings `agents` anyway reads why there is none in the grammar's line at the pick's delivery,
+  beside each other grammar fault: the pick's argument check does not refuse the key first. The briefing of a body that
+  lends an Effect says how a Chart works under Repo Slots: work happens in a Worktree; a lent cut takes a `path` of
+  `/work/<slot>/<name>` and a `branch`, and `<name>` is not the branch; its `onDone` has an edge with the guard
+  `jr2.ready` and an edge with no guard, for a refused cut; and that one literal path is the `cwd` of each Turn and the
+  `worktree` of each Effect there. Each briefing also says: give the Chart as a JSON object, not as a string of JSON
+  text; an Agent's invoke never settles, so its `onDone` never fires; put each pick field that the Chart reads in its
+  event's `required`; a `set` path has no `context.` prefix; and the Chart's `output` is at its root, and a state has
+  none. The briefing names `gate` and `fail` only where the body lends them. And the Agent's surface MARKS a pick whose
+  parameter is a Chart with that grammar's briefing (`SurfaceEvent.briefing`, by schema identity), so the Harness says
+  the text in the Turn part, right before "Allowed now", on every Turn where that pick is Allowed, and on a restatement
+  that opens it ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). Nowhere else: the standing
+  Briefing stays Chart-agnostic, the tools block stays the same bytes on every Turn
   ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)), and a seat whose Menu
   holds no Chart pick reads not a word of it. The cost is the author's to scope: a seat whose Menu holds a Chart pick
   carries the grammar as cached tool parameters on every Turn, so an author who wants a planner that only sometimes
@@ -290,6 +311,8 @@ against by their own maintainers, and the escapes shipped in systems that used t
   nothing needs an Agent to keep a Chart yet; a Machine that wants one later runs it by name after a human or a tool
   published it. If it comes, it is an Effect the author writes in, with or without a Gate, and never a side effect of
   running an Open body.
+- **A state `output` in the Chart grammar.** Rejected: a Chart has no state `onDone`, so a state's output could only
+  repeat the root `output`, and a planner was measured to write both.
 
 ## Consequences
 

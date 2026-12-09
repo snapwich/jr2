@@ -4,11 +4,11 @@ Running the jr-parity exercise against a real vLLM (2026-07-19) hit an endpoint 
 whose cert chains to a private CA. The host trusts that CA; pods do not — so every jr2-owned egress point fails the same
 way: the Harness's model calls, and `jr2 up`'s own provider preflight (which checks from a one-shot in-cluster pod, the
 check pod, ADR-0019). The tempting fix was generic `volumes`/`volumeMounts` passthrough on `sandbox` — the CRD already
-carries both, and `harness.env`/`envFrom` set the precedent of corev1 shapes passed through verbatim. But trusting a CA
-is not pod-shaped config: it is an _intent_ ("this instance's egress must trust this CA") that jr2 alone can thread
-through every place it owns an outbound TLS connection — including the check pod, which no instance-authored volume can
-ever reach. A passthrough would also make the one-intent story a three-part incantation (hand-managed ConfigMap +
-mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exists to kill.
+carries both, and `harness.env`/`envFrom` set the precedent of corev1 shapes in the config. But trusting a CA is not
+pod-shaped config: it is an _intent_ ("this instance's egress must trust this CA") that jr2 alone can thread through
+every place it owns an outbound TLS connection — including the check pod, which no instance-authored volume can ever
+reach. A passthrough would also make the one-intent story a three-part incantation (hand-managed ConfigMap + mount +
+`NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exists to kill.
 
 ## Decision
 
@@ -44,7 +44,7 @@ mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exi
   once. Deferred until a second real need for arbitrary volumes shows up — the pod template takes them when it does.
 - **`NODE_TLS_REJECT_UNAUTHORIZED=0` via `harness.env`.** Zero kit change, but it disables verification for _every_ TLS
   connection the Harness makes, and the preflight still fails — `up` would refuse to converge an instance whose pods
-  would work.
+  would work. `harness.env` refuses the name, as it refuses each name of the role `trust` (ADR-0059).
 - **Baking the CA into a Kit image.** Contradicts ADR-0018's stock published images — a per-instance CA means a
   per-instance image, the exact build ADR-0018 deleted.
 
