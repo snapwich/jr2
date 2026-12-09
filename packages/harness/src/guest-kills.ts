@@ -90,6 +90,8 @@ export class GuestKills {
   #windowStart = -Infinity;
   #inWindow = 0;
   #droppedInWindow = 0;
+  /** The sum of the guest agent's own dropped counts on the events that the rate dropped. */
+  #guestDroppedInWindow = 0;
 
   /** `now` is a clock in ms for the rate (default `performance.now`, monotonic). */
   constructor(
@@ -116,13 +118,18 @@ export class GuestKills {
     const now = this.#now();
     if (now - this.#windowStart >= RATE.windowMs) {
       if (this.#droppedInWindow > 0) {
+        const guest =
+          this.#guestDroppedInWindow > 0
+            ? `, and the guest agent had dropped ${this.#guestDroppedInWindow} more that it kept while no connection was live`
+            : "";
         this.#log(
-          `jr2 harness: ${this.#droppedInWindow} more memory kill(s) of the guest agent were dropped (ADR-0061)`,
+          `jr2 harness: ${this.#droppedInWindow} more memory kill(s) of the guest agent were dropped${guest} (ADR-0061)`,
         );
       }
       this.#windowStart = now;
       this.#inWindow = 0;
       this.#droppedInWindow = 0;
+      this.#guestDroppedInWindow = 0;
     }
     if (this.#inWindow >= RATE.kills) {
       if (this.#droppedInWindow === 0) {
@@ -131,6 +138,8 @@ export class GuestKills {
         );
       }
       this.#droppedInWindow++;
+      // The event's line is dropped, but its count is kept for the line at the end of the window.
+      this.#guestDroppedInWindow += kill.dropped;
       return undefined;
     }
     this.#inWindow++;
