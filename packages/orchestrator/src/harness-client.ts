@@ -860,8 +860,11 @@ export function createLiveSetPush(
  *   anywhere else would work in the wrong directory silently``. The Harness makes this refusal
  *   when it admits the Turn, and the error starts with `harness admission failed (400): `.
  * - an Agent with Working tools outside a `workspace()`: ``turn <id>: agent "<slot>" has
- *   workspace: "<access>" — invoke it inside a workspace() (ambient resolution), or pass an
- *   explicit `endpoint` (workspace-less stub path)``
+ *   workspace: "<access>" — invoke it inside a workspace() (ambient resolution)``
+ * - a Turn that states its Turn Placement on a deployed Instance: ``turn <id>: agent "<slot>"
+ *   states its Turn Placement (endpoint "<url>"): this Instance dials each Harness on the mutual
+ *   TLS of the placement that it resolves (ADR-0058), so a Turn takes its Harness from its
+ *   definition or its enclosing workspace()``
  * - a `model` that is still `open`: ``agent "<slot>" has an Open model — nobody bound it; bind it
  *   where the Machine is registered (`customize(<machine>, { agents: { <slot>: { model:
  *   "<provider>/<model>" } } })`), because a packaged Machine cannot pick a model on your behalf

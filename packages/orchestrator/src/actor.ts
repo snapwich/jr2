@@ -212,7 +212,8 @@ export type AgentTurnInput = {
  * A real run states neither: a Sandbox Agent resolves both ambiently from the enclosing
  * `workspace()` (ADR-0016), and a `workspace: "none"` Agent lands on the Instance Harness
  * (ADR-0031). Stated, it wins over both, because a URL a test wrote is the one thing no ambient
- * walk can know about.
+ * walk can know about. A host with Harness keys (each deployed Instance) refuses a stated Turn
+ * Placement: it dials each Harness on the mutual TLS of a placement that it resolved (ADR-0058).
  */
 export type AgentTurnPlacement = {
   /** The Harness base URL this Turn is admitted over. */
@@ -242,6 +243,7 @@ export type AgentRunInput = {
    * unset: the actor resolves endpoint AND sandbox ambiently from the enclosing wrapper via the
    * actor parent chain, and the registration records that wrapper's Sandbox — the ADR-0013 token
    * scope — with no way for the workflow to forget it. Explicit `endpoint` wins when both exist.
+   * A host with Harness keys refuses an explicit `endpoint` or `sandbox` (ADR-0058).
    * A `workspace: "none"` definition needs neither: its Turn resolves to the Instance Harness,
    * whatever encloses the invocation (definition-wins — ADR-0031).
    */
@@ -759,11 +761,11 @@ export function agentActorWith(
     let endpoint: string;
     let sandbox: string | undefined;
     // A host with Harness keys dials each Harness on the mutual TLS of the placement that hosts the
-    // Turn (ADR-0058). An address or a placement that the Frame names is not one the host resolved:
-    // refused, so that no Turn goes to a Harness on the plain path or under another pod's key.
+    // Turn (ADR-0058). A stated Turn Placement is not one the host resolved: refused, so that no
+    // Turn goes to a Harness on the plain path or under another pod's key.
     if (binding.harnessPinned && (input.endpoint !== undefined || input.sandbox !== undefined)) {
       throw new Error(
-        `turn ${instanceId}: agent "${input.agentName}" names its own Harness ` +
+        `turn ${instanceId}: agent "${input.agentName}" states its Turn Placement ` +
           `(${input.endpoint !== undefined ? `endpoint ${JSON.stringify(input.endpoint)}` : `sandbox ${JSON.stringify(input.sandbox)}`}): ` +
           "this Instance dials each Harness on the mutual TLS of the placement that it resolves (ADR-0058), " +
           "so a Turn takes its Harness from its definition or its enclosing workspace()",
@@ -777,7 +779,8 @@ export function agentActorWith(
         throw new Error(
           `turn ${instanceId}: agent "${input.agentName}" has workspace: "none" — its Turn runs on ` +
             `the Instance Harness (ADR-0031), and this host knows no Instance Harness address (a deployed ` +
-            `Instance reads it from \`JR2_INSTANCE_HARNESS\`, which \`jr2 up\` sets; tests pass an explicit \`endpoint\`)`,
+            `Instance reads it from \`JR2_INSTANCE_HARNESS\`, which \`jr2 up\` sets` +
+            (binding.harnessPinned ? ")" : "; tests pass an explicit `endpoint`)"),
         );
       }
       endpoint = binding.instanceHarness;
@@ -790,13 +793,20 @@ export function agentActorWith(
       if (!ambient?.endpoint) {
         throw new Error(
           `turn ${instanceId}: agent "${input.agentName}" has workspace: "${workspace}" — ` +
-            `invoke it inside a workspace() (ambient resolution), or pass an explicit \`endpoint\` ` +
-            `(workspace-less stub path)`,
+            "invoke it inside a workspace() (ambient resolution)" +
+            (binding.harnessPinned ? "" : ", or pass an explicit `endpoint` (workspace-less stub path)"),
         );
       }
       endpoint = ambient.endpoint;
       sandbox = input.sandbox ?? ambient.sandbox;
     }
+
+    // A Harness in a Custodian is dialed with mutual TLS (ADR-0058), keyed by the SAME name that the
+    // registration records as its delivery scope: the pod that hosts this Turn. Resolved before a
+    // surface is registered, because the seam throws for a name that is no placement, and a throw
+    // after the registration would leave the surface live with no disposer to close it.
+    // With the seam, `sandbox` is always set here: a stated Turn Placement is refused above.
+    const pinned = sandbox === undefined ? undefined : binding.harnessPinned?.(sandbox);
 
     // The Frame's other half (ADR-0057): WHERE this Turn works. Resolved HERE, before any surface
     // is registered and before a pod is spent, because the answer is a fact about the run — a
@@ -886,10 +896,7 @@ export function agentActorWith(
       );
     registerSurface(currentIid);
 
-    // A Harness in a Custodian is dialed with mutual TLS (ADR-0058), keyed by the SAME name that the
-    // registration records as its delivery scope: the pod that hosts this Turn.
-    // With the seam, `sandbox` is always set here: the explicit path is refused above.
-    const client = portFactory(endpoint, sandbox === undefined ? undefined : binding.harnessPinned?.(sandbox));
+    const client = portFactory(endpoint, pinned);
     // When this Turn started: a memory kill that ended the Harness before it is not this Turn's
     // (ADR-0061). Undefined from a backend that cannot see the container — and never throws:
     // naming the fault is a courtesy, the fault itself lands either way.
