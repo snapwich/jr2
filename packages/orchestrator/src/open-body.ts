@@ -1028,7 +1028,6 @@ function stateOf(st: ChartState, agents: ReadonlySet<string>, gates: ReadonlySet
   if (st.after !== undefined) out.after = mapValues(st.after, transitionsOf);
   if (st.entry !== undefined) out.entry = st.entry.map(actionOf);
   if (st.exit !== undefined) out.exit = st.exit.map(actionOf);
-  if (st.output !== undefined) out.output = resolver(st.output);
   if (st.meta !== undefined) out.meta = st.meta;
   if (st.tags !== undefined) out.tags = [...st.tags];
   if (st.description !== undefined) out.description = st.description;
@@ -1048,7 +1047,7 @@ export type CompileOptions = OpenBodyOptions & {
  * generic ones; the lent delays. Every reference resolves at invoke time, so the Machine holds the
  * text's shape and no run's data. The Chart's
  * input is the context key {@link CHART_INPUT_KEY}; a done Chart outputs `{ outcome: "done",
- * output }`, its `output` resolved (or, without one, its final state's). The transitions ceiling
+ * output }`, its root `output` resolved (a state has none). The transitions ceiling
  * is xstate's `maxIterations` as well, so a guarded `always` loop that never ends in one macrostep
  * still ends. `jr2Setup`'s own refusals (a parallel state below an Agent's) throw here, but not its
  * `agent.fault` refusal: in a Chart that route is optional, and the body sends an `agent.fault` that
@@ -1087,10 +1086,7 @@ export function compileChart(
     output: ({ context, event }: Args) =>
       ({
         outcome: "done",
-        output:
-          text.output !== undefined
-            ? resolveAt(text.output, { context, event })
-            : (event as { output?: unknown } | undefined)?.output,
+        output: text.output !== undefined ? resolveAt(text.output, { context, event }) : undefined,
       }) satisfies OpenBodyOutput,
     options: { maxIterations: decl.ceilings.transitions },
     // In a Chart the `agent.fault` route is optional (ADR-0070): the Open body sends an `agent.fault`

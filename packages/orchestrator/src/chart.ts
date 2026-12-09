@@ -84,7 +84,8 @@ export type ChartInvoke = {
   onError?: ChartTransitions;
 };
 
-/** A state node. */
+/** A state node. It has no `output`: the Chart's own `output`, at its root, is what a Chart
+ * outputs (a Chart has no state `onDone` to read a state's). */
 export type ChartState = {
   type?: "atomic" | "compound" | "parallel" | "final" | "history";
   initial?: string;
@@ -96,7 +97,6 @@ export type ChartState = {
   after?: Record<string, ChartTransitions>;
   entry?: ChartAction[];
   exit?: ChartAction[];
-  output?: ChartValue;
   meta?: ChartJson;
   tags?: string[];
   description?: string;
@@ -150,8 +150,8 @@ export const READY_GUARD = "jr2.ready";
  * The Chart briefing (ADR-0070): jr2's text on how a Chart runs, for whoever writes one. It is the
  * grammar's root description, so it rides `GET /workflows/<wrapper>/chart-schema` and a pick's tool
  * parameters; and the surface marks a pick whose parameter is a Chart with it, so the Harness says
- * it in the Turn part when that pick is Allowed (`AgentSurfaceView`). Each sentence is a fault a
- * measured planner made without it. It names no task and no pick.
+ * it in the Turn part when that pick is Allowed (`AgentSurfaceView`). It is one rule a line, and
+ * each rule is a fault a measured planner made without it. It names no task and no pick.
  */
 export const CHART_BRIEFING = chartBriefing();
 
@@ -163,41 +163,60 @@ export function chartBriefing(narrow?: Narrow): string {
   const lent = narrow?.lentAgents.length ? ` (${narrow.lentAgents.map((n) => `\`${n}\``).join(", ")})` : "";
   const mints = narrow !== undefined && narrow.models.length === 0;
   const gate = narrow?.gate
-    ? ' `src: "gate"` is the kit\'s Gate: the Chart waits there for an outside answer (a human, a webhook), ' +
-      'one of its `events` with `audience: "external"`, not an Agent\'s Turn.'
-    : "";
+    ? [
+        '`src: "gate"` is the kit\'s Gate: the Chart waits there for an outside answer (a human, a webhook), ' +
+          'one of its `events` with `audience: "external"`, not an Agent\'s Turn.',
+      ]
+    : [];
   const fail = narrow?.fail
-    ? ' `src: "fail"` with `input: { reason }` ends the run as a Failure: work that did not succeed, with ' +
-      `the reason for a person; an \`onError\` with the guard \`${FAILURE_GUARD}\` catches it. A final state means done.`
-    : "";
+    ? [
+        '`src: "fail"` with `input: { reason }` ends the run as a Failure: work that did not succeed, with ' +
+          `the reason for a person; an \`onError\` with the guard \`${FAILURE_GUARD}\` catches it. A final state means done.`,
+      ]
+    : [];
   // A declaration is names alone, so this says "a lent Effect that cuts".
   const cut =
     narrow === undefined || narrow.lendsEffects
-      ? ' In a Workspace with Repo Slots, work happens in a Worktree. A lent Effect that cuts one takes `input: { path: "/work/<slot>/<name>", ' +
-        'branch: "<branch>" }`: `<name>` is one folder name that you choose, and it is not the branch. The Open body sets the cut\'s `expect`, ' +
-        "so its input has no `expect`. Give its `onDone` two edges: the guard " +
-        `\`${READY_GUARD}\` on the one that goes on, and one with no guard for a refused cut. Then write that same literal path as \`cwd\` in an ` +
-        "Agent's `input` and as `worktree` in an Effect's `input`: each Turn and each Effect there must say where it works. " +
-        "The slot's folder `/work/<slot>` is not a Worktree."
-      : "";
+      ? [
+          "In a Workspace with Repo Slots, work happens in a Worktree. A lent Effect that cuts one takes " +
+            '`input: { path: "/work/<slot>/<name>", branch: "<branch>" }`: `<name>` is one folder name that you ' +
+            "choose, and it is not the branch. The Open body sets the cut's `expect`, so its input has no `expect`.",
+          `Give the cut's \`onDone\` two edges: the guard \`${READY_GUARD}\` on the one that goes on, and one with no ` +
+            "guard for a refused cut.",
+          "Then write that same literal path as `cwd` in an Agent's `input` and as `worktree` in an Effect's " +
+            "`input`: each Turn and each Effect there must say where it works. The slot's folder `/work/<slot>` is " +
+            "not a Worktree.",
+        ]
+      : [];
   const agents = mints
     ? `A state runs an Agent with \`invoke: { src, input: { prompt } }\`: \`src\` is a lent Agent's name${lent}. ` +
       "This Chart mints no Agent of its own: there is no `agents`."
     : `A state runs an Agent with \`invoke: { src, input: { prompt } }\`: \`src\` is a lent Agent's name${lent} or ` +
       "a key of `agents`; a lent Agent needs no entry in `agents`, which mints new ones.";
-  return (
-    `A Chart is a workflow written as data: states, the events its Agents pick${mints ? "" : ", and the Agents it mints"}. ` +
-    `${agents}${gate}${fail}${cut} An Agent's Turn ends only when it ` +
-    "picks one of the Chart's `events`: declare each pick in `events` with an `input` schema " +
-    '(`{ "type": "object", "properties": { "<field>": { "type": "string" } }, "required": ["<field>"] }`; a field not in ' +
-    "`required` may be absent), and " +
-    "handle it in the `on` of the invoking state or a state above it, with a `target`; `onDone` never fires for an " +
-    "Agent. A value is a reference: `{{input.<key>}}` (the Chart's input), `{{context.<path>}}`, or " +
-    "`{{event.<field>}}` on a transition for the pick it handles. Keep what a pick says with an action " +
-    '`{ "type": "set", "path": "<path>", "from": "{{event.<field>}}" }`, and read it back from ' +
-    '`context`. The Chart ends at a state of `type: "final"`, and its `output` is resolved from `context` then. ' +
-    "A cycle between states needs a guard on one of its edges."
-  );
+  // One rule a line: each is a fault a measured planner made without it (ADR-0070).
+  const rules = [
+    "Give the Chart as a JSON object, never as a string of JSON text.",
+    agents,
+    ...gate,
+    ...fail,
+    ...cut,
+    "An Agent's Turn ends only when it picks one of the Chart's `events`. Declare each pick in `events` with an " +
+      '`input` schema: `{ "type": "object", "properties": { "<field>": { "type": "string" } }, "required": ["<field>"] }`.',
+    "Put each field of a pick that the Chart reads in that event's `required`: a field not in `required` may be absent.",
+    "Handle each pick in the `on` of the invoking state or of a state above it, with a `target`. An Agent's invoke " +
+      "never settles: its `onDone` never fires.",
+    "A value is a reference: `{{input.<key>}}` (the Chart's input), `{{context.<path>}}`, or `{{event.<field>}}` " +
+      "on a transition for the pick it handles.",
+    'Keep what a pick says with an action `{ "type": "set", "path": "<path>", "from": "{{event.<field>}}" }`, and ' +
+      "read it back as `{{context.<path>}}`. A `path` has no `context.` prefix.",
+    'The Chart ends at a state of `type: "final"`. Its `output` is at the root of the Chart, beside `states`, and is ' +
+      "resolved from `context` then. A state has no `output`.",
+    "A cycle between states needs a guard on one of its edges.",
+  ];
+  return [
+    `A Chart is a workflow written as data: states, the events its Agents pick${mints ? "" : ", and the Agents it mints"}.`,
+    ...rules.map((rule) => `- ${rule}`),
+  ].join("\n");
 }
 
 /** A Turn's placement (ADR-0057's `AgentTurnPlacement`): never the Chart's to name. The Open body
@@ -255,6 +274,10 @@ type Narrow = {
   srcs: string[];
   lentAgents: string[];
   lendsEffects: boolean;
+  lendsMachines: boolean;
+  /** Does the body lend an actor that settles (an Effect or a Machine)? Only such an invoke has an
+   * `onDone`: an Agent's Turn and a Gate never settle. */
+  settles: boolean;
   gate: boolean;
   fail: boolean;
   guards: string[];
@@ -266,6 +289,111 @@ type Narrow = {
 
 const enumOf = (values: string[]): z.ZodType<string> =>
   values.length ? (z.enum(values as [string, ...string[]]) as unknown as z.ZodType<string>) : z.never();
+
+/** Why a value is not plain JSON, or undefined when it is. One walk with an explicit stack; the
+ * raw-JSON check ({@link jsonFaults}) bounds the depth before the grammar reads a value. */
+function jsonValueFault(value: unknown): string | undefined {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (v === null || typeof v === "string" || typeof v === "boolean") continue;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) return `${v} is not a JSON number`;
+      continue;
+    }
+    if (Array.isArray(v)) {
+      stack.push(...v);
+      continue;
+    }
+    if (typeof v === "object") {
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null)
+        return "expected a JSON value: an object here is not plain data";
+      stack.push(...Object.values(v));
+      continue;
+    }
+    return `expected a JSON value, received ${typeof v}`;
+  }
+  return undefined;
+}
+
+/**
+ * Any JSON value. Its JSON Schema is `{}`: a model reads no recursive union of the six JSON types
+ * at each value of the grammar, and the zod check still refuses what is not JSON.
+ */
+const jsonValue = (): z.ZodType<unknown> =>
+  z.unknown().superRefine((v, ctx) => {
+    const fault = jsonValueFault(v);
+    if (fault) ctx.addIssue({ code: "custom", message: fault, input: v });
+  });
+
+/** The line for a key that is not in the Chart grammar where it is written. */
+const NOT_IN_GRAMMAR = "this key is not in the Chart grammar here";
+
+/**
+ * The root's refusal of a key that the grammar leaves out. Under a body that allows no model,
+ * `agents` (a measured lure) gets a line that says why there is none (ADR-0070).
+ */
+function rootKeys(narrow?: Narrow) {
+  const line = (key: string): string => {
+    if (key !== "agents" || narrow?.models.length !== 0) return NOT_IN_GRAMMAR;
+    const lent = narrow.lentAgents.length ? narrow.lentAgents.join(", ") : "none";
+    return `this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: ${lent}`;
+  };
+  return {
+    error: (issue: { code?: string; keys?: string[] }) => {
+      if (issue.code !== "unrecognized_keys" || !issue.keys?.length) return undefined;
+      const lines = issue.keys.map((key) => [key, line(key)] as const);
+      return lines.length === 1 ? lines[0]![1] : lines.map(([key, l]) => `\`${key}\`: ${l}`).join("; ");
+    },
+  };
+}
+
+/**
+ * A strict object of the grammar, with keys (`passed`) that its JSON Schema does not show: zod
+ * checks each such key with its own schema and passes it on, so that the door refuses it with its
+ * own line, in one report with every other fault (ADR-0070). A planner reads no field that it
+ * cannot use, and a measured lure (a state `output`) does not stop the check at the grammar, before
+ * the door's other lines. Any other key is refused, as a strict object refuses it.
+ *
+ * `open` leaves `additionalProperties: false` out of the JSON Schema. A narrowed grammar (a
+ * pick's tool parameters) is open where it passes a key: a tool call's argument check, which
+ * reads that JSON Schema, then lets the key reach the grammar and the door. The cost: the argument
+ * check passes every other unknown key on that object too, and the grammar refuses it at the
+ * pick's delivery. The broad grammar stays closed, so that an editor marks such a key in a Chart
+ * file.
+ */
+function passingObject<S extends z.ZodRawShape>(shape: S, passed: Record<string, z.ZodType>, open: boolean) {
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+  return z
+    .looseObject(shape)
+    .superRefine(
+      (value, ctx) => {
+        if (!isRecord(value)) return;
+        const unknown: string[] = [];
+        for (const key of Object.keys(value)) {
+          if (Object.hasOwn(shape, key)) continue;
+          const schema = Object.hasOwn(passed, key) ? passed[key] : undefined;
+          if (!schema) {
+            unknown.push(key);
+            continue;
+          }
+          const checked = schema.safeParse(value[key]);
+          if (checked.success) continue;
+          for (const issue of checked.error.issues) {
+            ctx.addIssue({ ...issue, path: [key, ...issue.path] } as Parameters<typeof ctx.addIssue>[0]);
+          }
+        }
+        if (unknown.length) {
+          ctx.addIssue({ code: "unrecognized_keys", keys: unknown, input: value, message: NOT_IN_GRAMMAR });
+        }
+      },
+      // Also where a field of the shape is refused: a strict object reports both.
+      { when: (payload) => isRecord(payload.value) },
+    )
+    .meta({ additionalProperties: (open ? undefined : false) as never });
+}
 
 /** Check a value's placeholders and `$ref` objects, adding an issue per fault at its path. */
 function referenceIssues(value: unknown, ctx: z.RefinementCtx, path: PropertyKey[]): void {
@@ -360,15 +488,14 @@ function fragmentOf(narrow?: Narrow): { state: unknown; events: unknown } | unde
 function grammar(narrow?: Narrow): z.ZodType<ChartText> {
   const fragment = fragmentOf(narrow);
   const name = (what: string) => z.string().regex(NAME, `a ${what} is letters, digits, "_" and "-" only`);
-  const template = z
-    .json()
+  const template = jsonValue()
     .superRefine((v, ctx) => referenceIssues(v, ctx, []))
     .describe(
       'JSON. A string may hold placeholders like "{{context.ticket.title}}", and an object { "$ref": "event.notes" } ' +
         "is replaced by the value. The roots are context, event and input; a reference is a path, never an expression.",
     );
   // Plain data: a `{{` or a `$ref` in it is never resolved, as in any value a reference inserts.
-  const plain = z.json();
+  const plain = jsonValue();
   const contextPath = z
     .string()
     .superRefine((p, ctx) => {
@@ -378,9 +505,11 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
     .describe('A context path without the "context." root, like "round" or "ticket.notes".');
 
   // `jr2.sentBy` is the kit's routing guard (ADR-0015), and `jr2.failure` its test for a Failure on
-  // an `onError` (ADR-0073): every Chart has both, and neither is lent.
+  // an `onError` (ADR-0073): every Chart has both, and neither is lent. A narrowed grammar has the
+  // arm of a lent guard with params only where the body lends a guard: a model reads only what it
+  // can use.
   const sentByArm = z.strictObject({ type: z.literal(SENT_BY), params: z.strictObject({ id: z.string() }) });
-  const failureArm = z.strictObject({ type: z.union([z.literal(FAILURE_GUARD), z.literal(READY_GUARD)]) });
+  const failureArm = z.strictObject({ type: z.enum([FAILURE_GUARD, READY_GUARD]) });
   const lentGuardName = narrow
     ? enumOf([...narrow.guards, FAILURE_GUARD, READY_GUARD])
     : z.string().refine((t) => t !== SENT_BY, { message: `"${SENT_BY}" takes params { id }` });
@@ -390,12 +519,13 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
         .string()
         .refine((t) => t !== SENT_BY, { message: `"${SENT_BY}" takes params { id }` })
         .refine((t) => t !== FAILURE_GUARD && t !== READY_GUARD, { message: "that guard takes no params" });
+  const lendsGuards = narrow === undefined || narrow.guards.length > 0;
   const guard: z.ZodType<ChartGuard> = z
     .union([
       lentGuardName,
       sentByArm,
       failureArm,
-      z.strictObject({ type: paramGuardName, params: template.optional() }),
+      ...(lendsGuards ? [z.strictObject({ type: paramGuardName, params: template.optional() })] : []),
       z.strictObject({
         get not() {
           return guard;
@@ -414,7 +544,9 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
     ])
     .meta({
       id: `${ID_PREFIX}ChartGuard`,
-      description: `A lent guard by name, \`jr2.sentBy\`, \`${FAILURE_GUARD}\`, \`${READY_GUARD}\`, or not/and/or of guards.`,
+      description: lendsGuards
+        ? `A lent guard by name, \`jr2.sentBy\`, \`${FAILURE_GUARD}\`, \`${READY_GUARD}\`, or not/and/or of guards.`
+        : `\`jr2.sentBy\`, \`${FAILURE_GUARD}\`, \`${READY_GUARD}\`, or not/and/or of guards.`,
     }) as never;
 
   const lentActionName = narrow
@@ -422,17 +554,20 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
     : z.string().refine((t) => !(GENERIC_ACTIONS as readonly string[]).includes(t), {
         message: "a generic action takes its own fields",
       });
+  const lendsActions = narrow === undefined || narrow.actions.length > 0;
   const action: z.ZodType<ChartAction> = z
     .union([
       z.strictObject({ type: z.literal("set"), path: contextPath, from: template }),
       z.strictObject({ type: z.literal("append"), path: contextPath, from: template }),
       z.strictObject({ type: z.literal("increment"), path: contextPath, by: z.number().int().optional() }),
       z.strictObject({ type: z.literal("clear"), path: contextPath }),
-      z.strictObject({ type: lentActionName, params: template.optional() }),
+      ...(lendsActions ? [z.strictObject({ type: lentActionName, params: template.optional() })] : []),
     ])
     .meta({
       id: `${ID_PREFIX}ChartAction`,
-      description: "A generic action (set, append, increment, clear) or a lent one.",
+      description: lendsActions
+        ? "A generic action (set, append, increment, clear) or a lent one."
+        : "A generic action: set, append, increment or clear.",
     }) as never;
 
   const target = z.string().min(1);
@@ -453,45 +588,90 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
     }) as never;
   const transitions = z.union([transition, z.array(transition)]);
 
+  const mints = narrow === undefined || narrow.models.length > 0;
   const src = narrow
-    ? z.union([enumOf(narrow.srcs), z.string().describe("A minted Agent: a key of this Chart's own `agents`.")])
-    : z.string();
-  const invoke = z
-    .strictObject({
-      // A narrowed grammar names `fail` only where the body lends it: a model reads only what it can use.
-      src: src.describe(
-        narrow && !narrow.fail
-          ? "A lent Agent, Effect or Machine by its name; the kit's `gate` (waits for an outside answer: a human, a " +
-              "webhook) where the body lends it; or a key of this Chart's `agents`."
-          : "A lent Agent, Effect or Machine by its name; the kit's `gate` (waits for an outside answer: a human, a " +
-              "webhook) or `fail` (ends the run as a Failure, with `input: { reason }`) where the body lends it; or a " +
-              "key of this Chart's `agents`.",
-      ),
-      id: name("invoke id").optional(),
-      input: template.optional().describe("An Agent takes `{ prompt }`; an Effect or a Machine takes its own input."),
-      onDone: transitions
-        .optional()
-        .describe(
-          "For an Effect or a Machine that settles. Never for an Agent: its Turn ends by a pick, handled in `on`.",
-        ),
-      onError: transitions.optional(),
-    })
-    .meta({ id: `${ID_PREFIX}ChartInvoke` });
-
-  const delayKey = narrow
     ? z.union([
-        enumOf(narrow.delays),
-        z
-          .string()
-          .regex(/^(0|[1-9][0-9]{0,9})$/)
-          .describe(`an integer of ms, at most ${MAX_TIMER_MS} (a longer timer fires at once) and the wall clock`),
+        enumOf(narrow.srcs),
+        // A free string, so that a name the body does not lend reaches the door, whose line says
+        // what is lent.
+        mints ? z.string().describe("A minted Agent: a key of this Chart's own `agents`.") : z.string(),
       ])
+    : z.string();
+  // A narrowed grammar names only the kinds the body lends: a model reads only what it can use.
+  const lentKinds = narrow
+    ? [
+        ...(narrow.lentAgents.length ? ["Agent"] : []),
+        ...(narrow.lendsEffects ? ["Effect"] : []),
+        ...(narrow.lendsMachines ? ["Machine"] : []),
+      ]
+    : ["Agent", "Effect", "Machine"];
+  const orList = (items: string[]): string =>
+    items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`;
+  const srcText = narrow
+    ? [
+        ...(lentKinds.length ? [`A lent ${orList(lentKinds)} by its name`] : []),
+        ...(narrow.gate ? ["the kit's `gate` (waits for an outside answer: a human, a webhook)"] : []),
+        ...(narrow.fail ? ["the kit's `fail` (ends the run as a Failure, with `input: { reason }`)"] : []),
+        ...(mints ? ["a key of this Chart's `agents`"] : []),
+      ]
+    : [
+        "A lent Agent, Effect or Machine by its name",
+        "the kit's `gate` (waits for an outside answer: a human, a webhook) or `fail` (ends the run as a Failure, " +
+          "with `input: { reason }`) where the body lends it",
+        "a key of this Chart's `agents`",
+      ];
+  const capital = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
+  const srcDescription = capital(
+    srcText.length === 1 ? `${srcText[0]}.` : `${srcText.slice(0, -1).join("; ")}; or ${srcText[srcText.length - 1]}.`,
+  );
+  const settling = [
+    ...(lentKinds.includes("Effect") ? ["an Effect"] : []),
+    ...(lentKinds.includes("Machine") ? ["a Machine"] : []),
+  ];
+  const inputText = [
+    ...(lentKinds.includes("Agent") || mints ? ["An Agent takes `{ prompt }`"] : []),
+    ...(settling.length ? [`${settling.join(" or ")} takes its own input`] : []),
+    ...(narrow?.fail ? ["`fail` takes `{ reason }`"] : []),
+  ];
+  // Only an Effect or a Machine settles: a narrowed grammar shows `onDone` only under a body that
+  // lends one. Elsewhere zod still checks an `onDone` and passes it on, and the door says whether
+  // it can run (an Agent's Turn never settles).
+  const settles = narrow === undefined || narrow.settles;
+  const transitionsOnDone = transitions
+    .optional()
+    .describe("For an Effect or a Machine that settles. Never for an Agent: its Turn ends by a pick, handled in `on`.");
+  const invoke = passingObject(
+    {
+      src: src.describe(srcDescription),
+      id: name("invoke id").optional(),
+      input: template
+        .optional()
+        .describe(inputText.length ? `${capital(inputText.join("; "))}.` : "The invoked actor's input."),
+      ...(settles ? { onDone: transitionsOnDone } : {}),
+      onError: transitions.optional(),
+    },
+    settles ? {} : { onDone: transitions },
+    !settles,
+  ).meta({ id: `${ID_PREFIX}ChartInvoke` });
+
+  // Built only for a narrowed grammar: the broad one is built when this module loads.
+  const msKey = () =>
+    z
+      .string()
+      .regex(/^(0|[1-9][0-9]{0,9})$/)
+      .describe(`an integer of ms, at most ${MAX_TIMER_MS} (a longer timer fires at once) and the wall clock`);
+  const delayKey = narrow
+    ? narrow.delays.length
+      ? z.union([enumOf(narrow.delays), msKey()])
+      : msKey()
     : z
         .string()
         .regex(/^(?:[A-Za-z_][A-Za-z0-9_-]*|0|[1-9][0-9]*)$/, "a delay is a lent delay name or an integer of ms");
 
-  const state: z.ZodType<ChartState> = z
-    .strictObject({
+  // A state has no `output`: the Chart's own, at its root, is what a Chart outputs. A state
+  // `output` is a measured lure, so zod passes it on and the door says where `output` goes.
+  const state: z.ZodType<ChartState> = passingObject(
+    {
       type: z.enum(["atomic", "compound", "parallel", "final", "history"]).optional(),
       initial: z.string().optional(),
       get states() {
@@ -504,18 +684,19 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
       after: z.record(delayKey, transitions).optional(),
       entry: z.array(action).optional(),
       exit: z.array(action).optional(),
-      output: template.optional(),
-      meta: z.json().optional(),
+      meta: plain.optional(),
       tags: z.array(z.string()).optional(),
       description: z.string().optional(),
-    })
-    .meta({
-      id: `${ID_PREFIX}ChartState`,
-      description: "A state. One that runs an Agent handles, in `on`, the pick that ends its Turn.",
-      // The one shape every Agent state must have to run, with a real lent name, and nothing of
-      // the path: not how many states, not their order, not the prompts (ADR-0070, measured).
-      ...(fragment ? { examples: [fragment.state] } : {}),
-    }) as never;
+    },
+    { output: template },
+    narrow !== undefined,
+  ).meta({
+    id: `${ID_PREFIX}ChartState`,
+    description: "A state. One that runs an Agent handles, in `on`, the pick that ends its Turn.",
+    // The one shape every Agent state must have to run, with a real lent name, and nothing of
+    // the path: not how many states, not their order, not the prompts (ADR-0070, measured).
+    ...(fragment ? { examples: [fragment.state] } : {}),
+  }) as never;
 
   const event = z.strictObject({
     description: z.string().optional(),
@@ -527,41 +708,57 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
       ),
     audience: z.enum(["agent", "external", "any"]).optional(),
   });
+  const workspaceAccess = narrow === undefined || narrow.workspace.length > 0;
   const agentDef = z.strictObject({
     model: narrow ? enumOf(narrow.models) : z.string().min(1),
     instructions: z.string(),
     description: z.string().optional(),
     thinkingLevel: z.enum(THINKING as [ThinkingLevel, ...ThinkingLevel[]]).optional(),
-    workspace: (narrow ? enumOf(narrow.workspace) : z.enum(["write", "read", "none"])).optional(),
+    ...(workspaceAccess
+      ? { workspace: (narrow ? enumOf(narrow.workspace) : z.enum(["write", "read", "none"])).optional() }
+      : {}),
   });
 
   return z
-    .strictObject({
-      version: z.literal(1).optional(),
-      id: name("machine id").optional(),
-      context: z.record(z.string(), plain).optional().describe("Initial context: plain data, no references."),
-      events: z
-        .record(name("event name"), event)
-        .optional()
-        .meta({
-          description: "Every pick an Agent of this Chart may make, by name; a state handles it in `on`.",
-          ...(fragment ? { examples: [fragment.events] } : {}),
-        }),
-      // A body that allows no model mints nothing, so its grammar has no `agents` at all: a planner
-      // reads a field it cannot fill as one to fill (measured: eight of ten first Charts minted).
-      ...(narrow !== undefined && narrow.models.length === 0
-        ? {}
-        : {
-            agents: z
-              .record(name("slot key"), agentDef)
-              .optional()
-              .describe("The Agents this Chart mints. A lent Agent is not listed here: it is invoked by its name."),
+    .strictObject(
+      {
+        version: z.literal(1).optional(),
+        id: name("machine id").optional(),
+        context: z.record(z.string(), plain).optional().describe("Initial context: plain data, no references."),
+        events: z
+          .record(name("event name"), event)
+          .optional()
+          .meta({
+            description: "Every pick an Agent of this Chart may make, by name; a state handles it in `on`.",
+            ...(fragment ? { examples: [fragment.events] } : {}),
           }),
-      initial: z.string(),
-      states: z.record(name("state key"), state),
-      output: template.optional().describe("Resolved from `context` when the Chart reaches a final state."),
-    })
-    .describe(chartBriefing(narrow)) as unknown as z.ZodType<ChartText>;
+        // A body that allows no model mints nothing, so its grammar has no `agents` at all: a planner
+        // reads a field it cannot fill as one to fill (measured: eight of ten first Charts minted).
+        ...(mints
+          ? {
+              agents: z
+                .record(name("slot key"), agentDef)
+                .optional()
+                .describe("The Agents this Chart mints. A lent Agent is not listed here: it is invoked by its name."),
+            }
+          : {}),
+        initial: z.string(),
+        states: z.record(name("state key"), state),
+        output: template
+          .optional()
+          .describe(
+            "The Chart's output, at its root: no state has one. Resolved from `context` when the Chart reaches a final state.",
+          ),
+      },
+      rootKeys(narrow),
+    )
+    .meta({
+      description: chartBriefing(narrow),
+      // A Chart that brings `agents` where none is minted reads the line that says why: the
+      // argument check of a pick does not refuse the key first. The cost: it passes every other
+      // unknown root key too, which the grammar then refuses.
+      ...(mints ? {} : { additionalProperties: undefined as never }),
+    }) as unknown as z.ZodType<ChartText>;
 }
 
 // A door field or a pick param that IS this schema is a Chart field: `isChartSchema` tells, and
@@ -586,22 +783,11 @@ const chartBriefings = new WeakMap<object, string>([
 ]);
 
 /** A grammar behind the raw-JSON check, which runs before zod's own walk. */
-function guarded(inner: z.ZodType<ChartText>, narrow?: Narrow): z.ZodType<ChartText> {
+function guarded(inner: z.ZodType<ChartText>): z.ZodType<ChartText> {
   return z.preprocess((value, ctx) => {
     // Before zod's own walk, which recurses: a text too deep for it is a report line, never a throw.
     for (const fault of jsonFaults(value)) {
       ctx.addIssue({ code: "custom", path: fault.path, message: fault.message, input: value });
-    }
-    // The grammar has no `agents` under a body that mints nothing: the line says why, where the
-    // strict object would say "unrecognized key".
-    if (narrow?.models.length === 0 && typeof value === "object" && value !== null && "agents" in value) {
-      const lent = narrow.lentAgents.length ? narrow.lentAgents.join(", ") : "none";
-      ctx.addIssue({
-        code: "custom",
-        path: ["agents"],
-        message: `this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: ${lent}`,
-        input: value,
-      });
     }
     return value;
   }, inner) as unknown as z.ZodType<ChartText>;
@@ -661,7 +847,7 @@ export function chartSchemaFor(decl: OpenBodyDeclaration): z.ZodType<ChartText> 
   const hit = narrowedSchemas.get(decl);
   if (hit) return hit;
   const narrow = narrowOf(decl);
-  const schema = guarded(grammar(narrow), narrow);
+  const schema = guarded(grammar(narrow));
   chartSchemaDefs.add((schema as unknown as { _zod: { def: object } })._zod.def);
   chartBriefings.set((schema as unknown as { _zod: { def: object } })._zod.def, chartBriefing(narrow));
   narrowedSchemas.set(decl, schema);
@@ -707,6 +893,8 @@ function narrowOf(decl: OpenBodyDeclaration): Narrow {
     ],
     lentAgents: l.agents,
     lendsEffects: l.effects.length > 0,
+    lendsMachines: l.machines.length > 0,
+    settles: l.effects.length > 0 || l.machines.length > 0,
     gate: l.gate,
     fail: l.fail,
     guards: l.guards,
@@ -952,7 +1140,7 @@ function issueLines(
     }
     if (issue.code === "unrecognized_keys") {
       for (const key of issue.keys) {
-        out.push({ path: [...path, key], code: issue.code, message: "this key is not in the Chart grammar here" });
+        out.push({ path: [...path, key], code: issue.code, message: NOT_IN_GRAMMAR });
       }
       continue;
     }
@@ -1467,25 +1655,18 @@ class Door {
     if ((node.kind === "atomic" || node.kind === "final" || node.kind === "history") && kids.length) {
       this.fail(6, `${path}.states: a ${node.kind} state has no child states`);
     }
+    // The grammar passes a state `output` on (a measured lure), so that this line comes in one
+    // report with every other fault: a Chart has no state `onDone` to read a state's output.
+    if (Object.hasOwn(s, "output")) {
+      this.fail(
+        6,
+        `${path}.output: a state has no \`output\`; write the Chart's \`output\` at its root, beside \`states\`: it is resolved from \`context\` when the Chart reaches a final state`,
+      );
+    }
     if (node.kind === "final") {
       for (const key of ["on", "invoke", "always", "after"] as const) {
         if (s[key] !== undefined) this.fail(6, `${path}.${key}: a final state has no \`${key}\``);
       }
-      // A final state's output is read only as the Chart's own output: a Chart has no state
-      // `onDone`, and the Chart's `output`, when it has one, is what the Chart outputs.
-      if (s.output !== undefined && node.parent !== this.root) {
-        this.fail(
-          6,
-          `${path}.output: only a final state directly under the Chart's \`states\` has an output that is read; a Chart has no state \`onDone\``,
-        );
-      } else if (s.output !== undefined && this.chart.output !== undefined) {
-        this.fail(
-          6,
-          `${path}.output: the Chart has its own \`output\`, which is what it outputs; this one is never read: keep one of the two`,
-        );
-      }
-    } else if (s.output !== undefined) {
-      this.fail(6, `${path}.output: only a final state has an \`output\``);
     }
     if (s.history !== undefined && node.kind !== "history")
       this.fail(6, `${path}.history: only a history state has \`history\``);
@@ -1692,8 +1873,6 @@ class Door {
       this.checkDelay(key, path);
       this.checkTransitions(ts, path, node, none("an `after` transition handles no event"), false);
     }
-    if (s.output !== undefined)
-      this.checkOutput(s.output, `${doc}.output`, none("a final state's output is resolved on entering it"));
   }
 
   private checkOutput(value: ChartValue | undefined, path: string, scope: EventScope): void {

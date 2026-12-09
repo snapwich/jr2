@@ -1232,9 +1232,10 @@ test("the lent Effect: a Chart's invoke fills its input slots, and its output ro
     initial: "check",
     states: {
       check: { invoke: { src: "tests", input: { filter: "{{input.task}}" }, onDone: { target: "ok" } } },
-      ok: { type: "final", output: { ran: "{{context.ran}}" } },
+      ok: { type: "final" },
     },
     context: { ran: "yes" },
+    output: { ran: "{{context.ran}}" },
   };
   const runId = await started(host, testing);
   await waitFor(() => ports.exec.starts.length === 1);
@@ -1249,15 +1250,16 @@ test("the lent Effect: an input that resolves to no string is THAT invoke's erro
   const host = newHost({ store: await mkStore() });
   host.register(def());
   const listed: ChartText = {
-    context: { items: ["a", "b"] },
+    context: { items: ["a", "b"], end: {} },
     initial: "check",
     states: {
       check: {
         invoke: { src: "tests", input: { filter: "{{context.items}}" }, onDone: "ran", onError: "refused" },
       },
-      ran: { type: "final", output: { ran: true } },
-      refused: { type: "final", output: { error: "{{context.items.0}}" } },
+      ran: { type: "final", entry: [{ type: "set", path: "end", from: { ran: true } }] },
+      refused: { type: "final", entry: [{ type: "set", path: "end", from: { error: "{{context.items.0}}" } }] },
     },
+    output: "{{context.end}}",
   };
   const runId = await started(host, listed);
   const result = await ceilingOf(host, runId);
@@ -1268,13 +1270,14 @@ test("the lent Effect: an input that resolves to no string is THAT invoke's erro
 test("`jr2.failure` is false for a defect: a plain error takes the next branch, or with none it ends the run `error`", async () => {
   // The Effect's input resolves to no string: the invoke's error is a plain Error, no Failure.
   const defect = (branches: unknown): ChartText => ({
-    context: { items: ["a", "b"] },
+    context: { items: ["a", "b"], end: {} },
     initial: "check",
     states: {
       check: { invoke: { src: "tests", input: { filter: "{{context.items}}" }, onError: branches as never } },
-      caught: { type: "final", output: { caught: true } },
-      defect: { type: "final", output: { defect: true } },
+      caught: { type: "final", entry: [{ type: "set", path: "end", from: { caught: true } }] },
+      defect: { type: "final", entry: [{ type: "set", path: "end", from: { defect: true } }] },
     },
+    output: "{{context.end}}",
   });
   const { def } = rig();
   const host = newHost({ store: await mkStore() });
@@ -1346,8 +1349,9 @@ test("a `set` from one optional field writes it when it is there, and keeps the 
     initial: "a",
     states: {
       a: { on: { go: { target: "b", actions: [{ type: "set", path: "why", from: "{{event.why}}" }] } } },
-      b: { type: "final", output: "{{context.why}}" },
+      b: { type: "final" },
     },
+    output: "{{context.why}}",
   };
   const none = { actors: {}, guards: {}, actions: {}, delays: {} };
   assert.deepEqual(await runToOutput(text, none, [{ type: "go" }]), { outcome: "done", output: "none given" });
@@ -1364,8 +1368,9 @@ test("an invoke's error reaches a Chart as a line jr2 writes, never the error's 
           onError: { target: "b", actions: [{ type: "set", path: "e", from: "{{event.error}}" }] },
         },
       },
-      b: { type: "final", output: "{{context.e}}" },
+      b: { type: "final" },
     },
+    output: "{{context.e}}",
   };
   const lent = {
     actors: { sub: fromPromise(async () => Promise.reject(new Error("the host said no"))) as never },
@@ -1681,8 +1686,9 @@ test("a reference that resolves to nothing at run time settles the body `refused
     initial: "a",
     states: {
       a: { entry: [{ type: "set", path: "copy", from: "notes: {{context.notes}}" }], on: { go: "b" } },
-      b: { entry: [{ type: "set", path: "notes", from: "n" }], type: "final", output: { copy: "{{context.copy}}" } },
+      b: { entry: [{ type: "set", path: "notes", from: "n" }], type: "final" },
     },
+    output: { copy: "{{context.copy}}" },
   };
   const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: early });
   const result = (await ceilingOf(host, runId)) as unknown as { outcome: string; report: string[] };
@@ -1695,7 +1701,8 @@ test("a key the body is sent as undefined is not in the Chart's input: a Chart t
   const ports: Ports = { coder: new MockFlueClient(), minted: new MockFlueClient(), exec: new FakeHarnessExec() };
   const chart: ChartText = {
     initial: "a",
-    states: { a: { type: "final", output: { task: "{{input.task}}" } } },
+    states: { a: { type: "final" } },
+    output: { task: "{{input.task}}" },
   };
   const machine = jr2Setup({
     types: {} as { context: { result?: unknown } },

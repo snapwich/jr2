@@ -416,7 +416,9 @@ test("GET /workflows/:wrapper/chart-schema is the grammar narrowed to the Open b
     properties: { agents: { additionalProperties: { properties: Record<string, { enum?: unknown[] }> } } };
     $defs: {
       "jr2.ChartInvoke": { properties: { src: { anyOf: Array<{ enum?: unknown[] }> } } };
-      "jr2.ChartGuard": { anyOf: Array<{ enum?: unknown[]; properties?: { type?: { enum?: unknown[] } } }> };
+      "jr2.ChartGuard": {
+        anyOf: Array<{ enum?: unknown[]; properties?: { type?: { enum?: unknown[] }; params?: unknown } }>;
+      };
     };
   };
   // Each lent or allowed name is an `enum` where the grammar takes it, not only a word in the text.
@@ -426,9 +428,9 @@ test("GET /workflows/:wrapper/chart-schema is the grammar narrowed to the Open b
   assert.ok(schema.$defs["jr2.ChartInvoke"].properties.src.anyOf[0]!.enum!.includes("coder"), "a lent src");
   // The lent guard, and `jr2.failure` and `jr2.ready`, which every Chart has (ADR-0073, ADR-0075).
   assert.deepEqual(schema.$defs["jr2.ChartGuard"].anyOf[0]!.enum, ["underLimit", "jr2.failure", "jr2.ready"]);
-  assert.deepEqual(schema.$defs["jr2.ChartGuard"].anyOf.find((g) => g.properties?.type?.enum)?.properties?.type?.enum, [
-    "underLimit",
-  ]);
+  // The arm of a lent guard with params.
+  const withParams = schema.$defs["jr2.ChartGuard"].anyOf.find((g) => g.properties?.params && g.properties.type?.enum);
+  assert.deepEqual(withParams?.properties?.type?.enum, ["underLimit"]);
   assert.equal((await app.request("/workflows/coding/chart-schema")).status, 404);
   assert.equal((await app.request("/workflows/nope/chart-schema")).status, 404);
 });

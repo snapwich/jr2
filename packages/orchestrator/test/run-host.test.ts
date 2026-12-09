@@ -1919,8 +1919,9 @@ const oneTurn: ChartText = {
       invoke: { src: "coder", input: { prompt: "work" } },
       on: { finish: "over", "agent.fault": {} },
     },
-    over: { type: "final", output: { finished: true } },
+    over: { type: "final" },
   },
+  output: { finished: true },
 };
 
 test("a Chart wrapper registers with its body and Chart fields; the listing shows both facts (ADR-0070)", async () => {

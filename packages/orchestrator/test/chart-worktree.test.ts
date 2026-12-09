@@ -116,9 +116,10 @@ const PLAN: ChartText = {
       invoke: { src: "coder", input: { prompt: "Fix the login.", cwd: "/work/app/run" } },
       on: { committed: "done" },
     },
-    done: { type: "final", output: { ok: "yes" } },
+    done: { type: "final" },
     blocked: { invoke: { src: "fail", input: { reason: "the Worktree was not cut" } } },
   },
+  output: { ok: "yes" },
 } as unknown as ChartText;
 
 test("the Chart cuts a literal path, the Turn is framed in it, and the Chart ends", async () => {
@@ -238,13 +239,14 @@ test("a Chart's Handoff reference that resolves to the wrong shape is that invok
         invoke: {
           src: "cut",
           input: { path: "/work/app/x", handoff: "{{context.h}}" },
-          onDone: "done",
+          onDone: { target: "done", actions: [{ type: "set", path: "why", from: "cut" }] },
           onError: { target: "stopped", actions: [{ type: "set", path: "why", from: "{{event.error}}" }] },
         },
       },
-      done: { type: "final", output: { why: "cut" } },
-      stopped: { type: "final", output: { why: "{{context.why}}" } },
+      done: { type: "final" },
+      stopped: { type: "final" },
     },
+    output: { why: "{{context.why}}" },
   };
   const host = new RunHost({ store: await mkStore() });
   hosts.push(host);
@@ -593,10 +595,12 @@ test("a reference that resolves to a slot's folder is that invoke's error: no Tu
   const caught = {
     onError: { target: "stopped", actions: [{ type: "set", path: "why", from: "{{event.error}}" }] },
   };
-  const chart = turnIn("{{context.tree}}", { context: { tree: "/work/app/", why: "" } }, caught) as {
-    states: Record<string, unknown>;
-  };
-  chart.states.stopped = { type: "final", output: { why: "{{context.why}}" } };
+  const chart = turnIn(
+    "{{context.tree}}",
+    { context: { tree: "/work/app/", why: "" }, output: { why: "{{context.why}}" } },
+    caught,
+  ) as { states: Record<string, unknown> };
+  chart.states.stopped = { type: "final" };
   const { host, runId, coderPort } = await pick(chart);
   await waitFor(() => host.status(runId) === undefined);
   assert.equal(coderPort.admits.length, 0);
@@ -623,10 +627,11 @@ test("a minted Agent's reference that resolves to a slot's folder is refused at 
     {
       context: { tree: "/work/app/", why: "" },
       agents: { own: { model: "stub/model", instructions: "you are the minted coder" } },
+      output: { why: "{{context.why}}" },
     },
     { src: "own", ...caught },
   ) as { states: Record<string, unknown> };
-  chart.states.stopped = { type: "final", output: { why: "{{context.why}}" } };
+  chart.states.stopped = { type: "final" };
   const { host, runId, coderPort } = await pick(chart);
   await waitFor(() => host.status(runId) === undefined);
   assert.equal(coderPort.admits.length, 0);

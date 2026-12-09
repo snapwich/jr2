@@ -37,6 +37,7 @@
         "input": { "reason": "the writer could not write the summary", "detail": "{{context.why}}" }
       }
     },
-    "done": { "type": "final", "output": { "summary": "{{context.summary}}" } }
-  }
+    "done": { "type": "final" }
+  },
+  "output": { "summary": "{{context.summary}}" }
 }

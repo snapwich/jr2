@@ -60,6 +60,7 @@
         }
       }
     },
-    "shipped": { "type": "final", "output": { "rounds": "{{context.round}}" } }
-  }
+    "shipped": { "type": "final" }
+  },
+  "output": { "rounds": "{{context.round}}" }
 }
