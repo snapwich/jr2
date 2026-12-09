@@ -155,20 +155,35 @@ export type Converged = {
  */
 export type ResolvedImageRef = { ref: string; fallbackUser: boolean; user?: string };
 
+/** The highest UID and GID that a pod spec takes (`runAsUser`, `runAsGroup`): 2^31 - 1. */
+const MAX_ID = 2147483647;
+
 /**
  * Why a built User Container image may not run, or undefined (ADR-0005): that seat does not run as
  * root, and the operator states `runAsNonRoot` on it with no `runAsUser`. So an image with no
  * `USER`, a `USER` of uid 0, or a `USER` name (the kubelet reads no `/etc/passwd`, so it cannot
- * prove a name non-root) would stop at the kubelet with no word to the run.
+ * prove a name non-root) would stop at the kubelet with no word to the run. The optional `:gid`
+ * takes the same rules: group 0 is root's group, which reads and writes what root's group may, and
+ * a group name is one that the kubelet cannot resolve. Each number is in `1..2147483647`, the range
+ * that a pod spec takes.
  */
 export function userContainerRefusal(user: string): string | undefined {
   if (user === "") return "declares no USER, so it runs as root";
-  const uid = user.split(":")[0]!;
-  if (uid === "root" || (/^\d+$/.test(uid) && Number(uid) === 0))
-    return `has USER ${user}, and USER ${user} runs as root`;
+  const parts = user.split(":");
+  const [uid, gid] = parts as [string, string | undefined];
+  if (parts.length > 2 || gid === "") return `has USER ${user}, which is not uid or uid:gid`;
+  const isRoot = (id: string) => id === "root" || (/^\d+$/.test(id) && Number(id) === 0);
+  if (isRoot(uid)) return `has USER ${user}, and USER ${user} runs as root`;
   if (!/^\d+$/.test(uid)) {
     return `has USER ${user}, and USER ${user} is a name: the kubelet cannot prove a name non-root, so give its number`;
   }
+  if (Number(uid) > MAX_ID) return `has USER ${user}, whose uid is above ${MAX_ID}, the most that a pod spec takes`;
+  if (gid === undefined) return undefined;
+  if (isRoot(gid)) return `has USER ${user}, and its group ${gid} is root's group`;
+  if (!/^\d+$/.test(gid)) {
+    return `has USER ${user}, and its group ${gid} is a name: the kubelet cannot resolve a name, so give its number`;
+  }
+  if (Number(gid) > MAX_ID) return `has USER ${user}, whose gid is above ${MAX_ID}, the most that a pod spec takes`;
   return undefined;
 }
 

@@ -64,6 +64,10 @@ export function checkPodObjectNames(object: string): Array<{ kind: string; name:
   ];
 }
 
+/** The check pod that one of {@link checkPodObjectNames} belongs to: the object's name less its suffix. The leftover
+ * sweep of `jr2 up` keeps the objects of a check pod that still lives. */
+export const checkObjectOwner = (name: string): string => name.replace(/-(trust|held|harness-env)$/, "");
+
 /** The name of the check pod's own Secret of the literal values of `harness.env` (ADR-0076). */
 export const checkHarnessEnvSecret = (object: string): string => `${object}-harness-env`;
 

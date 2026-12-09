@@ -435,6 +435,14 @@ test("a built User Container image that runs as root, or whose USER the kubelet 
     ["root", /USER root runs as root/],
     ["0:0", /USER 0:0 runs as root/],
     ["dev", /USER dev is a name/],
+    // The group: root's, a name, a number above the range that a pod spec takes.
+    ["1000:0", /USER 1000:0, and its group 0 is root's group/],
+    ["1000:root", /USER 1000:root, and its group root is root's group/],
+    ["1000:dev", /USER 1000:dev, and its group dev is a name/],
+    ["1000:", /USER 1000:, which is not uid or uid:gid/],
+    ["1000:2147483648", /USER 1000:2147483648, whose gid is above 2147483647/],
+    ["2147483648", /USER 2147483648, whose uid is above 2147483647/],
+    ["1000:1000:1000", /USER 1000:1000:1000, which is not uid or uid:gid/],
   ] as const) {
     assert.throws(
       () => convergedOf(withUser(user)),
@@ -448,6 +456,7 @@ test("a built User Container image that runs as root, or whose USER the kubelet 
   }
   assert.doesNotThrow(() => convergedOf(withUser("1000")));
   assert.doesNotThrow(() => convergedOf(withUser("1000:1000")));
+  assert.doesNotThrow(() => convergedOf(withUser("2147483647:2147483647")));
   // A ref was never inspected: its USER is unknown here, and the provision judges it (ADR-0037).
   assert.doesNotThrow(() => convergedOf(withUser(undefined)));
 });

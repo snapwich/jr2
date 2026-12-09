@@ -626,11 +626,14 @@ class FakeCluster implements KubeAdmin {
   checkLive?: string;
   /** Lines the pod says while it waits to start, handed to `onPending` as the real wait does. */
   checkPending: string[] = [];
+  /** What happens while `jr2 up` waits on a check pod, before its end: a signal to the process, for one. */
+  onCheckWait?: () => Promise<void>;
   async awaitPodEnd(opts: {
     name: string;
     onPending?: (line: string) => void;
     onLog?: (log: string) => void;
   }): Promise<PodEnd> {
+    await this.onCheckWait?.();
     for (const line of this.checkPending) opts.onPending?.(line);
     if (this.checkLive !== undefined) opts.onLog?.(this.checkLive);
     const list = [...this.applied].reverse().find((m) => m.includes(`"name":"${opts.name}"`))!;
@@ -6829,6 +6832,82 @@ test("jr2 up refuses an Instance in jr2-system, the operator's namespace, before
   const flag = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
   await assert.rejects(up(["--yes", "-n", "jr2-system"], flag.io), /the namespace jr2-system is the operator's/);
   assert.deepEqual(flag.kube.applied, []);
+});
+
+// ADR-0019: the leftover sweep keeps each object of a check pod that still lives, its Secret of the literals of
+// `harness.env` too, and deletes an old object whose pod is gone.
+test("the leftover sweep keeps the objects of a live check pod, each of its suffixes, and removes an orphan", async () => {
+  const w = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["post"])));
+  w.kube.checkAnswers["mcp=slack"] = 'listed=["post"]';
+  const old = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+  const live = "jr2-provider-preflight-0a0a0a0a-0";
+  w.kube.checkLeftovers = {
+    pod: [
+      {
+        metadata: { name: live, creationTimestamp: old },
+        spec: { activeDeadlineSeconds: 86_400 },
+        status: { phase: "Running" },
+      },
+    ],
+    configmap: [live, `${live}-trust`].map((name) => ({ metadata: { name, creationTimestamp: old } })),
+    secret: [`${live}-held`, `${live}-harness-env`, "jr2-provider-preflight-0b0b0b0b-0-harness-env"].map((name) => ({
+      metadata: { name, creationTimestamp: old },
+    })),
+  };
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  for (const name of [
+    `configmap/${live}`,
+    `configmap/${live}-trust`,
+    `secret/${live}-held`,
+    `secret/${live}-harness-env`,
+  ]) {
+    assert.ok(!w.kube.deleted.includes(`myinst/${name}`), `the live check pod's ${name} is kept`);
+  }
+  assert.ok(
+    w.kube.deleted.includes("myinst/secret/jr2-provider-preflight-0b0b0b0b-0-harness-env"),
+    "an old object whose pod is gone is deleted",
+  );
+});
+
+// ADR-0019, ADR-0059: a check pod's Secrets can hold a literal model key, so a converge that a person stops (Ctrl-C) or
+// a supervisor stops (SIGTERM) while the pod lives deletes its objects before the process ends, and does not leave
+// them to the next `jr2 up`.
+test("a stop signal while the check pod lives deletes each of its objects, then ends the process as the signal would", async (t) => {
+  for (const [signal, code] of [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const) {
+    const w = mkWorld(await mkInstance(CHECK_MCP_CONFIG, "myinst", checkAdvisor(["post"])));
+    w.kube.checkAnswers["mcp=slack"] = 'listed=["post"]';
+    const listeners = process.listenerCount(signal);
+    const exits: Array<{ code: number; deleted: string[] }> = [];
+    const exit = t.mock.method(process, "exit", ((c: number) => {
+      exits.push({ code: c, deleted: [...w.kube.deleted] });
+    }) as never);
+    let object = "";
+    w.kube.onCheckWait = async () => {
+      object = /"kind":"Pod","metadata":\{"name":"([^"]+)"/.exec(w.kube.applied.at(-1)!)?.[1] ?? "";
+      assert.equal(process.listenerCount(signal), listeners + 1, "a handler waits while the pod lives");
+      process.emit(signal);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    try {
+      await up(["--yes"], w.io);
+    } finally {
+      exit.mock.restore();
+    }
+    assert.ok(object.startsWith("jr2-provider-preflight-"), object);
+    assert.equal(exits.length, 1, `${signal}: one exit`);
+    assert.equal(exits[0]!.code, code, `${signal}: the exit code is 128 + the signal's number`);
+    for (const suffix of ["", "-trust", "-held", "-harness-env"]) {
+      const kind = suffix === "-trust" ? "configmap" : suffix === "" ? "pod" : "secret";
+      assert.ok(
+        exits[0]!.deleted.includes(`myinst/${kind}/${object}${suffix}`),
+        `${signal}: ${kind} ${object}${suffix}`,
+      );
+    }
+    assert.equal(process.listenerCount(signal), listeners, `${signal}: no handler stays`);
+  }
 });
 
 const CHECK_MCP_CONFIG =

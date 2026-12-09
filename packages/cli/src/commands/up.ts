@@ -60,7 +60,7 @@
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { open, readdir, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { basename, join, relative } from "node:path";
 import {
   callerTokenDigest,
@@ -123,6 +123,7 @@ import {
   CHECK_CONTAINER,
   CHECK_PROXY_CONTAINER,
   checkHeldSecret,
+  checkObjectOwner,
   checkPodObjectNames,
   checkPodObjects,
   checkHarnessEnvSecret,
@@ -3243,6 +3244,9 @@ async function preflightProviders(
     });
     let end: PodEnd | undefined;
     let refused: string | undefined;
+    // A person who stops `jr2 up` (Ctrl-C) or a supervisor (SIGTERM) while the check pod lives: its Secrets can hold a
+    // literal model key, so they go first, and not at the next `jr2 up` (`removeCheckLeftovers`).
+    const unhook = removeOnSignals(() => removeCheckPod(io, kube, object, namespace, ctx));
     try {
       try {
         // Server-side: the trust ConfigMap carries every root, past client-side apply's annotation.
@@ -3273,6 +3277,7 @@ async function preflightProviders(
         });
       }
     } finally {
+      unhook();
       await removeCheckPod(io, kube, object, namespace, ctx);
     }
     // The last log read while the pod ran stands in for an empty final read.
@@ -3322,6 +3327,28 @@ async function preflightProviders(
     }
   }
   if (faults.length) throw new Error(faults.join("\n"));
+}
+
+/** The signals that stop `jr2 up` while a check pod lives: Ctrl-C and a supervisor's SIGTERM. */
+const STOPPING_SIGNALS = ["SIGINT", "SIGTERM"] as const;
+
+/**
+ * On each of `STOPPING_SIGNALS`, `remove` runs, then this process exits as that signal would have ended it (128 + its
+ * number). A second signal while `remove` runs takes its default action. Returns the unhook.
+ */
+function removeOnSignals(remove: () => Promise<void>): () => void {
+  const handlers = STOPPING_SIGNALS.map((signal) => {
+    const handler = () => {
+      unhook();
+      void remove().finally(() => process.exit(128 + osConstants.signals[signal]));
+    };
+    process.once(signal, handler);
+    return [signal, handler] as const;
+  });
+  const unhook = () => {
+    for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+  };
+  return unhook;
 }
 
 /** Where a check runs, for a human: a Harness calls out from an ordinary pod of the Instance's namespace through a
@@ -3389,7 +3416,7 @@ async function removeCheckLeftovers(
     }
     for (const kind of ["configmap", "secret", "networkpolicy"]) {
       for (const o of await kube.listJson<CheckObject>({ kind, selector, namespace, ...ctx })) {
-        const owner = o.metadata.name.replace(/-(trust|held)$/, "");
+        const owner = checkObjectOwner(o.metadata.name);
         if (named.has(owner) || !(since(o.metadata.creationTimestamp) > CHECK_LEFTOVER_SECONDS)) continue;
         await kube.deleteObject({ kind, name: o.metadata.name, namespace, wait: false, ...ctx });
       }
