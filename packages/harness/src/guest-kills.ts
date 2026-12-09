@@ -113,11 +113,6 @@ export class GuestKills {
     const parsed = parseKillEvent(f);
     if ("wrong" in parsed) return parsed.wrong;
     const { kill } = parsed;
-    if (kill.dropped > 0) {
-      this.#log(
-        `jr2 harness: the guest agent dropped ${kill.dropped} memory kill(s) that it kept while no connection was live (ADR-0061)`,
-      );
-    }
     const now = this.#now();
     if (now - this.#windowStart >= RATE.windowMs) {
       if (this.#droppedInWindow > 0) {
@@ -139,6 +134,13 @@ export class GuestKills {
       return undefined;
     }
     this.#inWindow++;
+    // After the rate, so that a flood of events that each carry a count writes no more lines than
+    // the rate lets through.
+    if (kill.dropped > 0) {
+      this.#log(
+        `jr2 harness: the guest agent dropped ${kill.dropped} memory kill(s) that it kept while no connection was live (ADR-0061)`,
+      );
+    }
     const at = new Date(Date.now() - kill.ageMs);
     const limit = formatBytes(kill.limitBytes);
     const announced: AnnouncedKill =
