@@ -144,7 +144,8 @@ func killFrame(kill memguard.Kill, dropped int) map[string]any {
 }
 
 // The env names of the guard's folders: seams for a test, which points them at folders of its own.
-// A pod sets neither.
+// A pod sets neither, and the guest agent that is PID 1 reads neither: a name in its env must not
+// move the guard off its container's cgroup, or make it empty a folder that is not /dev/shm.
 const (
 	EnvCgroup = "JR2_GUEST_CGROUP"
 	EnvShm    = "JR2_GUEST_SHM"
@@ -166,9 +167,13 @@ type GuardConfig struct {
 	ClearAtStart bool
 }
 
-// GuardConfigFromEnv reads the seams; pid1 says whether this process is PID 1.
+// GuardConfigFromEnv reads the seams; pid1 says whether this process is PID 1. PID 1 is the guest
+// agent of a pod: it ignores the seams and guards the pod's own folders.
 func GuardConfigFromEnv(getenv func(string) string, pid1 bool) GuardConfig {
-	c := GuardConfig{Cgroup: getenv(EnvCgroup), Shm: getenv(EnvShm), ClearAtStart: pid1}
+	if pid1 {
+		return GuardConfig{Cgroup: DefaultCgroup, Shm: DefaultShm, ClearAtStart: true}
+	}
+	c := GuardConfig{Cgroup: getenv(EnvCgroup), Shm: getenv(EnvShm)}
 	if c.Cgroup == "" {
 		c.Cgroup = DefaultCgroup
 	}
