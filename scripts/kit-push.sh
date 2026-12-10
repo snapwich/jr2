@@ -13,8 +13,10 @@
 # patched-Harness eject hatch ADR-0027/ADR-0038 welded shut. This script has the source, so it is
 # what fills a registry the home has never held: the release train's push, and the dev loop's.
 #
-# It builds, so it does not touch the Custodian's image: that one is upstream Envoy, pinned by
-# digest, and jr2 never builds it (ADR-0038, ADR-0059). `jr2 kit push` mirrors it.
+# It builds the nine Kit images in `images` below (the Custodian's containers are three of them:
+# jr2-harness, jr2-proxy and jr2-effector), and nothing else. It does not touch a Pinned image, which
+# jr2 never builds: agent-sandbox's controller (ADR-0001) and the images of the kata-deploy manifest
+# (ADR-0085), each pinned by digest. `jr2 kit push` mirrors those.
 #
 # MULTI-ARCH by default, and that is a decision rather than a nicety: the mirror copies whatever
 # manifest it finds, so a single-arch push here is faithfully copied into every self-host, and an

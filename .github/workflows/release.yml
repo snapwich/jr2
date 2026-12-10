@@ -245,7 +245,7 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      # Four images for two arches land in the builder's cache. The disk this job used to inherit
+      # Nine Kit images for two arches land in the builder's cache. The disk this job used to inherit
       # from the tiers had been freed first (.github/actions/kind-cluster says why); a new runner
       # has not, so it frees the same.
       - name: Free runner disk

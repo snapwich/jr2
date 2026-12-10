@@ -5,7 +5,7 @@
 #   1. the five instance-facing packages → the local npm registry
 #   2. the Kit images at their PUBLISHED tags → the local image registry the nodes pull from
 #   3. the `jr2` binary → a throwaway global npm prefix
-#   4. the Custodian's pinned Envoy → the same local image registry, by that binary's `jr2 kit push`
+#   4. the Pinned images → the same local image registry, by that binary's `jr2 kit push`
 #
 # Both registries must already be up (scripts/dist-registry.sh up, scripts/dist-image-registry.sh
 # up). This is a script rather than lines inside `just dist-up` because the @dist e2e tier runs the
@@ -104,10 +104,10 @@ kit_registry="$("$root/scripts/dist-image-registry.sh" address)"
 # them an uninstall, and this one should owe nothing.
 npm i -g @jr2/cli --registry "$registry" --prefix "$dir/npm-global"
 
-# The Pinned images, by the INSTALLED binary's own mirror verb (ADR-0044): the Custodian's Envoy
-# (ADR-0059), agent-sandbox's controller (ADR-0001) and the images of kata-deploy (ADR-0085).
-# `kitRegistry` re-homes their refs like a Kit image's, so without the Envoy any Workflow with an
-# Agent fails the provider preflight on ErrImagePull. kit-push.sh does not carry them, because jr2
-# builds none of them; `jr2 kit push` copies them, finds the four Kit images above already present,
-# and so runs here as a self-hoster runs it. Instance-less, so it runs outside any Instance folder.
+# The Pinned images, by the INSTALLED binary's own mirror verb (ADR-0044): agent-sandbox's
+# controller (ADR-0001) and the images of the kata-deploy manifest (ADR-0085). `kitRegistry` re-homes
+# their refs like a Kit image's, so without them the pods of agent-sandbox's controller and of the
+# Kata install fail on ErrImagePull. kit-push.sh does not carry them, because jr2 builds none of
+# them; `jr2 kit push` copies them, finds the nine Kit images above already present, and so runs
+# here as a self-hoster runs it. Instance-less, so it runs outside any Instance folder.
 (cd "$dir" && "$dir/npm-global/bin/jr2" kit push "$kit_registry")
