@@ -51,12 +51,11 @@ any folder. It reads each Instance on the cluster, so it has no `-n` option. To 
 jr2 gc
 ```
 
-<!-- output: not run -->
-
 ```text
 jr2 gc — on kind-jr2, what no live thing holds
-my-instance: removed nothing
-swept 1 image(s) (336.5 MB)
+my-instance: removed 7 converged ConfigMap(s) of Assemblies that nothing holds
+swept 7 image(s) (1.8 GB)
+…
 ```
 
 `jr2 gc` does not ask you to confirm. In the namespace of each Instance, it removes these objects:
@@ -64,8 +63,10 @@ swept 1 image(s) (336.5 MB)
 - Each Workspace object whose shutdown time is in the past.
 - Each Command object whose Workspace object is gone, released or past its shutdown time.
 - The converged facts (a ConfigMap) of each [Assembly](../reference/glossary.md#assembly) that nothing holds: not the
-  current Assembly, not one that a live run holds, and not one that a Workspace object that stays names. When the
-  [Orchestrator](../reference/glossary.md#orchestrator) does not answer, `jr2 gc` keeps each of them, and says why.
+  current Assembly, not one that a live run holds, and not one that a Workspace object that stays names. `jr2 gc` also
+  keeps the converged facts that are less than one hour old, because `jr2 up` writes them before it publishes the
+  Assembly. When the [Orchestrator](../reference/glossary.md#orchestrator) does not answer, `jr2 gc` keeps each of them,
+  and says why.
 - Each [Repo](../reference/glossary.md#repo) of the Repo cache that no held Assembly binds and that no
   [Custodian](../reference/glossary.md#custodian) asked for in the last 7 days.
 
@@ -85,12 +86,12 @@ Run `jr2 down` in the Instance folder:
 jr2 down
 ```
 
-<!-- output: not run -->
-
 ```text
+…
 remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance")? [y/N] y
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
-swept 3 image(s) (1.0 GB)
+swept 12 image(s) (983.2 MB)
+…
 removed
 ```
 
@@ -130,9 +131,8 @@ run `jr2 down --all` in place of `jr2 down`:
 jr2 down --all
 ```
 
-<!-- output: not run -->
-
 ```text
+…
 remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator with its CRDs workspaces.jr2.dev and commands.jr2.dev, which deletes each Workspace and Command object of the cluster; the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policy jr2-sandbox-created-once with its binding, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and the admission policy of the operator jr2-operator-boundary with its binding. The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them)? [y/N] y
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
 uninstalling the admission policy of Docker access jr2-sandbox-privileged and its binding
@@ -140,7 +140,7 @@ uninstalling the admission policies jr2-sandbox-created-once and their bindings
 uninstalling agent-sandbox (agent-sandbox-system, the ClusterRole and ClusterRoleBinding agent-sandbox-controller, the CRD sandboxes.agents.x-k8s.io), which jr2 installed
 uninstalling the operator (jr2-system)
 uninstalling the admission policy of the operator jr2-operator-boundary and its binding
-swept 4 image(s) (1.1 GB)
+swept 7 image(s) (258.4 MB)
 removed
 ```
 

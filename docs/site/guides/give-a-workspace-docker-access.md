@@ -32,8 +32,6 @@ line when its admission policy is in force (see [The cluster](#the-cluster)):
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 docker: workflow "integration": Docker access (ADR-0085)

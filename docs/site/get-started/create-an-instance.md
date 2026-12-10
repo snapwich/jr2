@@ -79,14 +79,12 @@ jr2 up
 `jr2 up` checks the folder with the TypeScript compiler before it changes the cluster. Then it converges the cluster of
 your current kubectl context. The first time, it asks before it makes the namespace. Type `y`:
 
-<!-- output: not run -->
-
 ```text
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 agents: (none) (carried by 1 workflow machine(s))
 assembly: staging
-assembly: 50e6f81e3bfb (kit v<version>; 1 workflow(s): ping)
+assembly: f569187c42ee (kit v<version>; 1 workflow(s): ping)
 kubernetes: v1.36.1 (floor 1.30, ADR-0037)
 first contact: deploy instance "my-instance" to context kind-jr2 (create namespace "my-instance")? [y/N] y
 platforms: linux/amd64 (from 1 schedulable node(s))
@@ -97,14 +95,13 @@ fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-den
 orchestrator: waiting for rollout
 orchestrator: verified — 1 pod(s) running ghcr.io/snapwich/jr2-orchestrator:<version>
 Instance Effector: none (no Effect is placed there, and no Hook needs it)
-assembly: publishing 50e6f81e3bfb (no current Assembly)
-assembly: 50e6f81e3bfb is current — workflows: ping
+assembly: publishing f569187c42ee (no current Assembly)
+assembly: f569187c42ee is current — workflows: ping
 swept nothing — every labeled image is named by a live root
-…
 converged — `jr2 run <workflow>` when ready
 ```
 
-`<version>` is the Kit version, such as `0.4.1`. `50e6f81e3bfb` is the hash of the
+`<version>` is the Kit version, such as `0.4.1`. `f569187c42ee` is the hash of the
 [Assembly](../reference/glossary.md#assembly) of your Instance: your Workflows and your config. Your hash can be
 different. It changes each time that your Workflows or your config change.
 
@@ -127,9 +124,9 @@ JSON:
 
 ```text
 → context kind-jr2 / namespace my-instance
-run db1fd16f-166f-4575-b8fb-60cd80321308 (ping) — attached
+run 6676dc40-3c30-4d50-a4b9-3177281b9054 (ping) — attached
   → done "done"
-{"runId":"db1fd16f-166f-4575-b8fb-60cd80321308","workflow":"ping","instanceId":"71af068c-e150-4802-8b1c-6d07d3bb4a08","startedAt":"2026-11-06T19:15:47.436Z","status":"done","value":"done","context":{"message":"hi","reply":"pong: hi"},"children":[],"waiting":[],"held":[],"assembly":"50e6f81e3bfb","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"}}
+{"runId":"6676dc40-3c30-4d50-a4b9-3177281b9054","workflow":"ping","instanceId":"c3c6fe4e-fc72-4eb8-8f91-dbda7b2a8bc1","startedAt":"2026-12-10T04:41:45.427Z","status":"done","value":"done","context":{"message":"hi","reply":"pong: hi"},"children":[],"waiting":[],"held":[],"assembly":"f569187c42ee","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"}}
 ```
 
 Your run id and your [Instance ID](../reference/glossary.md#instance-id) are not the same as the ones here. The run is

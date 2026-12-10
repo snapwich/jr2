@@ -184,8 +184,8 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
   `refusing: cannot reach the API server of <context> (<error>). Nothing was applied.` For example, with
   `--context nope`, the error is `error: context "nope" does not exist`. Check the context with
   `kubectl config current-context`. Check that the cluster runs.
-- The cluster must run Kubernetes 1.35 or later:
-  `refusing: <context> runs Kubernetes <version>; jr2 needs Kubernetes 1.35 or newer (every Sandbox mounts jr2's runtime as an image volume, ADR-0037). Nothing was applied.`
+- The cluster must run Kubernetes 1.30 or later:
+  `refusing: <context> runs Kubernetes <version>; jr2 needs Kubernetes 1.30 or newer, where ValidatingAdmissionPolicy is stable (ADR-0037, ADR-0085). Nothing was applied.`
   For kind, install a newer kind release. Then make the cluster again.
 - The namespace must not belong to a different Instance:
   `refusing: namespace "<namespace>" on <context> belongs to another instance ("<owner>")`, then

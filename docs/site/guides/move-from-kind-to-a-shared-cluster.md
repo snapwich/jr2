@@ -27,7 +27,9 @@ below explains one field. Set only the fields that your cluster needs.
 
 `jr2 up` checks the cluster before it applies the Instance. The cluster must have these properties:
 
-- Kubernetes 1.35 or later. Each Sandbox mounts the runtime of jr2 as an image volume.
+- Kubernetes 1.30 or later, where ValidatingAdmissionPolicy is stable. A Workspace and the
+  [Instance Custodian](../reference/glossary.md#instance-custodian) need Kubernetes 1.33 or later, where the ServiceCIDR
+  object gives the Service range of the cluster.
 - Pod-level resources. A [Workspace](../reference/glossary.md#workspace) reserves its whole
   [Size](../reference/glossary.md#size) as one pod-level limit. The `PodLevelResources` feature gate must be on in the
   API server and in the kubelets.
@@ -406,20 +408,16 @@ it continues. In CI, add `--yes`.
 jr2 up --context <context>
 ```
 
-<!-- output: not run -->
-
 ```text
 → .env: JR2_REGISTRY, …
 jr2 up — instance "my-instance" → context <context> / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 …
-kubernetes: v1.36.1 (floor 1.35, ADR-0037)
-…
+kubernetes: v1.36.1 (floor 1.30, ADR-0037)
 first contact: deploy instance "my-instance" to context <context> (create namespace "my-instance")? [y/N] y
+priority: the Instance's own — control "platform-critical", sandbox "batch-low"
 platforms: linux/amd64 (from 1 schedulable node(s))
 images: installed kit — the published v<version> Kit images orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, pulled from ghcr.io/snapwich
-…
-priority: the Instance's own — control "platform-critical", sandbox "batch-low"
 …
 sandbox nodes: jr2-control-plane
 sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:5e601a543032-amd64
@@ -428,8 +426,8 @@ sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:5e6
 …
 agent-sandbox: v1.0.12 in place
 …
-assembly: publishing 21da001a9626 (no current Assembly)
-assembly: 21da001a9626 is current — workflows: hold, ping
+assembly: publishing 8ce2e46eeabc (no current Assembly)
+assembly: 8ce2e46eeabc is current — workflows: hold, ping
 …
 converged — `jr2 run <workflow>` when ready
 ```
@@ -439,7 +437,7 @@ In this output, the cluster runs Kubernetes v1.36.1 and has one node, `jr2-contr
 [agent-sandbox](#agent-sandbox) with its policy already. On a cluster that lacks agent-sandbox, the question also says
 what `jr2 up` will install, and lines that start with `agent-sandbox:` show the install. The Workflows are `ping` and
 `hold`, a Workflow with a Workspace. `<version>` is the [Kit version](../reference/glossary.md#kit-version) of the
-Instance. `5e601a543032` changes when the inputs of the image change. `21da001a9626` is the hash of the
+Instance. `5e601a543032` changes when the inputs of the image change. `8ce2e46eeabc` is the hash of the
 [Assembly](../reference/glossary.md#assembly) of the Instance. Your version of Kubernetes, your nodes and your hashes
 are different.
 
@@ -460,8 +458,8 @@ These things also change in a shared cluster:
 - On a cluster that is not kind, `jr2 up` refuses to build a Sandbox Image when you do not set `registry`. A kind
   cluster is a context whose name starts with `kind-`:
   ``error: context <context> is not a kind cluster and no `registry` is configured — set `registry` in jr2.config.ts (from env) so the image can be pushed (ADR-0019)``
-- `jr2 up` refuses a cluster earlier than Kubernetes 1.35:
-  `refusing: <context> runs Kubernetes <kubernetes version>; jr2 needs Kubernetes 1.35 or newer (every Sandbox mounts jr2's runtime as an image volume, ADR-0037). Nothing was applied.`
+- `jr2 up` refuses a cluster earlier than Kubernetes 1.30:
+  `refusing: <context> runs Kubernetes <kubernetes version>; jr2 needs Kubernetes 1.30 or newer, where ValidatingAdmissionPolicy is stable (ADR-0037, ADR-0085). Nothing was applied.`
 - `jr2 up` refuses a cluster that does not keep pod-level resources:
   `refusing: <context> (Kubernetes <kubernetes version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
 - `jr2 up` refuses the namespace of the operator, because it holds the operator's own objects:

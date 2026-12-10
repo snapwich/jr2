@@ -58,18 +58,15 @@ jr2 up
 
 For an Instance whose Agent has only the [Menu](../reference/glossary.md#menu) and uses Anthropic, you see these lines:
 
-<!-- output: not run -->
-
 ```text
 …
 secret ANTHROPIC_API_KEY: Held in the Instance Harness
-…
-the Instance Harness: Egress list Intercepted api.anthropic.com:443
+the Instance Harness: Custodian holds ANTHROPIC_API_KEY (provider)
 held secret ANTHROPIC_API_KEY → api.anthropic.com (literal)
 …
 provider: checking anthropic/claude-haiku-5-5, through the check pod's proxy, which holds ANTHROPIC_API_KEY for api.anthropic.com
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
-provider: the check pod is not running yet — check: ContainerCreating
+provider: the check pod is not running yet — proxy: PodInitializing
 provider: anthropic/claude-haiku-5-5 reachable, and it completed a tool call
 …
 ```
@@ -129,24 +126,20 @@ jr2 up
 
 The key now goes to the gateway:
 
-<!-- output: not run -->
-
 ```text
 …
 secret ANTHROPIC_API_KEY: Held in the Instance Harness
-…
-the Instance Harness: Egress list Intercepted <gateway>:443
+the Instance Harness: Custodian holds ANTHROPIC_API_KEY (provider)
 held secret ANTHROPIC_API_KEY → <gateway> (literal)
 …
 provider: checking anthropic/claude-haiku-5-5, through the check pod's proxy, which holds ANTHROPIC_API_KEY for <gateway>
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
-provider: the check pod is not running yet — check: ContainerCreating
+provider: the check pod is not running yet — proxy: PodInitializing
 provider: anthropic/claude-haiku-5-5 reachable, and it completed a tool call
 …
 ```
 
-`<gateway>` is the host of `GATEWAY_URL`. The line of the Egress list always gives the port. When the port is not 443,
-the other lines also give it, such as `<gateway>:8443`.
+`<gateway>` is the host of `GATEWAY_URL`. When the port is not 443, the lines also give it, such as `<gateway>:8443`.
 
 A gateway that serves its own model names, or only `/v1/chat/completions`, is not a catalog provider. Declare it as a
 custom provider, with `harness.provider` and `apiKey`. The guide

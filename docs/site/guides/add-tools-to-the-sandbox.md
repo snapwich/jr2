@@ -49,8 +49,6 @@ Run [`jr2 up`](../reference/cli.md#up). It builds the image. Then it loads the i
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 sandbox image "default": building jr2-sandbox-my-instance-default:a6eff204f3dc-amd64

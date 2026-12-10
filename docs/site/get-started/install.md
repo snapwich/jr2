@@ -96,8 +96,6 @@ kind create cluster --name jr2 --config kind-jr2.yaml
 
 kind makes a cluster with one node. It sets your current kubectl context to the new cluster:
 
-<!-- output: not run -->
-
 ```text
 Creating cluster "jr2" ...
 …
@@ -168,12 +166,10 @@ Containers with the runtime of jr2, so that each Sandbox runs in a virtual machi
 installs, it lists each part that it puts in the cluster and on the node. It also tells you that the install restarts
 the container runtime of the node one time. Type `y`:
 
-<!-- output: not run -->
-
 ```text
 jr2 cluster init — context kind-jr2
 …
-install Kata Containers 4.3.1 with jr2's handler on each node with KVM in the list above, and restart containerd there? (context kind-jr2) [y/N] y
+install Kata Containers 4.3.1-8c3dd279db98 with jr2's handler on each node with KVM in the list above, and restart containerd there? (context kind-jr2) [y/N] y
 …
 cluster init: the VM case — jr2's Kata, with the RuntimeClass kata-jr2, on jr2-control-plane. jr2 up finds it at the next converge; jr2 cluster remove removes it
 ```

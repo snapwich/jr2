@@ -80,16 +80,18 @@ jr2 up
 `jr2 up` starts a check pod in the cluster. The pod is made as a Custodian is made, and it calls out as a Custodian
 does. It asks the endpoint for one tool call for each model, as a Turn asks:
 
-<!-- output: not run -->
-
 ```text
 …
-provider: checking local/qwen3.6-35b-a3b, with no held key (harness.provider has no apiKey), through the check pod's proxy, as a Turn calls it
+provider: checking local/qwen4-35b-a3b, with no held key (harness.provider has no apiKey), through the check pod's proxy, as a Turn calls it
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
-provider: the check pod is not running yet — check: ContainerCreating
-provider: local/qwen3.6-35b-a3b reachable, and it completed a tool call
+provider: the check pod is not running yet — proxy: PodInitializing
+provider: the check pod is not running yet — check: PodInitializing
+provider: local/qwen4-35b-a3b reachable, and it completed a tool call
 …
 ```
+
+This output is from an endpoint that serves Qwen4-35B-A3B, so it shows `local/qwen4-35b-a3b`. Your output shows
+`local/qwen3.6-35b-a3b`.
 
 While the check pod starts, `jr2 up` prints a `the check pod is not running yet` line for each change of its state. Your
 output can have fewer of these lines, or more.

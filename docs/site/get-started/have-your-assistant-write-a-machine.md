@@ -120,8 +120,6 @@ does these two steps of `jr2 up`, with no cluster, and gives the same refusals. 
 When `fix` is correct, `jr2 up` tells you what the Machine runs outside itself, and who may send each event. Your lines
 can differ when your Assistant used other names. Other Workflows of the Instance add lines too:
 
-<!-- output: not run -->
-
 ```text
 …
 typecheck: tsc --noEmit (the instance's own compiler)

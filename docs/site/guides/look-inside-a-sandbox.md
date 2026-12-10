@@ -34,18 +34,17 @@ the Instance:
 jr2 workspace ls <run id>
 ```
 
-<!-- output: not run -->
-
 ```text
+…
 → context <context> / namespace <namespace>
-WORKSPACE      NAME                           PHASE  AGE  RUN
-4fed0b50/x:16  ws-4fed0b50-x-16-70285a90bcd3  Ready  8s   held
+WORKSPACE     NAME                          PHASE  AGE  RUN
+f7556455/x:0  ws-f7556455-x-0-c4f1f9c578bc  Ready  23s  held
 ```
 
 - `WORKSPACE` is the handle of the Workspace: the first 8 characters of the run id, then the path of the Workspace in
   the run. In the commands below, write it in place of `<workspace>`. You can also give the name of the Workspace, or
   the first characters of the run id, then `/` and the path.
-- `NAME` is the name of the Workspace object, here `ws-4fed0b50-x-16-70285a90bcd3`. Your name is different. The Sandbox
+- `NAME` is the name of the Workspace object, here `ws-f7556455-x-0-c4f1f9c578bc`. Your name is different. The Sandbox
   pod has the same name.
 - A run that has two Workspaces at the same time has two rows.
 - `PHASE` is the phase that the operator writes on the Workspace object. It is `Pending` until the Sandbox and its

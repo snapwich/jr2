@@ -148,8 +148,6 @@ version that is not installed, the `kit` line ends in `; package.json pins <vers
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 AGENTS.md: jr2 block updated for <version>
@@ -161,15 +159,17 @@ images: installed kit — the published v<version> Kit images orchestrator, oper
 operator: applying v<version> (ghcr.io/snapwich/jr2-operator:<version>) over v<old version>
 …
 orchestrator: applying (image ghcr.io/snapwich/jr2-orchestrator:<version>)
+converged: jr2-converged-8d50c04e4d68 (0 container Secret(s))
 orchestrator: waiting for rollout
 orchestrator: verified — 1 pod(s) running ghcr.io/snapwich/jr2-orchestrator:<version>
 …
-assembly: publishing 36b7afe19f88 (no current Assembly)
-assembly: 36b7afe19f88 is current — workflows: <workflows>
+assembly: publishing 8d50c04e4d68 (no current Assembly)
+assembly: 8d50c04e4d68 is current — workflows: <workflows>
+…
 converged — `jr2 run <workflow>` when ready
 ```
 
-`<context>` is the kubectl context of the cluster. `36b7afe19f88` is the hash of the Assembly for the new version, and
+`<context>` is the kubectl context of the cluster. `8d50c04e4d68` is the hash of the Assembly for the new version, and
 your hash is different. The new Orchestrator does not load the Assembly of the old version, so the publish line says
 `no current Assembly`.
 

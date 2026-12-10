@@ -42,14 +42,12 @@ jr2 up
 
 For an Instance that has only `ping`, the output is:
 
-<!-- output: not run -->
-
 ```text
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 agents: (none) (carried by 1 workflow machine(s))
 assembly: staging
-assembly: 0756fbb530cb (kit v<version>; 1 workflow(s): ping)
+assembly: 7a644f4d7318 (kit v<version>; 1 workflow(s): ping)
 …
 sandbox images: skipped (no registered Machine composes a Sandbox)
 …
@@ -57,13 +55,13 @@ orchestrator: applying (image ghcr.io/snapwich/jr2-orchestrator:<version>)
 orchestrator: waiting for rollout
 orchestrator: verified — 1 pod(s) running ghcr.io/snapwich/jr2-orchestrator:<version>
 Instance Effector: none (no Effect is placed there, and no Hook needs it)
-assembly: publishing 0756fbb530cb (current is 50e6f81e3bfb)
-assembly: 0756fbb530cb is current — workflows: ping
-…
+assembly: publishing 7a644f4d7318 (current is f569187c42ee)
+assembly: 7a644f4d7318 is current — workflows: ping
+swept nothing — every labeled image is named by a live root
 converged — `jr2 run <workflow>` when ready
 ```
 
-`0756fbb530cb` is the hash of the new [Assembly](../reference/glossary.md#assembly), and `50e6f81e3bfb` is the hash of
+`7a644f4d7318` is the hash of the new [Assembly](../reference/glossary.md#assembly), and `f569187c42ee` is the hash of
 the Assembly that was current. Your hashes can be different. `<version>` is the
 [Kit version](../reference/glossary.md#kit-version). The hash changed, because the Workflow changed. Thus `jr2 up`
 published the new Assembly to the [Orchestrator](../reference/glossary.md#orchestrator). The image of the Orchestrator
@@ -84,9 +82,9 @@ jr2 run ping --input '{"message":"hi"}'
 
 ```text
 → context kind-jr2 / namespace my-instance
-run 8b6c68a2-2ab6-498b-9cc5-bb722d71140f (ping) — attached
+run 8591e003-d162-4d3a-ab99-7023af7eace1 (ping) — attached
   → done "done"
-{"runId":"8b6c68a2-2ab6-498b-9cc5-bb722d71140f","workflow":"ping","instanceId":"919c7165-d20e-472b-b889-1ba4209a488b","startedAt":"2026-11-06T19:17:06.158Z","status":"done","value":"done","context":{"message":"hi","reply":"pong, again: hi"},"children":[],"waiting":[],"held":[],"assembly":"0756fbb530cb","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"}}
+{"runId":"8591e003-d162-4d3a-ab99-7023af7eace1","workflow":"ping","instanceId":"b6bdc280-beef-42f1-9eec-df0e8d1cbd7d","startedAt":"2026-12-10T04:42:22.562Z","status":"done","value":"done","context":{"message":"hi","reply":"pong, again: hi"},"children":[],"waiting":[],"held":[],"assembly":"7a644f4d7318","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"}}
 ```
 
 Your run id and your instance id are different. The `reply` comes from the new Machine, and `assembly` is the hash of
@@ -112,9 +110,8 @@ A second `jr2 up` with no change builds nothing and publishes nothing:
 
 ```text
 …
-assembly: 0756fbb530cb (current — publish skipped)
+assembly: 7a644f4d7318 (current — publish skipped)
 swept nothing — every labeled image is named by a live root
-…
 converged — `jr2 run <workflow>` when ready
 ```
 
