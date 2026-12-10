@@ -9,7 +9,8 @@ import { assign, type AnyActorRef, type AnyStateMachine } from "xstate";
 import { z } from "zod";
 import { agentActorWith } from "../src/actor.ts";
 import type { AgentDefinition } from "../src/agent.ts";
-import { chartSchema, type ChartText } from "../src/chart.ts";
+import { chartSchema, type ParsedChart } from "../src/chart.ts";
+import { toml } from "./_toml.ts";
 import { arg, commandWith } from "../src/effect.ts";
 import { agent } from "../src/harness-client.ts";
 import { openBodyWith, type Ceilings } from "../src/open-body.ts";
@@ -32,19 +33,17 @@ afterEach(async () => {
   for (const host of hosts.splice(0)) for (const run of host.list()) await host.stop(run.runId);
 });
 
-/** The fixture Chart the other seams reuse, read as data. */
-const fixture = JSON.parse(
-  readFileSync(new URL("./fixtures/charts/review-loop.chart.json", import.meta.url), "utf8"),
-) as ChartText;
+/** The fixture Chart the other seams reuse: its TOML text. */
+const fixture = readFileSync(new URL("./fixtures/charts/review-loop.chart.toml", import.meta.url), "utf8");
 
 const EMPTY = { type: "object", properties: {}, additionalProperties: false } as const;
 
 /** The review loop: the coder picks `submit`, the reviewer `approve` or `revise`. An Agent's
  * invoke never settles on its own (a Turn ends when its state exits), so each Turn ends on a pick. */
-const LOOP: ChartText = fixture;
+const LOOP: string = fixture;
 
 /** One Turn of the lent coder, and done. */
-const SIMPLE: ChartText = {
+const SIMPLE: ParsedChart = {
   events: { submit: { input: { ...EMPTY } } },
   initial: "draft",
   states: {
@@ -161,7 +160,7 @@ const bodyOf = (root: AnyActorRef): AnyActorRef =>
   (root.getSnapshot() as { children: Record<string, AnyActorRef> }).children.body!;
 
 async function started(host: RunHost, chart: unknown = LOOP, task = "add a flag") {
-  const { runId } = await host.start("charted", { endpoint: ENDPOINT, task, chart });
+  const { runId } = await host.start("charted", { endpoint: ENDPOINT, task, chart: toml(chart) });
   return runId;
 }
 
@@ -188,7 +187,7 @@ test("C1 a Chart's review loop: every Turn ends by its own pick: every sweep say
 });
 
 test("C2 a Chart state's lent delay leaves the Agent's state while the Agent runs: none", async () => {
-  const TIMED: ChartText = {
+  const TIMED: ParsedChart = {
     events: { submit: { input: { ...EMPTY } } },
     initial: "draft",
     states: {
@@ -211,7 +210,7 @@ test("C2 a Chart state's lent delay leaves the Agent's state while the Agent run
 });
 
 test("C3 a Chart whose pick re-enters the Agent's state through a lent delay armed by the pick: pick", async () => {
-  const TIMED: ChartText = {
+  const TIMED: ParsedChart = {
     events: { submit: { input: { ...EMPTY } } },
     initial: "draft",
     states: {
