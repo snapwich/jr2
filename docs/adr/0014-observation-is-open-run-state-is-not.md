@@ -1,10 +1,9 @@
 # Observation is open; run state and control need a Caller's scope
 
-[ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md) minted two tokens and scoped them
-for **delivery** — a Sandbox token may deliver to its own agent registrations, an Instance token may deliver to gates.
-It said nothing about who may **read** a run or **cancel** one, and the code took the obvious shortcut: `authenticated`,
-meaning any token we minted. That is a hole. It also left the visualizer with no way in at all, which is the same
-question from the other side.
+[ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md) scopes **delivery**: a Harness may
+deliver to the agent registrations of its own placement, and an Instance token may deliver to gates. It says nothing
+about who may **read** a run or **cancel** one. A route that takes any credential that jr2 made is a hole, and a
+visualizer with no way in at all is the same question from the other side.
 
 Building `jr2 visualize` (the Machine renderer and its live run highlighting) forced both halves at once: the page is a
 **browser**, and a browser holds no token. So this ADR splits the HTTP surface into **three bands**, and adds an
@@ -18,17 +17,17 @@ Building `jr2 visualize` (the Machine renderer and its live run highlighting) fo
 open           /workflows, /workflows/:name/machine, /viz/*        structure
                /console/config (the login's issuers, ADR-0032)     public values
                /workflows/:name/runs, …/runs/:runId/events         OBSERVATION (new)
-authenticated  /agents/:iid/*                                      the Agent's surface  [Sandbox token]
+authenticated  /agents/:iid/*                                      the Agent's surface  [a Harness's key]
 guarded        each route below, opened by one scope of a Caller   run state + control  [a Caller, ADR-0078]
 ```
 
-- **Run state and run control are a Caller's, and each route needs one scope.** `authenticated` accepts _any_ token we
-  minted, so a Sandbox token — the one credential that sits in a pod an Agent shares a network namespace with — could
-  read **every** run's context (other features' branches, ticket bodies, review verdicts, Harness endpoints) and
-  **CANCEL any run**. Neither is on the Agent's surface, no more than a gate is: ADR-0013 scopes that token to
-  delivering into registrations recorded against its _own_ Sandbox. This closes the same class of hole ADR-0013 closed
-  for gates, on the routes it did not name. The guarded band takes only a Caller
-  ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)): a Sandbox token is never
+- **Run state and run control are a Caller's, and each route needs one scope.** A route that accepts _any_ credential of
+  jr2's lets a Harness's key, the credential of the pod that runs an Agent's Turns, read **every** run's context (other
+  features' branches, ticket bodies, review verdicts, Harness endpoints) and **CANCEL any run**. Neither is on the
+  Agent's surface, no more than a gate is: ADR-0013 scopes that key to delivering into registrations recorded against
+  its _own_ placement ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). This closes the same class of hole
+  ADR-0013 closed for gates, on the routes it did not name. The guarded band takes only a Caller
+  ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)): a Harness's key is never
   one. Each route of the band needs one scope, checked against the Workflow of the run or the door that it addresses:
 
   ```
@@ -48,9 +47,9 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   that Workflow, and `GET /gates` (its entries are ADR-0011's) and the `gates` of `GET /runs/:id` list only the Gates
   that the Caller may answer. Neither gives the run's `context`. `GET /runs/resolve` answers ids to a Caller with any
   scope, for the Workflows of its scopes. `GET /whoami` answers any Caller. A route that no scope names stays the
-  Instance token's: the runtime Chart routes (`PUT` and `DELETE /workflows/:wrapper/charts/:name`), `GET /repos`, a
-  Hook's log (`GET /hooks/:name`, which can hold a payload's fields and a handler's words), and the Instance-token door
-  on `/agents/:iid/*` (ADR-0013) except the conversation route, which takes only a control token
+  Instance token's: the runtime Chart routes (`PUT` and `DELETE /workflows/:wrapper/charts/:name`), a Hook's log
+  (`GET /hooks/:name`, which can hold a payload's fields and a handler's words), and the Instance-token door on
+  `/agents/:iid/*` (ADR-0013) except the conversation route, which takes only a Harness's control credential
   ([ADR-0023](0023-the-harness-prints-the-conversation.md)). `POST /hooks/:name` is outside the bands: the Hook's own
   verifier authenticates it ([ADR-0011](0011-workflow-defined-events.md)). The band is named for what it checks, not for
   a role — "operator" in this repo is the Kubernetes operator (ADR-0001).
@@ -84,9 +83,7 @@ guarded        each route below, opened by one scope of a Caller   run state + c
 
 ## Consequences
 
-- **`auth.test.ts` changed its mind.** Its prose already said "Observation and control are the operator's, not the
-  Agent's" directly above assertions that a Sandbox token gets **200** on a run read and **200** on CANCEL. Those are
-  now **403**. The test pinned the hole.
+- **`auth.test.ts` holds the band.** A request that a Harness signed gets **403** on a run read and **403** on CANCEL.
 - **The API is a cluster Service** (ADR-0019), so "open" means open to whoever can reach it — in-cluster peers, a
   port-forward, or an ingress — deliberately, since what is open is structure plus lit states. Anything that would
   embarrass a user if seen belongs in the guarded band, and that is where it is.

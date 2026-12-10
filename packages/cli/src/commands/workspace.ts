@@ -1,14 +1,15 @@
 // `jr2 workspace ls | shell | forward | rm` (ADR-0009, ADR-0012, ADR-0021): the Workspaces as the
-// cluster holds them. Each sub-verb reads the Sandbox CRs over the kube API (`workspaces.ts`) and
-// never the Orchestrator, so it works when the Orchestrator is down, and kube RBAC is the gate. They
-// take the deployment's addressing (`-n`, `--context`) and not `--url`. With `-n`, no instance
+// cluster holds them. Each sub-verb reads the Workspace objects over the kube API (`workspaces.ts`)
+// and never the Orchestrator, so it works when the Orchestrator is down, and kube RBAC is the gate.
+// They take the deployment's addressing (`-n`, `--context`) and not `--url`. With `-n`, no instance
 // folder is needed: an ssh ProxyCommand runs in any folder.
 //
-//   ls [run]                     the Workspaces, and whether a run holds each
-//   shell <ws> [--user] [-- cmd] a shell in the Agents' Landlock domain (ADR-0076), or in the User Container
+//   ls [run]                     the Workspaces: run, path, phase, age, and whether a run holds each
+//   shell <ws> [--user] [-- cmd] the guest agent's own program in the `sandbox` container, which
+//                                becomes the shell as an Agent's program starts; or the User Container
 //   forward <ws> <port> [--stdio] a local port to the pod, or one connection on stdin and stdout,
-//                                each connection one `kubectl exec` of jr2's relay
-//   rm <ws>                      remove a Sandbox that no run holds
+//                                each connection one `kubectl exec` of the guest agent's relay
+//   rm <ws>                      remove a Workspace that no run holds; its pair goes with it
 
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { constants as osConstants } from "node:os";
@@ -22,25 +23,15 @@ import {
   kubectlWorkspaces,
   matchHandle,
   removable,
-  rowOf,
+  rowsOf,
+  SANDBOX_CONTAINER,
+  shellEntry,
+  USER_CONTAINER,
   WorkspaceChangedError,
   type RelayConnection,
   type WorkspaceKube,
   type WorkspaceRow,
 } from "../workspaces.ts";
-
-/** How `jr2 workspace shell` starts in the Harness container: the client that asks the Harness for the
- * shell, which its spawner starts in the Agents' domain (ADR-0076). It starts as the Harness starts,
- * with the client's entry in place of the Harness's. */
-export const SHELL_ENTRY: readonly string[] = [
-  "/opt/jr2/bin/effector",
-  "nocore",
-  "--harness-env",
-  "--",
-  "/opt/jr2/bin/node",
-  "--disable-sigusr1",
-  "/opt/jr2/src/workspace-shell-main.ts",
-];
 
 /** A User Container's shell: bash where the image has it, else sh. */
 export const USER_SHELL: readonly string[] = ["sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"];
@@ -86,10 +77,10 @@ async function rows(
   try {
     listed = await kube.list(where);
   } catch (e) {
-    throw new Error(`cannot list the Sandboxes in namespace ${where.namespace}: ${(e as Error).message}`);
+    throw new Error(`cannot list the Workspace objects in namespace ${where.namespace}: ${(e as Error).message}`);
   }
   return {
-    rows: listed.items.map((cr) => rowOf(cr, listed.serverNow)),
+    rows: rowsOf(listed.items, listed.serverNow),
     ...(listed.serverNow !== undefined ? { serverNow: listed.serverNow } : {}),
   };
 }
@@ -116,8 +107,14 @@ export function workspaceTable(all: readonly WorkspaceRow[], now: number): strin
     unknown: "unknown",
   };
   const table = [
-    ["WORKSPACE", "SANDBOX", "WORKFLOW", "PHASE", "AGE", "RUN"],
-    ...all.map((r) => [r.handle, r.name, r.workflow, r.phase, age(r.created, now), LIVE[r.hold]]),
+    ["WORKSPACE", "NAME", "PHASE", "AGE", "RUN"],
+    ...all.map((r) => [
+      r.handle,
+      r.name,
+      r.reason ? `${r.phase} (${r.reason})` : r.phase,
+      age(r.created, now),
+      LIVE[r.hold],
+    ]),
   ];
   const widths = table[0]!.map((_, i) => Math.max(...table.map((row) => row[i]!.length)));
   return table
@@ -262,16 +259,14 @@ export async function workspace(
     const row = one(io, (await rows(kube, where)).rows, handle);
     if (!row) return 1;
     if (values.user === true) {
-      const listed = await kube.list(where);
-      const cr = listed.items.find((c) => c.metadata.name === row.name);
-      if (!cr?.spec?.podTemplate?.spec?.containers?.some((s) => s.name === "user")) {
+      if (!row.user) {
         activity(io, `Workspace ${row.handle} has no User Container: its workspace() names no \`user\` image`);
         return 1;
       }
       const code = await kube.exec({
         ...where,
         pod: row.name,
-        container: "user",
+        container: USER_CONTAINER,
         argv: command.length ? command : USER_SHELL,
         tty: command.length === 0,
       });
@@ -285,13 +280,19 @@ export async function workspace(
       }
       return code;
     }
-    return await kube.exec({
+    // The `sandbox` container of the Workspace's Sandbox pod, whose name is the object's (ADR-0001):
+    // the guest agent's own program sets the env as for an Agent's program and becomes the shell.
+    const code = await kube.exec({
       ...where,
       pod: row.name,
-      container: "harness",
-      argv: command.length ? [...SHELL_ENTRY, "--", ...command] : SHELL_ENTRY,
+      container: SANDBOX_CONTAINER,
+      argv: shellEntry(command),
       tty: command.length === 0,
     });
+    if (row.phase !== "Ready" && code !== 0) {
+      activity(io, `Workspace ${row.handle} is ${row.phase}${row.reason ? ` (${row.reason})` : ""}, not Ready`);
+    }
+    return code;
   }
 
   if (sub === "forward") {
@@ -362,6 +363,7 @@ export async function workspace(
     await kube.delete({
       ...where,
       name: row.name,
+      ...(row.uid !== undefined ? { uid: row.uid } : {}),
       ...(row.resourceVersion !== undefined ? { resourceVersion: row.resourceVersion } : {}),
     });
   } catch (err) {

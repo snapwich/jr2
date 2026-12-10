@@ -2,9 +2,10 @@
 // path types that carry a body's Repo Slots to every Worktree input.
 //
 // A Worktree is a folder, `/work/<slot>/<name>`. The Workspace clones only; the Machine cuts. The cut
-// runs on the `command` machinery: a kit program (`packages/harness/src/cut.ts`) on the runtime
-// volume, no new wire kind, marked idempotent, so a restore that finds no exec sends it again with
-// the same id. What an Agent's param can cause settles as `refused`, never `onError` (ADR-0067). A
+// runs on the `command` machinery: a step of the Harness (`packages/harness/src/cut.ts`), marked by
+// `step: "cut"` on its exec, whose git commands and file ops run in the Sandbox through the guest
+// agent (ADR-0076); no new wire kind, marked idempotent, so a restore that finds no exec sends it
+// again with the same id. What an Agent's param can cause settles as `refused`, never `onError` (ADR-0067). A
 // settled `ready` row keeps the slot, the path and the branch as fields: a push reads its branch
 // there, because the row's output drops its tail and a name in an input is a Chart's word.
 
@@ -12,6 +13,7 @@ import { z } from "zod";
 import type { Duration, EffectLogic, ExecPortFactory, LaterOutcome, Unknown } from "./effect.ts";
 import { commandWith } from "./effect.ts";
 import { createExecPort } from "./harness-client.ts";
+import { harnessWireOf } from "./harness-transport.ts";
 import type { Handoff, HandoffCarrier } from "./handoff.ts";
 import { handoffCarrier } from "./handoff-carry.ts";
 
@@ -287,7 +289,7 @@ export function worktreeWith(
  */
 export function worktree(options: WorktreeOptions = {}): EffectLogic<WorktreeInput, WorktreeOutput> {
   return worktreeWith(
-    (endpoint, bearer) => createExecPort({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    (endpoint, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     options,
     handoffCarrier(),
   );

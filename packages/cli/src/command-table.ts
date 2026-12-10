@@ -228,7 +228,7 @@ const TABLE = [
       {
         name: "all",
         description:
-          "also uninstall the operator, the Fence, Kata, agent-sandbox, the Docker policy and the old Sandbox CRD, where jr2 installed them",
+          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy; Kata stays",
       },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       NAMESPACE_FLAG,
@@ -248,16 +248,67 @@ const TABLE = [
       {
         name: "repo-ttl",
         value: "ttl",
-        description: "how long since a run last attached before an unbound Repo is garbage (default: 7d)",
+        description:
+          "how long since a Custodian last asked the Repo cache for a Repo that no held Assembly binds before it is garbage (default: 7d)",
       },
       CONTEXT_FLAG,
     ],
     env: [],
     summary:
-      "remove jr2's images that no live instance names, and Repo resources no Machine binds and no run attached lately",
-    lines: [],
+      "remove what no live thing holds: Workspace objects past their shutdown time, Command objects of no held Workspace, converged ConfigMaps of Assemblies that nothing holds, the Repo cache's old Repos, and jr2's images that no live root names",
+    lines: [
+      "the held Assemblies are the Orchestrator's answer to GET /assembly; when it does not answer, every converged ConfigMap of that Instance is kept",
+      "the Repo cache is swept by kubectl exec of instance-cache gc, with your kube credentials",
+    ],
     output: ACTIVITY,
-    adrs: ["0039", "0051"],
+    adrs: ["0001", "0021", "0039", "0051", "0069"],
+  },
+  {
+    verb: "cluster",
+    sub: "init",
+    args: [],
+    flags: [
+      { name: "yes", description: "do not ask for confirmation (for CI)" },
+      {
+        name: "kit-registry",
+        value: "registry",
+        description: "the registry of the kit images and of kata-deploy's images, as `kitRegistry` names it",
+      },
+      CONTEXT_FLAG,
+    ],
+    env: [],
+    summary:
+      "install Kata Containers with jr2's handler on each node with KVM, so that each Sandbox has a kernel of its own",
+    lines: [
+      "the one jr2 command that installs on a node: jr2 up changes no node",
+      "lists each part before it asks; containerd restarts on each node where it installs",
+      "with nothing to change, it says so in one line and changes nothing",
+      "refuses when no node has KVM: jr2 up then finds the node's-kernel case",
+      "a cordoned or tainted node is left out, and named",
+    ],
+    output: ACTIVITY,
+    adrs: ["0085", "0019", "0010"],
+  },
+  {
+    verb: "cluster",
+    sub: "remove",
+    args: [],
+    flags: [
+      { name: "yes", description: "do not ask for confirmation (for CI)" },
+      {
+        name: "kit-registry",
+        value: "registry",
+        description: "the registry of kata-deploy's images, as `kitRegistry` names it",
+      },
+      CONTEXT_FLAG,
+    ],
+    env: [],
+    summary: "remove the Kata Containers that jr2 cluster init installed",
+    lines: [
+      "kata-deploy's cleanup: containerd restarts once more on each such node, and the question lists what stays",
+    ],
+    output: ACTIVITY,
+    adrs: ["0085", "0019"],
   },
   {
     verb: "kit",
@@ -267,10 +318,10 @@ const TABLE = [
     env: [],
     summary: "mirror the published kit images into a registry",
     lines: [
-      `the v${KIT_VERSION} kit images (harness, operator, orchestrator, dockerd) and the pinned images of Envoy, kata-deploy and agent-sandbox, each from its own home`,
+      `the v${KIT_VERSION} kit images (orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, dockerd) and the pinned images of kata-deploy and agent-sandbox, each from its own home`,
     ],
     output: RESULT,
-    adrs: ["0044", "0059", "0069"],
+    adrs: ["0044", "0069", "0085"],
   },
   {
     verb: "run",
@@ -288,7 +339,7 @@ const TABLE = [
     summary: "start a run; stream activity, print terminal result",
     lines: [
       "--detach: just print the runId and return",
-      "a Chart that the door refuses prints one line for each rule that it fails",
+      "a Chart in `--input` is its TOML text, a JSON string; a Chart that the door refuses prints one line for each rule that it fails",
       "exits 0 only for a run that ended done, and 1 for every other end: failed, error, cancelled, lost, drifted, or parked before it settled; a failed run prints its reason",
       "a standing Workflow: jr2 starts its run, so `jr2 run` only resumes a paused one, prints the new run, and returns",
     ],
@@ -357,16 +408,20 @@ const TABLE = [
   },
   {
     verb: "status",
-    args: [{ ...RUN_ID, optional: true, description: "the run to read; without one, the instance's Repos" }],
+    args: [{ ...RUN_ID, optional: true, description: "the run to read; without one, the Instance" }],
     flags: [{ ...JSON_REPORT, description: `${JSON_REPORT.description} (without a runId)` }, ...TARGET_FLAGS],
     env: TARGET_ENV,
-    summary: "print a run's current status (read-through), or the instance's Repos, per node, when given none",
-    lines: ["a failed run prints its reason beside the result: failed: <reason>"],
+    summary:
+      "print a run's current status (read-through), or, when given none, the Instance: its held Assemblies, the Isolation case, the operator, the Instance Custodian and each Repo of its cache",
+    lines: [
+      "a failed run prints its reason beside the result: failed: <reason>",
+      "bare status reads the cluster with your kube credentials, and the cache's Repos by kubectl exec of instance-cache status: kube RBAC is the gate",
+    ],
     output: [
       { kind: "result", form: "status <runId>" },
       { kind: "report", form: "bare status" },
     ],
-    adrs: ["0048", "0051", "0073"],
+    adrs: ["0009", "0051", "0073", "0085"],
   },
   {
     verb: "watch",
@@ -524,10 +579,10 @@ const TABLE = [
     args: [{ name: "run", optional: true, description: "only the Workspaces of this run, or of a prefix of its id" }],
     flags: [JSON_REPORT, NAMESPACE_FLAG, CONTEXT_FLAG],
     env: [],
-    summary: "list the Workspaces: handle, Sandbox name, Workflow, phase, age, and whether a run holds it",
+    summary: "list the Workspaces: handle, name, phase (Lost with its reason), age, and whether a run holds it",
     lines: [
-      "reads the Sandbox CRs over the kube API, with no Orchestrator: kube RBAC is the gate",
-      "a handle is <run-prefix>/<workspace path>, or the Sandbox's name",
+      "reads the Workspace objects over the kube API, with no Orchestrator: kube RBAC is the gate",
+      "a handle is <run-prefix>/<workspace path>, or the Workspace object's name",
       "held: the run's Lease marked it (a live run, or one that an Orchestrator crash left); released: its run is over; idle: its shutdown time passed",
     ],
     output: [{ kind: "report" }],
@@ -537,7 +592,7 @@ const TABLE = [
     verb: "workspace",
     sub: "shell",
     args: [
-      { name: "ws", description: "the Workspace: <run-prefix>/<path>, or its Sandbox's name" },
+      { name: "ws", description: "the Workspace: <run-prefix>/<path>, or its object's name" },
       { name: "-- cmd", optional: true, description: "one command to run in place of a shell" },
     ],
     flags: [
@@ -550,19 +605,19 @@ const TABLE = [
     ],
     env: [],
     summary:
-      "a shell in the Workspace as its Agents work: started by the Harness's spawner in the Agents' Landlock domain, with the Workspace's granted Stand-ins and its folder",
+      "a shell in the Workspace as its Agents work: kubectl exec into the sandbox container, where the guest agent's own program sets the env of an Agent's program and becomes the shell, in the Workspace's cwd",
     lines: [
-      "it never reaches the control Stand-in or a Stand-in that the Workspace does not grant",
+      "it reaches no credential: the Sandbox holds none of jr2's, and each Held secret there is a Stand-in",
       "`jr2 workspace shell <ws> -- git status` runs one command with no terminal: Ctrl-C ends jr2, and the command gets the end of its input but no signal, so one that ignores it (a dev server) runs on",
     ],
     output: ACTIVITY,
-    adrs: ["0009", "0076"],
+    adrs: ["0009", "0037", "0076"],
   },
   {
     verb: "workspace",
     sub: "forward",
     args: [
-      { name: "ws", description: "the Workspace: <run-prefix>/<path>, its Sandbox's name, or <name>.jr2" },
+      { name: "ws", description: "the Workspace: <run-prefix>/<path>, its object's name, or <name>.jr2" },
       { name: "port", description: "the port in the Sandbox pod" },
     ],
     flags: [
@@ -576,9 +631,9 @@ const TABLE = [
     env: [],
     summary: "forward a local port to a port in the Workspace's pod; prints 127.0.0.1:<port> and holds it until Ctrl-C",
     lines: [
-      "ssh: Host *.jr2 with ProxyCommand jr2 workspace forward %h 22 --stdio -n <ns>, then ssh <sandbox name>.jr2",
+      "ssh: Host *.jr2 with ProxyCommand jr2 workspace forward %h 2222 --stdio -n <ns>, then ssh <object name>.jr2",
       "there is no Service for the User Container: the forward goes through the kube API",
-      "each connection is one kubectl exec -i into the harness container, where jr2's relay connects to 127.0.0.1:<port>",
+      "each connection is one kubectl exec -i into the sandbox container, where the guest agent's relay connects to 127.0.0.1:<port>",
     ],
     output: [{ kind: "value" }],
     adrs: ["0005", "0009"],
@@ -586,13 +641,13 @@ const TABLE = [
   {
     verb: "workspace",
     sub: "rm",
-    args: [{ name: "ws", description: "the Workspace: <run-prefix>/<path>, or its Sandbox's name" }],
+    args: [{ name: "ws", description: "the Workspace: <run-prefix>/<path>, or its object's name" }],
     flags: [NAMESPACE_FLAG, CONTEXT_FLAG],
     env: [],
-    summary: "remove a Sandbox that no run holds: released, or idle past the end its last Lease set",
+    summary: "remove a Workspace that no run holds (released, or idle past the end its last Lease set), with both pods",
     lines: [
-      "refuses the Sandbox of a live run: cancel the run first; there is no --force",
-      "the CR's `shutdownTime` is read on the API server's clock",
+      "refuses the Workspace of a live run: cancel the run first; there is no --force",
+      "the object's `shutdownTime` is read on the API server's clock",
     ],
     output: ACTIVITY,
     adrs: ["0009", "0021"],

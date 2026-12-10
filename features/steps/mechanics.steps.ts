@@ -7,8 +7,8 @@
 // workspace-less: the Agent admits against the host's stub Harness). The tier that makes a real
 // Agent originate a real pick is `@kind`, where there is a real pod to do it.
 //
-// They carry the INSTANCE token, not a Sandbox token: these registrations belong to no Sandbox, and
-// a Sandbox token is scoped to one. The credential is the fixture server's Instance token.
+// They carry the INSTANCE token, not a control token: these registrations belong to no pod, and a
+// control token is scoped to one. The credential is the fixture server's Instance token.
 
 import { Given, When, Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";

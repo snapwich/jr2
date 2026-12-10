@@ -17,6 +17,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# A CA of the image's owner, in the image's own system store: a scenario proves that it is still
+# trusted in the Sandbox, where jr2 adds the Sandbox's CA to that store (ADR-0059). Its key was
+# never kept.
+COPY owner-ca.crt /usr/local/share/ca-certificates/jr2-e2e-owner.crt
+RUN update-ca-certificates
+
 # A marker tool the STOCK Harness image does not carry — the whole point of the feature, made
 # assertable: a scenario has the Agent run it through a Working tool, which proves the tools
 # execute in THIS image (ADR-0027/0037) rather than in something jr2 chose.
@@ -37,8 +43,8 @@ WORKDIR /srv/jr2-e2e
 RUN mkdir -p /app && chown 1000:1000 /app
 ENV E2E_IMAGE_ENV=from-images-default
 # An image-only name that loads code from a path: the Agent's bash sees it, and the Harness process
-# does not (ADR-0076: `effector nocore --harness-env`). /app/lib does not exist, so it changes no
-# program's libraries.
+# does not, because the Harness runs in the Custodian from jr2's own image (ADR-0076). /app/lib does
+# not exist, so it changes no program's libraries.
 ENV LD_LIBRARY_PATH=/app/lib
 
 # No USER on purpose: this is the no-USER FALLBACK image (ADR-0037), so the pod must run it as uid

@@ -44,8 +44,8 @@ the one part ADR-0049/0051 left a package unable to leave unsaid: **the model.**
   when the Machine is built ("leave the whole url Open"), since a url that carries a secret is left Open whole (below).
   An Effect takes one Open secret: a second `secret(open)` in one definition is refused when the Machine is built ("an
   Effect takes one Open secret"); the one `secret(open)` may stand in several places, a value and its `.path`. An Effect
-  that names an Open secret is placed as one that names a secret is — a credentialed command in the Sandbox Effector, an
-  `http` where its body places it — before the name is known. The composer binds the parts with
+  that names an Open secret is placed as one that names a secret is — a credentialed command in a Command pod, an `http`
+  where its body places it — before the name is known. The composer binds the parts with
   `customize(machine, { effects: { <slot>: { url } } })`, `{ argv }`, `{ secret }`, `{ server }` or `{ tool }`, and an
   Effect with two Open parts takes one object with both keys (`{ url, secret }`, `{ argv, secret }`,
   `{ server, tool }`): a url is a string or a `text` with a secret in its path, an argv is the usual list, and a secret
@@ -60,15 +60,16 @@ the one part ADR-0049/0051 left a package unable to leave unsaid: **the model.**
   its constructor, with the bound name in every place `secret(open)` stood, so a bound part meets every rule the
   constructor checks — a literal host, no secret in a query, a non-empty argv, a secret's name — and the bound Effect is
   the one the same definition written with that name gives; `jr2 up` reads it as written: the placement, the secrets it
-  names, and the Effector's match of hosts ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md))
-  are the bound ones, and the bound secret is placed only in that Effect's Effector, as a named secret is. Only an Open
-  part is offered: a part the author fixed is no key of `effects` and is refused at the call, and a part bound once is
-  fixed from then on, so a second composer cannot move it. `effects` reaches through `workspace()`'s body, `pool()`'s
-  worker and a composed Machine's `actors`, as `agents` does, typed off the slot's logic. An Open argv's slots are the
-  composer's, so the load walk counts every pick param as read by it when the Machine is built, and `customize()` runs
-  the walk's pick-param check again once the argv is bound — a param the bound argv does not read is refused there, and
-  a warning it gives for the bound argv is the bound Machine's, as it is the same Machine's written with that argv: the
-  bound Machine gets a config of its own, which carries those warnings
+  names, and the Effector's match of hosts
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)) are the bound ones, and the
+  bound secret is placed only in that Effect's Effector, as a named secret is. Only an Open part is offered: a part the
+  author fixed is no key of `effects` and is refused at the call, and a part bound once is fixed from then on, so a
+  second composer cannot move it. `effects` reaches through `workspace()`'s body, `pool()`'s worker and a composed
+  Machine's `actors`, as `agents` does, typed off the slot's logic. An Open argv's slots are the composer's, so the load
+  walk counts every pick param as read by it when the Machine is built, and `customize()` runs the walk's pick-param
+  check again once the argv is bound — a param the bound argv does not read is refused there, and a warning it gives for
+  the bound argv is the bound Machine's, as it is the same Machine's written with that argv: the bound Machine gets a
+  config of its own, which carries those warnings
   ([ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)), so a copy `provide()` makes of it — a run's
   — keeps them, and the Open Machine keeps its own. The compiler's check does not reach a bound argv: an Open argv's
   input is one string per key, so nothing at build or at `customize()` checks that the invoke supplies each slot the

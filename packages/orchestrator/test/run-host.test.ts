@@ -6,6 +6,7 @@
 // a mock FlueClient: it records admissions and settles (so the ledger and restore can be checked).
 
 import { test } from "node:test";
+import { placementKey } from "../src/placement-key.ts";
 import assert from "node:assert/strict";
 import { assign, fromPromise, setup } from "xstate";
 import { z } from "zod";
@@ -13,7 +14,8 @@ import { doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
 import { agentActorWith, type AgentAdmission } from "../src/actor.ts";
 import { agent } from "../src/harness-client.ts";
 import { jr2Setup } from "../src/setup.ts";
-import { chartSchema, ChartRefusal, type ChartText } from "../src/chart.ts";
+import { chartSchema, ChartRefusal } from "../src/chart.ts";
+import { toml } from "./_toml.ts";
 import { openBody } from "../src/open-body.ts";
 import type { AgentDefinition } from "../src/agent.ts";
 import { observe, RunHost, type RunStatus, type WorkflowDef } from "../src/run-host.ts";
@@ -1505,19 +1507,24 @@ test("a guard kill reaches each conversation that was there for it once, and non
   await hostB.stop(runId);
 });
 
-/** A Sandbox port whose watch has the Harness container's last end, as the Pod watch reads it
- * (ADR-0021): `end()` changes it, and tells no listener — the end came while no Turn listened. */
+/** A Sandbox port whose watch has the last ends of the Sandbox's container and of the Harness's,
+ * as the Workspace object's status gives them (ADR-0021, ADR-0063): `end()` ends the `sandbox`
+ * container, and `harnessEnd()` the `harness` container of the Custodian. Each tells no listener —
+ * the end came while no Turn listened. */
 function endedSandbox() {
   let seen: HarnessRestarts = { restartCount: 0 };
   const asked: Array<{ name: string; since: Date }> = [];
+  const listeners = new Set<(seen: HarnessRestarts) => void>();
   const port = {
     harnessRestarts: (_name: string, listener: (seen: HarnessRestarts) => void) => {
+      listeners.add(listener);
       queueMicrotask(() => listener(seen));
-      return () => {};
+      return () => listeners.delete(listener);
     },
+    // As kubeWorkspaces' memoryFault: the `sandbox` container's last end alone.
     memoryFault: async (name: string, since: Date) => {
       asked.push({ name, since });
-      const last = seen.lastTerminated;
+      const last = seen.sandboxLastTerminated;
       return last?.reason === "OOMKilled"
         ? { reason: "memory limit (OOMKilled, limit 1920Mi): …", limit: "1920Mi", at: last.finishedAt }
         : undefined;
@@ -1526,8 +1533,17 @@ function endedSandbox() {
   return {
     port,
     asked,
-    end(lastTerminated: HarnessRestarts["lastTerminated"]) {
-      seen = { restartCount: seen.restartCount + 1, lastTerminated };
+    end(sandboxLastTerminated: HarnessRestarts["sandboxLastTerminated"]) {
+      // The Harness is in the Custodian (ADR-0058): its restart count does not move.
+      seen = { ...seen, sandboxLastTerminated };
+    },
+    harnessEnd(lastTerminated: HarnessRestarts["lastTerminated"]) {
+      seen = { ...seen, restartCount: seen.restartCount + 1, lastTerminated };
+    },
+    /** The `sandbox` container ends while a Turn listens: the watch tells each listener. */
+    endHeard(sandboxLastTerminated: HarnessRestarts["sandboxLastTerminated"]) {
+      seen = { ...seen, sandboxLastTerminated };
+      for (const listener of listeners) listener(seen);
     },
   };
 }
@@ -1535,7 +1551,8 @@ function endedSandbox() {
 test("a kernel kill while no Turn ran is told to the next Turn in that Workspace — once, across Orchestrator restarts (ADR-0061, ADR-0062)", async () => {
   const store = await mkStore();
   const sandbox = endedSandbox();
-  const notice = { kind: "memory-limit", scope: "workspace", limit: "1920Mi" };
+  // A restart of the Sandbox's container, with the memory cause: the end was OOMKilled.
+  const notice = { kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: "1920Mi" };
   const noticesOf = async (runId: string) =>
     ((await blobOf(store, runId)).notices ?? {}) as { pending?: unknown[]; seen?: unknown[] };
   const clientsA = new Map<string, MockFlueClient>();
@@ -1548,7 +1565,7 @@ test("a kernel kill while no Turn ran is told to the next Turn in that Workspace
   assert.equal(sandbox.asked.length, 0, "and the Sandbox is not asked");
 
   // The coder's Turn ended; while no Turn ran, a process it left passed the limit, and the kernel
-  // killed the whole container. The restarted Harness rebuilt its conversations: no Turn faulted.
+  // killed the Sandbox's whole container. The Harness, in the Custodian, lived: no Turn faulted.
   const finishedAt = new Date().toISOString();
   sandbox.end({ reason: "OOMKilled", exitCode: 137, finishedAt });
   flueA.holdAdmits = true;
@@ -1598,11 +1615,92 @@ test("a kernel kill while no Turn ran is told to the next Turn in that Workspace
   await hostC.stop(runId);
 });
 
+test("a memory kill of the Harness's own container while no Turn ran is no notice of the Sandbox's Size (ADR-0058, ADR-0061)", async () => {
+  const store = await mkStore();
+  const sandbox = endedSandbox();
+  const clients = new Map<string, MockFlueClient>();
+  const host = new RunHost({ store, sandbox: sandbox.port });
+  host.register(threeTurnsDef(clients, () => []));
+  const { runId, instanceId } = await host.start("three", { sandbox: "ws-1" });
+  const flue = clients.get(instanceId)!;
+  await waitFor(() => flue.settled.length === 1);
+  // The Custodian's `harness` container ended OOMKilled; the Sandbox's container did not end.
+  sandbox.harnessEnd({ reason: "OOMKilled", exitCode: 137, finishedAt: new Date().toISOString() });
+  flue.holdAdmits = true;
+  host.sendToAgent(flue.admits[0]!.instanceId, { type: "request_review", summary: "PR up" });
+  await waitFor(() => flue.admits.length === 2);
+  assert.deepEqual(flue.notices[1], [], "the Agents' processes did not pass the Sandbox's Size");
+  assert.equal(sandbox.asked.length, 0, "and the Sandbox is not asked");
+  await host.stop(runId);
+});
+
+test("a restart of the Sandbox's container during an open Turn is told at its next step boundary, once (ADR-0061, layer 5)", async () => {
+  const store = await mkStore();
+  const sandbox = endedSandbox();
+  const clients = new Map<string, MockFlueClient>();
+  const host = new RunHost({ store, sandbox: sandbox.port });
+  host.register(threeTurnsDef(clients, () => []));
+  const { runId, instanceId } = await host.start("three", { sandbox: "ws-1" });
+  const flue = clients.get(instanceId)!;
+  await waitFor(() => flue.settled.length === 1);
+  const open = flue.admits[0]!.instanceId;
+  assert.deepEqual(await host.boundaryNotices(open), [], "no end yet: nothing at the step boundary");
+
+  // The Turn is open and its model works. The kernel kills the Sandbox's container: the Harness, in
+  // the Custodian, lives, and no Turn faults.
+  const finishedAt = new Date().toISOString();
+  sandbox.endHeard({ reason: "OOMKilled", exitCode: 137, finishedAt });
+  await tick();
+  const read = await host.boundaryNotices(open);
+  assert.deepEqual(
+    read.map((r) => r.notice),
+    [{ kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: "1920Mi" }],
+    "the next step boundary of the open Turn carries it, not only the next admission",
+  );
+  assert.deepEqual(await host.boundaryNotices(open), [], "one end is told once");
+  assert.equal(flue.admits.length, 1, "no admission was needed");
+  await host.stop(runId);
+});
+
+test("a restart of the Sandbox's container that is not OOMKilled (on Kata, a kill of the guest agent: Error, 137) is told with no cause (ADR-0061, layer 5)", async () => {
+  const store = await mkStore();
+  const sandbox = endedSandbox();
+  const clients = new Map<string, MockFlueClient>();
+  const host = new RunHost({ store, sandbox: sandbox.port });
+  host.register(threeTurnsDef(clients, () => []));
+  const { runId, instanceId } = await host.start("three", { sandbox: "ws-1" });
+  const flue = clients.get(instanceId)!;
+  await waitFor(() => flue.settled.length === 1);
+  const open = flue.admits[0]!.instanceId;
+  sandbox.endHeard({ reason: "Error", exitCode: 137, finishedAt: new Date().toISOString() });
+  await tick();
+  assert.deepEqual(
+    (await host.boundaryNotices(open)).map((r) => r.notice),
+    [{ kind: "sandbox-restart", scope: "workspace" }],
+    "each process ended, and the notice names no cause",
+  );
+  assert.equal(sandbox.asked.length, 0, "no memory kill is asked of an end that is not OOMKilled");
+  // A later end of another kind, after an OOMKilled end that no read told, is still told: as one
+  // restart with no cause (ADR-0061: the status keeps the last end alone).
+  sandbox.end({ reason: "OOMKilled", exitCode: 137, finishedAt: new Date(Date.now() + 1000).toISOString() });
+  sandbox.endHeard({ reason: "Error", exitCode: 137, finishedAt: new Date(Date.now() + 2000).toISOString() });
+  await tick();
+  assert.deepEqual(
+    (await host.boundaryNotices(open)).map((r) => r.notice),
+    [{ kind: "sandbox-restart", scope: "workspace" }],
+  );
+  // An end whose time is not a time is hostile data: no notice.
+  sandbox.endHeard({ reason: "Error", exitCode: 137, finishedAt: "not a time" });
+  await tick();
+  assert.deepEqual(await host.boundaryNotices(open), []);
+  await host.stop(runId);
+});
+
 /** A fake Instance Harness's `PUT /agents` (ADR-0031): every live set stated to it, in order. */
 function liveSetRecorder(opts: { fail?: boolean } = {}) {
-  const stated: Array<{ endpoint: string; bearer: string | undefined; live: unknown[] }> = [];
-  const liveSet = (endpoint: string, bearer: string | undefined) => async (live: unknown[]) => {
-    stated.push({ endpoint, bearer, live });
+  const stated: Array<{ endpoint: string; live: unknown[] }> = [];
+  const liveSet = (endpoint: string) => async (live: unknown[]) => {
+    stated.push({ endpoint, live });
     if (opts.fail) throw new Error("connect ECONNREFUSED");
     return { freed: 0 };
   };
@@ -1632,12 +1730,11 @@ test("after restore, the live set names the conversations live runs hold on the 
   const { runId, iid } = await ledgeredRun(store);
 
   // The coding fixture admits at `http://harness.invalid`: as the Instance Harness, its
-  // conversation is stated, under the bearer of the placement (ADR-0058).
+  // conversation is stated.
   const onIt = liveSetRecorder();
   const host = new RunHost({
     store,
     instanceHarness: "http://harness.invalid",
-    harnessBearer: (placement) => `bearer-for-${placement}`,
     liveSet: onIt.liveSet,
   });
   host.register(codingDef(new Map()));
@@ -1645,7 +1742,6 @@ test("after restore, the live set names the conversations live runs hold on the 
   assert.deepEqual(onIt.stated, [
     {
       endpoint: "http://harness.invalid",
-      bearer: "bearer-for-jr2-instance-harness",
       live: [{ agent: "coder", instanceId: iid }],
     },
   ]);
@@ -1667,6 +1763,26 @@ test("after restore, the live set names the conversations live runs hold on the 
     [[]],
   );
   await other.close();
+});
+
+test("the live set goes on the Instance Harness's mutual TLS when the host has a pinned config for it (ADR-0058)", async () => {
+  const given: Array<{ pinned: unknown }> = [];
+  const pinned = { own: placementKey(Buffer.alloc(32, 1), "instance"), harnessKey: "" };
+  const host = new RunHost({
+    store: await mkStore(),
+    instanceHarness: "http://harness.invalid",
+    harnessPinned: (placement) => {
+      if (placement !== "jr2-instance-harness") throw new Error(`no placement ${placement}`);
+      return pinned;
+    },
+    liveSet: (_endpoint, p) => {
+      given.push({ pinned: p });
+      return async () => ({ freed: 0 });
+    },
+  });
+  assert.equal(given.length, 1);
+  assert.equal(given[0]!.pinned, pinned, "the live set's factory is given the Instance Harness's pinned config");
+  await host.close();
 });
 
 test("a run restore left live to retry still holds its conversations: the live set names them (ADR-0030, ADR-0031)", async () => {
@@ -1796,7 +1912,7 @@ function chartWrapper() {
   return { wf, coder, machine };
 }
 
-const oneTurn: ChartText = {
+const oneTurnData = {
   events: { finish: { input: { type: "object", properties: {}, additionalProperties: false } } },
   initial: "work",
   states: {
@@ -1804,9 +1920,11 @@ const oneTurn: ChartText = {
       invoke: { src: "coder", input: { prompt: "work" } },
       on: { finish: "over", "agent.fault": {} },
     },
-    over: { type: "final", output: { finished: true } },
+    over: { type: "final" },
   },
+  output: { finished: true },
 };
+const oneTurn = toml(oneTurnData);
 
 test("a Chart wrapper registers with its body and Chart fields; the listing shows both facts (ADR-0070)", async () => {
   const host = new RunHost({ store: await mkStore() });
@@ -1890,14 +2008,14 @@ test("a named Chart's start supplies the Chart field from its text and takes the
 test("the one-shot door refuses a Chart before any run exists: ChartRefusal with the report", async () => {
   const host = new RunHost({ store: await mkStore() });
   host.register(chartWrapper().wf);
-  const bad = { ...oneTurn, agents: { tester: { model: "openai/gpt-5", instructions: "test" } } };
+  const bad = toml({ ...oneTurnData, agents: { tester: { model: "openai/gpt-5", instructions: "test" } } });
   await assert.rejects(
     () => host.start("charted", { endpoint: "http://harness.invalid", chart: bad }),
     (err: unknown) =>
       err instanceof ChartRefusal &&
       err.report.some((l) => l.startsWith("agents.tester.model") && l.includes("stub/model")),
   );
-  // The grammar is the door's schema: a text that is no Chart is the door's own 400.
+  // A Chart field is a string: a value that is no string is the door's own 400.
   await assert.rejects(
     () => host.start("charted", { endpoint: "http://harness.invalid", chart: { states: {} } }),
     EventValidationError,
@@ -2352,7 +2470,7 @@ test("the binding's dispatch.start answers a Chart the door refuses 422 with the
   const probe = setup({
     actors: {
       probe: fromPromise(async ({ system }) => {
-        const bad = { ...oneTurn, agents: { tester: { model: "openai/gpt-5", instructions: "test" } } };
+        const bad = toml({ ...oneTurnData, agents: { tester: { model: "openai/gpt-5", instructions: "test" } } });
         answer = await boundRun(system)!.dispatch!.start(
           wf.name,
           { endpoint: "http://harness.invalid", chart: bad },

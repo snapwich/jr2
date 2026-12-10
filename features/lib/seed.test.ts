@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { promisify } from "node:util";
-import { lfsPointer, lfsRepoScript, makeRepoScript, type LfsRepoSpec } from "../steps/seed.ts";
+import { lfsPointer, lfsRepoScript, makeRepoScript, MANIFEST, type LfsRepoSpec } from "../steps/seed.ts";
 
 const exec = promisify(execFile);
 
@@ -75,7 +75,7 @@ test("an LFS repository holds canonical pointers on main and its branches, and n
   assert.equal((await exec("git", ["-C", repo, "rev-list", "--count", "main"])).stdout.trim(), "3");
   assert.match(await show("main:.gitattributes"), /^\*\.bin filter=lfs diff=lfs merge=lfs -text$/m);
   const url = await exec("git", ["config", "--blob", "main:.lfsconfig", "lfs.url"], { cwd: repo });
-  assert.equal(url.stdout.trim(), "http://lfs.jr2-e2e-seed.svc.cluster.local/lfs-x/info/lfs");
+  assert.equal(url.stdout.trim(), "http://seed.jr2-e2e-seed.svc.cluster.local:22/lfs/lfs-x/info/lfs");
   // git-lfs reads each one as a pointer, when the host has git-lfs.
   const lfs = await exec("git", ["lfs", "version"]).catch(() => undefined);
   if (lfs !== undefined) {
@@ -110,8 +110,8 @@ test("a branch of branchServers names its own LFS server, and a repository with 
   };
   await exec("sh", ["-ec", lfsRepoScript(srv, join(root, "w"), "lfs-y", spec)], { env });
   const y = join(srv, "lfs-y.git");
-  assert.equal(await named(y, "main"), "http://lfs.jr2-e2e-seed.svc.cluster.local/lfs-y/info/lfs");
-  assert.equal(await named(y, "evil"), "http://lfs.jr2-e2e-seed.svc.cluster.local/lfs-other/info/lfs");
+  assert.equal(await named(y, "main"), "http://seed.jr2-e2e-seed.svc.cluster.local:22/lfs/lfs-y/info/lfs");
+  assert.equal(await named(y, "evil"), "http://seed.jr2-e2e-seed.svc.cluster.local:22/lfs/lfs-other/info/lfs");
 
   const pure: LfsRepoSpec = { main: [{ "big.bin": a }], lfsconfig: false };
   await exec("sh", ["-ec", lfsRepoScript(srv, join(root, "w"), "lfs-z", pure, { objects: pending })], { env });
@@ -120,4 +120,25 @@ test("a branch of branchServers names its own LFS server, and a repository with 
   assert.equal((await exec("git", ["-C", z, "show", "main:big.bin"])).stdout, lfsPointer(a));
   assert.equal(await readFile(join(z, "lfs", "objects", "aa", "aa", a.oid), "utf8"), "aaa");
   await assert.rejects(stat(pending), "the pending folder is gone");
+});
+
+test("the seed's name resolves to an address outside the cluster's ranges: its pod is on the node's network, its Service headless (ADR-0051, ADR-0084)", () => {
+  // The Repo cache's policy and each Custodian's proxy refuse the pod and Service ranges, as for any remote.
+  const docs = MANIFEST.split(/^---$/m);
+  const doc = (kind: string, name: string) =>
+    docs.find((d) => new RegExp(`^kind: ${kind}$`, "m").test(d) && new RegExp(`^  name: ${name}$`, "m").test(d));
+  const deployment = doc("Deployment", "seed");
+  const service = doc("Service", "seed");
+  assert.ok(deployment && service);
+  assert.match(deployment, /^      hostNetwork: true$/m, "the seed's pod has the node's address");
+  assert.match(
+    deployment,
+    /^    type: Recreate$/m,
+    "a new pod takes the node's ports only after the old one gave them back",
+  );
+  assert.match(
+    service,
+    /^  clusterIP: None$/m,
+    "kube-dns answers the seed's name with the pod's address, not a Service address",
+  );
 });

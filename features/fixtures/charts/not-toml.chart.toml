@@ -1,0 +1,10 @@
+# A Chart whose text is not TOML: the value of `src` has no closing quote. The door refuses the
+# text before it reads a key.
+
+initial = "draft"
+
+[states.draft.invoke]
+src = "coder
+
+[states.draft.invoke.input]
+prompt = "Implement this task: {{input.task}}"

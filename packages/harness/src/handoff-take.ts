@@ -1,6 +1,6 @@
 // The child's cut takes a Handoff's files (ADR-0080): the bundle and the Git LFS objects that the
-// Orchestrator carried from the parent Sandbox and the land process wrote to the folder of this cut
-// (`handoff-land-main.ts`). Each of them is the parent Agents' data, so the cut takes from them only
+// Orchestrator carried from the parent Sandbox and the land wrote to the folder of this cut
+// (`handoff-guest.ts`). Each of them is the parent Agents' data, so the cut takes from them only
 // what these steps let through:
 //
 //   1. The bundle has exactly one ref, and it is at `head`.
@@ -17,16 +17,18 @@
 //   4. A Git LFS object lands in the clone's LFS store only when a pointer of the handed-off range
 //      (the commits that the fetch brought, so the blobs that the clone's refs do not reach) names
 //      its oid with its size, and its sha256 is its oid. git-lfs checks only the size of an object
-//      in the store. The cut leaves out each other object, and its usual ask of the node cache gets
-//      the objects that the Handoff did not carry (ADR-0075).
+//      in the store. The cut leaves out each other object, and its usual ask of the Instance's cache
+//      gets the objects that the Handoff did not carry (ADR-0075).
 //
 // The git here is the cut's: a cleared env and the cut's pinned config (`CLEAN`), given by the cut.
+// Each file is read and written through the cut's seam (`StepIO`): in the Harness, by the guest
+// agent's safe stream read and write (ADR-0076), so a link or a FIFO that an Agent of the child put
+// in place of a landed file is refused, and no read waits at it.
 
 import { createHash, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { appendFile, lstat, mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { lastLine, pointersOfRange, rangeOf, type GitCall } from "./lfs-pointer.ts";
+import { writeInto, type StepIO } from "./step-io.ts";
 
 export type Take = {
   /** The folder of the landed files: `bundle` and `lfs/<oid>`. */
@@ -39,6 +41,8 @@ export type Take = {
   head: string;
   /** git with the cut's cleared env and its pinned config, and no `-C`. */
   git: GitCall;
+  /** The cut's seam to the Sandbox's files. */
+  io: StepIO;
   /** What the cut's fetch of `origin` said when the remote did not answer. Undefined: it answered. */
   stale?: string;
 };
@@ -60,19 +64,21 @@ const firstError = (err: string): string =>
  */
 export async function takeHandoff(t: Take): Promise<string | undefined> {
   const bundle = join(t.folder, "bundle");
-  const st = await lstat(bundle).catch(() => undefined);
-  if (st === undefined || !st.isFile()) return "the Handoff's bundle is not a regular file";
+  // A regular file, by the safe open: a link or a FIFO is refused here, and git, which opens the
+  // path again, reads it only after this check.
+  if (!(await isRegular(t.io, bundle))) return "the Handoff's bundle is not a regular file";
 
-  const own = await mkdtemp(join(t.home, "handoff-"));
+  const own = await t.io.mkdtemp(join(t.home, "handoff-"));
   const format = t.head.length === 64 ? "sha256" : "sha1";
   const made = await t.git(["init", "-q", "--bare", "--template=", `--object-format=${format}`, own]);
   if (made.code !== 0) return `the cut's git folder for the Handoff could not be made: ${lastLine(made)}`;
-  await writeFile(join(own, "objects", "info", "alternates"), `${t.clone}/.git/objects\n`);
+  await t.io.writeFile(join(own, "objects", "info", "alternates"), `${t.clone}/.git/objects\n`);
   // The clone's fetch starts upload-pack in this folder, and for a local transport git clears the
   // config that the cut gives by env (`CLEAN`). So this folder's own config pins what that
   // upload-pack reads: no commit-graph and no multi-pack-index, which an Agent can write in the
-  // clone that the alternates name (ADR-0075).
-  await appendFile(join(own, "config"), "[core]\n\tcommitGraph = false\n\tmultiPackIndex = false\n");
+  // clone that the alternates name (ADR-0075). The config that `git init` wrote is the cut's own.
+  const config = (await t.io.readText(join(own, "config"), 64 * 1024)) ?? "";
+  await t.io.writeFile(join(own, "config"), `${config}[core]\n\tcommitGraph = false\n\tmultiPackIndex = false\n`);
   const at = (args: readonly string[], stdin?: string) => t.git(["--git-dir", own, ...args], stdin);
 
   // 1. One ref, at head.
@@ -131,7 +137,8 @@ export async function takeHandoff(t: Take): Promise<string | undefined> {
 
   // 4. The Git LFS objects that a pointer of the range names, with their bytes checked.
   const dir = join(t.folder, "lfs");
-  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => OID.test(n));
+  // At most the Handoff's bound of objects (wire.ts), and one more name: more is not what landed.
+  const names = (await t.io.readdir(dir, 100_001).catch(() => [] as string[])).filter((n) => OID.test(n));
   if (names.length === 0) return undefined;
   let pointers: Map<string, number>;
   try {
@@ -144,7 +151,7 @@ export async function takeHandoff(t: Take): Promise<string | undefined> {
   }
   for (const oid of names) {
     const size = pointers.get(oid);
-    if (size !== undefined) await landObject(t.clone, join(dir, oid), oid, size);
+    if (size !== undefined) await landObject(t.io, t.clone, join(dir, oid), oid, size);
   }
   return undefined;
 }
@@ -181,52 +188,61 @@ async function negativesOf(t: Take): Promise<string[]> {
   ];
 }
 
+/** Whether `path` is a regular file, by the safe open: a link, a FIFO, a device or a folder is not.
+ * The read is cancelled at once. */
+async function isRegular(io: StepIO, path: string): Promise<boolean> {
+  try {
+    const r = await io.openRead(path, Number.MAX_SAFE_INTEGER);
+    r.body.destroy();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Copy one landed object into the clone's LFS store when its bytes are its oid: a regular file (no
  * link, no FIFO) of the pointer's size, whose sha256 is the oid. It is hashed as it is copied to the
  * store's `tmp`, and renamed into place only after the check. Else it is left out.
  */
-async function landObject(clone: string, from: string, oid: string, size: number): Promise<boolean> {
+async function landObject(io: StepIO, clone: string, from: string, oid: string, size: number): Promise<boolean> {
   let src;
   try {
-    src = await open(from, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    // At most the pointer's size: a longer file is refused by the read itself.
+    src = await io.openRead(from, size);
   } catch {
     return false;
   }
   const lfs = join(clone, ".git", "lfs");
   const tmp = join(lfs, "tmp", `jr2-handoff-${oid}-${randomBytes(4).toString("hex")}`);
   try {
-    const st = await src.stat();
-    if (!st.isFile() || st.size !== size) return false;
-    await mkdir(join(lfs, "tmp"), { recursive: true });
-    const dst = await open(
-      tmp,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      0o644,
-    );
+    if (src.size !== size) return false;
+    await io.mkdir(join(lfs, "tmp"));
+    const dst = io.openWrite(tmp, 0o644);
     const hash = createHash("sha256");
     let at = 0;
     try {
-      const buf = Buffer.alloc(Math.min(size, 1 << 20));
-      for (;;) {
-        const { bytesRead } = await src.read(buf, 0, buf.length, at);
-        if (bytesRead === 0) break;
-        const piece = buf.subarray(0, bytesRead);
+      for await (const piece of src.body as AsyncIterable<Buffer>) {
         hash.update(piece);
-        await dst.write(piece);
-        at += bytesRead;
+        at += piece.length;
         if (at > size) break;
+        await writeInto(dst, piece);
       }
-    } finally {
-      await dst.close();
+      dst.body.end();
+      await dst.done;
+    } catch (err) {
+      dst.body.destroy();
+      throw err;
     }
     if (at !== size || hash.digest("hex") !== oid) return false;
     const to = join(lfs, "objects", oid.slice(0, 2), oid.slice(2, 4));
-    await mkdir(to, { recursive: true });
-    await rename(tmp, join(to, oid));
+    await io.mkdir(to);
+    await io.rename(tmp, join(to, oid));
     return true;
+  } catch {
+    return false;
   } finally {
-    await src.close();
-    await rm(tmp, { force: true });
+    src.body.destroy();
+    await io.remove(tmp).catch(() => {});
   }
 }

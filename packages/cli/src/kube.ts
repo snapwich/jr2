@@ -199,18 +199,19 @@ export type KubeAdmin = {
    * ADR-0037's Kubernetes floor is judged against. THROWS when the server does not answer, like
    * `listJson`: a floor check that passed because it could not look is no check at all. */
   serverVersion(opts: { context?: string }): Promise<string>;
+  /** `kubectl exec <pod> -c <container> -- <argv>`: its output and exit code. The argv is jr2's, never the user's
+   * text; the output is the container's, so the caller reads it as hostile. THROWS when kubectl cannot run it. */
+  execIn(opts: {
+    namespace: string;
+    pod: string;
+    container: string;
+    argv: readonly string[];
+    timeoutSeconds: number;
+    context?: string;
+  }): Promise<{ code: number; stdout: string; stderr: string }>;
   /** `kubectl create --dry-run=server -o json -f -`: the object as admission would store it,
    * stored nowhere. THROWS on a refusal, with kubectl's reason. */
   dryRunCreate(opts: { manifest: string; context?: string }): Promise<{ spec?: { resources?: unknown } }>;
-  /** `kubectl patch pod --subresource=status --type=merge --dry-run=server --as=<as>`: a write through pods/status as
-   * another user, stored nowhere (ADR-0051's proof of jr2-repo-gate). THROWS on a refusal, with kubectl's reason. */
-  dryRunPatchStatus(opts: {
-    namespace: string;
-    name: string;
-    patch: string;
-    as: string;
-    context?: string;
-  }): Promise<void>;
   /** Wait until one pod has run to its end, and read its logs — the provider preflight's seam
    * (ADR-0019, ADR-0084). Its pod is on the Fence, which `kubectl run` cannot make, so `jr2 up`
    * applies it and waits here. Two bounds: `startSeconds` until the check container runs (the image
@@ -477,10 +478,9 @@ export function rolloutStatusArgs({
   ];
 }
 
-/** ADR-0037's Kubernetes floor: every Sandbox's `/opt/jr2` is an `image` volume of the harness
- * image, and image volumes are on by default from 1.35 (GA in 1.36). There is no fallback below it
- * — a second pod shape kept alive for clusters no Instance runs on — so `jr2 up` refuses there. */
-export const KUBE_FLOOR = { major: 1, minor: 35 } as const;
+/** ADR-0037's Kubernetes floor: 1.30, where ValidatingAdmissionPolicy is stable, which jr2's admission policy of
+ * Docker access is (ADR-0085). `jr2 up` refuses below it. */
+export const KUBE_FLOOR = { major: 1, minor: 30 } as const;
 
 /**
  * Why this server version cannot host an Instance, or undefined when it can. Pure, so the floor is
@@ -491,11 +491,39 @@ export const KUBE_FLOOR = { major: 1, minor: 35 } as const;
  */
 export function kubeFloorRefusal(gitVersion: string): string | undefined {
   const floor = `${KUBE_FLOOR.major}.${KUBE_FLOOR.minor}`;
-  const why = `jr2 needs Kubernetes ${floor} or newer (every Sandbox mounts jr2's runtime as an image volume, ADR-0037)`;
+  const why = `jr2 needs Kubernetes ${floor} or newer, where ValidatingAdmissionPolicy is stable (ADR-0037, ADR-0085)`;
   const m = /^v?(\d+)\.(\d+)/.exec(gitVersion);
   if (!m) return `reports version "${gitVersion}", which names no major.minor; ${why}`;
   const [major, minor] = [Number(m[1]), Number(m[2])];
   if (major > KUBE_FLOOR.major || (major === KUBE_FLOOR.major && minor >= KUBE_FLOOR.minor)) return undefined;
+  return `runs Kubernetes ${gitVersion}; ${why}`;
+}
+
+/**
+ * The floor of a Workspace and of the Instance Custodian: 1.33, where the ServiceCIDR object (networking.k8s.io/v1)
+ * states the cluster's Service range. `jr2 up` reads the ranges of the cluster from it and from each node's pod range
+ * (ADR-0084): each dial guard refuses them: `proxy`'s, the Effector's and the Repo cache's. Before 1.33 no object of
+ * the API states the Service range (the API server's flag holds it), so jr2 cannot keep a Sandbox from it.
+ */
+export const SERVICE_CIDR_FLOOR = { major: 1, minor: 33 } as const;
+
+/**
+ * Why this server version cannot host a Workspace or the Instance Custodian, or undefined when it can. Judged as
+ * {@link kubeFloorRefusal} judges: on the leading `v<major>.<minor>`, and a version with none is refused by name.
+ */
+export function serviceCidrRefusal(gitVersion: string): string | undefined {
+  const floor = `${SERVICE_CIDR_FLOOR.major}.${SERVICE_CIDR_FLOOR.minor}`;
+  const why =
+    `a Workspace or the Instance Custodian needs Kubernetes ${floor} or newer, where the ServiceCIDR object states ` +
+    "the cluster's Service range, which the dial guards of each Custodian and of the Repo cache refuse (ADR-0084, " +
+    "ADR-0037). Run this Instance on a newer cluster, or with no workspace() and no Effect or Agent that the " +
+    "Instance Custodian serves";
+  const m = /^v?(\d+)\.(\d+)/.exec(gitVersion);
+  if (!m) return `reports version "${gitVersion}", which names no major.minor; ${why}`;
+  const [major, minor] = [Number(m[1]), Number(m[2])];
+  if (major > SERVICE_CIDR_FLOOR.major || (major === SERVICE_CIDR_FLOOR.major && minor >= SERVICE_CIDR_FLOOR.minor)) {
+    return undefined;
+  }
   return `runs Kubernetes ${gitVersion}; ${why}`;
 }
 
@@ -662,6 +690,23 @@ export const kubectlAdmin: KubeAdmin = {
     }
   },
 
+  async execIn({ namespace, pod, container, argv, timeoutSeconds, context }) {
+    try {
+      const { stdout, stderr } = await exec(
+        "kubectl",
+        [...ctxArgs(context), "exec", "-n", namespace, pod, "-c", container, "--", ...argv],
+        { timeout: timeoutSeconds * 1000, maxBuffer: 4 * 1024 * 1024 },
+      );
+      return { code: 0, stdout, stderr };
+    } catch (e) {
+      const err = e as { code?: unknown; stdout?: string; stderr?: string; killed?: boolean };
+      if (typeof err.code === "number" && !err.killed) {
+        return { code: err.code, stdout: err.stdout ?? "", stderr: err.stderr ?? "" };
+      }
+      throw new Error(`kubectl exec in ${namespace}/${pod} (${container}) did not run: ${(e as Error).message}`);
+    }
+  },
+
   async serverVersion({ context }) {
     // `get --raw /version`, not `kubectl version`: that one reports the CLIENT too; this asks the
     // server alone, and answers in the server's own JSON. Bounded like every first contact: it is
@@ -682,28 +727,6 @@ export const kubectlAdmin: KubeAdmin = {
       manifest,
     );
     return JSON.parse(out) as { spec?: { resources?: unknown } };
-  },
-
-  async dryRunPatchStatus({ namespace, name, patch, as, context }) {
-    try {
-      await exec("kubectl", [
-        ...ctxArgs(context),
-        "patch",
-        "pod",
-        name,
-        "-n",
-        namespace,
-        "--subresource=status",
-        "--type=merge",
-        "-p",
-        patch,
-        "--dry-run=server",
-        `--as=${as}`,
-      ]);
-    } catch (e) {
-      const err = e as { stderr?: string; message?: string };
-      throw new Error((err.stderr ?? err.message ?? String(e)).trim());
-    }
   },
 
   async awaitPodEnd({ namespace, name, container, startSeconds, runSeconds, context, onPending, onLog }) {
@@ -1204,8 +1227,8 @@ function execStdinOut(cmd: string[], stdin: string): Promise<string> {
  * The pod ADR-0060's check dry-runs: one that states pod-level resources (KEP-2837). A server
  * whose PodLevelResources gate is off drops `spec.resources` at admission without a word, and
  * every Sandbox then runs Burstable — a User Container with no split unbounded, against "jr2
- * reserves the whole Size". On by default from 1.34, below KUBE_FLOOR, so only an owner who turned
- * it off trips this. Shaped for the `restricted` Pod Security level, so a namespace that enforces
+ * reserves the whole Size". On by default from 1.34, above KUBE_FLOOR, so a server from 1.30 to 1.33,
+ * or one whose owner turned it off, trips this. Shaped for the `restricted` Pod Security level, so a namespace that enforces
  * it does not refuse the probe for another reason. Never scheduled, never pulled.
  */
 export function podResourcesProbe(namespace: string): object {
@@ -1320,3 +1343,78 @@ export const kubectlKube: KubePort = {
     });
   },
 };
+
+/** How long a new namespace may take to get its ServiceAccount `default`. */
+export const NAMESPACE_SA_WAIT_MS = 60_000;
+
+/**
+ * Wait until the namespace `name` has its ServiceAccount `default`. The cluster's controller makes it some time after
+ * the namespace, and the API refuses each pod of the namespace until it is there (`error looking up service account
+ * <ns>/default`). Directly after `kind create cluster` that time is seconds. Throws a refusal after the bound.
+ */
+export async function awaitDefaultServiceAccount(
+  kube: Pick<KubeAdmin, "getJson">,
+  name: string,
+  opts: { context?: string; timeoutMs?: number; pollMs?: number; now?: () => number },
+): Promise<void> {
+  const now = opts.now ?? Date.now;
+  const timeoutMs = opts.timeoutMs ?? NAMESPACE_SA_WAIT_MS;
+  const ctx = opts.context !== undefined ? { context: opts.context } : {};
+  const end = now() + timeoutMs;
+  for (;;) {
+    if ((await kube.getJson({ kind: "serviceaccount", name: "default", namespace: name, ...ctx })) !== undefined)
+      return;
+    if (now() >= end) {
+      throw new Error(
+        `the namespace ${name} has no ServiceAccount default after ${Math.round(timeoutMs / 1000)}s, and the API ` +
+          "refuses each pod there until it has one. The cluster's controller manager makes it: see " +
+          "`kubectl -n kube-system get pods` and the controller manager's log.",
+      );
+    }
+    await sleep(opts.pollMs ?? 1_000);
+  }
+}
+
+/** Create the namespace `name` when the cluster has none of that name, and wait for its ServiceAccount `default`
+ * ({@link awaitDefaultServiceAccount}). It sets no label: a namespace of the cluster's (such as `jr2-system`) is not an
+ * Instance's. */
+export async function ensureNamespace(
+  kube: Pick<KubeAdmin, "getJson" | "create">,
+  name: string,
+  opts: { context?: string; timeoutMs?: number; pollMs?: number; now?: () => number },
+): Promise<void> {
+  const ctx = opts.context !== undefined ? { context: opts.context } : {};
+  if ((await kube.getJson({ kind: "namespace", name, ...ctx })) === undefined) {
+    await kube.create({
+      manifest: JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name } }),
+      ...ctx,
+    });
+  }
+  await awaitDefaultServiceAccount(kube, name, opts);
+}
+
+/** A ConfigMap as a read gives it. */
+export type ConfigMapObject = { metadata?: { name?: string }; data?: Record<string, string> };
+
+/**
+ * Read one ConfigMap by name: the object, `"missing"` when the namespace has none of that name, `{ forbidden }` when
+ * the API refused the read. Any other failure throws. (`getJson` reads each failure as absent.)
+ */
+export async function readConfigMap(
+  kube: Pick<KubeAdmin, "listJson">,
+  opts: { namespace: string; name: string; context?: string },
+): Promise<ConfigMapObject | "missing" | { forbidden: string }> {
+  try {
+    const items = await kube.listJson<ConfigMapObject>({
+      kind: "configmap",
+      fieldSelector: `metadata.name=${opts.name}`,
+      namespace: opts.namespace,
+      ...(opts.context !== undefined ? { context: opts.context } : {}),
+    });
+    return items[0] ?? "missing";
+  } catch (err) {
+    const text = err instanceof Error ? err.message : String(err);
+    if (/\bforbidden\b/i.test(text)) return { forbidden: text.split("\n")[0]!.trim() };
+    throw err;
+  }
+}

@@ -34,9 +34,9 @@ A Workflow is only a name. The Machine holds all that it needs: its events, its 
 Machine can be a Workflow of your Instance, a child of a different Machine, or a part of an npm package.
 [Composition](composition.md) tells how one Machine invokes a different Machine.
 
-A Workflow can also be a named [Chart](../reference/glossary.md#chart): a Machine written as data, which runs under a
-Machine of the Instance. Its name is `<wrapper>/<name>`, such as `notes/summary`. It comes from a Chart file,
-`workflows/<wrapper>/<name>.chart.json`, or from a runtime Chart that the Orchestrator keeps. [Charts](charts.md) tells
+A Workflow can also be a named [Chart](../reference/glossary.md#chart): a Machine written as data, in TOML, which runs
+under a Machine of the Instance. Its name is `<wrapper>/<name>`, such as `notes/summary`. It comes from a Chart file,
+`workflows/<wrapper>/<name>.chart.toml`, or from a runtime Chart that the Orchestrator keeps. [Charts](charts.md) tells
 how.
 
 `jr2 up` loads each Workflow before it changes the cluster. It runs the typecheck of the Instance, then it loads each

@@ -4,7 +4,7 @@ description: How an Agent writes a Machine as data at run time, which cannot rea
 ---
 
 A [Chart](../reference/glossary.md#chart) is a [Machine](../reference/glossary.md#machine) that is written as data, in
-JSON, with no code. An [Agent](../reference/glossary.md#agent) writes it while a run runs, or you keep it in a file. A
+TOML, with no code. An [Agent](../reference/glossary.md#agent) writes it while a run runs, or you keep it in a file. A
 Chart runs only under a [Chart wrapper](../reference/glossary.md#chart-wrapper): a Machine that declares an
 [Open body](../reference/glossary.md#open-body). The Open body names the parts that a Chart can use.
 
@@ -36,7 +36,7 @@ it bad text.
 - **`allows`**: what the Agents that a Chart adds can have. `models` lists the models, and `workspace` lists the
   Workspace accesses. With no model, a Chart cannot add an Agent.
 - **`ceilings`**: the limits of one Chart: the Agent Turns, the wall clock, the transitions, the children at one time,
-  and the size of the Chart in bytes.
+  and the size of the text of the Chart in bytes.
 
 A Chart gets nothing else. A lent Effect keeps its url, its argv and its secrets, so a Chart fills only its input. A
 lent [`worktree()`](../reference/authoring-surface/worktree.md) must state `expect`, because a Chart cannot state it. A
@@ -46,7 +46,9 @@ the Sandbox of its `workspace()`, or on the [Instance Harness](../reference/glos
 
 ## What a Chart holds
 
-A Chart is [xstate](https://xstate.js.org)'s own JSON config, with these limits:
+A Chart is a TOML document. Its tables hold [xstate](https://xstate.js.org)'s own config, as data. Each table header is
+the full path of its table, such as `[states.review.invoke]`, so a long Chart needs no closing braces. A Chart has these
+limits:
 
 - States, transitions, `after` delays, and nested and parallel states. A Chart has 200 states at most, 8 levels deep.
 - Each `invoke.src` is a lent slot key or an Agent of the Chart. Each guard, action and delay is a lent name. Each Chart
@@ -56,15 +58,17 @@ A Chart is [xstate](https://xstate.js.org)'s own JSON config, with these limits:
   it does not have to. When no transition of the Chart takes `agent.fault`, the Open body sends it, unchanged, to the
   Chart wrapper. The wrapper's own `agent.fault` route takes it, as for an Agent of the wrapper, so one route on the
   wrapper's root is the route for each Agent of each Chart.
-- Its events, with a JSON Schema for the input of each. An Agent of the Chart picks these events.
+- Its events, with a JSON Schema for the input of each, written as TOML tables. An Agent of the Chart picks these
+  events.
 - Its own Agents, under `agents`, each with a model that the Open body allows.
-- Its `context`, and the `output` of its final state. A Chart reads that `output`. A Machine that you write in
-  TypeScript does not: it needs a root `output`. `createMachine` refuses an `output` on a final state directly below the
-  root when the root has none (see [Write a Workflow](../guides/write-a-workflow.md#give-the-run-an-output)).
+- Its `context`, and its `output`, at the root beside `states`. jr2 resolves the `output` when the Chart gets to a final
+  state. A state has no `output`: a Chart has no `onDone` on a state that could read one, and the door refuses it.
+- Only the values that JSON has. TOML has no `null`. A TOML date is not a Chart value, so write a date as a string, in
+  quotes. A number is finite: `inf` and `nan` are refused.
 
 A Chart moves data with a [Reference](../reference/glossary.md#reference): a path that jr2 reads when the state starts.
 `{{input.topic}}` reads the input of the Chart, `{{context.notes}}` reads its context, and `{{event.summary}}` reads the
-pick that a transition handles. `{ "$ref": "event.summary" }` is the same. A Reference is a path, not an expression:
+pick that a transition handles. `{ "$ref" = "event.summary" }` is the same. A Reference is a path, not an expression:
 `{{context.round + 1}}` is refused. Four actions write the context: `set`, `append`, `increment` and `clear`.
 
 A placeholder in data stays text. When a ticket holds `{{context.notes}}`, the prompt gets those characters, not the
@@ -72,7 +76,8 @@ notes.
 
 ## The door
 
-jr2 checks each Chart before it runs. The door reads the whole Chart, and gives one line for each problem:
+jr2 checks each Chart before it runs. The door reads the text, and refuses a text that is not TOML with one line that
+gives the line and the column. Then it reads the whole Chart, and gives one line for each problem:
 
 - each name that is not lent, or not declared by the Chart
 - each event that no state handles, and each payload schema that uses a part that jr2 does not check
@@ -84,11 +89,18 @@ A refusal is the output of the Open body: `{ outcome: "refused", report }`. The 
 back to the planner as the answer to its pick, and the planner sends a corrected Chart. The other outputs are
 `{ outcome: "done", output }` when the Chart ends, and `{ outcome: "ceiling", ceiling }` when it gets to a ceiling.
 
-The pick of a planner carries the Chart as its parameter. Its schema is
-[`chartSchemaFor(declaration)`](../reference/authoring-surface/chartschemafor.md): the Chart grammar with the lent names
-of this Open body. Thus the model gets the grammar as the parameters of its tool. On each Turn where the pick is an
+The pick of a planner carries the text of the Chart as its parameter, a string. Its schema is
+[`chartSchemaFor(declaration)`](../reference/authoring-surface/chartschemafor.md): a string, with the Chart briefing of
+this Open body as its description. The briefing gives the rules for how to write a Chart in TOML, one rule on each line,
+with the lent names of this Open body. It speaks only of the parts that this Open body can use: for example, it speaks
+of `[agents]` only when the body allows a model. Thus the model reads the rules in the parameters of its tool, and each
+text that it sends gets to the door, which reports each problem. On each Turn where the pick is an
 [Allowed pick](../reference/glossary.md#allowed-picks), the [Briefing](../reference/glossary.md#briefing) also tells the
 Agent how a Chart runs.
+
+[`GET /workflows/:wrapper/chart-schema`](../reference/http-api.md#get-workflows-wrapper-chart-schema) gives the JSON
+Schema of the data of a Chart, after the parse, with the names that the wrapper lends. Its description is the Chart
+briefing.
 
 ## Four ways to run a Chart
 
@@ -102,24 +114,28 @@ A Chart wrapper takes a Chart in its run input when a field of its input is
 Chart is a [Workflow](../reference/glossary.md#workflow), with the name `<wrapper>/<name>`, and it runs under that
 wrapper only. It comes from one of two places:
 
-- A **Chart file** in the Assembly: `workflows/<wrapper>/<name>.chart.json`. `jr2 up` checks it at the door before it
+- A **Chart file** in the Assembly: `workflows/<wrapper>/<name>.chart.toml`. `jr2 up` checks it at the door before it
   converges, and refuses a Chart file that the door refuses.
-- A **runtime Chart**: `PUT /workflows/<wrapper>/charts/<name>`, with the Instance token. The Orchestrator keeps it on
-  its volume. `DELETE` on the same path removes it.
+- A **runtime Chart**: `PUT /workflows/<wrapper>/charts/<name>`, with the TOML text as the body and the Instance token.
+  The Orchestrator keeps the text as you sent it, with its comments, on its volume. `DELETE` on the same path removes
+  it.
 
 [`jr2 workflows`](../reference/cli.md#workflows) lists each named Chart under its wrapper. When a publish removes a part
 that a runtime Chart uses, the Chart stays, and it is unrunnable until a publish gives the part back.
 
 ## A run keeps its Chart
 
-The run keeps the text of its Chart in its snapshot. Thus a run continues when its named Chart changes or goes. After a
-restart, jr2 checks the text at the door again. A Chart that the door refuses then makes the run `drifted`.
+The run keeps the text of its Chart, and its hash, in its snapshot. The hash is of the Chart's data, after the parse, so
+a comment or a different layout of the text does not change it. Thus a run continues when its named Chart changes or
+goes. After a restart, jr2 checks the text at the door again. A Chart that the door refuses then makes the run
+`drifted`.
 
 The [Console](../reference/glossary.md#console) draws the Machine that the run binds, with its Chart in it. Thus you see
 the states of the Chart while it runs.
 
 ## Rules
 
+- A Chart is a TOML document, given as text, at each door. The door refuses each other value.
 - A Chart runs only under a Chart wrapper.
 - A Chart names only the parts that the Open body lends, its own Agents, and the four generic actions.
 - An Agent of a Chart has a model that the Open body allows, and a Workspace access that it allows.

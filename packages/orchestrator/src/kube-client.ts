@@ -21,7 +21,7 @@
 //   - A watch asks for bookmarks and `timeoutSeconds=240`: built-in `fetch` aborts a body silent
 //     for 300s (`UND_ERR_BODY_TIMEOUT`) and that cannot be changed without undici's dispatcher, so
 //     the server closing first — and bookmarks about every 60s — keep a healthy watch clear of it.
-//     The watch LOOP that reads this stream lives in sandbox-watch.ts.
+//     The watch LOOP that reads this stream lives in kube-watch.ts.
 
 import { readFile } from "node:fs/promises";
 
@@ -46,9 +46,15 @@ export type KubeKind = { group: string; version: string; plural: string };
 export const SANDBOXES: KubeKind = { group: "agents.x-k8s.io", version: "v1beta1", plural: "sandboxes" };
 /** The `apiVersion` of a Sandbox CR, which each object that a Sandbox owns names (ADR-0001). */
 export const SANDBOX_API_VERSION = `${SANDBOXES.group}/${SANDBOXES.version}`;
+/** The Workspace objects (ADR-0001): the Orchestrator's ask for one Sandbox and its Custodian. It
+ * writes the spec, and reads the status that the operator writes. */
+export const WORKSPACES: KubeKind = { group: "jr2.dev", version: "v1alpha1", plural: "workspaces" };
+/** The Command objects (ADR-0001, ADR-0068): the Orchestrator's ask for one Command pod. */
+export const COMMANDS: KubeKind = { group: "jr2.dev", version: "v1alpha1", plural: "commands" };
+/** The `apiVersion` of the two kinds of `jr2.dev`. */
+export const JR2_API_VERSION = `${WORKSPACES.group}/${WORKSPACES.version}`;
 /** The Sandbox pods, which the Orchestrator reads and never writes (ADR-0063). */
 export const PODS: KubeKind = { group: "", version: "v1", plural: "pods" };
-export const REPOS: KubeKind = { group: "core.jr2.dev", version: "v1alpha1", plural: "repos" };
 export const SECRETS: KubeKind = { group: "", version: "v1", plural: "secrets" };
 export const CONFIGMAPS: KubeKind = { group: "", version: "v1", plural: "configmaps" };
 export const ENDPOINTSLICES: KubeKind = { group: "discovery.k8s.io", version: "v1", plural: "endpointslices" };
@@ -129,7 +135,7 @@ export interface KubeClient {
    * names. Answers the object as it stands afterwards (its `uid` included). */
   apply<T extends KubeObject>(kind: KubeKind, namespace: string, body: T): Promise<T & KubeObject>;
   /** One watch request's events, from `resourceVersion`, until the server closes it. Throws on a
-   * refused request or a broken stream — the caller decides what each means (sandbox-watch.ts). */
+   * refused request or a broken stream — the caller decides what each means (kube-watch.ts). */
   watch<T extends KubeObject>(
     kind: KubeKind,
     namespace: string,

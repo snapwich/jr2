@@ -1,8 +1,11 @@
 package secrets
 
 import (
+	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -192,6 +195,77 @@ func TestConfigReadsItsMcpServers(t *testing.T) {
 		write(t, dir, "effector.json", `{"version":1,"placement":"instance","targets":[],"mcp":`+bad+`}`)
 		if _, err := ReadConfig(path); err == nil {
 			t.Fatalf("%s is accepted", bad)
+		}
+	}
+}
+
+// TestTheOperatorsConfigReads: each `effector.json` that the operator writes into a pair's
+// ConfigMap (operator/testdata/pair-config.composed.json) reads with ReadConfig, which refuses an
+// unknown field (ADR-0068).
+func TestTheOperatorsConfigReads(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "operator", "testdata", "pair-config.composed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pairs map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(data, &pairs); err != nil {
+		t.Fatal(err)
+	}
+	for id, files := range pairs {
+		p := filepath.Join(t.TempDir(), "effector.json")
+		if err := os.WriteFile(p, files["effector.json"], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := ReadConfig(p)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if c.Placement == "" {
+			t.Fatalf("%s: no placement", id)
+		}
+	}
+}
+
+// The cluster's ranges, in the field and the shape of `proxy`'s config (`clusterCidrs`): the
+// Effector's dial guard refuses them (ADR-0059). A value that is not a CIDR stops the start.
+func TestConfigReadsTheClusterRanges(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "effector.json")
+	write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[],`+
+		`"clusterCidrs":["10.244.0.0/16","203.0.113.7/24","fd00:10:96::/112"]}`)
+	c, err := ReadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16"), netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("fd00:10:96::/112")}
+	if !slices.Equal(c.Cluster, want) {
+		t.Fatalf("got %v", c.Cluster)
+	}
+	write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[],"clusterCidrs":["10.244.0.0"]}`)
+	if _, err := ReadConfig(path); err == nil || !strings.Contains(err.Error(), "clusterCidrs[0]") {
+		t.Fatalf("got %v", err)
+	}
+	write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[]}`)
+	if c, err := ReadConfig(path); err != nil || len(c.Cluster) != 0 {
+		t.Fatalf("absent: %v %v", c, err)
+	}
+}
+
+// The pair's capability at the Repo cache is read as two base64url parts with no padding: a value
+// with another character, a newline among them, would be another header of the fetch (ADR-0051).
+func TestConfigReadsTheCacheCapability(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "effector.json")
+	write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[],"cacheCapability":"eyJ2IjoxfQ.c2ln-_"}`)
+	c, err := ReadConfig(path)
+	if err != nil || c.CacheCapability != "eyJ2IjoxfQ.c2ln-_" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	for _, bad := range []string{`"a.b\r\nX: y"`, `"abc"`, `"a.b.c"`, `"a=.b"`, `"a b.c"`} {
+		write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[],"cacheCapability":`+bad+`}`)
+		if _, err := ReadConfig(path); err == nil {
+			t.Errorf("%s is accepted", bad)
 		}
 	}
 }

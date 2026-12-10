@@ -1,12 +1,13 @@
 // `jr2 status [runId|abbrev]` (ADR-0009): print a run's status as JSON on stdout, reading through to the
 // store so a completed run still reports its terminal status + final context. A genuinely unknown run → 1.
 //
-// With NO run named, the verb answers about the INSTANCE instead (ADR-0048/0051/0069): every
-// Assembly a live run holds, the current one first, whether it has a data plane at all, and every Repo
-// resource's per-node state, so a Repo that will not clone — an
-// unregistered deploy key (ADR-0047), a wrong url, a git host outage — is discoverable by asking
-// the thing that knows, rather than by tailing pod logs. The Orchestrator serves either way; only
-// the Repo is degraded, and the cache agent retries it on its own.
+// With NO run named, the verb answers about the INSTANCE instead (ADR-0009, ADR-0051, ADR-0069): every
+// Assembly a live run holds, the current one first, then what the cluster says with the kube
+// credentials of the person who runs it (`instance-report.ts`): the Isolation case, the operator, the
+// Instance Custodian, and each Repo that the Instance's cache knows with its last fetch or git's own
+// error. So a Repo that will not clone — an unregistered deploy key (ADR-0047), a wrong url, a git host
+// outage — is discoverable by asking the thing that knows. The API has no route for the Repos: the
+// Orchestrator has no way to the cache (ADR-0051).
 //
 // Two output classes (ADR-0009 as amended): `status <runId>` is a RESULT verb — the RunStatus as one
 // JSON line on stdout, for the pipe. Bare `status` is a REPORT verb — a human table on stdout, or the
@@ -35,9 +36,12 @@
 // (`handed over to:`). Bare `jr2 status` prints each standing Workflow: live, paused with the number
 // of items it holds, or waiting out a back-off.
 
-import type { AssemblyView, CallerRecord, RepoStatus, StandingView } from "@jr2/orchestrator/internal";
+import { basename } from "node:path";
+import { loadConfig, type AssemblyView, type CallerRecord, type StandingView } from "@jr2/orchestrator/internal";
 import { JR2Client, type FetchLike, type RunStatus, workflowPath } from "../client.ts";
-import { resolveTarget, targetOptions } from "../instance.ts";
+import { readClusterReport, renderClusterReport, type ClusterReport } from "../instance-report.ts";
+import { resolveRoot, resolveTarget, targetOptions } from "../instance.ts";
+import { kubectlAdmin, kubectlKube, ORCHESTRATOR_PORT, ORCHESTRATOR_SERVICE } from "../kube.ts";
 import { activity, result, type Io } from "../output.ts";
 import { resolveRunId } from "../run-id.ts";
 import { parseCommand } from "../command-table.ts";
@@ -48,10 +52,10 @@ export async function status(args: string[], io: Io): Promise<number> {
   // and got an empty string, and answering that with the instance's repos would report exit 0 on a
   // question nobody asked. An empty positional falls through to the resolver, which says so.
   const given = positionals.length === 0 ? undefined : positionals[0]!;
+  if (given === undefined) return await instanceStatus(io, values);
   const target = await resolveTarget(io, targetOptions(values));
   try {
     const client = new JR2Client(target.url, io.fetch, target.token, target.onBehalfOf);
-    if (given === undefined) return await instanceStatus(client, io, target.url, values.json === true);
     const ref = await resolveRunId(client, given);
     if (!ref.ok) {
       activity(io, ref.message);
@@ -205,27 +209,74 @@ export function boundActivity(s: RunStatus): string | undefined {
 }
 
 /**
- * The instance's own status: the held Assemblies, the data-plane switch and every Repo resource. As a table on stdout —
- * every node's state per Repo, and every node whose last attempt FAILED spelled out with git's own
- * error, since that is the line a human acts on — or, with `--json`, as the one object (extensible:
- * the instance has more to report eventually). An instance with no data plane says so — "it runs
- * outside a cluster" is the answer, not an empty list. A deployed Orchestrator always has one: it
- * wires its kube client whatever the current Assembly composes (ADR-0069).
+ * The Instance's own status: the held Assemblies through the Orchestrator's open `GET /assembly`, then
+ * the cluster's half with kube credentials (`instance-report.ts`). As lines on stdout, or with
+ * `--json` as the one object. With `--url` (or `JR2_URL`) only the Orchestrator is addressed, so the
+ * cluster's half is not read, and the report says so.
  *
- * Two failures, two consequences (ADR-0004/0051): a cache that is ABSENT on the node (a cold clone
- * failed) parks every Workspace that needs it there; a cache that is PRESENT but whose last fetch
- * failed is STALE, and an attach proceeds on the objects it holds. Each node line names which, and
- * the hint states the consequence for the cases actually seen — not the cold-node rule for both.
- *
- * Exit 0 even with Repos failing: this is a report, and a degraded Repo is a state the instance
- * is serving in, not a failure of the asking.
+ * Exit 0 even with Repos failing or a part not read: this is a report, and a degraded Repo is a state
+ * the Instance is serving in, not a failure of the asking.
  */
-async function instanceStatus(client: JR2Client, io: Io, url: string, json: boolean): Promise<number> {
-  const report = { assembly: await readAssembly(io.fetch ?? globalThis.fetch, url), ...(await client.repos()) };
+async function instanceStatus(io: Io, values: Record<string, unknown>): Promise<number> {
+  const json = values.json === true;
+  const fetchImpl = io.fetch ?? globalThis.fetch;
+  const opts = targetOptions(values);
+  const explicit = opts.url ?? io.env.JR2_URL;
+  let report: InstanceReport;
+  if (explicit) {
+    activity(io, `→ ${explicit}`);
+    report = {
+      assembly: await readAssembly(fetchImpl, explicit),
+      cluster: { notRead: "--url addresses the Orchestrator alone; the cluster is read with kube credentials" },
+    };
+  } else {
+    const namespace = opts.namespace ?? (await instanceName(io));
+    const admin = io.kubeAdmin ?? kubectlAdmin;
+    const context = opts.context ?? (await admin.context());
+    if (!context) throw new Error("no kube context — `kind create cluster` (or point kubectl at one), then `jr2 up`");
+    activity(io, `→ context ${context} / namespace ${namespace}`);
+    const where = { namespace, ...(opts.context ? { context: opts.context } : {}) };
+    const [assembly, cluster] = await Promise.all([
+      assemblyByForward(io, fetchImpl, where),
+      readClusterReport(admin, where),
+    ]);
+    report = { assembly, cluster };
+  }
   if (json) result(io, report);
   else io.stdout(renderInstanceStatus(report));
   return 0;
 }
+
+/** The Instance's name: the config's `name`, else its folder's. */
+async function instanceName(io: Io): Promise<string> {
+  const root = resolveRoot(io.cwd);
+  return (await loadConfig(root))?.name ?? basename(root);
+}
+
+/** `GET /assembly` through a port-forward of the Orchestrator's Service, for as long as the read. The
+ * route is open, so no token is read. A forward that fails is the reason, never a failed verb. */
+async function assemblyByForward(
+  io: Io,
+  fetchImpl: FetchLike,
+  where: { namespace: string; context?: string },
+): Promise<InstanceAssembly | { error: string }> {
+  const kube = io.kube ?? kubectlKube;
+  let fwd: { url: string; close: () => void } | undefined;
+  try {
+    fwd = await kube.portForward({ ...where, service: ORCHESTRATOR_SERVICE, port: ORCHESTRATOR_PORT });
+    return await readAssembly(fetchImpl, fwd.url);
+  } catch (e) {
+    return { error: `the Orchestrator was not reached: ${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    fwd?.close();
+  }
+}
+
+/** What bare `jr2 status` reports, and its `--json` object. */
+export type InstanceReport = {
+  assembly?: InstanceAssembly | { error: string };
+  cluster?: ClusterReport | { notRead: string };
+};
 
 /** `GET /assembly` (ADR-0069): open, like `GET /workflows`, so it needs no token. An answer that
  * cannot be read is reported as the reason, never as a failure of the verb. */
@@ -305,43 +356,10 @@ export function standingLine(s: StandingView): string {
   return `${head}: no live run — jr2 starts its next run after the back-off`;
 }
 
-/** The human table — the held Assemblies, current first, one line per Repo, one per node under it, then the
- * hints for what was seen. */
-export function renderInstanceStatus({
-  assembly,
-  dataPlane,
-  repos,
-}: {
-  assembly?: InstanceAssembly | { error: string };
-  dataPlane: boolean;
-  repos: RepoStatus[];
-}): string {
+/** The human lines: the held Assemblies, current first, then the cluster's half. */
+export function renderInstanceStatus({ assembly, cluster }: InstanceReport): string {
   let out = assemblyLines(assembly);
-  out += dataPlane
-    ? "data plane: yes\n"
-    : "data plane: none — this Orchestrator runs outside a cluster, so it provisions no Sandbox (ADR-0069)\n";
-  let absent = 0;
-  let stale = 0;
-  for (const repo of repos) {
-    out += `repo ${repo.key} (${repo.url})${repo.bound ? "  bound" : ""}\n`;
-    for (const node of repo.nodes) {
-      if (node.synced) {
-        out += `  node ${node.node}: present, synced\n`;
-      } else if (node.lastError === undefined) {
-        out += `  node ${node.node}: ${node.present ? "present" : "absent"}, not yet fetched\n`;
-      } else {
-        if (node.present) stale++;
-        else absent++;
-        out += `  node ${node.node}: ${node.present ? "stale" : "absent"} — ${node.lastError}\n`;
-      }
-    }
-  }
-  if (absent || stale) {
-    out +=
-      "the cache agent keeps retrying these — register the deploy key with your git host, or fix the url or the " +
-      "git.credentials entry, and the next attempt lands (ADR-0047/0048/0051).\n";
-  }
-  if (absent) out += "absent: Workspaces needing that cache on that node wait until it lands.\n";
-  if (stale) out += "stale: attaches proceed on what the cache holds until the next fetch lands.\n";
-  return out;
+  if (cluster === undefined) return out;
+  if ("notRead" in cluster) return `${out}cluster: not read — ${cluster.notRead}\n`;
+  return out + renderClusterReport(cluster);
 }

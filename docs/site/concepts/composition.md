@@ -214,7 +214,7 @@ A package can ship a docker context for its Sandbox Image. The Machine names the
   [`@jr2/machines`](../reference/machines.md), [`jr2 up`](../reference/cli.md#up)
 - [ADR-0049](../reference/decisions/0049-a-machine-carries-its-parts-and-composes-by-invoke.md): a Machine carries its
   parts and composes by invoke
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): a Repo is a slot
-  on the Workspace
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): a Repo is a
+  slot on the Workspace
 - [ADR-0054](../reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md): the kit
   ships Machines, and a shipped Machine leaves its parts Open

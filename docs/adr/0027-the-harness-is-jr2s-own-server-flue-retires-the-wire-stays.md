@@ -34,9 +34,10 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
 
 - **jr2 owns its Harness: `@jr2/harness` at `packages/harness`**, built on `@earendil-works/pi-agent-core` +
   `@earendil-works/pi-ai` (pinned exact; a minor can break, and pi 1.0 removed the session, Compaction and the coding
-  tools from pi-agent-core) and Hono, which the repo already uses. The stock image keeps its tag
-  (`jr2-harness:<kitversion>`) and every contract of the Sandbox pod: numeric uid, binding `:8080` is Ready, `git` in
-  the image — plus `ripgrep` for the `grep` and `find` tools.
+  tools from pi-agent-core) and Hono, which the repo already uses. The stock image is a Kit image, and it runs in a
+  Custodian ([ADR-0005](0005-sandbox-pod-composition.md)). It needs nothing from a Sandbox Image: jr2 brings a `ripgrep`
+  beside the guest agent for the `grep` and `find` tools
+  ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)).
 - **pi is the engine, not the contract.** The Harness keeps its contract in jr2's own shapes. One seam (`Engine`,
   `engine.ts`) is the interface between the Turn and the engine. The Turn gives the engine one Submission's run: the
   model, the thinking level, the system prompt, the tools, the context and the prompt. It hears the run as events
@@ -126,9 +127,8 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   it: `pi-compaction.ts`, for Compaction (ADR-0036), and `pi-tools.ts`, for the Working tools (below). Each imports
   files of the package's `dist` by a file URL, not the package root. The root costs about 45 MB more in the Harness
   process than these files, and it adds signal-exit's `SIGINT` and `SIGTERM` listeners. A unit test fails when a pin
-  bump moves one of these files or a name in it. A child in the domain also imports pi's project context loaders
-  (`loadProjectContextFiles`, `loadSkills`, `formatSkillsForPrompt`): `project-context-main.ts`, which the Harness
-  process never imports ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)).
+  bump moves one of these files or a name in it. The Harness imports none of pi's project context loaders: it does that
+  walk itself, through the guest agent ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)).
 
   A second engine is a second adapter. One module chooses the Harness's adapter (`engine-choice.ts`), and the Turn names
   no adapter: a test rig can pass another (`TurnDeps.engineAdapter`). So a second engine changes `engine-choice.ts`, not
@@ -137,22 +137,20 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
 - **The Working tools are pi-coding-agent's, and jr2 gives them their I/O.** `read`, `write`, `edit`, `bash` and `find`
   are upstream's tool definitions (`create*ToolDefinition`): their declarations, their result texts and their error
   texts are pi's, at the pin. jr2 gives each one its `Operations` (`tool-ops.ts`). The engine runs in the Harness
-  process, which runs jr2's code only and holds the control credential
+  process, in the Custodian, which runs jr2's code only and holds the control credential
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). So each file op of a
   Working tool, and each process that one starts — each `bash` call and what it runs, and the search tools' `rg`, `grep`
-  or `find` — runs in the domain, through the spawner, confined by the Effector's Landlock confiner
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), with an explicit env. A failed file op
+  or `find` — runs in the Sandbox, through the guest agent, with the env that the guest agent gives it. A failed file op
   reads as Node's error for the same system call, so the model reads the text that pi's own `fs` calls would give. A
   second engine keeps this rule: it is the Harness's, not pi's.
-  - `grep` is jr2's. pi's own `grep` starts `rg` in the Harness process, outside the domain, and it can download `rg`.
-    jr2's `grep` runs `rg` in the domain, with a plain `grep` fallback when the image has no `rg`.
-  - `find` is pi's, with jr2's search: `rg --files` in the domain, by pi's rules for a pattern and pi's ignore list,
-    with a plain `find` fallback.
-  - jr2 changes what pi does in three places, each for a reason of the domain or of the Harness process. `~` in a path
-    is the domain's `HOME`, not the Harness's (ADR-0076). `read` sends an image as its bytes and resizes none, and it
-    omits a BMP with a text that says so, because a decode in the Harness process can take the process past its memory
-    ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)). `bash` tells the model of no variable
-    of pi's session (`PI_SESSION_ID` and the others): a command's env is the domain's.
+  - `grep` is jr2's. pi's own `grep` starts `rg` in the Harness process, outside the Sandbox, and it can download `rg`.
+    jr2's `grep` runs `rg` in the Sandbox: the image's own, else the one that jr2 brings (ADR-0037).
+  - `find` is pi's, with jr2's search: `rg --files` in the Sandbox, by pi's rules for a pattern and pi's ignore list.
+  - jr2 changes what pi does in three places, each for a reason of the Sandbox or of the Harness process. `~` in a path
+    is the `HOME` of the image's user in the Sandbox, not the Harness's (ADR-0076). `read` sends an image as its bytes
+    and resizes none, and it omits a BMP with a text that says so, because a decode in the Harness process can take the
+    process past its memory ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)). `bash` tells
+    the model of no variable of pi's session (`PI_SESSION_ID` and the others): a command's env is the Sandbox's.
   - A capture (`working-tool-declarations.json`) holds the declaration of each Working tool as the model reads it, byte
     for byte. A pin bump that changes one fails the test, and the bump's commit writes the capture again after a person
     reads the change.
@@ -226,11 +224,11 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
     moves inside the turn: the Harness states 2 retries, and pi-ai runs them (`maxRetries`) — the seat ADR-0016
     delegated to flue's `durability{}`.
   - **[ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)'s enabling fact is reproduced
-    as explicit code.** Each Submission reads `$JR2_CUSTODIAN_URL/agents/<iid>/surface` afresh and presents it to pi as
-    the Menu, so the menu is per-turn with no push channel, no turn index, no second port. Menu tools keep the
-    `mcp__jr2__<name>` naming — shipped instructions and the printer's prefix-stripping depend on it — though no MCP
-    carries them ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The
-    retire-the-previous idiom and ADR-0023's 404-chase existed to work around flue API gaps that are gone.
+    as explicit code.** Each Submission reads `/agents/<iid>/surface` afresh, on the Orchestrator's listener for
+    Harnesses, and presents it to pi as the Menu, so the menu is per-turn with no push channel, no turn index, no second
+    port. Menu tools keep the `mcp__jr2__<name>` naming — shipped instructions and the printer's prefix-stripping depend
+    on it — though no MCP carries them ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
+    The retire-the-previous idiom and ADR-0023's 404-chase existed to work around flue API gaps that are gone.
 - **The Orchestrator side shrinks.** `harness-client.ts` replaces `flue-client.ts`: a fetch client for the three verbs,
   with `wait` as a long-poll loop from the admitted offset (capped backoff, indefinite reconnect — pod death is
   `workspace.lost`'s job) that resolves on `completed` alone and raises a typed `SettlementFault` on
@@ -275,11 +273,9 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   ([ADR-0028](0028-what-an-agent-may-do-to-the-workspace-is-part-of-its-definition.md)).
 - **Kept verbatim**: the wire, the stub as the mechanics fixture, `AgentRunPort` and the admission ledger, ADR-0024's
   rule, receipt, and ordering, and the credential split — restated in jr2 terms: the Harness's credentials live outside
-  its pod (in the Custodian, ADR-0059, ADR-0084) _because working tools execute in the Harness container_, so the
-  credential-isolation premise survives while `local()` leaves the vocabulary. The one credential that the Harness
-  process holds, the control Stand-in, is out of reach of the Working tools' children, which run confined (ADR-0076),
-  except in a Sandbox with rootful Docker access
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
+  the Sandbox (in the `proxy` of its Custodian, ADR-0059, ADR-0084) _because working tools execute in the Sandbox_, so
+  the credential-isolation premise survives while `local()` leaves the vocabulary. The one credential that the Harness
+  process holds, its own key, is in another pod than the Working tools' children (ADR-0076).
 - **The `flue-contract` tier dissolves into the conformance suite.** Its rig — scripted OpenAI-compatible provider, the
   Menu over a real socket to a killable fake Orchestrator, real server — moves into `packages/harness/test/` and runs in
   the default `test` gate: the opt-in-ness existed only because the tier owned a foreign pin and build. Its claims

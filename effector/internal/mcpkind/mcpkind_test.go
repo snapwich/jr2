@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/httpkind"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/secrets"
@@ -154,7 +156,23 @@ func setup(t *testing.T, f *fake) (*Runner, *httptest.Server) {
 	}
 	held := map[string]string{"acme-token": token}
 	// The http kind's own client: no proxy, a new connection for each request, no redirect followed.
-	return &Runner{Secrets: held, Config: config, Scrubber: scrub.New(held), Client: httpkind.NewClient(nil)}, srv
+	return &Runner{Secrets: held, Config: config, Scrubber: scrub.New(held), Guard: loopbackExempt}, srv
+}
+
+// loopbackExempt is the guard of the tests: their servers listen on loopback, which the guard
+// always refuses.
+var loopbackExempt = &dialguard.Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
+
+// Each dial of a session passes the dial guard (ADR-0059, ADR-0068): a server on loopback is
+// refused also when the config names it, and the Effect is `unreachable`, with nothing sent.
+func TestTheDialGuardRefusesALoopbackServer(t *testing.T) {
+	f := &fake{}
+	r, _ := setup(t, f)
+	r.Guard = nil
+	out := r.Run(t.Context(), call("echo", `{}`))
+	if out.Outcome != wire.OutcomeUnreachable || !strings.Contains(out.Reason, "dial guard") {
+		t.Fatalf("got %+v", out)
+	}
 }
 
 func call(tool string, args string) *wire.StartRequest {
@@ -488,6 +506,7 @@ func TestAFailedHandshakeStillDeletesTheSession(t *testing.T) {
 func TestTheRequestsOwnDialFailingIsUnreachable(t *testing.T) {
 	f := &fake{answer: func(http.ResponseWriter, map[string]any) { t.Error("the tool was called") }}
 	r, _ := setup(t, f)
+	r.Client = httpkind.NewClient(nil, r.Guard)
 	transport := r.Client.Transport.(*http.Transport).Clone()
 	dial := transport.DialContext
 	var dials atomic.Int32

@@ -7,15 +7,19 @@ so editing `packages/harness/src` and running `jr2 up` reports convergence onto 
 failure the Instance's own artifact already fixed for itself by hashing the materialized bundle rather than the source
 folder (then its image; now its Assembly,
 [ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)).
-[ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md) would add a second class of
+[ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md) would add a second class of
 build-it-yourself-first image on top of that.
 
 ## Decision
 
 - **Every image `jr2 up` deploys, `jr2 up` builds — when its source is visible.** The CLI detects a kit checkout by
   resolving from its own module URL and requiring _both_ `deploy/harness/Dockerfile` and `packages/harness/package.json`
-  naming `@jr2/harness`. In a checkout it builds the four Kit images — `harness`, `operator`, `orchestrator`
-  ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) and `dockerd`
+  naming `@jr2/harness`. In a checkout it builds the Kit images — `orchestrator`
+  ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)), `operator`, the three of
+  a Custodian (`harness`, `proxy` and `effector`, [ADR-0005](0005-sandbox-pod-composition.md)), `guest` (the guest agent
+  and what jr2 brings beside it) and the stock Sandbox Image `sandbox`
+  ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)), `repo-cache`
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)) and `dockerd`
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); installed from npm
   those paths do not resolve, so a real instance takes the published-`<kitversion>` path and never needs docker for kit
   images. **The checkout is the signal** — no flag, no config key, no env. A CLI loaded from under `node_modules` is
@@ -24,19 +28,16 @@ build-it-yourself-first image on top of that.
   recipes survive as shortcuts for building one image without a converge, never as prerequisites. A registry-ref Sandbox
   Image (ADR-0037) is the one deployed image whose source is nobody's here: never built, labeled, or delivered by jr2 —
   the cluster pulls it, and its tag discipline is its owner's.
-- **A Pinned image is deployed and never built.** The Custodian runs upstream Envoy
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)): jr2 writes its configuration and
-  none of its code, so there is no source to build from and a jr2-built Envoy would be a fork to maintain. The kit names
-  it by tag AND digest (`CUSTODIAN_IMAGE` in `@jr2/orchestrator`), so a kit version deploys exactly one set of bytes in
-  both worlds — checkout and installed alike — and `imagePullPolicy: IfNotPresent` is correct for the same reason a
-  content-addressed tag is. `jr2 up` resolves its ref into the image map (the `custodian` key) — re-homed onto
-  `kitRegistry` when one is set ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)) — and
-  delivers nothing: a node pulls it. It is not a Kit image (GLOSSARY.md: "Pinned image"), and moving the pin is a kit
-  change. The other Pinned images follow the same rule: agent-sandbox's controller
-  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)) and the three
-  images of kata-deploy ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
-  Each is named by tag and digest in the manifest that the CLI ships, and re-homed onto `kitRegistry` when one is set.
-- **Every tag is a content address.** Orchestrator, Sandbox, Harness, operator, dockerd — each addressed by its own
+- **A Pinned image is deployed and never built.** agent-sandbox's controller is upstream's
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)): jr2
+  writes none of its code, so there is no source to build from. The kit names it by tag AND digest in the manifest that
+  the CLI ships, so a kit version deploys exactly one set of bytes in both worlds — checkout and installed alike — and
+  `imagePullPolicy: IfNotPresent` is correct for the same reason a content-addressed tag is. `jr2 up` re-homes its ref
+  onto `kitRegistry` when one is set ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)),
+  and delivers nothing: a node pulls it. It is not a Kit image (GLOSSARY.md: "Pinned image"), and moving the pin is a
+  kit change. The three images of kata-deploy follow the same rule, for `jr2 cluster init`
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
+- **Every tag is a content address.** Each Kit image and each Sandbox Image that jr2 builds is addressed by its own
   inputs and its platform set, the platform as a visible tag suffix
   ([ADR-0045](0045-the-platform-joins-the-image-address-and-the-cluster-chooses-it.md)). Three things follow:
   `imagePullPolicy: IfNotPresent` becomes _correct_ rather than lucky (a unique tag per content means "present" implies

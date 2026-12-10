@@ -191,11 +191,12 @@ func (s *transferServer) verify(oid string) {
 
 // sshServer is what the test's ssh serves on the LFS host: git-lfs-transfer from store with
 // modes ("" serves none: `command not found`), and git-lfs-authenticate with href ("" serves
-// none). noise is a line that each git-lfs-transfer session writes to stderr; refuseReceive makes
-// git-receive-pack exit 1 with no word.
+// none; authorization, when set, is the Authorization of its header). noise is a line that each
+// git-lfs-transfer session writes to stderr; refuseReceive makes git-receive-pack exit 1 with no
+// word.
 type sshServer struct {
-	store, modes, href, noise string
-	refuseReceive             bool
+	store, modes, href, noise, authorization string
+	refuseReceive                            bool
 }
 
 // sshServerTools is sshTools with a git-lfs-transfer server: a program folder with git and sh from
@@ -234,8 +235,12 @@ func sshServerTools(t *testing.T, srv sshServer) (logFile string) {
 	}
 	authenticate := `echo "git-lfs-authenticate: command not found" >&2; exit 127`
 	if srv.href != "" {
-		authenticate = fmt.Sprintf(`printf '{"href":"%s","header":{"%s":"from-authenticate"}}\n'; exit 0`, srv.href,
-			hrefHeader)
+		auth := ""
+		if srv.authorization != "" {
+			auth = fmt.Sprintf(`,"Authorization":"%s"`, srv.authorization)
+		}
+		authenticate = fmt.Sprintf(`printf '{"href":"%s","header":{"%s":"from-authenticate"%s}}\n'; exit 0`, srv.href,
+			hrefHeader, auth)
 	}
 	script := fmt.Sprintf(`#!%s
 echo "ARGV: $*" >> %q
@@ -292,8 +297,9 @@ func transferLog(t *testing.T, store string) []string {
 	return strings.Fields(strings.ReplaceAll(strings.TrimSpace(string(raw)), " ", "_"))
 }
 
-// A server that speaks only the pure SSH protocol: git-lfs uploads over git-lfs-transfer, the
-// check asks over git-lfs-transfer with a download batch, and the push is `pushed`.
+// A server that speaks only the pure SSH protocol: the Effector uploads over git-lfs-transfer
+// (put-object, verify-object), the check asks over git-lfs-transfer with a download batch, and
+// the push is `pushed`.
 func TestAPureSSHServerTakesThePush(t *testing.T) {
 	f := lfsFixture(t, "")
 	store := t.TempDir()
@@ -323,9 +329,8 @@ func TestAPureSSHServerTakesThePush(t *testing.T) {
 		if strings.Contains(l, "git-lfs-authenticate") {
 			t.Errorf("git-lfs-authenticate ran though the server speaks git-lfs-transfer: %s", l)
 		}
-		// A multiplexed session leaves a sock-* folder that git-lfs never removes.
 		if strings.Contains(l, "ControlMaster") {
-			t.Errorf("git-lfs multiplexed its ssh sessions: %s", l)
+			t.Errorf("an ssh session was multiplexed: %s", l)
 		}
 		if !strings.Contains(l, "/push-key ") || !strings.Contains(l, "StrictHostKeyChecking=yes") ||
 			!strings.Contains(l, "BatchMode=yes") || !strings.Contains(l, "git@lfs-host.test") {
@@ -345,8 +350,8 @@ func TestAPureSSHServerTakesThePush(t *testing.T) {
 	}
 }
 
-// A pure SSH server that refuses the object: git-lfs fails, the push is `rejected` at stage
-// `upload`, and no ref moves.
+// A pure SSH server that refuses the object: the push is `rejected` at stage `upload`, and no ref
+// moves.
 func TestAPureSSHServerThatRefusesTheObjectIsRejected(t *testing.T) {
 	f := lfsFixture(t, "")
 	store := t.TempDir()
@@ -369,9 +374,9 @@ func TestAPureSSHServerThatRefusesTheObjectIsRejected(t *testing.T) {
 	}
 }
 
-// A pure SSH server whose put-object and verify-object answer 200 and store nothing: git-lfs
-// exits 0, and the check, a download batch over git-lfs-transfer, sees that the server lacks the
-// object. The push is `rejected`, and no ref moves.
+// A pure SSH server whose put-object and verify-object answer 200 and store nothing: the check, a
+// download batch over git-lfs-transfer, sees that the server lacks the object. The push is
+// `rejected`, and no ref moves.
 func TestAPureSSHServerThatDropsTheObjectIsRejectedByTheCheck(t *testing.T) {
 	f := lfsFixture(t, "")
 	store := t.TempDir()
@@ -421,15 +426,15 @@ func TestAPureSSHServerThatHoldsAnObjectNeedsNoLocalCopy(t *testing.T) {
 				return
 			}
 			if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, "held.bin") ||
-				!strings.Contains(out.Reason, "in neither") || remoteRef(f) != before {
+				!strings.Contains(out.Reason, "is not in the Agent's repository") || remoteRef(f) != before {
 				t.Fatalf("got %+v %+v", out, out.Push)
 			}
 		})
 	}
 }
 
-// A server with git-lfs-authenticate and no git-lfs-transfer still works: the check, as git-lfs,
-// falls back to git-lfs-authenticate after git-lfs-transfer fails, and asks a download batch.
+// A server with git-lfs-authenticate and no git-lfs-transfer still works: the check and the
+// upload, as git-lfs negotiates, fall back to git-lfs-authenticate after git-lfs-transfer fails.
 func TestAnSSHServerWithOnlyGitLFSAuthenticateStillTakesThePush(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)

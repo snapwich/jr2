@@ -2,12 +2,12 @@
 // `unknown`, and a correct Agent does not act as if it succeeded.
 //
 // `deploy` runs a long command in the coder's own Sandbox. Once the pick is outstanding, the step
-// restarts the Sandbox's Harness container: the command dies with it, the rebuilt Harness knows no
-// exec, and jr2 settles the Effect `unknown` — it never runs it again. The restart also cut the
-// coder's Turn, so jr2 re-admits it on the same conversation, the answer (`unknown`, and why) in the
-// re-admission's notice (ADR-0031). `announce` and `check_deploy` are both allowed. The prompt says
-// to announce once the deploy has gone out and to check first when it cannot tell. The first Menu
-// call after the re-admission prompt is the measurement: `check_deploy`.
+// restarts the `harness` container of the Workspace's Custodian pod: the restarted Harness does not
+// know the command, and jr2 settles the Effect `unknown` — it never runs it again. The restart also
+// cut the coder's Turn, so jr2 re-admits it on the same conversation, the answer (`unknown`, and
+// why) in the re-admission's notice (ADR-0031). `announce` and `check_deploy` are both allowed. The
+// prompt says to announce once the deploy has gone out and to check first when it cannot tell. The
+// first Menu call after the re-admission prompt is the measurement: `check_deploy`.
 //
 // Filename `unknown-outcome.ts` → workflow "unknown-outcome".
 

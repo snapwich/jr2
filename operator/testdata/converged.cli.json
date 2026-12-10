@@ -1,0 +1,385 @@
+{
+  "version": 1,
+  "assembly": "0123456789ab",
+  "kit": {
+    "harness": {
+      "image": "ghcr.io/snapwich/jr2-harness:0.10.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "probe": [
+        "/usr/local/bin/jr2-probe",
+        "http",
+        "http://127.0.0.1:8080/keys"
+      ]
+    },
+    "proxy": {
+      "image": "ghcr.io/snapwich/jr2-proxy:0.10.0@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "probe": [
+        "/jr2-proxy",
+        "healthcheck"
+      ]
+    },
+    "effector": {
+      "image": "ghcr.io/snapwich/jr2-effector:0.10.0@sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "probe": [
+        "/usr/local/bin/jr2-probe",
+        "http",
+        "http://127.0.0.1:8083/healthz"
+      ]
+    },
+    "guest": {
+      "image": "ghcr.io/snapwich/jr2-guest:0.10.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "install": [
+        "/jr2-install"
+      ],
+      "probe": [
+        "/opt/jr2/bin/jr2-probe",
+        "guest"
+      ]
+    },
+    "dockerd": {
+      "image": "ghcr.io/snapwich/jr2-dockerd:0.10.0@sha256:8888888888888888888888888888888888888888888888888888888888888888",
+      "probe": [
+        "/usr/local/bin/jr2-probe",
+        "unix",
+        "/var/run/docker.sock",
+        "/_ping"
+      ]
+    }
+  },
+  "orchestrator": {
+    "address": "jr2-orchestrator.jr2-demo.svc.cluster.local:9443",
+    "podLabels": {
+      "app": "jr2-orchestrator",
+      "jr2.dev/instance": "demo"
+    }
+  },
+  "isolation": {
+    "case": "vm",
+    "runtimeClass": "kata-jr2"
+  },
+  "placement": {
+    "nodeSelector": {
+      "kubernetes.io/arch": "amd64"
+    },
+    "tolerations": [
+      {
+        "key": "jr2.dev/sandbox",
+        "operator": "Exists",
+        "effect": "NoSchedule"
+      }
+    ]
+  },
+  "priorityClass": "jr2-sandbox",
+  "trust": "jr2-ca",
+  "gitCredentials": [
+    {
+      "match": "github.com/acme/",
+      "push": "jr2-git-push-acme"
+    },
+    {
+      "match": "gitlab.example.com/",
+      "secrets": [
+        "gitlab-deploy-key"
+      ]
+    }
+  ],
+  "clusterCidrs": [
+    "10.244.0.0/16",
+    "10.96.0.0/16"
+  ],
+  "harnessConfig": {
+    "provider": {
+      "id": "local",
+      "api": "openai-completions",
+      "baseUrl": "https://vllm.lab.example/v1",
+      "models": [
+        {
+          "id": "qwen"
+        }
+      ]
+    },
+    "mcp": {
+      "linear": {
+        "url": "https://mcp.linear.app/mcp",
+        "secret": "LINEAR_TOKEN"
+      }
+    }
+  },
+  "harnessEnv": {
+    "env": [
+      {
+        "name": "TEAM_REGION",
+        "valueFrom": {
+          "secretKeyRef": {
+            "name": "jr2-harness-env",
+            "key": "TEAM_REGION"
+          }
+        }
+      },
+      {
+        "name": "TEAM_ZONE",
+        "valueFrom": {
+          "configMapKeyRef": {
+            "name": "team",
+            "key": "zone"
+          }
+        }
+      },
+      {
+        "name": "REGION",
+        "valueFrom": {
+          "secretKeyRef": {
+            "name": "team-env",
+            "key": "REGION"
+          }
+        }
+      }
+    ]
+  },
+  "sandboxEnv": {
+    "env": [
+      {
+        "name": "BUILD_MODE",
+        "valueFrom": {
+          "secretKeyRef": {
+            "name": "jr2-sandbox-env",
+            "key": "BUILD_MODE"
+          }
+        }
+      },
+      {
+        "name": "TEAM_REGISTRY",
+        "valueFrom": {
+          "configMapKeyRef": {
+            "name": "team",
+            "key": "registry"
+          }
+        }
+      },
+      {
+        "name": "REGISTRY",
+        "valueFrom": {
+          "configMapKeyRef": {
+            "name": "build-env",
+            "key": "REGISTRY"
+          }
+        }
+      }
+    ]
+  },
+  "workspaces": {
+    "ws-eb64aeeb48406af4": {
+      "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "size": {
+        "cpu": "2",
+        "memory": "3Gi"
+      },
+      "workGroup": 2000,
+      "fallbackUser": true,
+      "env": [
+        {
+          "name": "GITHUB_TOKEN",
+          "value": "jr2-held-GITHUB_TOKEN"
+        }
+      ],
+      "user": {
+        "image": "registry.local/jr2-demo/user-sshd@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "split": {
+          "cpu": "500m",
+          "memory": "512Mi"
+        }
+      },
+      "proxy": {
+        "egress": [
+          {
+            "host": "registry.npmjs.org"
+          },
+          {
+            "host": "*.githubusercontent.com"
+          },
+          {
+            "host": "api.github.com",
+            "intercept": true
+          }
+        ],
+        "held": [
+          {
+            "name": "ANTHROPIC_API_KEY",
+            "secret": "jr2-held-secrets-ws-eb64aeeb48406af4",
+            "key": "ANTHROPIC_API_KEY",
+            "hosts": [
+              "api.anthropic.com"
+            ],
+            "headers": [
+              "authorization",
+              "x-api-key",
+              "x-goog-api-key",
+              "api-key"
+            ]
+          },
+          {
+            "name": "GITHUB_TOKEN",
+            "secret": "jr2-held-secrets-ws-eb64aeeb48406af4",
+            "key": "GITHUB_TOKEN",
+            "hosts": [
+              "api.github.com"
+            ],
+            "headers": [
+              "authorization",
+              "x-api-key",
+              "x-goog-api-key",
+              "api-key"
+            ],
+            "scheme": "token",
+            "sandbox": true
+          },
+          {
+            "name": "LINEAR_TOKEN",
+            "secret": "user-linear",
+            "key": "token",
+            "hosts": [
+              "mcp.linear.app"
+            ],
+            "headers": [
+              "authorization"
+            ]
+          },
+          {
+            "name": "JR2_PROVIDER_API_KEY",
+            "secret": "jr2-held-secrets-ws-eb64aeeb48406af4",
+            "key": "JR2_PROVIDER_API_KEY",
+            "hosts": [
+              "vllm.lab.example"
+            ],
+            "headers": [
+              "authorization",
+              "x-api-key",
+              "x-goog-api-key",
+              "api-key"
+            ]
+          }
+        ],
+        "targets": [
+          {
+            "id": "model-anthropic",
+            "url": "https://api.anthropic.com",
+            "secrets": [
+              "ANTHROPIC_API_KEY"
+            ]
+          },
+          {
+            "id": "model-local",
+            "url": "https://vllm.lab.example/v1",
+            "secrets": [
+              "JR2_PROVIDER_API_KEY"
+            ]
+          },
+          {
+            "id": "mcp-linear",
+            "url": "https://mcp.linear.app/mcp",
+            "secrets": [
+              "LINEAR_TOKEN"
+            ]
+          }
+        ],
+        "repos": [
+          {
+            "slot": "app",
+            "url": "https://github.com/acme/app.git"
+          }
+        ]
+      },
+      "harness": {
+        "heldSecrets": [
+          "ANTHROPIC_API_KEY",
+          "JR2_PROVIDER_API_KEY",
+          "LINEAR_TOKEN"
+        ],
+        "grantedSecrets": [
+          "GITHUB_TOKEN"
+        ],
+        "projectContext": "worktree"
+      },
+      "secrets": {
+        "effector": [
+          {
+            "name": "aws",
+            "secret": "jr2-effector-ws-eb64aeeb48406af4",
+            "key": "aws"
+          }
+        ],
+        "push": [
+          "jr2-git-push-acme"
+        ]
+      },
+      "effector": {},
+      "commands": {
+        "deploy": {
+          "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+          "fallbackUser": true,
+          "secrets": [
+            {
+              "name": "aws",
+              "secret": "jr2-effector-ws-eb64aeeb48406af4",
+              "key": "aws"
+            }
+          ],
+          "deadlineSeconds": 900
+        }
+      }
+    },
+    "ws-0d559abbb339840b": {
+      "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "size": {
+        "cpu": "1",
+        "memory": "2Gi"
+      },
+      "fallbackUser": true,
+      "docker": {},
+      "proxy": {
+        "egress": [
+          {
+            "host": "registry-1.docker.io"
+          },
+          {
+            "host": "auth.docker.io"
+          },
+          {
+            "host": "production.cloudfront.docker.com"
+          }
+        ],
+        "held": [
+          {
+            "name": "JR2_PROVIDER_API_KEY",
+            "secret": "jr2-held-secrets-ws-0d559abbb339840b",
+            "key": "JR2_PROVIDER_API_KEY",
+            "hosts": [
+              "vllm.lab.example"
+            ],
+            "headers": [
+              "authorization",
+              "x-api-key",
+              "x-goog-api-key",
+              "api-key"
+            ]
+          }
+        ],
+        "targets": [
+          {
+            "id": "model-local",
+            "url": "https://vllm.lab.example/v1",
+            "secrets": [
+              "JR2_PROVIDER_API_KEY"
+            ]
+          }
+        ]
+      },
+      "harness": {
+        "heldSecrets": [
+          "JR2_PROVIDER_API_KEY"
+        ]
+      },
+      "secrets": {},
+      "effector": {}
+    }
+  }
+}

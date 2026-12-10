@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import type { JR2Config } from "../src/config.ts";
-import { effectorBindingName, heldSecretsOf, leafStem, workspaceHeldPod } from "../src/held-secrets.ts";
+import { heldSecretsOf, workspaceHeldPod } from "../src/held-secrets.ts";
 import { partsOf, placedEffectsOf, workspacePodsOf, type CarriedEffect, type WorkspacePod } from "../src/parts.ts";
 import { basic, bearer, file, http, secret, text } from "../src/http-effect.ts";
 import { jr2Setup } from "../src/setup.ts";
@@ -18,7 +18,6 @@ import { workspace } from "../src/workspace.ts";
 import { pool, source } from "../src/pool.ts";
 import { fromPromise } from "xstate";
 import { agent } from "../src/harness-client.ts";
-import { sandboxEffectorObjectsOf } from "../src/sandbox-effector.ts";
 import {
   refuseEffectSecrets,
   secretPlacementsOf,
@@ -351,9 +350,9 @@ test("the hover text of `secrets` and `SecretEntry` states the rule these tests 
   }
 });
 
-// --- The Sandbox Effector's placement (ADR-0067, ADR-0068, ADR-0051) ----------------------------
+// --- The placement in the Workspace's Effector (ADR-0067, ADR-0068, ADR-0051) ----------------------------
 
-/** An http whose body is a Worktree file (ADR-0067): placed in its Workspace's Sandbox Effector. */
+/** An http whose body is a Worktree file (ADR-0067): placed in the Effector of its Workspace's Custodian. */
 const fileBodyHttp = (name: string, secrets: string[]): CarriedEffect =>
   ({
     name,
@@ -442,7 +441,7 @@ test("jr2 up refuses a push and a credentialed command in a Workspace with no Re
   assert.doesNotThrow(() => refuseEffectSecrets(config, placedIn([pusher("publish")], {})));
 });
 
-test("a secret a credentialed command or a file-body http names is an Effect secret in its Workspace's Sandbox Effector, never 'named by nothing'", () => {
+test("a secret a credentialed command or a file-body http names is an Effect secret in its Workspace's Effector, never 'named by nothing'", () => {
   const config: JR2Config = {
     secrets: [
       { name: "aws", value: VALUE },
@@ -455,10 +454,10 @@ test("a secret a credentialed command or a file-body http names is an Effect sec
   );
   assert.deepEqual(out.warnings, []);
   assert.deepEqual(out.report, [
-    'secret aws: an Effect secret in the Sandbox Effector of Workspace of workflow "ticket" (ticket/deploy)',
-    'secret files: an Effect secret in the Sandbox Effector of Workspace of workflow "ticket" (ticket/report)',
+    'secret aws: an Effect secret in the Effector of Workspace of workflow "ticket" (ticket/deploy)',
+    'secret files: an Effect secret in the Effector of Workspace of workflow "ticket" (ticket/report)',
     'Workspace of workflow "ticket": Custodian holds nothing',
-    'Workspace of workflow "ticket": Sandbox Effector (image the Sandbox Image) holds aws, files',
+    'Workspace of workflow "ticket": the Workspace\'s Effector holds aws, files; a Command pod runs each credentialed command, on the Sandbox Image',
   ]);
   assert.equal(out.instance, undefined, "nothing is placed in the Instance Effector");
   const plan = out.sandbox[0]!;
@@ -487,7 +486,7 @@ test("a Sandbox kind's secret missing from the list, or shorter than 8 character
   );
 });
 
-test("a Workspace with no Effect placed in its Sandbox Effector gets none; one names its image when the workspace() does", () => {
+test("a Workspace with no Effect placed in its Effector gets none; a credentialed command names the image of its Command pod", () => {
   const none = secretPlacementsOf({}, walk({ workspaces: [ws()] }));
   assert.deepEqual(none.sandbox, []);
   const named = secretPlacementsOf(
@@ -495,7 +494,7 @@ test("a Workspace with no Effect placed in its Sandbox Effector gets none; one n
     walk({
       workspaces: [
         ws({
-          effects: [pusher("publish")],
+          effects: [pusher("publish"), credentialed("deploy", ["aws"])],
           bindings: { app: "https://github.com/ourorg/app.git" },
           effector: { image: "registry.example/tools:1" },
         }),
@@ -505,7 +504,7 @@ test("a Workspace with no Effect placed in its Sandbox Effector gets none; one n
   assert.equal(named.sandbox[0]?.image, "registry.example/tools:1");
   assert.match(
     named.report.at(-1)!,
-    /Sandbox Effector \(image registry\.example\/tools:1\) holds no Effect secret; pushes Repo Slot "app" with git\.credentials "github\.com\/ourorg\/"/,
+    /the Workspace's Effector holds no Effect secret; a Command pod runs each credentialed command, on registry\.example\/tools:1; pushes Repo Slot "app" with git\.credentials "github\.com\/ourorg\/"/,
   );
 });
 
@@ -665,7 +664,7 @@ test("jr2 up refuses a push with no matching entry, an entry with no credential,
   }
 });
 
-test("jr2 up accepts a credentialed command beside a GPG-signing push: the Sandbox Effector keeps them apart in time (ADR-0068)", () => {
+test("jr2 up accepts a credentialed command beside a GPG-signing push: the Workspace's Effector keeps them apart in time (ADR-0068)", () => {
   // ADR-0068 rule 2: the Effector's one lock keeps a GPG push and a credentialed command from being
   // live together, so jr2 up refuses neither the pair nor a per-run slot beside a GPG entry.
   const config: JR2Config = {
@@ -713,7 +712,7 @@ test("a file-body http no workspace() invokes is refused by its path, though a w
     /workflow "w": the http Effect "report" sends a Worktree file as its body, and no workspace\(\) invokes it/,
   );
 
-  // The Workspace's own one alone is placed in its Sandbox Effector, and its secret is labelled so.
+  // The Workspace's own one alone is placed in its Effector, and its secret is labelled so.
   const inside: PlacementWalk = {
     effects: placed.effects.filter((p) => p.effect.route.length),
     workspaces: placed.workspaces,
@@ -722,7 +721,7 @@ test("a file-body http no workspace() invokes is refused by its path, though a w
   const out = secretPlacementsOf(config, inside);
   assert.match(
     out.report[0]!,
-    /^secret files: an Effect secret in the Sandbox Effector of Workspace of workflow "w" → "ws" \(w\/report\)$/,
+    /^secret files: an Effect secret in the Effector of Workspace of workflow "w" → "ws" \(w\/report\)$/,
   );
 });
 
@@ -771,7 +770,7 @@ test("a file-body http in an inline plain Machine is refused, though another inl
   );
 });
 
-test("two Workspaces composed through inline plain Machines each get their own Sandbox Effector plan and secret (ADR-0059, ADR-0068)", () => {
+test("two Workspaces composed through inline plain Machines each get their own plan of the Workspace's Effector and secret (ADR-0059, ADR-0068)", () => {
   const upload = (name: string) =>
     http({ method: "PUT", url: "https://files.example.com/r", body: file("r"), auth: bearer(secret(name)) });
   const composing = (id: string, name: string) => {
@@ -798,22 +797,18 @@ test("two Workspaces composed through inline plain Machines each get their own S
     ],
   };
   const out = secretPlacementsOf(config, placementOf("w", root));
-  // A bearer of a file-body http: the Custodian of each Workspace's own pod holds it (ADR-0068).
+  // A bearer of a file-body http: the Effector of each Workspace's own Custodian holds it (ADR-0068).
   assert.deepEqual(
-    out.sandbox.map((p) => [p.label, p.custodian.map((s) => s.name), p.secrets]),
+    out.sandbox.map((p) => [p.label, p.secrets.map((s) => s.name)]),
     [
-      ['Workspace of workflow "w" → invoked inline in state "w.one" → "ws"', ["alpha"], []],
-      ['Workspace of workflow "w" → invoked inline in state "w.two" → "ws"', ["bravo"], []],
+      ['Workspace of workflow "w" → invoked inline in state "w.one" → "ws"', ["alpha"]],
+      ['Workspace of workflow "w" → invoked inline in state "w.two" → "ws"', ["bravo"]],
     ],
-  );
-  assert.deepEqual(
-    out.sandbox.map((p) => out.held.find((h) => h.pod === p.pod)?.effector?.bindings.map((b) => b.name)),
-    [["effector_alpha"], ["effector_bravo"]],
   );
   assert.notEqual(out.sandbox[0]!.pod, out.sandbox[1]!.pod, "two pod keys");
   assert.match(
     out.report.join("\n"),
-    /secret bravo: an Effect secret in the Sandbox Effector of Workspace of workflow "w" → invoked inline in state "w\.two" → "ws" \(w\/report\)/,
+    /secret bravo: an Effect secret in the Effector of Workspace of workflow "w" → invoked inline in state "w\.two" → "ws" \(w\/report\)/,
   );
 });
 
@@ -1029,7 +1024,7 @@ const effectorWorkspace = (actors: Record<string, unknown>) => {
   return placementOf("w", jr2Setup({ events: [], actors: { ws } }).createMachine({ id: "w", invoke: { src: "ws" } }));
 };
 
-test("the Custodian holds a file-body http's bearer, Basic password and header secret for the Sandbox Effector, whose file holds the Stand-in (ADR-0068)", () => {
+test("the Workspace's Effector holds a file-body http's bearer, Basic password and header secret (ADR-0068)", () => {
   const put = (auth: unknown, headers?: Record<string, unknown>) =>
     http({ method: "PUT", url: "https://files.example.com/r", body: file("r"), auth, headers } as never);
   const placed = effectorWorkspace({
@@ -1040,7 +1035,7 @@ test("the Custodian holds a file-body http's bearer, Basic password and header s
       body: file("r"),
       auth: basic("deploy", secret("legacy")),
     }),
-    three: put(undefined, { "x-api-key": text`${secret("key-one")}`, "x-token": text`Token ${secret("key-two")}` }),
+    three: put(undefined, { "x-api-key": text`${secret("key-one")}`, "x-token": text`Bearer ${secret("key-two")}` }),
   });
   const config: JR2Config = {
     secrets: [
@@ -1052,62 +1047,20 @@ test("the Custodian holds a file-body http's bearer, Basic password and header s
   };
   const out = secretPlacementsOf(config, placed, { secretKeys: () => ["legacy"], valueLength: () => 20 });
   const plan = out.sandbox[0]!;
-  assert.deepEqual(plan.secrets, [], "the Effector holds no value of them");
-  assert.deepEqual(plan.values, {});
-  assert.deepEqual(
-    plan.custodian.map((c) => [c.name, c.binding.name]),
-    [
-      ["files", "effector_files"],
-      ["legacy", "effector_legacy"],
-      ["key-one", "effector_key_2done"],
-      ["key-two", "effector_key_2dtwo"],
-    ],
-  );
-  const binding = (name: string) => plan.custodian.find((c) => c.name === name)!.binding;
-  assert.deepEqual(binding("files"), {
-    name: "effector_files",
-    source: { kind: "literal" },
-    hosts: [{ host: "files.example.com", port: 443, leaf: leafStem("files.example.com", 443) }],
-    headers: ["authorization"],
-    holder: "effector",
-  });
-  assert.deepEqual(binding("legacy").source, { kind: "secret", secret: "team", key: "legacy" });
-  assert.deepEqual(
-    binding("legacy").hosts.map((h) => [h.host, h.port]),
-    [["legacy.example.com", 80]],
-  );
-  assert.equal(binding("legacy").basic, true, "a Basic password: a request with no credential gets the 401");
-  assert.deepEqual(binding("key-one").headers, ["x-api-key"]);
-  assert.deepEqual(binding("key-two").headers, ["x-token"]);
-  assert.deepEqual(plan.custodianValues, {
-    effector_files: VALUE,
-    effector_key_2done: VALUE,
-    effector_key_2dtwo: VALUE,
-  });
-  // The Workspace's pod: its Custodian holds them, beside its own Held secrets.
-  const held = out.held.find((h) => h.pod === plan.pod)!;
-  assert.deepEqual(
-    held.effector?.bindings.map((b) => b.name),
-    plan.custodian.map((c) => c.binding.name),
-  );
-  // The Effector's objects: no value in its Secret; the provision projects each Stand-in by name.
-  const { secret: own, manifest } = sandboxEffectorObjectsOf(plan);
-  assert.deepEqual(Object.keys(own.stringData), ["effector.json"]);
-  assert.deepEqual(manifest.sources, []);
-  assert.deepEqual(manifest.standIns, [
-    { name: "files", binding: "effector_files" },
-    { name: "legacy", binding: "effector_legacy" },
-    { name: "key-one", binding: "effector_key_2done" },
-    { name: "key-two", binding: "effector_key_2dtwo" },
+  assert.deepEqual(plan.secrets, [
+    { name: "files", source: { kind: "literal" } },
+    { name: "legacy", source: { kind: "secret", secret: "team", key: "legacy" } },
+    { name: "key-one", source: { kind: "literal" } },
+    { name: "key-two", source: { kind: "literal" } },
   ]);
-  assert.match(
-    out.report.join("\n"),
-    /Sandbox Effector \(image the Sandbox Image\) holds no Effect secret; the Custodian holds files, legacy, key-one, key-two for it/,
-  );
-  assert.notEqual(effectorBindingName("a-b"), effectorBindingName("a_b"), "one to one");
+  assert.deepEqual(plan.values, { files: VALUE, "key-one": VALUE, "key-two": VALUE });
+  assert.match(out.report.join("\n"), /the Workspace's Effector holds files, legacy, key-one, key-two$/m);
 });
 
-test("a header secret the Custodian cannot swap, or one the Sandbox Effector must also hold as a value, is refused with the fix (ADR-0068)", () => {
+// The Effector calls the target itself and builds each header from the value (ADR-0068). So a header
+// in any form, a plain-HTTP target on any port, and one secret in a header, a url's path and a
+// credentialed command's env are each accepted.
+test("the Workspace's Effector holds a header secret in any form, toward any port, and also as a command's or a url's value (ADR-0068)", () => {
   const config: JR2Config = {
     secrets: [
       { name: "user", value: VALUE },
@@ -1117,15 +1070,6 @@ test("a header secret the Custodian cannot swap, or one the Sandbox Effector mus
   };
   const put = (def: Record<string, unknown>) =>
     http({ method: "PUT", url: "https://files.example.com/r", body: file("r"), ...def } as never);
-  assert.throws(
-    () => refuseEffectSecrets(config, effectorWorkspace({ up: put({ auth: basic(secret("user"), secret("pass")) }) })),
-    /the http Effect "up" .* authorization header holds secret\("user"\) in a form the Custodian cannot swap/,
-  );
-  assert.throws(
-    () =>
-      refuseEffectSecrets(config, effectorWorkspace({ up: put({ headers: { "x-k": text`a ${secret("aws")} b` } }) })),
-    /its x-k header holds secret\("aws"\) in a form the Custodian cannot swap/,
-  );
   const deploy = {
     name: "deploy",
     path: [],
@@ -1136,39 +1080,17 @@ test("a header secret the Custodian cannot swap, or one the Sandbox Effector mus
     timeoutMs: 1000,
     secrets: ["aws"],
   } as CarriedEffect;
-  const placed = effectorWorkspace({ up: put({ auth: bearer(secret("aws")) }) });
-  placed.workspaces[0]!.pod.effects.push(deploy);
-  assert.throws(
-    () => secretPlacementsOf(config, placed),
-    /secret\("aws"\) rides its authorization header, where the Custodian holds it, and the command "deploy", where the Sandbox Effector holds its value/,
-  );
-  // A plain-HTTP target on a port other than 80, or https on port 80: the Custodian reads plain HTTP
-  // on port 80 alone and ends TLS on each other port, so the call cannot work.
-  for (const url of ["http://legacy.example.com:8080/r", "https://files.example.com:80/r"]) {
-    assert.throws(
-      () => refuseEffectSecrets(config, effectorWorkspace({ up: put({ url, auth: bearer(secret("aws")) }) })),
-      /holds secret\("aws"\), which the Custodian holds, toward https?:\/\/[a-z.]+:(8080|80): the Custodian reads plain HTTP on port 80 alone .* Use https on a port other than 80, or http on port 80/,
-      url,
-    );
-  }
-  // One Effect that names the secret in its url's path and in its auth: the same refusal.
-  const both = effectorWorkspace({
-    up: put({ url: text`https://files.example.com/u/${secret("aws")}/r`, auth: bearer(secret("aws")) }),
+  const placed = effectorWorkspace({
+    one: put({ auth: basic(secret("user"), secret("pass")) }),
+    two: put({ headers: { "x-k": text`Negotiate ${secret("aws")}` } }),
+    three: put({ url: "http://legacy.example.com:8080/r", auth: bearer(secret("aws")) }),
+    four: put({ url: text`https://files.example.com/u/${secret("aws")}/r`, auth: bearer(secret("aws")) }),
   });
-  for (const run of [() => refuseEffectSecrets(config, both), () => secretPlacementsOf(config, both)]) {
-    assert.throws(
-      run,
-      /secret\("aws"\) rides its authorization header, where the Custodian holds it, and the url of "up", where the Sandbox Effector holds its value: one file cannot hold both\. Name two secrets/,
-    );
-  }
-  // A name whose binding name is longer than the Custodian takes: refused, with the fix. 119 letters
-  // fit ("effector_" + 119 = 128); 120 do not.
-  const named = (name: string) => ({ secrets: [{ name, value: VALUE }] }) as JR2Config;
-  const longest = "a".repeat(119);
-  refuseEffectSecrets(named(longest), effectorWorkspace({ up: put({ auth: bearer(secret(longest)) }) }));
-  const tooLong = "a".repeat(120);
-  assert.throws(
-    () => refuseEffectSecrets(named(tooLong), effectorWorkspace({ up: put({ auth: bearer(secret(tooLong)) }) })),
-    /the name of secret\("a{120}"\) is too long for the Custodian, which holds it: .* may have at most 128 characters\. Use a shorter name \(ADR-0068\)/,
+  placed.workspaces[0]!.pod.effects.push(deploy);
+  refuseEffectSecrets(config, placed);
+  const plan = secretPlacementsOf(config, placed).sandbox[0]!;
+  assert.deepEqual(
+    plan.secrets.map((s) => s.name),
+    ["user", "pass", "aws"],
   );
 });

@@ -38,8 +38,9 @@
 // observability, though jr2 never reads it (the actor is stopped by then; see actor.ts).
 
 import { agentActorWith } from "./actor.ts";
-import { fenceRouted, routedFetch } from "./custodian-client.ts";
 import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "./dial.ts";
+import { isKeyRefusal } from "./pinned-tls.ts";
+import { harnessTransport, harnessWireOf, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
 import type {
   AgentAdmission,
   AgentAdmitOptions,
@@ -164,13 +165,13 @@ export type HarnessClient = {
 export type HarnessClientOptions = {
   /** The Harness base URL — what a workspace publishes, or a stub's `url`. */
   baseUrl: string;
-  /** The Harness bearer for this placement (ADR-0058; `harnessToken` in tokens.ts) — sent on
-   * every call, the long-poll included. Absent only where no placement exists: an explicit-
-   * `endpoint` run against the stub Harness, which checks nothing. */
-  token?: string;
-  /** Injectable for socket-free tests. Default: `routedFetch`, and `fenceRouted(dialFetch())` for
-   * the admission, whose connect is bounded (ADR-0042) because it can be the first call to reach a
-   * Harness pod. Each goes to a slot address through the Custodian pod on its node (ADR-0084). */
+  /** The mutual TLS of ADR-0058, for a Harness in a Custodian: this placement's key, and the key that
+   * the Harness must prove. Given, every call goes over it (`harnessFetch`), and a key refusal is a
+   * `SettlementFault`, never a retry. Absent, plain HTTP: the stub Harness and a test's Harness. */
+  pinned?: HarnessPinned;
+  /** Injectable for socket-free tests. Default: the global `fetch`, and `dialFetch()` for the
+   * admission, whose connect is bounded (ADR-0042) because it can be the first call to reach a
+   * Harness. */
   fetch?: typeof fetch;
   /** Reconnect backoff floor/ceiling (capped exponential, jittered per rung — see `jittered`;
    * network failures only, an answered long-poll re-polls immediately). Defaults 250ms → 5s; tests
@@ -194,6 +195,8 @@ export type HarnessClientOptions = {
    * Default `console.warn`; tests capture it. */
   log?: (line: string) => void;
 };
+
+export { HARNESS_TLS_PORT, harnessFetch, harnessTlsUrl, type HarnessPinned } from "./harness-transport.ts";
 
 /** A Submission that settled `failed`/`ended`/`aborted` — or whose conversation the Harness no
  * longer has (404) — surfaced to the actor as an `agent.fault` while it still waits on the Turn.
@@ -326,16 +329,22 @@ function isTimeout(reason: unknown): boolean {
   return reason instanceof DOMException && reason.name === "TimeoutError";
 }
 
+/** The global `fetch`, read at each call: the `fetch` of the plain path. */
+const globalFetch: typeof fetch = (input, init) => fetch(input, init);
+
 /** Build the real wire client from connection options. */
 export function createHarnessClient(options: HarnessClientOptions): HarnessClient {
-  const { baseUrl } = options;
-  const fetchImpl = options.fetch ?? routedFetch;
-  const admitFetch = options.fetch ?? fenceRouted(dialFetch());
+  const pinned = options.pinned;
+  // The mutual TLS dials the Harness itself, with its key (ADR-0058); the plain path is the global
+  // `fetch`.
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
+  const baseUrl = wire.baseUrl;
+  const fetchImpl = wire.fetch;
+  const admitFetch = options.fetch ?? (pinned ? fetchImpl : dialFetch());
   const backoffInitialMs = options.backoffInitialMs ?? 250;
   const backoffMaxMs = options.backoffMaxMs ?? 5_000;
   const admitWindowMs = options.admitWindowMs ?? 90_000;
   const log = options.log ?? ((line: string) => console.warn(line));
-  const authorization: Record<string, string> = options.token ? { authorization: `Bearer ${options.token}` } : {};
 
   const conversationUrl = (agentName: string, instanceId: string) =>
     new URL(`/agents/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId)}`, baseUrl).toString();
@@ -390,6 +399,8 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         // A local abandon propagates untranslated, exactly as in `wait` — the stopped actor
         // swallows it, and it is not a fault.
         if (signal?.aborted) throw err;
+        // A refused key is refused on each retry (ADR-0058): a fault now, not a wait.
+        if (isKeyRefusal(err)) throw keyFault("admission", url, err);
         if (!neverDelivered(err)) throw err;
         if (Date.now() >= deadline) {
           throw new Error(
@@ -424,7 +435,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         url,
         {
           method: "POST",
-          headers: { "content-type": "application/json", ...authorization },
+          headers: { "content-type": "application/json" },
           body: JSON.stringify({
             message: sendOptions.message,
             // The other half of the Frame (ADR-0057): where this Turn works. Omitted only when
@@ -491,21 +502,13 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         let events: StreamEvent[];
         let nextOffset: string | null;
         try {
-          const res = await fetchImpl(url.toString(), { headers: authorization, signal });
+          const res = await fetchImpl(url.toString(), { signal });
           if (res.status === 404) {
             throw new SettlementFault(
               `conversation lost: the harness answered 404 for submission "${admission.submissionId}" — ` +
                 `the Harness no longer holds this conversation (ADR-0027, ADR-0031)`,
               undefined,
               { lost: true },
-            );
-          }
-          // Refused, not unreachable: the bearer is derived, so a Harness that rejects it now
-          // rejects it on every retry — reconnecting would park the Turn forever, silently.
-          if (res.status === 401 || res.status === 403) {
-            throw new SettlementFault(
-              `harness refused the stream read (${res.status}) for submission "${admission.submissionId}": ` +
-                `${await errorDetail(res)} — the bearer is not this placement's (ADR-0058)`,
             );
           }
           if (!res.ok && res.status !== 204) {
@@ -519,6 +522,8 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
           // offset, forever, backing off to the cap.
           if (signal?.aborted) throw err;
           if (err instanceof SettlementFault) throw err;
+          // A refused key is refused on each retry (ADR-0058): `wait` does not park the Turn.
+          if (isKeyRefusal(err)) throw keyFault(`stream read of submission "${admission.submissionId}"`, baseUrl, err);
           await sleep(jittered(backoffMs), signal);
           backoffMs = Math.min(backoffMs * 2, backoffMaxMs);
           continue;
@@ -565,7 +570,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       for (;;) {
         let again = false;
         try {
-          const res = await fetchImpl(url.toString(), { headers: authorization, signal: opts?.signal });
+          const res = await fetchImpl(url.toString(), { signal: opts?.signal });
           // Drain the body so the socket is released; the snapshot itself is not the question.
           await res.body?.cancel().catch(() => undefined);
           if (res.status !== DRAINING) return res.status !== 404;
@@ -595,7 +600,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       for (;;) {
         let again = false;
         try {
-          const res = await fetchImpl(url, { headers: authorization, signal: opts?.signal });
+          const res = await fetchImpl(url, { signal: opts?.signal });
           if (res.status === 200 && Number(res.headers.get("content-length") ?? 0) > MAX_KILLS_BODY) {
             await res.body?.cancel().catch(() => undefined);
             why = `the answer is larger than ${MAX_KILLS_BODY} bytes`;
@@ -658,7 +663,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         : undefined;
       const res = await fetchImpl(`${conversationUrl(agentName, instanceId)}/abort`, {
         method: "POST",
-        headers: body ? { ...authorization, "content-type": "application/json" } : authorization,
+        ...(body ? { headers: { "content-type": "application/json" } } : {}),
         ...(body ? { body: JSON.stringify(body) } : {}),
         signal: opts?.signal,
       });
@@ -669,6 +674,13 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       await res.json().catch(() => undefined);
     },
   };
+}
+
+/** The fault of a key that one side of the mutual TLS refused (ADR-0058). */
+function keyFault(what: string, url: string, err: unknown): SettlementFault {
+  return new SettlementFault(
+    `harness ${what} at ${url}: ${transportDetail(err)} — a refused key is refused on every retry, so this is a fault (ADR-0058)`,
+  );
 }
 
 /** The definition as the ADMISSION carries it (ADR-0057): identity alone. `description` is
@@ -741,33 +753,28 @@ export function createHarnessAgentRunClient(options: HarnessClientOptions): Agen
 
 /**
  * The run-narrative echo push (ADR-0023): `POST /echo { events }` against one Workspace Harness,
- * bearing that placement's Harness bearer (ADR-0058 — the Harness verifies it against a sha-256,
- * never holding it at rest). The payload is the
+ * over that placement's wire (ADR-0058: the mutual TLS of its Custodian). The payload is the
  * STRUCTURED feed events; the Harness renders. A non-OK answer rejects, and the CALLER treats
  * that as log-and-continue — fire-and-forget lives in the tee (run-host.ts), not here, so a test
  * can still assert a push failed.
  */
-export function createEchoPush(options: {
-  baseUrl: string;
-  /** The Workspace's Harness bearer (ADR-0058). Absent only against the stub Harness. */
-  token?: string;
-  /** Injectable for socket-free tests. Default: `routedFetch` (through the Custodian to a slot
-   * address, ADR-0084). */
-  fetch?: typeof fetch;
-}): (events: EchoEvent[]) => Promise<void> {
-  const fetchImpl = options.fetch ?? routedFetch;
+export function createEchoPush(
+  options: {
+    baseUrl: string;
+  } & HarnessWire,
+): (events: EchoEvent[]) => Promise<void> {
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the plain path on the global `fetch`.
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
+  const fetchImpl = wire.fetch;
   return async (events) => {
-    const url = new URL("/echo", options.baseUrl).toString();
+    const url = new URL("/echo", wire.baseUrl).toString();
     // The echo is log-only, un-retried, and fires at workspace attach — which makes it the FIRST
     // thing to touch a Sandbox's Service and therefore jr2's earliest witness that the Service is
     // not routable yet (ADR-0042). It is only a witness if it says what went wrong: bare
     // `fetch failed` in the pod log is what let that condition hide.
     const res = await fetchImpl(url, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-      },
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ events }),
     }).catch((err: unknown) => {
       throw new Error(`harness echo to ${url} failed: ${transportDetail(err)}`, { cause: err });
@@ -786,23 +793,19 @@ export function createEchoPush(options: {
  * conversation not named. The whole set every time — level-triggered, so a missed statement costs
  * nothing and the next one says it all again. Un-retried, like the echo: the caller is a timer.
  */
-export function createLiveSetPush(options: {
-  baseUrl: string;
-  /** The Instance Harness's bearer (ADR-0058). Absent only against the stub Harness. */
-  token?: string;
-  /** Injectable for socket-free tests. Default: `routedFetch` (through the Custodian to a slot
-   * address, ADR-0084). */
-  fetch?: typeof fetch;
-}): (live: LiveConversation[]) => Promise<LiveSetResponse> {
-  const fetchImpl = options.fetch ?? routedFetch;
+export function createLiveSetPush(
+  options: {
+    baseUrl: string;
+  } & HarnessWire,
+): (live: LiveConversation[]) => Promise<LiveSetResponse> {
+  // The Instance Harness's wire (ADR-0058): its mutual TLS, or the plain path on the global `fetch`.
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
+  const fetchImpl = wire.fetch;
   return async (live) => {
-    const url = new URL("/agents", options.baseUrl).toString();
+    const url = new URL("/agents", wire.baseUrl).toString();
     const res = await fetchImpl(url, {
       method: "PUT",
-      headers: {
-        "content-type": "application/json",
-        ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-      },
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ live } satisfies LiveSetRequest),
     }).catch((err: unknown) => {
       throw new Error(`live-set statement to ${url} failed: ${transportDetail(err)}`, { cause: err });
@@ -857,8 +860,11 @@ export function createLiveSetPush(options: {
  *   anywhere else would work in the wrong directory silently``. The Harness makes this refusal
  *   when it admits the Turn, and the error starts with `harness admission failed (400): `.
  * - an Agent with Working tools outside a `workspace()`: ``turn <id>: agent "<slot>" has
- *   workspace: "<access>" — invoke it inside a workspace() (ambient resolution), or pass an
- *   explicit `endpoint` (workspace-less stub path)``
+ *   workspace: "<access>" — invoke it inside a workspace() (ambient resolution)``
+ * - a Turn that states its Turn Placement on a deployed Instance: ``turn <id>: agent "<slot>"
+ *   states its Turn Placement (endpoint "<url>"): this Instance dials each Harness on the mutual
+ *   TLS of the placement that it resolves (ADR-0058), so a Turn takes its Harness from its
+ *   definition or its enclosing workspace()``
  * - a `model` that is still `open`: ``agent "<slot>" has an Open model — nobody bound it; bind it
  *   where the Machine is registered (`customize(<machine>, { agents: { <slot>: { model:
  *   "<provider>/<model>" } } })`), because a packaged Machine cannot pick a model on your behalf
@@ -963,7 +969,7 @@ export function agent(declaration: AgentDeclaration): AgentLogic {
   // and leave the one part it cannot honestly fill to whoever registers it. What rides the Turn
   // is still an `AgentDefinition`: the actor narrows on start and refuses an Open one there.
   return agentActorWith(
-    (endpoint, bearer) => createHarnessAgentRunClient({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    (endpoint, pinned) => createHarnessAgentRunClient({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     declaration,
   );
 }
@@ -977,20 +983,16 @@ export function agent(declaration: AgentDeclaration): AgentLogic {
  * twice. A read's transport failure or 5xx rejects, and the Effect asks again; a 404 on a read is
  * an exec the Harness does not know (it restarted); any other 4xx is a jr2 defect, never retried.
  */
-export function createExecPort(options: {
-  baseUrl: string;
-  /** The Workspace's Harness bearer (ADR-0058). Absent only against a Harness that checks nothing. */
-  token?: string;
-  /** Injectable for socket-free tests. Default: `routedFetch` (through the Custodian to a slot
-   * address, ADR-0084). */
-  fetch?: typeof fetch;
-}): ExecPort {
-  const fetchImpl = options.fetch ?? routedFetch;
-  const headers = {
-    "content-type": "application/json",
-    ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-  };
-  const url = (id: string, suffix = "") => new URL(`/exec/${encodeURIComponent(id)}${suffix}`, options.baseUrl);
+export function createExecPort(
+  options: {
+    baseUrl: string;
+  } & HarnessWire,
+): ExecPort {
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the plain path on the global `fetch`.
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
+  const fetchImpl = wire.fetch;
+  const headers = { "content-type": "application/json" };
+  const url = (id: string, suffix = "") => new URL(`/exec/${encodeURIComponent(id)}${suffix}`, wire.baseUrl);
   const call = async (target: URL, init: RequestInit): Promise<Response> =>
     fetchImpl(target.toString(), { ...init, headers }).catch((err: unknown) => {
       throw new Error(`harness exec ${init.method ?? "GET"} ${target.pathname} failed: ${transportDetail(err)}`, {
@@ -1048,13 +1050,13 @@ export function createExecPort(options: {
  * shell, write it: `["sh", "-c", "…"]`.
  *
  * Where it runs:
- * - With no Effect secret in `env`, in the Harness container of the enclosing Workspace's Sandbox.
- *   It runs in the Worktree that `worktree` of the invoke's input names, or in `/work` in a
- *   Workspace with no Repo Slot. The Agent's Working tools also run in this container.
- * - With an Effect secret in `env`, in the Sandbox Effector, against a commit of the branch. This
- *   is the branch tip when it starts, or with `pin: true` the commit that the invoke's `input.sha`
- *   names. The output then says `dirty: true` when the Worktree held edits that the command did
- *   not see.
+ * - With no Effect secret in `env`, in the enclosing Workspace's Sandbox, beside the Agent. It runs
+ *   in the Worktree that `worktree` of the invoke's input names, or in `/work` in a Workspace with
+ *   no Repo Slot. The Agent's Working tools also run there.
+ * - With an Effect secret in `env`, in a Command pod of that Workspace, which the Effector of its
+ *   Custodian drives, against a commit of the branch. This is the branch tip when it starts, or
+ *   with `pin: true` the commit that the invoke's `input.sha` names. The output then says
+ *   `dirty: true` when the Worktree held edits that the command did not see.
  *
  * Every outcome is output for `onDone`, never an error: `{ outcome: "exited", code, tail }`,
  * `{ outcome: "timeout", tail }`, `{ outcome: "killed", signal, tail }`, or `{ outcome: "unknown",
@@ -1063,8 +1065,9 @@ export function createExecPort(options: {
  * After an Orchestrator restart:
  * - A command with no Effect secret in `env` never runs twice. jr2 attaches to it again, or settles
  *   `unknown`.
- * - A command with an Effect secret in `env` runs again when the Sandbox Effector no longer holds
- *   it. It runs against the same commit. If jr2 has no commit for it, it settles `unknown`.
+ * - A command with an Effect secret in `env` runs again, in a new Command pod, when the Effector no
+ *   longer holds it. It runs against the same commit. If jr2 has no commit for it, it settles
+ *   `unknown`.
  *
  * When the state exits, the command stops: jr2 kills its process group. `onError` is only for a
  * Machine or config defect.
@@ -1085,7 +1088,7 @@ export function createExecPort(options: {
  *   secret, command(argv, { env: { NAME: secret("x") }, pin: true }), or drop `pin` ``
  *
  * And when it starts, with no Effect secret in `env`:
- * - outside a `workspace()`: `command "<slot>" runs in the Harness container of a Workspace, and
+ * - outside a `workspace()`: `command "<slot>" runs in the Sandbox of a Workspace, and
  *   its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
  * - no `worktree` under Repo Slots: `` command "<slot>" runs under a Workspace with Repo Slots
  *   (<slots>) and its input names no `worktree`: say which, a Worktree that a cut gave or
@@ -1096,8 +1099,8 @@ export function createExecPort(options: {
  *   field, or the type of its value, such as `number`.
  *
  * And when it starts, with an Effect secret in `env`:
- * - outside a `workspace()`: `command "<slot>" runs in the Sandbox Effector of a Workspace, and its
- *   state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
+ * - outside a `workspace()`: `command "<slot>" runs in the Effector of a Workspace's Custodian, and
+ *   its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
  * - a Workspace with no Repo Slot: `command "<slot>" runs under a Workspace with no Repo Slot: a
  *   command with an Effect secret runs against one commit of a Repo Slot's branch, and there is
  *   none — declare a Repo Slot, or name no secret in its env, and it runs in /work beside the Agent
@@ -1189,7 +1192,7 @@ export function createExecPort(options: {
  * @see docs/concepts/effects.md
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/reference/decisions/0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  */
 export function command<const A extends readonly (string | Arg)[], const Opt extends CommandOptions = CommandOptions>(
   argv: A,
@@ -1224,7 +1227,7 @@ export function command(
   //
   // An Open argv (ADR-0054) is the composer's to bind with `customize()`; see open-effect.ts.
   return commandWith(
-    (endpoint, bearer) => createExecPort({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    (endpoint, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     argv as readonly (string | Arg)[],
     options,
   );

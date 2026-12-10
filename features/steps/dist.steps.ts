@@ -128,8 +128,8 @@ When("I check it with the installed jr2", async function (this: E2EWorld): Promi
   assert.match(r.stderr, /^check: passed — 1 workflow\(s\): ping;/m);
 });
 
-// The converge, in installed mode: no kit sources resolve, so the Harness, the operator and the
-// Orchestrator come from the published `<kitRegistry>/jr2-<x>:<kitversion>` tags the suite fixture
+// The converge, in installed mode: no kit sources resolve, so each Kit image that the converge
+// deploys comes from the published `<kitRegistry>/jr2-<x>:<kitversion>` tags the suite fixture
 // PUSHED, pulled by the nodes themselves (ADR-0038/0044/0069). Nothing is built: the Instance's
 // Workflows are staged from the lockfile above as an Assembly and published to the running
 // Orchestrator through `PUT /assembly` (ADR-0069) — the strip of the Kit closure, the Kit version
@@ -139,7 +139,7 @@ When("I converge it onto the cluster", { timeout: 900_000 }, async function (thi
   assert.equal(r.code, 0, `jr2 up failed: ${r.stderr}`);
   assert.match(
     r.stderr,
-    /images: installed kit — the published v\S+ Harness, operator and Orchestrator/,
+    /images: installed kit — the published v\S+ Kit images orchestrator, operator.*, pulled from \S+ \(kitRegistry\)/,
     "the installed CLI took installed mode, not checkout mode",
   );
   const staged = /assembly: ([0-9a-f]{12}) \(kit v/.exec(r.stderr)?.[1];
@@ -324,7 +324,7 @@ Then("the instance's namespace is gone", async function (this: E2EWorld): Promis
  * The claim ADR-0044 adds to this tier: the Kit images this cluster runs came out of a REGISTRY.
  *
  * Two halves, because one of them alone would prove less than it looks. The refs say the CLI
- * re-homed the published tags onto `kitRegistry` (the Harness and the Custodian have no pod in a
+ * re-homed the published tags onto `kitRegistry` (no Custodian has a pod in a
  * `ping` scenario — the instance's own image map is where they are nameable at all); the RUNNING
  * operator and Orchestrator pods say a node resolved that address, pulled the bytes and unpacked
  * them, which is the exact leg `kind load` at the published names used to skip. The Orchestrator
@@ -342,18 +342,16 @@ Then("the cluster pulled its Kit images from the local registry", async function
   const map = await kubectlOut(["--namespace", this.namespace, "get", "configmap", IMAGES_CONFIGMAP, "-o", "json"]);
   const raw = (JSON.parse(map) as { data?: Record<string, string> }).data?.[IMAGES_KEY];
   assert.ok(raw, `the ${IMAGES_CONFIGMAP} ConfigMap carries ${IMAGES_KEY} (ADR-0038)`);
-  const refs = JSON.parse(raw) as { harness?: string; custodian?: string };
+  const refs = JSON.parse(raw) as { harness?: string; proxy?: string };
   assert.ok(
     refs.harness?.startsWith(`${kitRegistry}/jr2-harness:`),
     `the harness ref is ${refs.harness} — an installed kit pointed at a mirror deploys ${kitRegistry}/jr2-harness:<ver>`,
   );
-  // The Custodian's pinned Envoy is re-homed the same way (ADR-0044, ADR-0059): the tag and the
-  // digest it was pinned by, under the mirror — which `jr2 kit push` fills and `just kit-push` does
-  // not (it builds, and jr2 builds no Envoy). No pod pulls it in a `ping` scenario.
-  assert.match(
-    refs.custodian ?? "",
-    new RegExp(`^${kitRegistry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/envoy:[^@]+@sha256:[0-9a-f]{64}$`),
-    `the custodian ref is ${refs.custodian} — a mirror re-homes it as ${kitRegistry}/envoy:<tag>@<digest>`,
+  // `jr2-proxy` is a Kit image that the mirror re-homes as the others (ADR-0044, ADR-0059). No pod pulls it in a
+  // `ping` scenario.
+  assert.ok(
+    refs.proxy?.startsWith(`${kitRegistry}/jr2-proxy:`),
+    `the proxy ref is ${refs.proxy} — an installed kit pointed at a mirror deploys ${kitRegistry}/jr2-proxy:<ver>`,
   );
 
   await pulledFromRegistry(kitRegistry, {

@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateToolArguments } from "@earendil-works/pi-ai";
+import { chartBriefingOf, chartSchemaFor } from "@jr2/orchestrator/internal";
 import { strictArguments } from "../src/strict-arguments.ts";
 
 const schema = {
@@ -106,4 +107,27 @@ test("a $ref that names nothing rejects only a value at its place, as pi-ai's do
   });
   assert.deepEqual(check({ a: "x" }), { a: "x" });
   assert.throws(() => check({ b: 1 }), /unresolved reference/);
+});
+
+test("a Chart pick: the Chart field is a string, so each text passes the argument check and reaches the door (ADR-0070)", () => {
+  // The pick's parameters as the surface serves them: a Chart field, a string described by the
+  // briefing of a body that lends one Agent and allows no model (the `chart-refusal` claim's body).
+  const field = chartSchemaFor({
+    lends: { agents: ["summarizer"] },
+    allows: { models: [], workspace: [] },
+    ceilings: { turns: 4, wallClock: "5m", transitions: 200, fanOut: 2, size: 65536 },
+  });
+  const input = {
+    type: "object",
+    properties: { chart: { type: "string", description: chartBriefingOf(field) } },
+    required: ["chart"],
+  };
+  const check = strictArguments("mcp__jr2__run_chart", input);
+  // A text that the door admits, and one with a fault of TOML: the door, not this check, refuses it.
+  const good = { chart: 'initial = "done"\n\n[states.done]\ntype = "final"\n' };
+  assert.equal(check(good), good);
+  const broken = { chart: 'initial = "work"\n[states.work\n' };
+  assert.equal(check(broken), broken);
+  // A Chart sent as an object is refused: no value is converted (ADR-0027).
+  assert.throws(() => check({ chart: { initial: "done" } }), /- chart: expected string, got object/);
 });

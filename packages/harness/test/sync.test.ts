@@ -2,7 +2,7 @@
 // pod's: the Agent's clone at `<slot>/default` and its branch Worktree beside it (ADR-0004). The
 // "Effector" here is a second clone that copies the Agent's commits with a new committer — what a
 // signing does to an id — and writes their bundle with the Agent's tip as its prerequisite, as the
-// Sandbox Effector does. Every claim is about what the Agent's repository holds after the sync:
+// Workspace's Effector does. Every claim is about what the Agent's repository holds after the sync:
 // one ref moved, and nothing else.
 
 import { test } from "node:test";
@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncFault, syncer } from "../src/sync.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { testChildren } from "./support/children.ts";
 
 const AGENT = {
   GIT_AUTHOR_NAME: "Agent",
@@ -241,29 +241,9 @@ test("a sync request names a Worktree under /work, a branch, and two full commit
   assert.match(syncFault({ ...ok, published: "a".repeat(50) })!, /published/);
 });
 
-// ADR-0076 (G2): jr2's own git runs confined — a filter, a textconv or an object store that the
-// repository names is read by git's own process. Here the clone's objects are in a store the policy
-// denies, named by the clone's `objects/info/alternates`: a git that ran unconfined would read them
-// and sync; the confined one cannot, and the sync says the repository does not hold the commit.
-test("the sync's git runs confined: a store the repository names outside its reach is not read (ADR-0076)", async () => {
-  const p = await pod();
-  const tip = await p.commit("one", "a.txt", "a\n");
-  const signed = p.sign(tip);
-  const denied = deniedDir("jr2-sync-denied-");
-  const objects = join(p.clone, ".git", "objects");
-  execFileSync("cp", ["-a", objects, join(denied, "objects")]);
-  execFileSync("sh", ["-c", `cd "${objects}" && rm -rf -- [0-9a-f][0-9a-f] pack/*`]);
-  await writeFile(join(objects, "info", "alternates"), `${join(denied, "objects")}\n`);
-  assert.equal(p.git(p.tree, "rev-parse", "HEAD"), tip, "unconfined, git reads the store");
-  const confined = syncer({ children: testChildren({ tmp: p.root, deny: [denied] }), env: {} });
-  const answer = await confined({ worktree: p.tree, branch: "jr2/work", ...signed });
-  assert.notEqual(answer.sync, "synced", JSON.stringify(answer));
-  assert.equal(p.git(p.tree, "rev-parse", "refs/heads/jr2/work"), tip, "the branch did not move");
-});
-
 // ADR-0076: the Harness process touches no path of the Agent's. The linked worktrees' names under
-// the repository's git dir, which git output names, are listed by the spawner, and the bundle in
-// the domain's TMPDIR is removed by the spawner, so the kernel applies the domain's rules to each.
+// the repository's git dir, which git output names, are listed through the guest agent, and the
+// bundle in the domain's TMPDIR is removed through the guest agent.
 test("the sync lists the linked worktrees and removes its bundle through the spawner, in the domain (ADR-0076)", async () => {
   const p = await pod();
   const tip = await p.commit("one", "a.txt", "a\n");

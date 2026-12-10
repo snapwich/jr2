@@ -298,7 +298,7 @@ function deployedRows(d: NonNullable<VersionReport["deployed"]>, r: VersionRepor
   }
   if (d.images) {
     if (d.images.harness) rows.push(["harness", d.images.harness]);
-    if (d.images.custodian) rows.push(["custodian", d.images.custodian]);
+    if (d.images.proxy) rows.push(["proxy", d.images.proxy]);
     for (const [key, ref] of Object.entries(d.images.sandbox ?? {})) rows.push([`sandbox ${key}`, ref]);
   }
   const verdict = skewSentence(r);

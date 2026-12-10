@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/x509"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,42 +8,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-
-	"github.com/snapwich/jr2/effector/internal/scrub"
-	"github.com/snapwich/jr2/effector/internal/secrets"
 )
 
-// A dispatch runs in the Instance Effector alone (ADR-0071): kindsFor gives that placement the
-// dispatch runner, and a Sandbox Effector none.
-func TestKindsForGivesTheInstanceEffectorTheDispatchRunnerAlone(t *testing.T) {
-	config := &secrets.Config{Version: 1, Placement: "instance"}
-	held := map[string]string{}
-	t.Setenv("JR2_EFFECTOR_WORK", "")
-	instance, err := kindsFor(config, held, scrub.New(held), x509.NewCertPool(), mount{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if instance.Dispatch == nil || instance.Push != nil || instance.Command != nil {
-		t.Fatalf("the Instance Effector's kinds: %+v", instance)
-	}
-
-	t.Setenv("JR2_EFFECTOR_WORK", t.TempDir())
-	t.Setenv("JR2_EFFECTOR_SCRATCH", t.TempDir())
-	sandbox, err := kindsFor(&secrets.Config{Version: 1, Placement: "sandbox"}, held, scrub.New(held),
-		x509.NewCertPool(), mount{key: "/k/key", config: "/c/effector.json", secrets: "/s", git: "/g"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sandbox.Dispatch != nil {
-		t.Fatal("a Sandbox Effector runs a dispatch")
-	}
-	// The Hook door's `mac` check is the Instance Effector's alone (ADR-0068).
-	if instance.Mac == nil || sandbox.Mac != nil {
-		t.Fatal("the mac check is not the Instance Effector's alone")
-	}
-}
-
-// The signed wire, end to end in the binary (ADR-0068, ADR-0071): a dispatch start is validated,
+// The Instance Effector's wire, end to end in the binary (ADR-0068, ADR-0071): a dispatch start is validated,
 // its token is one this Effector holds for that host, the door gets it, and the answer that comes
 // back is scrubbed — here the door echoes the token into the run id.
 func TestTheBinaryRunsADispatchAndScrubsItsAnswer(t *testing.T) {

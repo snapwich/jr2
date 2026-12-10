@@ -3,6 +3,7 @@ package pushkind
 import (
 	"context"
 	"encoding/base64"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/gittest"
 	"github.com/snapwich/jr2/effector/internal/scrub"
@@ -18,19 +20,47 @@ import (
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
-// TestMain lets the test binary be the credential helper, as the Effector binary is in a pod, and
-// a git-lfs-transfer server.
+// TestMain lets the test binary be the credential helper and ssh's ProxyCommand, as the Effector
+// binary is in a pod, and a git-lfs-transfer server.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "git-credential" {
 		// syscall.Exit, not os.Exit: under -coverprofile the test binary's exit hook writes
 		// "GOCOVERDIR not set" to stderr, into the output the test reads. The Effector's binary has no such hook.
 		syscall.Exit(Helper(os.Args[2:], os.Stdin, os.Stdout))
 	}
+	if len(os.Args) > 1 && os.Args[1] == SSHDialCommand {
+		// ssh's ProxyCommand is the Effector's binary, which here is this one. Run under the name
+		// that exemptHelper gives it, it exempts loopback, where the tests' servers listen.
+		var exempt []netip.Prefix
+		if strings.HasSuffix(os.Args[0], exemptSuffix) {
+			exempt = loopback
+		}
+		syscall.Exit(sshDial(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, dialguard.SystemLookup, exempt))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "lfs-transfer" {
 		// A test's ssh runs the test binary as a git-lfs-transfer server (lfsssh_test.go).
 		syscall.Exit(serveTransfer(os.Args[2:], os.Stdin, os.Stdout))
 	}
 	os.Exit(m.Run())
+}
+
+// loopback is the tests' exemption of the dial guard: their servers listen on loopback, which the
+// guard always refuses.
+var loopback = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+
+// exemptSuffix ends the name under which the test binary, as ssh's ProxyCommand, exempts
+// loopback: the product's ssh-dial has no option for an exemption.
+const exemptSuffix = ".exempt-loopback"
+
+// exemptHelper is a link to the test binary whose name ends in exemptSuffix: the fixture's
+// Helper, so that ssh-dial in a test reaches the test's servers as the fixture's guard does.
+func exemptHelper(t *testing.T, dir string) string {
+	t.Helper()
+	link := filepath.Join(dir, "effector"+exemptSuffix)
+	if err := os.Symlink(os.Args[0], link); err != nil {
+		t.Fatal(err)
+	}
+	return link
 }
 
 const (
@@ -47,7 +77,13 @@ type fixture struct {
 
 func newFixture(t *testing.T, sign string) *fixture {
 	t.Helper()
-	p := gittest.NewPod(t, "jr2/work")
+	return newFixtureFormat(t, sign, "sha1")
+}
+
+// newFixtureFormat is newFixture with the repositories in an object format: sha1 or sha256.
+func newFixtureFormat(t *testing.T, sign, format string) *fixture {
+	t.Helper()
+	p := gittest.NewPodFormat(t, "jr2/work", format)
 	gitRoot := filepath.Join(p.Root, "git")
 	entry := secrets.GitEntry{Match: "*", Push: &secrets.GitAuth{Token: "push"}}
 	f := &fixture{t: t, pod: p}
@@ -97,17 +133,19 @@ func newFixture(t *testing.T, sign string) *fixture {
 		entry.Sign = &secrets.GitSign{GPGKey: "sign", Name: signerName, Email: signerEmail}
 	}
 	f.runner = &Runner{
-		Config:    &secrets.Config{Version: 1, Placement: "sandbox", Git: []secrets.GitEntry{entry}},
-		WorkRoot:  p.Work,
-		ReposRoot: filepath.Dir(p.Cache),
-		GitRoot:   gitRoot,
-		Scratch:   filepath.Join(p.Root, "scratch"),
-		Helper:    os.Args[0],
-		Scrubber:  scrub.New(nil),
+		Config:   &secrets.Config{Version: 1, Placement: "sandbox", Git: []secrets.GitEntry{entry}},
+		GitRoot:  gitRoot,
+		Scratch:  filepath.Join(p.Root, "scratch"),
+		Helper:   exemptHelper(t, p.Root),
+		Scrubber: scrub.New(nil),
+		// The tests' servers listen on loopback, which the guard always refuses.
+		Guard: &dialguard.Guard{TestExempt: loopback},
 		// The tests' remotes are local paths.
 		AllowLocal: true,
 		Now:        func() time.Time { return time.Unix(1800000000, 0) },
 	}
+	f.runner.SandboxRoot = p.Work
+	f.runner.Sandbox = realSandbox(t)
 	return f
 }
 
@@ -124,7 +162,7 @@ func run(t *testing.T, name string, args ...string) string {
 func (f *fixture) request(sign bool, pairs []wire.Pair) *wire.StartRequest {
 	f.t.Helper()
 	spec := &wire.PushSpec{
-		Repo:       wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work", Cache: "app-key"},
+		Repo:       wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work"},
 		URL:        f.pod.Remote,
 		Branch:     f.pod.Branch,
 		Credential: "*",
@@ -138,7 +176,7 @@ func (f *fixture) request(sign bool, pairs []wire.Pair) *wire.StartRequest {
 	if msg := f.runner.Check(req); msg != "" {
 		f.t.Fatal(msg)
 	}
-	pin, err := Pin(f.runner.WorkRoot, spec.Repo, spec.Branch)
+	pin, err := f.runner.PinFromSandbox(context.Background(), spec.Repo, spec.Branch)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -621,5 +659,24 @@ func TestTheNewCommitsCountGivesRevListNoOptionOnStdin(t *testing.T) {
 		if strings.HasPrefix(line, "-") {
 			t.Fatalf("an option on stdin: %q", line)
 		}
+	}
+}
+
+// The sync bundle is bounded (Runner.MaxSyncBundle): it rides the push's answer. A signed push
+// whose bundle is above the bound is `rejected` before anything is pushed, and the reason says
+// what the Agent can do.
+func TestASyncBundleAboveTheBoundIsRejectedAndNothingIsPushed(t *testing.T) {
+	f := newFixture(t, "ssh")
+	f.runner.MaxSyncBundle = 64
+	f.pod.Commit("one", map[string]string{"a.txt": "a\n"})
+	f.pod.Commit("two", map[string]string{"b.txt": "b\n"})
+	before := remoteRef(f)
+	out := f.push(true, nil)
+	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "sign" ||
+		!strings.Contains(out.Reason, "more than the 64 bytes") || !strings.Contains(out.Reason, "fewer commits") {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if out.Push.Bundle != "" || remoteRef(f) != before {
+		t.Fatal("a bundle was answered, or the branch moved")
 	}
 }

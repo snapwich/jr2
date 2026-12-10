@@ -17,10 +17,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { cut, type CutAnswer, type CutRequest } from "../src/cut.ts";
-import { landedFolder } from "../src/handoff-land-main.ts";
+import { type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { cut } from "./support/steps.ts";
+import { landedFolder } from "../src/handoff-form.ts";
+import { fakeFetches } from "./support/fetches.ts";
 
-const LOCK = ["flock", "-x", "0"];
 const run = (cwd: string, ...args: string[]): string =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], {
     cwd,
@@ -57,12 +58,7 @@ function world(t: TestContext) {
   const clone = join(workRoot, "app", "default");
   mkdirSync(join(workRoot, "app"), { recursive: true });
   execFileSync("git", ["clone", "-q", "--shared", remote, clone]);
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const jr2Lfs = join(bin, "jr2-lfs");
-  writeFileSync(jr2Lfs, `#!/bin/sh\necho '{"pointers":0,"asked":0,"missing":[]}'\n`);
-  chmodSync(jr2Lfs, 0o755);
-  const paths = { workRoot, lock: LOCK, gitLfs: "/nonexistent/git-lfs", jr2Lfs };
+  const paths = { workRoot, gitLfs: "/nonexistent/git-lfs", fetches: fakeFetches().read };
   const path = (name: string) => join(workRoot, "app", name);
   /** A bundle of the parent's `refs` (default: head as the bundle step names it), not the remote's. */
   const bundleOf = (refs: string[] = [], not = ["origin/main"]): Buffer => {

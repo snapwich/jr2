@@ -1,12 +1,13 @@
 // The image build seam (ADR-0019/0038): `jr2 up` builds EVERY image it deploys. There are two
 // kinds — the Instance's Sandbox Images (the `file:` docker contexts its Machines carry,
-// ADR-0037/0049), and — only when the CLI is running out of a kit CHECKOUT — the Kit images: the
-// Harness, the operator and the Orchestrator (ADR-0069). An Instance produces no image of its own:
-// its Workflows ride the Assembly `jr2 up` publishes (assembly.ts). Installed from npm the kit
-// sources do not resolve, so a real instance takes the published-`<kitversion>` path and never
-// needs docker for them. The checkout IS the signal: no flag, no config key, no env. One image is
-// deployed and never built, in either world: the Custodian's, upstream Envoy pinned by digest
-// (ADR-0038, ADR-0059).
+// ADR-0037/0049), and — only when the CLI is running out of a kit CHECKOUT — the Kit images
+// (`KIT_IMAGES`): the Orchestrator (ADR-0069), the operator, the three containers of a Custodian
+// (`harness`, `proxy`, `effector`, ADR-0005), the guest agent's files (`guest`), the stock Sandbox
+// Image (`sandbox`), the Instance's Repo cache (`repo-cache`) and the Docker daemon (`dockerd`). An
+// Instance produces no image of its own: its Workflows ride the Assembly `jr2 up` publishes
+// (assembly.ts). Installed from npm the kit sources do not resolve, so a real instance takes the
+// published-`<kitversion>` path and never needs docker for them. The checkout IS the signal: no
+// flag, no config key, no env.
 //
 // Every tag is a content address of its own inputs. That is what makes `imagePullPolicy:
 // IfNotPresent` correct rather than lucky (a unique tag per content means "present" implies
@@ -14,10 +15,10 @@
 // check in `verifyRunningImage` sound for every layer.
 //
 // A Sandbox Image is ONE `docker build` of the user's own Dockerfile straight to its content tag
-// (ADR-0037): no kit-owned second stage, no intermediate tag, and the resolved harness ref is NOT
-// one of its hash inputs. The Harness arrives at POD time instead — every Sandbox mounts the kit's
-// harness image as an `image` volume at `/opt/jr2` — so the runtime's version rides the volume, a kit
-// edit re-images future pods without moving one Sandbox Image tag, and an image the user merely
+// (ADR-0037): no kit-owned second stage, no intermediate tag, and no Kit ref is one of its hash
+// inputs. jr2's files arrive at POD time instead — an init container of the `guest` image copies
+// the guest agent into the pod's `/opt/jr2` — so the guest agent's version rides the Kit image, a
+// kit edit re-images future pods without moving one Sandbox Image tag, and an image the user merely
 // BROUGHT (a registry ref) is possible at all. Refs are deployed-never-built: nothing in this file
 // ever sees one.
 //
@@ -32,12 +33,13 @@
 // `BuildPort` is what the converge logic drives (tests fake it); `pnpmDockerBuild` is the real one:
 // pnpm + docker + kind + crictl subprocesses.
 
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { contentHash, isMountFolder, KIT_VERSION } from "@jr2/orchestrator/internal";
+import { contentHash, KIT_VERSION } from "@jr2/orchestrator/internal";
 import { LABEL_INSTANCE } from "./deploy.ts";
 
 const exec = promisify(execFile);
@@ -86,21 +88,6 @@ export type BuildPort = {
    * platform, from the registry, and the lines of all of them are given, as {@link imageUser} reads
    * the USER. The converge reads it for {@link gitConfigWarnings}. */
   imageEnv(image: string, platforms: readonly string[]): Promise<string[]>;
-  /** What a Sandbox Effector's image holds for a push (ADR-0068): which of `paths` it has,
-   * links followed, and its `/etc/passwd` (`""` when it has none). Read off a container created and
-   * never started, so nothing of the image runs. A multi-platform build is read for its first
-   * platform: the files a push needs do not differ by architecture. */
-  imageFiles(image: string, platforms: readonly string[], paths: readonly string[]): Promise<ImageFiles>;
-  /**
-   * The image user's context folder (ADR-0062): `<home>/.pi/agent`, where `<home>` is the image's
-   * `HOME`, or the home of `user` in its `/etc/passwd`. The folder is `dir` only when each folder
-   * of that path is a real folder, no link, because the Sandbox pod mounts that path of the image
-   * again, read-only, and a path the image lacks stops the container. Else `none` says why. An
-   * image with no `USER` (`user` is `""`) has none: ADR-0037's fallback home is an emptyDir. Read
-   * off a container created and never started; a multi-platform build is read for its first
-   * platform, from the registry, as {@link imageFiles} reads it.
-   */
-  imageUserContext(image: string, platforms: readonly string[], user: string): Promise<UserContextFact>;
 
   /** What this host can build for: its own platform, plus every foreign one binfmt emulation
    * registers (`docker buildx inspect`'s `Platforms:` line). The converge's binfmt preflight
@@ -188,7 +175,7 @@ export const LABEL_IMAGE_KIND = "jr2.dev/kind";
  * per-Instance image retired with ADR-0069: an Instance publishes an Assembly instead. */
 export type ImageKind = "sandbox" | "kit";
 
-/** The kit's own images (Harness, operator, Orchestrator). No instance label: every instance on the
+/** The kit's own images (`KIT_IMAGES`). No instance label: every instance on the
  * cluster shares one copy, and "kit images are never swept" is not a rule any more — a kit ref is
  * kept because some instance's map or pod names it, and collects with everything else when the
  * last instance leaves (ADR-0039). */
@@ -320,9 +307,31 @@ export async function assertEmulation(port: BuildPort, platforms: readonly strin
 
 // --- the kit images (ADR-0038) --------------------------------------------------------------
 
-/** The images the KIT owns and builds. An Instance deploys them but never authors them. The
- * Orchestrator joined them in ADR-0069: an Instance publishes an Assembly, and builds no image. */
-export type KitImageName = "harness" | "operator" | "orchestrator" | "dockerd";
+/** The images the KIT owns and builds (ADR-0038): an Instance deploys them but never authors them.
+ * Each is named by the container or the role it serves:
+ *
+ *   orchestrator  the Orchestrator (ADR-0069)
+ *   operator      the operator, which composes each pair from a Workspace object (ADR-0001)
+ *   harness       the container `harness` of a Custodian: Node and the Harness (ADR-0005)
+ *   proxy         the container `proxy` of a Custodian: `jr2-proxy` alone (ADR-0059, ADR-0084)
+ *   effector      the container `effector` of a Custodian: the Effector, git, ssh, gpg
+ *                 (ADR-0068)
+ *   guest         what a Sandbox's init container copies into `/opt/jr2`: the guest agent and its
+ *                 files (ADR-0037)
+ *   sandbox       the kit's stock Sandbox Image, with no program of jr2's (ADR-0037)
+ *   repo-cache    the Instance's cache of its Repos, `/manager instance-cache` (ADR-0051, ADR-0053)
+ *   dockerd       the Docker daemon of a Sandbox with Docker access (ADR-0085)
+ */
+export type KitImageName =
+  | "orchestrator"
+  | "operator"
+  | "harness"
+  | "proxy"
+  | "effector"
+  | "guest"
+  | "sandbox"
+  | "repo-cache"
+  | "dockerd";
 export type KitImageRefs = Record<KitImageName, string>;
 
 type KitImage = {
@@ -340,53 +349,23 @@ type KitImage = {
   /** What the walk skips — only entries this image's OWN `.dockerignore` really drops (see the
    * `KIT_*_EXCLUDE` sets above): context-invisible, so skipping them cannot under-hash. */
   exclude: Set<string>;
+  /** The image builds from the Go module `effector/`, and its address covers the whole module
+   * ({@link EFFECTOR_MODULE}), walked with its own exclusions. */
+  goModule?: true;
 };
 
+/** The Go module of jr2's own programs, hashed whole for each image that builds from it (ADR-0038:
+ * over-hash deliberately). A hand-picked list of its folders moves no tag when a Dockerfile gains a
+ * `COPY effector/...`, or when a program starts to import a package of `internal/`. */
+export const EFFECTOR_MODULE = "effector";
+/** For the walk of `effector/`, apart from the image's other sources: what the kit root's
+ * `.dockerignore` drops there, `effector/bin` (the linter and the local build), and the package dirs
+ * that it drops at any depth. No package of the module is named `bin`. It is a set of its own because
+ * the walk drops a name at any depth: `bin` in the set of the harness image would also drop
+ * `packages/harness/bin`, which is context content. */
+const KIT_EFFECTOR_EXCLUDE = new Set([...KIT_PACKAGE_EXCLUDE, "bin"]);
+
 export const KIT_IMAGES: Record<KitImageName, KitImage> = {
-  harness: {
-    repo: "jr2-harness",
-    dockerfile: "deploy/harness/Dockerfile",
-    context: ".",
-    // The whole `deploy/harness/` directory, not just its Dockerfile: the image also compiles
-    // `work-acl.c`, the static program the attach runs in every Sandbox (ADR-0005/0037). Naming the
-    // files by hand is the desynchronization this over-hash rule exists to delete — a work-acl edit
-    // would move no tag, and `jr2 up` would report convergence onto pods mounting the previous
-    // runtime. The directory covers whatever the next `COPY` adds.
-    //
-    // And the ONE thing this image builds from outside those two trees: `jr2-upload-pack`, the
-    // program behind `origin`'s fetch url in every Sandbox, and `jr2-lfs`, the LFS transfer agent
-    // and the attach's and the cut's ask for large files (ADR-0053). Their source lives in the
-    // operator's Go module, because the ask and the cache agent that answers it are one decision —
-    // so the harness image's address has to cover it, or an edit to a program would move no tag
-    // and `jr2 up` would report convergence onto pods running the previous one. Their packages and
-    // not the whole module: the rest of `operator/` addresses the operator image, and the programs
-    // import the standard library alone — which the Dockerfile's builder stage enforces by
-    // copying no more than this and downloading nothing.
-    //
-    // And the Effector (ADR-0068), on /opt/jr2 beside it: its own Go module, again exactly what the
-    // Dockerfile's stage copies — never `effector/bin`, the linter and the local build.
-    sources: [
-      "packages/harness",
-      "deploy/harness",
-      "operator/go.mod",
-      "operator/go.sum",
-      "operator/cmd/jr2-upload-pack",
-      "operator/internal/uploadpack",
-      "operator/cmd/jr2-lfs",
-      "operator/internal/lfstransfer",
-      "effector/go.mod",
-      "effector/cmd",
-      "effector/internal",
-    ],
-    exclude: KIT_PACKAGE_EXCLUDE,
-  },
-  operator: {
-    repo: "jr2-operator",
-    dockerfile: "operator/Dockerfile",
-    context: "operator",
-    sources: ["operator"],
-    exclude: KIT_OPERATOR_EXCLUDE,
-  },
   orchestrator: {
     repo: "jr2-orchestrator",
     dockerfile: "deploy/orchestrator/Dockerfile",
@@ -401,16 +380,106 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     sources: ["packages/orchestrator", "packages/agent-protocol", "deploy/orchestrator"],
     exclude: KIT_ORCHESTRATOR_EXCLUDE,
   },
-  // The Docker daemon of a Sandbox with Docker access (ADR-0085): Docker's rootless image at jr2's
-  // pin, and jr2's start. Built and delivered only by a converge that has such a Workspace.
+  operator: {
+    repo: "jr2-operator",
+    dockerfile: "operator/Dockerfile",
+    context: "operator",
+    sources: ["operator"],
+    exclude: KIT_OPERATOR_EXCLUDE,
+  },
+  // The Harness of a Custodian (ADR-0005): its package, its Dockerfile's folder, and jr2-probe,
+  // its exec probe (ADR-0063). Nothing of a Sandbox: the guest agent's files are the `guest` image's.
+  harness: {
+    repo: "jr2-harness",
+    dockerfile: "deploy/harness/Dockerfile",
+    context: ".",
+    sources: ["packages/harness", "deploy/harness"],
+    exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
+  },
+  // `proxy` (ADR-0059, ADR-0084): jr2-proxy, which links the dial guard and package proxy.
+  proxy: {
+    repo: "jr2-proxy",
+    dockerfile: "deploy/proxy/Dockerfile",
+    context: ".",
+    sources: ["deploy/proxy"],
+    exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
+  },
+  // The Effector of a Custodian (ADR-0068), with jr2-probe.
+  effector: {
+    repo: "jr2-effector",
+    dockerfile: "deploy/effector/Dockerfile",
+    context: ".",
+    sources: ["deploy/effector"],
+    exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
+  },
+  // The guest agent and what jr2 brings beside it into `/opt/jr2` (ADR-0037): jr2-guest, jr2-probe,
+  // jr2-install, and the folder that holds the Dockerfile and jr2's git config.
+  guest: {
+    repo: "jr2-guest",
+    dockerfile: "deploy/guest/Dockerfile",
+    context: ".",
+    sources: ["deploy/guest"],
+    exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
+  },
+  // The stock Sandbox Image (ADR-0037): its own folder is its context, as a built Sandbox Image's is.
+  sandbox: {
+    repo: "jr2-sandbox",
+    dockerfile: "deploy/sandbox/Dockerfile",
+    context: "deploy/sandbox",
+    sources: ["deploy/sandbox"],
+    exclude: new Set(),
+  },
+  // The Instance's cache of its Repos (ADR-0051): the operator's binary, built from `operator/` as
+  // the operator image is, so `operator/.dockerignore` governs its context too.
+  "repo-cache": {
+    repo: "jr2-repo-cache",
+    dockerfile: "deploy/repo-cache/Dockerfile",
+    context: "operator",
+    sources: ["operator", "deploy/repo-cache"],
+    exclude: KIT_OPERATOR_EXCLUDE,
+  },
+  // The Docker daemon of a Sandbox with Docker access (ADR-0085): Docker's image at jr2's pin, jr2's
+  // start, and jr2-probe. Built and delivered only by a converge that has such a Workspace.
   dockerd: {
     repo: "jr2-dockerd",
     dockerfile: "deploy/dockerd/Dockerfile",
-    context: "deploy/dockerd",
+    context: ".",
     sources: ["deploy/dockerd"],
-    exclude: new Set(),
+    exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
   },
 };
+
+/**
+ * The commands that the converged ConfigMap names for the Kit images of a pair (ADR-0001): what the
+ * operator runs as a probe of each container, and as the init container of a Sandbox. They are facts
+ * of the images, so they live beside the images' definitions; `jr2 up` writes them into the
+ * ConfigMap (`kit.<name>.probe`, `kit.guest.install`), and the operator never invents one.
+ *
+ *   harness   jr2-probe asks the Harness's `GET /keys` on port 8080 (custodian-wire.ts): the one
+ *             listener of the Harness that serves before the guest agent connects. Its `/healthz`
+ *             says 503 until the guest agent connects, and the operator makes the Sandbox, and so
+ *             the guest agent, only after the Custodian pod is Ready (ADR-0058). A probe of
+ *             `/healthz` would hold the pod not Ready for ever.
+ *   proxy     the program itself: `jr2-proxy healthcheck` asks the health listener of its config
+ *   guest     the init container runs `/jr2-install`, and the operator adds the volume's path; the
+ *             `sandbox` container's probe is jr2-probe's guest mode, which reads the pod's socket
+ *             tables for the guest agent's connections (ADR-0063)
+ *   dockerd   jr2-probe asks the daemon's `/_ping` on its socket (ADR-0085)
+ *   effector  jr2-probe asks the Effector's `/healthz` on its loopback, port 8083 (ADR-0063)
+ */
+export const KIT_COMMANDS = {
+  harness: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8080/keys"] },
+  proxy: { probe: ["/jr2-proxy", "healthcheck"] },
+  // The Effector's health port, 8083 on its loopback (effector/cmd/effector, ADR-0063).
+  effector: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8083/healthz"] },
+  guest: { install: ["/jr2-install"], probe: ["/opt/jr2/bin/jr2-probe", "guest"] },
+  dockerd: { probe: ["/usr/local/bin/jr2-probe", "unix", "/var/run/docker.sock", "/_ping"] },
+} as const satisfies Partial<Record<KitImageName, { probe: readonly string[]; install?: readonly string[] }>>;
 
 /**
  * Where the published Kit images live (ADR-0044). A bare `jr2-harness:<kitversion>` resolves against
@@ -437,12 +506,11 @@ export const KIT_IMAGE_HOME = "ghcr.io/snapwich";
  */
 export function publishedKitRefs(kitRegistry?: string): KitImageRefs {
   const home = kitRegistry ?? KIT_IMAGE_HOME;
-  return {
-    harness: `${home}/jr2-harness:${KIT_VERSION}`,
-    operator: `${home}/jr2-operator:${KIT_VERSION}`,
-    orchestrator: `${home}/jr2-orchestrator:${KIT_VERSION}`,
-    dockerd: `${home}/jr2-dockerd:${KIT_VERSION}`,
-  };
+  const refs = {} as KitImageRefs;
+  for (const name of Object.keys(KIT_IMAGES) as KitImageName[]) {
+    refs[name] = `${home}/${KIT_IMAGES[name].repo}:${KIT_VERSION}`;
+  }
+  return refs;
 }
 
 /**
@@ -484,10 +552,10 @@ async function isKitRoot(dir: string): Promise<boolean> {
 
 /** Address each kit image by its own sources and the platform set it is built for:
  * `[<registry>/]jr2-<x>:<hash>-<arch>` (ADR-0038/0045). A `packages/harness` edit moves the harness
- * ref with no bookkeeping — and NO Sandbox Image ref with it: the runtime arrives on the pod's
- * `/opt/jr2` volume, so future pods take the new one and every user image keeps its tag, its layers,
- * and its delivery (ADR-0037). The registry prefix rides here because a built kit image is delivered
- * down the same transport branch as everything else. */
+ * ref with no bookkeeping — and NO Sandbox Image ref with it: the guest agent arrives on the pod's
+ * `/opt/jr2` volume from the `guest` image, so future pods take the new one and every user image
+ * keeps its tag, its layers, and its delivery (ADR-0037). The registry prefix rides here because a
+ * built kit image is delivered down the same transport branch as everything else. */
 export async function kitImageRefs(
   kitRoot: string,
   opts: { platforms: readonly string[]; registry?: string },
@@ -496,11 +564,15 @@ export async function kitImageRefs(
   const suffix = platformSuffix(opts.platforms);
   for (const name of Object.keys(KIT_IMAGES) as KitImageName[]) {
     const image = KIT_IMAGES[name];
-    const hash = await contentHash(
+    let hash = await contentHash(
       image.sources.map((s) => join(kitRoot, s)),
       `kit:${image.repo}`,
       image.exclude,
     );
+    if (image.goModule) {
+      const module = await contentHash([join(kitRoot, EFFECTOR_MODULE)], `kit:${image.repo}:go`, KIT_EFFECTOR_EXCLUDE);
+      hash = createHash("sha256").update(`${hash}\n${module}\n`).digest("hex").slice(0, 12);
+    }
     refs[name] = `${opts.registry ? `${opts.registry}/` : ""}${image.repo}:${hash}${suffix}`;
   }
   return refs;
@@ -1113,136 +1185,6 @@ async function pnpmWorkspaceRoot(dir: string): Promise<string | undefined> {
 
 const BIG = { maxBuffer: 64 * 1024 * 1024 };
 
-/** What {@link BuildPort.imageFiles} reads off an image. */
-export type ImageFiles = { present: string[]; passwd: string };
-
-/** What {@link BuildPort.imageUserContext} finds: the image user's context folder, or why none. */
-export type UserContextFact = { dir: string } | { none: string };
-
-/** The folder of pi's user context in a home (pi's `agentDir`). */
-export const USER_CONTEXT_SUBDIR = ".pi/agent";
-
-/**
- * The home of the image's `user` (a name or a uid, with an optional `:group`): the image's own
- * `HOME`, when its `ENV` sets one, else the user's entry in its `/etc/passwd`. `undefined` when
- * neither says, or the home is not an absolute path.
- */
-export function imageHome(user: string, env: readonly string[], passwd: string): string | undefined {
-  const set = [...env]
-    .reverse()
-    .find((e) => e.startsWith("HOME="))
-    ?.slice("HOME=".length);
-  const name = user.split(":")[0]!;
-  const entry = passwd
-    .split("\n")
-    .map((line) => line.split(":"))
-    .find((f) => f.length >= 7 && (f[0] === name || f[2] === name));
-  const home = set !== undefined && set !== "" ? set : entry?.[5];
-  if (home === undefined || !home.startsWith("/")) return undefined;
-  return home.replace(/\/+$/, "") || "/";
-}
-
-/**
- * The image user's context folder by the image's `USER`, `ENV` and `/etc/passwd` (ADR-0062), or why
- * it has none, before any folder in the image is read. The folder is one that the Orchestrator
- * mounts ({@link isMountFolder}): a home with an empty, `.` or `..` part (`HOME=/home//u`) gives none,
- * because the Orchestrator refuses the whole image map for one such folder.
- */
-export function userContextPath(user: string, env: readonly string[], passwd: string): UserContextFact {
-  // ADR-0037's fallback seat runs with HOME=/home/jr2 on an emptyDir: the image has nothing there.
-  if (user === "") return { none: "no USER, so the home is jr2's emptyDir" };
-  const home = imageHome(user, env, passwd);
-  if (home === undefined) return { none: `no home for USER ${user} (no HOME, and no entry in /etc/passwd)` };
-  const dir = home === "/" ? `/${USER_CONTEXT_SUBDIR}` : `${home}/${USER_CONTEXT_SUBDIR}`;
-  if (!isMountFolder(dir))
-    return { none: `the home ${home} has an empty, . or .. part, and a mount needs a plain path` };
-  return { dir };
-}
-
-/**
- * The image user's context folder `dir` when each folder of its path, from `/`, is a real folder in
- * the image (`typeOf`: the type of a path there, `undefined` when it is not there). A link anywhere
- * on the path, `~/.pi` among them, gives none, and says which: the mount's `subPath` must be a real
- * folder, and the kubelet would follow a link out of the image's folder.
- */
-export async function userContextFolders(
-  dir: string,
-  typeOf: (path: string) => Promise<"dir" | "link" | "file" | undefined>,
-): Promise<UserContextFact> {
-  for (const folder of foldersTo(dir)) {
-    const type = await typeOf(folder);
-    if (type === undefined) return { none: `the image has no ${dir}` };
-    if (type === "link") return { none: `${folder} is a link, and the mount needs a real folder` };
-    if (type !== "dir") return { none: `${folder} is not a folder` };
-  }
-  return { dir };
-}
-
-/** Each folder from `/` to `dir`, `/` left out: `/home/u/.pi/agent` → `/home`, `/home/u`, … */
-export function foldersTo(dir: string): string[] {
-  const parts = dir.split("/").filter(Boolean);
-  return parts.map((_, i) => `/${parts.slice(0, i + 1).join("/")}`);
-}
-
-/**
- * The type of the first entry of a tar stream (`docker cp <container>:<path> -` puts the path
- * itself first): `"dir"`, `"link"` (a symbolic or hard link), `"file"`, or `undefined` when the
- * bytes hold no whole header yet. A pax or GNU header before it is passed over.
- */
-export function firstTarEntry(tar: Buffer): "dir" | "link" | "file" | undefined {
-  let at = 0;
-  for (;;) {
-    if (tar.length < at + 512) return undefined;
-    const flag = String.fromCharCode(tar[at + 156]!);
-    if (!"xgLK".includes(flag)) {
-      if (flag === "5") return "dir";
-      if (flag === "1" || flag === "2") return "link";
-      return "file";
-    }
-    const size = parseInt(
-      tar
-        .subarray(at + 124, at + 136)
-        .toString("latin1")
-        .replace(/\0.*$/s, "")
-        .trim() || "0",
-      8,
-    );
-    at += 512 + Math.ceil((Number.isFinite(size) ? size : 0) / 512) * 512;
-  }
-}
-
-/** The type of `path` in `container`, by the first header of `docker cp`'s tar: `undefined` when
- * the path is not there. The copy stops at that header, so a large folder is not read. */
-function pathType(container: string, path: string): Promise<"dir" | "link" | "file" | undefined> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("docker", ["cp", `${container}:${path}`, "-"], { stdio: ["ignore", "pipe", "pipe"] });
-    let out = Buffer.alloc(0);
-    let err = "";
-    let found: "dir" | "link" | "file" | undefined;
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (found !== undefined) return;
-      out = Buffer.concat([out, chunk]);
-      found = firstTarEntry(out);
-      if (found !== undefined) child.kill();
-    });
-    child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString("utf8")));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (found !== undefined) return resolve(found);
-      if (/could not find the file|no such file or directory/i.test(err)) return resolve(undefined);
-      reject(new Error(`docker cp ${path}: ${err.trim() || `exit ${code}`}`));
-    });
-  });
-}
-
-/** The one file a `docker cp … -` tar stream carries, as text: a 512-byte header whose size field
- * (octal, at offset 124) says how long the content after it is. */
-export function tarFileText(tar: Buffer): string {
-  if (tar.length < 512) return "";
-  const size = parseInt(tar.subarray(124, 136).toString("latin1").replace(/\0.*$/s, "").trim() || "0", 8);
-  return tar.subarray(512, 512 + (Number.isFinite(size) ? size : 0)).toString("utf8");
-}
-
 /** The real build port: pnpm + docker + kind + crictl subprocesses. */
 export const pnpmDockerBuild: BuildPort = {
   bundle: (instanceDir, outDir) => bundleInstance(instanceDir, outDir),
@@ -1274,64 +1216,6 @@ export const pnpmDockerBuild: BuildPort = {
     if (dockerfile) args.push("-f", dockerfile);
     args.push(context);
     await exec("docker", args, BIG);
-  },
-
-  async imageFiles(image, platforms, paths) {
-    const platform = platforms.length > 1 ? ["--platform", platforms[0]!] : [];
-    // `--entrypoint` names nothing that must exist: the container is created, read and removed,
-    // never started.
-    const { stdout } = await exec("docker", ["create", ...platform, "--entrypoint", "/jr2-not-run", image], BIG);
-    const container = stdout.trim();
-    try {
-      const present: string[] = [];
-      for (const path of paths) {
-        const found = await exec("docker", ["cp", "-L", `${container}:${path}`, "-"], {
-          ...BIG,
-          encoding: "buffer",
-        }).then(
-          () => true,
-          () => false,
-        );
-        if (found) present.push(path);
-      }
-      const passwd = await exec("docker", ["cp", "-L", `${container}:/etc/passwd`, "-"], {
-        ...BIG,
-        encoding: "buffer",
-      }).then(
-        ({ stdout: tar }) => tarFileText(tar as Buffer),
-        () => "",
-      );
-      return { present, passwd };
-    } finally {
-      await exec("docker", ["rm", "-f", container]).catch(() => undefined);
-    }
-  },
-
-  async imageUserContext(image, platforms, user) {
-    if (user === "") return userContextPath(user, [], "");
-    const platform = platforms.length > 1 ? ["--platform", platforms[0]!] : [];
-    const { stdout } = await exec("docker", ["create", ...platform, "--entrypoint", "/jr2-not-run", image], BIG);
-    const container = stdout.trim();
-    try {
-      const { stdout: envJson } = await exec(
-        "docker",
-        ["container", "inspect", "--format", "{{json .Config.Env}}", container],
-        BIG,
-      );
-      const env = (JSON.parse(envJson) as string[] | null) ?? [];
-      const passwd = await exec("docker", ["cp", "-L", `${container}:/etc/passwd`, "-"], {
-        ...BIG,
-        encoding: "buffer",
-      }).then(
-        ({ stdout: tar }) => tarFileText(tar as Buffer),
-        () => "",
-      );
-      const path = userContextPath(user, env, passwd);
-      if ("none" in path) return path;
-      return await userContextFolders(path.dir, (folder) => pathType(container, folder));
-    } finally {
-      await exec("docker", ["rm", "-f", container]).catch(() => undefined);
-    }
   },
 
   async imageUser(image, platforms) {

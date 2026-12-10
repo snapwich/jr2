@@ -68,13 +68,15 @@ step spawns the real `jr2` binary against a real orchestrator process served per
 criterion; `Scenario` = isolation unit (own temp instance + orchestrator, torn down in `After`), so `--parallel` is
 safe. Run with `pnpm --filter @jr2/e2e test:e2e`; its `test` script runs only `test:unit` (the socket-free tests of
 `features/lib`), so the unit gate stays fast. Zero-build: Node 24 strips `.ts` step defs (no ts-node). **`@kind`
-(opt-in, needs docker + kind + go, and KVM on the host: its Sandboxes run on Kata, ADR-0085):** the data-plane tier —
-real Sandboxes for `workspace()` flows (ADR-0012), running the **stock** Harness against a host-side scripted model
-provider, so only the LLM is faked (ADR-0038). Excluded from the default profile, so the everyday suite needs no infra.
-Bring-up builds nothing: `jr2 up` from this checkout builds and loads every image it deploys, and converges the operator
-(the Repo kind and the cache agent) in-cluster (the tier's config never sets `operator.manage: false`) and the pinned
-agent-sandbox, which makes each Sandbox's pod from the template that the Orchestrator writes (ADR-0001), so it is
-exactly two commands — `just e2e-kind-up`, then `just e2e-kind`. Its `@kvm` Rules need a kernel of its own;
+(opt-in, needs docker + kind + go + the cilium CLI, and KVM on the host: its Sandboxes run on Kata, ADR-0085):** the
+data-plane tier — real Sandboxes for `workspace()` flows (ADR-0012), running the **stock** Harness against a host-side
+scripted model provider, so only the LLM is faked (ADR-0038). Excluded from the default profile, so the everyday suite
+needs no infra. Bring-up builds nothing: `jr2 up` from this checkout builds and loads every image it deploys, and
+converges the operator in-cluster (the tier's config never sets `operator.manage: false`) and the pinned agent-sandbox,
+which makes each Sandbox's pod from the template that the Orchestrator writes (ADR-0001), so it is exactly two commands
+— `just e2e-kind-up`, then `just e2e-kind`. The cluster's CNI is Cilium at the justfile's `cilium_version`, which
+`just e2e-kind-up` installs: kindnet does not hold the Fence, and `jr2 up` refuses it (ADR-0084). The recipe stops, and
+changes nothing, on a cluster that runs kindnet: delete it and make it again. Its `@kvm` Rules need a kernel of its own;
 `just e2e-kind-nokvm-up`, then `just e2e-kind-nokvm`, run the tier on a node with no KVM (the `kind-nokvm` profile: the
 `@nokvm` Rules, not the `@kvm` ones). The `@docker` Rules (Docker access, ADR-0085) converge a second Instance,
 `features/docker-instance`; a converge sweeps the node's images that no live root names, so `just e2e-kind` runs them
@@ -95,15 +97,12 @@ the same per-scenario orchestrator; no docker, except the login scenario, also t
 container (ADR-0010 as amended, ADR-0032). The `console` profile runs it; on a host with no docker, add
 `--tags "@console and not @dex"`. Excluded from the default e2e profile; store logic stays unit-tested in
 `console-store.test.ts`. **Harness conformance (ADR-0027; in `@jr2/harness`, no infra):** the claims the socket-free
-tests cannot see, driven through the real turn loop — pi at the exact pin, the Menu over a real socket to the
-Custodian's address, a scripted provider that chooses each turn's shape. Not a separate tier: it runs in the default
-`test` gate as part of `pnpm -r test`. `@jr2/harness` owns the pi pin; conformance is the canary for pi bumps (a minor
-can break), and since ADR-0038 `@kind` is a **second** canary — it drives the same turn loop in a real pod — so **run
-both before bumping pi** — and the `@model` tier below, the third canary. **`@model` (ADR-0066; opt-in):** a REAL model
-behind each scenario's Custodian — see [Model-tier testing](#model-tier-testing-adr-0066) below. **Custodian suite
-(ADR-0059; opt-in, needs docker):** the Custodian's claims against the pinned Envoy image itself — the swap, the strip,
-the refusals, the dial guard, SSE, abort, and the Anthropic SDK with no proxy setting — `just custodian-test`; not in
-`pnpm -r test`. Run it before moving the Envoy pin.
+tests cannot see, driven through the real turn loop — pi at the exact pin, the Menu over mutual TLS from a fake
+Orchestrator's listener for Harnesses, a scripted provider that chooses each turn's shape. Not a separate tier: it runs
+in the default `test` gate as part of `pnpm -r test`. `@jr2/harness` owns the pi pin; conformance is the canary for pi
+bumps (a minor can break), and since ADR-0038 `@kind` is a **second** canary — it drives the same turn loop in a real
+pod — so **run both before bumping pi** — and the `@model` tier below, the third canary. **`@model` (ADR-0066;
+opt-in):** a REAL model behind each scenario's Custodian — see [Model-tier testing](#model-tier-testing-adr-0066) below.
 
 ## Model-tier testing (ADR-0066)
 
@@ -152,20 +151,20 @@ has Kata), the mode and step-boundary claims (`mode-follow`, `mode-refusal`, `mo
 held-answer claims (`chain-answer`, `cut-pick`), the command-Effect claims (`answered`, `allowed-after-route`,
 `unknown-outcome`), the push claim (`continue-after-signed-push`: the push after a signed push publishes), and the Chart
 claim (`chart-refusal`: after the door refuses a planner's Chart, its next Chart admits; its floor of 7 of 10 was set
-ahead of a measured run, and its measured rate is about 0.69, so a run below the floor is expected about two times in
-five and is not by itself a regression, ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message
-in an open Turn is followed; `peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP
-claim (`mcp-then-pick`: an Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are
-THE RUN — `ticket`: planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the
-named commit, tree clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier
-is about 27 minutes on the home lab (one run, 2026-10-25; about 70 one scenario at a time), about 32 there with each
-Sandbox on Kata (one run, 2026-11-29), and about 11 on Haiku 5.5. The scenarios run the profile's `workers` at once (the
-recipe passes it as `--parallel`), in file order, so `model.feature` lists its longest Rules first; `chart-refusal` is
-the longest, about 21 minutes. Each claim keeps the profile's `parallel` trials in flight, so `workers` × `parallel`
-runs are in flight. That product must stay within what the endpoint serves (the home-lab vLLM serves 16 streams) and
-what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its
-Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters share). One checkout runs one
-suite at a time: a second suite fails at once, whatever its profile, and two suites at once need two worktrees.
+ahead of a measured run; with the Chart as TOML text, one run read 9 of 10, and one run does not give its rate,
+ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message in an open Turn is followed;
+`peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP claim (`mcp-then-pick`: an
+Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are THE RUN — `ticket`:
+planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the named commit, tree
+clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier is about 28 minutes
+on the home lab, with each Sandbox on Kata (one run, 2026-12-10; about 70 one scenario at a time, 2026-10-25), and about
+11 on Haiku 5.5. The scenarios run the profile's `workers` at once (the recipe passes it as `--parallel`), in file
+order, so `model.feature` lists its long Rules first. Each claim keeps the profile's `parallel` trials in flight, so
+`workers` × `parallel` runs are in flight. That product must stay within what the endpoint serves (the home-lab vLLM
+serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6 GiB per
+Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters
+share). One checkout runs one suite at a time: a second suite fails at once, whatever its profile, and two suites at
+once need two worktrees.
 
 **Reading the result.** Every cell is written to `features/.tmp/model-scorecard.json`, keyed by model id, and printed as
 `scorecard: <model> <cell>: k/N`, with `(u unfinished)` when a trial's run did not finish. A trial passes only when its
@@ -177,18 +176,16 @@ tokens and the cost its trials spent, off their Settlements, and prints
 thresholds, two meanings:
 
 - **A floor** is in the scenario (`at least 9 trials`). Below it the scenario FAILS: a defect in what jr2 shows the
-  model, or in the step (except `chart-refusal`, above: one run below its floor is not by itself a defect, and so one
-  run cannot tell its known regression from noise; a pattern over runs or cells can). Read the failure list — each trial
-  prints its run id and what it observed — and the pod log
-  (`kubectl -n <ns> logs statefulset/jr2-instance-harness -c harness`) before touching a prompt or a floor. Do not raise
-  a floor to pass; do not re-run until it passes.
+  model, or in the step. Read the failure list — each trial prints its run id and what it observed — and the pod log
+  (`kubectl -n <ns> logs statefulset/jr2-instance-custodian -c harness`) before touching a prompt or a floor. Do not
+  raise a floor to pass; do not re-run until it passes.
 - **A baseline** is committed in `features/model-baselines/<id>--<model>.json`. Below it while above the floor, the cell
   is REPORTED (`BELOW baseline`), not failed: drift, a signal to read. A 9/10 that was 10/10 is one trial; a pattern
   across cells is a regression.
 
 Update a baseline by copying the cells from a run you have read, in the same change that explains them. The instrument
-is a model shown to catch the known regressions (today the home-lab vLLM, Qwen3.6-35B-A3B with FP8 weights); another
-model gets its own baseline file and must clear the same floors. It cannot lower them. Haiku 5.5 caught neither known
+is a model shown to catch the known regressions (today the home-lab vLLM, Qwen4-35B-A3B with FP8 weights); another model
+gets its own baseline file and must clear the same floors. It cannot lower them. Haiku 5.5 caught neither known
 regression (ADR-0066), so a Haiku run checks the tier's machinery, not a change to what the model reads.
 
 **Adding a claim.** It qualifies when an ADR states what a correct Agent does differently for it AND a step can observe
@@ -197,8 +194,8 @@ the difference from outside the pod. A workflow in `features/model-instance/work
 claims read the model's first call off the Instance Harness's printed conversation (ADR-0023) — the only place a refused
 pick is visible. Each trial reads only its own run's lines, by the Instance ID on each line, so these trials run
 `parallel` at once, as the Sandbox claims, which read their pods, do. `cut-pick` runs one trial at a time: each trial
-deletes the Instance Harness pod, which would cut every other trial in flight there. `noticed` runs at most two: on a
-loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a Kata
+deletes the Instance Custodian's pod, which would cut every other trial in flight there. `noticed` runs at most two: on
+a loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a Kata
 guest it kills the Agent's server, a kernel kill), which voids the trial. `kernel-noticed` runs at most two: its spike
 fills its Sandbox to the limit too. A trial whose SETUP never happened (the claim measures a later Turn) is `void` and
 replaced, a bounded number of times; it is not a failure of the claim.

@@ -43,8 +43,8 @@ func TestMountOf(t *testing.T) {
 }
 
 func TestGuestLine(t *testing.T) {
-	line := GuestLine(Guest{Kernel: "6.18.56", Seccomp: "2", Landlock: 7, EmptyDirFS: "ext4", EmptyDirSrc: "/dev/sda"})
-	want := `jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","landlock":7,"emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}`
+	line := GuestLine(Guest{Kernel: "6.18.56", Seccomp: "2", EmptyDirFS: "ext4", EmptyDirSrc: "/dev/sda"})
+	want := `jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}`
 	if line != want {
 		t.Fatalf("got %s", line)
 	}

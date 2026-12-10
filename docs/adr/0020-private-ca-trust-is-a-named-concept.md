@@ -4,11 +4,11 @@ Running the jr-parity exercise against a real vLLM (2026-07-19) hit an endpoint 
 whose cert chains to a private CA. The host trusts that CA; pods do not — so every jr2-owned egress point fails the same
 way: the Harness's model calls, and `jr2 up`'s own provider preflight (which checks from a one-shot in-cluster pod, the
 check pod, ADR-0019). The tempting fix was generic `volumes`/`volumeMounts` passthrough on `sandbox` — the CRD already
-carries both, and `harness.env`/`envFrom` set the precedent of corev1 shapes passed through verbatim. But trusting a CA
-is not pod-shaped config: it is an _intent_ ("this instance's egress must trust this CA") that jr2 alone can thread
-through every place it owns an outbound TLS connection — including the check pod, which no instance-authored volume can
-ever reach. A passthrough would also make the one-intent story a three-part incantation (hand-managed ConfigMap +
-mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exists to kill.
+carries both, and `harness.env`/`envFrom` set the precedent of corev1 shapes in the config. But trusting a CA is not
+pod-shaped config: it is an _intent_ ("this instance's egress must trust this CA") that jr2 alone can thread through
+every place it owns an outbound TLS connection — including the check pod, which no instance-authored volume can ever
+reach. A passthrough would also make the one-intent story a three-part incantation (hand-managed ConfigMap + mount +
+`NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exists to kill.
 
 ## Decision
 
@@ -17,28 +17,25 @@ mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exi
 - **Only `jr2 up` reads the file, host-side.** `jr2.config.ts` is evaluated in two worlds — by the CLI on the host and
   by the deployed orchestrator in-cluster — so the config carries a _path_, not file contents: the in-cluster evaluation
   checks presence and never touches the filesystem. `up` fails loudly on an unreadable path.
-- **`up` materializes the `jr2-ca` ConfigMap** beside the harness ConfigMap. It holds `ca.crt` (the `caBundle`) and
-  nothing else, and it exists only while `caBundle` is set: with no `caBundle`, `up` deletes it. Both Harness placements
-  mount its `ca.crt` at `/etc/jr2/ca` on the **Harness container**, and the Instance Effector reads it too (ADR-0068).
-  The Orchestrator puts the mount on the Harness container alone in the Sandbox's pod template, so the User Container
-  (user-owned image — same rule as `harness.env`, ADR-0005/0013) never inherits the trust path.
-- **A pod with an Intercepted host also trusts the CA that the Custodian's leaves for it chain to**
+- **`up` materializes the `jr2-ca` ConfigMap.** It holds the roots and the `caBundle`: "roots" are the Mozilla roots of
+  the Node that runs `jr2 up`. It is applied server-side, so client-side apply's annotation does not limit its size.
+  Each container of a Custodian that opens TLS to the outside mounts it: `proxy` and the Effector verify their upstreams
+  against it, and never against a CA of jr2's
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md),
-  [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). Every Harness pod, a Sandbox or the Instance
-  Harness, has one: the name of jr2's control routes. For a Sandbox, that CA is the Sandbox's own; for the Instance
-  Harness and a check pod, it is the Instance's (ADR-0059). The pod's maker gives it two files of its own, in a trust
-  ConfigMap of the pod and never in `jr2-ca`, beside `ca.crt` in `/etc/jr2/ca`: `extra.crt` (`caBundle` + that CA),
-  which `NODE_EXTRA_CA_CERTS` names; and `bundle.crt` (the roots + both), which `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`
-  and `GIT_SSL_CAINFO` name, because those replace a tool's store. The Custodian verifies an Intercepted host against
-  `upstream.crt` (the roots + `caBundle`, never a CA of jr2's), which is in the Custodian's own ConfigMap — a corporate
-  gateway whose certificate chains to the private CA included. "Roots" are the Mozilla roots of the Node that runs
-  `jr2 up`. Each ConfigMap that carries the roots is applied server-side, so client-side apply's annotation does not
-  limit its size. The control routes are HTTPS at jr2's own name, and the Custodian ends that TLS with the leaf of the
-  pod's slot. From the Custodian, they go to the Orchestrator's Service as plain HTTP, which trusts nothing.
-- **The provider preflight trusts the same bundle the same way** (`NODE_EXTRA_CA_CERTS` on the check pod, from its own
-  copy of `jr2-ca` and, with an Intercepted host, its own `extra.crt`). A preflight that fails where the Harness would
-  succeed — or passes where it would fail — is a broken promise; sharing the mechanism keeps the two verdicts identical.
-  (Node 24's `fetch` honoring `NODE_EXTRA_CA_CERTS` was verified live against the real endpoint before this landed.)
+  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), so a corporate gateway whose
+  certificate chains to the private CA is trusted. The Harness reaches its model through the `proxy` beside it, so the
+  one check is `proxy`'s.
+- **A Sandbox also trusts its own CA, in the system store of each container and in variables** (ADR-0059,
+  [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). `proxy` ends the TLS of each Intercepted host
+  with a leaf of the Sandbox's CA. The init container of a Sandbox writes two files beside the guest agent: `extra.crt`
+  (`caBundle` + that CA), which `NODE_EXTRA_CA_CERTS` names; and `bundle.crt` (the roots + both). Each container mounts
+  a bundle with `caBundle` and that CA on `/etc/ssl/certs`: the container of the Sandbox Image its image's own bundle
+  with `extra.crt` after it, and each other container `bundle.crt`. `SSL_CERT_FILE` and the other variables of ADR-0059
+  name that bundle. The User Container gets no variable of jr2's ([ADR-0005](0005-sandbox-pod-composition.md)). The
+  Instance Custodian has no Sandbox and so no CA.
+- **The provider preflight trusts the same bundle the same way** (the `proxy` of the check pod mounts `jr2-ca`, as each
+  `proxy` does, ADR-0019). A preflight that fails where the Harness would succeed — or passes where it would fail — is a
+  broken promise; sharing the mechanism keeps the two verdicts identical.
 
 ## Considered options
 
@@ -46,18 +43,19 @@ mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exi
   the check pod, splits one intent across three keys, and adds a forever-surface for a need that has appeared exactly
   once. Deferred until a second real need for arbitrary volumes shows up — the pod template takes them when it does.
 - **`NODE_TLS_REJECT_UNAUTHORIZED=0` via `harness.env`.** Zero kit change, but it disables verification for _every_ TLS
-  connection the Harness makes (git, MCP, everything), and the preflight still fails — `up` would refuse to converge an
-  instance whose pods would work.
-- **Baking the CA into the Harness image.** Contradicts ADR-0018's stock published image — a per-instance CA means a
+  connection the Harness makes, and the preflight still fails — `up` would refuse to converge an instance whose pods
+  would work. `harness.env` refuses the name, as it refuses each name of the role `trust` (ADR-0059).
+- **Baking the CA into a Kit image.** Contradicts ADR-0018's stock published images — a per-instance CA means a
   per-instance image, the exact build ADR-0018 deleted.
 
 ## Consequences
 
 - Rotating or adding a CA is a `ca.crt` edit + `jr2 up` + pod restart — the same ConfigMap-update path as Agent
   definition edits (ADR-0018).
-- `NODE_EXTRA_CA_CERTS` _adds to_ Node's trust store, so public endpoints keep working. Every Harness pod has an
-  Intercepted host, so in every Harness pod `bundle.crt` reaches curl, git and Python too; the cost is that it REPLACES
-  their store, so a private CA the Sandbox Image trusts on its own, and `caBundle` does not name, stops being trusted by
-  them in that pod (ADR-0059).
-- The orchestrator pod itself (boot-reconcile `git clone`) does not consume the bundle yet; repos behind a private CA
-  would extend the same ConfigMap to the orchestrator Deployment — a deliberate later step, same concept.
+- `NODE_EXTRA_CA_CERTS` _adds to_ Node's trust store, so public endpoints keep working. In the container of the Sandbox
+  Image, `caBundle` reaches curl, git and Python too, through the system store, and a private CA that the Sandbox Image
+  trusts on its own stays trusted. In the User Container, the Docker daemon's container and a Command pod, `bundle.crt`
+  REPLACES the store, so a private CA that such an image trusts on its own, and `caBundle` does not name, stops being
+  trusted there (ADR-0059).
+- The Instance's cache mounts `jr2-ca` too, so a Repo behind a private CA clones
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)).

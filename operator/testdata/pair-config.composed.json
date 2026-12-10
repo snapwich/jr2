@@ -1,0 +1,173 @@
+{
+  "review": {
+    "effector.json": {
+      "version": 1,
+      "placement": "ws-run1-review",
+      "targets": [],
+      "clusterCidrs": [
+        "10.244.0.0/16",
+        "10.96.0.0/16"
+      ],
+      "cacheCapability": "eyJ2IjoxLCJuYW1lc3BhY2UiOiJqcjItZGVtbyIsInBhaXIiOiJqZHlvYzVkY2IwbnUiLCJyZXBvcyI6WyJnaXRodWIuY29tL2FjbWUvbGliIl19.Y9IMFyuOwgpfdUH49i7Iwz1aK6H3TYSTPRmZXX51uNJK8RxYZYkAQPhueIhRr1fXjPhwAMiiGkggxH59hsALBQ"
+    },
+    "proxy.json": {
+      "role": "sandbox",
+      "address": "10.96.4.17",
+      "listen": {
+        "dns": ":53",
+        "http": ":80",
+        "tls": ":443",
+        "keys": ":8081",
+        "health": "127.0.0.1:9081",
+        "harness": "127.0.0.1:9080"
+      },
+      "egress": [
+        {
+          "host": "registry-1.docker.io"
+        },
+        {
+          "host": "auth.docker.io"
+        },
+        {
+          "host": "production.cloudfront.docker.com"
+        }
+      ],
+      "secrets": [],
+      "targets": [
+        {
+          "id": "model-local",
+          "url": "http://10.0.0.5:8000/v1"
+        }
+      ],
+      "roots": "/etc/jr2/ca/roots.crt",
+      "clusterCidrs": [
+        "10.244.0.0/16",
+        "10.96.0.0/16"
+      ],
+      "cache": "10.96.7.9:8080",
+      "cacheCapability": "eyJ2IjoxLCJuYW1lc3BhY2UiOiJqcjItZGVtbyIsInBhaXIiOiJqZHlvYzVkY2IwbnUiLCJyZXBvcyI6WyJnaXRodWIuY29tL2FjbWUvbGliIl19.Y9IMFyuOwgpfdUH49i7Iwz1aK6H3TYSTPRmZXX51uNJK8RxYZYkAQPhueIhRr1fXjPhwAMiiGkggxH59hsALBQ",
+      "repos": []
+    },
+    "repos.json": [
+      {
+        "slot": "lib",
+        "url": "https://github.com/acme/lib.git",
+        "identity": "github.com/acme/lib"
+      }
+    ]
+  },
+  "ticket/coder": {
+    "effector.json": {
+      "version": 1,
+      "placement": "ws-run1-ticket-coder",
+      "targets": [
+        {
+          "scheme": "https",
+          "host": "hooks.slack.com",
+          "port": 443,
+          "secrets": [
+            "slack"
+          ]
+        }
+      ],
+      "clusterCidrs": [
+        "10.244.0.0/16",
+        "10.96.0.0/16"
+      ],
+      "cacheCapability": "eyJ2IjoxLCJuYW1lc3BhY2UiOiJqcjItZGVtbyIsInBhaXIiOiJuOWpuNWh3NGo3aHQiLCJyZXBvcyI6WyJnaXRodWIuY29tL2FjbWUvYXBwIiwiZ2l0aHViLmNvbS9hY21lL2xpYiJdfQ.eFWhE37oojSR4NSPg93uYG70abhib3Aeuc96hjFKd6VBeGn6VP0p12U6CrAWkn0-xrkEEOR_l9k0ImSwQYhJAA"
+    },
+    "proxy.json": {
+      "role": "sandbox",
+      "address": "10.96.4.17",
+      "listen": {
+        "dns": ":53",
+        "http": ":80",
+        "tls": ":443",
+        "keys": ":8081",
+        "health": "127.0.0.1:9081",
+        "harness": "127.0.0.1:9080"
+      },
+      "egress": [
+        {
+          "host": "registry.npmjs.org"
+        },
+        {
+          "host": "*.githubusercontent.com"
+        },
+        {
+          "host": "api.github.com",
+          "intercept": true
+        }
+      ],
+      "secrets": [
+        {
+          "name": "GITHUB_TOKEN",
+          "file": "/var/run/jr2/secrets/jr2-held-ticket-coder/GITHUB_TOKEN",
+          "hosts": [
+            "api.github.com"
+          ],
+          "scheme": "token",
+          "sandbox": true
+        },
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "file": "/var/run/jr2/secrets/jr2-held-ticket-coder/ANTHROPIC_API_KEY",
+          "hosts": [
+            "api.anthropic.com"
+          ],
+          "headers": [
+            "x-api-key"
+          ]
+        },
+        {
+          "name": "LINEAR_TOKEN",
+          "file": "/var/run/jr2/secrets/user-linear/token",
+          "hosts": [
+            "mcp.linear.app"
+          ]
+        }
+      ],
+      "targets": [
+        {
+          "id": "model-anthropic",
+          "url": "https://api.anthropic.com",
+          "secrets": [
+            "ANTHROPIC_API_KEY"
+          ]
+        },
+        {
+          "id": "model-local",
+          "url": "http://10.0.0.5:8000/v1"
+        },
+        {
+          "id": "mcp-linear",
+          "url": "https://mcp.linear.app/mcp",
+          "secrets": [
+            "LINEAR_TOKEN"
+          ]
+        }
+      ],
+      "roots": "/etc/jr2/ca/roots.crt",
+      "clusterCidrs": [
+        "10.244.0.0/16",
+        "10.96.0.0/16"
+      ],
+      "cache": "10.96.7.9:8080",
+      "cacheCapability": "eyJ2IjoxLCJuYW1lc3BhY2UiOiJqcjItZGVtbyIsInBhaXIiOiJuOWpuNWh3NGo3aHQiLCJyZXBvcyI6WyJnaXRodWIuY29tL2FjbWUvYXBwIiwiZ2l0aHViLmNvbS9hY21lL2xpYiJdfQ.eFWhE37oojSR4NSPg93uYG70abhib3Aeuc96hjFKd6VBeGn6VP0p12U6CrAWkn0-xrkEEOR_l9k0ImSwQYhJAA",
+      "repos": [
+        {
+          "slot": "app",
+          "url": "https://github.com/acme/app.git",
+          "base": "main"
+        }
+      ]
+    },
+    "repos.json": [
+      {
+        "slot": "lib",
+        "url": "https://github.com/acme/lib.git",
+        "identity": "github.com/acme/lib"
+      }
+    ]
+  }
+}

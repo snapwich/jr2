@@ -24,6 +24,7 @@
 // `resolveAccepts` reads them off the invoking Machine below and a nested Machine's names are
 // never the root's problem.
 
+import type { HarnessPinned } from "./harness-client.ts";
 import { getStateNodes } from "xstate";
 import type { ActorSystem, AnyActorRef, AnyEventObject, AnyMachineSnapshot, AnyStateMachine } from "xstate";
 import { SENDER_KEY, type EventDef, type Sender } from "@jr2/agent-protocol";
@@ -32,12 +33,12 @@ import type { CallerRecord } from "./callers.ts";
 import type { AnyHandler, GateSlotParts } from "./gate.ts";
 import type { EffectMarker, EffectRow } from "./effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
+import type { CommandPods } from "./command-kube.ts";
 import type { LedgerBody, NoticeScope, RaiseOptions, TakenNotices } from "./notices.ts";
 import type { AnswerSeat } from "./pick.ts";
 import type { Notice, PickAnswer } from "./wire.ts";
 import type { SandboxPort } from "./workspace.ts";
 import { invokingMachine, vocabularyOf } from "./vocabulary.ts";
-import type { ChartText } from "./chart.ts";
 import { notTaken, senderText, takesNow, type NotTakenWriting } from "./party.ts";
 import { restOf } from "./rest.ts";
 import type { RunStatus } from "./run-host.ts";
@@ -629,18 +630,23 @@ export type RunBinding = {
    */
   instanceHarness?: string;
   /**
-   * The Harness bearer for a placement (ADR-0058): `harnessToken(signingKey, placement)`, closed
-   * over the key by the host. The Agent's Actor asks it for the pod its Turn resolved to; the echo
-   * attach asks it for the Workspace's. Absent (bare unit-test bindings, the stub path), no bearer
-   * is sent — which only a Harness that checks nothing accepts.
+   * How the Orchestrator dials the Harness of a placement in a Custodian (ADR-0058): the
+   * placement's derived key and the Harness's public key. Given, every Harness wire goes over
+   * mutual TLS: it throws for a name that is no placement, and a Turn that names its own `endpoint`
+   * or `sandbox` is refused, so nothing falls back to the plain path. Absent, the plain path, with
+   * no credential (bare unit-test bindings, the stub Harness).
+   * `placement` is the name the registration records (`jr2-instance-harness` for the Instance).
    */
-  harnessBearer?: (placement: string) => string;
+  harnessPinned?: (placement: string) => HarnessPinned;
   /**
-   * Where an Effector placement is, and the key its wire is signed with (ADR-0068): the Instance
-   * Effector's Service and `effectorKey(signingKey, "instance")`, closed over by the host. An http
+   * Where an Effector placement is, and its mutual TLS (ADR-0068, ADR-0058): the Instance Effector's
+   * replicas and the Effector of each Sandbox's Custodian, closed over by the host. An http
    * Effect asks it; absent (bare unit-test bindings, an instance with no Effector), it faults.
    */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
+  /** The Command pods (ADR-0068): a credentialed command writes a Command object for each start,
+   * and deletes it when it has read the outcome. Absent, a credentialed command faults. */
+  commandPods?: CommandPods;
   /**
    * Record an Agent invocation's durable admission in the host ledger (ADR-0016): persisted
    * beside the snapshot in the same RunBlob save, keyed by iid (globally unique, so the map is
@@ -750,7 +756,7 @@ export type RunBinding = {
   /**
    * Attach the run-narrative echo to a Workspace's Harness (ADR-0023): the host replays the
    * run's feed-so-far to `endpoint` — the Harness in `placement`'s pod, pushed with that
-   * placement's bearer (ADR-0058) — then tees live; returns the detach. Called by `workspace()`'s
+   * placement's mutual TLS (ADR-0058) — then tees live; returns the detach. Called by `workspace()`'s
    * registrar — the same restore-safe seat the ambient handles ride — and scoped to the OWNING
    * run by construction: the binding is per-run, so a sibling run's feed is unreachable.
    * Host-supplied; absent = no echo.
@@ -831,7 +837,7 @@ export type RunBinding = {
    * wrapper that is the run's Workflow (`<wrapper>` of `<wrapper>/<name>`, or the Workflow itself),
    * and only for a body that wrapper invokes itself. Absent outside a RunHost: no name resolves.
    */
-  chartNamed?: (name: string) => ChartText | undefined;
+  chartNamed?: (name: string) => string | undefined;
 };
 
 /** A conversation's latest outstanding pick, as the Agent's Actor reads it (ADR-0024). `answered`: the Machine

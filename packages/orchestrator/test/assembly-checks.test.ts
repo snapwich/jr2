@@ -54,7 +54,7 @@ test("a `file:` context not in the image map is named relative to the Assembly, 
   const lines = await assemblyRefusals({
     config: undefined,
     workflows: [{ name: "build", machine: boxed(pathToFileURL(join(tree, "images", "box")).href) }],
-    images: async () => ({ harness: "h", custodian: "c", sandbox: {} }),
+    images: async () => ({ harness: "h", proxy: "c", sandbox: {} }),
     root: tree,
   });
   assert.equal(lines.length, 1, lines.join("\n"));
@@ -190,7 +190,7 @@ test("a named Chart: a Chart file resolves it; a slashed name under a known wrap
     { name: "watch", machine: caller(slot) },
     { name: "task", machine: wrapper },
   ];
-  const file = { wrapper: "task", name: "loop", path: "workflows/task/loop.chart.json", text: {} };
+  const file = { wrapper: "task", name: "loop", path: "workflows/task/loop.chart.toml", text: "" };
   // The door of a named Chart is the wrapper's minus its Chart field: `{ endpoint, task }`.
   const body = z.object({ endpoint: z.string(), task: z.string() });
   assert.deepEqual(dispatchRefusals(workflows(dispatch("task/loop", { input: body })), [file]), {
@@ -206,7 +206,7 @@ test("a named Chart: a Chart file resolves it; a slashed name under a known wrap
   assert.deepEqual(host.errors, []);
   assert.match(
     host.warnings[0]!,
-    /^workflow "watch" dispatches "task\/other": the Assembly has no Chart file workflows\/task\/other\.chart\.json, and a runtime Chart lives on the Orchestrator's volume alone/,
+    /^workflow "watch" dispatches "task\/other": the Assembly has no Chart file workflows\/task\/other\.chart\.toml, and a runtime Chart lives on the Orchestrator's volume alone/,
   );
   // The door sees the volume: a runtime Chart resolves it, and a miss refuses.
   assert.deepEqual(dispatchRefusals(workflows(dispatch("task/other")), [], [{ name: "task/other" }]).errors, []);
@@ -291,7 +291,7 @@ const MCP_CONFIG: JR2Config = {
 function mcpWorkflow(
   coder: AgentMcpServer[],
   triage: AgentMcpServer[] = [],
-  opts: { grants?: string[]; command?: string; docker?: "rootless" | "rootful" } = {},
+  opts: { grants?: string[]; command?: string; docker?: boolean } = {},
 ): LoadedWorkflow {
   const body = jr2Setup({
     events: [],
@@ -394,18 +394,9 @@ test('a list on a server whose secret Workspace code can spend is refused; "*" i
     MCP_CONFIG,
   );
   assert.match(byCommand[0] ?? "", /the command Effect "deploy" names it/);
-  // Rootful Docker access (ADR-0085): Workspace code reads each Stand-in of the pod; rootless keeps the list.
-  const rootful = mcpRefusals(
-    [mcpWorkflow([{ server: "slack", tools: ["post"] }], [], { docker: "rootful" })],
-    MCP_CONFIG,
-  );
-  assert.equal(rootful.length, 1, rootful.join("\n"));
-  assert.match(
-    rootful[0]!,
-    /can spend that server's secret, SLACK_TOKEN: its workspace\(\) has rootful Docker access, so Workspace code can read each Stand-in of its Sandbox\. /,
-  );
+  // Docker access (ADR-0085) puts no Stand-in in the pod that the workspace() does not grant: the list holds.
   assert.deepEqual(
-    mcpRefusals([mcpWorkflow([{ server: "slack", tools: ["post"] }], [], { docker: "rootless" })], MCP_CONFIG),
+    mcpRefusals([mcpWorkflow([{ server: "slack", tools: ["post"] }], [], { docker: true })], MCP_CONFIG),
     [],
   );
   assert.deepEqual(
@@ -473,11 +464,9 @@ test("the door runs no Egress refusal: its config has no .env, so a key read fro
     [],
     lines.join("\n"),
   );
-  // Host-side, a provider with no key at all and no entry is still refused, with the entry to add.
-  assert.throws(
-    () => secretPlacementsOf(inCluster, placementWalkOf(workflows)),
-    /reaches vllm\.example\.test for the "vllm\/…" models .* add egress: \["vllm\.example\.test"\]/,
-  );
+  // Host-side, a provider with no key at all and no entry passes too: the Custodian calls the model, and
+  // the Egress list governs Workspace code alone.
+  assert.doesNotThrow(() => secretPlacementsOf(inCluster, placementWalkOf(workflows)));
   // And with the key that `.env` gives the host, it passes.
   const host: JR2Config = {
     harness: { provider: { ...inCluster.harness!.provider!, apiKey: "a-long-enough-key-value" } },

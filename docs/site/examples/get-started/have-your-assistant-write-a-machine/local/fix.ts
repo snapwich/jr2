@@ -91,7 +91,7 @@ const body = jr2Setup({
     }),
     // Cut a Worktree of `target`: the Workspace only clones.
     cut: worktree(),
-    // A program in the Harness container of the Sandbox, in the Worktree that its input names. Node expands the glob itself.
+    // A program in the Sandbox, beside the Agent, in the Worktree that its input names. Node expands the glob itself.
     tests: command(["node", "--test", "docs/site/tutorial/greet/test/*.test.js"], { timeout: "5m" }),
     // Push the tip of the coder's branch to the Repo of `target`, with the token of `git.credentials`.
     publish: push(),

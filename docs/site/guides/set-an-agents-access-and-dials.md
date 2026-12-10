@@ -144,7 +144,10 @@ task, also on a Turn that continues. In the example, each `fixing` prompt gives 
   reason:
   `harness admission failed (400): agent "<slot>": model "<model>" is not a <provider>/<modelId> specifier (ADR-0018)`
 - jr2 refuses a Turn of a `"write"` or `"read"` Agent outside a `workspace()`:
-  ``turn <id>: agent "<slot>" has workspace: "<access>" — invoke it inside a workspace() (ambient resolution), or pass an explicit `endpoint` (workspace-less stub path)``
+  `turn <id>: agent "<slot>" has workspace: "<access>" — invoke it inside a workspace() (ambient resolution)`
+- A deployed Instance refuses a Turn that states its [Turn Placement](../reference/glossary.md#turn-placement)
+  (`endpoint` or `sandbox`). It dials each Harness on the mutual TLS of the placement that it finds itself:
+  `turn <id>: agent "<slot>" states its Turn Placement (endpoint "<url>"): this Instance dials each Harness on the mutual TLS of the placement that it resolves (ADR-0058), so a Turn takes its Harness from its definition or its enclosing workspace()`
 - `model` is required in each definition. A Machine from a package can leave it [Open](../reference/glossary.md#open).
   `jr2 up` refuses an Open model that nobody bound:
   `refusing: workflow "<workflow>" leaves Agent "<slot>" open — bind it where the Machine is registered: export const machine = customize(<import>, { agents: { <slot>: { model: "<provider>/<model>" } } })  (ADR-0054)`

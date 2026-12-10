@@ -1,7 +1,7 @@
-// The exec (ADR-0067): a `command` Effect runs here, in the Harness container, as a child of the
-// Harness process — so as the Agent's user, confined with the explicit env the Agent's `bash` gets
-// (ADR-0076) — and never through a shell. Real processes under the real confiner, no sockets:
-// `Execs` directly, then the routes through `app.request()`.
+// The exec (ADR-0067): a `command` Effect runs in the Sandbox, through the guest agent — so as the
+// Agent's user, with the explicit env the Agent's `bash` gets (ADR-0076) — and never through a
+// shell. Real processes through a real guest agent: `Execs` directly, then the routes through
+// `app.request()`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Execs } from "../src/exec.ts";
 import { harnessApp } from "../src/app.ts";
 import type { ExecRead } from "../src/wire.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { testChildren } from "./support/children.ts";
 
 const node = process.execPath;
 // The run's own tmpdir is the children's TMPDIR, so a test's markers there are theirs to write.
@@ -24,7 +24,6 @@ const grantedChildren = testChildren({
     ["ANTHROPIC_API_KEY", "jr2-held-ANTHROPIC_API_KEY.model"],
   ]),
   granted: ["JIRA_TOKEN"],
-  control: "the-control-stand-in",
 });
 
 /** Read until settled, as the Orchestrator does: long-polls from offset 0, the stream collected. */
@@ -263,30 +262,15 @@ test("a read with no offset starts at the end: a re-attach reads only what comes
   assert.equal(stream, "after\n");
 });
 
-test("the child's env is the explicit one — the granted Stand-in, no model key's, no control — and its cwd is the one asked", async () => {
+test("the child's env is the explicit one — the granted Stand-in, no model key's — and its cwd is the one asked", async () => {
   const execs = new Execs({ children: grantedChildren });
   const dir = mkdtempSync(join(tmpdir(), "jr2-exec-"));
   const script =
     "const e = process.env; process.stdout.write([e.JIRA_TOKEN, e.ANTHROPIC_API_KEY, " +
-    "Object.values(e).includes('the-control-stand-in'), process.cwd()].join(' '))";
+    "Object.values(e).includes('jr2-held-ANTHROPIC_API_KEY.model'), process.cwd()].join(' '))";
   execs.start("e8", { argv: [node, "-e", script], cwd: dir, timeoutMs: 5_000, tail: 4096 });
   const { read } = await settled(execs, "e8");
   assert.equal(read.output?.tail, `jr2-held-JIRA_TOKEN.granted  false ${dir}`);
-});
-
-test("the child runs confined (ADR-0076): a folder a child may not reach is refused", async () => {
-  const secret = deniedDir("exec-secret-");
-  writeFileSync(join(secret, "standin"), "control-value");
-  try {
-    const execs = new Execs({ children: testChildren({ tmp: tmpdir(), deny: [secret] }) });
-    execs.start("e8b", { argv: ["cat", join(secret, "standin")], timeoutMs: 5_000, tail: 4096 });
-    const { read } = await settled(execs, "e8b");
-    assert.deepEqual(read.output?.outcome, "exited");
-    assert.match(read.output?.tail ?? "", /Permission denied/);
-    assert.doesNotMatch(read.output?.tail ?? "", /control-value/);
-  } finally {
-    rmSync(secret, { recursive: true, force: true });
-  }
 });
 
 test("forget drops a settled exec; a running one is not forgotten", async () => {
@@ -307,7 +291,6 @@ const json = (method: string, body?: unknown): RequestInit => ({
 
 test("the routes: start, read, kill, forget — and a relative cwd or a shell string is refused", async () => {
   const app = harnessApp({
-    checkBearer: () => true,
     runSubmissionFor: () => async () => {},
     execs: new Execs({ children }),
   });
@@ -350,18 +333,8 @@ test("the routes: start, read, kill, forget — and a relative cwd or a shell st
   assert.equal(late.status, 200, "known: the late start runs nothing");
 });
 
-test("the routes are gated on the bearer, like every other (ADR-0058)", async () => {
-  const app = harnessApp({
-    checkBearer: () => false,
-    runSubmissionFor: () => async () => {},
-    execs: new Execs({ children }),
-  });
-  assert.equal((await app.request("/exec/r1")).status, 401);
-});
-
 test("the Instance Harness holds no Workspace and refuses every exec route (ADR-0031)", async () => {
   const app = harnessApp({
-    checkBearer: () => true,
     runSubmissionFor: () => async () => {},
     execs: new Execs({ children }),
     menuOnly: true,
@@ -380,7 +353,7 @@ test("the Instance Harness holds no Workspace and refuses every exec route (ADR-
 });
 
 test("a Harness with no exec answers 501", async () => {
-  const app = harnessApp({ checkBearer: () => true, runSubmissionFor: () => async () => {} });
+  const app = harnessApp({ runSubmissionFor: () => async () => {} });
   const res = await app.request("/exec/r1", json("POST", { argv: ["true"], timeoutMs: 1000, tail: 10 }));
   assert.equal(res.status, 501);
 });

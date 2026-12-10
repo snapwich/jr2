@@ -12,22 +12,27 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.21.0
-  name: repos.core.jr2.dev
+  name: commands.jr2.dev
 spec:
-  group: core.jr2.dev
+  group: jr2.dev
   names:
-    kind: Repo
-    listKind: RepoList
-    plural: repos
-    singular: repo
+    kind: Command
+    listKind: CommandList
+    plural: commands
+    shortNames:
+    - jcmd
+    singular: command
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.url
-      name: URL
+    - jsonPath: .status.phase
+      name: Phase
       type: string
-    - jsonPath: .status.conditions[?(@.type=="Synced")].status
-      name: Synced
+    - jsonPath: .spec.workspace
+      name: Workspace
+      type: string
+    - jsonPath: .spec.slot
+      name: Slot
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -36,11 +41,9 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Repo is the Schema for the repos API: a git repository the Instance keeps a
-          per-node cache of (ADR-0051). The Orchestrator creates one per repository
-          its Machines bind (at boot) or a run attaches (at first attach), labels the
-          bound ones `jr2.dev/bound: "true"`, and annotates `jr2.dev/identity` and
-          `jr2.dev/last-attached`; `jr2 gc` evicts by that label and age.
+          Command is a Command object: the Orchestrator's ask for one Command pod (ADR-0001, ADR-0068).
+          The operator makes the pod one time, owned by this object, and this object is owned by its
+          Workspace object, so a release of the Workspace takes its Command pods.
         properties:
           apiVersion:
             description: |-
@@ -60,219 +63,837 @@ spec:
           metadata:
             type: object
           spec:
-            description: spec defines the desired state of Repo
+            description: |-
+              CommandSpec is what the Orchestrator asks for: one Command pod for one credentialed `command`
+              Effect (ADR-0001, ADR-0068). It names its Workspace object, the Effect by its slot in the
+              Assembly, and a random value. The image, the Size, the env and the Secrets of the pod are in the
+              converged ConfigMap under that Workspace and slot. So an object cannot name an image, a Secret,
+              a Size or a host: this spec has no field for them.
+
+              Each field is fixed at create: the operator makes the pod one time, so a later change could
+              reach no pod.
             properties:
-              refreshInterval:
-                default: 5m
+              slot:
                 description: |-
-                  RefreshInterval is how often the cache agent fetches a cache it holds,
-                  beyond the on-demand fetch before every attach. A Go duration string.
-                type: string
-              secretRef:
-                description: |-
-                  SecretRef names the Secret carrying the credential the cache agent uses,
-                  resolved from the Instance's git.credentials by the Orchestrator that
-                  created this resource (ADR-0051). The keys are Flux's, so a Flux or Argo
-                  user reuses the Secret they have: `username`/`password` for https;
-                  `identity`, `identity.pub`, and optionally `known_hosts` for ssh. Absent
-                  means an anonymous clone.
-                properties:
-                  name:
-                    default: ""
-                    description: |-
-                      Name of the referent.
-                      This field is effectively required, but due to backwards compatibility is
-                      allowed to be empty. Instances of this type with an empty value here are
-                      almost certainly wrong.
-                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                    type: string
-                type: object
-                x-kubernetes-map-type: atomic
-              url:
-                description: |-
-                  URL is the Binding's own spelling of the repository — the url the cache
-                  agent clones and fetches from. Any scheme git accepts from inside the
-                  cluster: https, ssh (scp-style or ssh://), git, or an absolute path.
+                  Slot is the Effect's slot in the Assembly: the key of the command's facts under its
+                  Workspace in the converged ConfigMap (ADR-0067, ADR-0068).
+                maxLength: 253
                 minLength: 1
+                pattern: ^[^\x00-\x1f\x7f]+$
                 type: string
+                x-kubernetes-validations:
+                - message: slot is immutable
+                  rule: self == oldSelf
+              value:
+                description: |-
+                  Value is the random value that the Command pod's guest agent gives at the start of its
+                  connection to the Effector, by which the Effector knows the pod (ADR-0068, ADR-0084). It is
+                  not a secret from the code of that pod. 16 to 200 characters of the guest agent's alphabet.
+                pattern: ^[A-Za-z0-9._~+/=-]{16,200}$
+                type: string
+                x-kubernetes-validations:
+                - message: value is immutable
+                  rule: self == oldSelf
+              workspace:
+                description: |-
+                  Workspace is the name of the Workspace object of the command, in the Command object's own
+                  namespace. A Command pod is behind the Fence of that Workspace's Sandbox (ADR-0084).
+                maxLength: 63
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: workspace is immutable
+                  rule: self == oldSelf
             required:
-            - url
+            - slot
+            - value
+            - workspace
             type: object
           status:
-            description: status defines the observed state of Repo
+            description: CommandStatus is what the operator writes for the Orchestrator
+              (ADR-0063, ADR-0068).
             properties:
-              conditions:
+              lost:
+                description: Lost is the verdict, when the phase is Lost.
+                properties:
+                  at:
+                    description: At is when the operator judged it.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      Message holds the words that go with Reason: the pod's own status.message, the message of the
+                      kubelet's Evicted Event of the pod, or the operator's words.
+                    type: string
+                  name:
+                    description: Name is the pod's name.
+                    type: string
+                  pod:
+                    description: 'Pod is `custodian` or `sandbox`: which pod of the
+                      pair is lost.'
+                    type: string
+                  reason:
+                    description: |-
+                      Reason is a word. For a pod that ended in place (Failed or Succeeded), it is the pod's own
+                      status.reason, such as the kubelet's `Evicted` or `Terminated`. When the pod has no reason of
+                      its own, it is the reason of the kubelet's Evicted Event of the pod (found by the pod's UID),
+                      or `PodFailed` or `PodSucceeded` when no such Event came in 10 seconds after the pod's last
+                      container ended. Else it is one of `PodDeleted`, `PodReplaced`, `PodTerminating`,
+                      `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
+                    type: string
+                  uid:
+                    description: UID is the pod's recorded UID.
+                    type: string
+                required:
+                - at
+                - name
+                - pod
+                - reason
+                type: object
+              message:
+                description: Message says what the pod waits on, why the object is
+                  refused, or how the pod ended.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec that
+                  the operator last read.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is the operator's one word for the pod.
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Failed
+                - Lost
+                - Refused
+                type: string
+              pod:
                 description: |-
-                  Conditions carries `Synced`: True when every reporting node is synced,
-                  False with the first node's error when any is not, Unknown while no node
-                  has reported. It is what `jr2 status` and `kubectl get repos` read.
-                items:
-                  description: Condition contains details for one aspect of the current
-                    state of this API Resource.
-                  properties:
-                    lastTransitionTime:
-                      description: |-
-                        lastTransitionTime is the last time the condition transitioned from one status to another.
-                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
-                      format: date-time
-                      type: string
-                    message:
-                      description: |-
-                        message is a human readable message indicating details about the transition.
-                        This may be an empty string.
-                      maxLength: 32768
-                      type: string
-                    observedGeneration:
-                      description: |-
-                        observedGeneration represents the .metadata.generation that the condition was set based upon.
-                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
-                        with respect to the current state of the instance.
-                      format: int64
-                      minimum: 0
-                      type: integer
-                    reason:
-                      description: |-
-                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
-                        Producers of specific condition types may define expected values and meanings for this field,
-                        and whether the values are considered a guaranteed API.
-                        The value should be a CamelCase string.
-                        This field may not be empty.
-                      maxLength: 1024
-                      minLength: 1
-                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
-                      type: string
-                    status:
-                      description: status of the condition, one of True, False, Unknown.
-                      enum:
-                      - "True"
-                      - "False"
-                      - Unknown
-                      type: string
-                    type:
-                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
-                      maxLength: 316
-                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
-                      type: string
-                  required:
-                  - lastTransitionTime
-                  - message
-                  - reason
-                  - status
-                  - type
-                  type: object
-                type: array
-                x-kubernetes-list-map-keys:
-                - type
-                x-kubernetes-list-type: map
-              nodes:
-                description: |-
-                  Nodes holds one entry per node whose cache agent has reported, keyed by
-                  node name. Each agent replaces only its own entry.
-                items:
-                  description: |-
-                    RepoNodeStatus is one node's report on its cache of the Repo, written only
-                    by that node's cache agent. The Orchestrator reads it to place Sandboxes, and
-                    the cache agent judges the Repo readiness gate of each pod on its node from
-                    it; nothing else writes it.
-                  properties:
-                    attempted:
-                      description: |-
-                        Attempted is which of the three the last attempt was. A failed Probe and
-                        a failed Clone leave the same absent, unsynced entry otherwise, and only
-                        the Clone is a verdict on a Sandbox waiting on the node: a probe fails
-                        before any pod asked, and the pod's arrival makes the agent clone
-                        (ADR-0051).
-                      enum:
-                      - Probe
-                      - Clone
-                      - Fetch
-                      type: string
-                    lastAttempt:
-                      description: LastAttempt is when the node last tried anything
-                        against the remote.
-                      format: date-time
-                      type: string
-                    lastError:
-                      description: LastError is git's own words for the last failure;
-                        empty when Synced.
-                      type: string
-                    lastFetched:
-                      description: |-
-                        LastFetched is when the node last cloned or fetched successfully — the
-                        instant a Sandbox's Ready compares against its own creation (ADR-0051).
-                      format: date-time
-                      type: string
-                    lfs:
-                      description: |-
-                        LFS holds, for each pod on this node that asked this cache for Git LFS
-                        objects, the last LFS ask the agent served (ADR-0053). It is the agent's
-                        record of what it served, so an agent that restarts does not serve an ask
-                        again. The agent removes the item of a pod that no longer mounts the
-                        cache.
-                      items:
-                        description: RepoLFSAnswer is the cache agent's answer to
-                          one pod's LFS ask (ADR-0053).
-                        properties:
-                          asked:
-                            description: |-
-                              Asked is the `at` of the ask that the agent served, copied as is from
-                              the pod's `jr2.dev/lfs-<key>` annotation. The Orchestrator compares it
-                              with its own `at` as an instant.
-                            type: string
-                          attempted:
-                            description: Attempted is when the agent started to get
-                              the objects for this ask.
-                            format: date-time
-                            type: string
-                          error:
-                            description: |-
-                              Error is git-lfs's own words when an asked object is still not in the
-                              cache after the attempt; empty when the cache holds every asked object.
-                            type: string
-                          pod:
-                            description: Pod is the name of the pod that asked.
-                            type: string
-                        required:
-                        - asked
-                        - pod
-                        type: object
-                      type: array
-                      x-kubernetes-list-map-keys:
-                      - pod
-                      x-kubernetes-list-type: map
-                    node:
-                      description: Node is the node this entry describes.
-                      type: string
-                    observedGeneration:
-                      description: |-
-                        ObservedGeneration is the spec generation the last attempt used, so a
-                        url or credential change is retried without waiting for the interval.
-                      format: int64
-                      type: integer
-                    present:
-                      description: |-
-                        Present reports that a clone exists on this node. A half-finished clone
-                        is never present: the agent removes it and reports the error instead.
-                      type: boolean
-                    synced:
-                      description: |-
-                        Synced reports that the last attempt — a probe, a clone, or a fetch —
-                        succeeded.
-                      type: boolean
-                  required:
-                  - attempted
-                  - node
-                  - present
-                  - synced
-                  type: object
-                type: array
-                x-kubernetes-list-map-keys:
-                - node
-                x-kubernetes-list-type: map
+                  Pod is the Command pod: its name, its UID (recorded when the operator first saw it), its
+                  conditions and each container's state. A Pod with a name and no UID is the operator's
+                  intent: it is written before the create, so the pod is made one time (ADR-0021).
+                properties:
+                  containers:
+                    description: Containers is each container of the pod, init containers
+                      first.
+                    items:
+                      description: ContainerState is the copy of one container's status
+                        (ADR-0063).
+                      properties:
+                        init:
+                          description: Init is true for an init container.
+                          type: boolean
+                        lastEnd:
+                          description: |-
+                            LastEnd is how the container last ended: its current end when it is ended, else its end
+                            before the last restart.
+                          properties:
+                            exitCode:
+                              description: ExitCode is the exit code of the container's
+                                process.
+                              format: int32
+                              type: integer
+                            finishedAt:
+                              description: FinishedAt is when the container ended.
+                              format: date-time
+                              type: string
+                            message:
+                              description: |-
+                                Message is the termination message: with `FallbackToLogsOnError`, the last log lines of a
+                                container that failed (ADR-0063). It is bounded to 4096 bytes.
+                              type: string
+                            reason:
+                              description: 'Reason is the kubelet''s reason: `OOMKilled`,
+                                `Error`, `Completed`.'
+                              type: string
+                          required:
+                          - exitCode
+                          type: object
+                        name:
+                          description: Name is the container's name in the pod (ADR-0005).
+                          type: string
+                        ready:
+                          description: Ready is the container's readiness.
+                          type: boolean
+                        restarts:
+                          description: |-
+                            Restarts is the container's restart count. A restart of `harness` ends the Turns that wait
+                            on it (ADR-0021).
+                          format: int32
+                          type: integer
+                        waiting:
+                          description: Waiting is why the container does not run,
+                            when it does not.
+                          properties:
+                            message:
+                              description: Message is the kubelet's message, bounded
+                                to 4096 bytes.
+                              type: string
+                            reason:
+                              description: 'Reason is the kubelet''s reason: `ImagePullBackOff`,
+                                `CrashLoopBackOff`, ...'
+                              type: string
+                          type: object
+                      required:
+                      - name
+                      - ready
+                      - restarts
+                      type: object
+                    maxItems: 16
+                    type: array
+                  ip:
+                    description: IP is the pod's address.
+                    type: string
+                  name:
+                    description: Name is the pod's name.
+                    type: string
+                  node:
+                    description: Node is the pod's `spec.nodeName`.
+                    type: string
+                  ready:
+                    description: Ready is the pod's Ready condition.
+                    type: boolean
+                  readyToStartContainers:
+                    description: |-
+                      ReadyToStartContainers is the pod's PodReadyToStartContainers condition: False while the
+                      kubelet waits on a volume or the runtime fails to make the pod's sandbox (ADR-0063).
+                    properties:
+                      message:
+                        description: |-
+                          Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                          waits (ADR-0052, ADR-0064).
+                        type: string
+                      reason:
+                        description: Reason is the condition's reason.
+                        type: string
+                      status:
+                        description: Status is True, False or Unknown.
+                        type: string
+                    required:
+                    - status
+                    type: object
+                  scheduled:
+                    description: Scheduled is the pod's PodScheduled condition.
+                    properties:
+                      message:
+                        description: |-
+                          Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                          waits (ADR-0052, ADR-0064).
+                        type: string
+                      reason:
+                        description: Reason is the condition's reason.
+                        type: string
+                      status:
+                        description: Status is True, False or Unknown.
+                        type: string
+                    required:
+                    - status
+                    type: object
+                  uid:
+                    description: |-
+                      UID is the pod's UID, recorded when the operator first saw it (ADR-0021). The Orchestrator
+                      attaches only a pair whose status holds both UIDs.
+                    type: string
+                required:
+                - name
+                - ready
+                type: object
             type: object
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'the name of a Command object is a DNS label of at most 63 characters:
+            it is the value of the label jr2.dev/command of its pod'
+          rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && self.metadata.name.size()
+            <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: workspaces.jr2.dev
+spec:
+  group: jr2.dev
+  names:
+    kind: Workspace
+    listKind: WorkspaceList
+    plural: workspaces
+    shortNames:
+    - jws
+    singular: workspace
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.run
+      name: Run
+      type: string
+    - jsonPath: .spec.shutdownTime
+      name: Shutdown
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Workspace is a Workspace object: the Orchestrator's ask for one Sandbox and its Custodian
+          (ADR-0001). The operator composes from it the pair's NetworkPolicies and the Custodian's
+          Service, then the Custodian pod, then agent-sandbox's Sandbox CR, and it owns each of them.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              WorkspaceSpec is what the Orchestrator asks for: one Sandbox and its Custodian (ADR-0001). It
+              states only what differs from run to run. The facts of the Machine (the Sandbox Image, the Size,
+              the Secrets, the Egress list, the Kit images) are in the converged ConfigMap of the Assembly,
+              which the operator reads by `assembly` and `workspace`. So an object cannot name an image, a
+              Secret, a Size or a host.
+
+              Each field but `shutdownTime` is fixed at create: the operator composes each pod of a pair one
+              time (ADR-0001, ADR-0021), so a later change could reach no pod.
+            properties:
+              assembly:
+                description: |-
+                  Assembly is the hash of the Assembly that the run holds (ADR-0069): 12 hex digits. The
+                  operator reads the ConfigMap `jr2-converged-<assembly>` in the object's namespace.
+                pattern: ^[0-9a-f]{12}$
+                type: string
+                x-kubernetes-validations:
+                - message: assembly is immutable
+                  rule: self == oldSelf
+              path:
+                description: |-
+                  Path is the Workspace's path in its run (ADR-0012). It becomes the label `jr2.dev/workspace`
+                  in its selector form and the annotation `jr2.dev/workspace-path` as it is.
+                maxLength: 1024
+                minLength: 1
+                pattern: ^[^\x00-\x1f\x7f]+$
+                type: string
+                x-kubernetes-validations:
+                - message: path is immutable
+                  rule: self == oldSelf
+              publicKey:
+                description: |-
+                  PublicKey is the Orchestrator's Ed25519 public key for this placement (ADR-0058): the base64
+                  of the raw 32 bytes. The operator gives it to the Harness as `JR2_ORCHESTRATOR_KEY`.
+                pattern: ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$
+                type: string
+                x-kubernetes-validations:
+                - message: publicKey is immutable
+                  rule: self == oldSelf
+              repos:
+                description: |-
+                  Repos holds the url of each Repo Slot that the Machine binds from the run's input
+                  (ADR-0051). Each url must match an entry of `git.credentials`, which the converged ConfigMap
+                  holds; the operator refuses an object whose url matches none.
+                items:
+                  description: RepoSlot is one Repo Slot that the run's input binds
+                    (ADR-0051).
+                  properties:
+                    slot:
+                      description: Slot is the Repo Slot's name in the Machine.
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$
+                      type: string
+                    url:
+                      description: URL is the url that the run's input gives for the
+                        slot.
+                      maxLength: 2048
+                      minLength: 1
+                      pattern: ^[^\x00-\x20\x7f\\]+$
+                      type: string
+                  required:
+                  - slot
+                  - url
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - slot
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: repos is immutable
+                  rule: self == oldSelf
+              run:
+                description: |-
+                  Run is the id of the run that holds the Workspace. It becomes the label `jr2.dev/run` of
+                  each object of the pair, which the `jr2 workspace` verbs select by (ADR-0009, ADR-0021).
+                pattern: ^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: run is immutable
+                  rule: self == oldSelf
+              shutdownTime:
+                description: |-
+                  ShutdownTime is the end of the Lease (ADR-0001, ADR-0021): the operator copies it to the
+                  Sandbox CR, and agent-sandbox deletes the CR at that time. The Orchestrator moves it at each
+                  renewal. It is the one field that changes.
+                format: date-time
+                type: string
+              value:
+                description: |-
+                  Value is the random value that the Sandbox's guest agent gives at the start of each
+                  connection to its Custodian (ADR-0084). It names the pod; it is not a secret from the
+                  Workspace code of that pod. 16 to 200 characters of the guest agent's alphabet.
+                pattern: ^[A-Za-z0-9._~+/=-]{16,200}$
+                type: string
+                x-kubernetes-validations:
+                - message: value is immutable
+                  rule: self == oldSelf
+              workspace:
+                description: |-
+                  Workspace is the Workspace's id in that Assembly: the key of its facts in the converged
+                  ConfigMap.
+                maxLength: 253
+                minLength: 1
+                pattern: ^[^\x00-\x1f\x7f]+$
+                type: string
+                x-kubernetes-validations:
+                - message: workspace is immutable
+                  rule: self == oldSelf
+            required:
+            - assembly
+            - path
+            - publicKey
+            - run
+            - shutdownTime
+            - value
+            - workspace
+            type: object
+            x-kubernetes-validations:
+            - message: repos is immutable
+              rule: has(self.repos) == has(oldSelf.repos)
+          status:
+            description: |-
+              WorkspaceStatus is what the operator writes for the Orchestrator, `jr2 status` and a person with
+              kubectl (ADR-0001, ADR-0063).
+            properties:
+              custodian:
+                description: Custodian is the Custodian's part.
+                properties:
+                  address:
+                    description: |-
+                      Address is the Custodian's address: the Service's cluster IP (ADR-0084). The Orchestrator
+                      dials the Harness at it, port 8443.
+                    type: string
+                  ca:
+                    description: CA is the PEM certificate of the Sandbox's CA, which
+                      `proxy` made (ADR-0059).
+                    type: string
+                  keys:
+                    description: |-
+                      Keys are the public keys that the operator read from the Custodian pod (ADR-0058). Set one
+                      time; a key never changes under a live Workspace.
+                    properties:
+                      effector:
+                        description: Effector is the key of the `effector` container.
+                          Empty while the Custodian has no Effector.
+                        type: string
+                      harness:
+                        description: Harness is the key of the `harness` container.
+                        type: string
+                    required:
+                    - harness
+                    type: object
+                  pod:
+                    description: Pod is the Custodian pod.
+                    properties:
+                      containers:
+                        description: Containers is each container of the pod, init
+                          containers first.
+                        items:
+                          description: ContainerState is the copy of one container's
+                            status (ADR-0063).
+                          properties:
+                            init:
+                              description: Init is true for an init container.
+                              type: boolean
+                            lastEnd:
+                              description: |-
+                                LastEnd is how the container last ended: its current end when it is ended, else its end
+                                before the last restart.
+                              properties:
+                                exitCode:
+                                  description: ExitCode is the exit code of the container's
+                                    process.
+                                  format: int32
+                                  type: integer
+                                finishedAt:
+                                  description: FinishedAt is when the container ended.
+                                  format: date-time
+                                  type: string
+                                message:
+                                  description: |-
+                                    Message is the termination message: with `FallbackToLogsOnError`, the last log lines of a
+                                    container that failed (ADR-0063). It is bounded to 4096 bytes.
+                                  type: string
+                                reason:
+                                  description: 'Reason is the kubelet''s reason: `OOMKilled`,
+                                    `Error`, `Completed`.'
+                                  type: string
+                              required:
+                              - exitCode
+                              type: object
+                            name:
+                              description: Name is the container's name in the pod
+                                (ADR-0005).
+                              type: string
+                            ready:
+                              description: Ready is the container's readiness.
+                              type: boolean
+                            restarts:
+                              description: |-
+                                Restarts is the container's restart count. A restart of `harness` ends the Turns that wait
+                                on it (ADR-0021).
+                              format: int32
+                              type: integer
+                            waiting:
+                              description: Waiting is why the container does not run,
+                                when it does not.
+                              properties:
+                                message:
+                                  description: Message is the kubelet's message, bounded
+                                    to 4096 bytes.
+                                  type: string
+                                reason:
+                                  description: 'Reason is the kubelet''s reason: `ImagePullBackOff`,
+                                    `CrashLoopBackOff`, ...'
+                                  type: string
+                              type: object
+                          required:
+                          - name
+                          - ready
+                          - restarts
+                          type: object
+                        maxItems: 16
+                        type: array
+                      ip:
+                        description: IP is the pod's address.
+                        type: string
+                      name:
+                        description: Name is the pod's name.
+                        type: string
+                      node:
+                        description: Node is the pod's `spec.nodeName`.
+                        type: string
+                      ready:
+                        description: Ready is the pod's Ready condition.
+                        type: boolean
+                      readyToStartContainers:
+                        description: |-
+                          ReadyToStartContainers is the pod's PodReadyToStartContainers condition: False while the
+                          kubelet waits on a volume or the runtime fails to make the pod's sandbox (ADR-0063).
+                        properties:
+                          message:
+                            description: |-
+                              Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                              waits (ADR-0052, ADR-0064).
+                            type: string
+                          reason:
+                            description: Reason is the condition's reason.
+                            type: string
+                          status:
+                            description: Status is True, False or Unknown.
+                            type: string
+                        required:
+                        - status
+                        type: object
+                      scheduled:
+                        description: Scheduled is the pod's PodScheduled condition.
+                        properties:
+                          message:
+                            description: |-
+                              Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                              waits (ADR-0052, ADR-0064).
+                            type: string
+                          reason:
+                            description: Reason is the condition's reason.
+                            type: string
+                          status:
+                            description: Status is True, False or Unknown.
+                            type: string
+                        required:
+                        - status
+                        type: object
+                      uid:
+                        description: |-
+                          UID is the pod's UID, recorded when the operator first saw it (ADR-0021). The Orchestrator
+                          attaches only a pair whose status holds both UIDs.
+                        type: string
+                    required:
+                    - name
+                    - ready
+                    type: object
+                  refusal:
+                    description: |-
+                      Refusal is the API server's answer to the operator's create of the Custodian pod, while it
+                      refuses it: a quota's words (ADR-0064). The operator tries again.
+                    type: string
+                  service:
+                    description: Service is the name of the Custodian's Service.
+                    type: string
+                type: object
+              lost:
+                description: Lost is the verdict, when the phase is Lost.
+                properties:
+                  at:
+                    description: At is when the operator judged it.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      Message holds the words that go with Reason: the pod's own status.message, the message of the
+                      kubelet's Evicted Event of the pod, or the operator's words.
+                    type: string
+                  name:
+                    description: Name is the pod's name.
+                    type: string
+                  pod:
+                    description: 'Pod is `custodian` or `sandbox`: which pod of the
+                      pair is lost.'
+                    type: string
+                  reason:
+                    description: |-
+                      Reason is a word. For a pod that ended in place (Failed or Succeeded), it is the pod's own
+                      status.reason, such as the kubelet's `Evicted` or `Terminated`. When the pod has no reason of
+                      its own, it is the reason of the kubelet's Evicted Event of the pod (found by the pod's UID),
+                      or `PodFailed` or `PodSucceeded` when no such Event came in 10 seconds after the pod's last
+                      container ended. Else it is one of `PodDeleted`, `PodReplaced`, `PodTerminating`,
+                      `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
+                    type: string
+                  uid:
+                    description: UID is the pod's recorded UID.
+                    type: string
+                required:
+                - at
+                - name
+                - pod
+                - reason
+                type: object
+              message:
+                description: Message says what the pair waits on, or why the object
+                  is refused.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec that
+                  the operator last read.
+                format: int64
+                type: integer
+              pair:
+                description: |-
+                  Pair is the random id of the pair: the value of the label `jr2.dev/pair` that the
+                  NetworkPolicies and the Service select by (ADR-0084).
+                type: string
+              phase:
+                description: Phase is the operator's one word for the pair.
+                enum:
+                - Pending
+                - Ready
+                - Lost
+                - Refused
+                type: string
+              sandbox:
+                description: Sandbox is the Sandbox's part.
+                properties:
+                  name:
+                    description: Name is the name of the Sandbox CR, which is also
+                      the name of its pod.
+                    type: string
+                  pod:
+                    description: Pod is the Sandbox's pod.
+                    properties:
+                      containers:
+                        description: Containers is each container of the pod, init
+                          containers first.
+                        items:
+                          description: ContainerState is the copy of one container's
+                            status (ADR-0063).
+                          properties:
+                            init:
+                              description: Init is true for an init container.
+                              type: boolean
+                            lastEnd:
+                              description: |-
+                                LastEnd is how the container last ended: its current end when it is ended, else its end
+                                before the last restart.
+                              properties:
+                                exitCode:
+                                  description: ExitCode is the exit code of the container's
+                                    process.
+                                  format: int32
+                                  type: integer
+                                finishedAt:
+                                  description: FinishedAt is when the container ended.
+                                  format: date-time
+                                  type: string
+                                message:
+                                  description: |-
+                                    Message is the termination message: with `FallbackToLogsOnError`, the last log lines of a
+                                    container that failed (ADR-0063). It is bounded to 4096 bytes.
+                                  type: string
+                                reason:
+                                  description: 'Reason is the kubelet''s reason: `OOMKilled`,
+                                    `Error`, `Completed`.'
+                                  type: string
+                              required:
+                              - exitCode
+                              type: object
+                            name:
+                              description: Name is the container's name in the pod
+                                (ADR-0005).
+                              type: string
+                            ready:
+                              description: Ready is the container's readiness.
+                              type: boolean
+                            restarts:
+                              description: |-
+                                Restarts is the container's restart count. A restart of `harness` ends the Turns that wait
+                                on it (ADR-0021).
+                              format: int32
+                              type: integer
+                            waiting:
+                              description: Waiting is why the container does not run,
+                                when it does not.
+                              properties:
+                                message:
+                                  description: Message is the kubelet's message, bounded
+                                    to 4096 bytes.
+                                  type: string
+                                reason:
+                                  description: 'Reason is the kubelet''s reason: `ImagePullBackOff`,
+                                    `CrashLoopBackOff`, ...'
+                                  type: string
+                              type: object
+                          required:
+                          - name
+                          - ready
+                          - restarts
+                          type: object
+                        maxItems: 16
+                        type: array
+                      ip:
+                        description: IP is the pod's address.
+                        type: string
+                      name:
+                        description: Name is the pod's name.
+                        type: string
+                      node:
+                        description: Node is the pod's `spec.nodeName`.
+                        type: string
+                      ready:
+                        description: Ready is the pod's Ready condition.
+                        type: boolean
+                      readyToStartContainers:
+                        description: |-
+                          ReadyToStartContainers is the pod's PodReadyToStartContainers condition: False while the
+                          kubelet waits on a volume or the runtime fails to make the pod's sandbox (ADR-0063).
+                        properties:
+                          message:
+                            description: |-
+                              Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                              waits (ADR-0052, ADR-0064).
+                            type: string
+                          reason:
+                            description: Reason is the condition's reason.
+                            type: string
+                          status:
+                            description: Status is True, False or Unknown.
+                            type: string
+                        required:
+                        - status
+                        type: object
+                      scheduled:
+                        description: Scheduled is the pod's PodScheduled condition.
+                        properties:
+                          message:
+                            description: |-
+                              Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                              waits (ADR-0052, ADR-0064).
+                            type: string
+                          reason:
+                            description: Reason is the condition's reason.
+                            type: string
+                          status:
+                            description: Status is True, False or Unknown.
+                            type: string
+                        required:
+                        - status
+                        type: object
+                      uid:
+                        description: |-
+                          UID is the pod's UID, recorded when the operator first saw it (ADR-0021). The Orchestrator
+                          attaches only a pair whose status holds both UIDs.
+                        type: string
+                    required:
+                    - name
+                    - ready
+                    type: object
+                  ready:
+                    description: |-
+                      Ready is agent-sandbox's Ready condition of the CR. Its reason `ReconcilerError` carries a
+                      quota's refusal of the pod create (ADR-0063). It is not the verdict of the pair.
+                    properties:
+                      message:
+                        description: |-
+                          Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                          waits (ADR-0052, ADR-0064).
+                        type: string
+                      reason:
+                        description: Reason is the condition's reason.
+                        type: string
+                      status:
+                        description: Status is True, False or Unknown.
+                        type: string
+                    required:
+                    - status
+                    type: object
+                  uid:
+                    description: UID is the UID of the Sandbox CR.
+                    type: string
+                required:
+                - name
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: 'the name of a Workspace object is a DNS label of at most 63 characters:
+            it is the name of its Sandbox CR and pod'
+          rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && self.metadata.name.size()
+            <= 63
+        - message: the name instance is the placement of the Instance Custodian (ADR-0058)
+          rule: self.metadata.name != 'instance'
+        - message: the prefix jr2- is for the operator's objects of a pair and the
+            Instance's own objects (ADR-0001)
+          rule: self.metadata.name != 'jr2' && !self.metadata.name.startsWith('jr2-')
     served: true
     storage: true
     subresources:
@@ -334,23 +955,97 @@ metadata:
   name: jr2-manager-role
 rules:
 - apiGroups:
-  - core.jr2.dev
+  - ""
   resources:
-  - repos
+  - configmaps
   verbs:
+  - create
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - services
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - agents.x-k8s.io
+  resources:
+  - sandboxes
+  verbs:
+  - create
+  - delete
   - get
   - list
   - patch
+  - watch
+- apiGroups:
+  - jr2.dev
+  resources:
+  - commands
+  verbs:
+  - get
+  - list
   - update
   - watch
 - apiGroups:
-  - core.jr2.dev
+  - jr2.dev
   resources:
-  - repos/status
+  - commands/finalizers
+  - workspaces/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - jr2.dev
+  resources:
+  - commands/status
+  - workspaces/status
   verbs:
   - get
   - patch
+- apiGroups:
+  - jr2.dev
+  resources:
+  - workspaces
+  verbs:
+  - delete
+  - get
+  - list
   - update
+  - watch
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - node.k8s.io
+  resources:
+  - runtimeclasses
+  verbs:
+  - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -377,77 +1072,6 @@ metadata:
 rules:
 - nonResourceURLs:
   - /metrics
-  verbs:
-  - get
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  labels:
-    app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: operator
-  name: jr2-repo-admin-role
-rules:
-- apiGroups:
-  - core.jr2.dev
-  resources:
-  - repos
-  verbs:
-  - '*'
-- apiGroups:
-  - core.jr2.dev
-  resources:
-  - repos/status
-  verbs:
-  - get
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  labels:
-    app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: operator
-  name: jr2-repo-editor-role
-rules:
-- apiGroups:
-  - core.jr2.dev
-  resources:
-  - repos
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - core.jr2.dev
-  resources:
-  - repos/status
-  verbs:
-  - get
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  labels:
-    app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: operator
-  name: jr2-repo-viewer-role
-rules:
-- apiGroups:
-  - core.jr2.dev
-  resources:
-  - repos
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - core.jr2.dev
-  resources:
-  - repos/status
   verbs:
   - get
 ---
@@ -546,6 +1170,11 @@ spec:
         - --health-probe-bind-address=:8081
         command:
         - /manager
+        env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
         image: controller:latest
         livenessProbe:
           httpGet:
@@ -576,12 +1205,23 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: true
-        volumeMounts: []
+        volumeMounts:
+        - mountPath: /var/run/jr2/capability-key
+          name: capability-key
+          readOnly: true
       priorityClassName: jr2-control
       securityContext:
+        fsGroup: 65532
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       serviceAccountName: jr2-controller-manager
       terminationGracePeriodSeconds: 10
-      volumes: []
+      volumes:
+      - name: capability-key
+        secret:
+          defaultMode: 288
+          items:
+          - key: private.pem
+            path: private.pem
+          secretName: jr2-capability-key

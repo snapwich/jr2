@@ -50,8 +50,7 @@ function fakeFetch(answer: (call: Call, n: number) => Response | Promise<Respons
 }
 
 const opts = (fetch: typeof globalThis.fetch, extra: object = {}) => ({
-  url: "https://custodian.jr2.internal",
-  token: "the-control-stand-in",
+  url: "https://orchestrator.test:9443",
   slot: "root/coder",
   fetch,
   log: () => {},
@@ -629,31 +628,6 @@ test('a pick\'s POST failure reads "never reached" only when no byte of it left;
     await pickWith(coded("ECONNREFUSED", "This operation was aborted"), ended.signal),
     unknownPickResult("mcp__jr2__run_tests", "This operation was aborted", true),
   );
-});
-
-test("the Custodian's 502: a request it never forwarded never reached the Orchestrator; any other flag answers that the Harness does not know (ADR-0002, ADR-0059)", async () => {
-  const custodian = (flags: string) =>
-    fakeFetch((call) => {
-      if (call.url.endsWith("/surface")) return Response.json(SURFACE);
-      return Response.json(
-        { detail: "upstream connect error", flags },
-        { status: 502, headers: { "x-jr2-custodian": "unreachable" } },
-      );
-    });
-  const pickWith = async (flags: string) =>
-    (await readMenu(opts(custodian(flags).fetch), "run-1/coder"))!.menu[0]!.pick({});
-  for (const flags of ["UF", "UH", "DF", "URX", "UF,URX"]) {
-    await assert.rejects(pickWith(flags), {
-      message:
-        "the pick never reached the Orchestrator (the Custodian could not reach it (upstream connect error)) — try it again",
-    });
-  }
-  for (const flags of ["UC", "UMSDR", "DPE", "UPE", "UR", "LR", "UF,UC", ""]) {
-    assert.equal(
-      await pickWith(flags),
-      unknownPickResult("mcp__jr2__run_tests", "the Custodian could not reach it (upstream connect error)", false),
-    );
-  }
 });
 
 test("an outstanding pick whose poll the Turn's abort cuts reads that it reached the workflow (ADR-0002)", async () => {

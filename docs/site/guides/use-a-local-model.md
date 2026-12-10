@@ -37,8 +37,7 @@ To install the server, see the install page of [llama.cpp](https://github.com/gg
 
 ## Add the provider
 
-Add a `harness` entry to `jr2.config.ts`. It declares a custom provider with the id `local`. The file below does not
-show the `egress` entry that the endpoint also needs (see the end of this section):
+Add a `harness` entry to `jr2.config.ts`. It declares a custom provider with the id `local`:
 
 <<< @/examples/shared/local/jr2.config.ts
 
@@ -59,13 +58,13 @@ The fields of [`harness.provider`](../reference/config.md#harness-provider) do t
 Set `contextWindow` to the context of the server: `-c` for llama.cpp, `--max-model-len` for vLLM. A limit that nothing
 sets is 0. Then [Compaction](../reference/glossary.md#compaction) has no context budget.
 
-An endpoint with no key is not the host of a [Held secret](../reference/glossary.md#held-secret). Thus a
-[Harness](../reference/glossary.md#harness) reaches it only when the [Egress list](../reference/glossary.md#egress-list)
-permits it, in a [Sandbox](../reference/glossary.md#sandbox) and on the
-[Instance Harness](../reference/glossary.md#instance-harness) alike. Add `"<address>:8000"` to `egress` in
-`jr2.config.ts`, such as `egress: ["<address>:8000"]`. An IP address with its port is a correct entry. While the entry
-is not there, `jr2 up` refuses to converge, and it prints the entry to add. An endpoint with a key needs no entry,
-because the key is a Held secret ([Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox)).
+The endpoint needs no entry on the [Egress list](../reference/glossary.md#egress-list). The
+[Harness](../reference/glossary.md#harness) is in a [Custodian](../reference/glossary.md#custodian), outside each
+[Sandbox](../reference/glossary.md#sandbox), and the Custodian calls the model for it. The Egress list governs only
+[Workspace code](../reference/glossary.md#workspace-code). The Custodian refuses a private address, such as a LAN
+address, unless the config names that target exactly. `baseUrl` names it exactly, so the Custodian calls it. No code in
+a Sandbox can reach the endpoint. An address is never an entry of an Egress list
+([Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox)).
 
 ## Name the model in an Agent
 
@@ -78,16 +77,14 @@ See [`agent()`](../reference/authoring-surface/agent.md) for the other fields of
 jr2 up
 ```
 
-`jr2 up` starts a pod in the cluster, on the nodes where the Agents that name the model run. The pod asks the endpoint
-for one tool call for each model, as a Turn asks. You see these lines when the Agent is a `workspace: "none"` Agent:
+`jr2 up` starts a check pod in the cluster. The pod is made as a Custodian is made, and it calls out as a Custodian
+does. It asks the endpoint for one tool call for each model, as a Turn asks:
+
+<!-- output: not run -->
 
 ```text
 …
-the Instance Harness: Custodian holds nothing
-the Instance Harness: Egress list Tunneled <address>:8000
-held secrets: minted the Instance's CA into jr2-held-ca
-…
-provider: checking local/qwen3.6-35b-a3b on the Instance Harness, with no held key (harness.provider has no apiKey), through the Custodian, as a Turn calls it
+provider: checking local/qwen3.6-35b-a3b, with no held key (harness.provider has no apiKey), through the check pod's proxy, as a Turn calls it
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: the check pod is not running yet — check: ContainerCreating
 provider: local/qwen3.6-35b-a3b reachable, and it completed a tool call
@@ -107,9 +104,9 @@ provider: http://<address>:8000/v1 configured, but no carried Agent names a "loc
 ## Serve over TLS with a key
 
 The server listens on `0.0.0.0`, so each device on your network can use it. A key stops this. The key is a Held secret.
-The Harness container holds only its [Stand-in](../reference/glossary.md#stand-in). The
-[Custodian](../reference/glossary.md#custodian) puts the key into the requests. The Custodian sends a key over TLS only.
-Thus a key needs an `https://` endpoint, and the cluster must trust its certificate.
+The `harness` container of the Custodian holds only its [Stand-in](../reference/glossary.md#stand-in). The `proxy`
+container of the Custodian holds the key, and puts it into the requests. The Custodian sends a key over TLS only. Thus a
+key needs an `https://` endpoint, and the cluster must trust its certificate.
 
 ### Make a key
 
@@ -174,8 +171,8 @@ Add `apiKey` to `harness.provider`. Add `caBundle` to `harness`:
 host.
 
 [`harness.caBundle`](../reference/config.md#harness-cabundle) is a path to a PEM file, relative to the Instance folder.
-`jr2 up` puts the file in the `jr2-ca` ConfigMap. The check of the endpoint, the Harness container and the Custodian
-trust it. An `https://` endpoint whose certificate comes from a private CA needs `caBundle` also when it needs no key.
+`jr2 up` puts the file in the `jr2-ca` ConfigMap. The check of the endpoint and each Custodian trust it. An `https://`
+endpoint whose certificate comes from a private CA needs `caBundle` also when it needs no key.
 
 ### Run jr2 up again
 
@@ -183,37 +180,33 @@ trust it. An `https://` endpoint whose certificate comes from a private CA needs
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
-the Instance Harness: Custodian holds JR2_PROVIDER_API_KEY (provider)
-the Instance Harness: Egress list Intercepted <address>:8000
 held secret JR2_PROVIDER_API_KEY → <address>:8000 (literal)
 …
-provider: checking local/qwen3.6-35b-a3b on the Instance Harness, through the Custodian, which holds JR2_PROVIDER_API_KEY for <address>:8000
+provider: checking local/qwen3.6-35b-a3b, through the check pod's proxy, which holds JR2_PROVIDER_API_KEY for <address>:8000
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: the check pod is not running yet — check: ContainerCreating
 provider: local/qwen3.6-35b-a3b reachable, and it completed a tool call
 …
 ```
 
-The Custodian holds the key, and it is now an Intercepted host of the Instance Harness. The entry `"<address>:8000"` in
-`egress` is not necessary now, because the host of a Held secret needs no entry. The `held secrets:` line of the CA is
-not in this output: `jr2 up` makes the CA of the Instance on the first `jr2 up` that converges a Harness pod, and prints
-the line then (see [Run jr2 up](#run-jr2-up)).
+The Custodian holds the key, and the endpoint is now an [Intercepted host](../reference/glossary.md#intercepted-host).
 
-To change the key, edit `.env`. Then start the server again. Then run `jr2 up` again. The Custodian then uses the new
-key, also for a live Sandbox. No Harness restarts.
+To change the key, edit `.env`. Then start the server again. Then run `jr2 up` again.
 
 ## Rules
 
 `jr2 up` prints each refusal after `error: `.
 
-- `jr2 up` stops when the check of the endpoint fails. A pod in the cluster asks the endpoint for one tool call for each
-  model, as a Turn asks. The pod reaches the Custodian as a Harness of its class does, so a key in `apiKey` is held as
-  in a Turn. The first line gives the error. The other lines are the usual causes:
+- `jr2 up` stops when the check of the endpoint fails. The check pod asks the endpoint for one tool call for each model,
+  as a Turn asks. It calls out as a Custodian does, so a key in `apiKey` is held as in a Turn. The first line gives the
+  error. The other lines are the usual causes:
 
   ```text
-  provider preflight failed for model "<model>" against <host> (from a pod on <where>, as a Turn calls it): <error>
+  provider preflight failed for model "<model>" against <host> (from the check pod, as a Turn calls it): <error>
     - localhost never works from a pod; use a LAN address
     - the model id must be exactly what the endpoint serves (vLLM: GET /v1/models)
     - vLLM needs --enable-auto-tool-choice and a matching --tool-call-parser
@@ -225,9 +218,9 @@ key, also for a live Sandbox. No Harness restarts.
 - `jr2 up` refuses a `caBundle` that it cannot read:
   `harness.caBundle names "<path>" but <file> is not readable — the path is relative to the instance folder; commit the PEM bundle there (CA certs are public)`.
 - `jr2 up` refuses a trust variable in `harness.env`, such as `NODE_EXTRA_CA_CERTS`. Put the CA in `caBundle`:
-  `harness.env[<i>] sets <NAME>, which jr2 sets on each Harness pod: the pod trusts the CA whose leaves the Custodian shows. Drop the entry; put a private CA in harness.caBundle (ADR-0059).`
-- `jr2 up` refuses a proxy variable in `harness.env`, such as `HTTPS_PROXY`. Give each host an Egress entry:
-  `harness.env[<i>] sets <NAME>, and a Harness pod has no proxy: each connection goes through the Fence to the Custodian, which sends nothing on to a proxy. Drop the entry; give each host the pod calls an Egress entry (ADR-0059, ADR-0084).`
+  `harness.env[<i>] sets <NAME>, a trust variable, which is jr2's own: the Harness trusts no CA, because each of its calls goes to the Custodian's proxy on the pod's loopback. Put a private CA in harness.caBundle (ADR-0059). Drop the entry.`
+- `jr2 up` refuses a proxy variable in `harness.env`, such as `HTTPS_PROXY`:
+  `harness.env[<i>] sets <NAME>, a proxy variable, and the Harness has no proxy: each call goes to the Custodian's proxy, which sends nothing on to another proxy (ADR-0059, ADR-0084). Drop the entry.`
 - `jr2 up` warns about a key when no Agent names a model of the provider:
   `warning: harness.provider.apiKey is named by nothing; goes nowhere — no Agent names a "<id>/…" model (ADR-0059)`.
 - `jr2 up` refuses an `api` other than `"openai-completions"` before it builds or applies anything:
@@ -249,5 +242,5 @@ key, also for a live Sandbox. No Harness restarts.
 - [ADR-0020](../reference/decisions/0020-private-ca-trust-is-a-named-concept.md): `caBundle`.
 - [ADR-0059](../reference/decisions/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md): the Custodian
   holds the key.
-- [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md): a Harness reaches only what
-  the Egress list permits, and a host with no key needs an entry.
+- [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md): the Egress list governs
+  Workspace code only, and the calls of the Custodian need no entry.

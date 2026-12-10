@@ -1,32 +1,47 @@
-// Package spawner is `effector spawner` (ADR-0076): the one process of the Harness's Landlock
-// domain that the Harness talks to. The Harness starts it once, confined
-// (`effector confine <harness-rules> -- effector spawner`), and asks it to start each process that a
-// model drives and to do each file tool's I/O. A process inherits its parent's domain, so every
-// program of every Agent of the Sandbox is in the one domain: they see, signal and trace each
-// other, as one user's processes do on a machine. The spawner adds no Landlock layer of its own.
+// Package spawner is the guest protocol, which the guest agent serves (package guest, ADR-0084): the frames
+// on one connection between the guest agent of a Sandbox or of a Command pod and its peer, the
+// Harness or the Effector of the Workspace's Custodian. The guest agent opens the connection. The
+// peer asks it to start each process that a model drives and to do each file tool's I/O.
 //
-// The channel is the spawner's stdin (frames from the Harness) and stdout (frames to the Harness).
-// Both must be sockets, which the Harness makes (Node's `stdio: "pipe"` is a socketpair): a socket
-// cannot be opened again through `/proc/<spawner>/fd/N` (ENXIO), so a process of the domain cannot
-// put a frame on the channel by that path. The spawner refuses to start on any other kind of file.
-// It is also not dumpable (PR_SET_DUMPABLE 0), so a process of the domain cannot ptrace it or open
-// its `/proc/<pid>/fd`. A child holds no fd of the channel: every fd of the spawner is close-on-exec,
-// and a child's 0, 1 and 2 are its own pipes (or /dev/null).
+// A child holds no fd of the channel: every fd that the serving process opens is close-on-exec, and
+// a child's 0, 1 and 2 are its own pipes (or /dev/null).
 //
-// A frame is one JSON object on one line. Bytes travel as base64. From the Harness:
+// A frame is one JSON object on one line. Bytes travel as base64. From the peer:
 //
 //	{"op":"spawn","id":ID,"argv":[...],"env":{NAME:VALUE},"cwd":PATH,"stdin":BOOL}
 //	{"op":"spawn",...,"tty":{"rows":N,"cols":N}}  on a pseudo-terminal (below)
+//	{"op":"spawn",...,"oomScoreAdj":N}             -1000 to 1000: the child's oom_score_adj (below)
+//	{"op":"spawn",...,"tied":true}                 ends with the channel (below)
+//	{"op":"spawn",...,"secretEnv":{NAME:{"secret":S,"path":BOOL}}}  env from the pod's secret files (below)
 //	{"op":"stdin","id":ID,"data":B64}
 //	{"op":"stdin-end","id":ID}
 //	{"op":"signal","id":ID,"signal":"SIGTERM"}     to the process group of spawn ID
 //	{"op":"resize","id":ID,"rows":N,"cols":N}      the terminal size of a spawn with a tty
 //	{"op":"pause","id":ID}  {"op":"resume","id":ID}  stop and start reading the output of spawn ID
 //	{"op":"read","id":ID,"path":ABS}
+//	{"op":"read","id":ID,"path":ABS,"max":N}       a file longer than N bytes answers ETOOLARGE (below)
 //	{"op":"write","id":ID,"path":ABS,"data":B64}   makes the missing folders, then the file
 //	{"op":"stat","id":ID,"path":ABS}               follows links
+//	{"op":"lstat","id":ID,"path":ABS}              does not follow a link
 //	{"op":"readdir","id":ID,"path":ABS}            the names in a folder
+//	{"op":"readdir","id":ID,"path":ABS,"max":N}    a folder with more than N names answers ETOOLARGE
 //	{"op":"unlink","id":ID,"path":ABS}             removes one name; never a folder, never what a link names
+//	{"op":"env","id":ID}                           the serving process's own start env (below)
+//
+// The safe file ops (below, and safefile.go), each beneath a ROOT, an absolute folder, with REL a
+// path relative to it:
+//
+//	{"op":"stream-read","id":ID,"root":ROOT,"path":REL,"max":N,"window":N}  one file, in parts
+//	{"op":"credit","id":ID,"bytes":N}              N more bytes that the stream read ID may send
+//	{"op":"stream-write","id":ID,"root":ROOT,"path":REL,"mode":N}  a NEW file; mode 0 to 0777, default 0666
+//	{"op":"chunk","id":ID,"data":B64}              the next bytes of the stream write ID, at most 1 MiB
+//	{"op":"close","id":ID}                         the stream write ID has no more bytes
+//	{"op":"cancel","id":ID}                        end the stream read or write ID now
+//	{"op":"mkdir","id":ID,"root":ROOT,"path":REL}  the folder and each missing folder above it
+//	{"op":"rename","id":ID,"root":ROOT,"from":REL,"to":REL,"noReplace":BOOL}
+//	{"op":"remove","id":ID,"root":ROOT,"path":REL}  a file, a link, or a folder with all it holds
+//	{"op":"remove",...,"max":N}                    at most N names in this call (below)
+//	{"op":"default-acl","id":ID,"root":ROOT,"path":REL}  the default ACL of ADR-0005 on a folder (below)
 //
 // To the Harness:
 //
@@ -37,7 +52,75 @@
 //	{"id":ID,"op":"ok","data":B64}                                 read
 //	{"id":ID,"op":"ok","names":[NAME,...]}                         readdir, sorted
 //	{"id":ID,"op":"ok","kind":"file"|"directory"|"other","size":N,"mtimeMs":N,"realpath":ABS}  stat
+//	{"id":ID,"op":"ok","kind":"file"|"directory"|"link"|"other","size":N,"mtimeMs":N}  lstat
+//	{"id":ID,"op":"ok","kind":"link","size":N,"mtimeMs":N,"target":TEXT}  lstat of a link
+//	{"id":ID,"op":"ok","env":{NAME:VALUE}}                         env
 //	{"id":ID,"op":"error","code":"ENOENT","message":TEXT}
+//	{"id":ID,"op":"opened","size":N,"links":N}                     stream-read: the first answer
+//	{"id":ID,"op":"data","data":B64}                               stream-read: the next part, at most 64 KiB
+//	{"id":ID,"op":"end","bytes":N}                                 stream-read: the last frame, N bytes in all
+//	{"id":ID,"op":"opened"}                                        stream-write: the file is made
+//	{"id":ID,"op":"wrote","bytes":N}                               stream-write: N bytes written in all
+//	{"id":ID,"op":"ok","bytes":N}                                  stream-write: the last frame, after close
+//	{"id":ID,"op":"ok"}                                            mkdir, rename, remove, default-acl
+//	{"id":ID,"op":"ok","more":true}                                remove with `max`: names are left
+//
+// And one frame that answers no call, an event, with no ID. The guest agent sends it on its
+// connection to the Harness (package guest, ADR-0061):
+//
+//	{"op":"memory-kill","limitBytes":N,"peakBytes":N,"ageMs":N,"dropped":N}            a kill of the guard
+//	{"op":"memory-kill","limitBytes":N,"processes":N,"cause":"limit"|"sandbox","ageMs":N,"dropped":N}  a kernel kill
+//
+// A kill of the guard has `peakBytes` and no `processes`; a kernel kill that the guard missed has
+// `processes` (1 to 999) and no `peakBytes`, and `cause` only where the guard could tell it.
+// `ageMs` is how long the kill waited in the guest agent before this send. `dropped`, when it is
+// there, is how many older kills the guest agent dropped since its last event, because it keeps a
+// bounded list while no connection is live. The guest agent sends a kill before it ends the
+// processes of that kill, so the Harness reads it before their exit frames.
+//
+// `readdir` with `max` answers ETOOLARGE for a folder with more than `max` names, and sends none.
+// `read` with `max` reads at most `max` bytes: a file that is longer answers `error` with the code
+// ETOOLARGE, which is no errno, and nothing more of the file is read or sent. `lstat` answers a link
+// as the kind `link`, with its own size and mtime, and the text that it holds as `target`.
+//
+// The safe file ops (ADR-0076) open each path with openat2(2) beneath ROOT, with RESOLVE_BENEATH,
+// RESOLVE_NO_SYMLINKS, RESOLVE_NO_MAGICLINKS and RESOLVE_NO_XDEV: a link at any part of REL, a magic
+// link of /proc, and another mount on the way are refused. ROOT itself is opened with no link in any
+// of its parts either (it may cross mounts: /work is one). REL is refused, in words, when it is
+// empty, absolute, longer than 4096 bytes, or has an empty part, a `.` or a `..`. A kernel with no
+// openat2 answers each of them `error` with the code ENOSYS: there is no safe open there, so the op
+// is not done.
+//
+// `stream-read` opens REL first as O_PATH, whose fstat gives the kind without an open of a device or
+// of a FIFO, and reads only a regular file: a folder answers EISDIR, and a FIFO, a socket or a device
+// the code ENOTREG, which is no errno. Then it opens the same file for reading, non-blocking (so no
+// open waits), and both opens must give the same file. A file whose size is more than `max` answers
+// ETOOLARGE before `opened`, and one that grows past `max` answers ETOOLARGE in place of the part
+// that would pass it. `opened` says the size and the count of links (a hard link is the caller's to
+// judge). The flow is a CREDIT WINDOW: `window` (default 0) and each `credit` give bytes, and the
+// guest agent sends `data` frames of at most 64 KiB and never more bytes in all than the credit
+// given. It reads one byte ahead while it has no credit, so `end` comes as soon as the file ends.
+// `cancel` ends the stream with `error` ECANCELED. After `end` or `error` the ID is free.
+//
+// `stream-write` makes REL as a new file (O_CREAT|O_EXCL: a name that is there, a link among them,
+// is refused with EEXIST) in a folder that is there; `opened` says it is made. Each `chunk` is
+// written whole, in order, and answered with `wrote` and the count of bytes written in all, so the
+// caller sends only a window ahead of the counts. More than 64 chunks that wait is a caller out of
+// step: the stream ends with `error` EINVAL. `close` closes the file and answers `ok` with the
+// count. A stream write that ends in any other way (`cancel`, an error, the end of the channel)
+// removes the file that it made, when that name is still that file.
+//
+// `mkdir` makes each missing folder of REL, and each part that is there must be a folder. `rename`
+// moves the last part of `from` to `to` (renameat2; with `noReplace` a name at `to` answers EEXIST),
+// and follows neither last part: a link moves as a link. `remove` unlinks the last part of REL; a
+// folder is removed with all that it holds, depth first, with no link followed and no mount crossed,
+// to a depth of 256. With `max` (1 or more) a remove takes at most that many names and then stops:
+// it answers `ok` with `more` when names are left, and the caller sends the remove again. Each call
+// with a `max` takes at least one name, so a large tree goes in a bounded number of short calls,
+// and no call waits on the whole tree (the Harness gives each call a time). `default-acl` sets the
+// default ACL `u::rwx,g::rwx,o::r-x` on the folder REL (ADR-0005), by fsetxattr(2) on that folder:
+// the guest agent sets it itself, with no program of the image. A file system with no POSIX ACL
+// answers ENOTSUP.
 //
 // An ID is a non-empty string. A spawn's ID names that spawn until its exit frame; a file op's ID
 // is answered once. A spawn either answers `error` (it did not start) or `started`, then any `out`,
@@ -47,10 +130,28 @@
 //
 // A spawn with `tty` gets a pseudo-terminal that the spawner opens (/dev/ptmx), as its stdin, stdout
 // and stderr and its controlling terminal, in a session of its own: the shell of a person (`jr2
-// workspace shell`, ADR-0076), in the one domain like each other process that the spawner starts.
+// workspace shell`, ADR-0076), like each other process that the spawner starts.
 // Its output comes as `out` frames on `stdout`, and `stdin` frames go to the terminal; `stdin-end`
 // closes nothing that the process reads. The terminal ends with the spawn: when the spawner sends
 // `exit`, it closes the terminal, and the kernel hangs up the session.
+//
+// `oomScoreAdj` is written to the child's `/proc/<pid>/oom_score_adj` by the serving process, after
+// the start and before the `started` frame (ADR-0061): 1000 makes the child the kernel's first choice
+// at the memory limit. It is best effort: a process that the child starts before the write keeps the
+// value that it had. The Harness never writes a `/proc/<pid>` path for a pid that a frame gave it:
+// on the guest agent's connection that pid is of the Sandbox (ADR-0084).
+//
+// `env` answers the env that the serving process started with, as data, less each name that starts
+// with `JR2_GUEST_` (the guest agent's own config). On the guest agent's connection it is the Sandbox
+// container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env.
+//
+// `secretEnv` is for the guest agent of a Command pod alone (ADR-0068): a spawner whose Options
+// name no SecretsDir answers it EINVAL. Each NAME gets the value of the secret file S in SecretsDir
+// (`/run/jr2/secrets/S`), read by the serving process at the start, with one trailing `\n` or
+// `\r\n` taken off; with `path`, NAME gets the file's path in place of its value. So the caller
+// sends the names of the secrets, never a value. S is a secret's name (`[A-Za-z0-9._-]`, 1 to 253
+// characters, no leading `.`); a file that is not there answers ENOENT, one longer than 1 MiB or
+// with a NUL answers EINVAL, and NAME may not be a name that `env` sets too.
 //
 // `pause` stops the reads of a spawn's output until `resume`. Its pipes or its terminal fill, and then
 // its writes block, as a process's writes to a slow terminal do. The Harness pauses a person's shell
@@ -59,11 +160,19 @@
 //
 // `stdin`, `stdin-end`, `signal`, `resize`, `pause` and `resume` have no answer when they succeed;
 // a signal to a group that has ended does nothing. A frame that is not JSON, or has no string ID,
-// ends the spawner (exit 2): the Harness and the spawner no longer agree on the channel. A frame
+// ends the channel (ServeWith gives 2): the Harness and the spawner no longer agree on the channel. A frame
 // with an ID and an unknown op or wrong fields answers `error` with code EINVAL.
 //
 // When the channel ends, the spawner ends. The processes that it started run on, each in its own
-// process group.
+// process group, but a spawn with `tied`: the spawner kills its process group (SIGKILL) and waits
+// until its process is reaped, at most TiedReap, before it returns. A step of the Harness (the cut,
+// ADR-0075) spawns each git with `tied`, and the Harness holds the cut's lock of a clone in its own
+// memory: when the connection ends during a step, the step's git is gone before the guest agent
+// dials again, so the next step of that clone, which needs the next connection, never runs beside
+// it (ADR-0076).
+//
+// The guest agent serves the frames on each TLS connection that it opens, with ServeWith: one call
+// for each connection.
 package spawner
 
 import (
@@ -78,12 +187,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 )
+
+// The names of the answer frames' fields that more than one answer writes.
+const (
+	keyData  = "data"
+	keySize  = "size"
+	keyBytes = "bytes"
+)
+
+// TiedReap is the most time that the end of a channel waits for the processes of its tied spawns to
+// be reaped, after their SIGKILL. A process in an uninterruptible wait (a hung disk) can take longer.
+var TiedReap = 10 * time.Second
 
 // GraceAfterExit is how long a spawn's pipes may stay quiet after its process ended before the
 // spawner sends `exit`: the Harness's own grace (shell.ts, EXIT_STDIO_GRACE_MS).
@@ -96,17 +218,20 @@ const maxFrame = 1 << 30
 // frame: the Harness ends the group of a `command` Effect when its top process exits (exec.ts).
 const keepExited = 5 * time.Minute
 
-const prSetDumpable = 4
-
 // The ops that the spawner names in more than one place.
 const (
 	opSpawn   = "spawn"
 	opRead    = "read"
 	opWrite   = "write"
 	opStat    = "stat"
+	opLstat   = "lstat"
 	opReaddir = "readdir"
 	opUnlink  = "unlink"
+	opEnv     = "env"
 )
+
+// guestEnvPrefix starts each name of the guest agent's own config, which `env` never answers.
+const guestEnvPrefix = "JR2_GUEST_"
 
 // inFrame is every field a frame from the Harness can carry.
 type inFrame struct {
@@ -122,6 +247,35 @@ type inFrame struct {
 	Tty    *ttySize          `json:"tty"`
 	Rows   int               `json:"rows"`
 	Cols   int               `json:"cols"`
+	// OomScoreAdj is a spawn's oom_score_adj, or nil: the child keeps the value that it inherits.
+	OomScoreAdj *int `json:"oomScoreAdj"`
+	// Tied: the spawn's process group is killed when the channel ends (endTied).
+	Tied bool `json:"tied"`
+	// SecretEnv names env variables whose values the serving process reads from its secret files
+	// (Options.SecretsDir): a Command pod's (ADR-0068).
+	SecretEnv map[string]SecretRef `json:"secretEnv"`
+	// Max is the most bytes that a `read` or a `stream-read` reads, or nil: no bound (`read` alone).
+	Max *int64 `json:"max"`
+	// Root is the folder beneath which a safe file op works (safefile.go).
+	Root string `json:"root"`
+	// From and To are the two paths of a `rename`, beneath Root.
+	From string `json:"from"`
+	To   string `json:"to"`
+	// NoReplace refuses a `rename` onto a name that is there.
+	NoReplace bool `json:"noReplace"`
+	// Window is the first credit of a `stream-read`, in bytes.
+	Window *int64 `json:"window"`
+	// Bytes is the credit that a `credit` frame adds.
+	Bytes *int64 `json:"bytes"`
+	// Mode is the mode of the file that a `stream-write` makes, 0 to 0777, before the umask.
+	Mode *int64 `json:"mode"`
+}
+
+// SecretRef is one variable of a spawn's `secretEnv`: the value of the secret file Secret, or with
+// Path its path.
+type SecretRef struct {
+	Secret string `json:"secret"`
+	Path   bool   `json:"path,omitempty"`
 }
 
 // ttySize is the size of a spawn's pseudo-terminal, in characters.
@@ -130,71 +284,41 @@ type ttySize struct {
 	Cols int `json:"cols"`
 }
 
-// Main is `effector spawner`. It returns the exit code: 0 when the channel ended, 1 when the
-// spawner cannot start, 2 on a frame that breaks the channel.
-func Main(args []string, stdin, stdout *os.File, stderr io.Writer) int {
-	if len(args) != 0 {
-		_, _ = fmt.Fprintln(stderr, "spawner: usage: effector spawner (no arguments; the channel is stdin and stdout)")
-		return 1
-	}
-	if err := prepare(stdin, stdout); err != nil {
-		_, _ = fmt.Fprintf(stderr, "spawner: %v\n", err)
-		return 1
-	}
-	return Serve(stdin, stdout, stderr)
-}
-
-// prepare makes the process safe to hold the channel: both ends are sockets, every other fd is
-// close-on-exec, and the process is not dumpable.
-func prepare(stdin, stdout *os.File) error {
-	for _, f := range []*os.File{stdin, stdout} {
-		var st syscall.Stat_t
-		if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
-			return fmt.Errorf("fd %d: %w", f.Fd(), err)
-		}
-		if st.Mode&syscall.S_IFMT != syscall.S_IFSOCK {
-			return fmt.Errorf("fd %d is not a socket: a pipe can be opened again through /proc/<pid>/fd, "+
-				"so a process of the domain could put a frame on the channel (ADR-0076)", f.Fd())
-		}
-	}
-	if err := closeOnExecAbove(2); err != nil {
-		return err
-	}
-	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetDumpable, 0, 0); errno != 0 {
-		return fmt.Errorf("prctl(PR_SET_DUMPABLE, 0): %w", errno)
-	}
-	return nil
-}
-
-// closeOnExecAbove marks every open fd above n close-on-exec: one the parent left open by mistake
-// does not reach a child.
-func closeOnExecAbove(n int) error {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return fmt.Errorf("list the open fds: %w", err)
-	}
-	for _, e := range entries {
-		var fd int
-		if _, err := fmt.Sscan(e.Name(), &fd); err != nil || fd <= n {
-			continue
-		}
-		// The fd that read the folder is closed already, and answers EBADF.
-		_, _, errno := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, syscall.FD_CLOEXEC)
-		if errno != 0 && errno != syscall.EBADF {
-			return fmt.Errorf("fd %d: close-on-exec: %w", fd, errno)
-		}
-	}
-	return nil
+// Options are the seams of a spawner that another program runs: the guest agent (ADR-0084).
+type Options struct {
+	// Start starts a child. Nil: cmd.Start. The guest agent as PID 1 starts each child under the
+	// lock of its reaper of orphans, so that reaper never takes a child's exit status.
+	Start func(cmd *exec.Cmd) error
+	// Wait takes the exit status of a child that Start started. Nil: p.Wait.
+	Wait func(p *os.Process) (*os.ProcessState, error)
+	// Env is the env that `env` answers, as os.Environ gives it. Nil: os.Environ() when the channel
+	// starts.
+	Env []string
+	// Attach is called when the channel starts, with a send of event frames (a frame with no ID). It
+	// gives a detach, which is called when the channel ends. send gives false when the frame did not
+	// go on the channel. Nil: no event is sent. The guest agent sends its memory kills by it.
+	Attach func(send func(frame map[string]any) bool) (detach func())
+	// SecretsDir is the folder of the pod's secret files, which a spawn's `secretEnv` reads: the
+	// guest agent of a Command pod sets it (ADR-0068). Empty: `secretEnv` is refused.
+	SecretsDir string
+	// Seat is what each spawned program's env gets beside the frame's: PATH's suffix and git's
+	// default identity (ADR-0037). The guest agent sets it; the zero Seat adds nothing.
+	Seat Seat
 }
 
 // spawner is the state of one channel.
 type spawner struct {
+	opts  Options
 	outMu sync.Mutex
 	out   *bufio.Writer
 	dead  bool
 
 	mu    sync.Mutex
 	procs map[string]*proc
+	// streams are the stream reads and writes that are open, by id (safefile.go). Under mu.
+	streams map[string]stream
+	// streamsRun counts the goroutines of the streams, which the end of the channel waits for.
+	streamsRun sync.WaitGroup
 }
 
 // proc is one spawned process.
@@ -210,11 +334,31 @@ type proc struct {
 	// ctl is the write end of a pipe that wakes readOutput at each `pause` and `resume`, or -1: not
 	// open yet, or closed. Under spawner.mu.
 	ctl int
+	// tied: the end of the channel kills the process group (`tied`). reaped is closed when the
+	// process's exit status is taken.
+	tied   bool
+	reaped chan struct{}
 }
 
-// Serve runs the channel until it ends. It is Main without the checks of the files, for a test.
-func Serve(in io.Reader, out io.Writer, stderr io.Writer) int {
-	s := &spawner{out: bufio.NewWriter(out), procs: map[string]*proc{}}
+// ServeWith runs the channel on in and out until it ends, with the seams of opts. It gives 0 when
+// the channel ended, and 2 on a frame that breaks the channel.
+func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int {
+	if opts.Env == nil {
+		opts.Env = os.Environ()
+	}
+	s := &spawner{opts: opts, out: bufio.NewWriter(out), procs: map[string]*proc{}, streams: map[string]stream{}}
+	// A stream that is open when the channel ends stops: a read sends no more, and a write removes
+	// the file that it made.
+	defer s.stopStreams()
+	// A tied spawn ends with the channel, and is reaped before this returns.
+	defer s.endTied()
+	// A paused spawn is resumed at the end of the channel, so that its relay reads its output to the
+	// end and closes its fds. Paused, the relay would wait in EpollWait for ever.
+	defer s.resumeAll()
+	if opts.Attach != nil {
+		detach := opts.Attach(s.send)
+		defer detach()
+	}
 	r := bufio.NewReaderSize(in, 64<<10)
 	for {
 		line, err := readLine(r)
@@ -222,7 +366,7 @@ func Serve(in io.Reader, out io.Writer, stderr io.Writer) int {
 			return 0
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			_, _ = fmt.Fprintf(stderr, "spawner: the channel failed: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "jr2-guest: the channel failed: %v\n", err)
 			return 2
 		}
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -233,7 +377,7 @@ func Serve(in io.Reader, out io.Writer, stderr io.Writer) int {
 		}
 		var f inFrame
 		if jerr := json.Unmarshal(line, &f); jerr != nil || f.ID == nil || *f.ID == "" {
-			_, _ = fmt.Fprintf(stderr, "spawner: a frame that is not a JSON object with a string id: %q\n", truncate(line))
+			_, _ = fmt.Fprintf(stderr, "jr2-guest: a frame that is not a JSON object with a string id: %q\n", truncate(line))
 			return 2
 		}
 		s.handle(&f)
@@ -275,9 +419,9 @@ func (s *spawner) isDead() bool {
 	return s.dead
 }
 
-// send writes one frame. A channel that cannot be written ends the spawner at its next frame or at
-// the end of its input: the Harness is gone.
-func (s *spawner) send(frame map[string]any) {
+// send writes one frame, and says whether it went on the channel. A channel that cannot be written
+// ends the spawner at its next frame or at the end of its input: the Harness is gone.
+func (s *spawner) send(frame map[string]any) bool {
 	b, err := json.Marshal(frame)
 	if err != nil {
 		panic(err) // Every frame is made here, of strings, numbers and nil.
@@ -285,26 +429,28 @@ func (s *spawner) send(frame map[string]any) {
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
 	if s.dead {
-		return
+		return false
 	}
 	if _, err := s.out.Write(append(b, '\n')); err == nil {
 		err = s.out.Flush()
 		if err == nil {
-			return
+			return true
 		}
 	}
 	s.dead = true
+	return false
 }
 
 // sendOut sends one chunk of a process's stdout or stderr.
 func (s *spawner) sendOut(id, stream string, b []byte) {
-	s.send(map[string]any{"id": id, "op": "out", "stream": stream, "data": base64.StdEncoding.EncodeToString(b)})
+	s.send(map[string]any{"id": id, "op": "out", "stream": stream, keyData: base64.StdEncoding.EncodeToString(b)})
 }
 
 func (s *spawner) fail(id, code, message string) {
 	s.send(map[string]any{"id": id, "op": "error", "code": code, "message": message})
 }
 
+//nolint:gocyclo // one case for each op of the wire, each a few lines
 func (s *spawner) handle(f *inFrame) {
 	id := *f.ID
 	switch f.Op {
@@ -355,7 +501,9 @@ func (s *spawner) handle(f *inFrame) {
 			// ESRCH: the group has ended. Nothing to do, as a kill of an ended process.
 			_ = syscall.Kill(-p.pgid, sig)
 		}
-	case opRead, opWrite, opStat, opReaddir, opUnlink:
+	case opEnv:
+		s.send(map[string]any{"id": id, "op": "ok", "env": startEnv(s.opts.Env)})
+	case opRead, opWrite, opStat, opLstat, opReaddir, opUnlink:
 		if !filepath.IsAbs(f.Path) {
 			s.fail(id, "EINVAL", fmt.Sprintf("%s: the path %q is not absolute", f.Op, f.Path))
 			return
@@ -368,10 +516,34 @@ func (s *spawner) handle(f *inFrame) {
 				return
 			}
 		}
-		go s.fileOp(id, f.Op, f.Path, data)
+		maxBytes := int64(-1)
+		if (f.Op == opRead || f.Op == opReaddir) && f.Max != nil {
+			if *f.Max < 0 {
+				s.fail(id, "EINVAL", fmt.Sprintf("%s: max %d is less than 0", f.Op, *f.Max))
+				return
+			}
+			maxBytes = *f.Max
+		}
+		go s.fileOp(id, f.Op, f.Path, data, maxBytes)
 	default:
-		s.fail(id, "EINVAL", fmt.Sprintf("%q is no op", f.Op))
+		if !s.handleSafe(id, f) {
+			s.fail(id, "EINVAL", fmt.Sprintf("%q is no op", f.Op))
+		}
 	}
+}
+
+// startEnv is env as a map, less each name of the guest agent's own config. An entry with no `=`,
+// or an empty name, is not an env entry, and is left out.
+func startEnv(env []string) map[string]string {
+	out := make(map[string]string, len(env))
+	for _, e := range env {
+		name, value, ok := strings.Cut(e, "=")
+		if !ok || name == "" || strings.HasPrefix(name, guestEnvPrefix) {
+			continue
+		}
+		out[name] = value
+	}
+	return out
 }
 
 func decode(data *string) ([]byte, bool) {
@@ -402,14 +574,19 @@ func (s *spawner) spawn(id string, f *inFrame) {
 		s.fail(id, "EINVAL", fmt.Sprintf("spawn: %dx%d is no terminal size", f.Tty.Rows, f.Tty.Cols))
 		return
 	}
+	if f.OomScoreAdj != nil && (*f.OomScoreAdj < -1000 || *f.OomScoreAdj > 1000) {
+		s.fail(id, "EINVAL", fmt.Sprintf("spawn: oomScoreAdj %d is not from -1000 to 1000", *f.OomScoreAdj))
+		return
+	}
 	s.mu.Lock()
-	if _, ok := s.procs[id]; ok {
+	_, isStream := s.streams[id]
+	if _, ok := s.procs[id]; ok || isStream {
 		s.mu.Unlock()
 		s.fail(id, "EINVAL", fmt.Sprintf("spawn: the id %q is in use", id))
 		return
 	}
 	// Held from here, so a second spawn with this id is refused while this one starts.
-	p := &proc{tty: -1, ctl: -1}
+	p := &proc{tty: -1, ctl: -1, tied: f.Tied, reaped: make(chan struct{})}
 	s.procs[id] = p
 	s.mu.Unlock()
 	if err := s.start(id, p, f); err != nil {
@@ -421,14 +598,24 @@ func (s *spawner) spawn(id string, f *inFrame) {
 }
 
 func (s *spawner) start(id string, p *proc, f *inFrame) error {
-	env := make([]string, 0, len(f.Env))
 	for k, v := range f.Env {
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.Contains(v, "\x00") {
 			return &os.PathError{Op: opSpawn, Path: k, Err: syscall.EINVAL}
 		}
+	}
+	// The seat's PATH and git identity, before the program is looked up: a program that only
+	// /opt/jr2/bin holds (`rg` in an image with none) is found there (ADR-0037).
+	given := s.opts.Seat.apply(f.Env)
+	env := make([]string, 0, len(given))
+	for k, v := range given {
 		env = append(env, k+"="+v)
 	}
-	path, err := lookPath(f.Argv[0], f.Env["PATH"], f.Cwd)
+	secret, err := secretEnv(s.opts.SecretsDir, f.SecretEnv, given)
+	if err != nil {
+		return err
+	}
+	env = append(env, secret...)
+	path, err := lookPath(f.Argv[0], given["PATH"], f.Cwd)
 	if err != nil {
 		return err
 	}
@@ -457,7 +644,7 @@ func (s *spawner) start(id string, p *proc, f *inFrame) error {
 		defer func() { _ = inR.Close() }()
 	}
 	// No Stdin: os/exec opens /dev/null.
-	if err := cmd.Start(); err != nil {
+	if err := s.startCmd(cmd); err != nil {
 		closeAll(outR, outW, errR, errW, inW)
 		return err
 	}
@@ -465,6 +652,7 @@ func (s *spawner) start(id string, p *proc, f *inFrame) error {
 	// every process that holds it has ended or closed it.
 	closeAll(outW, errW)
 	pid := cmd.Process.Pid
+	markOom(pid, f.OomScoreAdj)
 	s.mu.Lock()
 	p.pgid = pid
 	if inW != nil {
@@ -474,6 +662,66 @@ func (s *spawner) start(id string, p *proc, f *inFrame) error {
 	s.send(map[string]any{"id": id, "op": "started", "pid": pid})
 	go s.relay(id, p, cmd, outR, errR)
 	return nil
+}
+
+// maxSecretFile is the most bytes of one secret file that `secretEnv` reads.
+const maxSecretFile = 1 << 20
+
+var secretFileName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
+
+// secretEnv is the env entries of a spawn's `secretEnv`, read from the files of dir.
+func secretEnv(dir string, refs map[string]SecretRef, plain map[string]string) ([]string, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if dir == "" {
+		// Only a Command pod's guest agent reads secret files.
+		return nil, &os.PathError{Op: opSpawn, Path: "secretEnv (this guest agent holds no secret file)", Err: syscall.EINVAL}
+	}
+	out := make([]string, 0, len(refs))
+	for name, ref := range refs {
+		if _, both := plain[name]; both || name == "" || strings.ContainsAny(name, "=\x00") {
+			return nil, &os.PathError{Op: opSpawn, Path: name, Err: syscall.EINVAL}
+		}
+		if !secretFileName.MatchString(ref.Secret) || strings.HasPrefix(ref.Secret, ".") {
+			return nil, &os.PathError{Op: opSpawn, Path: "secret " + ref.Secret, Err: syscall.EINVAL}
+		}
+		file := filepath.Join(dir, ref.Secret)
+		value, err := readSecret(file)
+		if err != nil {
+			return nil, err
+		}
+		if ref.Path {
+			value = file
+		}
+		out = append(out, name+"="+value)
+	}
+	return out, nil
+}
+
+// readSecret reads one secret file, at most maxSecretFile bytes, with one trailing newline off, as
+// the Effector and `proxy` read theirs (ADR-0068). A Secret volume's file is a link through
+// `..data`, so the last part may be a link.
+func readSecret(file string) (string, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxSecretFile || bytes.IndexByte(raw, 0) >= 0 {
+		return "", &os.PathError{Op: opSpawn, Path: file, Err: syscall.EINVAL}
+	}
+	v := string(raw)
+	if t, ok := strings.CutSuffix(v, "\r\n"); ok {
+		v = t
+	} else {
+		v = strings.TrimSuffix(v, "\n")
+	}
+	return v, nil
 }
 
 // startTty starts a spawn with `tty`: on a new pseudo-terminal, as the leader of a new session
@@ -499,7 +747,7 @@ func (s *spawner) startTty(id string, p *proc, f *inFrame, path string, env []st
 	writer := &ttyWriter{fd: int(wfd)}
 	cmd := &exec.Cmd{Path: path, Args: f.Argv, Env: env, Dir: f.Cwd, Stdin: slave, Stdout: slave, Stderr: slave,
 		SysProcAttr: &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}}
-	if err := cmd.Start(); err != nil {
+	if err := s.startCmd(cmd); err != nil {
 		closeAll(master, slave)
 		_ = writer.Close()
 		return err
@@ -507,6 +755,7 @@ func (s *spawner) startTty(id string, p *proc, f *inFrame, path string, env []st
 	// Only the child holds the terminal's slave side now: the master reads EIO when it closes it.
 	_ = slave.Close()
 	pid := cmd.Process.Pid
+	markOom(pid, f.OomScoreAdj)
 	s.mu.Lock()
 	p.pgid = pid
 	p.tty = mfd
@@ -515,6 +764,31 @@ func (s *spawner) startTty(id string, p *proc, f *inFrame, path string, env []st
 	s.send(map[string]any{"id": id, "op": "started", "pid": pid})
 	go s.relay(id, p, cmd, master, nil)
 	return nil
+}
+
+// markOom writes a child's oom_score_adj, when the spawn names one (ADR-0061). Best effort: a
+// child that has ended, or a kernel with no /proc, leaves nothing to mark.
+func markOom(pid int, adj *int) {
+	if adj == nil {
+		return
+	}
+	_ = os.WriteFile("/proc/"+strconv.Itoa(pid)+"/oom_score_adj", []byte(strconv.Itoa(*adj)), 0)
+}
+
+// startCmd starts cmd by the Start seam.
+func (s *spawner) startCmd(cmd *exec.Cmd) error {
+	if s.opts.Start != nil {
+		return s.opts.Start(cmd)
+	}
+	return cmd.Start()
+}
+
+// waitProc takes a child's exit status by the Wait seam.
+func (s *spawner) waitProc(p *os.Process) (*os.ProcessState, error) {
+	if s.opts.Wait != nil {
+		return s.opts.Wait(p)
+	}
+	return p.Wait()
 }
 
 // openPty opens a new pseudo-terminal: its master side and its slave side, each close-on-exec.
@@ -606,7 +880,8 @@ func (s *spawner) relay(id string, p *proc, cmd *exec.Cmd, outR, errR *os.File) 
 	p.ctl = ctl[1]
 	s.mu.Unlock()
 	go func() {
-		state, _ := cmd.Process.Wait()
+		state, _ := s.waitProc(cmd.Process)
+		close(p.reaped)
 		// Write the wake first: the loop closes the pipe after it receives the state.
 		if wake[1] >= 0 {
 			_, _ = syscall.Write(wake[1], []byte{1})
@@ -654,6 +929,52 @@ func (s *spawner) relay(id string, p *proc, cmd *exec.Cmd, outR, errR *os.File) 
 	})
 }
 
+// resumeAll resumes each paused spawn and wakes its relay. The serving loop has ended, so no frame
+// pauses a spawn again.
+func (s *spawner) resumeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.procs {
+		if !p.paused {
+			continue
+		}
+		p.paused = false
+		if p.ctl >= 0 {
+			// Under the lock, so the fd is not closed (and its number used again) during the call.
+			_, _ = syscall.Write(p.ctl, []byte{1})
+		}
+	}
+}
+
+// endTied kills the process group of each tied spawn whose process has not been reaped, and waits
+// until each is reaped, at most TiedReap in all. The serving loop has ended, so no spawn starts
+// during it.
+func (s *spawner) endTied() {
+	s.mu.Lock()
+	var wait []chan struct{}
+	for _, p := range s.procs {
+		if !p.tied || p.pgid <= 0 {
+			continue
+		}
+		select {
+		case <-p.reaped:
+			continue
+		default:
+		}
+		_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+		wait = append(wait, p.reaped)
+	}
+	s.mu.Unlock()
+	deadline := time.After(TiedReap)
+	for _, c := range wait {
+		select {
+		case <-c:
+		case <-deadline:
+			return
+		}
+	}
+}
+
 // readOutput reads a spawn's two pipes in one loop and sends each chunk, until both pipes end or
 // the process has ended and the pipes stayed quiet for GraceAfterExit. A spawn with a tty has one:
 // the terminal's master side as outR, and errR nil; it ends with EIO when no process holds the
@@ -679,7 +1000,7 @@ func (s *spawner) readOutput(
 	}
 	if err != nil {
 		// The spawner cannot read the pipes: end the process, and say why on its stderr.
-		s.sendOut(id, "stderr", []byte("spawner: cannot read the output: "+err.Error()+"\n"))
+		s.sendOut(id, "stderr", []byte("jr2-guest: cannot read the output: "+err.Error()+"\n"))
 		_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
 		return <-done
 	}
@@ -922,23 +1243,36 @@ func lookPath(file, path, cwd string) (string, error) {
 	return "", &os.PathError{Op: opSpawn, Path: file, Err: syscall.ENOENT}
 }
 
-// fileOp does one file tool's I/O, in this process, so the domain's rules apply to it.
-func (s *spawner) fileOp(id, op, path string, data []byte) {
+// fileOp does one file tool's I/O, in this process.
+func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 	switch op {
 	case opRead:
-		b, err := os.ReadFile(path)
+		b, err := readBounded(path, maxBytes)
+		if errors.Is(err, errTooLarge) {
+			s.fail(id, codeTooLarge, err.Error())
+			return
+		}
+		var nr *notRegularError
+		if errors.As(err, &nr) {
+			s.fail(id, codeNotRegular, err.Error())
+			return
+		}
 		if err != nil {
 			s.fail(id, errnoName(err), err.Error())
 			return
 		}
-		s.send(map[string]any{"id": id, "op": "ok", "data": base64.StdEncoding.EncodeToString(b)})
+		s.send(map[string]any{"id": id, "op": "ok", keyData: base64.StdEncoding.EncodeToString(b)})
 	case opWrite:
 		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 			s.fail(id, errnoName(err), err.Error())
 			return
 		}
-		if err := os.WriteFile(path, data, 0o666); err != nil {
-			s.fail(id, errnoName(err), err.Error())
+		if err := writeRegular(path, data); err != nil {
+			code := errnoName(err)
+			if nr := (*notRegularError)(nil); errors.As(err, &nr) {
+				code = codeNotRegular
+			}
+			s.fail(id, code, err.Error())
 			return
 		}
 		s.send(map[string]any{"id": id, "op": "ok"})
@@ -960,14 +1294,42 @@ func (s *spawner) fileOp(id, op, path string, data []byte) {
 		case info.IsDir():
 			kind = "directory"
 		}
-		s.send(map[string]any{"id": id, "op": "ok", "kind": kind, "size": info.Size(),
+		s.send(map[string]any{"id": id, "op": "ok", "kind": kind, keySize: info.Size(),
 			"mtimeMs": info.ModTime().UnixMilli(), "realpath": real})
+	case opLstat:
+		info, err := os.Lstat(path)
+		if err != nil {
+			s.fail(id, errnoName(err), err.Error())
+			return
+		}
+		frame := map[string]any{"id": id, "op": "ok", keySize: info.Size(), "mtimeMs": info.ModTime().UnixMilli()}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				s.fail(id, errnoName(err), err.Error())
+				return
+			}
+			frame["kind"], frame["target"] = "link", target
+		case info.Mode().IsRegular():
+			frame["kind"] = "file"
+		case info.IsDir():
+			frame["kind"] = "directory"
+		default:
+			frame["kind"] = "other"
+		}
+		s.send(frame)
 	case opReaddir:
 		// The names alone, sorted. A name that is not UTF-8 travels with U+FFFD in place of each bad
 		// byte (JSON text), so the Harness names a folder by such a name only to show it.
 		entries, err := os.ReadDir(path)
 		if err != nil {
 			s.fail(id, errnoName(err), err.Error())
+			return
+		}
+		if maxBytes >= 0 && int64(len(entries)) > maxBytes {
+			s.fail(id, codeTooLarge, fmt.Sprintf("readdir %s: the folder has %d names, more than the max of %d",
+				path, len(entries), maxBytes))
 			return
 		}
 		names := make([]string, len(entries))
@@ -984,6 +1346,127 @@ func (s *spawner) fileOp(id, op, path string, data []byte) {
 		}
 		s.send(map[string]any{"id": id, "op": "ok"})
 	}
+}
+
+// codeTooLarge is the code of a `read` whose file is longer than its `max`: no errno has it, so the
+// Harness tells it from each failure of the system.
+const codeTooLarge = "ETOOLARGE"
+
+var errTooLarge = errors.New("the file is longer than the read's max")
+
+// readBounded reads the file at path, and at most maxBytes bytes of it when maxBytes is not -1: a file that
+// is longer gives errTooLarge, and no more of it is read. The size from fstat is checked first; a
+// file that grows, or that fstat gives as 0 bytes (a file of /proc), is bounded by the read itself.
+func readBounded(path string, maxBytes int64) ([]byte, error) {
+	f, err := openRegularPath(opRead, path, syscall.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if maxBytes < 0 {
+		b, err := io.ReadAll(f)
+		if err != nil {
+			return nil, &os.PathError{Op: "read", Path: path, Err: unwrapErrno(err)}
+		}
+		return b, nil
+	}
+	tooLarge := func(size string) error {
+		return fmt.Errorf("read %s: %w: %s bytes, more than %d", path, errTooLarge, size, maxBytes)
+	}
+	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() > maxBytes {
+		return nil, tooLarge(strconv.FormatInt(info.Size(), 10))
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, &os.PathError{Op: "read", Path: path, Err: unwrapErrno(err)}
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, tooLarge("at least " + strconv.FormatInt(maxBytes+1, 10))
+	}
+	return b, nil
+}
+
+// notRegularError is a `read` or a `write` of a FIFO, a socket or a device: its code is
+// codeNotRegular.
+type notRegularError struct{ op, path, kind string }
+
+func (e *notRegularError) Error() string {
+	return e.op + " " + e.path + ": it is " + e.kind + ", not a regular file, and the guest agent reads and " +
+		"writes only a regular file (ADR-0076)"
+}
+
+// opOpen names the open of a path in an error.
+const opOpen = "open"
+
+// openRegularPath opens path for `read` (flags O_RDONLY) or `write` (O_WRONLY|O_CREAT|O_TRUNC), and
+// only a regular file, so that no open waits on a FIFO or a device and holds a thread of the guest
+// agent for ever. It reads the kind first with an O_PATH open, which opens no device and no FIFO;
+// a folder gives EISDIR. Then it opens the path non-blocking, and the second open must be the same
+// regular file (or, for a write, a regular file that the open made). A link is followed, as the
+// path's own op does.
+func openRegularPath(op, path string, flags int) (*os.File, error) {
+	var before syscall.Stat_t
+	existed := true
+	pfd, err := syscall.Open(path, oPath|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if flags&syscall.O_CREAT == 0 || !errors.Is(err, syscall.ENOENT) {
+			return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
+		}
+		existed = false
+	} else {
+		err = syscall.Fstat(pfd, &before)
+		_ = syscall.Close(pfd)
+		if err != nil {
+			return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
+		}
+		switch before.Mode & syscall.S_IFMT {
+		case syscall.S_IFREG:
+		case syscall.S_IFDIR:
+			return nil, &os.PathError{Op: op, Path: path, Err: syscall.EISDIR}
+		default:
+			return nil, &notRegularError{op: op, path: path, kind: kindWords(before.Mode)}
+		}
+	}
+	fd, err := syscall.Open(path, flags|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0o666)
+	if err != nil {
+		return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
+	}
+	var after syscall.Stat_t
+	if err := syscall.Fstat(fd, &after); err != nil {
+		_ = syscall.Close(fd)
+		return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
+	}
+	if after.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		_ = syscall.Close(fd)
+		return nil, &notRegularError{op: op, path: path, kind: kindWords(after.Mode)}
+	}
+	if existed && (after.Dev != before.Dev || after.Ino != before.Ino) {
+		_ = syscall.Close(fd)
+		return nil, &os.PathError{Op: op, Path: path, Err: syscall.EAGAIN}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// writeRegular writes data to the regular file at path, which it makes when it is not there.
+func writeRegular(path string, data []byte) error {
+	f, err := openRegularPath(opWrite, path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_TRUNC)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return &os.PathError{Op: "write", Path: path, Err: unwrapErrno(err)}
+	}
+	return f.Close()
+}
+
+// unwrapErrno is err's errno where it has one, so the error keeps Go's `<op> <path>: <text>` form.
+func unwrapErrno(err error) error {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno
+	}
+	return err
 }
 
 // errnoName is the errno of err by its C name (EACCES, ENOENT), as Node names an error's code.

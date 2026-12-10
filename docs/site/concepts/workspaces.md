@@ -53,15 +53,15 @@ Only a per-run [Repo Slot](../reference/glossary.md#repo-slot) reads the run inp
 - `input` is the schema of the run input: what [`jr2 run`](../reference/cli.md#run) gives with `--input`. Put it on the
   `workspace()`, not on the body.
 - `repos` gives the Repo Slots that the Sandbox clones. Leave it out for a Workspace with no Repo.
-- `resources` is the [Size](../reference/glossary.md#size). `image`, `user` and `effector` name the images of the pod's
-  containers.
+- `resources` is the [Size](../reference/glossary.md#size). `image` and `user` name the images of the Sandbox's
+  containers. `effector` names the image of each [Command pod](../reference/glossary.md#command-pod) of the Workspace.
 - `secrets` names the [Held secrets](../reference/glossary.md#held-secret) that the Sandbox can use (see
   [Secrets and trust](secrets-and-trust.md)).
 - `egress` is the [Egress list](../reference/glossary.md#egress-list) of the Sandbox: the names that it can reach. It
   replaces the default of the Instance (see [The network of a Sandbox](#the-network-of-a-sandbox)).
 - `workGroup` is the group id that owns the files in `/work`. The default is 2000.
-- `docker` gives the Sandbox [Docker access](../reference/glossary.md#docker-access): `"none"`, the default,
-  `"rootless"` or `"rootful"` (see [Docker access](#docker-access)).
+- `docker` gives the Sandbox [Docker access](../reference/glossary.md#docker-access): `false`, the default, `true`, or
+  `{ enabled: true, resources }` (see [Docker access](#docker-access)).
 
 The body gets the run input, plus `workspace`: the handles of the Workspace (see
 [`WorkspaceHandles`](../reference/authoring-surface/type-workspacehandles.md)). `workspace.repos` gives the folder of
@@ -69,10 +69,12 @@ each Repo Slot, `/work/<slot>`. This folder is not a Worktree. Give the path of 
 [Turn](../reference/glossary.md#turn) as its `cwd`, as the example does. Type the body's input with
 [`Workspaced`](../reference/authoring-surface/type-workspaced.md), also when the run input is `z.object({})`.
 
-The Agents with [Working tools](../reference/glossary.md#working-tools) in the body run in the Sandbox. An Agent with
-`workspace: "none"` runs on the [Instance Harness](../reference/glossary.md#instance-harness), also when its state is in
-a body. A `command` and a `push` [Effect](../reference/glossary.md#effect) in the body also run in the Sandbox (see
-[Effects](effects.md)).
+The Agents with [Working tools](../reference/glossary.md#working-tools) in the body work in the Sandbox: the
+[Harness](../reference/glossary.md#harness) of the Workspace's Custodian runs their Turns, and runs their programs in
+the Sandbox. An Agent with `workspace: "none"` runs on the
+[Instance Harness](../reference/glossary.md#instance-harness), also when its state is in a body. A `command`
+[Effect](../reference/glossary.md#effect) that names no secret runs in the Sandbox too. A `push` runs in the Effector of
+the Workspace's Custodian (see [Effects](effects.md)).
 
 ## Repos and Repo Slots
 
@@ -94,9 +96,11 @@ A Machine that names no slot writes `repos: open` for the whole map. Then the co
 `workspace.repos` keeps the slots in the order that `repos` declares them. jr2 gives no slot a special meaning. Your
 Machine says where each Agent works.
 
-The cluster keeps one read-only cache of each Repo on each node. A Sandbox clones from that cache, and a fetch in the
-pod goes through it. [Architecture](architecture.md) tells about the Repo cache. Run
-[`jr2 status`](../reference/cli.md#status) with no run id to see the Repos of the Instance, for each node.
+The Instance keeps one cache of each Repo, in the Repo cache. A Sandbox clones each Repo over the network, from the
+Repo's own `https://` url, and its Custodian sends the clone and each later fetch to the Repo cache.
+[Architecture](architecture.md#the-repo-cache) tells about the Repo cache. Run
+[`jr2 status`](../reference/cli.md#status) with no run id to see each Repo that the Repo cache knows, with its last
+fetch.
 
 ## The folders in the Sandbox
 
@@ -173,18 +177,17 @@ and in each Worktree, a large file has its contents, not its pointer:
   [Push and sign a branch](../guides/push-and-sign-a-branch.md#push-large-files)).
 
 The `.lfsconfig` file at the base of the Binding names the LFS server. Without it, the server is the one that git-lfs
-gets from the Repo's url. The [Orchestrator](../reference/glossary.md#orchestrator) names that base from the run's
-Binding. The pod sends no base, and the Orchestrator reads no base in an ask from a pod. Thus an Agent cannot send the
-Repo cache or the push to an LFS server of its choice. [Architecture](architecture.md#large-files-in-the-repo-cache)
-tells which server gets the credential.
+gets from the Repo's url. That base comes from the facts of the Workspace, through its Custodian. The Repo cache ignores
+a base that the Sandbox sends. Thus an Agent cannot send the Repo cache or the push to an LFS server of its choice.
+[Architecture](architecture.md#large-files-in-the-repo-cache) tells which server gets the credential.
 
 A large file uses the disk of `/work` more than one time. The clone keeps one copy of it in its own LFS store.
 `default/` and each Worktree that holds the file keep one more copy each.
 
 A `command` that names an [Effect secret](../reference/glossary.md#effect-secret) does not get the large files. It runs
-in the [Sandbox Effector](../reference/glossary.md#sandbox-effector), on its own copy of one commit, and in that copy
-each large file is its pointer. Thus such a `command` cannot read the contents of a large file. A `command` with no
-Effect secret, an Agent, and an `http` Effect with a file body read the Worktree, so they get the contents.
+in a Command pod, on its own clone of one commit, and in that clone each large file is its pointer. Thus such a
+`command` cannot read the contents of a large file. A `command` with no Effect secret, an Agent, and an `http` Effect
+with a file body read the Worktree, so they get the contents.
 
 The clone and each cut check out no submodule. The folder of a submodule stays empty. A Workspace that works in the code
 of a submodule binds that Repo as a Repo Slot of its own. The example binds `handbook` beside `app` in this way.
@@ -228,31 +231,31 @@ Lost Sandbox has lost all of its work, because no commit was pushed.
 
 ## The network of a Sandbox
 
-A Sandbox has one network, its [Fence](../reference/glossary.md#fence). All that the Sandbox sends arrives at the
-Custodian, whatever address a process dials, and also when the process runs as root. The Custodian is outside every
-Sandbox. Thus a Sandbox reaches no other Sandbox, no node, no pod, no Service and no DNS server of the cluster. No tool
-needs a proxy setting.
+A Sandbox has one network, its [Fence](../reference/glossary.md#fence): a NetworkPolicy that lets the Sandbox send to
+its own Custodian and to nothing else. The CNI of the cluster enforces it, outside the pod, so it holds also when a
+process runs as root in the Sandbox. Thus a Sandbox reaches no other Sandbox, no other Custodian, no node, no pod, no
+Service and no DNS server of the cluster. No tool needs a proxy setting.
 
-The Custodian carries a connection only to a name that the Egress list of the Sandbox permits. It refuses all else. The
-Egress list has two places:
+The DNS server of the Sandbox is `proxy`, in its Custodian. `proxy` answers each name that the Egress list of the
+Sandbox permits with the address of the Custodian, and it asks no server. It refuses each other name. Each connection to
+a permitted name thus arrives at `proxy`. `proxy` reads the name from the connection, the TLS name or the `Host` header,
+checks it against the list, and dials the real host itself. A connection to an address gets no answer, because no name
+sent it to the Custodian.
+
+The Egress list has two places:
 
 - `egress` in `jr2.config.ts` is the default of the Instance.
 - `egress` on a `workspace()` replaces that default for its Sandbox. It does not add to the default.
 
-With neither, a Sandbox reaches only the hosts that its Held secrets are bound to, and jr2's own routes. The
-[Instance Harness](../reference/glossary.md#instance-harness) is behind a Fence too. Its list has no entry of yours: it
-reaches the hosts of its Held secrets, the hosts that `jr2 up` requires an entry for (below), and jr2's own routes.
+With neither, a Sandbox reaches only the hosts that its Held secrets are bound to, and jr2's own routes.
 
 An entry of the list is `"<host>"`, `"<host>:<port>"`, or `{ host, port?, intercept: true }`. This default of an
-Instance permits the npm registry, ssh to GitHub, PyPI, which the Custodian intercepts, and a server that has no name:
+Instance permits the npm registry, ssh to GitHub, and PyPI, which the Custodian intercepts:
 
 <<< @/examples/concepts/workspaces/jr2.config.ts
 
 The `docs-fix` Workflow above states its own list, `egress: ["registry.npmjs.org"]`. Its Sandbox reaches the npm
-registry, and not the other hosts of the default. Its push to `github.com` needs no entry, because the Custodian holds
-the token of the `git` entry for that host. With a model endpoint that has no key, as in the Local tab, the list also
-names the address and the port of the endpoint. Such a host needs an entry, and the list of a `workspace()` replaces the
-default. The rules of an entry:
+registry, and not the other hosts of the default. The rules of an entry:
 
 - An entry with no port permits ports 443 and 80.
 - `*.` at the start of a host, such as `*.example.com`, permits each name below that domain, for TLS and HTTP only, on
@@ -260,109 +263,67 @@ default. The rules of an entry:
 - `["*"]` permits each name, for TLS and HTTP only.
 - A `*.` entry or `["*"]` never carries an Intercepted host of the Sandbox or a name of jr2's, in any spelling of the
   name. It carries no `Host` header that names a port other than the port of the entry.
-- A name that also has an exact entry keeps the ports of a `*.` entry or `["*"]` that covers it. For example, with
-  `["*", "github.com:22"]`, `github.com` takes ssh on port 22 and TLS and HTTP on ports 443 and 80.
 - `jr2 up` gives a warning for `["*"]` and for each `*.` entry. Each one is a way for data to go out.
-- An exact IPv4 address with a port, such as `"192.168.1.20:8000"`, is an entry too, for a host that has no name. An
-  IPv6 address, a range, and a loopback or link-local address are refused.
-- `intercept: true` makes an exact name or address an [Intercepted host](../reference/glossary.md#intercepted-host): the
-  Custodian ends its TLS, reads each request and checks its `Host` header. When the Custodian holds no secret for the
-  host, it removes each credential header from the request. A client must trust the CA of the Sandbox to connect to it.
+- An address is never an entry. `jr2 up` refuses an entry that is an address.
+- On one port, each host that speaks TLS or HTTP can have an entry, and at most one host that speaks neither, such as
+  ssh or a database. Such an entry is an exact name, with its port. Port 80 carries HTTP only.
+- `intercept: true` makes an exact name an [Intercepted host](../reference/glossary.md#intercepted-host): the Custodian
+  ends its TLS, reads each request and checks its `Host` header. When the Custodian holds no secret for the host, it
+  removes each credential header from the request. A client must trust the CA of the Sandbox to connect to it.
 
-A name decides, and an address only as an entry of its own. The Sandbox asks the Custodian's resolver for each name. The
-resolver answers a permitted name with an address that stands for that name in that Sandbox, and it asks no server. It
-refuses each other name, also when a tool names its own DNS server. The Custodian finds the name from that address, and
-dials the real host itself. For TLS and HTTP, it also checks that the TLS name or the `Host` header agrees. Thus one
-rule serves each port and each protocol: TLS, HTTP, ssh or a database. Port 80 of a name carries HTTP only, and its
-`Host` header must agree, so that plain HTTP to a server with many names reaches only the name that you permit. An entry
-for a protocol that sends no name, such as ssh or a database, must be an exact name, with no `*.`. The Custodian looks
-up the name as it is written, with no search list of the cluster, so an entry for a Service of your cluster names its
-full name, such as `db.tools.svc.cluster.local`: `db.tools.svc` reaches nothing.
+`proxy` looks up the name as it is written, with no search list of the cluster. Thus an entry for a Service of your
+cluster names its full name, such as `db.tools.svc.cluster.local`: `db.tools.svc` reaches nothing.
 
 A host that a Held secret of the Sandbox is bound to needs no entry. The Custodian permits it, and refuses a request to
 it that carries no [Stand-in](../reference/glossary.md#stand-in). Thus
-[Workspace code](../reference/glossary.md#workspace-code) cannot use the host of your model key unless the `workspace()`
-lists that key. Each host of the list is an Intercepted host or a
-[Tunneled host](../reference/glossary.md#tunneled-host).
-[Secrets and trust](secrets-and-trust.md#intercepted-and-tunneled-hosts) tells the difference. The Intercepted hosts of
-a Sandbox are fixed when jr2 makes the Sandbox, so a new one applies to the next Sandbox. A Tunneled host can be added
-while the Sandbox lives.
+[Workspace code](../reference/glossary.md#workspace-code) cannot use a host of a key unless the `workspace()` lists that
+key. Each host of the list is an Intercepted host or a [Tunneled host](../reference/glossary.md#tunneled-host).
+[Secrets and trust](secrets-and-trust.md#intercepted-and-tunneled-hosts) tells the difference.
 
-jr2's own traffic goes through the Fence too: the Harness's calls to the model, to an MCP server and to the
-Orchestrator, the fetch of a Repo, and the calls of the Sandbox Effector. jr2 permits its own routes. For a `push` over
-ssh, jr2 permits the ssh port (22 by default) of the host of each ssh Repo that the Workspace binds. The url of a
-per-run Repo, or of a slot that `customize()` binds, is not known to `jr2 up` when it makes the list, so its ssh host
-needs an entry, such as `"git.example.com:22"`. A `git push` that you or an Agent run by hand needs an entry for its
-host, such as `github.com`. When the Sandbox Effector pushes to that host over `https://`, the Custodian holds the token
-for that host. Then a request from the Sandbox that carries no Stand-in goes to the host with each credential removed: a
-clone of a public repository works, and a push with your own token does not.
+The Egress list governs Workspace code only. jr2's own calls start in the Custodian, outside the Sandbox, so they do not
+cross the Fence: the Harness's calls to the model and to an MCP server, each call of the Effector, and a `push`. Their
+hosts need no entry. Thus a model endpoint with no key, and a model on your network that has only an address, need no
+entry. The Custodian's own dials pass its dial guard. The guard refuses a private address and an address of the cluster,
+unless the config names that target exactly, such as the URL of a model, an MCP server or an Effect.
 
-A host with no secret needs an entry, also when jr2 itself uses it: a model endpoint with no key, an MCP server with no
-token, or a url that the Sandbox Effector calls with no secret. A secret in the path of a url does not count, because
-the Effector holds it, not the Custodian. `jr2 up` refuses to converge while such a host has no entry, and it prints the
-entry to add. A host that no entry can name, such as `localhost` or an IPv6 address, is refused with the reason.
+A `git push` from the Sandbox to the host of a Repo of the Workspace gets 403 from the Custodian, with the reason: a
+Machine's `push` Effect publishes a branch. A person who pushes by hand from the User Container names the remote's ssh
+url, and the host's ssh port must be on the Egress list.
 
-The Custodian refuses with a reason, and logs each refusal with the Sandbox, the name, the port and the reason:
+The Custodian refuses with a reason, and logs each refusal with the name, the port and the reason:
 
-- A name that the list does not permit gets a DNS refusal at once. A permitted name has an IPv4 address only: a lookup
-  of its IPv6 address gets an empty answer at once. The log has at most 20 refused names a second for each Sandbox, and
-  then one line with the count of the others.
+- A name that the list does not permit gets an answer that the name does not exist, at once. A permitted name has one
+  address of one family, so a query for another record of it gets an empty answer at once.
 - A connection that the list does not permit gets a TLS alert, an HTTP 403 or a line of text.
-- A TLS connection to a permitted name that resolves to an address that the Custodian never dials is closed with no
-  text. Only the log line gives the reason. When the name also has other addresses, the Custodian connects only to
-  those.
-- A connection to an IP address that is not an entry, such as `curl https://1.2.3.4`, is refused, because it has no
-  name.
+- The log has at most 20 refusal lines a second, and then one line with the count of the others.
+- A packet that the Fence drops, such as a connection to an address, gets no answer and no log line of jr2's.
 
 These limits follow from the Fence:
 
-- A tool that dials a fixed address fails, unless that address and its port are an entry.
+- A tool that dials a fixed address gets no answer.
 - UDP, QUIC and ICMP do not go out. A client that tries QUIC falls back to TCP.
-- A protocol in which the server speaks first waits about 2 seconds for each connection.
-- The containers of a Sandbox pod can start before the Custodian has the rules of the Sandbox. A lookup or a connection
-  in that time is refused. jr2 sends the first Turn and the first Effect only after the rules are live, but the
-  entrypoint of a User Container can dial earlier. On an Alpine (musl) image, such a first lookup waits about 5 seconds
-  and then fails with "try again". A client that tries again gets an answer when the rules are live.
-- An Instance has at most 125 Sandboxes at once, beside its Instance Harness, because its range has 128 VLANs. A slot is
-  free again at the earliest 2 minutes after its Sandbox went, when each Custodian pod of the Instance says that the
-  slot is empty. While a Custodian pod does not answer, no slot is given again. While no slot is free, jr2 refuses to
-  make a Sandbox: `Sandbox "<sandbox>" gets no Fence slot (ADR-0084): …`. A cluster has 31 ranges, so at most 31
-  Instances with a Harness pod share a cluster.
-- When you remove an entry, the change applies to each new connection at once. A connection that is open and that the
-  list no longer permits is closed after about a minute. When the value of a Held secret changes, the Sandbox's
-  connections to its Intercepted hosts and its plain HTTP connections close after about a minute too. When you add or
-  remove a name on port 80, or an exact name that a `*.` entry or `["*"]` on port 80 covers, each open plain HTTP
-  connection of the Sandbox on port 80 closes after about a minute, also a connection to a name that did not change.
-- The Custodian runs as one pod on each Sandbox node. While that pod is down, no Sandbox on its node reaches anything. A
-  new version of jr2 replaces the pod of each node in turn, and closes the open connections of that node's Sandboxes.
-- The Harness pods of an Instance on one node share the Custodian's cache of names and its limit of connections. A
-  Sandbox that dials many new names, through a `*` or a `*.` entry, can fill the cache. Then each new name of those pods
-  is refused, with the reason, while the Sandbox keeps the cache full, and for up to 5 minutes after it stops. A name
-  that they used before still works. A Sandbox that holds many connections open can stop the new connections of those
-  pods. Such a connection is closed with no text and no log line, and a held connection is logged only when it closes.
-  Nothing leaks.
-- The Harness pods of an Instance on one node also share the Custodian's resolver. A Sandbox can have at most 4 DNS
-  connections over TCP open to it. The resolver closes a connection with a reset after 64 answers, after 10 seconds with
-  no message, and at once when the client does not read its answers. A DNS client asks over TCP only after a truncated
-  answer, so an ordinary tool does not see these bounds.
+- On one port, at most one host can speak a protocol that sends no name, such as ssh.
 
 ## The pod
 
-The Orchestrator composes the whole pod of a Sandbox, and agent-sandbox, the lifecycle controller of each Sandbox, makes
-it ([Architecture](architecture.md#agent-sandbox)). A Sandbox pod has the Harness container, and up to three more when
-the Machine needs them. The Custodian is not in the pod:
+The operator composes the two pods of a Workspace, and agent-sandbox, the lifecycle controller of each Sandbox, makes
+the Sandbox pod ([Architecture](architecture.md)). The Custodian pod holds jr2's programs: the Harness, the Effector and
+`proxy` ([Architecture](architecture.md#the-custodian)). The Sandbox pod has the container `sandbox`, and up to two more
+when the Machine needs them:
 
-| Container                                                     | What runs in it                                                                                                             |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| The [Harness](../reference/glossary.md#harness) container     | The Harness, the Agent's Working tools, and a `command` that names no Effect secret                                         |
-| The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                        |
-| The Sandbox Effector                                          | A `push`, an `http` Effect with a Worktree file, and a `command` that names an Effect secret. Only when an Effect needs it. |
-| The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                              |
+| Container                                                     | What runs in it                                                                                                                                                                        |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox`                                                     | The Sandbox Image, with the [guest agent](../reference/glossary.md#guest-agent) as its first process. Each program of the Agents' Working tools, and a `command` that names no secret. |
+| The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                                                                                   |
+| The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                                                                                         |
+
+No Harness, no Effector and no secret of jr2's is in the Sandbox pod. A `command` that names an Effect secret runs in a
+Command pod of its own, behind the Fence of the Sandbox (see [Effects](effects.md#where-an-effect-runs)).
 
 ### The kernel of a Sandbox
 
-Where a Sandbox node has KVM, each Sandbox pod is one Kata Containers VM, with a kernel of its own. Its containers run
-in that VM. A bug in a kernel then gives code in the Sandbox the VM, not the node. Where no Sandbox node has KVM, each
+Where a Sandbox node has KVM and jr2's Kata, each Sandbox pod is one Kata Containers VM, with a kernel of its own. Its
+containers run in that VM. A bug in a kernel then gives code in the Sandbox the VM, not the node. Elsewhere, each
 Sandbox is a pod of regular containers that share the kernel of the node. The
 [Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which, and `jr2 up` prints it at each
 converge. When the Sandboxes use the kernel of the node, that line is a warning.
@@ -374,11 +335,12 @@ that it cannot see the listeners in the network of each pod and container.
 
 ### The Sandbox Image
 
-The [Sandbox Image](../reference/glossary.md#sandbox-image) is the image of the Harness container. It holds the tools
+The [Sandbox Image](../reference/glossary.md#sandbox-image) is the image of the `sandbox` container. It holds the tools
 that an Agent's Working tools can use, and the shell that you get with `jr2 workspace shell`. The image is yours. Its
 floor is glibc, git and a writable `HOME`. [Add tools to the Sandbox](../guides/add-tools-to-the-sandbox.md) gives the
-full list. jr2 adds nothing to the image. It mounts its own runtime into the pod at `/opt/jr2`, and starts the Harness
-from there. Thus the `ENTRYPOINT` and the `CMD` of the image do not run.
+full list. jr2 adds nothing to the image. An init container copies the guest agent into the pod at `/opt/jr2`, and the
+guest agent is the first process of the container. Thus the `ENTRYPOINT` and the `CMD` of the image do not run. The
+Harness is not in the image: it is in the Custodian.
 
 `image` names it in one of two forms:
 
@@ -387,41 +349,43 @@ from there. Thus the `ENTRYPOINT` and the `CMD` of the image do not run.
 - A registry ref, for an image that you build and push yourself. jr2 does not build it.
 
 Without `image`, the Sandbox uses the Instance's `images/default`, which `jr2 init` writes. When the Instance has no
-`images/default`, it uses jr2's Harness image. [Converge](converge.md) tells how `jr2 up` builds and loads the image.
+`images/default`, it uses jr2's stock Sandbox Image. [Converge](converge.md) tells how `jr2 up` builds and loads the
+image.
 
 ### The User Container
 
 The User Container is an optional container, for a program that must run without an Agent, such as an sshd. It runs its
 own entrypoint, with `/work` mounted. jr2 never builds into it, probes it or sends it commands. `user` names its image,
-in the same two forms as `image`.
+in the same two forms as `image`. Its image states a numeric `USER` above 0: `jr2 up` refuses a built image whose `USER`
+is missing, `root`, `0` or a name.
 
-The pod has one network. Thus the User Container cannot use the ports of jr2's containers: `8080` and `8082`, and `2375`
-with Docker access.
+The pod has one network. jr2 listens on no port of the Sandbox pod: the guest agent connects out, and the Docker daemon
+has a socket and no port. Thus the User Container and the Agent's programs share the ports of the pod.
 
 ### Docker access
 
 Docker access gives the Sandbox a Docker daemon of its own. A Workspace needs it when its programs build images or run
 containers, for example a database for the tests. The `docker` option of `workspace()` sets it:
 
-- `"none"`, the default: the Sandbox has no Docker daemon.
-- `"rootless"`: the daemon runs as a user with no privilege in the kernel of the Sandbox. A container that it starts
-  holds no credential, and it cannot read what the Harness holds. Thus code in it cannot act as an Agent.
-- `"rootful"`: the daemon runs as root in the kernel of the Sandbox. Only this name gives it. Code in a container that
-  it starts can read each file of the pod, so it can act as each Agent of the Sandbox and spend each Stand-in of the
-  Sandbox. `jr2 up` warns at each converge. [Secrets and trust](secrets-and-trust.md#docker-access) tells what still
-  holds.
+- `false`, the default: the Sandbox has no Docker daemon.
+- `true`: the Sandbox has a Docker daemon, which runs as root in the kernel of the Sandbox.
+- `{ enabled: true, resources }`: the same, and the daemon gets a part of the Size.
 
-The daemon runs in the container `dockerd`, which is privileged in the virtual machine of the Sandbox. Thus only a
-Sandbox on a kernel of its own can have Docker access. In the node's-kernel case, `jr2 up` refuses each Machine that
-asks for it. jr2 never gives such a Workspace less in silence, because the Workspace would then fail later for a reason
-that it cannot see.
+The daemon runs in the container `dockerd`, which is privileged in the VM of the Sandbox. Thus only a Sandbox on a
+kernel of its own can have Docker access. In the node's-kernel case, `jr2 up` refuses each Machine that asks for it. jr2
+never gives such a Workspace less in silence, because the Workspace would then fail later for a reason that it cannot
+see.
 
-The Agent's programs reach the daemon at `DOCKER_HOST`, on the loopback of the pod. The daemon mounts `/work` and the
-Repo caches at their own paths, so a bind mount of a Worktree names the same files. Its containers go out through the
+Code in a container that the daemon starts can be root in the kernel of the Sandbox, and reach each file and process of
+the Sandbox pod. This gives it nothing of jr2's, because jr2 keeps no Harness and no secret of its own in the Sandbox.
+With a User Container, it can also reach a person's session there, so `jr2 up` warns at each converge.
+
+The daemon listens on Docker's own socket, `/var/run/docker.sock`, so each tool finds it with no setting. The daemon
+mounts `/work` at its own path, so a bind mount of a Worktree names the same files. Its containers go out through the
 Fence, with the Egress list of the Sandbox. They use the memory of the `dockerd` container, which has the whole Size as
-its limit unless the Machine gives the daemon a part of it. Docker access is a fact of the Machine. A `customize()` can
-make it lower, or change `"none"` to `"rootless"`, and it can never set `"rootful"`.
-[Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) gives the steps and the limits.
+its limit unless the Machine gives the daemon a part of it. Docker access is a fact of the Machine, and a `customize()`
+can change it. [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) gives the steps and the
+limits.
 
 ## Size
 
@@ -440,12 +404,12 @@ The Size is a fact of the Machine, as its image is. It is never set for one run.
 
 A Size is `{ limits: { memory, cpu } }`, and nothing else (see [`Size`](../reference/authoring-surface/type-size.md)).
 Inside the pod, a User Container gets the part that `user` gives it, or shares the rest. The Docker daemon does the same
-with the part that `docker` gives it. The Harness container gets the rest. `jr2 up` refuses a Size that leaves the
-Harness container less than 256Mi of memory.
+with the part that `docker` gives it. The `sandbox` container gets the rest. `jr2 up` refuses a Size that leaves the
+`sandbox` container less than 256Mi of memory. The Custodian is a different pod, and it is not a part of the Size.
 
 When a Sandbox runs on a kernel of its own, its VM uses more memory and cpu on the node than the Size. This cost is on
-top of the Size, and the Harness still gets its whole part. The scheduler and a quota of the cluster count the Size and
-this cost together. `jr2 up` prints the cost beside the Size.
+top of the Size, and the `sandbox` container still gets its whole part. The scheduler and a quota of the cluster count
+the Size and this cost together. `jr2 up` prints the cost beside the Size.
 
 ## Placing
 
@@ -458,12 +422,12 @@ marks a run that has a Workspace in `placing`. `jr2 status <run id>` gives the r
 the quota. `<run id>` is the id that `jr2 run` printed, or a prefix of it. The body gets no event.
 
 A Sandbox lands where an ordinary pod lands. When it runs on a kernel of its own, it lands only on such a node that has
-Kata, which `jr2 up` installs on each node that has KVM. Each such node needs the prerequisites of the Fence too, which
-`jr2 up` installs (see [Converge](converge.md#what-jr2-up-does)). A node that joins the cluster after the last `jr2 up`
-gets no Sandbox until the next `jr2 up` installs Kata there. To limit the nodes, set
+Kata, which [`jr2 cluster init`](../reference/cli.md#cluster-init) installs on each node that has KVM. `jr2 up` installs
+no Kata. A node that joins the cluster after the last `jr2 cluster init` gets no Sandbox until `jr2 cluster init` runs
+again and installs Kata there. To limit the nodes, set
 [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`. After Placing, the pod has 120
-seconds to become ready. A Sandbox that waits for the Repo cache to clone has 25 minutes.
+seconds to become ready.
 
 ## The life of a Workspace
 
@@ -471,8 +435,8 @@ A Workspace goes through these states:
 
 1. `placing`: jr2 writes the Sandbox, and waits for a node.
 2. `provisioning`: the pod starts.
-3. `attaching`: the Harness clones each Repo Slot, and gets the large files of its base. With no Repo Slot, this state
-   has nothing to do.
+3. `attaching`: the Harness clones each Repo Slot, through the guest agent, and gets the large files of its base. With
+   no Repo Slot, this state has nothing to do.
 4. `running`: the body runs.
 5. `teardown`: the body is in a final state, and jr2 deletes the Sandbox.
 6. `failing`: the body invoked [`fail`](../reference/authoring-surface/fail.md), and jr2 deletes the Sandbox. Then the
@@ -488,8 +452,8 @@ A Failure also deletes the Sandbox, with each commit in it. To keep the work for
 the state that fails.
 
 When the parent leaves the state that invokes the Workspace before the body ends, for example on an `after` or on an
-event, the Workspace stops. jr2 then deletes its Sandbox, with each commit in it. A restart of the Orchestrator does not
-stop a Workspace, and keeps its Sandbox.
+event, the Workspace stops. jr2 then deletes its Sandbox, with each commit in it. A restart of the
+[Orchestrator](../reference/glossary.md#orchestrator) does not stop a Workspace, and keeps its Sandbox.
 
 A parent that invokes the same Machine again from the same state gives the new Workspace the same Sandbox name. When the
 parent does this in the same transition that stops the old Workspace, jr2 does not delete the Sandbox. That happens on a
@@ -515,14 +479,15 @@ with it. Thus a Sandbox that nobody wants does not stay. agent-sandbox removes i
 
 [Continuity](../reference/glossary.md#continuity) asks a different question: is the Sandbox still the one that the body
 attached to? A Sandbox has one pod for its life. The work in `/work` is only in that pod. When a person or the cluster
-deletes or evicts the pod, or its node goes, the Sandbox is Lost. The Orchestrator records the UID of the first pod, and
-judges the Sandbox by it. jr2 does not make the pod again, because a new pod has none of the work: its admission policy
+deletes or evicts the pod, or its node goes, the Sandbox is Lost. The operator records the UID of the first pod, and
+judges the Sandbox by it. A Sandbox and its Custodian are one unit: when the Custodian pod is gone, the Workspace is
+Lost too. jr2 does not make the pod again, because a new pod has none of the work: its admission policy
 `jr2-sandbox-created-once` refuses a second pod for a Sandbox.
 
 The Orchestrator watches its Sandboxes. While the body runs, when it sees a Sandbox that is Lost or gone, it sends
 [`workspace.lost`](../reference/mechanism-events.md#workspace-lost) to the body, with the reason. The body decides what
 to do. In the example, the body goes to its `lost` state, which invokes `fail`, and the run ends `failed`. A restart of
-the Harness container does not lose the Workspace: the pod and `/work` stay.
+a container does not lose the Workspace: the pods and `/work` stay.
 
 ## Rules
 
@@ -543,21 +508,21 @@ the Harness container does not lose the Workspace: the pod and `/work` stay.
 - A `push` whose large files the LFS server does not hold after the upload is `rejected`, and nothing is pushed.
 - With no Repo Slot, `jr2 up` refuses a `worktree()`, a `push`, and a `command` that names an Effect secret.
 - A Size has only `limits.memory` and `limits.cpu`. jr2 refuses `requests` and each other key.
-- A Sandbox reaches only the names and the addresses that its Egress list permits, and the hosts of its Held secrets.
-  The Custodian refuses an IP address that is not an entry, and a request to the host of a Held secret that carries no
-  Stand-in.
-- A host with no secret needs an entry, also when jr2 itself uses it. `jr2 up` refuses to converge without it, and
-  prints the entry to add.
+- A Sandbox reaches only the names that its Egress list permits, and the hosts of its Held secrets. The Custodian
+  refuses a request to the host of a Held secret that carries no Stand-in.
+- An address is never an entry of the Egress list. A connection of the Sandbox to an address gets no answer.
+- A host that jr2 itself calls from the Custodian needs no entry: a model endpoint, an MCP server, and the target of an
+  Effect.
+- A `git push` from the Sandbox to the host of a Repo of the Workspace is refused. A `push` Effect publishes a branch.
 - An entry with `*.` permits TLS and HTTP only. A protocol that sends no name needs an exact name.
-- `jr2 up` refuses a Size that leaves the Harness container less than 256Mi of memory, or no cpu.
+- `jr2 up` refuses a Size that leaves the `sandbox` container less than 256Mi of memory, or no cpu.
 - Under a Workspace with Repo Slots, a Turn states its `cwd`, and a `command`, a `push` and an `http` Effect with a file
   body state their `worktree`. A Turn that wants `/work` states `cwd: "/work"`. An Agent with `workspace: "none"` needs
   no `cwd`.
 - A `push`, a `command` that names an Effect secret, and an `http` Effect with a file body need a Worktree that a cut of
   this run made.
 - Under a Workspace with more than one Repo Slot, a `push` names its `slot`.
-- Docker access is `"none"`, `"rootless"`, `"rootful"`, or `{ access, resources }`. A `customize()` never sets
-  `"rootful"`.
+- Docker access is `true`, `false`, or `{ enabled: true, resources }`.
 - `jr2 up` refuses a Machine with Docker access when no Sandbox node has a kernel of its own, and the provision refuses
   its Workspace too.
 
@@ -585,10 +550,10 @@ The guides and the Reference give the refusal text of each rule.
   Worktree, and the Workspace only clones
 - [ADR-0080](../reference/decisions/0080-a-nested-workspace-takes-a-handoff-at-its-cut.md): a nested Workspace takes a
   Handoff at its cut
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): a Repo is a slot
-  on the `workspace()` and a cache on the node
-- [ADR-0053](../reference/decisions/0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md): a
-  fetch inside the pod, and a large file, ask the node cache
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): a Repo is a
+  slot on the `workspace()` and a cache in the Instance
+- [ADR-0053](../reference/decisions/0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md): a
+  fetch inside the Sandbox, and a large file, ask the cache of the Instance
 - [ADR-0060](../reference/decisions/0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md): a Workspace states
   its Size, and jr2 reserves all of it
 - [ADR-0064](../reference/decisions/0064-a-workspace-waits-for-capacity.md): a Workspace waits for capacity
@@ -597,7 +562,7 @@ The guides and the Reference give the refusal text of each rule.
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
   a Sandbox runs on a kernel of its own where its node has KVM, and only such a Sandbox gets Docker
 - [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md) and
-  [ADR-0037](../reference/decisions/0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md): the pod, and
-  the Sandbox Image
+  [ADR-0037](../reference/decisions/0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md): the pod,
+  and the Sandbox Image
 - [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md): a Sandbox's only network
   leads to the Custodian

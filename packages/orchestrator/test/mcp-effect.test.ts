@@ -21,7 +21,7 @@ import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { mcpRefusals, openPartRefusals } from "../src/assembly-checks.ts";
 import { secretPlacementsOf } from "../src/secret-placement.ts";
 import type { JR2Config } from "../src/config.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 import { agentActorWith } from "../src/actor.ts";
 import { fromPick } from "../src/pick.ts";
@@ -34,15 +34,12 @@ type Ctx = { text?: string; result?: McpCallOutput; fault?: string };
 const input = z.object({ channel: z.string(), text: z.string() });
 
 function machineWith(fake: FakeEffector, options: { idempotent?: boolean; timeout?: "5s" } = {}) {
-  const post = mcpWith<McpCallOutput>(
-    (target) => createEffectorClient({ key: target.key, transport: fake.transport }),
-    {
-      op: "call",
-      server: "slack-acme",
-      name: "post_message",
-      options: { input, ...options },
-    },
-  );
+  const post = mcpWith<McpCallOutput>((target) => createEffectorClient({ transport: fake.transport }), {
+    op: "call",
+    server: "slack-acme",
+    name: "post_message",
+    options: { input, ...options },
+  });
   return jr2Setup({ types: {} as { context: Ctx }, events: [go], actors: { post } }).createMachine({
     id: "wf",
     context: {},
@@ -66,7 +63,7 @@ function machineWith(fake: FakeEffector, options: { idempotent?: boolean; timeou
   });
 }
 
-const effector = { effector: () => ({ placement: "instance" as const, service: "svc:8082", key: EFFECTOR_KEY }) };
+const effector = { effector: () => ({ placement: "instance" as const, service: "svc:8082" }) };
 
 async function started(fake: FakeEffector, options: Parameters<typeof machineWith>[1] = {}, store?: SnapshotStore) {
   const s = store ?? (await mkStore());
@@ -220,7 +217,7 @@ test("a prompt's input schema is of strings: another field is refused where the 
 
 test("a prompt's arguments are strings: another value is the Machine's error", async () => {
   const fake = new FakeEffector();
-  const ask = mcpWith((target) => createEffectorClient({ key: target.key, transport: fake.transport }), {
+  const ask = mcpWith((target) => createEffectorClient({ transport: fake.transport }), {
     op: "prompt",
     server: "notes",
     name: "release-note",

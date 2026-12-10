@@ -7,6 +7,7 @@
 // the outbox alone: a status is a level, so a slow Harness is sent the latest one, not the queue.
 
 import { test } from "node:test";
+import { placementKey } from "../src/placement-key.ts";
 import assert from "node:assert/strict";
 import { emit } from "xstate";
 import type { EchoEvent } from "../src/wire.ts";
@@ -117,14 +118,14 @@ const iidOf = (client: MockFlueClient, runId: string, agentName: string): string
     .filter((a) => a.agentName === agentName)
     .at(-1)!.instanceId;
 
-type Push = { endpoint: string; bearer: string | undefined; events: EchoEvent[] };
+type Push = { endpoint: string; events: EchoEvent[] };
 
 /** A fake echo server at the factory seam: records pushes, optionally refusing every one. */
 function fakeEcho(opts: { down?: boolean } = {}) {
   const pushes: Push[] = [];
-  const factory = (endpoint: string, bearer: string | undefined) => async (events: EchoEvent[]) => {
+  const factory = (endpoint: string) => async (events: EchoEvent[]) => {
     if (opts.down) throw new Error("connect ECONNREFUSED (the Workspace pod is gone)");
-    pushes.push({ endpoint, bearer, events });
+    pushes.push({ endpoint, events });
   };
   const flat = () => pushes.flatMap((p) => p.events);
   return { pushes, flat, factory };
@@ -271,23 +272,33 @@ test("a host with no echo factory runs identically — the echo is a courtesy, n
   assert.equal((await host.read(runId))?.status, "done");
 });
 
-test("the echo bears its Workspace's Harness bearer — derived for that pod, never the Instance token (ADR-0058)", async () => {
+test("the echo goes on its Workspace's mutual TLS when the host has a pinned config for it — that pod's key, never the Instance token (ADR-0058)", async () => {
   const client = new MockFlueClient();
-  const { pushes, factory } = fakeEcho();
+  const given: Array<{ pinned: unknown }> = [];
+  const factory = (_endpoint: string, pinned?: unknown) => {
+    given.push({ pinned });
+    return async () => {};
+  };
   const sandbox = new EchoSandbox();
+  const pinnedFor = (placement: string) => ({ own: placementKey(Buffer.alloc(32, 1), placement), harnessKey: "" });
   const host = new RunHost({
     store: await mkStore(),
     sandbox,
     echo: factory,
-    harnessBearer: (placement) => `bearer-for:${placement}`,
+    harnessPinned: pinnedFor,
   });
   host.register(echoDef(client));
   const { runId } = await host.start("echoed");
-  await waitFor(() => pushes.length > 0);
-
-  // The endpoint is `http://<sandbox name>.test` (EchoSandbox), so the name is read back off it.
+  await waitFor(() => given.length > 0);
   const name = new URL(sandbox.endpointOf(runId)!).hostname.replace(/\.test$/, "");
-  assert.ok(pushes.every((p) => p.bearer === `bearer-for:${name}`));
+  assert.ok(given.length > 0);
+  for (const g of given) {
+    assert.equal(
+      (g.pinned as { own?: { publicKey?: string } } | undefined)?.own?.publicKey,
+      placementKey(Buffer.alloc(32, 1), name).publicKey,
+      "the echo factory is given the placement's pinned config",
+    );
+  }
   await host.stop(runId);
 });
 

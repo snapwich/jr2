@@ -9,7 +9,7 @@
 //     request: ({ key, body }) => ({ path: [key, "comment"], json: { body } }),
 //   })
 //
-// Its body may be a Worktree file instead (ADR-0067), and then it runs in the Sandbox Effector of the
+// Its body may be a Worktree file instead (ADR-0067), and then it runs in the Effector of the
 // Workspace whose body invokes it, which opens the file beneath the Worktree with no symlink:
 //
 //   report: http({
@@ -65,9 +65,8 @@ import {
   HTTP_METHODS,
   isEffectHeader,
   MAX_START_BYTES,
-  nodeEffectorTransport,
   type EffectorPort,
-  type EffectorService,
+  type EffectorTransport,
   type EffectState,
   type HttpMethod,
   type HttpOutput,
@@ -135,9 +134,7 @@ const openSecretOf = new WeakMap<object, object>();
 /**
  * Name an Effect secret: `secret("jira")`. The name is the `name` of an entry in the `secrets`
  * list of `jr2.config.ts`. The Effector reads the value and puts it into the call, or into the env
- * of a `command`. The Agent never reads it, and the Orchestrator never holds it. In a Sandbox with
- * rootful Docker access, Workspace code can read each value that its Sandbox Effector holds
- * (ADR-0085).
+ * of a `command`. The Agent never reads it, and the Orchestrator never holds it.
  *
  * Use it in `bearer`, `basic` or `text`, or in the `env` of a `command`. In an `env`,
  * `secret("x")` gives the value, and `secret("x").path` gives the path of a file that holds the
@@ -193,8 +190,7 @@ const openSecretOf = new WeakMap<object, object>();
  *   types: {} as { context: Input; input: Input },
  *   actors: {
  *     cut: worktree(),
- *     // The command reads the file at $KUBECONFIG. The Agent does not read the secret (except
- *     // with rootful Docker access, ADR-0085).
+ *     // The command reads the file at $KUBECONFIG. The Agent does not read the secret.
  *     deploy: command(["kubectl", "apply", "-f", "k8s/"], {
  *       env: { KUBECONFIG: secret("kube").path },
  *     }),
@@ -229,7 +225,7 @@ const openSecretOf = new WeakMap<object, object>();
  *
  * @see docs/concepts/secrets-and-trust.md
  * @see docs/guides/run-a-command-or-call-a-url.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
  */
 export function secret(name: string): Secret;
@@ -338,7 +334,7 @@ function partOf(s: Secret): TextPart {
  *
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/concepts/secrets-and-trust.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  */
 export function text<const V extends Array<Secret | OpenSecret | string>>(
   strings: TemplateStringsArray,
@@ -396,7 +392,7 @@ export function text(strings: TemplateStringsArray, ...values: Array<Secret | st
  *
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/concepts/secrets-and-trust.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
  */
 export function bearer<const S extends Secret>(s: S): MarkedIf<S, { readonly bearer: Secret }>;
@@ -408,7 +404,7 @@ export function bearer(s: Secret): { readonly bearer: Secret } {
 /**
  * Make the `auth` of an `http` Effect that sends `Authorization: Basic <value>`, where the value
  * is the base64 of `user:password`. The Effector puts in the value of each secret. In an `http`
- * whose body is a Worktree file, which runs in the Sandbox Effector, the Custodian puts in the
+ * whose body is a Worktree file, which runs in the Workspace's Effector, the Custodian puts in the
  * password's value: there the user must be text, and the password one `secret(...)`.
  *
  * Each of `user` and `password` is a string, a `secret(...)` or a `text`. In a packaged Machine,
@@ -443,7 +439,7 @@ export function bearer(s: Secret): { readonly bearer: Secret } {
  *
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/concepts/secrets-and-trust.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
  */
 export function basic<const U extends string | Secret | Text, const P extends string | Secret | Text>(
@@ -547,7 +543,7 @@ export type FileBody<S extends z.ZodType | undefined = undefined> = {
 
 /**
  * Make a Worktree file the body of an `http` Effect: `body: file("dist/report.pdf")`. The Effect
- * then runs in the Sandbox Effector of the Workspace whose body invokes it. Under a Workspace with
+ * then runs in the Effector of the Workspace whose body invokes it. Under a Workspace with
  * Repo Slots, the invoke's input names the Worktree: `input: { worktree: "/work/app/fix" }`. It is a
  * Worktree that a cut of this run made. That Effector opens the file in that Worktree and sends it.
  * In a Workspace with no Repo Slot, the input names no `worktree`, and the path is relative to
@@ -673,7 +669,7 @@ export function file<S extends z.ZodType | undefined = undefined>(
     contentType?: string;
   } = {},
 ): FileBody<S> {
-  // The Sandbox Effector opens the file beneath the Worktree with no symlink at any component
+  // The Workspace's Effector opens the file beneath the Worktree with no symlink at any component
   // (ADR-0067, ADR-0068); the refusals it makes are output, never a fault.
   if (typeof path !== "string" && typeof path !== "function") {
     throw new Error("file(path): the path is a string, or a function of the Effect's input that returns one");
@@ -768,10 +764,10 @@ export type HttpDefinition<S extends z.ZodType | undefined = undefined> = {
    * Effect secret. Do not write it beside `body`.
    */
   request?: (input: S extends z.ZodType ? z.infer<S> : void) => HttpRequestParts;
-  // A file body is an ADR-0067 Effect: the Sandbox Effector of the Workspace sends it.
+  // A file body is an ADR-0067 Effect: the Effector of the Workspace sends it.
   /**
    * A Worktree file as the body: `file(path, { segments?, contentType? })`. The Effect then
-   * runs in the Sandbox Effector of its Workspace. Under a Workspace with Repo Slots, the invoke's
+   * runs in the Effector of its Workspace. Under a Workspace with Repo Slots, the invoke's
    * input names a Worktree that a cut of this run made, in `worktree`; with none, it refuses when
    * it starts: ``http "<slot>" reads a Worktree file, under a Workspace with Repo Slots, and its
    * input names no `worktree` ``. Do not write `request` beside it: the `segments`
@@ -1040,12 +1036,42 @@ export function startRequestOf(parts: HttpParts, run: HttpRequestParts): HttpSta
 
 // --- The actor logic -----------------------------------------------------------------------------
 
-/** Which Effector an Effect asks for: the Instance Effector, or the Sandbox Effector of one
+/** Which Effector an Effect asks for: the Instance Effector, or the Effector of one
  * Workspace's Sandbox (ADR-0067). */
 export type EffectorPlacement = "instance" | { sandbox: string };
 
-/** Where a placement's Effector is, as the host knows it (ADR-0068): its Service and its key. */
-export type EffectorTarget = { placement: "instance" | "sandbox"; service: EffectorService; key: Buffer | string };
+/**
+ * Where a placement's Effector is, as the host knows it (ADR-0068). The Instance Effector: its
+ * Service and the key its wire is signed with. The Effector of a Sandbox's Custodian: `transport`,
+ * the mutual TLS to the Custodian's address with the key that the status of the Workspace object
+ * gives (ADR-0058), and no signing key. `missing`: the host knows the placement, and the status
+ * gives no address or no Effector key for it now, so nothing can be sent: the Effect faults, with
+ * no retry (ADR-0067: "no Effector to send to"). `unknown`: the host has not read the status yet,
+ * so nothing is missing: the Effect asks again, under a bound (ADR-0021).
+ */
+export type EffectorTarget = {
+  placement: "instance" | "sandbox";
+  /** Where the placement is, for the messages: a Service's `host:port`, or a Custodian's. */
+  service: string;
+  /** The mutual TLS to its replicas (ADR-0058). Absent only with `missing` or `unknown`. */
+  transport?: EffectorTransport;
+  missing?: string;
+  unknown?: string;
+};
+/** The client of a target, over its mutual TLS. A target with no transport can send nothing: each
+ * call rejects, before any connection, with why. */
+export const effectorClientOf = (target: EffectorTarget): EffectorPort =>
+  createEffectorClient({
+    transport: target.transport ?? {
+      proven: true,
+      replicas: async () => {
+        throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
+      },
+      send: async () => {
+        throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
+      },
+    },
+  });
 export type EffectorPortFactory = (target: EffectorTarget) => EffectorPort;
 
 type Settle = { type: "jr2.effect.settle"; output: unknown };
@@ -1435,11 +1461,10 @@ function parseDuration(d: Duration): number {
 /**
  * Make an `http` Effect: a call to a URL, with Effect secrets that the Agent does not read. Put it
  * in `actors`, and invoke it by its key: `actors: { comment: http({ ... }) }`, then `invoke: {
- * src: "comment" }`. In a Sandbox with rootful Docker access, Workspace code can read what the
- * Sandbox Effector holds for an `http` with a file body (ADR-0085).
+ * src: "comment" }`.
  *
  * It runs in the Instance Effector, which `jr2 up` deploys when a Machine has an `http` Effect.
- * With `body: file(...)`, it runs in the Sandbox Effector of the Workspace whose body invokes it,
+ * With `body: file(...)`, it runs in the Effector of the Workspace whose body invokes it,
  * and under Repo Slots its input names the Worktree in `worktree`. The Effector makes the call. The
  * Orchestrator holds no secret.
  *
@@ -1492,7 +1517,7 @@ function parseDuration(d: Duration): number {
  * @see docs/concepts/effects.md
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/concepts/secrets-and-trust.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  * @see docs/reference/decisions/0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md
  */
 export function http<
@@ -1517,8 +1542,5 @@ export function http<S extends z.ZodType | undefined = undefined>(
   // The Orchestrator signs the start, and the Effector builds the request: the definition's parts,
   // and `request`'s from the input (ADR-0068).
   if (def.body !== undefined) return httpFileWith(sandboxEffectorPort, def);
-  return httpWith(
-    (target) => createEffectorClient({ key: target.key, transport: nodeEffectorTransport(target.service) }),
-    def,
-  );
+  return httpWith(effectorClientOf, def);
 }

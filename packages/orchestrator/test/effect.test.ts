@@ -28,6 +28,7 @@ import { RunHost, type RunFeedEvent, type WorkflowDef } from "../src/run-host.ts
 import { jr2Setup } from "../src/setup.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { execsPort, fakeWorkspace, FakeHarnessExec, handles } from "./_effects.ts";
+import { placementKey } from "../src/placement-key.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 
 const go = defineEvent({ name: "go", input: z.object({ filter: z.string() }) });
@@ -46,8 +47,8 @@ const worktreeOf = (named: Named) => (named === null ? {} : { worktree: named })
  * Worktree, so the start loses its `root`. */
 const hereIn =
   (execs: Execs): ExecPortFactory =>
-  (endpoint, bearer) => {
-    const port = execsPort(execs)(endpoint, bearer);
+  (endpoint) => {
+    const port = execsPort(execs)(endpoint);
     return {
       ...port,
       start: (id, { root: _root, ...req }, signal) => port.start(id, { ...req, cwd: process.cwd() }, signal),
@@ -154,13 +155,54 @@ test("a command runs in its Workspace's Harness: argv filled by name, one argume
   assert.deepEqual(lines, ["started", "output", "settled"]);
 });
 
+test("a command goes on its Workspace Harness's mutual TLS when the host has a pinned config for the placement (ADR-0058)", async () => {
+  const fake = new FakeHarnessExec();
+  const given: Array<{ pinned?: unknown }> = [];
+  const factory: ExecPortFactory = (endpoint, pinned) => {
+    given.push(pinned ? { pinned } : {});
+    return fake.port(endpoint);
+  };
+  const pinned = { own: placementKey(Buffer.alloc(32, 1), "ws-1"), harnessKey: "" };
+  const host = new RunHost({
+    store: await mkStore(),
+    harnessPinned: (placement) => {
+      if (placement !== "ws-1") throw new Error(`no placement ${placement}`);
+      return pinned;
+    },
+  });
+  host.register(defOf(factory));
+  const { runId } = await host.start("fx");
+  host.sendToGate(runId, "start", { type: "go", filter: "unit" });
+  await waitFor(() => fake.starts.length === 1);
+  assert.equal(given.length, 1);
+  assert.equal(given[0]!.pinned, pinned, "the exec port is given the placement's pinned config");
+  await host.stop(runId);
+});
+
+test("a seam that cannot resolve the placement fails the Effect before any call leaves (ADR-0058)", async () => {
+  const fake = new FakeHarnessExec();
+  const host = new RunHost({
+    store: await mkStore(),
+    harnessPinned: (placement) => {
+      throw new Error(`no mutual TLS for ${placement}`);
+    },
+  });
+  host.register(defOf(fake.factory));
+  const { runId } = await host.start("fx");
+  host.sendToGate(runId, "start", { type: "go", filter: "unit" });
+  await waitFor(() => host.status(runId)?.value === "faulted");
+  assert.match((host.status(runId)?.context as Ctx).fault!, /no mutual TLS for ws-1/);
+  assert.equal(fake.starts.length, 0, "nothing was started on the plain path");
+  await host.stop(runId);
+});
+
 test("write-ahead: the intent row is on disk, with the snapshot that holds the Effect, before the call leaves", async () => {
   const fake = new FakeHarnessExec();
   const store = await mkStore();
   const seen: Array<{ row?: EffectRow; child: boolean }> = [];
   // What the store holds at the moment the call leaves: read synchronously inside `start`.
-  const watching: ExecPortFactory = (endpoint, bearer) => {
-    const port = fake.port(endpoint, bearer);
+  const watching: ExecPortFactory = (endpoint) => {
+    const port = fake.port(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {
@@ -533,8 +575,8 @@ test("D1 holds a fast exit through the real exec: a kill that overtakes its star
   const held = new Promise<void>((resolve) => (release = resolve));
   let kills = 0;
   // The start is on the wire, held; the state exits and the kill reaches the Harness first.
-  const racing: ExecPortFactory = (endpoint, bearer) => {
-    const port = hereIn(execs)(endpoint, bearer);
+  const racing: ExecPortFactory = (endpoint) => {
+    const port = hereIn(execs)(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {
@@ -590,8 +632,8 @@ test("D1 holds a fast exit through the real exec: a kill that overtakes its star
 test("D1: a kill lost to a transport fault is sent again until the Harness keeps it", async () => {
   const fake = new FakeHarnessExec();
   let attempts = 0;
-  const flaky: ExecPortFactory = (endpoint, bearer) => {
-    const port = fake.port(endpoint, bearer);
+  const flaky: ExecPortFactory = (endpoint) => {
+    const port = fake.port(endpoint);
     return {
       ...port,
       kill: async (id) => {
@@ -708,8 +750,8 @@ test("no second fire: a start that reached a Harness which then restarted is nev
   let execs = new Execs({ children });
   let starts = 0;
   // The first start runs the command, then the Harness restarts before it answers.
-  const restarting: ExecPortFactory = (endpoint, bearer) => {
-    const live = () => hereIn(execs)(endpoint, bearer);
+  const restarting: ExecPortFactory = (endpoint) => {
+    const live = () => hereIn(execs)(endpoint);
     return {
       start: async (id, req, signal) => {
         starts++;
@@ -736,8 +778,8 @@ test("a start whose answer was lost while its Harness lives on: it is read by id
   const marks = join(work, "marks");
   const execs = new Execs({ children: testChildren({ work }) });
   let starts = 0;
-  const lossy: ExecPortFactory = (endpoint, bearer) => {
-    const port = hereIn(execs)(endpoint, bearer);
+  const lossy: ExecPortFactory = (endpoint) => {
+    const port = hereIn(execs)(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {
@@ -758,8 +800,8 @@ test("a start that never left (the connection was refused) is sent again until i
   const marks = join(work, "marks");
   const execs = new Execs({ children: testChildren({ work }) });
   let starts = 0;
-  const refusing: ExecPortFactory = (endpoint, bearer) => {
-    const port = hereIn(execs)(endpoint, bearer);
+  const refusing: ExecPortFactory = (endpoint) => {
+    const port = hereIn(execs)(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {

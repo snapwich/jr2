@@ -3,9 +3,10 @@ Feature: The Handoff loop in real pods
 
   A coder and a quick reviewer work in one Workspace. The final review of the coder's commit runs in
   a nested Workspace: a new Sandbox, with a new Agent, which takes the commit as a Handoff at its cut
-  (ADR-0080). The parent Harness bundles the handed-off range in the parent Sandbox's domain, the
-  Orchestrator carries the bundle and the Git LFS objects that it points to, and the child's cut
-  fetches the commit with fsck into its own clone. The run's one Repo is a per-scenario LFS
+  (ADR-0080). The source Harness has git that the parent Sandbox's guest agent starts write a bundle
+  of the handed-off range, and reads the bundle and the Git LFS objects that it points to with the
+  guest agent's stream read. The Orchestrator carries them to the child's Harness, and the child's
+  cut fetches the commit with fsck into its own clone. The run's one Repo is a per-scenario LFS
   repository of the seed over ssh, which both Workspaces bind and the deploy key pushes to
   (`steps/seed.ts`). The `handoff` workflow is in `kind-instance/workflows/handoff.ts`. Only the
   model is scripted.

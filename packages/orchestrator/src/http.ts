@@ -3,12 +3,12 @@
 // wire shape and the in-process API stay one behavior.
 //
 // TWO dialects, one primitive (ADR-0013). The Orchestrator does not speak MCP — nothing does: the
-// Harness presents the Menu to its model itself, and reaches these routes through the Custodian in
-// its pod, which holds the Sandbox token. What is left here are two thin adapters over the same
-// registration table: the Gate resource of ADR-0011, for a human, a webhook or CI
-// (`GET /runs/:id`, `POST /runs/:id/gates/:gate/events`), and the Agent's surface, for the Agent's
-// Harness through its Custodian and nothing else (`/agents/:iid/*`). `/sandboxes/:name/fetch` also
-// serves the Harness's pod, but it is not an adapter over the registration table.
+// Harness presents the Menu to its model itself, and reaches the agent routes through the listener
+// for Harnesses (`harness-listener.ts`, ADR-0058), which proves its key and gives this app its
+// control principal. What is left here are two thin adapters over the same registration table: the
+// Gate resource of ADR-0011, for a human, a webhook or CI (`GET /runs/:id`,
+// `POST /runs/:id/gates/:gate/events`), and the Agent's surface, for the Agent's Harness and
+// nothing else (`/agents/:iid/*`).
 //
 // Every route, with its band, is a row of `HTTP_ROUTES` below. That table is data: the HTTP API
 // Reference is generated from it (ADR-0072), and http-routes.test.ts holds it to the routes
@@ -25,10 +25,9 @@
 //   PUT  /assembly                     publish the next Assembly                 [publish token]
 //   GET  /assembly                     the current Assembly and the held ones    [open]
 //
-// The token is not decoration: an Agent has code execution in its Sandbox, and its `curl` reaches
-// the Custodian, which carries these routes, by the same path as the Harness (ADR-0013). A Sandbox token may deliver ONLY to an
-// agent surface recorded against its own Sandbox — never to a Gate. That is what stops an Agent
-// from approving its own review.
+// The token is not decoration: an Agent has code execution in its Sandbox, and its Harness speaks
+// for it (ADR-0013). A control token may deliver ONLY to an agent surface recorded against its own
+// pod — never to a Gate. That is what stops an Agent from approving its own review.
 //
 // The bands of access (ADR-0014, ADR-0078) — the middleware is what says which:
 //
@@ -39,11 +38,11 @@
 //                 further per-registration by `mayDeliverToAgent`.
 //   guarded       a CALLER (ADR-0078) with the route's one scope, for the Workflow of the run or
 //                 the door it addresses: run state, run control, starting a run and Gates. A
-//                 Sandbox token authenticates but is refused, because it is never a Caller:
+//                 control token authenticates but is refused, because it is never a Caller:
 //                 starting work, reading another feature's context, or cancelling a run is not on
 //                 the Agent's surface any more than a Gate is.
 //   instanceOnly  the Instance token's Caller ALONE: the routes no scope names (the runtime Chart
-//                 routes, `GET /repos`, a Hook's log).
+//                 routes, a Hook's log).
 //   hook          `POST /hooks/:name` (ADR-0011): no bearer token, and the Hook's own verifier.
 
 import { readFile, stat } from "node:fs/promises";
@@ -66,10 +65,8 @@ import {
   UnknownAddressError,
   type DispatchedBy,
 } from "./registration.ts";
-import type { RepoStatus } from "./repos.ts";
 import { parseRunListQuery } from "./run-list.ts";
 import { CONVERSATION_SWEPT, type ConversationEntry, type ConversationStore } from "./conversations.ts";
-import { parseLfsAsk, UnmountedRepoError, type FetchAnswer, type LfsAnswer, type LfsAsk } from "./repo-fetch.ts";
 import {
   callerHasScope,
   callerMay,
@@ -77,7 +74,6 @@ import {
   callerMayAny,
   instanceCaller,
   isInstancePrincipal,
-  mayAskForSandbox,
   mayDeliverToAgent,
   ON_BEHALF_OF_HEADER,
   ON_BEHALF_OF_MAX,
@@ -230,7 +226,8 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     method: "GET",
     path: "/workflows/:wrapper/chart-schema",
     band: "open",
-    summary: "The Chart grammar, narrowed to the Open body of one Chart wrapper.",
+    summary:
+      "The JSON Schema of a Chart's data (its TOML text, parsed), narrowed to the Open body of one Chart wrapper. Its description is the Chart briefing.",
     response: "JSON Schema",
     stream: false,
     adrs: ["0070"],
@@ -239,8 +236,9 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     method: "PUT",
     path: "/workflows/:wrapper/charts/:name",
     band: "instanceOnly",
-    summary: "Admit and keep a runtime Chart under a name. Its Workflow is `<wrapper>/<name>`.",
-    body: "the Chart text alone",
+    summary:
+      "Admit and keep a runtime Chart under a name. Its Workflow is `<wrapper>/<name>`. The volume keeps the text as given.",
+    body: "the Chart's TOML text alone (send it as `text/plain` or `application/toml`)",
     response: "201 { name, origin, hash } when new, 200 when it replaced one; 422 { error, report } when refused",
     stream: false,
     adrs: ["0070"],
@@ -309,7 +307,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "start",
     summary:
       "Start a run of a registered workflow. A `dispatch` from another Orchestrator sends the header `jr2-dispatched-by`, and a repeated start with its key answers the run that it started. With the header `jr2-key-only: true` too, the start is a key-only ask: it answers the run under the key, and starts nothing. For a standing Workflow, jr2 starts the run: the start only resumes a paused one, and `?drop-held=true` resumes it with no held item.",
-    body: "the workflow's input, checked against its declared input schema",
+    body: "the workflow's input, checked against its declared input schema; a Chart in it is its TOML text, a string",
     response:
       "201 { runId, instanceId }; 201 { runId, instanceId, resumed: true } for a resumed standing Workflow; 200 { runId, instanceId, existing: true } for a repeated dispatch; 200 { existing: false } for a key-only ask with no run under the key; 409 for a standing Workflow that is not paused, or a dispatch to one; 422 { error, report } when the door refuses a Chart in the input",
     stream: false,
@@ -407,15 +405,6 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     response: "{ runs: RunSummary[], next? }",
     stream: false,
     adrs: ["0009", "0014", "0078"],
-  },
-  {
-    method: "GET",
-    path: "/repos",
-    band: "instanceOnly",
-    summary: "The Repos as the cluster reports them.",
-    response: "{ dataPlane, repos: RepoStatus[] }",
-    stream: false,
-    adrs: ["0048", "0051"],
   },
   {
     method: "GET",
@@ -547,7 +536,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     path: "/agents/:instanceId/surface",
     band: "authenticated",
     summary:
-      "An Agent's Menu, this Turn's Allowed picks, the conversation's pending notices and its slot's Steering messages. A control token reads only its own pod's, for the slot it states.",
+      "An Agent's Menu, this Turn's Allowed picks, the conversation's pending notices and its slot's Steering messages. The Harness of a placement reads only its own pod's, for the slot it states.",
     response: "AgentSurfaceView & { notices: Array<{ id, notice }>, steering?: Array<{ id, message }> }",
     stream: false,
     adrs: ["0013", "0029"],
@@ -587,24 +576,12 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     path: "/agents/:instanceId/conversation",
     band: "authenticated",
     summary:
-      "Keep a batch of a conversation's entries. Only the control token of the pod that the run's admission ledger names, for the ledger's slot; never the Instance token. An entry kept already adds nothing.",
+      "Keep a batch of a conversation's entries. Only the Harness of the pod that the run's admission ledger names, for the ledger's slot; never the Instance token. An entry kept already adds nothing.",
     body: "{ entries: Array<{ id, seq, at, kind, text }> }, at most 4 MiB",
     response:
       "{ kept, cut }; 409 while the run's ledger does not name the conversation yet (send again); 404 for a run that is not known",
     stream: false,
     adrs: ["0023", "0076"],
-  },
-  {
-    method: "POST",
-    path: "/sandboxes/:name/fetch",
-    band: "authenticated",
-    summary:
-      "Ask the node cache to fetch one Repo that this Sandbox mounts. With `lfs`, ask it for 1 to 256 Git LFS objects of that Repo, by oid and size, and do no git fetch. The LFS server is the one that `.lfsconfig` names at the Binding's base, which the Orchestrator knows. When the Orchestrator holds too many asks, a fetch gets `stale` at once, and an LFS ask waits for its turn inside its time limit. A fetch token asks only for its own Sandbox.",
-    body: "{ identity, lfs?: { objects } }",
-    response:
-      "FetchAnswer. With lfs: { lfs: { answered, error? } } when the node cache did the ask (error: git-lfs's words when an object is still missing), or { lfs: { error } } when the time limit ran out or the Sandbox has 256 LFS asks open. 400 when the lfs part is not valid.",
-    stream: false,
-    adrs: ["0053"],
   },
 ];
 
@@ -695,7 +672,7 @@ const PUBLISHER_ONLY = "the publish token publishes an Assembly (PUT /assembly) 
 
 /** Why a principal that is not a Caller is refused on a Caller's route (ADR-0014, ADR-0078). */
 const NOT_A_CALLER =
-  "this route needs a Caller, and a Sandbox token is not one: no Agent reaches run state, run control or a Gate";
+  "this route needs a Caller, and a Harness's control credential is not one: no Agent reaches run state, run control or a Gate";
 
 /** A Caller as a 403 names it: `token/ci`. */
 function callerLabel(caller: Caller): string {
@@ -754,8 +731,9 @@ const VENDOR_FILES: Record<string, string> = {
 /** Vendor files, read once each — package contents only change with the package. */
 const vendorCache = new Map<string, Promise<Buffer>>();
 function readVendor(name: string): Promise<Buffer> | undefined {
-  const rel = VENDOR_FILES[name];
-  if (!rel) return undefined;
+  // Own keys alone: a name such as `constructor` or `__proto__` reads the prototype, which is no file.
+  if (!Object.hasOwn(VENDOR_FILES, name)) return undefined;
+  const rel = VENDOR_FILES[name]!;
   let body = vendorCache.get(name);
   if (!body) {
     const pkg = createRequire(import.meta.url).resolve("preact/package.json");
@@ -998,13 +976,6 @@ export type CreateAppOptions = {
    * ends (ADR-0023). Tests shorten it. */
   followGraceMs?: number;
   /**
-   * Whether this instance has a data plane at all (ADR-0051, ADR-0069): the process is deployed in
-   * a cluster, so it wires its kube client whatever the current Assembly composes. `false` is an
-   * answer — "this instance runs no Workspace" — and `jr2 status` says so rather than listing
-   * nothing.
-   */
-  dataPlane?: boolean;
-  /**
    * The publish door and the current Assembly (ADR-0069). Absent for the in-process tests that
    * build an app straight over a host: `GET /assembly` then answers no current Assembly, and
    * `PUT /assembly` answers 404.
@@ -1018,21 +989,6 @@ export type CreateAppOptions = {
    * not deployed: nothing is mounted.
    */
   mounts?: () => Promise<Record<string, string>>;
-  /**
-   * The Repo resources as the cluster currently reports them (ADR-0051), read per request off the
-   * port — a cache the agent cloned minutes after boot reads as present the next time anyone asks.
-   * Absent for an instance without a data plane and for the in-process tests that build an app
-   * straight over a host: both answer no Repos.
-   */
-  repos?: () => Promise<RepoStatus[]>;
-  /**
-   * The ask a pod makes when something inside it fetches (ADR-0053), off the port the caller
-   * built: mark the Sandbox CR for one Repo key, wait for the landing on its status, answer. With
-   * `lfs`, the LFS ask: its own mark, the same wait, the `{ lfs }` answer.
-   * Absent for an instance without a data plane and for the in-process tests: no Sandbox, so no
-   * ask, and the route says so rather than waiting on a cluster that is not there.
-   */
-  fetchRepo?: (sandbox: string, identity: string, lfs?: LfsAsk) => Promise<FetchAnswer | LfsAnswer>;
   /** How long one poll of an outstanding pick waits for its answer before it answers `outstanding`
    * (ADR-0013, ADR-0024). Default 25 s: every request stays far below undici's 300 s and the
    * Custodian's idle limit. Tests shorten it. */
@@ -1095,8 +1051,8 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
 
   /**
    * Authenticate a CALLER, and require one of `scopes` for at least one Workflow (ADR-0014,
-   * ADR-0078). A Sandbox token is a token we minted, but it is never a Caller: on the run surface it
-   * would let a Custodian's credential read every run's context (other features' branches, tickets,
+   * ADR-0078). A control token is a token we minted, but it is never a Caller: on the run surface it
+   * would let a Harness's credential read every run's context (other features' branches, tickets,
    * verdicts) and CANCEL any run, and neither is on the Agent's surface (ADR-0013). The Workflow of
    * the run or the door is the handler's to check, with `mayFor`, because only the handler knows it.
    * `any` takes every Caller. The Caller's `jr2-on-behalf-of` claim is read here, once.
@@ -1172,7 +1128,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
 
   /**
    * Authenticate, AND require the Instance token's Caller (ADR-0014): the routes that no scope
-   * names — the runtime Chart routes and `GET /repos`. A named token is refused here, whatever its
+   * names — the runtime Chart routes and a Hook's log. A named token is refused here, whatever its
    * scopes, and so is every principal that is not a Caller.
    */
   const instanceOnly: MiddlewareHandler<JR2Env> = async (c, next) => {
@@ -1328,16 +1284,11 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     return schema ? c.json(schema) : c.json({ error: `no Chart wrapper "${wrapper}"` }, 404);
   });
 
-  // The body is the Chart text alone. 201 when new, 200 when it replaced one: a live run of the
-  // old text holds its own.
+  // The body is the Chart's TOML text alone, read as text whatever its content type. 201 when new,
+  // 200 when it replaced one: a live run of the old text holds its own.
   app.put("/workflows/:wrapper/charts/:name", instanceOnly, async (c) => {
     if (!opts.charts) return noCharts(c);
-    let text: unknown;
-    try {
-      text = JSON.parse(await c.req.text());
-    } catch (err) {
-      return c.json({ error: "refused", report: [`(chart): the body is not JSON: ${errMessage(err)}`] }, 422);
-    }
+    const text = await c.req.text();
     try {
       const put = await opts.charts.put(c.req.param("wrapper"), c.req.param("name"), text);
       // `unrunnable`: a publish bound a wrapper that refuses the text while it was written. It is
@@ -1519,8 +1470,8 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // A body failing the machine's declared input schema (ADR-0033) → 400 naming the accepted
   // shape — the same error class, and the same wire mapping, as a gate delivery failing its
   // schema (`POST /runs/:id/gates/:gate/events` below). Instance-band (ADR-0058): starting work is
-  // run control, and a Sandbox token's scope is its own agent surface — the Custodian's route
-  // allowlist not forwarding this route is a second layer, not the control (ADR-0059).
+  // run control, and a control token's scope is its own agent surface — the listener for Harnesses
+  // serving the agent routes alone is a second layer, not the control (ADR-0058).
   // A Chart wrapper's one-shot door (ADR-0070): a Chart field in the body is admitted before the
   // run starts, and a refusal is 422 with the report. A named Chart rides the path encoded.
   app.post("/workflows/:name/runs", guarded("start"), (c) => startRun(c, c.req.param("name")));
@@ -1714,16 +1665,6 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     });
   });
 
-  // The Repos as the cluster currently reports them (ADR-0048/0051) — what `jr2 status` renders,
-  // and the place ADR-0047's "register the key, the cache agent retries" points at. Instance band,
-  // like every other state route: a row names a Repo and carries git's own error text, which is
-  // exactly the class of thing the open observation projections strip (ADR-0014). An instance
-  // without a data plane answers `{ dataPlane: false, repos: [] }` rather than 404 — "this
-  // instance runs no Workspace" is an answer, and it is the same answer next boot.
-  app.get("/repos", instanceOnly, async (c) =>
-    c.json({ dataPlane: opts.dataPlane ?? false, repos: (await opts.repos?.()) ?? [] }),
-  );
-
   // Abbreviated run ids (ADR-0009). Registered before `/runs/:runId` so "resolve" is never captured
   // as a run id. The prefix rides in the query string
   // because this is a search, not an address: `/runs/resolve/abc` would read like a run named
@@ -1800,7 +1741,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // doesn't accept, or a payload failing its schema → 400 naming what IS accepted.
   //
   // A Gate is a HUMAN's decision (or a Hook's, or CI's): a Caller with `answer` on the run's
-  // Workflow. Every Agent principal — a control token or a fetch token — is refused by the band,
+  // Workflow. The Agent's principal — a control token — is refused by the band,
   // because it is never a Caller: this is the exact line between "the Agent reports an outcome" and
   // "the Agent approves its own PR" (ADR-0013, ADR-0076). A run that is not live has no open Gate,
   // and the delivery below answers it 404.
@@ -2174,9 +2115,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     // token learns nothing from it that it did not already know.
     if (!surface) return { error: c.json({ error: `no live agent surface for instance "${instanceId}"` }, 404) };
     if (!mayDeliverToAgent(principalOf(c), surface)) {
-      // A control token for a DIFFERENT pod (or for a workspace-less run, which no pod owns), a
-      // stated slot that is not this registration's (ADR-0076), or a fetch token. The first is the
-      // check that keeps one feature's coder out of another's reviewer.
+      // A control token for a DIFFERENT pod (or for a workspace-less run, which no pod owns), or a
+      // stated slot that is not this registration's (ADR-0076). The first is the check that keeps
+      // one feature's coder out of another's reviewer.
       return { error: c.json({ error: `this token cannot speak for instance "${instanceId}"` }, 403) };
     }
     return { surface };
@@ -2214,8 +2155,8 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     return c.json({ heard: host.noticesHeard(c.req.param("instanceId"), heard as string[]) });
   });
 
-  // A batch of a conversation's entries (ADR-0023), from the Harness that runs it, through its
-  // Custodian. Only the control token of the pod that the run's admission ledger names, for the
+  // A batch of a conversation's entries (ADR-0023), from the Harness that runs it, through the
+  // listener for Harnesses. Only the control token of the pod that the run's admission ledger names, for the
   // ledger's slot: the ledger and not the live registration, because the ledger outlives the Turn
   // and the run, and the last batch of a Turn often comes after its sweep. The Instance token does
   // not open it: a holder of it can speak as an Agent, but it cannot write an Agent's kept
@@ -2327,46 +2268,6 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     return receipt
       ? c.json(receipt)
       : c.json({ error: `no delivery "${deliveryId}" for instance "${instanceId}"` }, 404);
-  });
-
-  // The pod's one route out (ADR-0053). A `git fetch` inside a Sandbox runs a program on the
-  // runtime volume, which asks the Custodian on localhost, which forwards to this. What lands here
-  // is one identity; what goes back is the landing, or the cache as it stands with git's own words
-  // — freshness degrades, absence does not, so this answers 200 either way and the program prints
-  // the warning. The caller waits on the ask the way an attach waits on Ready: same status, same
-  // per-key entry, one wait.
-  //
-  // Scoped by the token to ITS OWN pod, and then by the CR to the Repos that pod mounts. Neither
-  // is decoration: without the first, one feature's Sandbox could spend the cluster's credential
-  // on another's; without the second, on any Repo in the namespace.
-  app.post("/sandboxes/:name/fetch", authenticated, async (c) => {
-    const name = c.req.param("name");
-    if (!mayAskForSandbox(principalOf(c), name)) {
-      return c.json({ error: `this token cannot ask for Sandbox "${name}"` }, 403);
-    }
-    if (!opts.fetchRepo) {
-      return c.json({ error: "this instance runs no Workspace, so it holds no Repo cache to ask" }, 404);
-    }
-    const body = await readJson(c.req.text());
-    const identity = body.identity;
-    if (typeof identity !== "string" || identity === "") {
-      return c.json({ error: "a fetch names the Repo's identity: { identity }" }, 400);
-    }
-    // An LFS ask (ADR-0053): the objects a smudge, a cut or an attach needs. Checked here, so a
-    // bad part is refused before anything is marked.
-    let lfs: LfsAsk | undefined;
-    if (body.lfs !== undefined) {
-      const parsed = parseLfsAsk(body.lfs);
-      if (typeof parsed === "string") return c.json({ error: parsed }, 400);
-      lfs = parsed;
-    }
-    try {
-      return c.json(await (lfs ? opts.fetchRepo(name, identity, lfs) : opts.fetchRepo(name, identity)));
-    } catch (err) {
-      // The scope refusal, and the only one: a Repo this Sandbox does not mount.
-      if (err instanceof UnmountedRepoError) return c.json({ error: errMessage(err) }, 404);
-      throw err;
-    }
   });
 
   return app;

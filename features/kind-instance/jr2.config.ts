@@ -12,14 +12,14 @@
 //
 // NO IMAGE IS NAMED HERE (ADR-0038). The `jr2` binary under test runs from this checkout, so its
 // converge builds the Harness, operator, this instance, and `images/default` from source at
-// content-addressed tags and `kind load`s them itself; the Custodian's pinned Envoy a node pulls. Naming a `:local` tag here is exactly the
+// content-addressed tags and `kind load`s them itself. Naming a `:local` tag here is exactly the
 // invisible-stale-image bug that decision deletes.
 //
 // The substitution this tier needs is at the PROVIDER, not the image: the pod runs the STOCK
 // Harness and the only fake left is the model behind this endpoint (`features/steps/fake-provider.ts`).
 // It is a provider that wants a key, over HTTPS — so the tier runs every turn through the Custodian
-// (ADR-0059): `apiKey` is a held secret, bound to this endpoint's host, and the Harness container
-// holds only its Stand-in. The endpoint has a name, `model.<namespace>.svc.cluster.local`: a
+// (ADR-0059): `apiKey` is a held secret, bound to this endpoint's host, and the `harness` container
+// of the Custodian holds only its Stand-in. The endpoint has a name, `model.<namespace>.svc.cluster.local`: a
 // Service of the scenario's namespace with no selector, whose one endpoint is the host, so a turn
 // takes the path of a hosted provider, by name, through the Fence (ADR-0084).
 
@@ -35,7 +35,7 @@ export default defineConfig({
       { match: "seed.jr2-e2e-seed.svc.cluster.local/" },
       // The seed's push remote (ADR-0067, ADR-0051): `push.git` over ssh, the `pushed` workflow's
       // Binding. The deploy key clones and pushes (no `push` field); `sign` names the key the
-      // Sandbox Effector signs with. A scenario that runs `pushed` writes both Secrets from the
+      // Workspace's Effector signs with. A scenario that runs `pushed` writes both Secrets from the
       // seed's keys before `jr2 up` (`steps/kind.steps.ts`); any other scenario's `jr2 up`
       // generates a deploy key nothing authorizes, so that namespace's cache of `push.git` fails
       // its probe and serves anyway (ADR-0048), as `unsynced`'s does.
@@ -45,7 +45,7 @@ export default defineConfig({
         sign: { sshKey: "jr2-e2e-sign-key", name: "jr2 e2e signer", email: "signer@jr2.test" },
       },
       // The seed's GPG push remote (ADR-0068): `gpg.git`, the `gpgsigned` workflow's Binding.
-      // The same deploy key; a GPG key the Sandbox Effector signs with, which the scenario writes
+      // The same deploy key; a GPG key the Workspace's Effector signs with, which the scenario writes
       // from a key it makes on the host before `jr2 up`.
       {
         match: "seed.jr2-e2e-seed.svc.cluster.local/srv/gpg",
@@ -56,12 +56,10 @@ export default defineConfig({
   },
   // The tier's Effect secrets (ADR-0068). `echo-token`: the `called` and `asked` workflows' http
   // Effects name it, so it is placed in the Instance Effector, and the `effected` workflow's
-  // credentialed commands name it, so that Workspace's Sandbox Effector holds its value. The
-  // `shared` workflow's file-body http sends it as a bearer, so the Custodian of that Workspace's pod
-  // holds it, and its Sandbox Effector holds its Stand-in. `echo-bearer`: the `effected` workflow's
-  // file-body http sends it as a bearer, so the Custodian holds it for that Sandbox Effector — a
-  // second name, because one file of the Effector cannot hold both the value a command reads and the
-  // Stand-in the Custodian swaps. Per scenario, from env like the provider key; in-cluster each
+  // credentialed commands name it, so that Workspace's Effector holds its value. The `shared`
+  // workflow's file-body http sends it as a bearer, so the Effector of that Workspace's Custodian
+  // holds it too. `echo-bearer`: the `effected` workflow's file-body http sends it as a bearer, and
+  // that Workspace's Effector holds it. Per scenario, from env like the provider key; in-cluster each
   // reads undefined, which is safe: the Orchestrator never sees an Effect secret.
   //
   // `self-token` is the `dispatched` workflow's (ADR-0071): the target token its dispatch names,
@@ -118,10 +116,9 @@ export default defineConfig({
   // The Size of every Sandbox this tier provisions (ADR-0060): below the kit default, because jr2
   // reserves the whole Size and the tier runs several scenarios at once on ONE kind node — at 2Gi
   // and one cpu each, beside every scenario's kit-sized control pods, a 4-core runner leaves
-  // Sandboxes Pending. The Harness gets the whole Size, because the Custodian is a pod of its own
+  // Sandboxes Pending. The `sandbox` container gets the whole Size, because the Custodian is a pod of its own
   // (ADR-0084). The Size alone is not enough there: before any Sandbox, a scenario's control pods
-  // ask 850m and its Custodian pod asks 100m and 1,920Mi, so 950m a scenario, and Multus asks 100m
-  // on the node. So the runner also runs fewer workers (`just e2e-kind 1`; the recipe has the
+  // ask 850m and its Custodian pod asks 100m and 1,920Mi, so 950m a scenario. So the runner also runs fewer workers (`just e2e-kind 1`; the recipe has the
   // arithmetic).
   // One named Caller token (ADR-0078): `jr2 up` makes its value in a Secret of its own and gives the
   // Orchestrator only the digest. The Callers Rule reads it, sends it and rotates it.
@@ -135,16 +132,28 @@ export default defineConfig({
     chat: chat({ secret: secret("CHAT_SIGNING") }),
     lab: gitlab({ secret: secret("GL_HOOK") }),
   },
-  sandbox: { resources: { limits: { memory: "1Gi", cpu: "500m" } } },
+  // The two tiers of the user's env (ADR-0059, ADR-0076). `sandbox.env` and `sandbox.envFrom` reach
+  // the `sandbox` container of each Sandbox alone: each program of an Agent gets them. `harness.env`
+  // and `harness.envFrom` (below) reach the `harness` container of each Custodian and the check
+  // container alone. Each value is a mark of the scenario's (`World.setupKind`): a literal rides env,
+  // as the provider key does, and in-cluster the entry is left out; each envFrom Secret is made in
+  // the scenario's namespace before each `jr2 up` (`World.modelService`).
+  sandbox: {
+    resources: { limits: { memory: "1Gi", cpu: "500m" } },
+    env: [
+      ...(process.env.JR2_E2E_SANDBOX_ENV ? [{ name: "E2E_SANDBOX_ENV", value: process.env.JR2_E2E_SANDBOX_ENV }] : []),
+    ],
+    envFrom: [{ secretRef: { name: "e2e-sandbox-env" } }],
+  },
   // What a Sandbox may reach with no secret (ADR-0084). A host that a secret is bound to (the model,
   // the MCP server) and each SSH Repo that a workflow binds need no entry. Each entry here is a
   // host that a Sandbox calls and that no secret and no binding names:
   //   - the seed's ssh port, for a per-run Repo over ssh (the handoff and LFS push scenarios): its
   //     url is run input, so no binding names it when `jr2 up` derives the list;
-  //   - the seed's LFS server, which the Sandbox Effector's push uploads to, with no credential;
-  //   - the unbound echo, by its address and port, as an author permits a host with no name: a
-  //     Stand-in sent there arrives as it left (ADR-0059). Its url rides env like the provider's;
-  //     in-cluster it reads empty, and the entry is left out.
+  //   - the seed's LFS server, which the Workspace's Effector's push uploads to, with no credential;
+  //   - the unbound echo, by the name of its Service in the scenario's namespace (an entry is never
+  //     an address): a Stand-in sent there arrives as it left (ADR-0059). Its url rides env like the
+  //     provider's; in-cluster it reads empty, and the entry is left out.
   egress: [
     "seed.jr2-e2e-seed.svc.cluster.local:22",
     "lfs.jr2-e2e-seed.svc.cluster.local:80",
@@ -169,5 +178,10 @@ export default defineConfig({
     // The tier's provider CA (`features/steps/world.ts` issues it on first need, gitignored). The
     // Custodian verifies the provider with it, and the Harness trusts it beside the jr2 CA.
     caBundle: "../.tmp/fake-provider-ca.crt",
+    // The Harness's tier of the user's env (ADR-0059, ADR-0076): see `sandbox` above.
+    env: [
+      ...(process.env.JR2_E2E_HARNESS_ENV ? [{ name: "E2E_HARNESS_ENV", value: process.env.JR2_E2E_HARNESS_ENV }] : []),
+    ],
+    envFrom: [{ secretRef: { name: "e2e-harness-env" } }],
   },
 });

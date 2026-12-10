@@ -8,7 +8,7 @@
 //      with that Assembly's hash (workflow name = filename, mirroring flue's
 //      `agents/<name>.ts`; module contract, ADR-0011 revised by ADR-0015: `export const machine`
 //      — the vocabulary rides the machine object via jr2Setup); register on the RunHost. Then the
-//      named Charts (ADR-0070): the Assembly's Chart files `workflows/<wrapper>/<name>.chart.json`
+//      named Charts (ADR-0070): the Assembly's Chart files `workflows/<wrapper>/<name>.chart.toml`
 //      and the runtime Charts on the volume (`<dir>/.jr2/charts`), each admitted against its
 //      wrapper and registered as the Workflow `<wrapper>/<name>`, or kept unrunnable with why;
 //   3. `restore()` in-flight runs from the store (reconcile against the live world — ADR-0007),
@@ -24,6 +24,9 @@
 // `input.endpoint`). The host injects NOTHING into workflow machines; `WorkflowDef.provide`
 // remains a seam for tests, not a wiring obligation.
 
+import { harnessListener, type HarnessKeys } from "./harness-listener.ts";
+import { INSTANCE_HARNESS_SERVICE } from "./names.ts";
+import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "./placement-key.ts";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import type { JR2Config } from "./config.ts";
 import { loadConfig, retainMs, STATE_VOLUME_DEFAULT } from "./config.ts";
@@ -64,31 +67,27 @@ import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush } from "./harness-client.ts";
+import { harnessWireOf, type HarnessPinned } from "./harness-transport.ts";
 import { createApp } from "./http.ts";
-import type { FetchAnswer, LfsAnswer, LfsAsk } from "./repo-fetch.ts";
-import type { RepoStatus } from "./repos.ts";
 import { RunHost } from "./run-host.ts";
 import type { RunRecord, WorkflowDef } from "./run-host.ts";
 import { SqliteSnapshotStore } from "./snapshot-store.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
-import {
-  createAuthenticator,
-  effectorKey,
-  harnessToken,
-  loadSigningKey,
-  mintInstanceToken,
-  namedTokens,
-} from "./tokens.ts";
+import { createAuthenticator, loadSigningKey, mintInstanceToken, namedTokens } from "./tokens.ts";
 import type { SandboxPort } from "./workspace.ts";
 import { jwtAuthenticator } from "./callers.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
 import {
   WORKFLOW_NAME,
   createMacClient,
-  nodeEffectorTransport,
-  type EffectorService,
+  EFFECTOR_TLS_PORT,
+  instanceEffectorTransport,
+  pinnedEffectorTransport,
+  type EffectorTransport,
   type HookMac,
 } from "./effector-wire.ts";
+import type { CommandPods } from "./command-kube.ts";
+import type { Duplex } from "node:stream";
 import { createHookPost, hookDoor, type HookPost } from "./hooks.ts";
 
 export type InstanceOptions = {
@@ -146,15 +145,6 @@ export type InstanceOptions = {
    * whenever the process is deployed (ADR-0069); absent = an instance without a data plane, whose
    * `workspace()` runs fault pointedly. */
   sandbox?: SandboxPort;
-  /** Whether the instance has a data plane (ADR-0051) — what `GET /repos` reports beside the
-   * Repos, so `jr2 status` can say "no Workspace runs here" instead of listing nothing. */
-  dataPlane?: boolean;
-  /** The Repo resources as the cluster reports them (ADR-0051), read per request off the port the
-   * caller built. Absent = no data plane, which reports no Repos. */
-  repos?: () => Promise<RepoStatus[]>;
-  /** The ask a pod makes when something inside it fetches (ADR-0053), off the port the caller
-   * built. Absent = no data plane, so no Sandbox to ask for. With `lfs`, an LFS ask. */
-  fetchRepo?: (sandbox: string, identity: string, lfs?: LfsAsk) => Promise<FetchAnswer | LfsAnswer>;
   /** The Instance Harness base URL (ADR-0031) — where a `workspace: "none"` Turn is admitted.
    * The entrypoint derives it from the pod's namespace (deterministic Service DNS); absent,
    * such a Turn without an explicit `endpoint` faults pointedly. */
@@ -163,13 +153,36 @@ export type InstanceOptions = {
    * dispatch's `dispatchedBy.instance`. The entrypoint passes the pod's namespace; absent, a foreign
    * dispatch names an unnamed caller. */
   orchestratorName?: string;
-  /** The Instance Effector's headless Service, `host:port` (ADR-0068) — where an http Effect is sent.
-   * The entrypoint derives it from the pod's namespace; absent, an http Effect faults pointedly. */
+  /** The Instance Effector's address, `host:port` (ADR-0068): the Instance Custodian's Service on
+   * 8444, where an Effect placed at the Instance and a Hook's `mac` check are sent. The entrypoint
+   * derives it from the pod's namespace; absent, such an Effect faults pointedly. */
   instanceEffector?: string;
-  /** A Sandbox Effector's address, `host:port`, by its Sandbox's name (ADR-0068) — where a push, an
-   * file-body http or a credentialed command is sent. On the Fence it is the Sandbox's slot address, port 8082,
-   * reached through the Custodian pod on its node (ADR-0084); absent, those Effects fault pointedly. */
-  sandboxEffector?: (sandbox: string) => EffectorService;
+  /** The Instance Effector's public key, raw 32 bytes in base64, which `jr2 up` gives (ADR-0058):
+   * the one key that its mutual TLS accepts. The Orchestrator proves `placementKey(signingKey,
+   * "instance")`. Absent with `instanceEffector`: an Effect placed there faults, naming the key. */
+  instanceEffectorKey?: string;
+  /**
+   * The public key of each placement's Harness in a Custodian (ADR-0058): a seam, read for each
+   * connection. Later it reads the status of the Workspace object, and the Instance's config for
+   * `instance`. Given, the Agent's wire to such a Harness is mutual TLS (`harness-client.ts`), and
+   * the listener for Harnesses serves (`harnessListenerPort`). Absent, each Harness is dialed on the
+   * plain path, with no credential (the stub Harness, a unit test's Harness).
+   */
+  harnessKeys?: HarnessKeys;
+  /** The port of the listener for Harnesses (ADR-0058): `HARNESS_LISTENER_PORT`, 9443, in a pod.
+   * Only with `harnessKeys`. Default 0, a port the kernel gives. */
+  harnessListenerPort?: number;
+  /** Where the Effector of a Sandbox's Custodian is (ADR-0068): the Custodian's address and the
+   * Effector's public key, from the status of the Workspace object, read for each request. A push,
+   * a file-body http and a credentialed command go there on the mutual TLS of the placement
+   * (ADR-0058), port 8444. Absent, those Effects fault pointedly. */
+  sandboxCustodians?: SandboxCustodians;
+  /** Makes each TCP connection of the mutual TLS to an Effector. Injectable for socket-free tests. */
+  effectorConnect?: (host: string, port: number) => Duplex;
+  /** The Command pods (ADR-0068): a credentialed command writes a Command object, and the
+   * Orchestrator deletes it when it has read the outcome. The sweep deletes each one whose run is
+   * not live. Absent, a credentialed command faults pointedly. */
+  commandPods?: CommandPods;
   /** The key Sandbox tokens are signed with (ADR-0013). Default: `<dir>/.jr2/secret`, minted on
    * first boot. Supply it when the instance folder must stay untouched (tests), or when the same
    * key must reach a `kubeSandbox` built before this call (it mints the tokens). */
@@ -187,13 +200,13 @@ export type InstanceOptions = {
    * `token` Hook refuses each delivery. */
   hookDigests?: () => Readonly<Record<string, string>>;
   /** The `mac` check of a Hook's delivery (ADR-0068, ADR-0078). Default: over the Instance
-   * Effector's signed wire when `instanceEffector` is set, else none, so a `mac` Hook answers 503.
-   * A test injects its own. */
+   * Effector's mutual TLS when `instanceEffector` and `instanceEffectorKey` are set, else none, so a
+   * `mac` Hook answers 503. A test injects its own. */
   hookMac?: HookMac;
   /** The follow-up post of a Hook kind's answer, such as the reply to a Slack click (ADR-0011,
-   * ADR-0068). Default: one `http` call over the Instance Effector's signed wire when
-   * `instanceEffector` is set, else none, so a follow-up fails and the hook log says so. A test
-   * injects its own. */
+   * ADR-0068). Default: one `http` call over the Instance Effector's mutual TLS when
+   * `instanceEffector` and `instanceEffectorKey` are set, else none, so a follow-up fails and the hook
+   * log says so. A test injects its own. */
   hookPost?: HookPost;
 };
 
@@ -253,6 +266,8 @@ export type RunningInstance = {
    * only the next `start` sees the new code (ADR-0009).
    */
   admit: AssemblyDoor["admit"];
+  /** The address of the listener for Harnesses (ADR-0058), when `harnessKeys` was given. */
+  harnessListener?: AddressInfo;
   /** Stop the HTTP server and close the store. */
   close: () => Promise<void>;
 };
@@ -283,10 +298,10 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     opts.conversations ?? new ConversationStore(onVolume ? join(stateDir, "conversations.db") : ":memory:");
   conversations.init();
 
-  // Resolved BEFORE the host, and the signing key with it: the host derives every Harness bearer
-  // from the key (ADR-0058) — admission, stream, abort, echo. The key is loaded from (or minted
-  // into) the instance folder, NOT generated per process: live Sandboxes outlive a restart, their
-  // Custodians still hold tokens this key signed, and their Harnesses still check bearers it derived.
+  // Resolved BEFORE the host, and the signing key with it: the host derives every placement key
+  // from the key (ADR-0058) — admission, stream, abort, echo go on the mutual TLS with it. The key is
+  // loaded from (or minted into) the instance folder, NOT generated per process: live Sandboxes
+  // outlive a restart, and their Custodians still pin the placement keys that it derived.
   // The Instance token is per-boot; the key is not. Both are served under in step 4 below.
   const instanceToken = opts.instanceToken ?? mintInstanceToken();
   const publishToken = opts.publishToken ?? mintInstanceToken();
@@ -355,22 +370,24 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     sandbox: opts.sandbox,
     instanceHarness: opts.instanceHarness,
     ...(opts.orchestratorName !== undefined ? { orchestratorName: opts.orchestratorName } : {}),
-    harnessBearer: (placement) => harnessToken(signingKey, placement),
-    // The Effectors (ADR-0068): each placement's Service, and the key its wire is signed with —
-    // derived from the signing key as the Harness bearer is, so nothing is stored. The Instance
-    // Effector's key is `effectorKey(signingKey, "instance")`; a Sandbox Effector's is its Sandbox's
-    // name's, as the provision wrote it, and its Service is the one the provision wrote beside it.
-    ...(opts.instanceEffector || opts.sandboxEffector
+    // A Harness in a Custodian is dialed with mutual TLS (ADR-0058).
+    ...(opts.harnessKeys ? { harnessPinned: pinnedHarnesses(signingKey, opts.harnessKeys) } : {}),
+    // The Effectors (ADR-0068), each on the mutual TLS with the placement's derived key (ADR-0058):
+    // the Instance Effector in the Instance Custodian, with the key that `jr2 up` gives; the Effector of a
+    // Sandbox's Custodian at the address and with the key that the status of its Workspace object
+    // gives.
+    ...(opts.instanceEffector || opts.sandboxCustodians
       ? { effector: (placement: EffectorPlacement) => effectorTarget(placement, opts, signingKey) }
       : {}),
-    // The run-narrative echo (ADR-0023): tee a run's feed to its enclosing Workspace's Harness,
-    // bearing that Workspace's Harness bearer (ADR-0058) — never the Instance token, which would
-    // otherwise pass through a process the Agent executes code beside. The wire push is here and
+    ...(opts.commandPods ? { commandPods: opts.commandPods } : {}),
+    // The run-narrative echo (ADR-0023): tee a run's feed to its enclosing Workspace's Harness, on
+    // that Workspace's mutual TLS (ADR-0058) — never with the Instance token, which would otherwise
+    // pass through a process the Agent executes code beside. The wire push is here and
     // the fire-and-forget is the host's, so a Harness that refuses (or is gone) costs a log line.
-    echo: (endpoint, bearer) => createEchoPush({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    echo: (endpoint, pinned) => createEchoPush({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     // The live-set statement (ADR-0031): the host tells the Instance Harness which conversations
     // its live runs hold, and the Harness frees the rest. Stated only when the host knows one.
-    liveSet: (endpoint, bearer) => createLiveSetPush({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    liveSet: (endpoint, pinned) => createLiveSetPush({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     // A run left `live` to be retried is otherwise unexplained — the announce line names it, this
     // says why (ADR-0030). stderr, because it is a fault, not the boot's structured result.
     onRestoreError: (runId, err) =>
@@ -612,6 +629,24 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
         .then(() => deleteOrphanConversations(conversations, store))
         .catch((err) => console.error(`sweep failed: ${err instanceof Error ? err.message : err}`));
     }
+    // A Command object whose run is not live: its delete was lost to a crash (ADR-0068). The row is
+    // the hold, as for an Assembly: a run that this boot did not restore is still live here.
+    if (opts.commandPods) {
+      await store
+        .live()
+        .then((rows) =>
+          opts.commandPods!.sweep(
+            (
+              (live) => (run: string) =>
+                live.has(run)
+            )(new Set(rows.map((r) => r.runId))),
+          ),
+        )
+        .then((swept) => {
+          if (swept.length) console.log(`deleted Command objects whose run is not live: ${swept.join(", ")}`);
+        })
+        .catch((err) => console.error(`Command sweep failed: ${err instanceof Error ? err.message : err}`));
+    }
     const collected = await door.collect();
     if (onVolume) {
       measureOthers();
@@ -651,23 +686,10 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
   // The Hook's door (ADR-0011, ADR-0078): the Hooks of the current config, read per delivery, so a
   // publish changes them; none while no Assembly is current. A `mac` Hook is checked by the
   // Instance Effector, which holds its secret (ADR-0068).
-  const hookMac =
-    opts.hookMac ??
-    (opts.instanceEffector
-      ? createMacClient({
-          key: effectorKey(signingKey, "instance"),
-          transport: nodeEffectorTransport(opts.instanceEffector),
-        })
-      : undefined);
+  const instanceWire = instanceEffectorOf(opts, signingKey);
+  const hookMac = opts.hookMac ?? (instanceWire ? createMacClient({ transport: instanceWire }) : undefined);
   // The follow-up of an answer that a person reads goes out through the same Effector (ADR-0068).
-  const hookPost =
-    opts.hookPost ??
-    (opts.instanceEffector
-      ? createHookPost({
-          key: effectorKey(signingKey, "instance"),
-          transport: nodeEffectorTransport(opts.instanceEffector),
-        })
-      : undefined);
+  const hookPost = opts.hookPost ?? (instanceWire ? createHookPost({ transport: instanceWire }) : undefined);
   const hooks = hookDoor({
     host,
     store,
@@ -676,14 +698,9 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     ...(hookMac ? { mac: hookMac } : {}),
     ...(hookPost ? { post: hookPost } : {}),
   });
-  // The Repos are read PER REQUEST, never snapshotted here: a cache the agent cloned minutes
-  // after boot must show as present the next time anyone asks (ADR-0048/0051).
   const app = createApp(host, auth, {
     charts,
     conversations,
-    dataPlane: opts.dataPlane,
-    repos: opts.repos,
-    fetchRepo: opts.fetchRepo,
     assembly: door,
     ...(opts.mounts ? { mounts: opts.mounts } : {}),
     cors: () => currentConfig?.cors ?? [],
@@ -697,6 +714,12 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
   const port = await new Promise<number>((resolve) => {
     server.once("listening", () => resolve((server.address() as AddressInfo).port));
   });
+  // The listener for Harnesses (ADR-0058): mutual TLS, the agent routes alone, each as the
+  // placement's Harness.
+  const forHarnesses = opts.harnessKeys
+    ? harnessListener({ signingKey, harnessKeys: opts.harnessKeys, fetch: (request) => app.fetch(request) })
+    : undefined;
+  const harnessAddress = forHarnesses ? await forHarnesses.listen(opts.harnessListenerPort ?? 0, hostname) : undefined;
 
   return {
     host,
@@ -730,6 +753,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     waiting,
     collected,
     admit: door.admit,
+    ...(harnessAddress ? { harnessListener: harnessAddress } : {}),
     close: async () => {
       // Before `server.close()`, not after: it waits for in-flight requests, and an observation
       // feed is in-flight until its watcher goes away. `host.close()` is what makes them go away.
@@ -739,6 +763,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
       if (guarder) clearInterval(guarder);
       await host.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await forHarnesses?.close();
       await store.close();
       conversations.close();
     },
@@ -766,29 +791,118 @@ async function importMachine(name: string, file: string): Promise<AnyStateMachin
   return machine;
 }
 
+/** What the host reads of a Sandbox's Custodian for its Effector (ADR-0068): the address and the
+ * Effector's key that the status of its Workspace object gives, once the pair was Ready and while
+ * its identity holds (`workspace-kube.ts`). */
+export type SandboxCustodians = {
+  custodianAddress(name: string): string | undefined;
+  effectorKey(name: string): string | undefined;
+  /** Whether the host has read the statuses yet. False: no address and no key is known, and none is
+   * missing (ADR-0021: unknown is never loss). Absent: always known. */
+  known?(): boolean;
+};
+
+/** The mutual TLS to the Instance Effector (ADR-0058, ADR-0068), at the Instance Custodian's
+ * Service, with the Instance's placement key and the Effector's key that `jr2 up` gives; undefined
+ * without both. */
+function instanceEffectorOf(
+  opts: Pick<InstanceOptions, "instanceEffector" | "instanceEffectorKey" | "effectorConnect">,
+  signingKey: Buffer,
+): EffectorTransport | undefined {
+  if (opts.instanceEffector === undefined || opts.instanceEffectorKey === undefined) return undefined;
+  return instanceEffectorTransport({
+    own: placementKey(signingKey, INSTANCE_PLACEMENT),
+    effectorKey: opts.instanceEffectorKey,
+    address: opts.instanceEffector,
+    ...(opts.effectorConnect ? { connect: opts.effectorConnect } : {}),
+  });
+}
+
 /**
- * Where an Effector placement is, and its key (ADR-0068): the Instance Effector's Service and
- * `effectorKey(signingKey, "instance")`; a Sandbox Effector's Service by its Sandbox's name and
- * `effectorKey(signingKey, <name>)`, the key the provision wrote into its pod. Undefined where the
- * entrypoint named no address for that placement.
+ * The seam that dials a Harness in a Custodian with mutual TLS (ADR-0058): for the name that a
+ * registration records, the placement's derived key and the Harness's key that `harnessKeys`
+ * gives. The registration records the Instance Harness's Service name for `instance`. A name that
+ * is no placement throws: a host with Harness keys dials no Harness on the plain path, which has
+ * no credential.
+ */
+export function pinnedHarnesses(signingKey: Buffer, harnessKeys: HarnessKeys): (recorded: string) => HarnessPinned {
+  return (recorded) => {
+    const placement = recorded === INSTANCE_HARNESS_SERVICE ? INSTANCE_PLACEMENT : recorded;
+    if (!isPlacement(placement)) {
+      throw new Error(
+        `the Harness of ${JSON.stringify(recorded)} has no mutual TLS: it is not a placement's name, ` +
+          "and this Instance dials no Harness on the plain path (ADR-0058)",
+      );
+    }
+    return {
+      own: placementKey(signingKey, placement),
+      harnessKey: async () => (await harnessKeys(placement)) ?? "",
+    };
+  };
+}
+
+/**
+ * Where an Effector placement is, and how it is reached (ADR-0068), each on the mutual TLS of
+ * ADR-0058: the Instance Effector at the Instance Custodian's Service, with
+ * `placementKey(signingKey, "instance")` and the Effector's key that `jr2 up` gives; the Effector of a Sandbox's Custodian at the Custodian's
+ * address, port 8444, with `placementKey(signingKey, <Workspace object>)` and the Effector's key of
+ * the status. A placement with no key, or a Sandbox placement whose status gives no address now, is
+ * `missing`: nothing can be sent. Undefined where the entrypoint named no such placement.
  */
 export function effectorTarget(
   placement: EffectorPlacement,
-  opts: Pick<InstanceOptions, "instanceEffector" | "sandboxEffector">,
+  opts: Pick<InstanceOptions, "instanceEffector" | "instanceEffectorKey" | "sandboxCustodians" | "effectorConnect">,
   signingKey: Buffer,
 ): EffectorTarget | undefined {
   if (placement === "instance") {
-    return opts.instanceEffector
-      ? { placement, service: opts.instanceEffector, key: effectorKey(signingKey, placement) }
-      : undefined;
+    if (opts.instanceEffector === undefined) return undefined;
+    const transport = instanceEffectorOf(opts, signingKey);
+    return transport
+      ? { placement, service: opts.instanceEffector, transport }
+      : {
+          placement,
+          service: opts.instanceEffector,
+          missing: "the Orchestrator has no key of the Instance Effector (JR2_INSTANCE_EFFECTOR_KEY, ADR-0058)",
+        };
   }
-  return opts.sandboxEffector
-    ? {
-        placement: "sandbox",
-        service: opts.sandboxEffector(placement.sandbox),
-        key: effectorKey(signingKey, placement.sandbox),
-      }
-    : undefined;
+  const custodians = opts.sandboxCustodians;
+  if (custodians === undefined) return undefined;
+  const name = placement.sandbox;
+  const service = `${name}:${EFFECTOR_TLS_PORT}`;
+  if (!isPlacement(name) || name === INSTANCE_PLACEMENT) {
+    return { placement: "sandbox", service, missing: `${JSON.stringify(name)} is not a Workspace object's name` };
+  }
+  if (custodians.known?.() === false) {
+    return {
+      placement: "sandbox",
+      service,
+      unknown: `the Orchestrator has not read the status of the Workspace object "${name}" yet (ADR-0021)`,
+    };
+  }
+  if (custodians.custodianAddress(name) === undefined) {
+    return {
+      placement: "sandbox",
+      service,
+      missing: `the status of the Workspace object "${name}" gives no Custodian address that the Orchestrator trusts`,
+    };
+  }
+  if (custodians.effectorKey(name) === undefined) {
+    return {
+      placement: "sandbox",
+      service,
+      missing: `the status of the Workspace object "${name}" gives no Effector key (ADR-0058)`,
+    };
+  }
+  return {
+    placement: "sandbox",
+    service,
+    transport: pinnedEffectorTransport({
+      own: placementKey(signingKey, name),
+      address: () => custodians.custodianAddress(name),
+      effectorKey: () => custodians.effectorKey(name),
+      ...(opts.effectorConnect ? { connect: opts.effectorConnect } : {}),
+    }),
+  };
 }
 
 /**
@@ -810,7 +924,7 @@ export async function loadWorkflows(dir: string): Promise<Array<{ name: string; 
 
 /**
  * Discover + read every Chart file an Assembly root holds (ADR-0070):
- * `workflows/<wrapper>/<name>.chart.json`, one level below the flat `workflows/*.ts`. The sibling
+ * `workflows/<wrapper>/<name>.chart.toml`, one level below the flat `workflows/*.ts`. The sibling
  * of {@link loadWorkflows}, for `jr2 up`'s host-side walk, which admits each file against its
  * wrapper with `chartFileRefusals`, the check the door's `assemblyRefusals({ charts })` runs. Any other file in a
  * wrapper's directory is ignored and named to `warn`, except in a docker context that one of

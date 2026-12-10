@@ -1,14 +1,15 @@
 // The shared form (start-run + gate delivery — ADR-0033): one component for both writes the
 // Console makes. A flat object schema becomes typed inputs (string/number/boolean/enum, required
-// marked; an object or array property is a JSON textarea, so a Chart wrapper's `chart` field —
-// ADR-0070 — goes as an object, not as a string), no schema becomes a raw JSON textarea. `onSubmit` resolves to an error string to render
+// marked; an object or array property is a JSON textarea; a Chart field — ADR-0070, a string whose
+// `contentMediaType` is TOML — is a textarea whose text goes as given, line breaks and all), no
+// schema becomes a raw JSON textarea. `onSubmit` resolves to an error string to render
 // inline (the server's 400 names the accepted shape — that text IS the form's error display) or null when the write
 // landed. The inputs are UNCONTROLLED: what the reader is typing is theirs, not state, and the
 // vdom's keyed diff keeps the elements — and so the half-typed text — alive across status frames.
 
 import { h, type JSX } from "preact";
 import { useState } from "preact/hooks";
-import { jsonField, type SchemaProp } from "../json-field.ts";
+import { chartField, isChartField, jsonField, type SchemaProp } from "../json-field.ts";
 
 /** The schema's `properties`, or null when there is no schema to generate from (→ raw textarea). */
 function propsOf(schema: unknown): Record<string, SchemaProp> | null {
@@ -88,6 +89,9 @@ function field(key: string, prop: SchemaProp, required: Set<unknown>): JSX.Eleme
         );
   } else if (prop.type === "number" || prop.type === "integer") {
     input = h("input", { name: key, type: "number", step: "any" });
+  } else if (isChartField(prop)) {
+    // A textarea, not an input: an input of type text removes the line breaks of a TOML text.
+    input = h("textarea", { name: key, rows: 12, placeholder: "the Chart's TOML text" });
   } else if (isJsonType(prop.type)) {
     input = h("textarea", { name: key, rows: 4, placeholder: `JSON ${prop.type}` });
   } else {
@@ -100,7 +104,7 @@ const isJsonType = (type: string | undefined): type is "object" | "array" => typ
 
 /** The submit body, read back off the DOM the fields live in. Typed fields: empty optional inputs
  *  are ABSENT, not "" — the server's schema is the authority on required-ness and says so in its
- *  400. The raw textarea must parse to an object. */
+ *  400. The raw textarea must parse to an object; a Chart field's text goes as given. */
 function collect(form: HTMLFormElement, properties: Record<string, SchemaProp> | null): Record<string, unknown> {
   if (properties === null) {
     const text = (form.querySelector("textarea")?.value ?? "").trim();
@@ -120,7 +124,7 @@ function collect(form: HTMLFormElement, properties: Record<string, SchemaProp> |
   for (const [key, prop] of Object.entries(properties)) {
     const el = form.elements.namedItem(key);
     if (el instanceof HTMLTextAreaElement) {
-      const value = jsonField(key, prop, el.value);
+      const value = isChartField(prop) ? chartField(el.value) : jsonField(key, prop, el.value);
       if (value !== undefined) body[key] = value;
       continue;
     }

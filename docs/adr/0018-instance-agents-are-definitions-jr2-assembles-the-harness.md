@@ -5,11 +5,11 @@ instance — package.json, runtime config, Dockerfile, per-agent source (under f
 — [ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)). That put jr2 mechanism in the user's
 hands: the [ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md) leash (read the Menu per
 Submission — forget it and the Agent is silently mute, the same footgun class ADR-0016 removed from workflows), the
-ADR-0004/0012 sandbox geography (working tools execute in the Harness container against `/work`), the dependency pin
-that must match the Orchestrator's wire, and the image contracts the Sandbox pod imposes (numeric uid, `:8080` = Ready,
-git present). The only content a user genuinely owns is the Agent's definition: model + instructions, and the MCP
-servers it uses. GLOSSARY.md already promised the split — an Agent is a definition jr2 maps into the Harness, and the
-Instance folder holds only what a Machine cannot carry (ADR-0049/0050: the definition is one of the things it can).
+ADR-0004/0012 sandbox geography (working tools execute in the Sandbox against `/work`), the dependency pin that must
+match the Orchestrator's wire, and the contracts that a pod imposes on the image. The only content a user genuinely owns
+is the Agent's definition: model + instructions, and the MCP servers it uses. GLOSSARY.md already promised the split —
+an Agent is a definition jr2 maps into the Harness, and the Instance folder holds only what a Machine cannot carry
+(ADR-0049/0050: the definition is one of the things it can).
 
 ## Decision
 
@@ -20,9 +20,9 @@ Instance folder holds only what a Machine cannot carry (ADR-0049/0050: the defin
   only models `jr2 up` can preflight — it collects them by walking the registered Machines. (The first cut
   filename-discovered `agents/<name>.ts`, mirroring `workflows/`, and a second put them in `jr2.config.ts`; both were
   Instance rosters, and a roster cannot hold two Machines' `coder`s.)
-- **The Harness image is stock and published** — `jr2-harness:<kitversion>`, one release train with the kit (like the
-  operator image, ADR-0019). An instance builds **no** Harness image. The image is `@jr2/harness`, jr2's own server
-  (ADR-0027), honoring the Sandbox pod's image contracts.
+- **The Harness image is stock and published** — a Kit image, one release train with the kit (like the operator image,
+  ADR-0019). An instance builds **no** Harness image. The image is `@jr2/harness`, jr2's own server (ADR-0027), and it
+  runs in a Custodian, never in a Sandbox ([ADR-0005](0005-sandbox-pod-composition.md)).
 - **The definition rides the Turn, never the image.** The admission body carries the slot's definition (ADR-0049); the
   server validates it loudly and re-reads model/instructions per Submission, with the Turn's Frame (`prompt`, `cwd`) and
   Dials beside it on the admit body (ADR-0057). No image is built anywhere for a definition edit. (A ConfigMap roster
@@ -35,28 +35,28 @@ Instance folder holds only what a Machine cannot carry (ADR-0049/0050: the defin
   which model to use: a custom provider (`{ api, baseUrl }` plus token limits — `contextWindow`/`maxTokens`,
   provider-level and per-model, since a custom id has no catalog entry and unset limits resolve to 0, starving
   auto-compaction — e.g. an OpenAI-compatible vLLM endpoint), the gateways pi's catalog providers send their calls to
-  (`catalog`, below), and any other env Agents need; the credentials Agents use are the Held secrets of the top-level
-  `secrets` list (below). It moved out of `sandbox` deliberately: `sandbox` is pod-transport (it still _carries_ this
-  env to the Harness container), but model concerns are Harness semantics and users configure them here. `jr2 up`
-  preflights every model the definitions name, from inside the cluster (ADR-0019). A model of pi's catalog whose
-  provider no pod holds a key for fails the preflight, unless a credential in `harness.env` (an AWS role for Bedrock,
-  say) reaches it. An instance-wide default model was tried and removed: it was reached through `.env` (`JR2_MODEL`),
-  which put a design decision in the file reserved for deployment-varying values (ADR-0019) — and split one fact in two,
-  since the endpoint's per-model token limits were already committed in `jr2.config.ts` keyed by the very model id
-  `.env` was choosing. The honest split: **`harness` declares reach; the definition makes the choice.**
+  (`catalog`, below), and any other env that the Harness needs; the credentials Agents use are the Held secrets of the
+  top-level `secrets` list (below). `harness.env` is the env of the Harness container alone, and no program of a Sandbox
+  gets it ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): model concerns are
+  Harness semantics, and users configure them here. `jr2 up` preflights every model the definitions name, from inside
+  the cluster (ADR-0019). A model of pi's catalog whose provider no pod holds a key for fails the preflight, unless a
+  credential in `harness.env` (an AWS role for Bedrock, say) reaches it. An instance-wide default model was tried and
+  removed: it was reached through `.env` (`JR2_MODEL`), which put a design decision in the file reserved for
+  deployment-varying values (ADR-0019) — and split one fact in two, since the endpoint's per-model token limits were
+  already committed in `jr2.config.ts` keyed by the very model id `.env` was choosing. The honest split: **`harness`
+  declares reach; the definition makes the choice.**
 - **Credentials are held, not handed over**
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The Agent executes code in the
-  Harness container, so a key there is a key it can take away. The top-level `secrets` list declares each credential
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). A model key is a Held secret for the
-  pods whose Agents name a model of a provider that reads it; `jr2 up` gives its value to the Custodian, which holds it
-  for those pods — and, where an Effect also names it, to that Effect's Effector — and the Harness holds the key's
-  Stand-in, in a file under `/run/jr2/`, never in its env. `harness.provider.apiKey` is one implicitly: the held secret
-  `JR2_PROVIDER_API_KEY`, bound to `baseUrl`'s host, so it leaves the `jr2-harness-env` Secret and `baseUrl` must be
-  `https://` when a key is set. A known model key in `harness.env`, or in an `envFrom` Secret, is refused. The host of a
-  key is permitted for the pods that hold the key. A model endpoint with no key needs an entry on the Egress list,
-  because the Custodian permits a host with no secret only by an entry
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)): `jr2 up` refuses to converge while it has none,
-  and prints the entry to add.
+  Sandbox, so a key there is a key it can take away, and the Harness needs no key: it sends each model call through the
+  `proxy` beside it. The top-level `secrets` list declares each credential
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A model key is a Held
+  secret for the pods whose Agents name a model of a provider that reads it; `jr2 up` gives its value to the `proxy` of
+  each such placement — and, where an Effect also names it, to that Effect's Effector — and the Harness holds the key's
+  Stand-in. `harness.provider.apiKey` is one implicitly: the held secret `JR2_PROVIDER_API_KEY`, bound to `baseUrl`'s
+  host, so it is in no Secret of the Harness's env and `baseUrl` must be `https://` when a key is set. A known model key
+  in `harness.env` or `sandbox.env`, or in an `envFrom` source of either, is refused. The host of a key is permitted for
+  the pods that hold the key. A model endpoint with no key needs no entry on an Egress list: the Harness's call is jr2's
+  own, and it leaves from the Custodian ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
 - **MCP is the one extension contract for tools.** Beyond its Working tools and its Menu, an Agent gets tools only from
   the MCP servers that its definition names (`mcp`), and jr2 has no tool API of its own
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)). The

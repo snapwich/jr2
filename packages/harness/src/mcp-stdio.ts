@@ -1,8 +1,8 @@
 // A stdio MCP server's transport, over the spawner (ADR-0079, ADR-0076). A stdio server is
-// Workspace code: the spawner starts it in the Landlock domain, with the domain's env, so it holds
-// only the Stand-ins that the `workspace()` grants. It never holds the control Stand-in, and it
-// cannot read `/run/jr2`. pi-mcp's own `StdioTransport` is not used: it starts the program from
-// this process, outside the domain, with this process's env and every Stand-in in it.
+// Workspace code: the guest agent starts it in the Sandbox, with the domain's env, so it holds only
+// the Stand-ins that the `workspace()` grants. pi-mcp's own `StdioTransport` is not used: it starts
+// the program from this process, outside the Sandbox, with this process's env and every Stand-in in
+// it.
 //
 // The framing is MCP's stdio framing: one JSON-RPC message on each line, on the server's stdin and
 // stdout. The server is in the domain, so each line that it writes is DATA OF THE DOMAIN: a line

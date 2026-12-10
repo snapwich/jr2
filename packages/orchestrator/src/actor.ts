@@ -42,6 +42,7 @@
 // the run binding (`hostStopping`), never a fact inferred here: process shutdown stops no actors
 // at all, and restore is a fresh process, so there is nothing to infer it from.
 
+import type { HarnessPinned } from "./harness-client.ts";
 import { fromCallback, type CallbackActorLogic } from "xstate";
 import {
   requireBoundAgent,
@@ -96,7 +97,8 @@ export type AgentAdmission = {
    */
   turnId?: string;
   /**
-   * The Harness container's restart count when this admission was answered (ADR-0021) — stamped by
+   * The restart count of the `harness` container of the Workspace's Custodian when this admission
+   * was answered (ADR-0021) — stamped by
    * the ACTOR, for a Turn in a Sandbox Workspace whose watch had spoken. A count above it means
    * the process holding the conversation died; a restore holds the re-attached Turn to the same
    * mark.
@@ -210,7 +212,8 @@ export type AgentTurnInput = {
  * A real run states neither: a Sandbox Agent resolves both ambiently from the enclosing
  * `workspace()` (ADR-0016), and a `workspace: "none"` Agent lands on the Instance Harness
  * (ADR-0031). Stated, it wins over both, because a URL a test wrote is the one thing no ambient
- * walk can know about.
+ * walk can know about. A host with Harness keys (each deployed Instance) refuses a stated Turn
+ * Placement: it dials each Harness on the mutual TLS of a placement that it resolved (ADR-0058).
  */
 export type AgentTurnPlacement = {
   /** The Harness base URL this Turn is admitted over. */
@@ -240,6 +243,7 @@ export type AgentRunInput = {
    * unset: the actor resolves endpoint AND sandbox ambiently from the enclosing wrapper via the
    * actor parent chain, and the registration records that wrapper's Sandbox — the ADR-0013 token
    * scope — with no way for the workflow to forget it. Explicit `endpoint` wins when both exist.
+   * A host with Harness keys refuses an explicit `endpoint` or `sandbox` (ADR-0058).
    * A `workspace: "none"` definition needs neither: its Turn resolves to the Instance Harness,
    * whatever encloses the invocation (definition-wins — ADR-0031).
    */
@@ -422,7 +426,7 @@ export type ListedKill = Omit<PodMemoryKill, "peak" | "limit" | "processes" | "c
 const guardSource = (sandbox: string, id: string): string => `${sandbox}@guard:${id}`;
 
 /** The source a kernel kill's notice is raised with (ADR-0061, layer 5): the Workspace and when the
- * Harness container ended, which names that one end. Both paths use it — the fault of a Turn the
+ * `sandbox` container ended, which names that one end. Both paths use it — the fault of a Turn the
  * kill ended, and the read before an admission — so the ledger's `seen` makes them one notice. */
 const kernelSource = (sandbox: string, at: string): string => `${sandbox}@${at}`;
 
@@ -432,6 +436,20 @@ const MEMORY_KILLS_READ_MS = 5_000;
 /** How long "does the Harness still hold this conversation?" is asked again before the answer is
  * taken as "held" — unknown is never loss, but a container that is starting is not unknown yet. */
 const HOLDS_READ_MS = 30_000;
+
+/** How long a Turn's fault that can be the loss of its Workspace's pods waits for the operator's
+ * verdict (ADR-0021). The Harness settles the Turn as its pod ends, so the fault comes before the
+ * verdict: 0.28 s and 0.38 s before it when the kubelet evicted a Custodian pod on the `@kind`
+ * tier (2026-12-08). The bound must be longer than the operator's longest wait for a verdict: for a
+ * pod that ended with no reason of its own, it waits for the kubelet's Evicted Event until 10 s
+ * after the pod's last container ended (`EvictedEventWait` in the operator), and reads again each
+ * 2 s. 20 s is that wait, plus its read, plus a margin for the watch. A model error settles as a
+ * cut stream does, so it waits this long in vain. */
+const LOSS_VERDICT_MS = 20_000;
+
+/** How long, after a Lost verdict, the actor waits for the wrapper's `workspace.lost` to stop it
+ * before it faults: the lease delivers the loss on the same watch event, so the stop is at once. */
+const LOSS_STOP_MS = 1_000;
 
 /** A `killMark` for a list that was empty: every kill read after it is the Turn's. Kill ids start
  * `k-`, so it is never one. */
@@ -452,9 +470,9 @@ export type AgentSettleOptions = {
 };
 
 /** Build a port for one invocation from its serializable input (ADR-0011 static-import doctrine),
- * plus the Harness bearer for the placement that input resolved to (ADR-0058) — absent where no
- * placement is named (the stub path) or the host derives none. */
-export type AgentRunPortFactory = (endpoint: string, bearer?: string) => AgentRunPort;
+ * plus the mutual TLS of the placement that input resolved to (ADR-0058) — absent where no
+ * placement is named (the stub path) or the host knows no key for it. */
+export type AgentRunPortFactory = (endpoint: string, pinned?: HarnessPinned) => AgentRunPort;
 
 /** Absorbed-turn-mechanics knobs (ADR-0016): defaulted, never Machine context. */
 export type AgentRunOptions = {
@@ -486,6 +504,12 @@ export type AgentRunOptions = {
    * seam for tests, never an author dial.
    */
   holdsReadMs?: number;
+  /**
+   * How long a Turn's fault that can be the loss of its Workspace's pods waits for the operator's
+   * verdict before it goes to the Machine (ADR-0021). Default 20 s; a seam for tests, never an
+   * author dial.
+   */
+  lossVerdictMs?: number;
 };
 
 /**
@@ -552,6 +576,42 @@ const errorMessage = (err: unknown): string => (err instanceof Error ? err.messa
  */
 function isLostConversation(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { lost?: unknown }).lost === true;
+}
+
+/**
+ * Whether a Turn's fault is one that the end of its Workspace's pods gives (ADR-0021), so that it
+ * waits for the operator's verdict. Read STRUCTURALLY, as {@link isLostConversation} is. Three
+ * faults are: the Harness no longer holds the conversation (404); the connection failed, so no
+ * answer came (an error with a transport `code` under it); a Submission settled `failed` with no
+ * cause of the Harness's own, as the cut of its model stream gives when the pod ends
+ * (`terminated`). A model error settles the same way, so it waits too. Each other fault does not
+ * wait: an answer with a status from the Harness, a refused key or stream read (its pod is live), a
+ * Runaway, a provider limit, a restart, an aborted Submission, and an error of this process.
+ */
+function canBeLossOfPods(err: unknown): boolean {
+  if (isLostConversation(err)) return true;
+  if (typeof err !== "object" || err === null) return false;
+  const settlement = (err as { settlement?: { outcome?: unknown; error?: { type?: unknown } } }).settlement;
+  if (settlement !== undefined) {
+    const type = settlement.error?.type;
+    return (
+      settlement.outcome === "failed" &&
+      type !== SUBMISSION_RUNAWAY &&
+      type !== SUBMISSION_HARNESS_RESTARTED &&
+      providerLimitReason(err) === undefined
+    );
+  }
+  return hasTransportCode(err);
+}
+
+/** Whether an error, or one under it (`cause`, an `AggregateError`'s `errors`), has a transport
+ * `code` (`ECONNRESET`, `UND_ERR_SOCKET`): `fetch` puts the socket's error there. */
+function hasTransportCode(err: unknown, depth = 0): boolean {
+  if (depth > 4 || typeof err !== "object" || err === null) return false;
+  const { code, cause, errors } = err as { code?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof code === "string") return true;
+  if (Array.isArray(errors) && errors.some((nested) => hasTransportCode(nested, depth + 1))) return true;
+  return hasTransportCode(cause, depth + 1);
 }
 
 /** An admission for a kept conversation that the Harness refused: it keeps none (ADR-0062). Read
@@ -662,6 +722,7 @@ export function agentActorWith(
   const runawayBudget = options.runawayBudget ?? 1;
   const memoryKillsReadMs = options.memoryKillsReadMs ?? MEMORY_KILLS_READ_MS;
   const holdsReadMs = options.holdsReadMs ?? HOLDS_READ_MS;
+  const lossVerdictMs = options.lossVerdictMs ?? LOSS_VERDICT_MS;
   // Typed as the union so BOTH shapes typecheck on an invoke: jr2Setup machines write
   // AgentTurnInput (and the config wrapper finalizes it before the actor ever runs); plain
   // setup() machines must pass the finalized shape themselves — checked loudly below.
@@ -699,6 +760,17 @@ export function agentActorWith(
     const ambient = ambientHandlesFor(self);
     let endpoint: string;
     let sandbox: string | undefined;
+    // A host with Harness keys dials each Harness on the mutual TLS of the placement that hosts the
+    // Turn (ADR-0058). A stated Turn Placement is not one the host resolved: refused, so that no
+    // Turn goes to a Harness on the plain path or under another pod's key.
+    if (binding.harnessPinned && (input.endpoint !== undefined || input.sandbox !== undefined)) {
+      throw new Error(
+        `turn ${instanceId}: agent "${input.agentName}" states its Turn Placement ` +
+          `(${input.endpoint !== undefined ? `endpoint ${JSON.stringify(input.endpoint)}` : `sandbox ${JSON.stringify(input.sandbox)}`}): ` +
+          "this Instance dials each Harness on the mutual TLS of the placement that it resolves (ADR-0058), " +
+          "so a Turn takes its Harness from its definition or its enclosing workspace()",
+      );
+    }
     if (input.endpoint) {
       endpoint = input.endpoint;
       sandbox = input.sandbox;
@@ -707,7 +779,8 @@ export function agentActorWith(
         throw new Error(
           `turn ${instanceId}: agent "${input.agentName}" has workspace: "none" — its Turn runs on ` +
             `the Instance Harness (ADR-0031), and this host knows no Instance Harness address (a deployed ` +
-            `Instance derives it from the VLAN range that \`jr2 up\` gave it, ADR-0084; tests pass an explicit \`endpoint\`)`,
+            `Instance reads it from \`JR2_INSTANCE_HARNESS\`, which \`jr2 up\` sets` +
+            (binding.harnessPinned ? ")" : "; tests pass an explicit `endpoint`)"),
         );
       }
       endpoint = binding.instanceHarness;
@@ -720,13 +793,20 @@ export function agentActorWith(
       if (!ambient?.endpoint) {
         throw new Error(
           `turn ${instanceId}: agent "${input.agentName}" has workspace: "${workspace}" — ` +
-            `invoke it inside a workspace() (ambient resolution), or pass an explicit \`endpoint\` ` +
-            `(workspace-less stub path)`,
+            "invoke it inside a workspace() (ambient resolution)" +
+            (binding.harnessPinned ? "" : ", or pass an explicit `endpoint` (workspace-less stub path)"),
         );
       }
       endpoint = ambient.endpoint;
       sandbox = input.sandbox ?? ambient.sandbox;
     }
+
+    // A Harness in a Custodian is dialed with mutual TLS (ADR-0058), keyed by the SAME name that the
+    // registration records as its delivery scope: the pod that hosts this Turn. Resolved before a
+    // surface is registered, because the seam throws for a name that is no placement, and a throw
+    // after the registration would leave the surface live with no disposer to close it.
+    // With the seam, `sandbox` is always set here: a stated Turn Placement is refused above.
+    const pinned = sandbox === undefined ? undefined : binding.harnessPinned?.(sandbox);
 
     // The Frame's other half (ADR-0057): WHERE this Turn works. Resolved HERE, before any surface
     // is registered and before a pod is spent, because the answer is a fact about the run — a
@@ -816,10 +896,7 @@ export function agentActorWith(
       );
     registerSurface(currentIid);
 
-    // The Harness bearer (ADR-0058) is derived from the SAME name the registration records as its
-    // delivery scope: the pod hosting this Turn. One name, both directions — the Custodian there may
-    // speak for these picks, and only this bearer may drive the conversation there.
-    const client = portFactory(endpoint, sandbox === undefined ? undefined : binding.harnessBearer?.(sandbox));
+    const client = portFactory(endpoint, pinned);
     // When this Turn started: a memory kill that ended the Harness before it is not this Turn's
     // (ADR-0061). Undefined from a backend that cannot see the container — and never throws:
     // naming the fault is a courtesy, the fault itself lands either way.
@@ -962,30 +1039,43 @@ export function agentActorWith(
     // processes it started in this Turn died — and after the newest kill its own `bash` call
     // answered, whose answer said all its processes died. Those stay pending for the next Turn.
     // Only when the first read failed is the Turn's start time the mark, held against `at`.
-    // A kernel kill (ADR-0061, layer 5) ends the Harness container, so no list keeps it and no
-    // stream carries it. A Turn it ended faults on it, and the fault raises its notice (below). A
-    // kill while no Turn ran faults nothing: the restarted Harness rebuilds its conversations. But
-    // the pod keeps the container's last end, and the watch keeps it until
-    // the next end. So before each admission into the Workspace, a last end `OOMKilled` raises the
-    // notice, keyed by that end as the fault keys it: one notice for one kill, whichever path saw
-    // it first, and none again after a restart of either side. It names no Turn: the end cannot say
-    // whose Turn it was. A watch that has not listed yet says nothing; the next admission asks again.
-    // Not after a restart this Turn's watch saw: the Turn faults on it, or is re-admitted, and the
-    // fault's notice names this Turn's Agent — a raise here would take its source first.
+    // A restart of the Sandbox's container (ADR-0061, layer 5): a kernel kill of the container, or
+    // a kill of the guest agent, which on Kata the kubelet reports as `Error`, exit 137. The guest
+    // agent ends with the container, and the kubelet starts it again. The Harness is in the
+    // Custodian and lives, so no list of its guard keeps the end and no Turn faults on it. But the
+    // Workspace object's status keeps the `sandbox` container's last end, and the watch keeps it
+    // until the next end. So before each admission into the Workspace, and at each step boundary of
+    // the open Turn (`readBoundary`), a new last end raises the notice: each process ended, and only
+    // `/work` and the volumes stayed. The memory cause and the limit are said only for an end
+    // `OOMKilled`; another end says no cause. Keyed by the end's `finishedAt`, as the fault keys a
+    // memory kill: one notice for one end, whichever path saw it first, and none again after a
+    // restart of either side. It names no Turn: the end cannot say whose Turn it was. A watch that
+    // has not listed yet says nothing; the next read asks again. Not after a restart of the Harness
+    // that this Turn's watch saw: the Turn faults on it, or is re-admitted, and the fault's notice
+    // names this Turn's Agent — a raise here would take its source first. The status is hostile
+    // data, so an end whose `finishedAt` is not a time is none.
+    let toldEnd: string | undefined;
     const hearKernelKill = async (): Promise<void> => {
-      if (restarted !== undefined) return;
-      const last = heardRestarts?.lastTerminated;
-      if (noticeWorkspace === undefined || last?.reason !== OOM_KILLED || last.finishedAt === undefined) return;
-      const kill = await binding.sandbox
-        ?.memoryFault(noticeWorkspace, new Date(last.finishedAt))
-        .catch(() => undefined);
-      if (kill?.at === undefined) return;
+      if (restarted !== undefined || noticeWorkspace === undefined) return;
+      const last = heardRestarts?.sandboxLastTerminated;
+      const at = last?.finishedAt;
+      if (at === undefined || at === toldEnd || at.length > 64 || !Number.isFinite(Date.parse(at))) return;
+      toldEnd = at;
+      let limit: string | undefined;
+      if (last?.reason === OOM_KILLED) {
+        const kill = await binding.sandbox?.memoryFault(noticeWorkspace, new Date(at)).catch(() => undefined);
+        if (kill?.at === at) limit = kill.limit;
+      }
       binding.raiseNotice?.(
-        memoryLimit({ limit: kill.limit }),
+        {
+          kind: "sandbox-restart",
+          scope: "workspace",
+          ...(last?.reason === OOM_KILLED ? { cause: "memory", ...(limit === undefined ? {} : { limit }) } : {}),
+        },
         noticeWorkspace,
-        kernelSource(noticeWorkspace, kill.at),
+        kernelSource(noticeWorkspace, at),
         [],
-        { at: kill.at },
+        { at },
       );
     };
     let killMark = input.attach?.killMark;
@@ -1066,6 +1156,10 @@ export function agentActorWith(
     // one is among them, the list is read first, and a read that could not tell takes no guard kill.
     const readBoundary = async (iid: string): Promise<Array<{ id: string; notice: LedgerBody }>> => {
       if (stopped || iid !== currentIid || binding.takeNotices === undefined) return [];
+      // A restart of the Sandbox's container since the last read is told at this step boundary too
+      // (ADR-0061, layer 5), not only at the next admission.
+      await hearKernelKill();
+      if (stopped || iid !== currentIid) return [];
       const scope: NoticeScope = { ...noticeScope, taker: iid };
       if (noticeWorkspace !== undefined) {
         const guard = guardSource(noticeWorkspace, "");
@@ -1399,6 +1493,21 @@ export function agentActorWith(
         if (done) return;
         sub = self._parent?.subscribe({ next: () => queueMicrotask(check), error: finish, complete: finish });
         if (sub === undefined) finish();
+      });
+
+    // Resolves once this actor stops, or after `ms`. Its own disposer, so `abandon` ends the wait.
+    const untilStopped = (ms: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (stopped) return resolve();
+        const finish = (): void => {
+          clearTimeout(timer);
+          const at = disposers.indexOf(finish);
+          if (at >= 0) disposers.splice(at, 1);
+          resolve();
+        };
+        const timer = setTimeout(finish, ms);
+        timer.unref?.();
+        disposers.push(finish);
       });
 
     // The Harness keeps no such conversation (ADR-0062): it lost it while the Turn waited, and a
@@ -1746,6 +1855,33 @@ export function agentActorWith(
             : isLostConversation(err) || restartSettled !== undefined;
         const kill = lostHarness && sandbox !== undefined ? await memoryFault(sandbox) : undefined;
         if (stopped) return;
+        // The loss of the Workspace's pods (ADR-0021): the kubelet evicts the Custodian pod, or the
+        // Sandbox pod, its node goes. The Harness settles the Turn as its pod ends, so this fault
+        // comes before the operator's verdict, and a fault that went on now would end the body
+        // before the verdict could reach it as `workspace.lost`. So a fault that can be that loss
+        // waits a bounded time for the verdict. A Lost verdict is the wrapper's to tell: its lease
+        // sends `workspace.lost` on the same watch event, and the body's route stops this Turn. A
+        // fault that cannot be the loss does not wait: the Turn is on the Instance Harness, the
+        // Harness restarted in a live pod, the kernel killed the Sandbox's container in a live pod,
+        // or the fault is not one that a pod's end gives (`canBeLossOfPods`).
+        const workspaceName = sandbox !== INSTANCE_HARNESS_SERVICE ? sandbox : undefined;
+        const canBeLoss =
+          restarted === undefined && restartSettled === undefined && kill === undefined && canBeLossOfPods(err);
+        let lossWords = "";
+        if (canBeLoss && workspaceName !== undefined && binding.sandbox?.lossVerdict) {
+          const asked = Date.now();
+          const loss = await binding.sandbox.lossVerdict(workspaceName, lossVerdictMs).catch(() => undefined);
+          console.error(
+            `workspace ${workspaceName}: a Turn's fault waited ${Date.now() - asked} ms for the operator's verdict: ` +
+              (loss === undefined ? "none" : `${loss.reason}: ${loss.message}`),
+          );
+          if (stopped) return;
+          if (loss !== undefined) {
+            await untilStopped(LOSS_STOP_MS);
+            if (stopped) return;
+            lossWords = `\n  the Workspace is lost: ${loss.reason}: ${loss.message}`;
+          }
+        }
         if (kill !== undefined && noticeWorkspace !== undefined) {
           // The kill cut this Turn (D4 rule 2): its Agent's next Turn retries the work, and hears it.
           binding.raiseNotice?.(
@@ -1757,7 +1893,7 @@ export function agentActorWith(
           );
         }
         // A restart the Harness came back from keeps the conversation (ADR-0031); a 404 does not.
-        fault(kill !== undefined ? `${kill.reason}\n  ${message}` : message, {
+        fault(kill !== undefined ? `${kill.reason}\n  ${message}` : `${message}${lossWords}`, {
           conversationKept: restarted !== undefined || restartSettled !== undefined,
         });
       }

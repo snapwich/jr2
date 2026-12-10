@@ -3,13 +3,13 @@
 // and its own prefix (`<prefix>/lib/node`), and a later change of HOME does not change them. A
 // module that a provider loads lazily, on its first Turn, can miss in `node_modules` and fall
 // through to them (pi-ai's Bedrock path asks for `supports-color`, its Google path for
-// `bufferutil`). The domain writes its own HOME, so a folder there would run the domain's code in
-// the Harness process, with the control Stand-in in its memory.
+// `bufferutil`). A folder there that another process writes would run that process's code in the
+// Harness process, with the Harness's key in its memory.
 //
-// `effector nocore --harness-env` starts node with HOME=/run/jr2/home and no NODE_PATH, so each
+// The Harness image's `ENV` starts node with HOME=/run/jr2/home and no NODE_PATH, so each
 // entry is under `/run/jr2` or `/opt/jr2`. This check makes that a mechanism: the Harness refuses
-// to run when an entry is anywhere else (`module-paths-guard.ts`, the first import of `main.ts`,
-// and of each child entry of jr2's that runs node, `project-context-main.ts`). One entry is also
+// to run when an entry is anywhere else (`module-paths-guard.ts`, the first import of `main.ts`).
+// One entry is also
 // trusted where it is: node's own `<prefix>/lib/node`, beside node's binary. A process that can
 // write there can also replace node. In a pod it is `/opt/jr2/lib/node`; on a host, the folder of
 // the host's own node.
@@ -37,7 +37,7 @@ export function globalPathsFault(
   return (
     `node looks for modules in ${outside.join(", ")}, outside ${roots.join(" and ")}: a module that the ` +
     "Agent's code puts there would run in the Harness process. Start the Harness with " +
-    "`effector nocore --harness-env`, which gives node HOME=/run/jr2/home and no NODE_PATH (ADR-0076)"
+    "HOME=/run/jr2/home and no NODE_PATH, as the Harness image's ENV gives them (ADR-0076)"
   );
 }
 

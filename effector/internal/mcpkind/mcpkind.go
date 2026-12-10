@@ -53,6 +53,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/httpkind"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/secrets"
@@ -108,7 +109,11 @@ type Runner struct {
 	Scrubber *scrub.Scrubber
 	// Roots is the trust: the system roots plus the instance's caBundle (ADR-0020).
 	Roots *x509.CertPool
-	// Client is the http client; nil is the http kind's (httpkind.NewClient). Tests set it.
+	// Guard judges each address that a session dials (ADR-0059). nil is the zero Guard; a test
+	// sets its loopback as exempt.
+	Guard *dialguard.Guard
+	// Client is the http client; nil is the http kind's (httpkind.NewClient) with Guard. A test
+	// sets it to fail one dial.
 	Client *http.Client
 }
 
@@ -149,11 +154,12 @@ func refused(reason string) wire.Output {
 	return wire.Output{Outcome: wire.OutcomeRefused, Reason: reason}
 }
 
+// client is the http kind's client: the server's url is in the config, so its host is exact.
 func (r *Runner) client() *http.Client {
 	if r.Client != nil {
 		return r.Client
 	}
-	return httpkind.NewClient(r.Roots)
+	return httpkind.NewClient(r.Roots, r.Guard)
 }
 
 func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[string]string) wire.Output {

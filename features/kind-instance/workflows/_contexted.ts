@@ -1,19 +1,26 @@
 // The body of the project-context workflows (`contexted`, `contexted-shared`; ADR-0062): it cuts a
 // Worktree, has a command put context files where the walk can meet them, and then starts ONE
 // Agent there, whose first provider request the scenario reads. The files come from the command,
-// not from the seed Repo: the seed is shared by every @kind scenario, and three of the files are
-// outside any Repo (`/work/AGENTS.md`, `/work/app/AGENTS.md`, `~/.pi/agent/AGENTS.md`).
+// not from the seed Repo: the seed is shared by every @kind scenario, and four of the files are
+// outside any Repo (`/work/AGENTS.md`, `/work/app/AGENTS.md`, `~/.pi/agent/AGENTS.md`,
+// `~/ctx-linked.md`).
 //
 //   /work/app/ctx/CLAUDE.md                   the Worktree's own rules            read: always
-//   /work/app/ctx/AGENTS.md -> /run/jr2/…     a link to the control Stand-in      read: never (no text)
+//   /work/app/ctx/AGENTS.md -> $HOME/…        a link to a file outside the top    read: never (left out)
 //   /work/app/ctx/.pi/skills/ctx-skill/       a skill of the Worktree             listed: always
 //   /work/app/AGENTS.md                       the slot's folder                   read: under "workspace"
 //   /work/AGENTS.md                           the Workspace's folder              read: under "workspace"
-//   $HOME/.pi/agent/AGENTS.md                 jr2's fallback home (ADR-0037)      read: never
+//   $HOME/.pi/agent/AGENTS.md                 the image user's context, in jr2's  read: always, first
+//                                             fallback HOME (ADR-0037)
+//   $HOME/ctx-linked.md                       the file that the link names        read: never
 //
-// pi reads the first name of each folder that it can read, so the Worktree's CLAUDE.md is read
-// only because its AGENTS.md (a link into /run/jr2) cannot be. The command prints where it wrote
-// the home file: the domain writes the home, as every Agent of the Workspace can.
+// The link names a file that exists, outside the Worktree's top and outside each folder above it
+// that the bound reaches, so only the rule of ADR-0062 keeps its text out: a file in a linked
+// folder is judged at the real path that the link names, and a file outside the top is left out.
+// In a folder whose chosen file is left out, the next name in pi's order loads in its place, so
+// the Worktree's CLAUDE.md is read in place of its AGENTS.md. The Harness reads `~/.pi/agent` in
+// the Agents' HOME through the guest agent, as it is there, whoever wrote it: the command writes
+// it, as each Agent of the Workspace can (ADR-0062).
 //
 // `_`-prefixed, so workflow discovery skips it: this module is imported, never registered.
 
@@ -38,7 +45,8 @@ export const CONTEXT_WORKTREE = "/work/app/ctx";
 
 const SEED = [
   "printf '%s\\n' 'CTX-WORKTREE-RULE' > CLAUDE.md",
-  "ln -s /run/jr2/control/standin AGENTS.md",
+  "printf '%s\\n' 'CTX-LINKED-RULE' > \"$HOME/ctx-linked.md\"",
+  'ln -s "$HOME/ctx-linked.md" AGENTS.md',
   "mkdir -p .pi/skills/ctx-skill",
   "printf '%s\\n' '---' 'name: ctx-skill' 'description: CTX-SKILL-DESC' '---' 'The steps.' > .pi/skills/ctx-skill/SKILL.md",
   "printf '%s\\n' 'CTX-SLOT-RULE' > /work/app/AGENTS.md",

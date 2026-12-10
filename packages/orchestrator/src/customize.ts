@@ -365,15 +365,13 @@ export type Customize<M extends AnyStateMachine> = {
    * Container, its part of the Size included. When the Machine composes no `workspace()`,
    * `customize()` refuses it at run time. */
   user?: string | UserContainer;
-  // Docker access (ADR-0085). Replaces the `workspace()`'s value whole, share included. Never
-  // "rootful": that is the Machine author's word alone.
-  /** The Docker access of the `workspace()`: `"none"`, `"rootless"`, or a {@link DockerDaemon}
-   * with `access: "rootless"` that also gives the daemon its part of the Size. It can lower the
-   * Machine's value, or raise `"none"` to `"rootless"`; it can never set `"rootful"`, which the type
-   * refuses and `customize()` refuses at run time. It replaces the value of the `workspace()` whole,
-   * its part of the Size included. When the Machine composes no `workspace()`, `customize()` refuses
-   * it at run time. */
-  docker?: "none" | "rootless" | (DockerDaemon & { access: "rootless" });
+  // Docker access (ADR-0085). Replaces the `workspace()`'s value whole, share included, as the Size
+  // can be changed: Docker access gives Workspace code nothing of jr2's.
+  /** The Docker access of the `workspace()`: `true`, `false`, or a {@link DockerDaemon} that also
+   * gives the daemon its part of the Size. It replaces the value of the `workspace()` whole, its
+   * part of the Size included. When the Machine composes no `workspace()`, `customize()` refuses it
+   * at run time. */
+  docker?: boolean | DockerDaemon;
   // The Size (ADR-0060), layered over the `workspace()`'s own: the composer's Repo may be bigger
   // than the author's.
   /** The Size, layered field by field over the Size of the `workspace()`: `{ limits: { memory } }`
@@ -441,9 +439,7 @@ type LooseParts = {
  *   attaches, and machine "<id>" composes none `` (for `resources`, the text starts
  *   `` customize(): `resources` ``; for `docker`, `` customize(): `docker` ``; for `image` or `user`, it
  *   starts `` customize(): `image`/`user` ``)
- * - `` customize(): `docker` cannot be "rootful": only the Machine's author gives Workspace code root
- *   in the guest, … `` (ADR-0085)
- * - `` customize(): `docker` is "none", "rootless" or { access, resources? } (got <value>) — … ``
+ * - `` customize(): `docker` is true, false or { enabled: true, resources? } (got <value>) — … ``
  *   (ADR-0085), and the refusals of {@link DockerDaemon}
  * - `customize(): machine "<id>": <errors>`, when an Effect argv that you bind fails the checks
  *   that the Machine passed when it was built

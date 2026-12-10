@@ -51,9 +51,9 @@ invoked the agent** (bubbling to ancestor states per statechart semantics — a 
 - **One catch point.** A call for an unregistered iid (settled run, exited state) is rejected at the demux.
 
 **Transport: the Agent's registration is read from the Sandbox** (ADR-0013). The Orchestrator speaks no MCP: it serves
-`GET /agents/:iid/surface` + `POST /agents/:iid/events` under the Sandbox token, and the pod's Harness reads them
-through the Custodian, which holds the token, and presents the surface to its model as the Menu (the Harness re-reads
-per Submission, so the iid in the path is all the addressing needed). Lookup, validation, delivery, and lifecycle stay
+`GET /agents/:iid/surface` + `POST /agents/:iid/events` as requests that the Harness signs (ADR-0058), and the Harness
+of the Agent's placement reads them and presents the surface to its model as the Menu (the Harness re-reads per
+Submission, so the iid in the path is all the addressing needed). Lookup, validation, delivery, and lifecycle stay
 implemented once, in the registration table.
 
 ## External side: the same primitive over HTTP (`gate`), and each gate is a resource
@@ -230,12 +230,12 @@ an event for a run.
   happens. The window is jr2's, the same for every kind. A name that the current config does not declare gets 404. With
   no current Assembly the door answers 503 before the verifier, because no config says which Hooks exist. A body above 2
   MiB gets 413, after the name and before the verifier. The door reads no more of the body than the limit, because this
-  is the one route with no bearer token that takes a body, and a `mac` check sends the body to the Instance Effector as
-  base64, which its wire limits to 4 MiB. Without the limit, a large delivery that is correctly signed would get a
-  false 503. The hook log keeps a `too-large` line, which claims no delivery id. A `mac` check that the Instance
+  is the one route with no credential of a Caller that takes a body, and a `mac` check sends the body to the Instance
+  Effector as base64, which its wire limits to 4 MiB. Without the limit, a large delivery that is correctly signed would
+  get a false 503. The hook log keeps a `too-large` line, which claims no delivery id. A `mac` check that the Instance
   Effector cannot answer (none is deployed, or no replica answers) is 503 too, so the service can send again: the
   Orchestrator holds no secret to check with
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)).
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
 - **The kind's handshake comes after the verifier.** A Slack `url_verification` gets `{ "challenge": … }`, and a Discord
   `PING` gets `{ "type": 1 }`. A handshake reaches no handler, and the hook log keeps it as `handshake`. A request that
   the kind cannot read (its `read` throws, or gives no id or no event key) gets 400, and the hook log keeps the error as
@@ -293,11 +293,11 @@ an event for a run.
   that answer can only be an empty 200. So the `slack` kind's envelope for a click is an empty 200 and a follow-up, as
   data: a post of the text to the click's `response_url`. The door answers the empty 200, and then makes the post
   through the Instance Effector's `http` call
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)): to a host that the kind declares
-  (`hooks.slack.com`), with no secret (the url is in the verified payload), one try. The door refuses a url that does
-  not start with one of the kind's `posts`, and posts nothing. A failed or refused post is a `follow-up` line in the
-  hook log. A `reply` that threw is in its delivery's line, as `replyErrors`. It is the answer by another road, with no
-  slot, no ledger row and no run. No Machine can post it, because a click that reaches nothing has no run.
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)): to a host that the kind
+  declares (`hooks.slack.com`), with no secret (the url is in the verified payload), one try. The door refuses a url
+  that does not start with one of the kind's `posts`, and posts nothing. A failed or refused post is a `follow-up` line
+  in the hook log. A `reply` that threw is in its delivery's line, as `replyErrors`. It is the answer by another road,
+  with no slot, no ledger row and no run. No Machine can post it, because a click that reaches nothing has no run.
 - **No deferred answer.** The text is a verdict or an outcome, which is ready when the answer leaves. The work never is.
   Discord's deferred answer (type 5) would make the run's result the answer, but its token lives 15 minutes, a run is
   often longer, and a deferred answer that nobody edits stays "thinking". When the door misses the service's 3 seconds,

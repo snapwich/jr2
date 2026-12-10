@@ -15,7 +15,8 @@ import { RunHost } from "../src/run-host.ts";
 import { httpFileWith, pushWith } from "../src/sandbox-effect.ts";
 import { jr2Setup } from "../src/setup.ts";
 import { worktreeWith } from "../src/worktree.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeCommandPods } from "./_commands.ts";
+import { FakeEffector } from "./_effector.ts";
 import { fakeWorkspace, handles, FakeHarnessExec } from "./_effects.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
@@ -37,8 +38,8 @@ const WORKTREE = "/work/app/run";
 function readyCut(): ExecPortFactory {
   const harness = new FakeHarnessExec();
   const row = { outcome: "ready", slot: "app", path: WORKTREE, branch: "b", head: "a".repeat(40), found: "none" };
-  return (endpoint, bearer) => {
-    const port = harness.port(endpoint, bearer);
+  return (endpoint) => {
+    const port = harness.port(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {
@@ -82,8 +83,13 @@ function machineOf(effect: AnyEffect) {
   });
 }
 
-const target = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082", key: EFFECTOR_KEY }) };
-const port = (fake: FakeEffector) => () => createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+/** The Command pods of every rig here: a credentialed command writes its Command object there. */
+const pods = new FakeCommandPods();
+const target = {
+  effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082" }),
+  commandPods: pods,
+};
+const port = (fake: FakeEffector) => () => createEffectorClient({ transport: fake.transport });
 
 const credentialed = (fake: FakeEffector) =>
   commandWith(
@@ -178,7 +184,7 @@ test("the stop's answer is said on the feed: the command was stopped, `exited` w
   host.sendToGate(runId, "exit", { type: "leave" });
   await waitFor(() => feed.length === 2);
   assert.match(feed[0]!, /was asked to stop it; outcome unknown/);
-  assert.equal(feed[1], "its Sandbox Effector stopped it: exited with SIGTERM");
+  assert.equal(feed[1], "its Effector stopped it: exited with SIGTERM");
 });
 
 test("a stop that came before the program started is said on the feed as the Effector settled it: it did not run", async () => {
@@ -187,7 +193,7 @@ test("a stop that came before the program started is said on the feed as the Eff
   const { host, runId, feed } = await running(credentialed(fake), fake);
   host.sendToGate(runId, "exit", { type: "leave" });
   await waitFor(() => feed.length === 2);
-  assert.equal(feed[1], "its Sandbox Effector stopped it: its state exited before the command started; it did not run");
+  assert.equal(feed[1], "its Effector stopped it: its state exited before the command started; it did not run");
 });
 
 test("a stop that no replica holds the Effect for is said on the feed: a start still on the way runs nothing", async () => {
@@ -198,7 +204,7 @@ test("a stop that no replica holds the Effect for is said on the feed: a start s
   await waitFor(() => feed.length === 2);
   assert.equal(
     feed[1],
-    "its Sandbox Effector held no such Effect when asked to stop it; a start still on the way runs nothing",
+    "its Effector held no such Effect when asked to stop it; a start still on the way runs nothing",
   );
 });
 
@@ -219,7 +225,7 @@ test("a state that exits while its credentialed command's start is on the wire s
   await waitFor(() => deletes(fake).length === 1 && feed.length === 2);
   assert.equal(
     feed[1],
-    "its Sandbox Effector held no such Effect when asked to stop it; a start still on the way runs nothing",
+    "its Effector held no such Effect when asked to stop it; a start still on the way runs nothing",
   );
   // The start arrives after its stop.
   arrive();
@@ -229,7 +235,7 @@ test("a state that exits while its credentialed command's start is on the wire s
   assert.equal(host.status(runId)?.value, "left");
 });
 
-test("a stop that does not reach its Sandbox Effector is said on the feed while the run goes on", async () => {
+test("a stop that does not reach its Workspace's Effector is said on the feed while the run goes on", async () => {
   const fake = new FakeEffector(["sandbox"]);
   fake.stopsFail = true;
   const { host, runId, feed } = await running(credentialed(fake), fake);
@@ -237,11 +243,11 @@ test("a stop that does not reach its Sandbox Effector is said on the feed while 
   await waitFor(() => feed.length === 2);
   assert.match(
     feed[1]!,
-    /^the stop did not reach its Sandbox Effector \(connect ECONNREFUSED .*\); it may run until its timeout$/,
+    /^the stop did not reach its Effector \(connect ECONNREFUSED .*\); it may run until its timeout$/,
   );
 });
 
-test("a stop that does not reach its Sandbox Effector after its run ended is said in the Orchestrator's log", async (t) => {
+test("a stop that does not reach its Workspace's Effector after its run ended is said in the Orchestrator's log", async (t) => {
   const logged: string[] = [];
   t.mock.method(console, "error", (line: unknown) => logged.push(String(line)));
   const ends: Record<string, (host: RunHost, runId: string) => Promise<unknown>> = {
@@ -258,7 +264,7 @@ test("a stop that does not reach its Sandbox Effector after its run ended is sai
     const line = logged.find((l) => l.includes("did not reach"))!;
     assert.match(
       line,
-      new RegExp(`^run ${runId}: effect effect \\(.+\\) aborted: the stop did not reach its Sandbox Effector`),
+      new RegExp(`^run ${runId}: effect effect \\(.+\\) aborted: the stop did not reach its Effector`),
       name,
     );
     assert.equal(deletes(fake).length, 1, name);

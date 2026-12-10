@@ -1,7 +1,7 @@
 // The provider preflight's check (ADR-0019, ADR-0059): `jr2 up` runs this file in the stock
 // Harness image, in the check pod beside a Custodian, with the Harness container's env — the
-// harness config, `harness.env` and `harness.envFrom`, a Stand-in for each held model key, the
-// proxy and the trust. So each model resolves and is called as a Turn calls it: pi's catalog and
+// harness config, `harness.env` and `harness.envFrom`, a Stand-in for each held model key, and
+// `proxy`'s loopback. So each model resolves and is called as a Turn calls it: pi's catalog and
 // its api, the `harness.catalog` gateway, and the Custodian that swaps the key in toward the bound
 // host. The key itself never reaches this process.
 //
@@ -13,7 +13,7 @@
 // Stand-in of that secret, in env, which the Custodian swaps for the value. The exit is 1 when any
 // model's or server's verdict is `fault`.
 
-import { listMcpTools } from "./mcp-list.ts";
+import { listMcpTools, mcpListTarget } from "./mcp-list.ts";
 import {
   mcpPreflightLine,
   mcpPreflightStart,
@@ -26,6 +26,7 @@ import {
   type PreflightVerdict,
 } from "./preflight-line.ts";
 import { modelsFor, checkModel } from "./provider.ts";
+import { PROXY_LOOPBACK_ENV, proxyLoopbackOf } from "./proxy-reach.ts";
 import { loadHarnessSpec, type HarnessSpec } from "./spec.ts";
 
 /** Each model's whole budget (`PREFLIGHT_MODEL_BUDGET_SECONDS`): past it the model is a fault, and
@@ -46,7 +47,13 @@ let models: ReturnType<typeof modelsFor> | undefined;
 let refused: string | undefined;
 try {
   spec = loadHarnessSpec(process.env);
-  models = modelsFor(spec, process.env);
+  // A check pod made as a Custodian is made names `proxy`'s loopback: each model is then called
+  // there, at its provider's target, as a Harness in a Custodian calls it (ADR-0059).
+  models = modelsFor(
+    spec,
+    process.env,
+    process.env[PROXY_LOOPBACK_ENV] ? { loopback: proxyLoopbackOf(process.env) } : {},
+  );
 } catch (err) {
   refused = `the Harness cannot run this config: ${said(err)}`;
 }
@@ -76,19 +83,23 @@ for (const name of servers) {
 }
 process.exitCode = failed ? 1 : 0;
 
-/** One server's listing, through this pod's proxy, with the Stand-in of its secret. */
+/** One server's listing, with the Stand-in of its secret, as a Turn calls it: through `proxy`'s
+ * loopback in a check pod made as a Custodian is made (ADR-0059), else through this pod's proxy. */
 async function checkMcpServer(name: string): Promise<McpPreflightVerdict> {
   if (!spec) return { kind: "fault", reason: refused! };
   const server = Object.hasOwn(spec.mcp ?? {}, name) ? spec.mcp![name]! : undefined;
   if (server === undefined || !("url" in server)) {
     return { kind: "fault", reason: `the harness config has no remote MCP server "${name}" — a jr2 defect` };
   }
-  const standIn = server.secret === undefined ? undefined : process.env[server.secret];
-  if (server.secret !== undefined && !standIn) {
-    return { kind: "fault", reason: `the check pod holds no Stand-in of ${server.secret} — a jr2 defect` };
+  let target: ReturnType<typeof mcpListTarget>;
+  try {
+    target = mcpListTarget(name, server, process.env);
+  } catch (err) {
+    return { kind: "fault", reason: said(err) };
   }
+  if (typeof target === "string") return { kind: "fault", reason: target };
   const budget = AbortSignal.timeout(PREFLIGHT_MCP_BUDGET_SECONDS * 1000);
-  const listing = await listMcpTools(server.url, standIn, { signal: budget });
+  const listing = await listMcpTools(target.url, target.bearer, { signal: budget });
   if (listing.kind === "listed") return listing;
   if (listing.kind === "refused") return { kind: "refused", reason: String(listing.status) };
   const why = budget.aborted ? `no answer in ${PREFLIGHT_MCP_BUDGET_SECONDS} s, the server's whole time` : listing.why;

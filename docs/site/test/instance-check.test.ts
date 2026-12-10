@@ -23,9 +23,9 @@
 // - In a provider tab (`anthropic/` or `local/`) whose page shows its own config, the test adds the
 //   `harness` and the `secrets` of that tab's config from `examples/shared/`, because the reader made
 //   the Instance with "Connect a model" first.
-// - In the Local tab, a config with no `egress` gets the entry that "Connect a model" tells the reader
-//   to add, `egress: ["<address>:8000"]`. LOCAL_MODEL_URL is always TUTORIAL_MODEL_URL, also when the
-//   shell sets it, because the Local examples name that address as a literal.
+// - LOCAL_MODEL_URL is always TUTORIAL_MODEL_URL, also when the shell sets it. The Local tab needs no
+//   `egress` entry for it: the Harness calls the model from its Custodian, outside each Sandbox, and the
+//   dial guard permits the url that the config names (ADR-0059, ADR-0084).
 // - ALSO adds what a page tells the reader to add in its text, not in a file.
 // - A Chart file in the folder of a Workflow, or in the folder above it, goes in
 //   `workflows/<that Workflow>/`, as "Run a Chart by name" tells.
@@ -90,7 +90,7 @@ const REFUSED: Record<string, string> = {
 /** Each placeholder in the examples, and a value that a reader can give it. */
 const PLACEHOLDERS: Record<string, string> = { "<you>": "you" };
 
-/** The address of the local model endpoint, as the page's example address of a host with no name. */
+/** The address of the local model endpoint: a host with no name, on the local network. */
 const TUTORIAL_MODEL_URL = "http://192.168.1.20:8000/v1";
 process.env.LOCAL_MODEL_URL = TUTORIAL_MODEL_URL;
 
@@ -169,9 +169,6 @@ async function configOf(folder: string, mine: string[]): Promise<JR2Config> {
       file === `shared/${tab}/jr2.config.ts` ? {} : ((await loadConfig(join(EXAMPLES, "shared", tab))) ?? {});
     const secrets = [...(config.secrets ?? []), ...(shared.secrets ?? [])];
     config = { ...config, harness: config.harness ?? shared.harness, ...(secrets.length ? { secrets } : {}) };
-    if (tab === "local" && config.egress === undefined) {
-      config = { ...config, egress: [new URL(process.env.LOCAL_MODEL_URL!).host] };
-    }
   }
   const secrets = alsoOf(folder)?.secrets ?? [];
   if (!secrets.length) return config;
@@ -213,7 +210,7 @@ for (const folder of folders) {
         await symlink(join(EXAMPLES, f), join(root, "workflows", basename(f)));
       }
       const charts = files.filter(
-        (c) => c.endsWith(".chart.json") && (dirname(c) === folder || dirname(c) === dirname(folder)),
+        (c) => c.endsWith(".chart.toml") && (dirname(c) === folder || dirname(c) === dirname(folder)),
       );
       for (const f of charts.length ? mine : []) {
         const wrapper = join(root, "workflows", basename(f, ".ts"));

@@ -8,8 +8,13 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
+  awaitDefaultServiceAccount,
+  ensureNamespace,
   kubeFloorRefusal,
+  serviceCidrRefusal,
   kubectlAdmin,
   kubectlKube,
   LAST_APPLIED,
@@ -38,7 +43,7 @@ test("an apply that fails with AlreadyExists is made once more; any other failur
     if (calls === 1) {
       throw new Error(
         'Command failed: kubectl apply -f -\nError from server (AlreadyExists): error when creating "STDIN": ' +
-          'customresourcedefinitions.apiextensions.k8s.io "repos.core.jr2.dev" already exists',
+          'customresourcedefinitions.apiextensions.k8s.io "workspaces.jr2.dev" already exists',
       );
     }
     return "applied";
@@ -124,9 +129,9 @@ function mkKube(opts: {
     deleteManifest: async () => assert.fail("a diagnosis changes nothing"),
     waitRollout: async () => assert.fail("the wait already failed"),
     awaitPodEnd: async () => assert.fail("a diagnosis runs no pods") as never,
+    execIn: async () => assert.fail("a diagnosis runs no exec") as never,
     serverVersion: async () => assert.fail("a diagnosis reads no version") as never,
     dryRunCreate: async () => assert.fail("a diagnosis dry-runs nothing") as never,
-    dryRunPatchStatus: async () => assert.fail("a diagnosis dry-runs no status write") as never,
     create: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     deleteIf: async () => assert.fail("unused") as never,
@@ -427,24 +432,35 @@ test("a kubectl that never answers is killed, and the wait is bounded", async ()
   }
 });
 
-// ADR-0037's Kubernetes floor: a Sandbox's /opt/jr2 is an `image` volume, on by default from 1.35.
-// `jr2 up` reads the server's gitVersion and refuses below it — naming what it found and the floor
-// (ADR-0046: the failure carries its diagnosis), never as a Sandbox stuck Pending on a volume type
-// the kubelet does not know.
-test("the Kubernetes floor: 1.35 and newer pass, whatever the distribution appends", () => {
-  for (const v of ["v1.35.0", "v1.36.2", "v1.35.1-gke.1200", "v1.35.0+k3s1", "v1.40.0-eks-4f2c", "v2.0.0"]) {
+// ADR-0037's Kubernetes floor: 1.30, where ValidatingAdmissionPolicy is stable (ADR-0085). `jr2 up`
+// reads the server's gitVersion and refuses below it — naming what it found and the floor (ADR-0046:
+// the failure carries its diagnosis).
+test("the Kubernetes floor: 1.30 and newer pass, whatever the distribution appends", () => {
+  for (const v of ["v1.30.0", "v1.33.4", "v1.35.1-gke.1200", "v1.30.0+k3s1", "v1.40.0-eks-4f2c", "v2.0.0"]) {
     assert.equal(kubeFloorRefusal(v), undefined, v);
   }
 });
 
 test("below the floor, the refusal names the version found and the floor", () => {
-  const said = kubeFloorRefusal("v1.34.2");
+  const said = kubeFloorRefusal("v1.29.2");
   assert.ok(said);
-  assert.match(said, /v1\.34\.2/, "the version the server reported, verbatim");
-  assert.match(said, /1\.35/, "the floor");
-  assert.match(said, /image volume/, "why: the mechanism that needs it");
+  assert.match(said, /v1\.29\.2/, "the version the server reported, verbatim");
+  assert.match(said, /1\.30/, "the floor");
+  assert.match(said, /ValidatingAdmissionPolicy/, "why: the mechanism that needs it");
   assert.match(said, /ADR-0037/);
-  assert.ok(kubeFloorRefusal("v1.9.11"), "numeric, not lexical: 9 < 35");
+  assert.ok(kubeFloorRefusal("v1.9.11"), "numeric, not lexical: 9 < 30");
+});
+
+test("the floor of a Workspace and of the Instance Custodian: 1.33, where ServiceCIDR states the Service range", () => {
+  for (const v of ["v1.33.0", "v1.35.1-gke.1200", "v2.0.0"]) assert.equal(serviceCidrRefusal(v), undefined, v);
+  for (const v of ["v1.30.0", "v1.32.9+k3s1"]) {
+    const said = serviceCidrRefusal(v);
+    assert.ok(said, v);
+    assert.match(said, new RegExp(v.replace(/[.+]/g, "\\$&")), "the version the server reported");
+    assert.match(said, /1\.33/, "the floor");
+    assert.match(said, /ServiceCIDR/, "why: the object that states the Service range");
+    assert.match(said, /ADR-0084/);
+  }
 });
 
 test("a version the floor cannot read is refused by name, never passed", () => {
@@ -731,6 +747,24 @@ test("the one manifest jr2 up applies as YAML, the operator's, holds no Secret",
   assert.ok(!/^kind:\s*Secret\s*$/m.test(yaml), "a Secret there would be applied client-side");
 });
 
+test("the shipped operator manifest is the kustomize output of operator/config/default (`just operator-manifest`)", async (t) => {
+  // A Go change of a kind or of the operator's rights reaches jr2 up only through this file: a stale file installs a
+  // CRD and rights for a kind that nothing serves, and `jr2 down --all` deletes by it (ADR-0001).
+  const which = spawnSync("kubectl", ["version", "--client"], { encoding: "utf8" });
+  if (which.error !== undefined || which.status !== 0) {
+    t.skip("no kubectl on this host: the check needs `kubectl kustomize`");
+    return;
+  }
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const built = spawnSync("kubectl", ["kustomize", join(root, "operator/config/default")], {
+    encoding: "utf8",
+    maxBuffer: 64 << 20,
+  });
+  assert.equal(built.status, 0, built.stderr);
+  const shipped = await readFile(new URL("../manifests/operator.yaml", import.meta.url), "utf8");
+  assert.ok(shipped === built.stdout, "packages/cli/manifests/operator.yaml is stale: run `just operator-manifest`");
+});
+
 /** A shim `kubectl` that records each call's argv and stdin, then exits 0 — or 1 for the verb
  * `failVerb`, with a reason on stderr. */
 async function recordedKubectl(
@@ -835,4 +869,41 @@ test("kubectlAdmin.apply: a fallback that cannot remove the annotation is one wa
     /^warning: the kubectl\.kubernetes\.io\/last-applied-configuration annotation was not removed from Secret jr2-instance, jr2-held-ca \(.*forbidden: cannot patch\)/,
   );
   assert.ok(!warned[0]!.includes("tok") && !warned[0]!.includes(Buffer.from("tok").toString("base64")), "no value");
+});
+
+// --- a new namespace -----------------------------------------------------------------------------
+
+test("ensureNamespace waits for the ServiceAccount default of a new namespace, because the API refuses each pod there until it is made", async () => {
+  // Directly after `kind create cluster`, `jr2 cluster init` made jr2-system and then a pod in it, and the API refused
+  // the pod: `error looking up service account jr2-system/default`.
+  const calls: string[] = [];
+  let reads = 0;
+  const kube = {
+    getJson: async (o: { kind: string; name: string; namespace?: string }) => {
+      calls.push(`get ${o.kind} ${o.namespace ?? ""}/${o.name}`);
+      if (o.kind === "namespace") return undefined;
+      return ++reads >= 3 ? { metadata: { name: "default" } } : undefined;
+    },
+    create: async () => {
+      calls.push("create namespace");
+      return {};
+    },
+  } as unknown as Pick<KubeAdmin, "getJson" | "create">;
+  await ensureNamespace(kube, "jr2-system", { context: "kind-jr2", pollMs: 0 });
+  assert.deepEqual(calls, [
+    "get namespace /jr2-system",
+    "create namespace",
+    "get serviceaccount jr2-system/default",
+    "get serviceaccount jr2-system/default",
+    "get serviceaccount jr2-system/default",
+  ]);
+});
+
+test("a namespace with no ServiceAccount default after the bound is a refusal that names the cause", async () => {
+  let t = 0;
+  const kube = { getJson: async () => undefined } as unknown as Pick<KubeAdmin, "getJson">;
+  await assert.rejects(
+    awaitDefaultServiceAccount(kube, "jr2-system", { timeoutMs: 5_000, pollMs: 0, now: () => (t += 1_000) }),
+    /the namespace jr2-system has no ServiceAccount default after 5s, and the API refuses each pod there/,
+  );
 });

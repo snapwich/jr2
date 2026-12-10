@@ -234,7 +234,7 @@ test("mcpAdmissionFault: a stdio server is admitted only where the Harness has a
   assert.equal(mcpAdmissionFault(stdio, spec, true), undefined);
   assert.equal(
     mcpAdmissionFault(stdio, spec, false),
-    'the definition names the stdio MCP server "notes", and this Harness has no domain to start it in: ' +
+    'the definition names the stdio MCP server "notes", and this Harness has no Sandbox to start it in: ' +
       "a Menu-only Agent gets remote servers only (ADR-0079)",
   );
   // mcpServersFor's fault comes first, with or without a domain.

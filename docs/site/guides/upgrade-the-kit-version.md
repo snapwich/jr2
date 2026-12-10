@@ -148,13 +148,15 @@ version that is not installed, the `kit` line ends in `; package.json pins <vers
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 AGENTS.md: jr2 block updated for <version>
 jr2 up — instance "my-instance" → context <context> / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 …
-images: installed kit — the published v<version> Harness, operator and Orchestrator, pulled from ghcr.io/snapwich
+images: installed kit — the published v<version> Kit images orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, pulled from ghcr.io/snapwich
 …
 operator: applying v<version> (ghcr.io/snapwich/jr2-operator:<version>) over v<old version>
 …

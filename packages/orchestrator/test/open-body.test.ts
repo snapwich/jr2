@@ -11,7 +11,9 @@ import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
 import { agentActorWith } from "../src/actor.ts";
 import type { AgentDefinition } from "../src/agent.ts";
-import { CHART_BRIEFING, chartSchema, ChartRefusal, admitChart, type ChartText } from "../src/chart.ts";
+import { CHART_BRIEFING, chartSchema, ChartRefusal, admitChart, type ParsedChart } from "../src/chart.ts";
+import { toml } from "./_toml.ts";
+import { parse } from "smol-toml";
 import { customize } from "../src/customize.ts";
 import { arg, commandWith } from "../src/effect.ts";
 import { isFailure } from "../src/fail.ts";
@@ -27,6 +29,7 @@ import {
   COMPILE_MEMO_SIZE,
   compiledCount,
   jsonOver,
+  MAX_CHART_SIZE,
   WALL_CLOCK_EVENT,
   type Ceilings,
   type OpenBodyLogic,
@@ -57,18 +60,18 @@ afterEach(async () => {
 });
 
 /** The fixture Chart the other seams reuse, read as data. */
-const fixture = JSON.parse(
-  readFileSync(new URL("./fixtures/charts/review-loop.chart.json", import.meta.url), "utf8"),
-) as ChartText;
+const fixture = readFileSync(new URL("./fixtures/charts/review-loop.chart.toml", import.meta.url), "utf8");
 
 const EMPTY = { type: "object", properties: {}, additionalProperties: false } as const;
 
 /** The review loop: the coder picks `submit`, the reviewer `approve` or `revise`. An Agent's
  * invoke never settles on its own (a Turn ends when its state exits), so each Turn ends on a pick. */
-const LOOP: ChartText = fixture;
+const LOOP: string = fixture;
+/** The review loop's parsed data, for a test that changes it. */
+const LOOP_DATA = JSON.parse(JSON.stringify(parse(fixture))) as ParsedChart;
 
 /** One Turn of the lent coder, and done. */
-const SIMPLE: ChartText = {
+const SIMPLE: ParsedChart = {
   events: { submit: { input: { ...EMPTY } } },
   initial: "draft",
   states: {
@@ -225,8 +228,9 @@ const actorOf = (host: RunHost, runId: string): AnyActorRef =>
 const bodyOf = (root: AnyActorRef): AnyActorRef =>
   (root.getSnapshot() as { children: Record<string, AnyActorRef> }).children.body!;
 
+/** Start the wrapper with a Chart: an object is sent as its TOML text, as each door takes it. */
 async function started(host: RunHost, chart: unknown = LOOP, task = "add a flag") {
-  const { runId } = await host.start("charted", { endpoint: ENDPOINT, task, chart });
+  const { runId } = await host.start("charted", { endpoint: ENDPOINT, task, chart: toml(chart) });
   return runId;
 }
 
@@ -270,7 +274,7 @@ test("a one-shot Chart runs to done under its wrapper, with its output resolved 
 
 /** A Chart that fails the run with the task as the reason, or catches its own Failure with
  * `jr2.failure` and ends done. */
-const failingChart = (catchIt: boolean): ChartText => ({
+const failingChart = (catchIt: boolean): ParsedChart => ({
   initial: "stop",
   states: {
     stop: {
@@ -323,7 +327,7 @@ test("the wrapper catches a Chart's Failure on its Open body state, with isFailu
 // --- An agent.fault that the Chart does not route (ADR-0070, ADR-0074) ---------------------------
 
 /** One Turn of the lent coder, with no `agent.fault` route: in a Chart the route is optional. */
-const UNROUTED: ChartText = {
+const UNROUTED: ParsedChart = {
   id: "unrouted",
   events: { submit: { input: { ...EMPTY } } },
   initial: "draft",
@@ -335,7 +339,7 @@ const UNROUTED: ChartText = {
 
 test("the trial compile admits a Chart state with no agent.fault route: jr2Setup's refusal is not for a Chart", () => {
   const { machine } = rig();
-  assert.doesNotThrow(() => admitWrapperChart(machine, UNROUTED));
+  assert.doesNotThrow(() => admitWrapperChart(machine, toml(UNROUTED)));
 });
 
 test("an agent.fault that the Chart does not route goes to the wrapper, unchanged, and the wrapper's route takes it", async () => {
@@ -366,7 +370,7 @@ test("an agent.fault that neither the Chart nor its wrapper takes ends the run `
 });
 
 test("an agent.fault whose Chart route has a false guard is not routed: it goes to the wrapper", async () => {
-  const guarded: ChartText = {
+  const guarded: ParsedChart = {
     ...UNROUTED,
     states: {
       ...UNROUTED.states,
@@ -389,7 +393,7 @@ test("an agent.fault whose Chart route has a false guard is not routed: it goes 
 });
 
 test("an agent.fault that the Chart routes is the Chart's: the body stays live and goes on", async () => {
-  const routed: ChartText = {
+  const routed: ParsedChart = {
     ...UNROUTED,
     states: {
       ...UNROUTED.states,
@@ -411,7 +415,7 @@ test("an agent.fault that the Chart routes is the Chart's: the body stays live a
 test("the wrapper's route for a Chart's agent.fault stops the body's other children: a sibling Turn does not go on", async () => {
   // Two regions, each with its own pick, so that the sentBy refusal does not apply. The wrapper's route
   // leaves the Open body's state, and that exit stops the body with every Turn below it.
-  const both: ChartText = {
+  const both: ParsedChart = {
     id: "both",
     events: { submit: { input: { ...EMPTY } }, looked: { input: { ...EMPTY } } },
     agents: { reviewer: { model: "stub/model", instructions: "You review.", workspace: "none" } },
@@ -449,7 +453,7 @@ test("a Chart Agent's fault that the body forwards answers a held pick as the fa
   // from itself, as `sendBack` relays it from an Agent, and the run host reads that source.
   const go = defineEvent({ name: "go", input: z.object({}) });
   const plannerDef = { model: "stub/model", instructions: "plan" };
-  const chart: ChartText = {
+  const chart: ParsedChart = {
     events: { submit: { input: { ...EMPTY } } },
     initial: "draft",
     states: {
@@ -462,7 +466,7 @@ test("a Chart Agent's fault that the body forwards answers a held pick as the fa
     const coder = new MockFlueClient();
     const busy =
       kind === "chart"
-        ? { id: "body", src: "body", input: { chart, endpoint: ENDPOINT }, onDone: "#held.done" }
+        ? { id: "body", src: "body", input: { chart: toml(chart), endpoint: ENDPOINT }, onDone: "#held.done" }
         : { id: "nested", src: "coder", input: { prompt: "do it", endpoint: ENDPOINT } };
     const machine = jr2Setup({
       events: [go],
@@ -521,7 +525,7 @@ test("a Chart Agent's fault that the body forwards answers a held pick as the fa
 test("an agent.fault route whose guard reads a context path the run does not hold is a route: the step refuses", async () => {
   // The guard throws when it resolves its params, so the Open body cannot know that the route is not taken. It counts
   // the guard as a route, and the step's refusal settles the body `refused`; the event does not go to the wrapper.
-  const unresolved: ChartText = {
+  const unresolved: ParsedChart = {
     ...UNROUTED,
     states: {
       ...UNROUTED.states,
@@ -578,7 +582,7 @@ test("the Chart's minted Agent registers its Menu from the Chart's events, and i
   assert.equal(ports.minted.admits[0]!.agentName, "reviewer", "the slot key is the Agent's name");
   assert.deepEqual(ports.minted.definitions[0], {
     model: "stub/model",
-    instructions: fixture.agents!.reviewer!.instructions,
+    instructions: LOOP_DATA.agents!.reviewer!.instructions,
     workspace: "none",
   });
 
@@ -615,11 +619,14 @@ test("the door: a one-shot Chart is admitted before the run exists, and a refusa
   const host = newHost({ store: await mkStore() });
   host.register(def());
   const bad = {
-    ...LOOP,
-    states: { ...LOOP.states, draft: { ...LOOP.states.draft, invoke: { src: "linter", input: { prompt: "x" } } } },
+    ...LOOP_DATA,
+    states: {
+      ...LOOP_DATA.states,
+      draft: { ...LOOP_DATA.states.draft, invoke: { src: "linter", input: { prompt: "x" } } },
+    },
   };
   await assert.rejects(
-    () => host.start("charted", { endpoint: ENDPOINT, task: "t", chart: bad }),
+    () => host.start("charted", { endpoint: ENDPOINT, task: "t", chart: toml(bad) }),
     (err: unknown) =>
       err instanceof ChartRefusal &&
       err.report.some((line) => line.startsWith("states.draft.invoke.src") && line.includes("linter")),
@@ -677,7 +684,7 @@ test("D-A: a Chart refused in the body settles it with `refused` as its OUTPUT, 
   const ports: Ports = { coder: new MockFlueClient(), minted: new MockFlueClient(), exec: new FakeHarnessExec() };
   const chart = { initial: "a", states: { a: { invoke: { src: "linter", input: { prompt: "x" } } } } };
   const host = newHost({ store: await mkStore() });
-  host.register({ name: "inner", machine: innerChartMachine(ports, chart), provide: () => ({}) });
+  host.register({ name: "inner", machine: innerChartMachine(ports, toml(chart)), provide: () => ({}) });
   const { runId } = await host.start("inner");
   await waitFor(() => host.status(runId) === undefined);
   const final = await host.read(runId);
@@ -778,13 +785,13 @@ test("the planner: a pick carrying a refused Chart is answered with the report, 
   );
 
   const bad = {
-    ...LOOP,
+    ...LOOP_DATA,
     states: {
-      ...LOOP.states,
+      ...LOOP_DATA.states,
       draft: { invoke: { src: "linter", input: { prompt: "lint" } }, on: { submit: "review" } },
     },
   };
-  const first = host.sendToAgent(iid, { type: "run_chart", chart: bad });
+  const first = host.sendToAgent(iid, { type: "run_chart", chart: toml(bad) });
   const answered = first.answered ? first : await host.awaitDelivery(iid, first.deliveryId!);
   const answer = answered?.answer as { kind: string; output?: { outcome: string; report: string[] } };
   assert.equal(answer?.kind, "output", "the body's output is the link the planner reads");
@@ -821,7 +828,7 @@ test("ceiling: Turns — a Chart that loops its Agent is settled when it starts 
   const { ports, def } = rig({ ceilings: { turns: 2 } });
   const host = newHost({ store: await mkStore() });
   host.register(def());
-  const looping: ChartText = {
+  const looping: ParsedChart = {
     events: { again: { input: { ...EMPTY } } },
     initial: "work",
     states: {
@@ -847,7 +854,7 @@ test("ceiling: transitions — a guarded `always` ping-pong ends at the microste
   const { def } = rig({ ceilings: { transitions: 50 } });
   const host = newHost({ store: await mkStore() });
   host.register(def());
-  const pingPong: ChartText = {
+  const pingPong: ParsedChart = {
     initial: "ping",
     states: {
       ping: { always: { target: "pong", guard: "keepGoing" } },
@@ -865,7 +872,7 @@ test("ceiling: transitions is one microstep budget for the run, across events (A
   const host = newHost({ store: await mkStore() });
   host.register(def());
   // Each timer event takes three microsteps: x -> y on the event, then two guarded `always` hops.
-  const hops: ChartText = {
+  const hops: ParsedChart = {
     initial: "x",
     states: {
       x: { after: { "0": "y" } },
@@ -887,7 +894,7 @@ test("ceiling: size — a context that doubles its JSON on each transition is se
   host.register(def());
   // Two copies of one list are one structure in memory, and twice its JSON.
   const double = { type: "set", path: "a", from: ["{{context.a}}", "{{context.a}}"] };
-  const timed: ChartText = {
+  const timed: ParsedChart = {
     context: { a: ["x"] },
     initial: "x",
     states: {
@@ -906,7 +913,7 @@ test("ceiling: size — a context that doubles its JSON on each transition is se
   // body still settles on a ceiling, never a fault of the run.
   const host2 = newHost({ store: await mkStore() });
   host2.register(def());
-  const looped: ChartText = {
+  const looped: ParsedChart = {
     context: { a: ["x"] },
     initial: "x",
     states: {
@@ -936,7 +943,7 @@ test("ceiling: fan-out — a parallel state of five invokes is more than four ch
     invoke: { id: `c${n}`, src: n === 1 ? "coder" : `helper${n}`, input: { prompt: `part ${n}` } },
   });
   const helper = { model: "stub/model", instructions: "You help.", workspace: "none" } as const;
-  const wide: ChartText = {
+  const wide: ParsedChart = {
     agents: { helper2: helper, helper3: helper, helper4: helper, helper5: helper },
     initial: "fan",
     states: {
@@ -957,9 +964,9 @@ test("ceiling: fan-out — a parallel state of five invokes is more than four ch
 
 test("ceiling: wall clock — xstate's own delayed event ends a parked Chart (a fake clock)", async () => {
   const { machine } = rig({ ceilings: { wallClock: "10m" } });
-  const parked: ChartText = { initial: "wait", states: { wait: {} } };
+  const parked: ParsedChart = { initial: "wait", states: { wait: {} } };
   const clock = new SimulatedClock();
-  const actor = createActor(machine, { clock, input: { endpoint: ENDPOINT, task: "t", chart: parked } });
+  const actor = createActor(machine, { clock, input: { endpoint: ENDPOINT, task: "t", chart: toml(parked) } });
   actor.start();
   assert.deepEqual(actor.getSnapshot().value, "run");
   clock.increment(9 * 60_000);
@@ -1077,11 +1084,13 @@ test("restore: a Chart text edited on the volume is drift (its hash no longer ma
   const { ports, def } = rig();
   const { runId } = await parkedAtReview(store, def(), ports);
   const row = await store.load(runId);
-  const blob = row!.snapshot as { snapshot: { children: Record<string, { snapshot: { chart: ChartText } }> } };
-  blob.snapshot.children.body!.snapshot.chart = {
-    ...blob.snapshot.children.body!.snapshot.chart,
-    output: { tampered: true },
-  };
+  const blob = row!.snapshot as { snapshot: { children: Record<string, { snapshot: { chart: string } }> } };
+  // The snapshot keeps the text as given, comments and all.
+  assert.equal(blob.snapshot.children.body!.snapshot.chart, LOOP);
+  blob.snapshot.children.body!.snapshot.chart = LOOP.replace(
+    'rounds = "{{context.round}}"',
+    'rounds = "{{context.round}}"\ntampered = true',
+  );
   await store.save(runId, blob, "live");
 
   const second = newHost({ store });
@@ -1091,6 +1100,45 @@ test("restore: a Chart text edited on the volume is drift (its hash no longer ma
     (await second.read(runId))!.reason!,
     /chart "body" under body "body": its hash .* does not match its text/,
   );
+});
+
+test("restore: a stored Chart text that does not parse, or is larger than any body may allow, is drift with the door's line", async () => {
+  for (const [text, reason] of [
+    [
+      "initial = = 1\n",
+      /^chart "body" under body "body": \(chart\): the text is not TOML, line 1 column \d+: .*: initial = = 1$/,
+    ],
+    [
+      `# ${"x".repeat(MAX_CHART_SIZE)}\n`,
+      new RegExp(
+        `^chart "body" under body "body": \\(chart\\): the text is ${MAX_CHART_SIZE + 3} bytes; the most that an Open body may allow is ${MAX_CHART_SIZE}$`,
+      ),
+    ],
+  ] as const) {
+    const store = await mkStore();
+    const { ports, def } = rig();
+    const { runId } = await parkedAtReview(store, def(), ports);
+    const row = await store.load(runId);
+    const blob = row!.snapshot as { snapshot: { children: Record<string, { snapshot: { chart: string } }> } };
+    blob.snapshot.children.body!.snapshot.chart = text;
+    await store.save(runId, blob, "live");
+
+    const second = newHost({ store });
+    second.register(def());
+    assert.deepEqual((await second.restore()).drifted, [runId]);
+    assert.match((await second.read(runId))!.reason!, reason);
+  }
+});
+
+test("restore: the body itself refuses a stored text that does not parse, or is larger than any body may allow, as a hash that does not match", () => {
+  const { def } = rig();
+  const logic = bodyLogic(def().machine);
+  for (const chart of ["initial = = 1\n", `# ${"x".repeat(MAX_CHART_SIZE)}\n`]) {
+    assert.throws(
+      () => logic.restoreSnapshot!({ status: "active", chart, chartHash: "0123456789ab" } as never, {} as never),
+      /^Error: Open body: the Chart's hash 0123456789ab does not match its text \(undefined\)$/,
+    );
+  }
 });
 
 // --- The run's Machine, and the scope its Agents resolve in --------------------------------------
@@ -1192,7 +1240,7 @@ test("D-C: `{ chart: { name } }` resolves among the Charts of the run's own wrap
     name: "inner/loop",
     machine: byName,
     provide,
-    chart: { wrapper: "inner", name: "loop", text: SIMPLE, hash: "x", origin: "runtime" },
+    chart: { wrapper: "inner", name: "loop", text: toml(SIMPLE), hash: "x", origin: "runtime" },
   });
   const { runId } = await host.start("inner");
   await waitFor(() => host.status(runId)?.bound === true);
@@ -1228,13 +1276,14 @@ test("the lent Effect: a Chart's invoke fills its input slots, and its output ro
   const { ports, def } = rig();
   const host = newHost({ store: await mkStore() });
   host.register(def());
-  const testing: ChartText = {
+  const testing: ParsedChart = {
     initial: "check",
     states: {
       check: { invoke: { src: "tests", input: { filter: "{{input.task}}" }, onDone: { target: "ok" } } },
-      ok: { type: "final", output: { ran: "{{context.ran}}" } },
+      ok: { type: "final" },
     },
     context: { ran: "yes" },
+    output: { ran: "{{context.ran}}" },
   };
   const runId = await started(host, testing);
   await waitFor(() => ports.exec.starts.length === 1);
@@ -1248,16 +1297,17 @@ test("the lent Effect: an input that resolves to no string is THAT invoke's erro
   const { ports, def } = rig();
   const host = newHost({ store: await mkStore() });
   host.register(def());
-  const listed: ChartText = {
-    context: { items: ["a", "b"] },
+  const listed: ParsedChart = {
+    context: { items: ["a", "b"], end: {} },
     initial: "check",
     states: {
       check: {
         invoke: { src: "tests", input: { filter: "{{context.items}}" }, onDone: "ran", onError: "refused" },
       },
-      ran: { type: "final", output: { ran: true } },
-      refused: { type: "final", output: { error: "{{context.items.0}}" } },
+      ran: { type: "final", entry: [{ type: "set", path: "end", from: { ran: true } }] },
+      refused: { type: "final", entry: [{ type: "set", path: "end", from: { error: "{{context.items.0}}" } }] },
     },
+    output: "{{context.end}}",
   };
   const runId = await started(host, listed);
   const result = await ceilingOf(host, runId);
@@ -1267,14 +1317,15 @@ test("the lent Effect: an input that resolves to no string is THAT invoke's erro
 
 test("`jr2.failure` is false for a defect: a plain error takes the next branch, or with none it ends the run `error`", async () => {
   // The Effect's input resolves to no string: the invoke's error is a plain Error, no Failure.
-  const defect = (branches: unknown): ChartText => ({
-    context: { items: ["a", "b"] },
+  const defect = (branches: unknown): ParsedChart => ({
+    context: { items: ["a", "b"], end: {} },
     initial: "check",
     states: {
       check: { invoke: { src: "tests", input: { filter: "{{context.items}}" }, onError: branches as never } },
-      caught: { type: "final", output: { caught: true } },
-      defect: { type: "final", output: { defect: true } },
+      caught: { type: "final", entry: [{ type: "set", path: "end", from: { caught: true } }] },
+      defect: { type: "final", entry: [{ type: "set", path: "end", from: { defect: true } }] },
     },
+    output: "{{context.end}}",
   });
   const { def } = rig();
   const host = newHost({ store: await mkStore() });
@@ -1313,7 +1364,7 @@ test("D-C: a Chart wrapper invoked by another Machine resolves no name", async (
     name: "outer/loop",
     machine: outer,
     provide: () => ({}),
-    chart: { wrapper: "outer", name: "loop", text: SIMPLE, hash: "x", origin: "runtime" },
+    chart: { wrapper: "outer", name: "loop", text: toml(SIMPLE), hash: "x", origin: "runtime" },
   });
   const { runId } = await host.start("outer");
   await waitFor(() => host.status(runId) === undefined);
@@ -1326,13 +1377,13 @@ test("D-C: a Chart wrapper invoked by another Machine resolves no name", async (
 });
 
 /** A Chart that invokes no Agent, compiled and run hostless, to its output. */
-async function runToOutput(text: ChartText, lent: Parameters<typeof compileChart>[1], events: object[] = []) {
+async function runToOutput(text: ParsedChart, lent: Parameters<typeof compileChart>[1], events: object[] = []) {
   const decl = {
     lends: { machines: Object.keys(lent.actors) },
     allows: { models: ["stub/model"], workspace: ["none" as const] },
     ceilings: CEILINGS,
   };
-  const machine = compileChart(admitChart(text, decl, lent), lent, decl);
+  const machine = compileChart(admitChart(toml(text), decl, lent), lent, decl);
   const actor = createActor(machine, { input: {} }).start();
   for (const e of events) actor.send(e as never);
   await waitFor(() => actor.getSnapshot().status !== "active");
@@ -1340,14 +1391,15 @@ async function runToOutput(text: ChartText, lent: Parameters<typeof compileChart
 }
 
 test("a `set` from one optional field writes it when it is there, and keeps the path when it is not", async () => {
-  const text: ChartText = {
+  const text: ParsedChart = {
     context: { why: "none given" },
     events: { go: { input: { type: "object", properties: { why: { type: "string" } } } } },
     initial: "a",
     states: {
       a: { on: { go: { target: "b", actions: [{ type: "set", path: "why", from: "{{event.why}}" }] } } },
-      b: { type: "final", output: "{{context.why}}" },
+      b: { type: "final" },
     },
+    output: "{{context.why}}",
   };
   const none = { actors: {}, guards: {}, actions: {}, delays: {} };
   assert.deepEqual(await runToOutput(text, none, [{ type: "go" }]), { outcome: "done", output: "none given" });
@@ -1355,7 +1407,7 @@ test("a `set` from one optional field writes it when it is there, and keeps the 
 });
 
 test("an invoke's error reaches a Chart as a line jr2 writes, never the error's message (ADR-0067)", async () => {
-  const text: ChartText = {
+  const text: ParsedChart = {
     initial: "a",
     states: {
       a: {
@@ -1364,8 +1416,9 @@ test("an invoke's error reaches a Chart as a line jr2 writes, never the error's 
           onError: { target: "b", actions: [{ type: "set", path: "e", from: "{{event.error}}" }] },
         },
       },
-      b: { type: "final", output: "{{context.e}}" },
+      b: { type: "final" },
     },
+    output: "{{context.e}}",
   };
   const lent = {
     actors: { sub: fromPromise(async () => Promise.reject(new Error("the host said no"))) as never },
@@ -1393,7 +1446,7 @@ test("a whole-placeholder prompt that resolves to an object reaches the Turn as 
     allows: { models: ["stub/model"], workspace: ["none" as const] },
     ceilings: CEILINGS,
   };
-  const text: ChartText = {
+  const text: ParsedChart = {
     context: { ticket: { title: "Fix it" } },
     events: { submit: { input: { ...EMPTY } } },
     initial: "a",
@@ -1405,7 +1458,7 @@ test("a whole-placeholder prompt that resolves to an object reaches the Turn as 
       b: { type: "final" },
     },
   };
-  const machine = compileChart(admitChart(text, decl, lent), lent, decl);
+  const machine = compileChart(admitChart(toml(text), decl, lent), lent, decl);
   let bound = false;
   const actor = createActor(machine, {
     input: { endpoint: ENDPOINT },
@@ -1424,7 +1477,7 @@ test("a whole-placeholder prompt that resolves to an object reaches the Turn as 
 // --- What the verifier's lens "body" found ------------------------------------------------------
 
 /** One Turn of the lent coder, and done. */
-const ONE_TURN: ChartText = {
+const ONE_TURN: ParsedChart = {
   events: { submit: { input: { ...EMPTY } } },
   initial: "draft",
   states: {
@@ -1489,7 +1542,7 @@ test("the transitions ceiling: an aborted macrostep's Agent never starts, so no 
     provide: () => ({}),
   });
   // The loop starts on an event, so the aborted macrostep is a transition of a running body.
-  const looping: ChartText = {
+  const looping: ParsedChart = {
     events: { go: { input: { ...EMPTY }, audience: "external" } },
     initial: "idle",
     states: {
@@ -1501,7 +1554,7 @@ test("the transitions ceiling: an aborted macrostep's Agent never starts, so no 
       b: { always: { target: "a", guard: "keepGoing" } },
     },
   };
-  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: looping });
+  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: toml(looping) });
   await waitFor(() => host.gates(runId).length === 1);
   host.sendToGate(runId, host.gates(runId)[0]!.gate, { type: "go" });
   const result = await ceilingOf(host, runId);
@@ -1533,11 +1586,11 @@ test("the Turns ceiling counts a lent Machine's Agent Turns too (ADR-0070: the c
     machine: lendingMachine({ coder }, { machines: { sub }, ceilings: { turns: 2, transitions: 100 } }),
     provide: () => ({}),
   });
-  const again: ChartText = {
+  const again: ParsedChart = {
     initial: "a",
     states: { a: { invoke: { src: "sub", onDone: { target: "a", reenter: true } } } },
   };
-  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: again });
+  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: toml(again) });
   const result = await ceilingOf(host, runId);
   assert.equal(result.outcome, "ceiling");
   assert.equal(result.ceiling, "turns");
@@ -1559,7 +1612,7 @@ test("fan-out counts live children: a child that is done while its state is acti
     provide: () => ({}),
   });
   const region = (n: number) => ({ initial: "x", states: { x: { invoke: { id: `q${n}`, src: "quick" } } } });
-  const wide: ChartText = {
+  const wide: ParsedChart = {
     events: { go: { input: { ...EMPTY }, audience: "external" } },
     initial: "fan",
     states: {
@@ -1581,7 +1634,7 @@ test("fan-out counts live children: a child that is done while its state is acti
       },
     },
   };
-  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: wide });
+  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: toml(wide) });
   await waitFor(() => host.gates(runId).length === 1);
   host.sendToGate(runId, host.gates(runId)[0]!.gate, { type: "go" });
   await tick();
@@ -1593,7 +1646,7 @@ test("a Chart's Gate id is below the body's actor path, so it cannot take its wr
   const coder = new MockFlueClient();
   const host = newHost({ store: await mkStore() });
   host.register({ name: "lending", machine: lendingMachine({ coder }), provide: () => ({}) });
-  const gated: ChartText = {
+  const gated: ParsedChart = {
     events: { go: { input: { ...EMPTY }, audience: "external" } },
     initial: "wait",
     states: {
@@ -1601,7 +1654,7 @@ test("a Chart's Gate id is below the body's actor path, so it cannot take its wr
       over: { type: "final" },
     },
   };
-  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: gated });
+  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: toml(gated) });
   await waitFor(() => host.gates(runId).length === 1);
   const body = Object.values(
     (actorOf(host, runId).getSnapshot() as { children: Record<string, AnyActorRef> }).children,
@@ -1613,7 +1666,7 @@ test("the door compiles the Chart: what jr2Setup refuses is refused before the r
   const coder = new MockFlueClient();
   const host = newHost({ store: await mkStore() });
   host.register({ name: "lending", machine: lendingMachine({ coder }), provide: () => ({}) });
-  const parallelBelowAgent: ChartText = {
+  const parallelBelowAgent: ParsedChart = {
     events: { done: { input: { ...EMPTY } } },
     initial: "a",
     states: {
@@ -1627,7 +1680,7 @@ test("the door compiles the Chart: what jr2Setup refuses is refused before the r
     },
   };
   await assert.rejects(
-    () => host.start("lending", { endpoint: ENDPOINT, chart: parallelBelowAgent }),
+    () => host.start("lending", { endpoint: ENDPOINT, chart: toml(parallelBelowAgent) }),
     (err: unknown) => err instanceof ChartRefusal && err.report.some((l) => l.includes("parallel")),
   );
   assert.deepEqual(host.list(), [], "no run was started");
@@ -1666,7 +1719,7 @@ test("the one-shot door leaves `input.*` to the body: a key the wrapper's invoke
   }) as unknown as AnyStateMachine;
   const host = newHost({ store: await mkStore() });
   host.register({ name: "adds", machine, provide: () => ({}) });
-  const { runId } = await host.start("adds", { chart: ONE_TURN });
+  const { runId } = await host.start("adds", { chart: toml(ONE_TURN) });
   await waitFor(() => coder.admits.length === 1);
   assert.equal(host.status(runId)!.children[0]!.value, "draft");
 });
@@ -1676,15 +1729,16 @@ test("a reference that resolves to nothing at run time settles the body `refused
   const host = newHost({ store: await mkStore() });
   host.register({ name: "lending", machine: lendingMachine({ coder }), provide: () => ({}) });
   // `notes` is written in `b`, and read first in `a`: the door's dataflow sees the write.
-  const early: ChartText = {
+  const early: ParsedChart = {
     events: { go: { input: { ...EMPTY }, audience: "external" } },
     initial: "a",
     states: {
       a: { entry: [{ type: "set", path: "copy", from: "notes: {{context.notes}}" }], on: { go: "b" } },
-      b: { entry: [{ type: "set", path: "notes", from: "n" }], type: "final", output: { copy: "{{context.copy}}" } },
+      b: { entry: [{ type: "set", path: "notes", from: "n" }], type: "final" },
     },
+    output: { copy: "{{context.copy}}" },
   };
-  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: early });
+  const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: toml(early) });
   const result = (await ceilingOf(host, runId)) as unknown as { outcome: string; report: string[] };
   assert.equal(result.outcome, "refused");
   assert.match(result.report[0]!, /^\(run time\): Chart reference "context\.notes" resolves to nothing/);
@@ -1693,9 +1747,10 @@ test("a reference that resolves to nothing at run time settles the body `refused
 
 test("a key the body is sent as undefined is not in the Chart's input: a Chart that reads it is refused", async () => {
   const ports: Ports = { coder: new MockFlueClient(), minted: new MockFlueClient(), exec: new FakeHarnessExec() };
-  const chart: ChartText = {
+  const chart: ParsedChart = {
     initial: "a",
-    states: { a: { type: "final", output: { task: "{{input.task}}" } } },
+    states: { a: { type: "final" } },
+    output: { task: "{{input.task}}" },
   };
   const machine = jr2Setup({
     types: {} as { context: { result?: unknown } },
@@ -1712,7 +1767,7 @@ test("a key the body is sent as undefined is not in the Chart's input: a Chart t
       run: {
         invoke: {
           src: "body",
-          input: { chart, task: undefined },
+          input: { chart: toml(chart), task: undefined },
           onDone: { target: "done", actions: assign({ result: ({ event }) => event.output }) },
         },
       },
@@ -1793,7 +1848,7 @@ test("a Chart wrapper that is a transparent wrapper's body is the run's Chart wr
   ]);
   const bad = { initial: "a", states: { a: { invoke: { src: "linter", input: { prompt: "x" } } } } };
   await assert.rejects(
-    () => host.start("ws", { endpoint: ENDPOINT, chart: bad }),
+    () => host.start("ws", { endpoint: ENDPOINT, chart: toml(bad) }),
     (err: unknown) => err instanceof ChartRefusal,
     "the one-shot door refuses before the run exists",
   );
@@ -1804,7 +1859,7 @@ test("a Chart wrapper that is a transparent wrapper's body is the run's Chart wr
     name: "ws/loop",
     machine: outer,
     provide: () => ({}),
-    chart: { wrapper: "ws", name: "loop", text: ONE_TURN, hash: "x", origin: "runtime" },
+    chart: { wrapper: "ws", name: "loop", text: toml(ONE_TURN), hash: "x", origin: "runtime" },
   });
   await host.start("ws", { endpoint: ENDPOINT, name: "loop" });
   await waitFor(() => coder.admits.length === 1);
@@ -1818,8 +1873,12 @@ test("the compile memo keys on the lent kinds and keeps a bounded number of Mach
   const host = newHost({ store: await mkStore() });
   host.register(def());
   for (let i = 0; i < COMPILE_MEMO_SIZE + 5; i++) {
-    admitWrapperChart(machine, { ...SIMPLE, id: `c${i}` });
-    const { runId } = await host.start("charted", { endpoint: ENDPOINT, task: "t", chart: { ...SIMPLE, id: `c${i}` } });
+    admitWrapperChart(machine, toml({ ...SIMPLE, id: `c${i}` }));
+    const { runId } = await host.start("charted", {
+      endpoint: ENDPOINT,
+      task: "t",
+      chart: toml({ ...SIMPLE, id: `c${i}` }),
+    });
     await host.stop(runId);
   }
   assert.ok(compiledCount(decl) <= COMPILE_MEMO_SIZE, `at most ${COMPILE_MEMO_SIZE} kept`);
@@ -1862,7 +1921,7 @@ test("restore: a parked Chart's wall clock is armed again in a new host, and sti
   const { def } = rig({ ceilings: { wallClock: "1s" } });
   const host = newHost({ store });
   host.register(def());
-  const parked: ChartText = { initial: "wait", states: { wait: {} } };
+  const parked: ParsedChart = { initial: "wait", states: { wait: {} } };
   const runId = await started(host, parked);
   await savedAt(store, runId, (blob) => JSON.stringify(blob).includes(WALL_CLOCK_EVENT));
   await host.stop(runId);

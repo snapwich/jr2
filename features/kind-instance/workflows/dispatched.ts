@@ -1,6 +1,7 @@
 // The kind tier's DISPATCH workflow (ADR-0071): a `dispatch` Effect with a target, so it runs in
 // the Instance Effector, which holds the target's token as an Effect secret and calls the door of
-// the Orchestrator the url names. The url names THIS Instance's own Orchestrator Service, so the
+// the Orchestrator the url names. The url names THIS Instance's own Orchestrator Service by its full
+// name, because the dial guard looks a name up with no search list of the cluster (ADR-0084). So the
 // foreign path — the wire start, the `jr2-dispatched-by` key, the poll of `GET /runs/<id>` — runs
 // with no second cluster. Its callee is `called` in mode `slow`, whose http Effect the echo holds
 // 20 s and counts by the run's marker: a second start of the callee would be a second request.
@@ -50,7 +51,7 @@ export const machine = jr2Setup({
       wait: true,
       // The callee's slow call is 20 s, and an Orchestrator restart lands inside it.
       timeout: "4m",
-      target: { url: `http://jr2-orchestrator.${namespace}.svc:4000`, token: secret("self-token") },
+      target: { url: `http://jr2-orchestrator.${namespace}.svc.cluster.local:4000`, token: secret("self-token") },
     }),
   },
 }).createMachine({

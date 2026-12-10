@@ -1,0 +1,61 @@
+# The lent Agent `writer` writes a summary of the topic. The Chart keeps it, and ends with it as
+# its output. When the Turn of `writer` cannot go on, the Chart ends the run as a Failure.
+
+version = 1
+id = "summary"
+initial = "writing"
+
+[context]
+summary = ""
+why = ""
+
+[output]
+summary = "{{context.summary}}"
+
+# The pick that ends the Turn of `writer`.
+
+[events.finished]
+description = "Give the summary. This ends your work."
+
+[events.finished.input]
+type = "object"
+required = ["summary"]
+additionalProperties = false
+
+[events.finished.input.properties.summary]
+type = "string"
+description = "The summary, in three sentences."
+
+# The states.
+
+[states.writing.invoke]
+src = "writer"
+
+[states.writing.invoke.input]
+prompt = "Write a summary of {{input.topic}} in three sentences. Then pick finished with it."
+
+[states.writing.on.finished]
+target = "done"
+
+[[states.writing.on.finished.actions]]
+type = "set"
+path = "summary"
+from = "{{event.summary}}"
+
+[states.writing.on."agent.fault"]
+target = "failed"
+
+[[states.writing.on."agent.fault".actions]]
+type = "set"
+path = "why"
+from = "{{event.reason}}"
+
+[states.failed.invoke]
+src = "fail"
+
+[states.failed.invoke.input]
+reason = "the writer could not write the summary"
+detail = "{{context.why}}"
+
+[states.done]
+type = "final"

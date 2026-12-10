@@ -1,5 +1,6 @@
-// The cut against real git: a real remote, a real `git clone --shared` as the attach makes it, real
-// Worktrees.
+// The cut against real git: a real remote, a real clone of it, real Worktrees. `proxy`'s record of
+// the fetches is a stand-in in this process (`support/fetches.ts`); egress-apart.test.ts runs the cut
+// against a stand-in `proxy` and cache that serve the fetch too.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
@@ -16,11 +17,22 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { BRANCH_NAME, cut, cutEnv, pathFault, type CutAnswer, type CutRequest } from "../src/cut.ts";
+import {
+  BRANCH_NAME,
+  CUT_LFS_MARGIN_MS,
+  cut as cutWith,
+  cutEnv,
+  pathFault,
+  type CutAnswer,
+  type CutPaths,
+  type CutRequest,
+} from "../src/cut.ts";
+import { landedFolder } from "../src/handoff-form.ts";
+import { guestStepIO, type StepIO } from "../src/step-io.ts";
+import { fakeFetches } from "./support/fetches.ts";
+import { cut, stepChildren } from "./support/steps.ts";
 
-const LOCK = ["flock", "-x", "0"];
 const run = (cwd: string, ...args: string[]): string =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
     cwd,
@@ -53,37 +65,95 @@ function world(t: TestContext) {
   mkdirSync(join(workRoot, "app"), { recursive: true });
   execFileSync("git", ["clone", "-q", "--shared", remote, clone]);
   const lfs = lfsStub(dir);
-  const paths = { workRoot, lock: LOCK, gitLfs: lfs.gitLfs, jr2Lfs: lfs.jr2Lfs };
+  const fetches = fakeFetches();
+  const paths: CutPaths = { workRoot, gitLfs: lfs.gitLfs, fetches: fetches.read };
   const path = (name: string) => join(workRoot, "app", name);
   let ids = 0;
   const go = (req: Omit<CutRequest, "id"> & { id?: string }) => cut({ id: `e${++ids}`, base: "main", ...req }, paths);
-  return { dir, workRoot, clone, remote, seed, paths, path, go, lfs };
+  return { dir, workRoot, clone, remote, seed, paths, path, go, lfs, fetches };
 }
 
 /**
- * The two LFS programs, as stubs: no file of these Repos is an LFS file, so git never starts git-lfs,
- * and `jr2-lfs fetch` prints that nothing is missing. Each call of jr2-lfs is a line in `calls`, and
- * `answer` sets what it prints. The real programs are in cut-lfs.test.ts.
+ * jr2's git-lfs, as a wrapper of the host's: each `fetch` is a line in `calls`, and it puts each
+ * object of `give` (by oid) into the clone's store, as git-lfs does with what the cache gives. Each
+ * other command is the host's git-lfs, so a checkout smudges from the store. With no git-lfs on the
+ * host, the wrapper fails each command: no file of the Repos but the LFS tests' is an LFS file, so
+ * git never starts it.
  */
 function lfsStub(dir: string) {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
-  const calls = join(dir, "jr2-lfs.calls");
-  const answerFile = join(dir, "jr2-lfs.answer");
-  writeFileSync(answerFile, `${JSON.stringify({ pointers: 0, asked: 0, missing: [] })}\n`);
-  const jr2Lfs = join(bin, "jr2-lfs");
-  writeFileSync(jr2Lfs, `#!/bin/sh\necho "$*" >> '${calls}'\ncat '${answerFile}'\n`);
-  chmodSync(jr2Lfs, 0o755);
+  const calls = join(dir, "git-lfs.calls");
+  const give = join(dir, "give");
+  mkdirSync(give);
   const gitLfs = join(bin, "git-lfs");
-  writeFileSync(gitLfs, "#!/bin/sh\necho 'the stub git-lfs ran' >&2\nexit 9\n");
+  writeFileSync(
+    gitLfs,
+    `#!/bin/sh
+if [ "$1" = fetch ]; then
+  echo "$*" >> '${calls}'
+  env | grep '^GIT_CONFIG_' | sort > '${calls}.env'
+  [ -e '${dir}/hang' ] && exec sleep 120
+  for f in '${give}'/*; do
+    [ -e "$f" ] || continue
+    oid=$(basename "$f")
+    d=".git/lfs/objects/$(echo "$oid" | cut -c1-2)/$(echo "$oid" | cut -c3-4)"
+    mkdir -p "$d" && cp "$f" "$d/$oid"
+  done
+  exit 0
+fi
+if [ "$1" = filter-process ] && [ -e '${dir}/drop' ]; then rm -rf '${join(dir, "work", "app", "default", ".git", "lfs", "objects")}'; fi
+${HOST_GIT_LFS === "" ? "echo 'no git-lfs on this host' >&2; exit 9" : `exec '${HOST_GIT_LFS}' "$@"`}
+`,
+  );
   chmodSync(gitLfs, 0o755);
   return {
-    jr2Lfs,
     gitLfs,
     calls: (): string[] => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []),
-    answer: (text: string) => writeFileSync(answerFile, text),
-    env: { JR2_CUT_JR2_LFS: jr2Lfs, JR2_CUT_GIT_LFS: gitLfs },
+    /** The git config that the last `fetch` got by env (`GIT_CONFIG_COUNT`). */
+    pins: (): Record<string, string> => {
+      const env = Object.fromEntries(
+        readFileSync(`${calls}.env`, "utf8")
+          .trim()
+          .split("\n")
+          .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+      );
+      const out: Record<string, string> = {};
+      for (let n = 0; n < Number(env.GIT_CONFIG_COUNT); n++)
+        out[env[`GIT_CONFIG_KEY_${n}`]!] = env[`GIT_CONFIG_VALUE_${n}`]!;
+      return out;
+    },
+    /** From now on, each `fetch` hangs, as a cache that does not answer. */
+    hang: () => writeFileSync(join(dir, "hang"), ""),
+    /** From now on, each checkout's filter starts after the clone's store lost its objects. */
+    drop: () => writeFileSync(join(dir, "drop"), ""),
+    /** The cache gives the object `data` from now on. */
+    give: (data: Buffer) => writeFileSync(join(give, createHash("sha256").update(data).digest("hex")), data),
   };
+}
+
+/** The host's git-lfs, or "" when it has none. */
+const HOST_GIT_LFS = spawnSync("sh", ["-c", "command -v git-lfs"], { encoding: "utf8" }).stdout.trim();
+
+/**
+ * A cut that stops at its `ops`th operation of the Sandbox, as a restart of the Harness stops it:
+ * that operation and each one after it throw, and the cut runs nothing more. The operation before
+ * it ended, so no program of the cut runs on after it.
+ */
+async function stoppedCut(req: CutRequest, paths: CutPaths, ops: number): Promise<void> {
+  const io = guestStepIO(stepChildren());
+  let left = ops;
+  const stopping = new Proxy(io, {
+    get(target, name, receiver) {
+      const value = Reflect.get(target, name, receiver) as unknown;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        if (left-- <= 0) throw new Error("the Harness stopped");
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  }) as StepIO;
+  await cutWith(req, paths, stopping).catch(() => undefined);
 }
 
 const ready = (a: CutAnswer) => {
@@ -390,21 +460,12 @@ test("a kill during `worktree add`: the locked entry, the folder and the branch 
   assert.ok(existsSync(join(a.path, "a.txt")));
 });
 
-test("real kills, at random steps: the retry is always `none`, and the Worktree is whole", async (t) => {
+test("a cut stopped at each step: the retry is always `none` or `held`, and the Worktree is whole", async (t) => {
   const w = world(t);
-  const cutProgram = fileURLToPath(new URL("../src/cut.ts", import.meta.url));
   for (let i = 0; i < 12; i++) {
-    const req = JSON.stringify({ id: `k${i}`, path: w.path(`k${i}`), branch: `k${i}`, base: "main" });
-    const p = spawn(process.execPath, [cutProgram, req], {
-      env: { ...process.env, JR2_CUT_WORK: w.workRoot, JR2_CUT_LOCK: JSON.stringify(LOCK), ...w.lfs.env },
-      stdio: "ignore",
-    });
-    const closed = new Promise((r) => p.on("close", r));
-    await new Promise((r) => setTimeout(r, 60 + i * 12));
-    p.kill("SIGKILL");
-    await closed;
+    await stoppedCut({ id: `k${i}`, path: w.path(`k${i}`), branch: `k${i}`, base: "main" }, w.paths, 1 + i * 5);
     const a = ready(await w.go({ path: w.path(`k${i}`), branch: `k${i}` }));
-    // A kill that came after the record says done is a first cut that finished: `held` is true then.
+    // A stop that came after the record says done is a first cut that finished: `held` is true then.
     assert.ok(a.found === "none" || a.found === "held", a.found);
     assert.ok(existsSync(join(a.path, "a.txt")), `try ${i}`);
   }
@@ -754,66 +815,42 @@ test("a kill during the add of a removed branch Worktree: the next cut adds it a
   assert.equal(JSON.parse(readFileSync(file, "utf8")).adding, undefined);
 });
 
-test("real kills during the add of a removed Worktree: each next cut gives a whole Worktree", async (t) => {
+test("a cut of a removed Worktree stopped at each step: each next cut gives a whole Worktree", async (t) => {
   const w = world(t);
-  const cutProgram = fileURLToPath(new URL("../src/cut.ts", import.meta.url));
   for (let i = 0; i < 10; i++) {
     const req = { path: w.path(`r${i}`), ...(i % 2 === 0 ? { branch: `r${i}` } : { detach: "main" }) };
     ready(await w.go(req));
     rmSync(req.path, { recursive: true });
-    const p = spawn(process.execPath, [cutProgram, JSON.stringify({ id: `k${i}`, base: "main", ...req })], {
-      env: { ...process.env, JR2_CUT_WORK: w.workRoot, JR2_CUT_LOCK: JSON.stringify(LOCK), ...w.lfs.env },
-      stdio: "ignore",
-    });
-    const closed = new Promise((r) => p.on("close", r));
-    await new Promise((r) => setTimeout(r, 60 + i * 15));
-    p.kill("SIGKILL");
-    await closed;
+    await stoppedCut({ id: `k${i}`, base: "main", ...req }, w.paths, 1 + i * 5);
     const a = ready(await w.go(req));
     assert.ok(existsSync(join(a.path, "a.txt")), `try ${i}`);
     assert.equal(run(a.path, "status", "--porcelain"), "", `try ${i}`);
   }
 });
 
-test("a killed cut's folder in TMPDIR goes at the next cut of its clone, and a folder of another clone's cut stays", async (t) => {
+test("a stopped cut's folder in TMPDIR goes at the next cut of its clone, and a folder of another clone's cut stays", async (t) => {
   const w = world(t);
   const tmp = join(w.dir, "tmp");
   mkdirSync(tmp);
   const lib = join(w.workRoot, "lib", "default");
   execFileSync("git", ["clone", "-q", "--shared", w.remote, lib]);
-  const cutProgram = fileURLToPath(new URL("../src/cut.ts", import.meta.url));
-  /** Kill a cut of `path` when its own git folder is in TMPDIR. */
+  /** Stop a cut of `path` when its own git folder is in TMPDIR. */
   const killed = async (path: string): Promise<void> => {
     const before = new Set(readdirSync(tmp));
-    for (let i = 0; i < 40; i++) {
-      const p = spawn(process.execPath, [cutProgram, JSON.stringify({ id: `k${i}`, path, detach: "main" })], {
-        env: {
-          ...process.env,
-          TMPDIR: tmp,
-          JR2_CUT_WORK: w.workRoot,
-          JR2_CUT_LOCK: JSON.stringify(LOCK),
-          ...w.lfs.env,
-        },
-        stdio: "ignore",
-      });
-      const closed = new Promise((r) => p.on("close", r));
-      let seen = false;
-      const filling = (d: string): boolean => {
-        try {
-          return readdirSync(join(tmp, d)).some((f) => f.startsWith("fill-"));
-        } catch {
-          return false;
-        }
-      };
-      while (!seen && p.exitCode === null) {
-        seen = readdirSync(tmp).some((d) => !before.has(d) && filling(d));
-        if (!seen) await new Promise((r) => setTimeout(r, 2));
+    const filling = (d: string): boolean => {
+      try {
+        return readdirSync(join(tmp, d)).some((f) => f.startsWith("fill-"));
+      } catch {
+        return false;
       }
-      p.kill("SIGKILL");
-      await closed;
-      if (seen) return;
+    };
+    for (let ops = 1; ops < 200; ops++) {
+      await stoppedCut({ id: `k${ops}`, path, detach: "main" }, { ...w.paths, tmp }, ops);
+      if (readdirSync(tmp).some((d) => !before.has(d) && filling(d))) return;
+      // A stop before the folder or after its sweep leaves nothing: the next stop is one step later.
+      for (const d of readdirSync(tmp)) if (!before.has(d)) rmSync(join(tmp, d), { recursive: true });
     }
-    assert.fail("no cut was killed with its folder in TMPDIR");
+    assert.fail("no cut stopped with its folder in TMPDIR");
   };
   await killed(join(w.workRoot, "lib", "k"));
   const libLeft = readdirSync(tmp);
@@ -964,84 +1001,54 @@ test("a multi-pack-index that an Agent forged in the clone changes no file that 
   assert.deepEqual(readdirSync(fresh.path).sort(), [".git", ".gitignore", "a.txt"]);
 });
 
-// --- `stale`, through a real ext:: program ---------------------------------------------------------------
+// --- `stale`: the cache's word, which `proxy` keeps (ADR-0053) -------------------------------------------
 
-/** The program behind `origin`'s fetch url, as ADR-0053 has it: it warns, exits 0 by way of the
- * cache, and takes `wait` seconds for the ask. A file turns the remote down. */
-function extRemote(w: ReturnType<typeof world>, wait = 0) {
-  const down = join(w.dir, "down");
-  const asks = join(w.dir, "asks");
-  const program = join(w.dir, "fake-upload-pack");
-  writeFileSync(
-    program,
-    `#!/bin/sh
-echo ask >> ${asks}
-if [ -e ${down} ]; then
-  sleep ${wait}
-  echo "warning: jr2: remote fetch failed (could not read from remote); serving the cache as of 2026-10-31T00:00:00Z" >&2
-fi
-unset GIT_DIR
-case "$1" in git-upload-pack) exec git upload-pack ${w.remote} ;; esac
-`,
-  );
-  chmodSync(program, 0o755);
-  run(w.clone, "remote", "set-url", "origin", `ext::${program} %S github.com/acme/app`);
-  run(w.clone, "config", "protocol.ext.allow", "user");
-  return {
-    down: () => writeFileSync(down, ""),
-    up: () => rmSync(down),
-    asks: () => (existsSync(asks) ? readFileSync(asks, "utf8").trim().split("\n").length : 0),
-  };
-}
-
-test("a remote that is up: no `stale`, through the ext:: transport", async (t) => {
+test("a fresh word of the cache: no `stale`", async (t) => {
   const w = world(t);
-  extRemote(w);
   const a = ready(await w.go({ path: w.path("run"), branch: "fix" }));
   assert.equal(a.found, "none");
   assert.equal(a.stale, undefined);
+  assert.equal(w.fetches.reads, 2, "the count before the fetch, and the word after it");
 });
 
-test("a dead remote exits 0 with a warning: an unknown name is refused, never `none`", async (t) => {
+test("a stale word: an unknown name is refused, never `none`", async (t) => {
   const w = world(t);
-  const remote = extRemote(w);
-  remote.down();
+  w.fetches.mode = "stale";
   const same = unchanged(w.clone);
   const r = refusal(await w.go({ path: w.path("run"), branch: "fix" }));
   assert.match(r, /may exist there/);
-  assert.match(r, /could not read from remote/);
+  assert.match(r, /Could not resolve host/);
   assert.match(refusal(await w.go({ path: w.path("run"), branch: "fix", expect: "existing" })), /may exist there/);
   same();
 });
 
-test("a dead remote: a known name resolves, and says stale", async (t) => {
+test("a stale word: a known name resolves, and says stale", async (t) => {
   const w = world(t);
-  const remote = extRemote(w);
-  remote.down();
+  w.fetches.mode = "stale";
   const a = ready(await w.go({ path: w.path("run"), branch: "feature/auth" }));
   assert.equal(a.found, "remote");
-  assert.match(a.stale ?? "", /could not read from remote.*as of 2026/);
+  assert.match(a.stale ?? "", /Could not resolve host.*as of 2026-12-05T09:30:00Z/);
 });
 
-test("N cuts on a dead remote ask once in the window, and a remote that came back is asked after it", async (t) => {
+test("no word of the cache on a fetch: stale too", async (t) => {
   const w = world(t);
-  const remote = extRemote(w, 1);
-  remote.down();
-  run(w.clone, "branch", "k0", "origin/main");
-  for (let i = 0; i < 6; i++) run(w.clone, "branch", `k${i + 1}`, "origin/main");
-  const at = Date.now();
+  w.fetches.mode = "none";
+  const a = ready(await w.go({ path: w.path("run"), branch: "feature/auth" }));
+  assert.match(a.stale ?? "", /the cache gave no word on this fetch/);
+});
+
+test("N cuts on a dead remote ask twice in the window, and a remote that came back is asked after it", async (t) => {
+  const w = world(t);
+  w.fetches.mode = "stale";
+  for (let i = 0; i < 6; i++) run(w.clone, "branch", `k${i}`, "origin/main");
   await Promise.all(Array.from({ length: 6 }, (_, i) => w.go({ path: w.path(`k${i}`), branch: `k${i}` })));
-  const took = Date.now() - at;
-  assert.equal(remote.asks(), 2, "one fetch and one more, under the lock, for all six");
-  // Each ask waits 1 s: six asks in a row would take 6 s. Six cuts on a loaded host take some
-  // seconds of their own, so the bound is generous; the count of asks above is the claim.
-  assert.ok(took < 15_000, `${took} ms`);
+  assert.equal(w.fetches.reads, 4, "one fetch and one more, each read before and after, under the lock, for all six");
   const short = { ...w.paths, staleWindowMs: 0 };
-  remote.up();
+  w.fetches.mode = "fresh";
   const a = ready(await cut({ id: "after", path: w.path("after"), branch: "after", base: "main" }, short));
   assert.equal(a.stale, undefined);
   assert.equal(a.found, "none");
-  assert.equal(remote.asks(), 3);
+  assert.equal(w.fetches.reads, 6);
 });
 
 for (const [what, text] of [
@@ -1061,23 +1068,21 @@ for (const [what, text] of [
 
 test("a slow cache: the second ask lands, and a new name is `none`, not refused", async (t) => {
   const w = world(t);
-  const remote = extRemote(w);
-  remote.down();
-  setTimeout(() => remote.up(), 0);
-  // The first ask warns while `down` stands; the program reads it at its start, so turn it off after.
-  const flip = join(w.dir, "flip");
-  writeFileSync(flip, "");
-  const program = (await import("node:fs")).readFileSync(join(w.dir, "fake-upload-pack"), "utf8");
-  writeFileSync(
-    join(w.dir, "fake-upload-pack"),
-    program.replace(
-      "fi\nunset GIT_DIR",
-      `fi\nif [ -e ${flip} ]; then rm ${flip}; echo "warning: jr2: remote fetch failed (timed out waiting for the node cache); serving the cache as of now" >&2; fi\nunset GIT_DIR`,
-    ),
-  );
-  const a = ready(await w.go({ path: w.path("run"), branch: "brand-new" }));
+  // The first ask's word is stale; the second ask's is fresh.
+  w.fetches.mode = "stale";
+  const read = w.fetches.read;
+  const paths: CutPaths = {
+    ...w.paths,
+    fetches: async () => {
+      const r = await read();
+      if (w.fetches.reads >= 2) w.fetches.mode = "fresh";
+      return r;
+    },
+  };
+  const a = ready(await cut({ id: "e1", path: w.path("run"), branch: "brand-new", base: "main" }, paths));
   assert.equal(a.found, "none");
   assert.equal(a.stale, undefined);
+  assert.equal(w.fetches.reads, 4);
 });
 
 test("a lock race is not a dead remote: a cut retries beside an Agent's fetches, on a moving remote", async (t) => {
@@ -1103,23 +1108,13 @@ test("a lock race is not a dead remote: a cut retries beside an Agent's fetches,
   assert.equal(failed, 0);
 });
 
-// --- Serialized, across real processes ---------------------------------------------------------------
+// --- Serialized ---------------------------------------------------------------
 
-test("eight cuts at once, as eight processes: serialized, and all whole", async (t) => {
+test("eight cuts at once: serialized, and all whole", async (t) => {
   const w = world(t);
-  const cutProgram = fileURLToPath(new URL("../src/cut.ts", import.meta.url));
-  const one = (i: number) =>
-    new Promise<CutAnswer>((resolve) => {
-      const req = JSON.stringify({ id: `p${i}`, path: w.path(`p${i}`), branch: `crew/${i}`, base: "main" });
-      const p = spawn(process.execPath, [cutProgram, req], {
-        env: { ...process.env, JR2_CUT_WORK: w.workRoot, JR2_CUT_LOCK: JSON.stringify(LOCK), ...w.lfs.env },
-        stdio: ["ignore", "pipe", "inherit"],
-      });
-      let out = "";
-      p.stdout.on("data", (d) => (out += String(d)));
-      p.on("close", () => resolve(JSON.parse(out.trim()) as CutAnswer));
-    });
-  const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => one(i)));
+  const answers = await Promise.all(
+    Array.from({ length: 8 }, (_, i) => w.go({ id: `p${i}`, path: w.path(`p${i}`), branch: `crew/${i}` })),
+  );
   for (const a of answers) assert.ok(existsSync(join(ready(a).path, "a.txt")));
 });
 
@@ -1148,67 +1143,263 @@ test("commits in two Worktrees at once: each lands, and a merge needs no fetch",
   assert.ok(existsSync(join(c.path, "a2.txt")) && existsSync(join(c.path, "b2.txt")));
 });
 
-test("the lock program's flock frees when the cut dies", () => {
-  const dir = mkdtempSync(join(tmpdir(), "lock-"));
-  const file = join(dir, "l");
-  writeFileSync(file, "");
-  const r = spawnSync("sh", ["-c", `flock -x 0 < ${file}; flock -n -x 0 < ${file}; echo $?`], { encoding: "utf8" });
-  assert.equal(r.stdout.trim(), "0");
-  rmSync(dir, { recursive: true, force: true });
-});
-
 // --- Git LFS (ADR-0075) --------------------------------------------------------------------------------
 
-test("a cut asks jr2-lfs for its commit's large files from the clone, and sends no base: the Orchestrator names it", async (t) => {
-  const w = world(t);
-  const a = ready(await w.go({ path: w.path("run"), branch: "feature/auth" }));
-  assert.deepEqual(w.lfs.calls(), [`fetch -- ${a.head}`]);
-  const d = ready(await w.go({ path: w.path("d"), detach: a.head }));
-  assert.equal(w.lfs.calls().length, 2);
-  assert.equal(w.lfs.calls()[1], `fetch -- ${d.head}`);
-});
+/** A Git LFS pointer of `data`. */
+function pointerOf(data: Buffer): string {
+  const oid = createHash("sha256").update(data).digest("hex");
+  return `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${data.length}\n`;
+}
 
-test("a large file that cannot be had: `refused`, naming each file, and the cut changes nothing", async (t) => {
-  const w = world(t);
-  const missing = Array.from({ length: 7 }, (_, i) => ({
-    path: `assets/f${i}.bin`,
-    oid: `${i}`.repeat(64),
-    reason: "batch response: Object does not exist on the server",
-  }));
-  w.lfs.answer(`${JSON.stringify({ pointers: 7, asked: 7, missing })}\n`);
-  const same = unchanged(w.clone);
-  const reason = refusal(await w.go({ path: w.path("run"), branch: "feature/auth" }));
-  assert.match(
-    reason,
-    /^the node cache cannot get 7 large files of [0-9a-f]{40}: assets\/f0\.bin \(000000000000\): batch/,
-  );
-  assert.match(reason, /assets\/f4\.bin/);
-  assert.doesNotMatch(reason, /assets\/f5\.bin/, "a bounded list");
-  assert.match(reason, /and 2 more$/);
-  same();
-  assert.equal(existsSync(w.path("run")), false);
-  assert.equal(existsSync(join(w.clone, ".git", "jr2-cuts", "run.json")), false, "no record");
-  // jr2-lfs fails: `refused`, with its words.
-  w.lfs.answer("");
-  assert.match(refusal(await w.go({ path: w.path("run"), branch: "feature/auth" })), /jr2-lfs printed no result/);
-  same();
-});
+/** A branch `media` on the remote with `n` LFS files `assets/f<i>.bin`, and their content. */
+function media(w: ReturnType<typeof world>, n: number): Buffer[] {
+  const data = Array.from({ length: n }, (_, i) => Buffer.from(`the large file ${i}\n`.repeat(20)));
+  run(w.seed, "switch", "-qc", "media", "main");
+  mkdirSync(join(w.seed, "assets"), { recursive: true });
+  writeFileSync(join(w.seed, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+  data.forEach((d, i) => writeFileSync(join(w.seed, "assets", `f${i}.bin`), pointerOf(d)));
+  run(w.seed, "add", ".");
+  run(w.seed, "commit", "-qm", "media");
+  run(w.seed, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "media");
+  run(w.seed, "switch", "-q", "main");
+  return data;
+}
 
-test("a re-cut that checks out again asks again: a detached re-cut, and a folder an Agent removed", async (t) => {
-  const w = world(t);
-  const a = ready(await w.go({ path: w.path("run"), branch: "feature/auth" }));
-  const sha = run(w.clone, "rev-parse", "main");
-  ready(await w.go({ path: w.path("d"), detach: sha }));
-  const before = w.lfs.calls().length;
-  ready(await w.go({ path: w.path("d"), detach: sha }));
-  assert.equal(w.lfs.calls().length, before + 1, "a detached re-cut forces a checkout");
-  rmSync(a.path, { recursive: true, force: true });
-  w.lfs.answer(
-    `${JSON.stringify({ pointers: 1, asked: 1, missing: [{ path: "x.bin", oid: "a".repeat(64), reason: "gone" }] })}\n`,
-  );
-  assert.match(refusal(await w.go({ path: w.path("run"), branch: "feature/auth" })), /x\.bin \(aaaaaaaaaaaa\): gone/);
-  assert.equal(existsSync(a.path), false);
-});
+test(
+  "a cut asks git-lfs for its commit's large files only when the store lacks them, and a commit with none makes no ask (ADR-0075)",
+  { skip: HOST_GIT_LFS === "" && "no git-lfs on this host" },
+  async (t) => {
+    const w = world(t);
+    ready(await w.go({ path: w.path("plain"), branch: "feature/auth" }));
+    assert.deepEqual(w.lfs.calls(), [], "no LFS file: no ask");
+    const [data] = media(w, 1);
+    w.lfs.give(data!);
+    const a = ready(await w.go({ path: w.path("run"), branch: "media" }));
+    assert.deepEqual(w.lfs.calls(), [`fetch origin ${a.head}`]);
+    assert.deepEqual(
+      w.lfs.pins(),
+      {
+        "safe.directory": "*",
+        "core.commitGraph": "false",
+        "core.multiPackIndex": "false",
+        "core.attributesFile": "/dev/null",
+      },
+      "the ask reads no commit-graph, no multi-pack-index and no attributes file of the cut's HOME",
+    );
+    assert.equal(
+      readFileSync(join(a.path, "assets", "f0.bin"), "utf8"),
+      data!.toString(),
+      "the content, not the pointer",
+    );
+    // A detached cut of the same commit: the store holds the object, so no ask.
+    ready(await w.go({ path: w.path("d"), detach: a.head }));
+    assert.equal(w.lfs.calls().length, 1);
+    // The object goes from the store: a detached re-cut checks out again, so it asks again.
+    rmSync(join(w.clone, ".git", "lfs", "objects"), { recursive: true });
+    ready(await w.go({ path: w.path("d"), detach: a.head }));
+    assert.equal(w.lfs.calls().length, 2, "a detached re-cut forces a checkout");
+  },
+);
+
+test(
+  "a large file that cannot be had: `refused`, naming each file, and the cut changes nothing",
+  { skip: HOST_GIT_LFS === "" && "no git-lfs on this host" },
+  async (t) => {
+    const w = world(t);
+    media(w, 7);
+    run(w.clone, "fetch", "-q", "origin");
+    const same = unchanged(w.clone);
+    const reason = refusal(await w.go({ path: w.path("run"), branch: "media" }));
+    assert.match(
+      reason,
+      /^the cache cannot get \(git-lfs got no object\) 7 large files of [0-9a-f]{40}: assets\/f0\.bin \(/,
+    );
+    assert.match(reason, /assets\/f4\.bin/);
+    assert.doesNotMatch(reason, /assets\/f5\.bin/, "a bounded list");
+    assert.match(reason, /and 2 more$/);
+    same();
+    assert.equal(existsSync(w.path("run")), false);
+    assert.equal(existsSync(join(w.clone, ".git", "jr2-cuts", "run.json")), false, "no record");
+    // A detached cut of it is refused the same way.
+    assert.match(refusal(await w.go({ path: w.path("d"), detach: run(w.seed, "rev-parse", "media") })), /f0\.bin/);
+    assert.equal(existsSync(w.path("d")), false);
+  },
+);
+
+const lfsSkip = HOST_GIT_LFS === "" && "no git-lfs on this host";
+
+test(
+  "a cut whose large files do not come in its timeout is refused, naming the file, before the Effect's timeout (ADR-0075)",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const [data] = media(w, 1);
+    w.lfs.give(data!);
+    w.lfs.hang();
+    run(w.clone, "fetch", "-q", "origin");
+    const same = unchanged(w.clone);
+    // Three seconds for the ask: the rest of the timeout is the cut's margin. The ask's budget is what
+    // is left after the cut's git steps before it, and a loaded host can make those take some seconds.
+    const started = Date.now();
+    const reason = refusal(await w.go({ path: w.path("run"), branch: "media", timeoutMs: CUT_LFS_MARGIN_MS + 3_000 }));
+    assert.ok(Date.now() - started < 20_000, "the ask ended with its budget, before the Effect's timeout");
+    assert.match(
+      reason,
+      /^the cache cannot get \(.*git-lfs did not end within \d+ ms, and was killed\) the large file of [0-9a-f]{40}: assets\/f0\.bin \(/,
+      "the ask went with a budget, and the refusal names the file",
+    );
+    assert.equal(w.lfs.calls().length, 1, "the cut asked one time");
+    assert.equal(existsSync(w.path("run")), false, "nothing is made");
+    same();
+  },
+);
+
+test(
+  "a stale word with every large file held: `ready` with `stale`, and no ask (ADR-0053, ADR-0075)",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const [data] = media(w, 1);
+    w.lfs.give(data!);
+    // The objects come into the clone's store first, by a detached cut of the commit.
+    ready(await w.go({ path: w.path("first"), detach: run(w.seed, "rev-parse", "media") }));
+    assert.equal(w.lfs.calls().length, 1);
+    w.fetches.mode = "stale";
+    const a = ready(await w.go({ path: w.path("again"), branch: "media" }));
+    assert.equal(a.found, "remote");
+    assert.match(a.stale ?? "", /Could not resolve host/);
+    assert.equal(w.lfs.calls().length, 1, "every object was held: no ask");
+    assert.equal(readFileSync(join(a.path, "assets", "f0.bin"), "utf8"), data!.toString());
+  },
+);
+
+test(
+  "a large file that went from the store after the cut's ask makes the cut refused, naming the file, with no second ask",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const [data] = media(w, 1);
+    // The cache gives the object, and it goes from the store after the ask, before the checkout.
+    w.lfs.give(data!);
+    w.lfs.drop();
+    const reason = refusal(await w.go({ path: w.path("f"), branch: "media" }));
+    assert.match(reason, /^the checkout of [0-9a-f]{40} cannot get the large file assets\/f0\.bin$/, reason);
+    assert.equal(existsSync(w.path("f")), false, "nothing is made");
+    assert.equal(w.lfs.calls().length, 1, "the checkout asked for nothing");
+  },
+);
+
+test(
+  "the Agent's config chooses no program of the cut's checkout: no filter, no transfer agent, no LFS url (ADR-0053)",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const [data] = media(w, 1);
+    w.lfs.give(data!);
+    const marker = join(w.dir, "ran");
+    const evil = join(w.dir, "evil.sh");
+    writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+    const included = join(w.dir, "included");
+    writeFileSync(included, `[filter "lfs"]\n\tprocess = ${evil}\n`);
+    for (const [k, v] of [
+      ["filter.lfs.process", evil],
+      ["filter.lfs.smudge", evil],
+      ["lfs.url", "https://evil.test/lfs"],
+      ["lfs.standalonetransferagent", "evil"],
+      ["lfs.https://jr2-cut.invalid/lfs.standalonetransferagent", "evil"],
+      ["lfs.customtransfer.evil.path", evil],
+      ["include.path", included],
+    ]) {
+      run(w.clone, "config", "--add", k!, v!);
+    }
+    const a = ready(await w.go({ path: w.path("f"), branch: "media" }));
+    assert.equal(readFileSync(join(a.path, "assets", "f0.bin"), "utf8"), data!.toString());
+    assert.equal(existsSync(marker), false, existsSync(marker) ? readFileSync(marker, "utf8") : "");
+  },
+);
+
+/**
+ * The parent's work: a branch on `main` in the seed with a new LFS file `new.bin`, which the cache
+ * cannot give unless a test gives it. `land` writes the bundle of the branch and the given objects
+ * to the folder of the Effect id, as the land does (ADR-0080).
+ */
+function handed(w: ReturnType<typeof world>) {
+  const bytes = Buffer.from("the parent's large file\n".repeat(20));
+  const oid = createHash("sha256").update(bytes).digest("hex");
+  run(w.seed, "switch", "-qc", "hand", "main");
+  writeFileSync(join(w.seed, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+  writeFileSync(join(w.seed, "new.bin"), pointerOf(bytes));
+  run(w.seed, "add", ".");
+  run(w.seed, "commit", "-qm", "the parent's work");
+  run(w.seed, "switch", "-q", "main");
+  const head = run(w.seed, "rev-parse", "hand");
+  const file = join(w.dir, "hand.bundle");
+  run(w.seed, "update-ref", "refs/heads/handoff", head);
+  run(w.seed, "bundle", "create", "-q", file, "refs/heads/handoff", "--not", "main");
+  const land = (id: string, objects: Record<string, Buffer>) => {
+    const folder = landedFolder(w.workRoot, id);
+    mkdirSync(join(folder, "lfs"), { recursive: true });
+    writeFileSync(join(folder, "bundle"), readFileSync(file));
+    for (const [o, b] of Object.entries(objects)) writeFileSync(join(folder, "lfs", o), b);
+  };
+  const go = (id: string) => w.go({ id, path: w.path("final"), branch: "hand", handoff: head });
+  const store = (o: string) => join(w.clone, ".git", "lfs", "objects", o.slice(0, 2), o.slice(2, 4), o);
+  return { head, oid, bytes, land, go, store };
+}
+
+test(
+  "a Git LFS object that came with a Handoff lands when its sha256 is its oid, and the file checks out (ADR-0080)",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const h = handed(w);
+    h.land("h1", { [h.oid]: h.bytes });
+    const a = ready(await h.go("h1"));
+    assert.equal(a.found, "handoff");
+    assert.equal(readFileSync(join(a.path, "new.bin"), "utf8"), h.bytes.toString(), "the content, not the pointer");
+    assert.equal(readFileSync(h.store(h.oid), "utf8"), h.bytes.toString());
+    assert.deepEqual(w.lfs.calls(), [], "the object came with the Handoff: no ask");
+  },
+);
+
+test(
+  "a planted Git LFS object of the right size and other bytes does not land: the cut asks the cache, and is refused when it cannot give it (ADR-0080)",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const h = handed(w);
+    const same = Buffer.from(h.bytes.toString().replace("parent", "pirate"));
+    assert.equal(same.length, h.bytes.length, "the same size: git-lfs alone would take it");
+    h.land("h1", { [h.oid]: same });
+    assert.match(refusal(await h.go("h1")), /new\.bin/, "no store holds the object: the cut names the file");
+    assert.equal(existsSync(h.store(h.oid)), false, "the planted bytes are not in the clone's store");
+    assert.equal(existsSync(w.path("final")), false);
+    // The cache gives the real object: the cut takes it, and not the planted bytes.
+    h.land("h2", { [h.oid]: same });
+    w.lfs.give(h.bytes);
+    const a = ready(await h.go("h2"));
+    assert.equal(
+      readFileSync(join(a.path, "new.bin"), "utf8"),
+      h.bytes.toString(),
+      "the cache's bytes, not the planted",
+    );
+  },
+);
+
+test(
+  "a Git LFS object that no pointer of the handed-off commits names does not land (ADR-0080)",
+  { skip: lfsSkip },
+  async (t) => {
+    const w = world(t);
+    const h = handed(w);
+    const stray = Buffer.from("an object that no pointer names\n");
+    const strayOid = createHash("sha256").update(stray).digest("hex");
+    h.land("h1", { [h.oid]: h.bytes, [strayOid]: stray });
+    ready(await h.go("h1"));
+    assert.equal(existsSync(h.store(h.oid)), true);
+    assert.equal(existsSync(h.store(strayOid)), false);
+  },
+);
 
 test("a filter that the clone's config includes is off too", async (t) => {
   const w = world(t);
@@ -1342,8 +1533,7 @@ test('a cut at a Handoff with `expect: "new"` refuses a name that the clone lack
   // Without it, the cut makes a name that the remote may hold, and the push of that branch reaches it.
   const w = world(t);
   const head = run(w.clone, "rev-parse", "origin/main");
-  const remote = extRemote(w);
-  remote.down();
+  w.fetches.mode = "stale";
   const same = unchanged(w.clone);
   const r = refusal(await w.go({ path: w.path("final"), branch: "fresh", handoff: head, expect: "new" }));
   assert.match(r, /^fresh is not in this clone, and the remote did not answer, so it may exist there: /);
@@ -1397,22 +1587,18 @@ test("a cut at a Handoff refuses an Agent's own folder, a held branch, and a mal
   assert.match(refusal(await w.go({ path: w.path("x"), branch: "r", handoff: head.slice(0, 12) })), /a full commit id/);
 });
 
-test("the cut's env keeps SSL_CERT_FILE beside an HTTPS JR2_CUSTODIAN_URL, so jr2-lfs and jr2-upload-pack trust the pod's CA (ADR-0084)", () => {
-  const paths = { workRoot: "/work", lock: [], gitLfs: "git-lfs", jr2Lfs: "jr2-lfs" };
-  const https = cutEnv(paths, "/h", {
-    JR2_CUSTODIAN_URL: "https://custodian.jr2.internal",
+test("the cut's env keeps the Sandbox's trust bundle, by absolute path alone, and no other variable of it (ADR-0059)", () => {
+  const paths: CutPaths = { workRoot: "/work", gitLfs: "/opt/jr2/bin/git-lfs", fetches: async () => [] };
+  const env = cutEnv(paths, "/h", {
+    GIT_SSL_CAINFO: "/etc/jr2/ca/bundle.crt",
     SSL_CERT_FILE: "/etc/jr2/ca/bundle.crt",
     NODE_EXTRA_CA_CERTS: "/etc/jr2/ca/extra.crt",
+    JR2_PROXY_LOOPBACK: "http://127.0.0.1:9080",
   });
-  assert.equal(https.JR2_CUSTODIAN_URL, "https://custodian.jr2.internal");
-  assert.equal(https.SSL_CERT_FILE, "/etc/jr2/ca/bundle.crt");
-  assert.equal(https.NODE_EXTRA_CA_CERTS, undefined, "only the trust variable that Go reads is kept");
-  const plain = cutEnv(paths, "/h", {
-    JR2_CUSTODIAN_URL: "http://custodian.jr2.internal",
-    SSL_CERT_FILE: "/etc/jr2/ca/bundle.crt",
-  });
-  assert.equal(plain.SSL_CERT_FILE, undefined, "a plain URL needs no trust");
-  const none = cutEnv(paths, "/h", { SSL_CERT_FILE: "/etc/jr2/ca/bundle.crt" });
-  assert.equal(none.JR2_CUSTODIAN_URL, undefined);
-  assert.equal(none.SSL_CERT_FILE, undefined);
+  assert.equal(env.GIT_SSL_CAINFO, "/etc/jr2/ca/bundle.crt");
+  assert.equal(env.SSL_CERT_FILE, "/etc/jr2/ca/bundle.crt");
+  assert.equal(env.NODE_EXTRA_CA_CERTS, undefined);
+  assert.equal(env.JR2_PROXY_LOOPBACK, undefined);
+  const relative = cutEnv(paths, "/h", { GIT_SSL_CAINFO: "bundle.crt" });
+  assert.equal(relative.GIT_SSL_CAINFO, undefined, "a relative path names a file of the cut's folder");
 });

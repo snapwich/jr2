@@ -36,43 +36,46 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   and it hung only on the machine that had one.) Nothing is shared across scenarios, so the suite is safe under
   `cucumber-js --parallel`.
 - **An opt-in `@kind` tier for the data plane** (added once the `workspace()` slice landed — ADR-0012). Workspaces are
-  always real Sandboxes, so the only way to test them is against a real cluster: the `@kind` scenarios drive the Sandbox
-  CR of agent-sandbox, a pod, the node's read-only Repo cache, an in-pod git worktree, and the Harness endpoint — faking
-  only the LLM. (Originally the Sandbox ran a **dev Harness image**, a wire-compatible stub in a container with `git`;
-  [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md) retired it. The pod runs the STOCK Harness now — real pi, the
-  real Menu through the Custodian, real Working tools — and the substitution moved to the provider: a scripted
-  OpenAI-compatible endpoint the World serves from the host. Which is what makes this tier a second pi canary.) They are
-  tagged `@kind` and **excluded from the default profile**, so the everyday suite needs no docker. Bring-up is the
-  product's own path (ADR-0019): one shared kind cluster with no image in it and nothing on its nodes, made from the
-  kind config file that jr2 ships, then **`jr2 up` per scenario into a fresh namespace** — which since ADR-0038 builds
-  and loads every image it deploys, so no image is pre-loaded by hand, and which installs the Fence's prerequisites,
-  jr2's admission policies, Multus and the DaemonSet that loads the rule table and puts the CNI plugins on each node
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and Kata with jr2's handler on each node that
-  has KVM ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), so no recipe
-  prepares the nodes. **The tier runs on Kata, so it needs KVM on the host**: each Sandbox of the tier runs on a kernel
-  of its own, as on a cluster whose nodes have KVM. The scenarios whose claim needs a kernel of its own are also tagged
-  `@kvm`. The case where the Sandbox runs on the node's kernel runs as its own profile, on a kind cluster whose nodes
-  have no KVM, with the scenarios of that case tagged `@nokvm`, so a run on a host with no KVM never stands in for a run
-  on Kata. The kind config that jr2 ships sets the cgroupfs driver on the node, so the tier does not run Kata's path for
-  the systemd cgroup driver; a cluster whose nodes use the systemd driver runs that path, and no tier of this ADR does.
-  Namespace-as-identity makes the scenario the isolation unit here too, so nothing is instance-bound to the cluster.
-  **The host address behind the provider's name is discovered, not assumed.** The scripted provider runs host-side. A
-  Harness pod reaches it through the Custodian, by a name or by an exact address with a port that the Egress list
-  permits ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and the Custodian dials it. So the tier
-  needs the one address that routes from the cluster back to this process — and it is not the same on every machine. On
-  Linux the daemon IS the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker
-  Desktop) that gateway is the VM: measured on colima, `172.18.0.1` reaches nothing while `host.docker.internal`,
-  `host.lima.internal` and `192.168.5.2` all answer — and on Linux those names mean nothing. So the candidates are
-  ordered by platform and the winner is VERIFIED, by `curl`ing the provider that is already listening from inside a kind
-  node (a pod's egress routes through it), for the price of one `docker exec` memoized per worker process. Taking the
-  bridge network's first IPAM entry is what broke: docker lists the IPv6 subnet first on some hosts and it carries no
-  gateway at all, so the tier now reads every entry that HAS one, IPv4 first. Failing to find any address is one error
-  naming every candidate tried, not an assertion in each scenario's `Before` hook. Measured: **22/22 on macOS/colima,
-  ~3m20 warm at degree 4** against the ~1m35 Linux figure below — the VM is slower, not different. **The tier runs
-  parallel, and three properties are what make that safe.** Scenario isolation (own namespace, own scripted model port);
-  no shared mutable image name between concurrent converges of one checkout — a Sandbox Image builds straight to its
-  content tag, with no intermediate, because the Harness arrives by volume at pod time
-  ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)) — while
+  always real Sandboxes, so the only way to test them is against a real cluster: the `@kind` scenarios drive the
+  Workspace object, the pair of pods that the operator makes from it
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)), the
+  Instance's Repo cache, an in-pod git worktree, and the Harness endpoint — faking only the LLM. The Custodian runs the
+  STOCK Harness — real pi, the real Menu, real Working tools through the guest agent — and the substitution is the
+  provider: a scripted OpenAI-compatible endpoint the World serves from the host
+  ([ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)). That makes this tier a second pi canary. They are tagged
+  `@kind` and **excluded from the default profile**, so the everyday suite needs no docker. Bring-up is the product's
+  own path (ADR-0019): one shared kind cluster with no image in it, made from the kind config file that jr2 ships; then
+  `jr2 cluster init` one time, which installs Kata with jr2's handler on each node that has KVM
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); then **`jr2 up` per
+  scenario into a fresh namespace** — which builds and loads every image it deploys, so no image is pre-loaded by hand,
+  and which applies the operator, agent-sandbox, jr2's admission policies and the namespace's Fence
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and changes no node. The cluster's CNI is Cilium
+  at a pinned version, which the tier's recipe installs: the kind config turns kind's own CNI off, because kindnet does
+  not hold the Fence from a pod's first packet and `jr2 up` refuses it (ADR-0084). **The tier runs in the VM case, so it
+  needs KVM on the host**: each Sandbox of the tier runs on a kernel of its own, as on a cluster whose nodes have KVM
+  and Kata. The scenarios whose claim needs a kernel of its own are also tagged `@kvm`. The node's-kernel case runs as
+  its own profile, on a kind cluster of its own with no `jr2 cluster init` (`@nokvm`), so a run in one case never stands
+  in for a run in the other. The kind config that jr2 ships sets the cgroupfs driver on the node, so the tier does not
+  run Kata's path for the systemd cgroup driver; a cluster whose nodes use the systemd driver runs that path, and no
+  tier of this ADR does. Namespace-as-identity makes the scenario the isolation unit here too, so nothing is
+  instance-bound to the cluster. **The host address behind the provider's name is discovered, not assumed.** The
+  scripted provider runs host-side. A Harness reaches it through the `proxy` of its Custodian, which dials it, and the
+  dial guard permits its private address because the Instance's config names the provider by that exact name or address
+  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the tier needs the one address
+  that routes from the cluster back to this process — and it is not the same on every machine. On Linux the daemon IS
+  the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker Desktop) that gateway
+  is the VM: measured on colima, `172.18.0.1` reaches nothing while `host.docker.internal`, `host.lima.internal` and
+  `192.168.5.2` all answer — and on Linux those names mean nothing. So the candidates are ordered by platform and the
+  winner is VERIFIED, by `curl`ing the provider that is already listening from inside a kind node (a pod's egress routes
+  through it), for the price of one `docker exec` memoized per worker process. Taking the bridge network's first IPAM
+  entry is what broke: docker lists the IPv6 subnet first on some hosts and it carries no gateway at all, so the tier
+  now reads every entry that HAS one, IPv4 first. Failing to find any address is one error naming every candidate tried,
+  not an assertion in each scenario's `Before` hook. Measured: **22/22 on macOS/colima, ~3m20 warm at degree 4** against
+  the ~1m35 Linux figure below — the VM is slower, not different. **The tier runs parallel, and three properties are
+  what make that safe.** Scenario isolation (own namespace, own scripted model port); no shared mutable image name
+  between concurrent converges of one checkout — a Sandbox Image builds straight to its content tag, with no
+  intermediate, because the Harness arrives by volume at pod time
+  ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)) — while
   [ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md) makes a warm scenario's converge build nothing
   (~13s fresh-namespace converge, every build disk-skipped); and connection retries at the seats that dial a path before
   anything else ever has — [ADR-0042](0042-ready-is-not-routable-an-admission-retries-its-connection.md) has the
@@ -112,30 +115,26 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   can report a turn settled `ended` or `aborted` without ever having had a turn to settle. That is the right fixture for
   testing jr2, and it is blind by construction to what the real runtime keeps, drops, or sends onward. Those claims are
   covered by the conformance suite in `packages/harness/test/`, driven through the real turn loop — pi at the exact pin,
-  the Menu over a real socket to the Custodian's address, a **scripted provider** — so a turn's shape (where it stalls,
-  what it half-emits) is chosen by the test rather than by a model. The witness is the message array the provider
-  receives on the _next_ turn, which is the only place these claims are visible. Not a separate tier: it runs as part of
-  `pnpm -r test` (no docker, no cluster), and it is the canary for pi bumps — **run it before bumping the pin**. (A
-  predecessor tier that ran the retired foreign harness runtime at its pin dissolved into this suite — ADR-0027.)
-- **The Custodian suite, opt-in, against the real engine**
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The Custodian's claims — the swap on
-  the wire, the strip, the refusals, the dial guard, TLS verification upstream, SSE timing, abort, and a real SDK
-  through the Custodian — are Envoy's behaviour under jr2's configuration, so only the pinned Envoy image can prove
-  them. `just custodian-test` runs `node --test` (`packages/cli/test/custodian.docker.ts`, `custodian-rules.docker.ts`
-  and `custodian-control.docker.ts`) against it under docker, with local HTTPS upstreams under their own CA (ADR-0059
-  says how the suite stands in for the uplink); about two and a half minutes. Opt-in for the `@kind` reason — it needs
-  docker — and NOT part of `pnpm -r test`. What the default gate keeps is the rendering: `custodian-rules.test.ts` and
-  `custodian.test.ts` pin what jr2 writes for the Custodian, socket-free, and `custodian-control.test.ts` runs the
-  Custodian's control process against a fake API and a fake Envoy admin. `custodian-resolver.test.ts` asks the
-  Custodian's resolver at the packet level, and on the loopback with Node's own stub resolver: the resolver is jr2's
-  code, not Envoy's, so no pinned image is needed. The `@kind` tier then proves the Custodian in a real cluster, for a
-  Sandbox and for the Instance Harness, each behind its Fence, against a model provider that refuses any request without
-  the key.
+  the Working tools through a real guest agent, the Menu over a real socket, a **scripted provider** — so a turn's shape
+  (where it stalls, what it half-emits) is chosen by the test rather than by a model. The witness is the message array
+  the provider receives on the _next_ turn, which is the only place these claims are visible. Not a separate tier: it
+  runs as part of `pnpm -r test` (no docker, no cluster), and it is the canary for pi bumps — **run it before bumping
+  the pin**. (A predecessor tier that ran the retired foreign harness runtime at its pin dissolved into this suite —
+  ADR-0027.)
+- **The Go tests of `proxy`, a gate of their own**
+  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). `proxy` is jr2's own Go program on
+  Go's standard library, so its claims — the swap on the wire, the strip, the refusals, the dial guard, TLS verification
+  upstream, SSE timing, abort, the resolver's answers, and a real SDK through it — are jr2's code, and the Go tests of
+  the kit prove them: they run the program against local HTTPS upstreams under their own CA, on the loopback, with no
+  docker and no cluster. They are not part of `pnpm -r test`, which is the TypeScript gate: each Go program of the kit
+  (the operator, `proxy`, the Effector, the guest agent) has its own recipe and its own CI job (ADR-0068, ADR-0076). The
+  `@kind` tier then proves a Custodian in a real cluster, for a Sandbox behind its Fence and for the Instance Custodian,
+  against a model provider that refuses any request without the key.
 - **An opt-in `@model` tier, against a real model**
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). Every tier above
   fakes the model, so none can see a change in what a model DOES with what jr2 shows it — and ADR-0029/0062 measured
   that such changes are large. This tier is `@kind` with the last fake removed: the same cluster and bring-up, `jr2 up`
-  per scenario into a fresh namespace, and behind the Custodian a real endpoint named by a profile
+  per scenario into a fresh namespace, and behind each `proxy` a real endpoint named by a profile
   (`features/model-endpoints/<name>.json`, selected by `JR2_MODEL_ENDPOINT`). Its scenarios are CLAIMS — an ADR's
   measured claim as N trials with a floor, scored into `features/.tmp/model-scorecard.json` against a committed baseline
   — and THE RUN, one workflow from a failing test to a commit verified in the pod. It runs the endpoint profile's

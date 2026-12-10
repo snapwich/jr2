@@ -112,7 +112,7 @@ export { open } from "./open.ts";
  * ```
  *
  * @see docs/concepts/workspaces.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 // What a Repo Slot resolves to (GLOSSARY.md "Binding").
 export type Binding = {
@@ -175,7 +175,7 @@ export type Binding = {
  * @see docs/concepts/workspaces.md
  * @see docs/guides/bind-open-parts.md
  * @see docs/guides/give-the-cluster-git-credentials.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 export type RepoSlot<TInput = unknown> =
   | typeof open
@@ -270,7 +270,7 @@ export type SandboxParts = {
   secrets?: string[];
   /** The Egress list the `workspace()` states (ADR-0084), as written. Absent → the Instance's. */
   egress?: EgressEntry[];
-  /** The Sandbox Effector's image (ADR-0068). Absent → the Sandbox Image. */
+  /** The image of the Workspace's Command pods (ADR-0068). Absent → the Sandbox Image. */
   effector?: { image: string };
   /** How far up an Agent's context files are read (ADR-0062). Absent → `"worktree"`. */
   projectContext?: "worktree" | "workspace";
@@ -554,24 +554,25 @@ export type CarriedSize = {
   resources?: Size;
   /** The User Container's split, as stated; absent when it states none. */
   user?: Size;
-  /** True when the `workspace()` has a User Container (ADR-0005): with rootful Docker access, `jr2 up`
-   * names it in its warning, because a person's session there can hold that person's credentials. */
+  /** True when the `workspace()` has a User Container (ADR-0005): with Docker access, `jr2 up` warns
+   * of it, because a person's session there can hold that person's credentials. */
   userContainer?: true;
-  /** Its Docker access (ADR-0085), only when it has one: what `jr2 up` refuses in the node's-kernel
-   * case, warns of when it is rootful, and what makes it apply the admission policy and deliver the
-   * daemon's Kit image. */
-  docker?: "rootless" | "rootful";
+  /** True when it has Docker access (ADR-0085): what `jr2 up` refuses outside the VM case, warns of
+   * with a User Container, and what makes it apply the admission policy and deliver the daemon's Kit
+   * image. */
+  docker?: true;
   /** The Docker daemon's split of the Size, as stated; absent when it states none (ADR-0085). */
   dockerResources?: Size;
-  /** Its Sandbox Image as the `workspace()` names it; absent when it names none (ADR-0037). With
-   * rootless Docker access, `jr2 up` refuses a built image whose `USER` is a uid of the daemon. */
+  /** Its Sandbox Image as the `workspace()` names it; absent when it names none (ADR-0037). */
   image?: string;
   /** Its User Container's image as the `workspace()` names it (ADR-0005); absent with no User
-   * Container. Judged as {@link CarriedSize.image} is. */
+   * Container. */
   userImage?: string;
-  /** Its Sandbox Effector's image as the `workspace()` names it (ADR-0068); absent when it names
-   * none, and the Effector then runs the Sandbox Image. Judged as {@link CarriedSize.image} is. */
-  effectorImage?: string;
+  /** The `workspace()`'s `workGroup`, the pod's `fsGroup` (ADR-0005); absent: the kit's. `jr2 up` writes it into
+   * the converged ConfigMap (ADR-0001). */
+  workGroup?: number;
+  /** The `workspace()`'s `projectContext` (ADR-0062); absent: the Harness's default. */
+  projectContext?: "worktree" | "workspace";
 };
 
 /** One Effect slot a Machine carries (ADR-0067), by its slot key and the `customize()` route to its
@@ -589,7 +590,7 @@ export type CarriedEffect = {
   placement: Placement;
   timeoutMs: number;
 } &
-  /** A command; one whose env names a secret runs in the Sandbox Effector (ADR-0067). */
+  /** A command; one whose env names a secret runs in the Workspace's Effector (ADR-0067). */
   (| {
         kind: "command";
         argv: string[];
@@ -601,7 +602,7 @@ export type CarriedEffect = {
       }
     /** An http Effect (ADR-0068): its method, its fixed target, and the secrets it names — what
      * places each secret, and what its Effector's config allows. `file`: its body is a Worktree
-     * file (ADR-0067), so it runs in its Workspace's Sandbox Effector.
+     * file (ADR-0067), so it runs in its Workspace's Effector.
      * An Open url has no target, and names only the secrets its headers and auth name. */
     | {
         kind: "http";
@@ -611,9 +612,6 @@ export type CarriedEffect = {
         /** The secrets that sit in its url's path alone, never in a header or its auth. The
          * Effector holds each, so they bind no host of the Custodian's (ADR-0068, ADR-0084). */
         urlSecrets?: string[];
-        /** Each secret that rides a header (its auth: `authorization`), by the header's lowercase
-         * name, and the form it rides in: what the Custodian swaps for a Sandbox Effector (ADR-0068). */
-        headerSecrets?: HeaderSecret[];
         idempotent: boolean;
         file?: true;
         open?: Array<"url" | "secret">;
@@ -939,11 +937,12 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
         ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
         ...(user.resources !== undefined ? { user: user.resources } : {}),
         ...(user.image !== undefined ? { userContainer: true as const } : {}),
-        ...(docker !== undefined ? { docker: docker.access } : {}),
+        ...(docker !== undefined ? { docker: true as const } : {}),
         ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
         ...(user.image !== undefined ? { userImage: user.image } : {}),
-        ...(parts.effector?.image !== undefined ? { effectorImage: parts.effector.image } : {}),
+        ...(parts.workGroup !== undefined ? { workGroup: parts.workGroup } : {}),
+        ...(parts.projectContext !== undefined ? { projectContext: parts.projectContext } : {}),
       });
     }
     const body = wrapperBodyOf(machine);
@@ -1050,58 +1049,6 @@ export function placedEffectsOf(root: AnyStateMachine): CarriedEffect[] {
   return effects;
 }
 
-/**
- * One secret in one header of an http Effect, and its form (ADR-0059's swap): `value` (the secret
- * alone), `scheme` (one auth scheme, a space, the secret), `basic` (the password of a `basic` auth
- * whose user is text), or `other` (any other mix of text and secrets, which the Custodian cannot
- * swap: a Sandbox Effector refuses it). `url`: the url's path of the same Effect also names the
- * secret, so a Sandbox Effector must hold its value too, and refuses it (ADR-0068).
- */
-export type HeaderSecret = {
-  secret: string;
-  header: string;
-  form: "value" | "scheme" | "basic" | "other";
-  url?: true;
-};
-
-/** The form a header's parts give a secret in it (`HeaderSecret`). */
-function headerForms(header: string, text: readonly TextPart[]): HeaderSecret[] {
-  const secrets = [...new Set(text.flatMap((p) => ("secret" in p ? [p.secret] : [])))];
-  const one = secrets.length === 1 ? secrets[0]! : undefined;
-  const last = text.at(-1);
-  const lead = text.length === 2 && "text" in text[0]! ? text[0].text : undefined;
-  const form: HeaderSecret["form"] =
-    one === undefined
-      ? "other"
-      : text.length === 1
-        ? "value"
-        : lead !== undefined && last !== undefined && "secret" in last && /^[A-Za-z][A-Za-z0-9._~+/-]* $/.test(lead)
-          ? "scheme"
-          : "other";
-  return secrets.map((secret) => ({ secret, header, form }));
-}
-
-/** Each secret that rides a header of an http Effect, with its form (`CarriedEffect.headerSecrets`). */
-function headerSecretsOf(parts: Extract<EffectParts, { kind: "http" }>): { headerSecrets?: HeaderSecret[] } {
-  const out: HeaderSecret[] = [];
-  for (const [name, text] of Object.entries(parts.headers)) out.push(...headerForms(name.toLowerCase(), text));
-  const auth = parts.auth;
-  if (auth !== undefined) {
-    if ("bearer" in auth) out.push({ secret: auth.bearer.secret, header: "authorization", form: "scheme" });
-    else if ("basic" in auth) {
-      const user = auth.basic.user.flatMap((p) => ("secret" in p ? [p.secret] : []));
-      const password = headerForms("authorization", auth.basic.password);
-      for (const s of user) out.push({ secret: s, header: "authorization", form: "other" });
-      for (const p of password) {
-        out.push({ ...p, form: p.form === "value" && user.length === 0 ? "basic" : "other" });
-      }
-    } else out.push(...headerForms("authorization", auth.text));
-  }
-  if (out.length === 0) return {};
-  const inUrl = new Set(parts.url === open ? [] : parts.url.flatMap((p) => ("secret" in p ? [p.secret] : [])));
-  return { headerSecrets: out.map((h) => (inUrl.has(h.secret) ? { ...h, url: true as const } : h)) };
-}
-
 /** The secrets of an http Effect that sit in its url alone (`CarriedEffect.urlSecrets`), when any. */
 function urlSecretsOf(parts: Extract<EffectParts, { kind: "http" }>): { urlSecrets?: string[] } {
   if (parts.url === open) return {};
@@ -1159,8 +1106,6 @@ export function carriedEffectOf(
       ...(openParts.length ? { open: openParts as Array<"url" | "secret"> } : {}),
       secrets: [...parts.secrets],
       ...urlSecretsOf(parts),
-      // Only a Sandbox Effector needs it: the Custodian holds its header secrets (ADR-0068).
-      ...(parts.file ? headerSecretsOf(parts) : {}),
       idempotent: parts.idempotent,
       timeoutMs: parts.timeoutMs,
       ...(parts.file ? { file: true as const } : {}),
@@ -1252,9 +1197,9 @@ export type WorkspacePod = {
    * that names each and its allowlist: what places each server's secret in this pod, and what the
    * allowlist rule reads. Absent when none names one. */
   mcp?: Array<{ slot: string; path: OpenSlot["path"]; entry: AgentMcpServer }>;
-  /** The Effects placed in this pod's Sandbox Effector (ADR-0068): every `push`, file-body `http` and
+  /** The Effects placed in this Workspace's Effector (ADR-0068): every `push`, file-body `http` and
    * credentialed `command` slot below the `workspace()`, down to the next `workspace()` — read off
-   * their plain data, statically. Empty → the pod gets no Sandbox Effector and no Secret. */
+   * their plain data, statically. Empty → the Workspace's Effector gets no Secret. */
   effects: CarriedEffect[];
   /** The slot of each `worktree()` below the `workspace()`, down to the next `workspace()`. A cut runs
    * in the Harness container, so `effects` does not hold it. Absent when there is none. */
@@ -1264,9 +1209,6 @@ export type WorkspacePod = {
   /** The `workspace()`'s own `image`, as written — its Sandbox Image. Absent → `images/default`,
    * then the stock Harness (ADR-0037). */
   image?: string;
-  /** The `workspace()`'s Docker access (ADR-0085), only when it has one. With `"rootful"`, Workspace
-   * code can read each Stand-in of the pod, so it can spend each secret that the pod holds. */
-  docker?: "rootless" | "rootful";
   /** Each Repo Slot's Binding url as the Machine binds it, by slot, in order; undefined for an open
    * or per-run slot, whose url `jr2 up` cannot read. A push resolves its credential through it. */
   bindings: Record<string, string | undefined>;
@@ -1344,7 +1286,6 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
       const mcp: NonNullable<WorkspacePod["mcp"]> = [];
       modelsIn(machine, models, new Set(), effects, cuts, mcp, path, route);
       const parts = sandboxPartsOf(machine);
-      const docker = dockerSeatOf(parts.docker);
       const bindings: Record<string, string | undefined> = {};
       if (parts.repos !== open) {
         for (const [slot, value] of Object.entries(parts.repos)) {
@@ -1363,7 +1304,6 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
         ...(mcp.length ? { mcp } : {}),
         ...(parts.effector ? { effector: { ...parts.effector } } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
-        ...(docker !== undefined ? { docker: docker.access } : {}),
         bindings,
         ...(parts.repos !== open && Object.keys(parts.repos).length === 0 ? { noSlot: true as const } : {}),
       });

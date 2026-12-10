@@ -3,12 +3,13 @@ Feature: the jr2 workspace verbs and the kept conversation, against real Sandbox
   ADR-0009, ADR-0012, ADR-0021, ADR-0076, ADR-0023. `jr2 workspace ls | shell | forward | rm` read and
   act on the Sandbox CRs over the kube API alone, with no Orchestrator: kube RBAC is the gate. A
   handle is `<run-prefix>/<workspace path>`, from the CR's `jr2.dev/workspace-path` annotation, and
-  the `jr2.dev/workspace` label carries a selector form of that path. `shell` runs in the Agents'
-  Landlock domain, so it never reads the control Stand-in. `rm` removes only a Sandbox that no run
-  holds.
+  the `jr2.dev/workspace` label carries a selector form of that path. `shell` runs the guest agent's
+  own program in the container of the Sandbox Image, which gives the shell the env of an Agent's
+  program. `rm` removes only a Sandbox that no run holds.
 
-  The Harness of each pod sends its conversation to the Orchestrator during the Turn, so
-  `jr2 logs` reads it after the pod is gone, and after a pod that is killed in a Turn.
+  The Harness of each Workspace, in its Custodian, sends its conversation to the Orchestrator
+  during the Turn (ADR-0023), so `jr2 logs` reads it after the Sandbox is gone, and after a
+  Sandbox pod that is killed in a Turn.
 
   Same infrastructure as kind.feature: `just e2e-kind-up`, then `just e2e-kind`.
 
@@ -31,18 +32,24 @@ Feature: the jr2 workspace verbs and the kept conversation, against real Sandbox
       When the Agent in the Sandbox calls "finish" with summary "ok"
       Then the run's status shows "done"
 
-  Rule: shell runs in the Agents' domain, which cannot read the control Stand-in, or in the User Container with --user
+  Rule: shell runs in the container of the Sandbox Image with the env of an Agent's program, or in the User Container with --user
 
-    Scenario: a command in the shell works in the Workspace, and is denied the control Stand-in
+    ADR-0009, ADR-0076. The guest agent's own program sets the env as it does for an Agent's program
+    and then becomes the command, in the Workspace's folder: the container's own env, with
+    /opt/jr2/bin last on PATH (ADR-0037) and git's safe.bareRepository (ADR-0080), and with no proxy
+    variable and no value of the guest agent's own config, which says to its Custodian which pod it
+    is (ADR-0084).
+
+    Scenario: a command in the shell works in the Workspace, with the env of an Agent's program
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       When I run "pwd" in the run's Workspace with jr2 workspace shell
       Then the shell's command exits 0 and prints "/work"
-      When I run "cat /run/jr2/control/standin" in the run's Workspace with jr2 workspace shell
-      Then the shell's command fails and prints no Stand-in of the pod
       When I run "env" in the run's Workspace with jr2 workspace shell
-      Then the shell's command exits 0 and its env holds no Stand-in of the pod and no JR2_ name but the Custodian's address
+      Then the shell's command exits 0 and its env is an Agent's program's, with no value of the guest agent's config
+      When the Agent runs "echo AGENT-ENV; env" through its bash Working tool
+      Then the shell's env is the env of the Agent's bash, but for the names that a shell sets itself
       When I run "id" in the run's User Container with jr2 workspace shell --user
       Then the command exits 1
       And stderr names "has no User Container"
@@ -57,8 +64,8 @@ Feature: the jr2 workspace verbs and the kept conversation, against real Sandbox
   Rule: forward carries each connection to a port in the Sandbox pod through a kubectl exec of its own
 
     Each connection to the local port, and the one connection of --stdio, is one `kubectl exec -i` into
-    the Harness container, where jr2's relay (`effector relay`) connects to the port on the pod's
-    loopback. So it reaches the pod in each Isolation case (ADR-0009, ADR-0085).
+    the `sandbox` container, where the guest agent's own program (`jr2-guest relay`) connects to the
+    port on the pod's loopback. So it reaches the pod in each Isolation case (ADR-0009, ADR-0085).
 
     Scenario: a server in the pod answers through the forward, three connections at once, and through --stdio by the ssh handle; a signal ends each kubectl exec
       Given the kind instance is serving
@@ -71,11 +78,13 @@ Feature: the jr2 workspace verbs and the kept conversation, against real Sandbox
       And a SIGHUP, a SIGTERM and a Ctrl-C to jr2 workspace forward on port 8765 each end every kubectl exec that it holds
 
     Scenario: ssh reaches the User Container's sshd with jr2 workspace forward --stdio as its ProxyCommand
+      # The User Container does not run as root, so its sshd listens on 2222 and each session is the
+      # image's user, uid 1000 in the tier's image (ADR-0005, ADR-0009).
       Given the kind instance is serving
       When I start the "seated" workflow detached
       Then the run's Sandbox becomes Ready
       When the sshd of the run's User Container accepts a throwaway key
-      Then ssh to the Sandbox's name.jr2, with jr2 workspace forward --stdio as its ProxyCommand, runs "id -u" in the User Container and prints "0"
+      Then ssh to the Sandbox's name.jr2 port 2222, with jr2 workspace forward --stdio as its ProxyCommand, runs "id -u" in the User Container and prints "1000"
 
   Rule: rm refuses a Sandbox that a run holds, and removes one that no run holds
 

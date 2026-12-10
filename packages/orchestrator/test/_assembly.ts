@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { parse } from "smol-toml";
 import type { AnyStateMachine } from "xstate";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assembliesDir, type PublishAnswer } from "../src/assembly.ts";
@@ -80,13 +81,19 @@ export async function hashesOnVolume(dir: string): Promise<string[]> {
 /** The absolute URL of a module of this package's `src/`, for a tree that resolves no bare name. */
 const srcUrl = (file: string): string => JSON.stringify(pathToFileURL(join(PKG_DIR, "src", file)).href);
 
-/** The fixture Chart the grammar seam wrote: `draft` invokes the lent `coder`, `review` a minted
- * `reviewer`, `revise` routes through the lent guard `underLimit`. */
-export const REVIEW_LOOP = join(PKG_DIR, "test", "fixtures", "charts", "review-loop.chart.json");
+/** The fixture Chart: `draft` invokes the lent `coder`, `review` a minted `reviewer`, `revise`
+ * routes through the lent guard `underLimit`. A hand-written TOML file, with comments. */
+export const REVIEW_LOOP = join(PKG_DIR, "test", "fixtures", "charts", "review-loop.chart.toml");
 
-/** The review-loop Chart's text. */
-export async function reviewLoop(): Promise<Record<string, unknown>> {
-  return JSON.parse(await readFile(REVIEW_LOOP, "utf8")) as Record<string, unknown>;
+/** The review-loop Chart's TOML text, as the file holds it. */
+export async function reviewLoop(): Promise<string> {
+  return readFile(REVIEW_LOOP, "utf8");
+}
+
+/** The review-loop Chart's parsed data, for a test that changes it (write it back with `toml`). */
+export async function reviewLoopData(): Promise<Record<string, unknown>> {
+  // Plain objects: `smol-toml` gives tables with no prototype, which `deepStrictEqual` tells apart.
+  return JSON.parse(JSON.stringify(parse(await reviewLoop()))) as Record<string, unknown>;
 }
 
 /**

@@ -12,17 +12,18 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
 
 - **A Sandbox with no node waits, and jr2 sets no deadline on the wait.** jr2 cannot tell "full now" from "never fits":
   the cluster autoscaler, a finished neighbour or a drain can each make room, and the node set moves (ADR-0052).
-  `jr2 up` already warns when no node could hold a Size (ADR-0060). In the Kata case the capacity that a Sandbox needs
-  is its Size plus the RuntimeClass overhead of its VM, and the scheduler, a quota and `jr2 up`'s warning count both
+  `jr2 up` already warns when no node could hold a Size (ADR-0060). In the VM case the capacity that a Sandbox needs is
+  its Size plus the RuntimeClass overhead of its VM, and the scheduler, a quota and `jr2 up`'s warning count both
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A Sandbox also waits
   here while no Sandbox node has jr2's Kata, for example when its node joined after the last `jr2 up`. A Machine that
   wants a bound puts `after` on the state that holds the Workspace; stopping it is the body's policy, as for
   `workspace.lost` (ADR-0021).
 - **A quota refusal is the same wait.** A ResourceQuota (or Kueue) is the cluster owner's tool; jr2 neither writes one
-  nor replaces it. agent-sandbox keeps trying the pod create with its own back-off, and the Sandbox CR's `Ready`
-  condition carries the refusal, with the reason `ReconcilerError` and the API server's words: no pod exists to carry
-  it, so the Orchestrator reads a message with `exceeded quota` there as this wait
-  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
+  nor replaces it. For the Sandbox pod, agent-sandbox keeps trying the pod create with its own back-off, and the Sandbox
+  CR's `Ready` condition carries the refusal, with the reason `ReconcilerError` and the API server's words: no pod
+  exists to carry it. For the Custodian pod, which the operator makes first, the operator keeps trying its own create
+  and records the API server's words in the status of the Workspace object. The Orchestrator reads a message with
+  `exceeded quota` in either place as this wait ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
 - **The Workspace Machine has a state for the wait: `placing`**, before `provisioning`. `placing` writes the CR and
   waits for the pod to be scheduled, with no deadline. `provisioning` waits for `Ready` under the 120-second budget,
   which now measures only what jr2 controls: the image pull, the Harness start and the Repos. A restart re-enters
@@ -74,8 +75,7 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
     settlement keeps the quota's own words, never `provider limit`. The scaling review measured slow Turns at 40
     concurrent (about 90s against 14s alone), which is throughput a cap cannot add, and no failed ones.
   - A slow provider cannot make a Runaway: ADR-0035 counts steps and repeats, not time.
-  - If a hosted provider's 429 storm is ever measured, the answer is shared backoff at the Custodian (Envoy's global
-    rate limit), not a Turn count.
+  - If a hosted provider's 429 storm is ever measured, the answer is shared backoff at `proxy`, not a Turn count.
 
 ## Consequences
 

@@ -14,6 +14,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  CHART_FILE,
   chartFileRefusals,
   CUSTOM_PROVIDER_APIS,
   dispatchRefusals,
@@ -37,11 +38,13 @@ import {
   splitSize,
   targetText,
   type JR2Config,
-  type PlacementRoute,
   type PlacementWalk,
   type ResolvedSize,
+  type CarriedSize,
 } from "@jr2/orchestrator/internal";
+import { convergedConfigRefusals } from "./converged.ts";
 import { activity, type Io } from "./output.ts";
+import { dialedNamesOf, shortServiceNameWarnings } from "./service-names.ts";
 import { tscTypecheck } from "./typecheck.ts";
 
 /** What the walk found, for the layers of `jr2 up` that come after it. */
@@ -50,25 +53,17 @@ export type CheckedInstance = {
   workflows: Awaited<ReturnType<typeof loadWorkflows>>;
   /** The parts that the registered Machines carry. */
   carried: ReturnType<typeof partsOf>;
-  /** The placement walk: what names each secret, and where each Harness pod goes. */
+  /** The placement walk: what names each secret, and where each Custodian goes. */
   placementWalk: PlacementWalk;
   /** The Size of each `workspace()`, resolved and split as the provision does it. */
-  sizes: Array<{ workflow: string; size: ResolvedSize }>;
-  /** Each `workspace()` with Docker access (ADR-0085), in walk order: its Workflow, the `customize()`
-   * route to its Machine, its access, and its Sandbox Image as it names one. */
+  sizes: Array<{ workflow: string; size: ResolvedSize; carried: CarriedSize }>;
+  /** Each `workspace()` with Docker access (ADR-0085), in walk order: its Workflow and the `customize()` route to its
+   * Machine. */
   docker: Array<{
     workflow: string;
     path: readonly string[] | undefined;
-    /** The placement route to the `workspace()` (ADR-0059): what names its pod's Held secrets. */
-    route: PlacementRoute;
-    access: "rootless" | "rootful";
-    image?: string;
-    /** True when the `workspace()` has a User Container (ADR-0005). */
+    /** True when the `workspace()` has a User Container (ADR-0005): `jr2 up` warns of it. */
     userContainer?: true;
-    /** The User Container's image and the Sandbox Effector's own image, as the `workspace()` names
-     * them: with rootless Docker access, `jr2 up` judges the `USER` of each one that it builds. */
-    userImage?: string;
-    effectorImage?: string;
   }>;
   /** The Chart files under `workflows/`, as `<wrapper>/<name>`. */
   chartFiles: string[];
@@ -192,8 +187,9 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
       const where = e.path?.length ? ` (on ${e.path.map((k) => `"${k}"`).join(" → ")})` : "";
       if (e.kind === "http") {
         const names = e.secrets.length ? `, secrets ${e.secrets.map((n) => `"${n}"`).join(", ")}` : "";
-        // Its body decides where it runs (ADR-0067): a Worktree file needs its Workspace's Sandbox Effector.
-        const where2 = e.file ? "in the Sandbox Effector, a Worktree file as its body" : "in the Instance Effector";
+        // Its body decides where it runs (ADR-0067, ADR-0068): a Worktree file needs the Effector of its Workspace's
+        // Custodian.
+        const where2 = e.file ? "in the Workspace's Effector, a Worktree file as its body" : "in the Instance Effector";
         activity(
           io,
           `  ${e.name}${where}: http ${e.method} ${e.target ? targetText({ target: e.target }) : "<open>"} — ${e.timeoutMs / 1000}s, ` +
@@ -231,25 +227,32 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
         activity(
           io,
           `  ${e.name}${where}: push${opts.length ? ` (${opts.join(", ")})` : ""} — ${e.timeoutMs / 1000}s, ` +
-            `in the Sandbox Effector${slot}`,
+            `in the Workspace's Effector${slot}`,
         );
         continue;
       }
       if (!("argv" in e)) continue;
       if (e.cut) {
-        // A cut is a kit program: its argv is the kit's business, and its one choice is `expect`.
+        // A cut is a kit program: its argv is the kit's business, and its one choice is `expect`. The Harness runs its
+        // git in the Sandbox, through the guest agent (ADR-0075).
         const expect = e.cut.expect ? ` (expect ${e.cut.expect})` : "";
-        activity(io, `  ${e.name}${where}: worktree${expect} — ${e.timeoutMs / 1000}s, in the Harness`);
+        activity(io, `  ${e.name}${where}: worktree${expect} — ${e.timeoutMs / 1000}s, in the Sandbox`);
         continue;
       }
       const names = e.secrets?.length ? `, secrets ${e.secrets.map((n) => `"${n}"`).join(", ")}` : "";
-      const seat = e.secrets?.length ? `the Sandbox Effector${e.pin ? ", pinned" : ""}` : "the Harness";
+      // A command that names an Effect secret runs in a Command pod; one that names none runs in the Sandbox, through
+      // the guest agent (ADR-0068).
+      const seat = e.secrets?.length ? `a Command pod${e.pin ? ", pinned" : ""}` : "the Sandbox";
       activity(
         io,
         `  ${e.name}${where}: ${e.kind} ${JSON.stringify(e.argv)} — ${e.timeoutMs / 1000}s, in ${seat}${names}`,
       );
     }
   }
+  // A short name of a cluster Service in what an Effector dials (ADR-0068, ADR-0071, ADR-0079): the
+  // dial guard looks a name up with no search list (ADR-0084), so the call gets no answer. A warning,
+  // never a refusal: the cluster's DNS can serve the name as it is.
+  for (const line of shortServiceNameWarnings(dialedNamesOf(workflows, config))) activity(io, `warning: ${line}`);
   // Each state that can fail the run (ADR-0073): every state that invokes a `fail()` slot, in the
   // registered Machine and in each Machine it composes, read, never run — so an author sees which
   // ends of a Workflow are `failed` and not `done` before a run.
@@ -274,6 +277,13 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // publish door place the same set.
   const placementWalk = placementWalkOf(workflows);
   refuseEffectSecrets(config, placementWalk);
+  // The refusals of the converged facts that read no cluster (an Egress entry, a Workspace's id, a command's secret,
+  // ADR-0068, ADR-0084): here, so that a refused converge builds and applies nothing.
+  const factRefusals = convergedConfigRefusals(config, placementWalk);
+  if (factRefusals.length) {
+    for (const line of factRefusals) activity(io, `refusing: ${line}`);
+    return undefined;
+  }
   // Who may send what, per state (ADR-0015): the audience rule's answer for each registered
   // Machine and every Machine it composes, as its doc carries it — so an author reads who holds a
   // pick before a run finds out. Then what the build found legal and suspect: a warning, never a
@@ -291,31 +301,22 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   }
   // The Size (ADR-0060): every `workspace()` a registered Machine composes, resolved down its chain
   // (the Machine's, then `sandbox.resources`, then the kit's) and split inside the pod, exactly as
-  // the provision will. A split that leaves the Harness below its floor is refused HERE, naming the
+  // the provision will. A split that leaves the `sandbox` container below its floor is refused HERE, naming the
   // Machine and the number to change, rather than at the first provision of a run. The check
   // returns the resolved Sizes, and `jr2 up` uses them for its Sandbox-node warning.
-  const sizes: Array<{ workflow: string; size: ResolvedSize }> = [];
+  const sizes: CheckedInstance["sizes"] = [];
   const docker: CheckedInstance["docker"] = [];
   for (const w of workflows) {
     for (const carried of partsOf([w.machine]).sizes) {
-      const { path, route, resources, user, userContainer, docker: access, dockerResources, image } = carried;
-      if (access !== undefined) {
-        docker.push({
-          workflow: w.name,
-          path,
-          route,
-          access,
-          ...(image !== undefined ? { image } : {}),
-          ...(userContainer ? { userContainer } : {}),
-          ...(carried.userImage !== undefined ? { userImage: carried.userImage } : {}),
-          ...(carried.effectorImage !== undefined ? { effectorImage: carried.effectorImage } : {}),
-        });
-        activity(io, `docker: workflow "${w.name}"${onMachine(path)}: ${access} Docker access (ADR-0085)`);
+      const { path, resources, user, userContainer, dockerResources } = carried;
+      if (carried.docker) {
+        docker.push({ workflow: w.name, path, ...(userContainer ? { userContainer } : {}) });
+        activity(io, `docker: workflow "${w.name}"${onMachine(path)}: Docker access (ADR-0085)`);
       }
       try {
         const size = resolveSize(resources, config.sandbox?.resources);
         splitSize(size, user, dockerResources);
-        sizes.push({ workflow: w.name, size });
+        sizes.push({ workflow: w.name, size, carried });
       } catch (e) {
         const where = onMachine(path);
         const fix =
@@ -377,7 +378,7 @@ function sizeLine(path: readonly string[]): string {
 
 /**
  * The Chart files under an Assembly root (ADR-0070), as Workflow names `<wrapper>/<name>`: each
- * `workflows/<wrapper>/<name>.chart.json`, one level below the flat `workflows/*.ts`, in a directory
+ * `workflows/<wrapper>/<name>.chart.toml`, one level below the flat `workflows/*.ts`, in a directory
  * named after its wrapper. The layout the Orchestrator's discovery reads (charts.ts); a directory
  * whose name starts with `_` or `.` is not a wrapper's.
  */
@@ -388,8 +389,7 @@ export async function chartFilesIn(root: string): Promise<string[]> {
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith("_") || entry.name.startsWith(".")) continue;
     const files = await readdir(join(dir, entry.name)).catch(() => [] as string[]);
-    for (const f of files)
-      if (f.endsWith(".chart.json")) out.push(`${entry.name}/${f.slice(0, -".chart.json".length)}`);
+    for (const f of files) if (f.endsWith(CHART_FILE)) out.push(`${entry.name}/${f.slice(0, -CHART_FILE.length)}`);
   }
   return out.sort();
 }

@@ -11,13 +11,13 @@ export type SandboxCR = {
     name: string;
     labels?: Record<string, string>;
     annotations?: Record<string, string>;
+    creationTimestamp?: string;
     deletionTimestamp?: string;
   };
   spec?: {
     shutdownTime?: string;
     podTemplate?: {
       metadata?: { labels?: Record<string, string>; annotations?: Record<string, string> };
-      spec?: { volumes?: Array<{ name: string; hostPath?: unknown }> };
     };
   };
   /** agent-sandbox's own conditions: `Ready` is the pod's Ready with an address. */
@@ -32,22 +32,4 @@ export function sandboxPhase(cr: SandboxCR): "Lost" | "Terminating" | "Ready" | 
   if (cr.metadata.deletionTimestamp) return "Terminating";
   const ready = cr.status?.conditions?.some((c) => c.type === "Ready" && c.status === "True");
   return ready && notes["jr2.dev/pod-uid"] !== undefined ? "Ready" : "Pending";
-}
-
-/** The Fence attachment that the template puts the pod on (`jr2-fence-<i>`), or "". */
-export function attachmentOf(cr: SandboxCR): string {
-  const value = cr.spec?.podTemplate?.metadata?.annotations?.["v1.multus-cni.io/default-network"] ?? "";
-  return value.slice(value.indexOf("/") + 1);
-}
-
-/** The Repo keys whose node cache the pod mounts. */
-export function repoKeysOf(cr: SandboxCR): string[] {
-  return (cr.spec?.podTemplate?.spec?.volumes ?? []).flatMap((v) =>
-    v.name.startsWith("repo-") && v.hostPath !== undefined ? [v.name.slice("repo-".length)] : [],
-  );
-}
-
-/** The asks of a Sandbox (ADR-0053) ride its pod template's annotations. */
-export function templateAnnotations(cr: SandboxCR): Record<string, string> {
-  return cr.spec?.podTemplate?.metadata?.annotations ?? {};
 }

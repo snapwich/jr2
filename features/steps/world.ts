@@ -30,7 +30,6 @@ import {
   JR2Client,
   kubectlAdmin,
   kubectlKube,
-  removeRepoView,
   type FetchLike,
   type Pem,
   type RunStatus,
@@ -62,6 +61,11 @@ const BIN = fileURLToPath(new URL("../../packages/cli/bin/jr2.js", import.meta.u
 const SERVER_BIN = fileURLToPath(new URL("../../packages/orchestrator/bin/server.ts", import.meta.url));
 /** @kind: the name of the scripted model's Service in each scenario's namespace (`modelService`). */
 const MODEL_SERVICE = "model";
+/** @kind: the names of the unbound echo's and the fake MCP server's Services (`modelService`; @model
+ * has the `mcp` one too). An
+ * Egress entry is a host name and never an address (ADR-0084), so each host server has a name. */
+const ECHO_SERVICE = "echo";
+const MCP_SERVICE = "mcp";
 /** Base for per-scenario temp instances; gitignored. */
 const TMP_BASE = fileURLToPath(new URL("../.tmp/", import.meta.url));
 /**
@@ -175,23 +179,14 @@ export class E2EWorld {
   runId?: string;
   /** Worktree scenarios: the scenario that ran, and the load's report. */
   worktreeHeld?: string;
-  worktreeLoad?: unknown;
   /** @kind: the run's Sandbox CR name, captured before an orchestrator restart / reap. */
   sandboxBefore?: string;
   /** @kind: the workspace endpoint before a restart — restore must land on the same one. */
   endpointBefore?: string;
   /** @kind: stdout of the last command run INSIDE a Sandbox container (ADR-0013 boundary probes). */
   podSays?: string;
-  /** A held secret's Stand-in, as the Harness container's file holds it (ADR-0076). */
+  /** A held secret's Stand-in, as the `harness` container of the Custodian holds it (ADR-0059). */
   standIn?: string;
-  /** @kind: the secret Stand-ins of the run's Sandbox, read from its credentials Secret (ADR-0076). */
-  podStandIns?: string[];
-  /** @kind: what a confined child's Stand-in scan saw (ADR-0076). */
-  scanSeen?: {
-    files: Record<string, string>;
-    harness: { pid: string | null; environ: string | null; mem: string | null };
-    found: string[];
-  };
   /** @kind: the branch head sha captured when the review worktree was attached — the ref the
    * ADR-0028 review Worktree scenario asserts unmoved after the stray commit. */
   branchHeadBefore?: string;
@@ -215,8 +210,7 @@ export class E2EWorld {
    * take all of them, so the assertion (and the teardown) works from this set, not from the tag. */
   plantedRefs?: Record<string, string[]>;
   /** The refs of the instance's image map that each node held before the sweep. A node holds only
-   * the images that it ran or that `kind load` put there: the Custodian's pinned Envoy is pulled only
-   * on a Sandbox node, so a control-plane node of a cluster with workers has none. */
+   * the images that it ran or that `kind load` put there. */
   mapRefsBefore?: Record<string, string[]>;
   /** @kind: the kind nodes whose loopback the metadata scenario gave the metadata address
    * (ADR-0076), for the After hook to take it away. */
@@ -245,7 +239,7 @@ export class E2EWorld {
    * Harness, so this is the only fake left in the tier — see `fake-provider.ts`. */
   provider?: FakeProvider;
   /** The key the scripted model wants (ADR-0059) — this scenario's `harness.provider.apiKey`, which
-   * the Custodian holds and the Harness container must not. */
+   * `proxy` holds and the `harness` container must not. */
   providerKey?: string;
   /** @kind: the value of `PROBE_KEY`, the held secret the `sibling` workflow grants its Agents'
    * programs (ADR-0076). The Custodian alone holds it. */
@@ -254,7 +248,7 @@ export class E2EWorld {
    * Instance Effector holds. The steps look for every form of it in what came back. */
   echoToken?: string;
   /** This scenario's `echo-bearer` (ADR-0068): the bearer of the `effected` workflow's file-body
-   * http, which the Custodian holds for that Sandbox Effector; the Effector holds its Stand-in. */
+   * http, which that Workspace's Effector holds (ADR-0068). */
   echoBearer?: string;
   /** @kind and @model: the fake remote MCP server this scenario's pods reach (ADR-0079), on the
    * host. See `fake-mcp.ts`. */
@@ -263,6 +257,11 @@ export class E2EWorld {
    * name. The config binds each to the server's host in `authorization`, and two servers of the
    * `mcp` block, `lookup-a` and `lookup-b`, name one each (ADR-0079, ADR-0059). */
   mcpKeys?: Record<string, string>;
+  /** @kind: the mark of each tier of the user's env (ADR-0059, ADR-0076), by the env name that holds
+   * it: `E2E_HARNESS_ENV` (`harness.env`), `E2E_HARNESS_ENVFROM` (a key of the Secret that
+   * `harness.envFrom` loads), `E2E_SANDBOX_ENV` (`sandbox.env`) and `E2E_SANDBOX_ENVFROM` (a key of
+   * the Secret that `sandbox.envFrom` loads). Each is a value that a scan can find. */
+  envMarks?: Record<string, string>;
   /** @model: the payment status of each order the `mcp-then-pick` claim's fake server knows, by
    * order id: each trial's driver adds its own before it starts the run. */
   readonly mcpOrders = new Map<string, string>();
@@ -273,11 +272,7 @@ export class E2EWorld {
   /** @kind: the `self-token` the `dispatched` workflow's target names (ADR-0071), per scenario. The
    * dispatch scenario writes it as this Instance's token before `jr2 up`. */
   selfToken?: string;
-  /** @kind: every request the port takeover wrote down (ADR-0068), read while the run's Sandbox was live. */
-  takeoverSeen?: string;
-  /** @kind: the Sandbox pod whose Effector's port the takeover holds. That pod is never Ready again. */
-  takeoverPod?: string;
-  /** @kvm: the Harness container's memory.events counts before and after a kernel kill (ADR-0061). */
+  /** @kvm: the `sandbox` container's memory.events counts before and after a kernel kill (ADR-0061). */
   oomBefore?: { oom: number; oomKill: number };
   oomAfter?: { oom: number; oomKill: number };
   /** @kvm: the User Container's memory.events counts before its hog, and what the hog's exec said (ADR-0061). */
@@ -291,9 +286,10 @@ export class E2EWorld {
   echoUrl?: string;
   /** The scripted model's base url, as a pod reaches it: by the name of the `model` Service. */
   providerUrl?: string;
-  /** @kind: where the `model` Service's one endpoint is, this host's address and the scripted
-   * model's port (`modelService`). */
-  modelEndpoint?: { address: string; port: number };
+  /** @kind, @model: where the host Services' endpoints are: this host's address, and the port of
+   * each Service by its name (`modelService`). A Service named in `plain` serves HTTP on port 80;
+   * each other Service serves HTTPS on port 443. */
+  modelEndpoint?: { address: string; ports: Record<string, number>; plain?: string[] };
   /** @model: the endpoint profile this scenario's instance converged against (ADR-0066) — what
    * names the model id the scorecard is keyed by, and the trial counts the claim steps use. */
   modelProfile?: ModelEndpointProfile;
@@ -331,7 +327,7 @@ export class E2EWorld {
   /**
    * Adopt the shared kind instance (@kind scenarios) under a FRESH namespace. The Repo its
    * workflows bind is not on disk at all: it is served in-cluster by url (`steps/seed.ts`), and
-   * the cache agent clones it onto whichever node a Sandbox lands on (ADR-0051).
+   * the Repo cache clones it the first time that a Sandbox needs it (ADR-0051).
    *
    * Also starts this scenario's scripted MODEL (ADR-0038) and publishes its address to the `jr2`
    * binary. HOST-SIDE, on an ephemeral port, so `--parallel` stays safe and the tier needs neither
@@ -346,19 +342,23 @@ export class E2EWorld {
     // through the Custodian. The model has a NAME, as a hosted provider has: `model` in the
     // scenario's namespace, a Service with no selector whose one endpoint is this host
     // (`modelService`, applied before the first `jr2 up`). The leaf names it, and the Custodian
-    // resolves the full name as it is written (ADR-0084). The unbound echo stays at the address, so
-    // the tier also has a host with no name: its leaf is an IP SAN, and it is an entry of the
-    // instance's Egress list.
+    // resolves the full name as it is written (ADR-0084). The unbound echo and the fake MCP server
+    // have names too, `echo` and `mcp`: an entry of the Egress list is a name and never an address
+    // (ADR-0084), so the echo is an entry by its name.
     const address = await kindHostAddress();
-    const model = `${MODEL_SERVICE}.${this.namespace}.svc.cluster.local`;
+    const svc = (name: string): string => `${name}.${this.namespace}.svc.cluster.local`;
+    const model = svc(MODEL_SERVICE);
     this.providerKey = randomBytes(16).toString("hex");
     this.provider = await startFakeProvider({
       tls: issueLeaf(await fakeProviderCa(), model),
-      echoTls: issueLeaf(await fakeProviderCa(), address),
+      echoTls: issueLeaf(await fakeProviderCa(), svc(ECHO_SERVICE)),
       apiKey: this.providerKey,
     });
     this.providerUrl = `https://${model}/v1`;
-    this.modelEndpoint = { address, port: this.provider.port };
+    this.modelEndpoint = {
+      address,
+      ports: { [MODEL_SERVICE]: this.provider.port, [ECHO_SERVICE]: this.provider.echo.port },
+    };
     this.extraEnv.JR2_FAKE_PROVIDER_URL = this.providerUrl;
     this.extraEnv.JR2_FAKE_PROVIDER_KEY = this.providerKey;
     // `PROBE_KEY` (ADR-0076): a held secret bound to the same host, which the `sibling` workflow
@@ -371,7 +371,7 @@ export class E2EWorld {
     this.extraEnv.JR2_ECHO_TOKEN = this.echoToken;
     this.echoBearer = `bearer-${randomBytes(12).toString("hex")}`;
     this.extraEnv.JR2_ECHO_BEARER = this.echoBearer;
-    this.echoUrl = `https://${address}:${this.provider.echo.port}/`;
+    this.echoUrl = `https://${svc(ECHO_SERVICE)}/`;
     this.extraEnv.JR2_ECHO_URL = this.echoUrl;
     // The `dispatched` workflow's target (ADR-0071): this Instance's own Orchestrator, by its
     // Service in this scenario's namespace, and the `self-token` the dispatch names. Set for every
@@ -389,8 +389,8 @@ export class E2EWorld {
     this.extraEnv.JR2_CHAT_SIGNING = this.chatSigning;
     this.glHook = `gl-${randomBytes(12).toString("hex")}`;
     this.extraEnv.JR2_GL_HOOK = this.glHook;
-    // The fake remote MCP server (ADR-0079): HTTPS under the tier's CA, on another port of the
-    // address the pods reach the scripted model at, with a leaf of its own. It takes two keys, one
+    // The fake remote MCP server (ADR-0079): HTTPS under the tier's CA, on another port of this
+    // host, by the name of the `mcp` Service, with a leaf of its own. It takes two keys, one
     // for each server of the `mcp` block that names it, so the Custodian must choose each value by
     // the Stand-in a request carries (ADR-0059): both keys are bound to one host in one header.
     const keyA = `mcp-a-${randomBytes(12).toString("hex")}`;
@@ -398,12 +398,24 @@ export class E2EWorld {
     this.mcpKeys = { MCP_A_KEY: keyA, MCP_B_KEY: keyB };
     this.mcp = await startFakeMcp({
       tools: [LOOKUP_TOOL],
-      tls: issueLeaf(await fakeProviderCa(), address),
+      tls: issueLeaf(await fakeProviderCa(), svc(MCP_SERVICE)),
       tokens: [keyA, keyB],
     });
-    this.extraEnv.JR2_FAKE_MCP_URL = `https://${address}:${this.mcp.port}${this.mcp.path}`;
+    this.modelEndpoint.ports[MCP_SERVICE] = this.mcp.port;
+    this.extraEnv.JR2_FAKE_MCP_URL = `https://${svc(MCP_SERVICE)}${this.mcp.path}`;
     this.extraEnv.JR2_MCP_A_KEY = keyA;
     this.extraEnv.JR2_MCP_B_KEY = keyB;
+    // The two tiers of the user's env (ADR-0059, ADR-0076), one mark each per scenario: the kind
+    // config reads the two literals from env, and `modelService` makes the two envFrom Secrets.
+    const mark = (tier: string): string => `e2e-mark-${tier}-${randomBytes(12).toString("hex")}`;
+    this.envMarks = {
+      E2E_HARNESS_ENV: mark("harness-env"),
+      E2E_HARNESS_ENVFROM: mark("harness-envfrom"),
+      E2E_SANDBOX_ENV: mark("sandbox-env"),
+      E2E_SANDBOX_ENVFROM: mark("sandbox-envfrom"),
+    };
+    this.extraEnv.JR2_E2E_HARNESS_ENV = this.envMarks.E2E_HARNESS_ENV!;
+    this.extraEnv.JR2_E2E_SANDBOX_ENV = this.envMarks.E2E_SANDBOX_ENV!;
   }
 
   /** @kind @docker: the kind tier's setup, on the Instance with Docker access (ADR-0085). */
@@ -413,39 +425,57 @@ export class E2EWorld {
   }
 
   /**
-   * @kind: the scripted model's name, `model` in the scenario's namespace (ADR-0084): a Service with
-   * no selector and an EndpointSlice whose one endpoint is this host, at the model's port, as the
-   * chat Hook's follow-up host is made (`kind-hooks.steps.ts`). Port 443, so the url names no port.
-   * Applied before each `jr2 up`, because the converge's check pod calls the model by that name;
-   * the namespace is made here when it does not exist yet. Idempotent.
+   * @kind: the names of this host's servers in the scenario's namespace (ADR-0084): `model`, `echo`
+   * and `mcp`, each a Service with no selector and an EndpointSlice whose one endpoint is this host,
+   * at that server's port, as the chat Hook's follow-up host is made (`kind-hooks.steps.ts`). Port
+   * 443 (port 80 for a Service in `plain`), so a url names no port. Applied before each `jr2 up`,
+   * because the converge's check pod calls the model and the MCP server by their names; the
+   * namespace is made here when it does not exist yet. Idempotent.
    */
   async modelService(): Promise<void> {
     if (!this.namespace || !this.modelEndpoint) return;
-    const { address, port } = this.modelEndpoint;
-    const meta = { name: MODEL_SERVICE, namespace: this.namespace };
-    const list = {
-      apiVersion: "v1",
-      kind: "List",
-      items: [
-        { apiVersion: "v1", kind: "Namespace", metadata: { name: this.namespace } },
+    const { address, ports, plain = [] } = this.modelEndpoint;
+    const items: unknown[] = [{ apiVersion: "v1", kind: "Namespace", metadata: { name: this.namespace } }];
+    for (const [name, port] of Object.entries(ports)) {
+      const meta = { name, namespace: this.namespace };
+      const [scheme, servicePort] = plain.includes(name) ? ["http", 80] : ["https", 443];
+      items.push(
         {
           apiVersion: "v1",
           kind: "Service",
           metadata: meta,
-          spec: { ports: [{ name: "https", port: 443, targetPort: port, protocol: "TCP" }] },
+          spec: { ports: [{ name: scheme, port: servicePort, targetPort: port, protocol: "TCP" }] },
         },
         {
           apiVersion: "discovery.k8s.io/v1",
           kind: "EndpointSlice",
-          metadata: { ...meta, labels: { "kubernetes.io/service-name": MODEL_SERVICE } },
+          metadata: { ...meta, labels: { "kubernetes.io/service-name": name } },
           addressType: "IPv4",
-          ports: [{ name: "https", port, protocol: "TCP" }],
+          ports: [{ name: scheme, port, protocol: "TCP" }],
           endpoints: [{ addresses: [address] }],
         },
-      ],
-    };
+      );
+    }
+    // The Secrets that `harness.envFrom` and `sandbox.envFrom` of the kind config load (ADR-0059,
+    // ADR-0076): `jr2 up` refuses a converge whose envFrom Secret does not exist.
+    if (this.envMarks) {
+      for (const [secret, key] of [
+        ["e2e-harness-env", "E2E_HARNESS_ENVFROM"],
+        ["e2e-sandbox-env", "E2E_SANDBOX_ENVFROM"],
+      ] as const) {
+        items.push({
+          apiVersion: "v1",
+          kind: "Secret",
+          metadata: { name: secret, namespace: this.namespace },
+          stringData: { [key]: this.envMarks[key] },
+        });
+      }
+    }
+    const list = { apiVersion: "v1", kind: "List", items };
     await new Promise<void>((resolve, reject) => {
-      const child = execFile("kubectl", ["apply", "-f", "-"], (err, _out, stderr) =>
+      // A server-side apply: a client-side one copies each Secret's value into its
+      // `last-applied-configuration` annotation, which no Secret of a namespace of the tier has (ADR-0059).
+      const child = execFile("kubectl", ["apply", "--server-side", "-f", "-"], (err, _out, stderr) =>
         err ? reject(new Error(`kubectl apply of the model Service: ${stderr || err.message}`)) : resolve(),
       );
       child.stdin?.end(JSON.stringify(list));
@@ -486,9 +516,16 @@ export class E2EWorld {
     if (key) this.extraEnv.JR2_MODEL_API_KEY = key;
     // The `mcp-then-pick` claim's fake MCP server (ADR-0079): every converge lists its tools from
     // the check pod, so it is served for every scenario. This tier has no CA of its own, so it is
-    // plain HTTP with no secret.
+    // plain HTTP with no secret. It has a name, as in @kind: the `mcp` Service of the scenario's
+    // namespace, whose one endpoint is this host (`modelService`), because an Egress entry is a name
+    // and never an address (ADR-0084).
     this.mcp = await startFakeMcp({ tools: [orderLookupTool(this.mcpOrders)] });
-    this.extraEnv.JR2_FAKE_MCP_URL = `http://${await kindHostAddress()}:${this.mcp.port}${this.mcp.path}`;
+    this.modelEndpoint = {
+      address: await kindHostAddress(),
+      ports: { [MCP_SERVICE]: this.mcp.port },
+      plain: [MCP_SERVICE],
+    };
+    this.extraEnv.JR2_FAKE_MCP_URL = `http://${MCP_SERVICE}.${this.namespace}.svc.cluster.local${this.mcp.path}`;
   }
 
   /**
@@ -527,15 +564,6 @@ export class E2EWorld {
     await this.mcp?.close();
     this.mcp = undefined;
     if (this.namespace) {
-      // The read-only view of the Repo cache is a bind mount on each node, and only the removal form of the cache
-      // agent's DaemonSet unmounts it (ADR-0085): a namespace deleted with the DaemonSet in it leaves the mount on each
-      // node until the node restarts. So the view goes first, as `jr2 down` does it. No DaemonSet: nothing to do.
-      await removeRepoView(kubectlAdmin, {
-        namespace: this.namespace,
-        log: (line) => {
-          if (line.startsWith("warning")) console.error(`${this.namespace}: ${line}`);
-        },
-      }).catch((err: unknown) => console.error(`${this.namespace}: warning: the read-only view: ${String(err)}`));
       await execKubectl(["delete", "namespace", this.namespace, "--ignore-not-found", "--wait=false"]).catch(() => {});
     }
     // @kind's instance folder is the ONE exception: it is a workspace package shared by every
@@ -584,7 +612,7 @@ export class E2EWorld {
    * @kind: keep the run's feed (`GET /runs/:runId/events`, the Instance band) in `feed` until
    * `cleanup`, for the failure dump. Its Effect lines carry each Effect's output (ADR-0067): a
    * push's outcome, its reason and its stage. The feed replays none of them on attach, and the
-   * Sandbox Effector that made them is reaped with the Workspace, so no later read finds them. A
+   * Workspace's Effector that made them is reaped with the Workspace, so no later read finds them. A
    * read that fails writes its reason into `feed`, and the scenario goes on.
    */
   recordFeed(runId: string): void {
@@ -879,8 +907,7 @@ export class E2EWorld {
     });
     this.serverProc = proc;
     proc.stderr?.on("data", () => {}); // drain so the pipe never blocks
-    // The entrypoint announces one JSON object per line; the `{ url }` line is the address (an
-    // instance with a data plane announces its Repo resources on later lines — ADR-0051).
+    // The entrypoint announces one JSON object per line; the `{ url }` line is the address.
     const announced = await new Promise<Announcement>((resolve, reject) => {
       let buf = "";
       proc.stdout!.on("data", (d: Buffer) => {
@@ -916,13 +943,15 @@ export class E2EWorld {
   /**
    * One request to this scenario's orchestrator with the Instance token, the answer read as JSON
    * (an empty body reads as `null`). What the Chart steps put, delete and read with (ADR-0070): no
-   * verb puts or deletes a runtime Chart, so an MCP or curl is the client, and this plays it.
+   * verb puts or deletes a runtime Chart, so an MCP or curl is the client, and this plays it. A
+   * string body goes as it is, as `application/toml` (a Chart's text); any other body goes as JSON.
    */
   async api<T = unknown>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> {
     assert.ok(this.server, "the orchestrator is serving");
+    const type = body === undefined ? undefined : typeof body === "string" ? "application/toml" : "application/json";
     const res = await fetch(`${this.server.url.replace(/\/+$/, "")}${path}`, {
       method,
-      headers: { ...this.authHeaders(), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: { ...this.authHeaders(), ...(type ? { "content-type": type } : {}) },
       ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
     });
     const text = await res.text();
@@ -946,25 +975,25 @@ export class E2EWorld {
     throw new Error(`GET ${path} never answered`);
   }
 
-  /** A fixture Chart's text (`features/fixtures/charts/<name>.chart.json`, ADR-0070), as data. */
-  async chartText(name: string): Promise<Record<string, unknown>> {
-    const file = fileURLToPath(new URL(`../fixtures/charts/${name}.chart.json`, import.meta.url));
-    return JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+  /** A fixture Chart's text (`features/fixtures/charts/<name>.chart.toml`, ADR-0070): its TOML, as
+   * the file holds it. Each door takes this string. */
+  async chartText(name: string): Promise<string> {
+    return readFile(fileURLToPath(new URL(`../fixtures/charts/${name}.chart.toml`, import.meta.url)), "utf8");
   }
 
-  /** Put a fixture Chart in the instance as the Chart file `workflows/<wrapper>/<name>.chart.json`
+  /** Put a fixture Chart in the instance as the Chart file `workflows/<wrapper>/<name>.chart.toml`
    * (ADR-0070). It reaches the orchestrator with the next `publish()`, as `jr2 up` would take it. */
   async addChartFile(chart: string, wrapper: string, name: string): Promise<void> {
     await mkdir(join(this.dir, "workflows", wrapper), { recursive: true });
     await copyFile(
-      fileURLToPath(new URL(`../fixtures/charts/${chart}.chart.json`, import.meta.url)),
-      join(this.dir, "workflows", wrapper, `${name}.chart.json`),
+      fileURLToPath(new URL(`../fixtures/charts/${chart}.chart.toml`, import.meta.url)),
+      join(this.dir, "workflows", wrapper, `${name}.chart.toml`),
     );
   }
 
-  /** Remove the Chart file `workflows/<wrapper>/<name>.chart.json` from the instance. */
+  /** Remove the Chart file `workflows/<wrapper>/<name>.chart.toml` from the instance. */
   async removeChartFile(wrapper: string, name: string): Promise<void> {
-    await rm(join(this.dir, "workflows", wrapper, `${name}.chart.json`));
+    await rm(join(this.dir, "workflows", wrapper, `${name}.chart.toml`));
   }
 
   /** The terminal stdout line parsed as JSON (the one machine-readable result a verb prints). */

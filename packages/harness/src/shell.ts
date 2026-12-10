@@ -13,14 +13,16 @@
 //      sees the death as 128+n (`bash -c 'one command'` would exec the command AS the shell); and a
 //      shell that was itself killed exits 128+n here, by pi's own rule for a signal death.
 //
+// The shell is chosen in the domain too (ADR-0084): the Sandbox's files are not this process's, so
+// the Harness asks the spawner whether `/bin/bash` is there, and else lets the spawner find `bash`
+// on the domain's PATH, and `sh` when it finds none.
+//
 // The spawner keeps pi's wait for the pipes: the exit comes once both pipes end, or 100 ms after
 // the last output, so a dev server that keeps the pipes open does not hold the call.
 
-import { constants } from "node:fs";
-import { access } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
-import { lookPath, type ChildPolicy } from "./children.ts";
-import type { Spawned } from "./spawner.ts";
+import type { ChildPolicy } from "./children.ts";
+import { SpawnError, thereIn, type SpawnHandlers, type Spawned, type Spawner } from "./spawner.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** The largest timeout, in seconds, that a timer can hold. */
@@ -47,19 +49,24 @@ export type ExecOptions = {
   timeout?: number | undefined;
 };
 
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await access(path, constants.F_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** `/bin/bash`, else the first `bash` on the domain's `PATH`, else `sh`. */
-async function shellOf(path: string | undefined): Promise<string> {
-  if (await pathExists("/bin/bash")) return "/bin/bash";
-  return lookPath("bash", path) ?? "sh";
+/**
+ * Start `[shell, ...args]` in the domain, where the shell is `/bin/bash`, else the first `bash` on
+ * the domain's `PATH`, else `sh` (ADR-0084: each look is the spawner's, in the Sandbox's files). A
+ * `bash` that the spawner does not find never started, so `sh` starts in its place.
+ */
+export async function spawnShell(
+  spawner: Spawner,
+  args: readonly string[],
+  req: { env: Readonly<Record<string, string>>; cwd: string; oomScoreAdj?: number },
+  handlers: SpawnHandlers,
+): Promise<Spawned> {
+  if (await thereIn(spawner, "/bin/bash")) return spawner.spawn({ argv: ["/bin/bash", ...args], ...req }, handlers);
+  const bash = spawner.spawn({ argv: ["bash", ...args], ...req }, handlers);
+  const started = await bash.started.then(
+    () => true,
+    (err: unknown) => !(err instanceof SpawnError && err.code === "ENOENT"),
+  );
+  return started ? bash : spawner.spawn({ argv: ["sh", ...args], ...req }, handlers);
 }
 
 /** The timeout in milliseconds, refused with pi's words when it is no valid number of seconds. */
@@ -85,27 +92,27 @@ export async function execInDomain(
   const ms = timeoutMs(options.timeout);
   if (options.signal?.aborted) throw new Error("aborted");
   const env: Record<string, string> = { ...children.env, JR2_BASH_COMMAND: command };
-  const shell = await shellOf(env.PATH);
   // In the domain: a working directory that the domain cannot reach is one that is not there.
   const there = await children.spawner.stat(cwd).then(
     (s) => s.kind === "directory",
     () => false,
   );
   if (!there) throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`);
+  const child = await spawnShell(
+    children.spawner,
+    ["-c", WRAPPER],
+    { env, cwd },
+    { onStdout: options.onData, onStderr: options.onData },
+  );
   return await new Promise((resolve, reject) => {
     let timedOut = false;
     let timer: NodeJS.Timeout | undefined;
-    let child: Spawned | undefined;
     // The command's whole process group, by the spawner.
-    const killTree = () => child?.signal("SIGKILL");
+    const killTree = () => child.signal("SIGKILL");
     const settle = () => {
       if (timer) clearTimeout(timer);
       options.signal?.removeEventListener("abort", killTree);
     };
-    child = children.spawner.spawn(
-      { argv: [shell, "-c", WRAPPER], env, cwd },
-      { onStdout: options.onData, onStderr: options.onData },
-    );
     if (ms !== undefined) {
       timer = setTimeout(() => {
         timedOut = true;

@@ -23,7 +23,6 @@ import {
   mintCallerToken,
   mintInstanceToken,
   namedTokens,
-  sandboxToken,
   watchCallerDigests,
   type Caller,
   type NamedToken,
@@ -124,7 +123,7 @@ test("a claimed bearer that is bad is 401 and never falls through to the next au
 });
 
 test("the principals inside the Orchestrator are never Callers, whatever the seam holds", async () => {
-  // A seam that would claim everything still never sees a publish, control or fetch token.
+  // A seam that would claim everything still never sees a publish or control token.
   const seen: string[] = [];
   const { app, auth } = await mkApp([], {
     callers: [
@@ -136,11 +135,16 @@ test("the principals inside the Orchestrator are never Callers, whatever the sea
   });
   assert.deepEqual(await auth("publish-token"), { kind: "publisher" });
   assert.equal((await auth(controlToken(KEY, "ws-1"), "root/coder"))?.kind, "agent");
-  assert.equal((await auth(sandboxToken(KEY, "ws-1")))?.kind, "sandbox");
   assert.deepEqual(seen, []);
-  for (const token of ["publish-token", sandboxToken(KEY, "ws-1")]) {
-    assert.equal((await app.request("/runs", get(token))).status, 403);
-    assert.equal((await app.request("/whoami", get(token))).status, 403);
+  for (const [token, slot] of [
+    ["publish-token", undefined],
+    [controlToken(KEY, "ws-1"), "root/coder"],
+  ] as const) {
+    const init = (): RequestInit => ({
+      headers: { authorization: `Bearer ${token}`, ...(slot ? { "x-jr2-slot": slot } : {}) },
+    });
+    assert.equal((await app.request("/runs", init())).status, 403);
+    assert.equal((await app.request("/whoami", init())).status, 403);
   }
 });
 
@@ -337,8 +341,8 @@ test("cors: a listed origin gets the CORS headers and a preflight; any other ori
 test("a named token reaches no Instance-only route, whatever its scopes", async () => {
   const every = named("every", { start: "all", answer: "all", cancel: "all", read: "all", steer: "all" });
   const { app } = await mkApp([every.entry]);
-  assert.equal((await app.request("/repos", get(every.value))).status, 403);
-  assert.equal((await app.request("/repos", get(INSTANCE))).status, 200);
+  assert.equal((await app.request("/hooks/gl", get(every.value))).status, 403);
+  assert.equal((await app.request("/hooks/gl", get(INSTANCE))).status, 200);
 });
 
 test("namedTokens joins the config's names with the digests: no digest, no token; no name, nothing", () => {

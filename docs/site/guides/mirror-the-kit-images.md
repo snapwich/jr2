@@ -5,17 +5,18 @@ description: Copy the Kit images and the Pinned images to your registry, and mak
 
 Copy the Kit images and the Pinned images into your own registry, and make the cluster pull them from there.
 
-An installed Kit builds none of its own images. The nodes pull the [Kit images](../reference/glossary.md#kit-image)
-`jr2-harness`, `jr2-operator` and `jr2-orchestrator` from `ghcr.io/snapwich`, and `jr2-dockerd` when a Workspace has
+An installed Kit builds none of its own images. The nodes pull the [Kit images](../reference/glossary.md#kit-image) from
+`ghcr.io/snapwich`: `jr2-orchestrator` and `jr2-operator`; `jr2-harness`, `jr2-proxy` and `jr2-effector`, the three
+containers of each [Custodian](../reference/glossary.md#custodian); `jr2-guest`, `jr2-sandbox` and `jr2-repo-cache` when
+a Machine has a Workspace; and `jr2-dockerd` when a Workspace has
 [Docker access](../reference/glossary.md#docker-access). They pull the
-[Pinned images](../reference/glossary.md#pinned-image) from the registries of their owners: the Envoy image of the
-[Custodian](../reference/glossary.md#custodian), from `docker.io`, the images of kata-deploy, which `jr2 up` runs to
-install Kata Containers on a node that has KVM, and the image of the agent-sandbox controller, from `registry.k8s.io`,
-which makes the pod of each Sandbox. Mirror these images when the nodes cannot reach those registries, or when the
-cluster pulls from one registry only.
+[Pinned images](../reference/glossary.md#pinned-image) from the registries of their owners: the images of kata-deploy,
+which `jr2 cluster init` runs to install Kata Containers on a node that has KVM, and the image of the agent-sandbox
+controller, from `registry.k8s.io`, which makes the pod of each Sandbox. Mirror these images when the nodes cannot reach
+those registries, or when the cluster pulls from one registry only.
 
 `jr2 up` also checks each model that an [Agent](../reference/glossary.md#agent) names, from a pod in the cluster. That
-pod uses the Harness Kit image and the Envoy image, so the nodes also pull the images of that pod from the mirror.
+pod uses the Kit images of a Custodian, so the nodes also pull the images of that pod from the mirror.
 
 [`jr2 kit push`](../reference/cli.md#kit-push) copies the images. [`kitRegistry`](../reference/config.md#kitregistry)
 tells `jr2 up` where the nodes pull them from:
@@ -39,26 +40,33 @@ Run `jr2 kit push` in the Instance folder:
 jr2 kit push <registry>
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 jr2 kit push — mirroring the v<version> kit images to <registry>
-harness: copied ghcr.io/snapwich/jr2-harness:<version> → <registry>/jr2-harness:<version>
-operator: copied ghcr.io/snapwich/jr2-operator:<version> → <registry>/jr2-operator:<version>
 orchestrator: copied ghcr.io/snapwich/jr2-orchestrator:<version> → <registry>/jr2-orchestrator:<version>
+operator: copied ghcr.io/snapwich/jr2-operator:<version> → <registry>/jr2-operator:<version>
+harness: copied ghcr.io/snapwich/jr2-harness:<version> → <registry>/jr2-harness:<version>
+proxy: copied ghcr.io/snapwich/jr2-proxy:<version> → <registry>/jr2-proxy:<version>
+effector: copied ghcr.io/snapwich/jr2-effector:<version> → <registry>/jr2-effector:<version>
+guest: copied ghcr.io/snapwich/jr2-guest:<version> → <registry>/jr2-guest:<version>
+sandbox: copied ghcr.io/snapwich/jr2-sandbox:<version> → <registry>/jr2-sandbox:<version>
+repo-cache: copied ghcr.io/snapwich/jr2-repo-cache:<version> → <registry>/jr2-repo-cache:<version>
 dockerd: copied ghcr.io/snapwich/jr2-dockerd:<version> → <registry>/jr2-dockerd:<version>
-custodian: copied docker.io/envoyproxy/envoy:<tag>@<digest> → <registry>/envoy:<tag>@<digest>
 kata/k8s-job-dispatcher: copied ghcr.io/kata-containers/k8s-job-dispatcher:<tag>@<digest> → <registry>/k8s-job-dispatcher:<tag>@<digest>
 kata/kata-deploy: copied quay.io/kata-containers/kata-deploy:<tag>@<digest> → <registry>/kata-deploy:<tag>@<digest>
 kata/kubectl: copied quay.io/kata-containers/kubectl:<tag>@<digest> → <registry>/kubectl:<tag>@<digest>
 agent-sandbox-controller: copied registry.k8s.io/agent-sandbox/agent-sandbox-controller:<tag>@<digest> → <registry>/agent-sandbox-controller:<tag>@<digest>
-mirrored 9 image(s), 0 already present
-{"registry":"<registry>","version":"<version>","images":{"harness":"<registry>/jr2-harness:<version>","operator":"<registry>/jr2-operator:<version>","orchestrator":"<registry>/jr2-orchestrator:<version>","dockerd":"<registry>/jr2-dockerd:<version>","custodian":"<registry>/envoy:<tag>@<digest>","kata/k8s-job-dispatcher":"<registry>/k8s-job-dispatcher:<tag>@<digest>","kata/kata-deploy":"<registry>/kata-deploy:<tag>@<digest>","kata/kubectl":"<registry>/kubectl:<tag>@<digest>","agent-sandbox-controller":"<registry>/agent-sandbox-controller:<tag>@<digest>"}}
+mirrored 13 image(s), 0 already present
+{"registry":"<registry>","version":"<version>","images":{"orchestrator":"<registry>/jr2-orchestrator:<version>","operator":"<registry>/jr2-operator:<version>","harness":"<registry>/jr2-harness:<version>","proxy":"<registry>/jr2-proxy:<version>","effector":"<registry>/jr2-effector:<version>","guest":"<registry>/jr2-guest:<version>","sandbox":"<registry>/jr2-sandbox:<version>","repo-cache":"<registry>/jr2-repo-cache:<version>","dockerd":"<registry>/jr2-dockerd:<version>","kata/k8s-job-dispatcher":"<registry>/k8s-job-dispatcher:<tag>@<digest>","kata/kata-deploy":"<registry>/kata-deploy:<tag>@<digest>","kata/kubectl":"<registry>/kubectl:<tag>@<digest>","agent-sandbox-controller":"<registry>/agent-sandbox-controller:<tag>@<digest>"}}
 ```
 
 `<version>` is the Kit version. On each line, `<tag>` and `<digest>` are the tag and the digest of that image, which
-this Kit version pins. The images of kata-deploy have the names that start with `kata/`. `jr2 kit push` copies
-`jr2-dockerd` also when no Workspace has Docker access. The first line (`…`) is the `.env` line, when `.env` sets a
-variable that your shell does not set. The last line is on stdout. The other lines are on stderr.
+this Kit version pins. The images of kata-deploy have the names that start with `kata/`. `jr2 kit push` copies each Kit
+image, also one that your Instance does not deploy, such as `jr2-dockerd` when no Workspace has Docker access. The first
+line (`…`) is the `.env` line, when `.env` sets a variable that your shell does not set. The last line is on stdout. The
+other lines are on stderr.
 
 `jr2 kit push` copies the images from registry to registry. It copies each platform of an image, with the same digests,
 and it does not put the images on your computer.
@@ -70,19 +78,25 @@ an Instance, it copies the images of the version of your global `jr2`.
 A version tag of jr2 never moves to different content. Thus `jr2 kit push` does not copy an image that is in the
 registry already. You can run it again at any time:
 
+<!-- output: not run -->
+
 ```text
 …
 jr2 kit push — mirroring the v<version> kit images to <registry>
-harness: already present — <registry>/jr2-harness:<version>
-operator: already present — <registry>/jr2-operator:<version>
 orchestrator: already present — <registry>/jr2-orchestrator:<version>
+operator: already present — <registry>/jr2-operator:<version>
+harness: already present — <registry>/jr2-harness:<version>
+proxy: already present — <registry>/jr2-proxy:<version>
+effector: already present — <registry>/jr2-effector:<version>
+guest: already present — <registry>/jr2-guest:<version>
+sandbox: already present — <registry>/jr2-sandbox:<version>
+repo-cache: already present — <registry>/jr2-repo-cache:<version>
 dockerd: already present — <registry>/jr2-dockerd:<version>
-custodian: already present — <registry>/envoy:<tag>@<digest>
 kata/k8s-job-dispatcher: already present — <registry>/k8s-job-dispatcher:<tag>@<digest>
 kata/kata-deploy: already present — <registry>/kata-deploy:<tag>@<digest>
 kata/kubectl: already present — <registry>/kubectl:<tag>@<digest>
 agent-sandbox-controller: already present — <registry>/agent-sandbox-controller:<tag>@<digest>
-mirrored 0 image(s), 9 already present
+mirrored 0 image(s), 13 already present
 …
 ```
 
@@ -94,9 +108,8 @@ Set `kitRegistry` in `jr2.config.ts`, as in the example. The example reads it fr
 JR2_KIT_REGISTRY=<registry>
 ```
 
-Give `kitRegistry` the same value that you gave `jr2 kit push`, with no `/` at the end. The nodes then pull
-`<registry>/jr2-harness:<version>`, `<registry>/jr2-operator:<version>`, `<registry>/jr2-orchestrator:<version>`,
-`<registry>/jr2-dockerd:<version>`, `<registry>/envoy:<tag>@<digest>`, each image of kata-deploy and
+Give `kitRegistry` the same value that you gave `jr2 kit push`, with no `/` at the end. The nodes then pull each Kit
+image that the Instance deploys as `<registry>/jr2-<name>:<version>`, each image of kata-deploy and
 `<registry>/agent-sandbox-controller:<tag>@<digest>`. Each Pinned image is under `<registry>`, with the last part of its
 name and the same tag and digest.
 
@@ -124,13 +137,17 @@ Then converge:
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
-images: installed kit — the published v<version> Harness, operator and Orchestrator, pulled from <registry> (kitRegistry)
-custodian image: <registry>/envoy:<tag>@<digest> (pinned, deployed — never built)
+images: installed kit — the published v<version> Kit images orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, pulled from <registry> (kitRegistry)
 …
 converged — `jr2 run <workflow>` when ready
 ```
+
+The `images:` line names the Kit images that this converge deploys. With
+[Docker access](../reference/glossary.md#docker-access), it also names `dockerd`.
 
 ## Mirror each new Kit version
 
@@ -176,8 +193,8 @@ jr2 sets no image pull secret on its pods. The nodes must pull from the mirror w
 - [ADR-0044](../reference/decisions/0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md): the canonical
   place of the Kit images, and the mirror.
 - [ADR-0059](../reference/decisions/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md): the Custodian
-  and its Envoy image.
-- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md):
+  and its `proxy` container.
+- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md):
   agent-sandbox, whose controller image is a Pinned image.
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
   Kata Containers, whose kata-deploy images are Pinned images, and the Kit image `jr2-dockerd`.

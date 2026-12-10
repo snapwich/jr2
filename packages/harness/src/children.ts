@@ -1,277 +1,141 @@
-// The Harness's children (ADR-0076, ADR-0077): how the Harness of a Sandbox starts each process
+// The Harness's children (ADR-0076, ADR-0084): how the Harness of a Custodian starts each process
 // that a model drives or that runs Workspace code — each `bash` call, each search tool, jr2's own
-// git for the attach and the sync, each `command` Effect placed here (the cut among them), and the
-// child that reads an Agent's project context (`project-context.ts`) — and
-// where the file tools do their I/O. All of it runs in ONE Landlock domain, which the Harness is not
-// in: the Harness starts the spawner once (`spawner.ts`), confined by the Effector's confiner on the
-// runtime volume, and asks it for each process and each file op:
+// git for the attach and the sync, each `command` Effect placed here (the cut among them) — and
+// where the file tools do their I/O. All of it runs in the Sandbox, which the Harness is not in: the
+// guest agent of the Sandbox dials the Harness, and the Harness asks it, on that one connection
+// (`spawner.ts`, `guest-listener.ts`), for each process and each file op. The Sandbox is the
+// boundary, and no program of jr2's but the guest agent is in it (ADR-0037, ADR-0084).
 //
-//   /opt/jr2/bin/effector confine <rules> -- /opt/jr2/bin/effector spawner
-//
-// The rules are `confine.ForHarness`'s, which `effector harness-rules --deny /run/jr2 --read
-// /run/jr2/harness/output` writes once at start: every right on every path except `/run/jr2`, and
-// read alone in `/run/jr2/harness/output` (and in `/run/jr2/user-context`, when the pod mounts the
-// image user's context there, ADR-0062). `/run/jr2` holds the control Stand-in and each held
-// secret's Stand-in, and its Harness folder `/run/jr2/harness` holds the Harness's conversations,
-// the socket of a person's shell, and, in its folder `output`, the whole output of a long `bash`
-// call, which the model reads (`OUTPUT_DIR`). A confined process cannot ptrace one outside its domain, so
-// `/proc/<harness>/environ` and `/mem` stay closed.
-//
-// The domain's env is the env that the container STARTED with — the image's `ENV`, `harness.env`,
-// `envFrom`, the CA variables — with startup.ts's PATH, HOME and git identity, without jr2's own
-// `JR2_*` names (except `JR2_CUSTODIAN_URL`) and without a proxy variable (the Fence takes each
-// connection to the Custodian, ADR-0084), and with HOME, TMPDIR, the Stand-ins of
-// the secrets that the `workspace()` grants (`JR2_GRANTED_SECRETS`), and `safe.bareRepository=explicit`
-// for git after the start env's own `GIT_CONFIG_*` entries (ADR-0080). It never holds what the Harness
-// put in its own env after the start: the control Stand-in, a model key's Stand-in that no grant
-// names.
-//
-// There is no unconfined branch (ADR-0077): a Harness of a Sandbox that cannot confine refuses to
-// serve (`probeLandlock`), and every process here starts through the spawner.
+// The domain's env is the env that the `sandbox` container STARTED with, which the guest agent
+// answers, and which never holds `harness.env` or `harness.envFrom` (ADR-0059): without jr2's own
+// `JR2_*` names (except the CPU hint `JR2_CPUS`) and without a proxy variable (the Fence takes each
+// connection to the Custodian, ADR-0084), and with HOME, TMPDIR, the Stand-ins of the secrets that
+// the `workspace()` grants (`JR2_GRANTED_SECRETS`), and `safe.bareRepository=explicit` for git after
+// the start env's own `GIT_CONFIG_*` entries (ADR-0080). A model key's Stand-in that no grant names
+// is never in it.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import {
-  accessSync,
-  constants,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { SpawnError, Spawner, SpawnerGoneError, type SpawnExit, type Spawned } from "./spawner.ts";
+import { GuestKills } from "./guest-kills.ts";
+import {
+  SpawnError,
+  Spawner,
+  SpawnerGoneError,
+  thereIn,
+  type SpawnerTransport,
+  type SpawnExit,
+  type Spawned,
+} from "./spawner.ts";
 
-/** The Effector's binary on the runtime volume: the confiner and the spawner (ADR-0068, ADR-0076). */
-export const CONFINER = "/opt/jr2/bin/effector";
-/** Every path that jr2 holds for the Harness alone (ADR-0076): denied to the domain. */
-export const RUNTIME_SECRETS = "/run/jr2";
-/** Where the control Stand-in's file is mounted, in the Harness container alone (ADR-0076). */
-export const CONTROL_STANDIN_FILE = `${RUNTIME_SECRETS}/control/standin`;
-/** Where each held secret's Stand-in is mounted, one file a name (ADR-0059). */
-export const STANDINS_DIR = `${RUNTIME_SECRETS}/standins`;
-/** Where a Harness keeps its conversations (ADR-0031): under `/run/jr2`, so no process of the
- * domain reads another Agent's conversation (ADR-0076). The Instance Harness's volume is mounted
- * here; a Sandbox gives `JR2_CONVERSATIONS_DIR`, a folder of its Harness folder. */
-export const CONVERSATIONS_DIR = `${RUNTIME_SECRETS}/conversations`;
-/**
- * The Harness folder of a Sandbox (ADR-0005, ADR-0085): one emptyDir of the Harness container's
- * alone (sandbox-kube.ts), under `/run/jr2`. The Harness makes a folder in it for its conversations,
- * its shell socket and its output. `/run/jr2` itself stays a read-only volume.
- */
-export const HARNESS_FOLDER = `${RUNTIME_SECRETS}/harness`;
+/** Where a Harness keeps its conversations (ADR-0031) when `JR2_CONVERSATIONS_DIR` names no other
+ * folder: a volume of the `harness` container, which no process of the Sandbox reaches. */
+export const CONVERSATIONS_DIR = "/run/jr2/conversations";
 /** The fix of an output folder that is not there or not a folder. */
-const outputFix = (dir: string): string =>
-  `mount a folder of the Harness container's own at ${dirname(dir)} (ADR-0076, ADR-0085)`;
+const outputFix = "give the `harness` container a TMPDIR that it can write (ADR-0076)";
 
 /**
- * Make the output folder in the Harness folder, the first time (ADR-0085): the pod mounts the Harness
- * folder empty, and the domain's rules name the output folder by its real path, so it is made before
- * the domain. Not recursive: the Harness folder itself is the pod's volume, never a folder that this
- * process makes, and `/run/jr2` stays read-only. A folder that is there stays as it is: a Harness that
- * restarts in its pod finds it.
+ * Make the Harness's output folder, the first time: a folder of this container alone, where pi's
+ * `bash` writes the whole output of a long call before jr2 copies it into the Sandbox's TMPDIR
+ * (`output-folder.ts`). Not recursive: its parent is made first. A folder that is there stays as it
+ * is.
  */
 export function makeOutputDir(dir: string): void {
   try {
     mkdirSync(dir, { mode: 0o700 });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
-      throw new Error(
-        `the Harness cannot make its output folder ${dir} (${(err as Error).message}): ${outputFix(dir)}`,
-      );
+      throw new Error(`the Harness cannot make its output folder ${dir} (${(err as Error).message}): ${outputFix}`);
     }
   }
 }
 
-/**
- * The Harness's own folder for the whole output of a long `bash` call (ADR-0076): a folder of the
- * Harness folder, which the Harness makes at its start, and which the domain reads and does not write. pi's
- * `bash` makes that file in this process's `os.tmpdir()` and opens it by its path again to read
- * it, so the Harness's TMPDIR is this folder (`useOutputDir`): there, no process of the domain can
- * put a link or a FIFO in the file's place. The model reads the file by the path that pi gives.
- */
-export const OUTPUT_DIR = `${HARNESS_FOLDER}/output`;
-/**
- * Where the pod mounts the image user's context folder (`~/.pi/agent`) a second time, read-only
- * from the Sandbox Image (ADR-0062): the Harness and the child that loads the project context read
- * it here alone. The domain reads it and changes nothing there, and it can move neither this folder
- * nor a folder above it, as it can move `~/.pi` in its HOME. `@jr2/orchestrator`'s `USER_CONTEXT_DIR`
- * is the mount's path; a test holds the two equal, as the other paths here that the pod mounts.
- */
-export const USER_CONTEXT_DIR = `${RUNTIME_SECRETS}/user-context`;
-/** Where the Harness of a Sandbox listens for a person's shell (`workspace-shell.ts`): in a folder
- * of its Harness folder under `/run/jr2`, where no process of the domain makes a file. */
-export const SHELL_SOCKET = `${HARNESS_FOLDER}/shell/shell.sock`;
+/** The `JR2_*` names that the domain keeps: `JR2_CPUS`, the CPU hint that jr2 sets in the container
+ * for a program to read, as it sets `OMP_NUM_THREADS` (ADR-0060). Each other `JR2_*` name is the
+ * config of jr2's own programs, the guest agent's too. */
+const KEPT_JR2: readonly string[] = ["JR2_CPUS"];
 
 /**
- * The Harness process's own HOME (ADR-0076): not the domain's. The domain writes its HOME, and code
- * in this process reads files under HOME: node, once at its start, for the folders where a bare
- * require() looks last (`$HOME/.node_modules`, `module-paths.ts`); the AWS SDK's `~/.aws/config`
- * (which can name a `credential_process` to run) for a Bedrock model; Google's `~/.config/gcloud`
- * for Vertex. So `effector nocore --harness-env` gives node this HOME before node starts. Under
- * `/run/jr2`, the domain cannot make, write or link anything there. The folder does not exist, and
- * nothing makes it: `/run/jr2` is a read-only volume, for the Harness too. Each reader takes a HOME
- * that does not exist as one with no files in it. Nothing in this process writes under HOME.
- */
-export const HARNESS_HOME = `${RUNTIME_SECRETS}/home`;
-
-/** Check that the Harness process started with its own HOME and that the domain has another one.
- * `env` is `process.env` in the Harness. A HOME set here, after node started, is too late: node
- * read HOME at its start (`module-paths.ts`). So this changes nothing, and throws instead. */
-export function assertHarnessHome(env: NodeJS.ProcessEnv, policy: ChildPolicy): void {
-  if (env.HOME !== HARNESS_HOME) {
-    throw new Error(
-      `the Harness process's HOME is ${env.HOME ?? "not set"}, not ${HARNESS_HOME}: node read it at its start, so ` +
-        "a module that the Agent's code puts under it would run in the Harness. Start the Harness with " +
-        "`effector nocore --harness-env` (ADR-0076)",
-    );
-  }
-  if (policy.env.HOME === undefined || policy.env.HOME === HARNESS_HOME) {
-    throw new Error(`the domain's env has no HOME of its own: it would share ${HARNESS_HOME} (ADR-0076)`);
-  }
-}
-
-/**
- * The container's whole start env, as data (ADR-0076): `effector nocore --harness-env` gives the
- * Harness process only the names that jr2 composed, less each name that loads code from a path
- * (`NODE_OPTIONS`, `LD_*`, `OPENSSL_CONF` …), and puts the whole start env here, base64 of
- * `NAME=value` entries each ended by a NUL byte. The domain's env is made from it, so the image's
- * `ENV` reaches each program of the Agent as it did. No program reads this name.
- */
-export const START_ENV = "JR2_START_ENV";
-
-/**
- * The container's start env: `JR2_START_ENV` decoded, or, in a start without it (a test, a run on
- * a host), `env` itself. It removes `JR2_START_ENV` from `env`, so that nothing passes it on.
- */
-export function takeStartEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  const data = env[START_ENV];
-  delete env[START_ENV];
-  const out: Record<string, string> = {};
-  if (data === undefined) {
-    for (const [name, value] of Object.entries(env)) if (value !== undefined) out[name] = value;
-    return out;
-  }
-  for (const entry of Buffer.from(data, "base64").toString("utf8").split("\0")) {
-    const eq = entry.indexOf("=");
-    if (eq > 0) out[entry.slice(0, eq)] = entry.slice(eq + 1);
-  }
-  return out;
-}
-
-/** The one `JR2_*` name that the domain keeps: `jr2-upload-pack` reads it for a fetch (ADR-0053). */
-const KEPT_JR2 = "JR2_CUSTODIAN_URL";
-
-/**
- * The proxy variables (ADR-0084): no process of the domain gets one, whatever the start env holds.
+ * The proxy variables (ADR-0084): no process of the Sandbox gets one, whatever the start env holds.
  * In a Sandbox each connection goes through the Fence to the Custodian, so a proxy variable could
- * only send a program's requests to another host.
+ * only send a program's requests to another host. The list holds the upper-case form of each one;
+ * {@link isProxyEnv} is the check, in any ASCII case.
  */
 export const PROXY_ENV: readonly string[] = [
   "HTTPS_PROXY",
-  "https_proxy",
   "HTTP_PROXY",
-  "http_proxy",
   "ALL_PROXY",
-  "all_proxy",
   "NO_PROXY",
-  "no_proxy",
   "NODE_USE_ENV_PROXY",
 ];
 
-/** Names that no held secret may take: the domain's env is made of them (PATH, HOME, the proxy). */
+/** True for a proxy variable in any ASCII case (`https_proxy`, `Https_Proxy`): programs read these
+ * names in more than one case (curl the lower-case form, Python's urllib each case), so a check of
+ * two cases would let a third through. */
+export function isProxyEnv(name: string): boolean {
+  return PROXY_ENV.includes(name.replace(/[a-z]/g, (c) => c.toUpperCase()));
+}
+
+/** True for a name that no held secret may take: a name of {@link RESERVED_ENV}, or a proxy
+ * variable in any ASCII case. */
+export function isReservedEnv(name: string): boolean {
+  return RESERVED_ENV.includes(name) || isProxyEnv(name);
+}
+
+/** Names that no held secret may take: its Stand-in is an env value of that name in the domain
+ * (ADR-0059). The domain's env is made of some (PATH, HOME, TMPDIR, git's system config, the CPU
+ * hints); the rest change whom a program trusts (the trust variables), where
+ * it sends its traffic (the proxy variables) or what code it loads (`LD_PRELOAD`, `NODE_OPTIONS`).
+ * operator/testdata/reserved-env.json is the one table of these names, which the operator's
+ * converge and `jr2 up` refuse as a held secret's name too; a test compares the two. */
 export const RESERVED_ENV: readonly string[] = [
   "PATH",
   "HOME",
   "TMPDIR",
-  "HTTPS_PROXY",
-  "https_proxy",
-  "HTTP_PROXY",
-  "http_proxy",
-  "NO_PROXY",
-  "no_proxy",
-  "NODE_USE_ENV_PROXY",
+  ...PROXY_ENV,
   "NODE_EXTRA_CA_CERTS",
   "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
   "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
   "GIT_SSL_CAINFO",
+  "GIT_SSL_CAPATH",
+  "CARGO_HTTP_CAINFO",
+  "PIP_CERT",
+  "DENO_CERT",
+  "AWS_CA_BUNDLE",
+  "UV_NATIVE_TLS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  // The variables that load code from a path, and the one that makes node write files to a path (the role `loader`).
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_COMPILE_CACHE",
+  "NODE_REPL_EXTERNAL_MODULE",
+  "OPENSSL_CONF",
+  "OPENSSL_CONF_INCLUDE",
+  "OPENSSL_MODULES",
+  "OPENSSL_ENGINES",
+  "GCONV_PATH",
+  "NODE_V8_COVERAGE",
   "GIT_CONFIG_SYSTEM",
   "GIT_CONFIG_NOSYSTEM",
-  "JR2_CUSTODIAN_URL",
   "OMP_NUM_THREADS",
   "PYTHON_CPU_COUNT",
   "GOMAXPROCS",
-] as const;
+];
 
 /** How the Harness reaches the domain: the spawner, and the env that each process gets. */
 export type ChildPolicy = {
   /** The domain's env (ADR-0076). */
   readonly env: Readonly<Record<string, string>>;
-  /** The one spawner of the domain. */
+  /** The one spawner of the domain: the guest agent's connection. */
   readonly spawner: Spawner;
-  /** The confiner that made the domain. A process of the domain can confine a child of its own
-   * further with it (`effector confine`): Landlock adds the new rules to the domain's. */
-  readonly confiner: string;
+  /** The memory kills of the guest agent's guard, which come on its connection (ADR-0061,
+   * ADR-0084). Undefined for a domain whose spawner takes no events (a test's). */
+  readonly memoryKills?: GuestKills;
 };
-
-/** A program on `path`, or undefined. The Harness's check before it names a shell: the spawner
- * finds the program itself. An empty or relative entry is the Agent's folder, and never searched. */
-export function lookPath(file: string, path: string | undefined, cwd?: string): string | undefined {
-  if (file.includes("/")) return isAbsolute(file) ? file : resolve(cwd ?? process.cwd(), file);
-  for (const dir of (path ?? "").split(delimiter)) {
-    if (!isAbsolute(dir)) continue;
-    const candidate = join(dir, file);
-    try {
-      accessSync(candidate, constants.X_OK);
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      // Not here.
-    }
-  }
-  return undefined;
-}
-
-/** The Stand-ins in `dir`, by the held secret's name: each file's value, one trailing newline off. */
-export function readStandIns(dir: string): Map<string, string> {
-  const out = new Map<string, string>();
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return out;
-    throw err;
-  }
-  for (const name of names) {
-    // A projected Secret volume holds `..data` and its timestamped folder beside the keys.
-    if (name.startsWith(".")) continue;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
-    const file = join(dir, name);
-    if (!statSync(file).isFile()) continue;
-    out.set(name, readFileSync(file, "utf8").replace(/\r?\n$/, ""));
-  }
-  return out;
-}
-
-/** The control Stand-in (ADR-0076): read once at start from its file, held in memory, sent as the
- * bearer of every control request. Never in an env. */
-export function readControlStandIn(file: string): string {
-  let value: string;
-  try {
-    value = readFileSync(file, "utf8").replace(/\r?\n$/, "");
-  } catch (err) {
-    throw new Error(
-      `no control Stand-in at ${file} (${(err as NodeJS.ErrnoException).code ?? String(err)}) — the Harness reads ` +
-        "its Menu and delivers its picks with it, so it cannot serve (ADR-0076)",
-      { cause: err },
-    );
-  }
-  if (value === "") throw new Error(`the control Stand-in at ${file} is empty — the Harness cannot serve (ADR-0076)`);
-  return value;
-}
 
 /** The granted names (`JR2_GRANTED_SECRETS`): a comma-separated list of held secrets' names. */
 export function grantedOf(value: string | undefined): string[] {
@@ -315,19 +179,17 @@ export function withGitConfig(
 }
 
 /**
- * The domain's env (ADR-0076): `start` — the container's env at the start, with startup.ts's PATH,
- * HOME and git identity — without `JR2_*` but `JR2_CUSTODIAN_URL`, and without each name of
- * {@link PROXY_ENV}, said once in `log`; then HOME and TMPDIR; then the
- * Stand-in of each granted secret under its own name; then {@link AGENT_GIT_CONFIG} after the start
- * env's own git config entries. A granted name with no Stand-in is a fault of the pod's maker, said
- * loudly. A value equal to the control Stand-in, or to the Stand-in of a held secret that no grant
- * names, is never put in, whatever its name.
+ * The domain's env (ADR-0076): `start` — the `sandbox` container's env at the start — without
+ * `JR2_*` but `JR2_CPUS`, and without each name of {@link PROXY_ENV} in any ASCII case, said once in
+ * `log`; then HOME and TMPDIR; then the Stand-in of each granted secret under its own name; then
+ * {@link AGENT_GIT_CONFIG} after the start env's own git config entries. A granted name with no
+ * Stand-in is a fault of the Custodian pod's maker, said loudly. A value equal to the Stand-in of a held
+ * secret that no grant names is never put in, whatever its name.
  */
 export function childEnv(
   start: Readonly<Record<string, string | undefined>>,
   standIns: ReadonlyMap<string, string>,
   granted: readonly string[],
-  control: string | undefined,
   dirs: { home: string; tmp: string },
   log: (line: string) => void = (line) => console.error(line),
 ): Record<string, string> {
@@ -335,8 +197,8 @@ export function childEnv(
   const dropped: string[] = [];
   for (const [name, value] of Object.entries(start)) {
     if (value === undefined) continue;
-    if (name.startsWith("JR2_") && name !== KEPT_JR2) continue;
-    if (PROXY_ENV.includes(name)) {
+    if (name.startsWith("JR2_") && !KEPT_JR2.includes(name)) continue;
+    if (isProxyEnv(name)) {
       dropped.push(name);
       continue;
     }
@@ -344,21 +206,20 @@ export function childEnv(
   }
   if (dropped.length > 0) {
     log(
-      `the start env's ${dropped.join(", ")}: no process of the domain gets them, because each connection of a ` +
+      `the start env's ${dropped.join(", ")}: no process of the Sandbox gets them, because each connection of a ` +
         "Sandbox goes through the Fence to the Custodian, so a program needs no proxy setting (ADR-0084)",
     );
   }
   out.HOME = dirs.home;
   out.TMPDIR = dirs.tmp;
   const withheld = new Set<string>();
-  if (control !== undefined && control !== "") withheld.add(control);
   for (const [name, value] of standIns) if (!granted.includes(name) && value !== "") withheld.add(value);
   for (const name of granted) {
     const value = standIns.get(name);
     if (value === undefined) {
       throw new Error(
-        `the workspace() grants ${name}, and the pod holds no Stand-in for it in its Stand-ins folder — ` +
-          "a fault of the pod's maker (ADR-0059, ADR-0076)",
+        `the workspace() grants ${name}, and the Harness holds no Stand-in for it — ` +
+          "a fault of the Custodian pod's maker (ADR-0059)",
       );
     }
     out[name] = value;
@@ -368,110 +229,64 @@ export function childEnv(
   return out;
 }
 
-/** The real path of `p`, or `p` when it does not exist. */
-function real(p: string): string {
-  try {
-    return realpathSync(p);
-  } catch {
-    return p;
-  }
-}
-
 /**
- * The rules of the domain, as `effector harness-rules` writes them (`confine.ForHarness`): one call
- * at start. Every right on every path but each of `deny`, and read alone in each of `read`, which
- * lies in a path of `deny`.
+ * Whether a Turn's folder is there (`frameExists`, app.ts): in the Sandbox's files, by the domain's
+ * spawner (ADR-0084). The Instance Harness has no domain: it looks in its own files, and admits no
+ * Agent that has Working tools.
  */
-export function harnessRules(confiner: string, deny: readonly string[], read: readonly string[] = []): string[] {
-  const args = [...deny.flatMap((d) => ["--deny", d]), ...read.flatMap((r) => ["--read", r])];
-  const out = execFileSync(confiner, ["harness-rules", ...args], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {},
-  });
-  return out.split("\0").filter((a) => a !== "");
+export function frameExistsIn(domain: ChildPolicy | undefined): (path: string) => boolean | Promise<boolean> {
+  if (domain === undefined) return (path) => existsSync(path);
+  return (path) => thereIn(domain.spawner, path);
 }
 
-/**
- * The Landlock probe (ADR-0077): the Harness of a Sandbox runs `effector probe` at start, and refuses
- * to serve without Landlock. Undefined when the kernel offers it; else the line the Harness says,
- * with the node's name.
- */
-export function probeLandlock(confiner: string, node: string): string | undefined {
-  const r = spawnSync(confiner, ["probe"], { encoding: "utf8", timeout: 10_000, env: {} });
-  if (r.status === 0) return undefined;
-  // No confiner to ask: the runtime volume is not this Harness's, which is no fact about the node.
-  if (r.error !== undefined) {
-    return `the confiner ${confiner} did not run (${r.error.message}): the Harness of a Sandbox confines each process it starts with it, so it cannot serve (ADR-0076)`;
-  }
-  const why = (r.stderr || r.stdout || `exit ${r.status}`).trim();
-  return (
-    `landlock: unavailable on node ${node} (${why.replace(/^landlock: /, "")}): jr2 requires Landlock on every ` +
-    "Sandbox node, and this Harness confines each process it starts with it (ADR-0076, ADR-0077) — " +
-    "keep this node out with sandbox.nodeSelector or a taint, or enable Landlock in its kernel"
-  );
-}
-
-/** What the domain is made from: the container's start env and the pod's paths. Seams for tests. */
-export type PolicyInputs = {
-  /** The container's env at the start, with startup.ts's PATH, HOME and git identity. */
-  env: Readonly<Record<string, string | undefined>>;
-  confiner?: string;
+/** What the domain of a guest agent is made from (ADR-0084): the Harness's side alone. */
+export type GuestPolicyInputs = {
+  /** The guest agent's connection. */
+  transport: SpawnerTransport;
   standIns: ReadonlyMap<string, string>;
-  control: string | undefined;
-  /** The paths that the domain may not reach. Default: `/run/jr2` alone. */
-  deny?: readonly string[];
-  /** The folders in a path of `deny` that the domain may read and not write. Default: `OUTPUT_DIR`. */
-  read?: readonly string[];
-  /** Where the spawner's start and restarts are said. Default: `console.error`. */
+  /** The held secrets that the `workspace()` grants (`JR2_GRANTED_SECRETS`, the Harness's env). */
+  granted: readonly string[];
   log?: (line: string) => void;
 };
 
-/** The domain of this Harness (ADR-0076): its rules from the confiner, its env, its one spawner. */
-export function childPolicy(inputs: PolicyInputs): ChildPolicy {
-  const confiner = inputs.confiner ?? CONFINER;
-  const home = real(inputs.env.HOME ?? "/home/jr2");
-  const tmp = real(inputs.env.TMPDIR ?? tmpdir());
-  const deny = (inputs.deny ?? [RUNTIME_SECRETS]).map(real);
-  // A folder that the domain works in cannot be one that it may not reach.
-  for (const [what, dir] of [
-    ["HOME", home],
-    ["TMPDIR", tmp],
-  ] as const) {
-    const held = deny.find((d) => dir === d || dir.startsWith(`${d}/`));
-    if (held !== undefined) {
-      throw new Error(
-        `${what} is ${dir}, which is in ${held}: no process of the domain reaches ${held} (ADR-0076) — ` +
-          "give the container another HOME or TMPDIR",
-      );
-    }
+/**
+ * The domain of a guest agent (ADR-0084): its env is made from the Sandbox container's start env,
+ * which the guest agent answers (`env`), because the Harness's container is not the Sandbox Image.
+ * That env is data of the Sandbox: the spawner client checks its shape and bounds it. Every path in
+ * it is the Sandbox's, and this process resolves none. The Sandbox is the boundary. The Harness's own `JR2_*` names never reach it; the Sandbox's own `JR2_*` names are
+ * dropped as the start env's are (`childEnv`).
+ */
+export async function guestChildPolicy(inputs: GuestPolicyInputs): Promise<ChildPolicy> {
+  const log = inputs.log ? { log: inputs.log } : {};
+  // The guest agent's kills arrive from its first connection on, with the kills it kept while none
+  // was live: the taker is there before the first frame.
+  const memoryKills = new GuestKills(inputs.log);
+  const spawner = new Spawner({ transport: inputs.transport, ...log, onEvent: (f) => memoryKills.receive(f) });
+  let start: Record<string, string | undefined>;
+  try {
+    start = await spawner.env();
+  } catch (err) {
+    spawner.close();
+    throw err;
   }
   const env = childEnv(
-    inputs.env,
+    start,
     inputs.standIns,
-    grantedOf(inputs.env.JR2_GRANTED_SECRETS),
-    inputs.control,
-    { home, tmp },
+    inputs.granted,
+    { home: start.HOME ?? "/home/jr2", tmp: start.TMPDIR ?? "/tmp" },
     inputs.log,
   );
-  const rules = harnessRules(confiner, deny, (inputs.read ?? [OUTPUT_DIR]).map(real));
-  const spawner = new Spawner({
-    argv: [confiner, "confine", ...rules, "--", confiner, "effector", "spawner"],
-    env: {},
-    ...(inputs.log ? { log: inputs.log } : {}),
-  });
-  return { env, spawner, confiner };
+  return { env, spawner, memoryKills };
 }
 
 /**
  * Make `dir` this process's TMPDIR (ADR-0076): the folder where pi's `bash` makes a long command's
- * whole output (`OUTPUT_DIR`). It must be a folder, not a link, that this process can write. The
- * domain keeps its own TMPDIR, from the start env (`childPolicy`), so call this after the domain is
- * made. A Harness whose folder is not there cannot serve: pi would write the file where the domain
- * writes, and open it there by its path again.
+ * whole output (`makeOutputDir`). It must be a folder, not a link, that this process can write. The
+ * domain keeps its own TMPDIR, from the Sandbox's start env (`guestChildPolicy`), so call this after
+ * the domain is made. A Harness whose folder is not there cannot serve.
  */
 export function useOutputDir(dir: string, env: NodeJS.ProcessEnv = process.env): void {
-  const fix = outputFix(dir);
+  const fix = outputFix;
   let stat;
   try {
     stat = lstatSync(dir);
@@ -514,8 +329,9 @@ export function runIn(
     timeoutMs?: number;
     maxBuffer?: number;
     encoding?: BufferEncoding;
-    /** The process's `oom_score_adj`, written when it has started (ADR-0061): 1000 makes it the
-     * kernel's first choice at the memory limit, never the Harness. Best effort, as for `exec`. */
+    /** The process's `oom_score_adj`, which the spawner writes when it has started (ADR-0061): 1000
+     * makes it the kernel's first choice at the memory limit, never the Harness. Best effort, as for
+     * `exec`. */
     oomScoreAdj?: number;
   },
 ): Promise<RunResult> {
@@ -555,7 +371,13 @@ export function runIn(
       return len + chunk.length;
     };
     proc = children.spawner.spawn(
-      { argv, env, cwd: opts.cwd, stdin: opts.input !== undefined },
+      {
+        argv,
+        env,
+        cwd: opts.cwd,
+        stdin: opts.input !== undefined,
+        ...(opts.oomScoreAdj !== undefined ? { oomScoreAdj: opts.oomScoreAdj } : {}),
+      },
       {
         onStdout: (c) => void (outLen = keep(out, outLen, c, "stdout")),
         onStderr: (c) => void (errLen = keep(err, errLen, c, "stderr")),
@@ -564,19 +386,6 @@ export function runIn(
     if (opts.input !== undefined) {
       proc.write(opts.input);
       proc.end();
-    }
-    const adj = opts.oomScoreAdj;
-    if (adj !== undefined) {
-      proc.started.then(
-        (pid) => {
-          try {
-            writeFileSync(`/proc/${pid}/oom_score_adj`, String(adj));
-          } catch {
-            // Not Linux, or no /proc, or it has ended: nothing to mark.
-          }
-        },
-        () => {},
-      );
     }
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     if (opts.timeoutMs !== undefined) {

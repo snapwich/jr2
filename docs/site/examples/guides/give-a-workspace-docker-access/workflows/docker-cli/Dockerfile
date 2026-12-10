@@ -3,7 +3,7 @@ FROM docker:29-cli AS cli
 
 FROM node:24-slim
 
-# git is part of the floor: the Harness clones, makes the Worktrees and commits with it.
+# git is part of the floor: the guest agent clones, makes the Worktrees and commits with it.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ca-certificates \
   && rm -rf /var/lib/apt/lists/*

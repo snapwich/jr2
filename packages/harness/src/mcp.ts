@@ -5,11 +5,11 @@
 //
 // Two kinds of server, two lifetimes (ADR-0079):
 //
-//   - A remote server: Streamable HTTP through the global `fetch`, so the pod's proxy sends each
-//     request through the Custodian, which puts the secret's value in place of the Stand-in that
-//     the request carries (ADR-0059). The Stand-in is read from `/run/jr2/standins/<NAME>`, as every
-//     Stand-in is. One connection for each Harness, which every conversation of the pod uses.
-//   - A stdio server: Workspace code, started through the spawner in the Landlock domain, with only
+//   - A remote server: Streamable HTTP to `proxy`'s loopback, at the server's target
+//     (`mcp-<server>`). `proxy` puts the secret's value in place of the Stand-in that the request
+//     carries (ADR-0059). The Stand-in is `jr2-held-<NAME>`, from `JR2_HELD_SECRETS`
+//     (`proxy-reach.ts`). One connection for each Harness, which every conversation of the pod uses.
+//   - A stdio server: Workspace code, started through the guest agent in the Sandbox, with only
 //     the Stand-ins that the `workspace()` grants (`mcp-stdio.ts`, ADR-0076). One process for each
 //     conversation, from its first Turn to the conversation's end or the Harness's. Never shared.
 //
@@ -29,6 +29,7 @@ import {
   type Tool,
 } from "@earendil-works/pi-mcp";
 import type { ChildPolicy } from "./children.ts";
+import { mcpTargetOf, targetUrl } from "./proxy-reach.ts";
 import { MCP_PROTOCOL_VERSION } from "./mcp-list.ts";
 import { SpawnerStdioTransport } from "./mcp-stdio.ts";
 import type { McpToolsSeat, RecordedMcpTool } from "./record.ts";
@@ -112,11 +113,14 @@ export type McpChannel = {
 export type McpHostOptions = {
   /** The Instance's MCP servers, by the config's name (`JR2_HARNESS_JSON`'s `mcp`). */
   servers: Readonly<Record<string, McpServerSpec>>;
-  /** Every held secret's Stand-in, by its name (`/run/jr2/standins`). */
+  /** Every held secret's Stand-in, by its name (`heldStandIns`, from `JR2_HELD_SECRETS`). */
   standIns: ReadonlyMap<string, string>;
+  /** `proxy`'s loopback listener (ADR-0059): a Harness in a Custodian calls each remote server
+   * there, at its target (`mcp-<server>`), and names no host. Absent: the server's own url. */
+  loopback?: string;
   /** The domain, where a stdio server starts. Omitted (the Instance Harness), no stdio server starts. */
   children?: ChildPolicy;
-  /** The `fetch` of a remote server. Default: the global `fetch`, which the pod's proxy carries. */
+  /** The `fetch` of a remote server. Default: the global `fetch`. */
   fetch?: typeof globalThis.fetch;
   /** Where the host says what it does not offer. Default: `console.error`. */
   say?: (line: string) => void;
@@ -289,7 +293,7 @@ class Servers {
     if ("command" in spec) {
       const children = this.options.children;
       if (children === undefined) {
-        throw new Error(`it is a stdio server, and this Harness has no domain to start it in (ADR-0079)`);
+        throw new Error(`it is a stdio server, and this Harness has no Sandbox to start it in (ADR-0079)`);
       }
       return new SpawnerStdioTransport({ name: server, argv: [spec.command, ...spec.args], cwd, children });
     }
@@ -300,8 +304,9 @@ class Servers {
       headers.authorization = `Bearer ${standIn}`;
     }
     const fetchImpl = this.options.fetch ?? globalThis.fetch;
+    const loopback = this.options.loopback;
     return new StreamableHttpTransport({
-      url: spec.url,
+      url: loopback !== undefined ? targetUrl(loopback, mcpTargetOf(server)) : spec.url,
       headers,
       // No redirect is followed: the bearer goes to the url's host and to no other.
       fetch: (input, init) => fetchImpl(input, { ...init, redirect: "manual" }),

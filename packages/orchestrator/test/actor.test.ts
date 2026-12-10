@@ -21,6 +21,7 @@ import { SUBMISSION_HARNESS_RESTARTED, SUBMISSION_RUNAWAY } from "../src/wire.ts
 import { harnessApp } from "@jr2/harness/app";
 import { createHarnessClient, harnessAgentRunPort } from "../src/harness-client.ts";
 import { NoticeLedger } from "../src/notices.ts";
+import type { HarnessPinned } from "../src/harness-transport.ts";
 import { MockFlueClient } from "./_fixtures.ts";
 
 const pingEvent = defineEvent({ name: "ping", input: z.object({}) });
@@ -48,12 +49,12 @@ function harness(
   const telemetry: RetryTelemetry[] = [];
   const table = new RegistrationTable();
   const endpoints: string[] = [];
-  const bearers: Array<string | undefined> = [];
+  const pinneds: Array<HarnessPinned | undefined> = [];
 
   const machine = setup({
     actors: {
       run: agentActorWith(
-        (endpoint: string, bearer?: string) => (endpoints.push(endpoint), bearers.push(bearer), client),
+        (endpoint: string, pinned?: HarnessPinned) => (endpoints.push(endpoint), pinneds.push(pinned), client),
         definition,
         options,
       ),
@@ -91,7 +92,7 @@ function harness(
   if (ambient) registerAmbientHandles(actor, ambient);
   actor.subscribe({ error: (err) => errors.push(err) }); // xstate reports invoke errors here, not out of start()
   actor.start();
-  return { actor, received, table, errors, ledger, endpoints, bearers, telemetry, binding };
+  return { actor, received, table, errors, ledger, endpoints, pinneds, telemetry, binding };
 }
 
 const baseInput: AgentRunInput = {
@@ -272,41 +273,103 @@ test("everyone else resolves the enclosing workspace(): ambient endpoint AND san
   assert.equal(table.lookup(agentAddress("inst-42"))?.sandbox, "ws-1", "the ADR-0013 token scope");
 });
 
-// --- The Harness bearer (ADR-0058): derived from the PLACEMENT the registration records ----------
+// --- The mutual TLS of a Harness (ADR-0058): keyed by the PLACEMENT the registration records ----
 
-/** The host's derivation, as a test can read it back: the placement's name, tagged. */
-const bearerFor = (placement: string) => `bearer-for:${placement}`;
+/** The host's seam, as a test can read it back: the placement's name, as the Harness's key. */
+const pinnedFor = (placement: string): HarnessPinned => ({
+  own: undefined as never,
+  harnessKey: `key-of:${placement}`,
+});
+const keysOf = (pinneds: Array<HarnessPinned | undefined>) => pinneds.map((p) => p?.harnessKey);
 
-test("the port is built with the bearer of the placement the Turn resolved — per placement arm (ADR-0058)", async () => {
+test("the port is built with the mutual TLS of the placement the Turn resolved — per placement arm (ADR-0058)", async () => {
   const none = harness(new MockFlueClient(), { ...baseInput, endpoint: undefined }, undefined, NONE, {
     instanceHarness: "http://jr2-instance-harness.ns.svc:8080",
-    harnessBearer: bearerFor,
+    harnessPinned: pinnedFor,
   });
   const ambient = harness(
     new MockFlueClient(),
     { ...baseInput, endpoint: undefined, cwd: "/work/app/fix" },
     undefined,
     READ,
-    { harnessBearer: bearerFor },
+    { harnessPinned: pinnedFor },
     AMBIENT,
   );
-  const explicit = harness(new MockFlueClient(), { ...baseInput, sandbox: "stub-1" }, undefined, READ, {
-    harnessBearer: bearerFor,
-  });
   await tick();
 
-  // The bearer and the delivery scope are one name: the pod hosting the Turn.
-  assert.deepEqual(none.bearers, ["bearer-for:jr2-instance-harness"]);
-  assert.deepEqual(ambient.bearers, ["bearer-for:ws-1"]);
-  assert.deepEqual(explicit.bearers, ["bearer-for:stub-1"]);
+  // The key and the delivery scope are one name: the pod that hosts the Turn.
+  assert.deepEqual(keysOf(none.pinneds), ["key-of:jr2-instance-harness"]);
+  assert.deepEqual(keysOf(ambient.pinneds), ["key-of:ws-1"]);
 });
 
-test("no placement name (the stub path) or no host derivation → no bearer, never a guessed one", async () => {
-  const stub = harness(new MockFlueClient(), baseInput, undefined, READ, { harnessBearer: bearerFor });
+test("with the host seam, a Turn that states its Turn Placement (endpoint or sandbox) is refused, never dialed (ADR-0058)", async () => {
+  const cases: Array<[string, AgentRunInput, AmbientHandles | undefined, RegExp]> = [
+    ["an endpoint and no sandbox", baseInput, undefined, /endpoint "http:\/\/sandbox-7/],
+    ["an endpoint and a sandbox", { ...baseInput, sandbox: "stub-1" }, undefined, /endpoint "http:\/\/sandbox-7/],
+    [
+      "a sandbox under a workspace()",
+      { ...baseInput, endpoint: undefined, sandbox: "ws-2" },
+      AMBIENT,
+      /sandbox "ws-2"/,
+    ],
+  ];
+  for (const [what, input, ambient, named] of cases) {
+    const rig = harness(new MockFlueClient(), input, undefined, READ, { harnessPinned: pinnedFor }, ambient);
+    await tick();
+    const errEvent = rig.received.find((e) => e.type.startsWith("xstate.error.actor")) as { error?: Error } | undefined;
+    assert.ok(errEvent, `${what}: the invoke errors at start`);
+    assert.match(String(errEvent?.error?.message), /states its Turn Placement/, what);
+    assert.match(String(errEvent?.error?.message), named, what);
+    assert.deepEqual(rig.endpoints, [], `${what}: no port is built`);
+  }
+});
+
+test("a seam that cannot resolve the placement fails the Turn, never the plain path (ADR-0058)", async () => {
+  const unresolved = (placement: string): HarnessPinned => {
+    throw new Error(`no mutual TLS for ${placement}`);
+  };
+  const rig = harness(
+    new MockFlueClient(),
+    { ...baseInput, endpoint: undefined, cwd: "/work/app/fix" },
+    undefined,
+    READ,
+    { harnessPinned: unresolved },
+    AMBIENT,
+  );
+  await tick();
+  const errEvent = rig.received.find((e) => e.type.startsWith("xstate.error.actor")) as { error?: Error } | undefined;
+  assert.match(String(errEvent?.error?.message), /no mutual TLS for ws-1/);
+  assert.deepEqual(rig.endpoints, [], "no port is built");
+  assert.equal(rig.table.lookup(agentAddress("inst-42")), undefined, "and no surface stays registered");
+});
+
+test("with the host seam, the refusals of a Turn with no Harness do not advise a stated endpoint (ADR-0058)", async () => {
+  const outside = harness(new MockFlueClient(), { ...baseInput, endpoint: undefined }, undefined, READ, {
+    harnessPinned: pinnedFor,
+  });
+  const none = harness(new MockFlueClient(), { ...baseInput, endpoint: undefined }, undefined, NONE, {
+    harnessPinned: pinnedFor,
+  });
+  const stub = harness(new MockFlueClient(), { ...baseInput, endpoint: undefined }, undefined, READ);
+  await tick();
+  const messageOf = (rig: { received: Array<{ type: string }> }) =>
+    String(
+      (rig.received.find((e) => e.type.startsWith("xstate.error.actor")) as { error?: Error } | undefined)?.error
+        ?.message,
+    );
+  assert.match(messageOf(outside), /invoke it inside a workspace\(\)/);
+  assert.doesNotMatch(messageOf(outside), /explicit `endpoint`/);
+  assert.match(messageOf(none), /Instance Harness/);
+  assert.doesNotMatch(messageOf(none), /explicit `endpoint`/);
+  assert.match(messageOf(stub), /explicit `endpoint` \(workspace-less stub path\)/, "the stub tier keeps its advice");
+});
+
+test("no host seam → the plain path, never a guessed key", async () => {
+  const stub = harness(new MockFlueClient(), baseInput, undefined, READ);
   const bare = harness(new MockFlueClient(), { ...baseInput, sandbox: "stub-1" }, undefined, READ);
   await tick();
-  assert.deepEqual(stub.bearers, [undefined]);
-  assert.deepEqual(bare.bearers, [undefined]);
+  assert.deepEqual(stub.pinneds, [undefined]);
+  assert.deepEqual(bare.pinneds, [undefined]);
 });
 
 test('workspace "none" with no Instance Harness address → loud error at start, naming both', () => {
@@ -514,6 +577,205 @@ test("a lost conversation on a Harness the kernel OOM-killed is a fault NAMED `m
     String((none.received.find((e) => e.type === "agent.fault") as { reason?: string })?.reason),
     /^conversation lost/,
   );
+});
+
+/** A Sandbox port whose `lossVerdict` answers as the test says, and records each ask (ADR-0021). */
+function verdictSandbox(
+  answer: (name: string, withinMs: number) => Promise<{ reason: string; message: string } | undefined>,
+) {
+  const asked: Array<{ name: string; withinMs: number }> = [];
+  const port = {
+    harnessRestarts: () => () => {},
+    memoryFault: async () => undefined,
+    lossVerdict: (name: string, withinMs: number) => (asked.push({ name, withinMs }), answer(name, withinMs)),
+  } as unknown as RunBinding["sandbox"];
+  return { port, asked };
+}
+
+const EVICTED = {
+  reason: "Evicted",
+  message: 'the custodian pod jr2-custodian-x: Usage of EmptyDir volume "harness-tmp"',
+};
+
+test("a Turn's fault in a Workspace waits for the operator's verdict, and a Lost verdict is the wrapper's workspace.lost to tell, not a fault (ADR-0021)", async () => {
+  let tell: (loss: typeof EVICTED) => void = () => {};
+  const { port, asked } = verdictSandbox(() => new Promise((resolve) => (tell = resolve)));
+  const mock = new MockFlueClient();
+  const h = harness(mock, { ...baseInput, sandbox: "ws-7" }, { lossVerdictMs: 4_000 }, undefined, { sandbox: port });
+  await tick();
+  mock.faultSettled("submission_failed", "terminated");
+  await tick();
+  assert.deepEqual(asked, [{ name: "ws-7", withinMs: 4_000 }], "the fault asks for THIS Workspace's verdict");
+  assert.equal(
+    h.received.find((e) => e.type === "agent.fault"),
+    undefined,
+    "the fault waits for the verdict",
+  );
+  // The lease sends workspace.lost on the same watch event, and the body's route stops the Turn.
+  tell(EVICTED);
+  h.actor.send({ type: "CANCEL_RUN" });
+  await tick();
+  await tick();
+  assert.equal(
+    h.received.find((e) => e.type === "agent.fault"),
+    undefined,
+    "no fault after the loss",
+  );
+});
+
+test("a Turn's fault after a Lost verdict that stopped no Turn names the loss; with no verdict in the bound it goes on as it was (ADR-0021)", async () => {
+  const lost = verdictSandbox(async () => EVICTED);
+  const mock = new MockFlueClient();
+  const h = harness(mock, { ...baseInput, sandbox: "ws-7" }, { lossVerdictMs: 50 }, undefined, { sandbox: lost.port });
+  await tick();
+  mock.faultSettled("submission_failed", "terminated");
+  // After the verdict, the actor waits 1 s for the wrapper to stop it.
+  for (let i = 0; i < 150 && !h.received.some((e) => e.type === "agent.fault"); i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const fault = h.received.find((e) => e.type === "agent.fault") as { reason?: string } | undefined;
+  assert.equal(
+    fault?.reason,
+    `submission settled failed: terminated\n  the Workspace is lost: Evicted: ${EVICTED.message}`,
+  );
+
+  const none = verdictSandbox(async () => undefined);
+  const other = new MockFlueClient();
+  const plain = harness(other, { ...baseInput, sandbox: "ws-8" }, { lossVerdictMs: 50 }, undefined, {
+    sandbox: none.port,
+  });
+  await tick();
+  other.faultSettled("submission_failed", "terminated");
+  await tick();
+  await tick();
+  assert.deepEqual(
+    plain.received.find((e) => e.type === "agent.fault"),
+    {
+      type: "agent.fault",
+      instanceId: "inst-42",
+      reason: "submission settled failed: terminated",
+    },
+  );
+});
+
+test("a Turn's fault that cannot be the loss of the Workspace's pods does not wait for a verdict (ADR-0021)", async () => {
+  const { port, asked } = verdictSandbox(() => new Promise(() => {}));
+  // The Harness named the fault itself: a provider limit.
+  const limited = new MockFlueClient();
+  const a = harness(limited, { ...baseInput, sandbox: "ws-7" }, undefined, undefined, { sandbox: port });
+  await tick();
+  limited.faultSettled("provider", "provider limit: 429 from the provider");
+  await tick();
+  await tick();
+  assert.ok(a.received.some((e) => e.type === "agent.fault"));
+  // A runaway past its budget (a continued Turn gets no reroll).
+  const runaway = new MockFlueClient();
+  const b = harness(
+    runaway,
+    { ...baseInput, sandbox: "ws-7", continuation: true } as AgentRunInput,
+    undefined,
+    undefined,
+    {
+      sandbox: port,
+    },
+  );
+  await tick();
+  runaway.faultSettled(SUBMISSION_RUNAWAY, "exceeded 128 steps");
+  await tick();
+  await tick();
+  assert.ok(b.received.some((e) => e.type === "agent.fault"));
+  // A Turn on the Instance Harness: no Workspace of its own.
+  const menuOnly = new MockFlueClient();
+  const c = harness(menuOnly, { ...baseInput, sandbox: "jr2-instance-harness" }, undefined, undefined, {
+    sandbox: port,
+  });
+  await tick();
+  menuOnly.faultSettled("submission_failed", "terminated");
+  await tick();
+  await tick();
+  assert.ok(c.received.some((e) => e.type === "agent.fault"));
+  // The Harness answered, so its pod was live: an admission refused with a status, a refused key
+  // (no status, no cause: the mutual TLS refused it), a refused stream read, a Submission that the
+  // sweep aborted, and an error of this process (an admission with no prompt).
+  const answered: Array<[string, unknown]> = [
+    ["admission refused", new Error("harness admission failed (400): no such slot")],
+    [
+      "refused key",
+      Object.assign(new Error("harness admission at https://h: peer key — a refused key is refused on every retry"), {
+        lost: false,
+      }),
+    ],
+    [
+      "refused stream read",
+      Object.assign(new Error('harness refused the stream read (403) for submission "sub-1"'), { lost: false }),
+    ],
+    [
+      "aborted Submission",
+      Object.assign(new Error("submission settled aborted"), {
+        settlement: { submissionId: "sub-1", outcome: "aborted", error: { type: "submission_aborted" } },
+      }),
+    ],
+    ["error of this process", new Error("harness admit needs a prompt")],
+  ];
+  for (const [what, err] of answered) {
+    const client = new MockFlueClient();
+    const d = harness(client, { ...baseInput, sandbox: "ws-7" }, undefined, undefined, { sandbox: port });
+    await tick();
+    (client as unknown as { pending: Array<{ reject: (e: unknown) => void }> }).pending.pop()!.reject(err);
+    await tick();
+    await tick();
+    assert.ok(
+      d.received.some((e) => e.type === "agent.fault"),
+      `${what}: the fault goes on at once`,
+    );
+  }
+  assert.deepEqual(asked, [], "no fault of these asks for a verdict");
+});
+
+test("a Turn's fault that can be the loss of the Workspace's pods asks for a verdict: a lost conversation, a transport failure, a Submission that failed with no cause of the Harness's own (ADR-0021)", async () => {
+  const cases: Array<[string, unknown]> = [
+    [
+      "lost conversation",
+      Object.assign(new Error('conversation lost: the harness answered 404 for submission "sub-1"'), { lost: true }),
+    ],
+    [
+      "transport failure",
+      new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) }),
+    ],
+    [
+      "never connected",
+      new Error("harness admission never connected to https://h after 9 attempt(s)", {
+        cause: new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }),
+        }),
+      }),
+    ],
+    [
+      "failed Submission",
+      Object.assign(new Error("submission settled failed: terminated"), {
+        settlement: {
+          submissionId: "sub-1",
+          outcome: "failed",
+          error: { type: "submission_failed", message: "terminated" },
+        },
+      }),
+    ],
+  ];
+  for (const [what, err] of cases) {
+    const { port, asked } = verdictSandbox(async () => undefined);
+    const client = new MockFlueClient();
+    const h = harness(client, { ...baseInput, sandbox: "ws-7" }, { lossVerdictMs: 50 }, undefined, { sandbox: port });
+    await tick();
+    (client as unknown as { pending: Array<{ reject: (e: unknown) => void }> }).pending.pop()!.reject(err);
+    for (let i = 0; i < 50 && !h.received.some((e) => e.type === "agent.fault"); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.deepEqual(asked, [{ name: "ws-7", withinMs: 50 }], `${what}: the fault asks for the verdict`);
+    assert.ok(
+      h.received.some((e) => e.type === "agent.fault"),
+      `${what}: with no verdict, the fault goes on`,
+    );
+  }
 });
 
 /** A Sandbox port that plays the watch's word on its Harness (ADR-0021): `restart()` publishes a
@@ -1813,7 +2075,6 @@ test("a kill after the wait stopped and before the abort landed reaches the next
   let fire: ((kill: { peak: string; limit: string }) => void) | undefined;
   const app = harnessApp({
     longPollMs: 25,
-    checkBearer: () => true,
     memoryKills: (listener) => ((fire = listener), () => {}),
     runSubmissionFor: () => (_submission, signal) =>
       new Promise<void>((_resolve, reject) => {

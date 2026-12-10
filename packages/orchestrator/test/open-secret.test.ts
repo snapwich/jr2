@@ -30,8 +30,7 @@ import { fakeWorkspace, FakeHarnessExec } from "./_effects.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
 const fake = new FakeEffector();
-const ports = (target: { key: string | Buffer }) =>
-  createEffectorClient({ key: target.key, transport: fake.transport });
+const ports = () => createEffectorClient({ transport: fake.transport });
 const execs = new FakeHarnessExec();
 
 const effectOf = (logic: unknown): EffectParts => {

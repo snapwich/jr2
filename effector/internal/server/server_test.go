@@ -3,24 +3,37 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/hex"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/scrub"
-	"github.com/snapwich/jr2/effector/internal/sign"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
-var key = []byte("placement-key-for-the-server-tests")
+// key is the Orchestrator's key of the placement, which the tests' client proves on each
+// connection; other is a key that is not it (ADR-0058).
+var (
+	orchestratorPub, key = mustKey()
+	_, other             = mustKey()
+)
+
+func mustKey() (ed25519.PublicKey, ed25519.PrivateKey) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return pub, priv
+}
 
 // replicaAddress is the replica the tests' server is: the address each request is signed for.
 const replicaAddress = "10.0.0.1:8082"
@@ -43,65 +56,86 @@ func (f *fakeRunner) Run(context.Context, *wire.StartRequest) wire.Output {
 	return f.output
 }
 
-// startedBefore is the process start these servers' Verifiers hold: a minute ago. The rule that a
-// request signed before the start is refused is sign's own test; here a step back of the host's
-// wall clock (a clock sync) must not read a request signed now as signed before the start.
-func startedBefore() time.Time { return time.Now().Add(-time.Minute) }
+// rig is one Server on its two listeners, as the `effector` container serves it: URL, mutual TLS
+// that accepts only the Orchestrator's key (custodian.OrchestratorTLS), and Plain, a listener with
+// no TLS, as the loopback listener of `/healthz` is.
+type rig struct{ URL, Plain string }
 
-func newServer(t *testing.T, runner Runner) (*Server, *httptest.Server) {
+func serveBoth(t *testing.T, h http.Handler) *rig {
+	t.Helper()
+	_, priv := mustKey()
+	cert, err := custodian.Certificate(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsSrv := httptest.NewUnstartedServer(h)
+	tlsSrv.TLS = custodian.OrchestratorTLS(cert, orchestratorPub)
+	tlsSrv.StartTLS()
+	t.Cleanup(tlsSrv.Close)
+	plain := httptest.NewServer(h)
+	t.Cleanup(plain.Close)
+	return &rig{URL: tlsSrv.URL, Plain: plain.URL}
+}
+
+func newServer(t *testing.T, runner Runner) (*Server, *rig) {
 	t.Helper()
 	s := New(Options{
-		Verifier: sign.NewVerifier(key, replicaAddress, startedBefore(), nil),
 		Runner:   runner,
 		Scrubber: scrub.New(map[string]string{"jira": "the-jira-secret-value"}),
 		Replica:  wire.Replica{Name: "effector-a", Address: replicaAddress},
 		Hold:     100 * time.Millisecond,
 	})
-	srv := httptest.NewServer(s)
-	t.Cleanup(srv.Close)
-	return s, srv
+	return s, serveBoth(t, s)
 }
 
+// answer is a status and a body; status 0 is a handshake that the Effector ended, with no answer.
 type answer struct {
 	status int
 	body   []byte
 }
 
-// call signs a request with k and checks the answer's signature against the same key.
-func call(t *testing.T, base, method, path, body string, k []byte) answer {
+// call sends a request on a TLS connection whose client proves k.
+func call(t *testing.T, base, method, path, body string, k ed25519.PrivateKey) answer {
 	t.Helper()
-	nonce := newNonce()
-	at := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	return send(t, base, method, path, body, at, nonce, sign.RequestMAC(k, method, replicaAddress, path, at, nonce, []byte(body)))
+	cert, err := custodian.Certificate(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
+		InsecureSkipVerify: true, //nolint:gosec // the tests do not check the Effector's key
+	}}}
+	defer client.CloseIdleConnections()
+	return do(t, client, base, method, path, body)
 }
 
-func send(t *testing.T, base, method, path, body, at, nonce, signature string) answer {
+// send sends a request with the default client: no certificate, and no TLS on the Plain listener.
+func send(t *testing.T, base, method, path, body string) answer {
+	t.Helper()
+	return do(t, http.DefaultClient, base, method, path, body)
+}
+
+func do(t *testing.T, client *http.Client, base, method, path, body string) answer {
 	t.Helper()
 	req, _ := http.NewRequest(method, base+path, strings.NewReader(body))
-	if at != "" {
-		req.Header.Set(sign.HeaderTime, at)
-		req.Header.Set(sign.HeaderNonce, nonce)
-		req.Header.Set(sign.HeaderSignature, signature)
-	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
+		if strings.Contains(err.Error(), "tls") || strings.Contains(err.Error(), "certificate") ||
+			strings.Contains(err.Error(), "EOF") || strings.Contains(err.Error(), "reset") {
+			return answer{}
+		}
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusUnauthorized {
-		want := sign.ResponseMAC(key, resp.StatusCode, method, path, nonce, raw)
-		if resp.Header.Get(sign.HeaderSignature) != want {
-			t.Fatalf("the answer to %s %s is not signed for its request", method, path)
-		}
-	}
 	return answer{resp.StatusCode, raw}
 }
 
-func newNonce() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+// health asks `/healthz` on the Plain listener.
+func health(t *testing.T, r *rig) (int, string) {
+	t.Helper()
+	a := send(t, r.Plain, "GET", "/healthz", "")
+	return a.status, string(a.body)
 }
 
 func state(t *testing.T, a answer) wire.EffectState {
@@ -113,19 +147,24 @@ func state(t *testing.T, a answer) wire.EffectState {
 	return s
 }
 
+// ADR-0068: a caller that does not prove the Orchestrator's key learns nothing, not even whether
+// an Effect exists: another key, or no certificate, ends at the handshake; a request on a listener
+// with no TLS gets 401 and an empty body before routing.
 func TestARefusedRequestLearnsNothing(t *testing.T) {
 	runner := &fakeRunner{release: make(chan struct{})}
 	_, srv := newServer(t, runner)
-	at := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	nonce := newNonce()
-	cases := map[string]answer{
-		"unsigned":         send(t, srv.URL, "POST", "/effects/e1", startBody, "", "", ""),
-		"another key":      call(t, srv.URL, "POST", "/effects/e1", startBody, []byte("not the placement's key")),
-		"an unknown route": send(t, srv.URL, "GET", "/nothing", "", "", "", ""),
-		"signed for another body": send(t, srv.URL, "POST", "/effects/e1", startBody, at, nonce,
-			sign.RequestMAC(key, "POST", replicaAddress, "/effects/e1", at, nonce, []byte(`{}`))),
+	for name, a := range map[string]answer{
+		"another key":    call(t, srv.URL, "POST", "/effects/e1", startBody, other),
+		"no certificate": send(t, srv.URL, "POST", "/effects/e1", startBody),
+	} {
+		if a.status != 0 {
+			t.Errorf("%s: the handshake did not end it: %d %q", name, a.status, a.body)
+		}
 	}
-	for name, a := range cases {
+	for name, a := range map[string]answer{
+		"a start with no TLS": send(t, srv.Plain, "POST", "/effects/e1", startBody),
+		"an unknown route":    send(t, srv.Plain, "GET", "/nothing", ""),
+	} {
 		if a.status != http.StatusUnauthorized || len(a.body) != 0 {
 			t.Errorf("%s: got %d %q", name, a.status, a.body)
 		}
@@ -135,70 +174,11 @@ func TestARefusedRequestLearnsNothing(t *testing.T) {
 	}
 }
 
-func TestAReplayedRequestIsRefused(t *testing.T) {
+func TestARequestOver4MiBIsRefused(t *testing.T) {
 	runner := &fakeRunner{release: make(chan struct{})}
 	defer close(runner.release)
 	_, srv := newServer(t, runner)
-	at := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	nonce := newNonce()
-	sig := sign.RequestMAC(key, "POST", replicaAddress, "/effects/e1", at, nonce, []byte(startBody))
-	if a := send(t, srv.URL, "POST", "/effects/e1", startBody, at, nonce, sig); a.status != http.StatusAccepted {
-		t.Fatalf("got %d %s", a.status, a.body)
-	}
-	if a := send(t, srv.URL, "POST", "/effects/e1", startBody, at, nonce, sig); a.status != http.StatusUnauthorized {
-		t.Fatalf("a replay got %d %s", a.status, a.body)
-	}
-}
-
-// A start captured on its way to one replica, sent again inside the window to another replica of
-// the placement or to the same replica after its process restarted, starts nothing: the one Effect
-// is sent once (ADR-0068).
-func TestAReplayToAnotherReplicaOrARestartedOneIsRefused(t *testing.T) {
-	runner := &fakeRunner{release: make(chan struct{})}
-	defer close(runner.release)
-	replica := func(address string, started time.Time) *httptest.Server {
-		srv := httptest.NewServer(New(Options{
-			Verifier: sign.NewVerifier(key, address, started, nil),
-			Runner:   runner,
-			Scrubber: scrub.New(nil),
-			Replica:  wire.Replica{Name: "effector-" + address, Address: address},
-			Hold:     100 * time.Millisecond,
-		}))
-		t.Cleanup(srv.Close)
-		return srv
-	}
-	a := replica(replicaAddress, startedBefore())
-	sent := time.Now()
-	at := strconv.FormatInt(sent.UnixMilli(), 10)
-	nonce := newNonce()
-	sig := sign.RequestMAC(key, "POST", replicaAddress, "/effects/e1", at, nonce, []byte(startBody))
-	if got := send(t, a.URL, "POST", "/effects/e1", startBody, at, nonce, sig); got.status != http.StatusAccepted {
-		t.Fatalf("got %d %s", got.status, got.body)
-	}
-
-	b := replica("10.0.0.2:8082", startedBefore())
-	if got := send(t, b.URL, "POST", "/effects/e1", startBody, at, nonce, sig); got.status != http.StatusUnauthorized ||
-		len(got.body) != 0 {
-		t.Fatalf("the replay to another replica got %d %q", got.status, got.body)
-	}
-
-	// The same address, a new process: it never saw the nonce, and the request is older than it —
-	// the process started after the signing, whatever the wall clock reads now.
-	restarted := replica(replicaAddress, sent.Add(time.Millisecond))
-	if got := send(t, restarted.URL, "POST", "/effects/e1", startBody, at, nonce, sig); got.status != http.StatusUnauthorized ||
-		len(got.body) != 0 {
-		t.Fatalf("the replay to the restarted replica got %d %q", got.status, got.body)
-	}
-	if n := runner.runs.Load(); n > 1 {
-		t.Fatalf("the one Effect was sent %d times", n)
-	}
-}
-
-func TestARequestOver4MiBIsRefusedAsUnsigned(t *testing.T) {
-	runner := &fakeRunner{release: make(chan struct{})}
-	defer close(runner.release)
-	_, srv := newServer(t, runner)
-	// Signed with the right key, one byte past the bound: it cannot be verified, so it is unsigned.
+	// From the Orchestrator, one byte past the bound: refused before routing.
 	over := strings.Repeat(" ", maxRequestBody+1-len(startBody)) + startBody
 	if a := call(t, srv.URL, "POST", "/effects/over", over, key); a.status != http.StatusUnauthorized || len(a.body) != 0 {
 		t.Fatalf("over the bound: got %d %q", a.status, a.body)
@@ -206,7 +186,7 @@ func TestARequestOver4MiBIsRefusedAsUnsigned(t *testing.T) {
 	if runner.runs.Load() != 0 {
 		t.Fatal("a request over the bound ran an Effect")
 	}
-	// Exactly at the bound it is read whole, verified and started.
+	// Exactly at the bound it is read whole and started.
 	at := strings.Repeat(" ", maxRequestBody-len(startBody)) + startBody
 	if a := call(t, srv.URL, "POST", "/effects/at", at, key); a.status != http.StatusAccepted {
 		t.Fatalf("at the bound: got %d %s", a.status, a.body)
@@ -309,8 +289,8 @@ func TestADrainRefusesNewEffectsAndWaitsForTheOutcomeToBeRead(t *testing.T) {
 	if refused.status != http.StatusServiceUnavailable || !strings.Contains(string(refused.body), `"stopping"`) {
 		t.Fatalf("got %d %s", refused.status, refused.body)
 	}
-	if resp, _ := http.Get(srv.URL + "/healthz"); resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("a draining replica reports ready: %d", resp.StatusCode)
+	if status, _ := health(t, srv); status != http.StatusServiceUnavailable {
+		t.Fatalf("a draining replica reports ready: %d", status)
 	}
 	close(runner.release)
 	done := make(chan struct{})
@@ -356,15 +336,10 @@ func TestAnUnreadOutcomeIsDroppedAfterRetain(t *testing.T) {
 	}
 }
 
-func TestHealthIsUnsignedAndSaysNothingElse(t *testing.T) {
+func TestHealthNeedsNoTLSAndSaysNothingElse(t *testing.T) {
 	_, srv := newServer(t, &fakeRunner{release: make(chan struct{})})
-	resp, err := http.Get(srv.URL + "/healthz")
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("got %v %v", resp, err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if string(body) != "ok" {
-		t.Fatalf("got %q", body)
+	if status, body := health(t, srv); status != 200 || body != "ok" {
+		t.Fatalf("got %d %q", status, body)
 	}
 }
 
@@ -399,5 +374,30 @@ func TestARunningDispatchNamesItsRunBeforeItSettles(t *testing.T) {
 	a := call(t, srv.URL, "GET", "/effects/e1", "", key)
 	if s := state(t, a); s.State != wire.StateRunning || s.Run != "run-9" {
 		t.Fatalf("the running state does not name the run: %s", a.body)
+	}
+}
+
+// countingBody counts the bytes that the server reads of a request's body.
+type countingBody struct{ n atomic.Int64 }
+
+func (c *countingBody) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	c.n.Add(int64(len(p)))
+	return len(p), nil
+}
+
+// A request that proves no key is refused before its body is read: a peer on the pod's loopback
+// listener of /healthz holds no buffer of the Effector's, up to the 4 MiB bound, for each
+// connection it opens (ADR-0068).
+func TestARequestThatProvesNoKeyIsRefusedBeforeItsBodyIsRead(t *testing.T) {
+	s, _ := newServer(t, &fakeRunner{release: make(chan struct{})})
+	body := &countingBody{}
+	req := httptest.NewRequest(http.MethodPost, "/effects/e-1", body)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || body.n.Load() != 0 {
+		t.Fatalf("got %d, and %d bytes of the body were read", rec.Code, body.n.Load())
 	}
 }

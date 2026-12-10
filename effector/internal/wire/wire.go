@@ -19,8 +19,8 @@ import (
 
 // The kinds an Effector runs. The Instance Effector runs `http` with no Worktree file, a
 // `dispatch` to another Orchestrator (ADR-0071) and an `mcp` request to a remote MCP server
-// (ADR-0079); the Sandbox Effector runs `push`, `command` and an `http` whose body is a Worktree
-// file (ADR-0067, one kind, whose body decides the placement).
+// (ADR-0079); the Effector of a Sandbox's Custodian runs `push`, `command` and an `http` whose body
+// is a Worktree file (ADR-0067, one kind, whose body decides the placement).
 const (
 	KindHTTP     = "http"
 	KindPush     = "push"
@@ -134,13 +134,11 @@ type FileRef struct {
 	ContentType string `json:"contentType,omitempty"`
 }
 
-// RepoRef is where one Repo Slot's repositories are in this pod (ADR-0004, ADR-0051): the
-// Agent's common git dir and its Worktree, relative to the work root, and the node cache's key,
-// under the Repo caches' mount.
+// RepoRef is where one Repo Slot's repositories are in the Sandbox (ADR-0004, ADR-0051): the
+// Agent's common git dir and its Worktree, relative to the work root.
 type RepoRef struct {
 	GitDir   string `json:"gitDir"`
 	Worktree string `json:"worktree"`
-	Cache    string `json:"cache"`
 }
 
 // Pair is one push's published commit and the Agent's commit it was made from: what a ledger push
@@ -170,8 +168,9 @@ type PushSpec struct {
 	// the run published the branch yet (ADR-0075). The cut checked it in the Agents' domain, which can
 	// write the cut's answer; the push checks it again with a lease on no branch.
 	Fresh bool `json:"fresh,omitempty"`
-	// Base is the Binding's base, where the Binding names one (ADR-0051): the push reads the LFS
-	// server from `.lfsconfig` at this commit of the node cache. Absent, the cache's HEAD.
+	// Base is the Binding's base, where the Binding names one (ADR-0051): the push fetches it from
+	// the Instance's Repo cache, or from the remote, and reads the LFS server from `.lfsconfig` at
+	// that commit. Absent, the cache's HEAD.
 	Base string `json:"base,omitempty"`
 	// Pairs is every pair the ledger holds for the Workspace's Repo Slot (ADR-0067), oldest push
 	// first: each push row that published. Omitted when there is none; never empty.
@@ -187,12 +186,20 @@ type EnvRef struct {
 // CommandSpec is a credentialed command's part of a start (ADR-0067): argv, run against the
 // pinned commit checked out into the Effect's own scratch, with only the env the author named.
 type CommandSpec struct {
-	Repo   RepoRef           `json:"repo"`
+	Repo RepoRef `json:"repo"`
+	// URL is the Repo Slot's Binding url. The guest agent of a Command pod clones the Repo by its own
+	// https url, which the pair's `proxy` sends to the Instance's cache, as a Sandbox's attach does
+	// (ADR-0068, ADR-0051). The Effector of a Sandbox's Custodian refuses a start with none.
+	URL    string            `json:"url,omitempty"`
 	Branch string            `json:"branch"`
 	Pin    string            `json:"pin,omitempty"`
 	Argv   []string          `json:"argv"`
 	Env    map[string]EnvRef `json:"env"`
 	Tail   int               `json:"tail"`
+	// Value is the random value of the Command object (ADR-0068): the Effector of a Sandbox's
+	// Custodian takes the one guest agent that gives it on 7444 as the Command pod of this command.
+	// That Effector refuses a start with none; it is never a secret's value.
+	Value string `json:"value,omitempty"`
 }
 
 // DispatchedBy is which run starts a run (ADR-0071): the caller's run and slot, its ledger row id
@@ -898,9 +905,6 @@ func (r *RepoRef) validate() error {
 			return fmt.Errorf("repo path %q is not relative to the work root", p)
 		}
 	}
-	if !ValidSecretName(r.Cache) {
-		return fmt.Errorf("repo cache %q is not a cache key", r.Cache)
-	}
 	return nil
 }
 
@@ -954,7 +958,8 @@ func (c *CommandSpec) validate() error {
 		return errors.New("command.argv is empty")
 	}
 	if len(c.Env) == 0 {
-		return errors.New("command.env names no secret: a command with none runs in the Harness container")
+		return errors.New("command.env names no secret: a command with none runs in its Workspace's Sandbox, " +
+			"at the Harness's call, and never in an Effector (ADR-0067)")
 	}
 	for name, ref := range c.Env {
 		if !envName.MatchString(name) || name == "PATH" || name == "HOME" || name == "TMPDIR" {
@@ -964,11 +969,23 @@ func (c *CommandSpec) validate() error {
 			return fmt.Errorf("command.env.%s names %q, which is no secret name", name, ref.Secret)
 		}
 	}
-	if c.Tail <= 0 {
-		return errors.New("command.tail is not positive")
+	if c.Tail <= 0 || c.Tail > MaxCommandTail {
+		return fmt.Errorf("command.tail is not 1 to %d characters", MaxCommandTail)
+	}
+	if c.Value != "" && !commandValue.MatchString(c.Value) {
+		return errors.New("command.value is not 16 to 200 characters of [A-Za-z0-9._~+/=-]")
 	}
 	return nil
 }
+
+// MaxCommandTail is the most characters that a command's tail may keep. The Effector holds the
+// bytes of the tail in memory while the command runs (4 bytes for each character at most), and the
+// output is the Command pod's, so the bound is the wire's, not the author's alone (ADR-0067).
+const MaxCommandTail = 64 << 10
+
+// commandValue is what a Command object's value may hold: what a guest agent's hello may give
+// (package guest), and long enough that no pod guesses it.
+var commandValue = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{16,200}$`)
 
 func (r *StartRequest) validateHTTP() error {
 	if !methods[r.Method] {

@@ -7,9 +7,11 @@ package secrets
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -91,15 +93,27 @@ type Config struct {
 	// Mcp is each server the `mcp` Effects placed here name, by its name in the `mcp` block of
 	// jr2.config.ts (ADR-0079). The url's origin is a target too, with the server's secret.
 	Mcp map[string]McpServer `json:"mcp,omitempty"`
-	// Git is the `git.credentials` entries the pushes placed here spend (a Sandbox Effector's):
+	// Git is the `git.credentials` entries the pushes placed here spend (the Workspace's Effector's):
 	// read off the git mount (ReadGitEntries), never off this file.
 	Git []GitEntry `json:"-"`
-	// Commands says the Workspace holds a credentialed command (ADR-0068). The Effector reads it and
-	// decides nothing by it: every Sandbox Effector needs Landlock, whatever its Workspace holds
-	// (ADR-0077). It stays in the format because `jr2 up` writes it and Decode refuses an unknown
-	// field.
-	Commands bool `json:"commands,omitempty"`
+	// ClusterCIDRs are the cluster's pod and Service ranges, as `proxy`'s config names them
+	// (`clusterCidrs`): the dial guard refuses each one as it refuses a private range, also when it
+	// is a public range (ADR-0059). Absent is none.
+	ClusterCIDRs []string `json:"clusterCidrs,omitempty"`
+	// Cluster is ClusterCIDRs, read.
+	Cluster []netip.Prefix `json:"-"`
+	// CacheCapability is the pair's capability at the Instance's Repo cache, which the operator
+	// signed for the Repos of the Workspace: a push's fetch from the cache sends it, and nothing
+	// else does (ADR-0051). Absent is none.
+	CacheCapability string `json:"cacheCapability,omitempty"`
 }
+
+// capabilityText is the shape of the pair's capability: base64url of its payload, a dot, base64url
+// of its signature, with no padding (ADR-0051).
+var capabilityText = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
+
+// maxCapability bounds the capability's text: the cache reads at most this many bytes of it.
+const maxCapability = 12 << 10
 
 // ReadConfig loads and checks the config file.
 func ReadConfig(path string) (*Config, error) {
@@ -122,6 +136,16 @@ func ReadConfig(path string) (*Config, error) {
 		if (t.Scheme != "https" && t.Scheme != "http") || t.Host == "" || t.Port < 1 || t.Port > 65535 {
 			return nil, fmt.Errorf("%s: targets[%d] is not { scheme: http|https, host, port }", path, i)
 		}
+	}
+	for i, cidr := range c.ClusterCIDRs {
+		p, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("%s: clusterCidrs[%d]: %q is not a CIDR", path, i, cidr)
+		}
+		c.Cluster = append(c.Cluster, p.Masked())
+	}
+	if cc := c.CacheCapability; cc != "" && (len(cc) > maxCapability || !capabilityText.MatchString(cc)) {
+		return nil, fmt.Errorf("%s: cacheCapability is not two base64url parts with no padding", path)
 	}
 	for name, server := range c.Mcp {
 		u, err := url.Parse(server.URL)

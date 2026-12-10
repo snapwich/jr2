@@ -1,6 +1,6 @@
 // Git LFS pointers as the Handoff reads them (ADR-0080): by their form, among the small blobs of a
 // range of commits. Neither side of a Handoff reads a `.gitattributes`, which an Agent writes. The
-// bundle step (`handoff-bundle-main.ts`) uses this to choose the objects that go with a bundle, and
+// bundle step (`handoff-guest.ts`) uses this to choose the objects that go with a bundle, and
 // the child's cut (`handoff-take.ts`) to choose the objects that it lands.
 
 const OID = /^[0-9a-f]{64}$/;

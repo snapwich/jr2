@@ -15,6 +15,7 @@ or in `jr2.config.ts`, and no other names.
 - **Composition:** `open`, `customize()`, `pool()`, `source()`, and the types `Customize`, `EffectBinding`, `Size` and
   `UserContainer`.
 - **Charts:** `openBody()`, `chartSchema`, `chartSchemaFor()`, and the types `OpenBodyDeclaration` and `OpenBodyOutput`.
+  A Chart is a TOML document: `chartSchema` and `chartSchemaFor()` are string fields that hold its text.
 - **Config:** `defineConfig()`, and the type `JR2Config`.
 
 A state that needs outside input invokes the Gate as `src: "gate"`. You do not import it: `jr2Setup()` registers it.

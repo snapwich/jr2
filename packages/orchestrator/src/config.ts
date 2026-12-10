@@ -11,7 +11,7 @@
 // NOT generic: the parameter is `JR2Config` itself, so the literal an author writes gets
 // excess-property checking at every depth. A generic `<T extends JR2Config>` would infer `T` as
 // the literal's own type and check nothing an extra key could break — a `tokn` on a
-// `git.credentials` entry would compile, and that entry would admit its prefix through the fence
+// `git.credentials` entry would compile, and that entry would admit its prefix
 // anonymously (ADR-0051). Nothing reads the literal's type back, so the generic buys nothing.
 
 import { createHash } from "node:crypto";
@@ -25,24 +25,24 @@ import { hookParts, isHook, kindsById } from "./hook-kinds/door.ts";
 import { repoIdentity } from "./repo-identity.ts";
 import { assertSize, type Size } from "./size.ts";
 import { periodMs } from "./duration.ts";
-import { checkFence, type EgressEntry } from "./egress.ts";
+import type { EgressEntry } from "./egress.ts";
 
 // ------------------------------------------------------------------------------------------------
-// `git.credentials` (ADR-0051): how the cluster authenticates to a Repo, and the fence.
+// `git.credentials` (ADR-0051): how the cluster authenticates to a Repo, and the match.
 //
 // A Repo is identified by its url and nothing in this file names one (GLOSSARY.md "Repo"). What
 // the config declares is CREDENTIALS, matched by prefix on the identity — the Argo and Flux shape.
-// The Orchestrator resolves the entry when it creates a Repo CR and writes a `secretRef`; the
-// cache agent reads only that. The list is also the fence: a per-run url (run input, a ticket
-// field) that matches no entry is refused at attach, so nothing can spend this cluster's
+// `jr2 up` gives the Repo cache the list, names only, and the cache resolves the entry for each Repo
+// itself and reads only that entry's Secret. The list is also the match: a per-run url (run input, a
+// ticket field) that matches no entry is refused at attach, so nothing can spend this cluster's
 // credential against an arbitrary host. A bound url is code the Instance typechecked and deployed
 // — admitted without a match, cloned anonymously.
 
 // One credentials entry. An entry may carry neither `token` nor `sshKey`: it then admits its
-// prefix through the fence and the clone is anonymous.
+// prefix and the clone is anonymous.
 /** One entry of `git.credentials`: the credential that the cluster uses for the Repos whose
- * identity starts with `match`. An entry with neither `token` nor `sshKey` admits its Repos
- * through the fence, and they clone with no credential. */
+ * identity starts with `match`. An entry with neither `token` nor `sshKey` admits its Repos,
+ * and they clone with no credential. */
 export type GitCredential = {
   /** The Repos this entry is for: a prefix of a Repo's identity, such as `github.com/ourorg/`, or
    * `*` for every Repo. The identity of a Repo is its host and path with no scheme, user or `.git`.
@@ -115,12 +115,27 @@ export type GitCredential = {
   };
 };
 
+/** The user's Secrets that one `git.credentials` entry names: `sshKey`, `push.sshKey`,
+ * `sign.sshKey` and `sign.gpgKey`. The Repo cache and the Effector use their values, so neither tier
+ * of the user's env may read one (ADR-0051, ADR-0059). */
+export function gitCredentialSecrets(entry: GitCredential): string[] {
+  const out = [
+    entry.sshKey,
+    entry.push !== undefined && "sshKey" in entry.push ? entry.push.sshKey : undefined,
+    entry.sign !== undefined && "sshKey" in entry.sign ? entry.sign.sshKey : undefined,
+    entry.sign !== undefined && "gpgKey" in entry.sign ? entry.sign.gpgKey : undefined,
+  ].filter((n): n is string => n !== undefined);
+  return [...new Set(out)];
+}
+
 /** How the cluster authenticates to Repos. */
 export type GitConfig = {
-  /** The credential entries, matched by prefix on the Repo identity. The longest `match` wins; on a
-   * tie, the first entry in the list wins.
+  /** The credential entries, matched by prefix on the Repo identity. A prefix matches only where a
+   * path segment of the identity ends: `github.com/org` matches `github.com/org/repo`, and not
+   * `github.com/org-evil/repo` or `github.com:2222/org/repo`. The longest `match` wins; on a tie, the
+   * first entry in the list wins.
    *
-   * The list is also a fence. A per-run url, which comes from the run input, must match an entry,
+   * The list is also the match. A per-run url, which comes from the run input, must match an entry,
    * or the Sandbox refuses it when it attaches the Repo:
    * `Sandbox "<name>" refuses the per-run repo <url> for slot "<slot>": no git.credentials entry matches "<identity>"`.
    * Thus a run cannot spend this cluster's credentials against any host. A url that a Machine
@@ -131,33 +146,26 @@ export type GitConfig = {
   credentials?: readonly GitCredential[];
 };
 
-/** The entry for an identity: `*` matches everything at length 0, else a prefix match; the
- * longest `match` wins, and a tie goes to the first in the list. `undefined` when none matches —
- * which the fence reads as "refuse a per-run url". */
+/** Does a `match` that is not `*` cover an identity? A prefix of it that ends where a path segment
+ * ends: `github.com/org` covers `github.com/org/repo` and not `github.com/org-evil/repo`, and
+ * `git.example.com` covers neither `git.example.com.attacker.tld/x` nor `git.example.com:2222/x`,
+ * another origin. The Effector and the Repo cache read a match in the same way (ADR-0051). */
+function covers(identity: string, match: string): boolean {
+  if (match === "" || !identity.startsWith(match)) return false;
+  return identity.length === match.length || match.endsWith("/") || identity[match.length] === "/";
+}
+
+/** The entry for an identity: `*` matches everything at length 0, else a match that covers it
+ * (`covers`); the longest `match` wins, and a tie goes to the first in the list. `undefined` when
+ * none matches, and then a per-run url is refused. */
 export function matchCredential(identity: string, list: readonly GitCredential[]): GitCredential | undefined {
   let best: { entry: GitCredential; length: number } | undefined;
   for (const entry of list) {
-    const length = entry.match === "*" ? 0 : identity.startsWith(entry.match) ? entry.match.length : -1;
+    const length = entry.match === "*" ? 0 : covers(identity, entry.match) ? entry.match.length : -1;
     if (length < 0) continue;
     if (best === undefined || length > best.length) best = { entry, length };
   }
   return best?.entry;
-}
-
-/** The Secret a Repo CR's `secretRef` names for `url` under `entry`, picked by the url's scheme:
- * https/http spend a token (the clone Secret `jr2 up` writes from the env var), ssh spends the
- * named deploy-key Secret. `undefined` when no entry, no applicable field, or a scheme that carries
- * no credential (`git://`, a local path) — the clone is anonymous. */
-export function credentialSecretFor(
-  url: string,
-  entry: GitCredential | undefined,
-): { kind: "token"; env: string; secret: string } | { kind: "ssh"; secret: string } | undefined {
-  if (entry === undefined) return undefined;
-  const { scheme } = repoIdentity(url);
-  if ((scheme === "https" || scheme === "http") && entry.token !== undefined)
-    return { kind: "token", env: entry.token, secret: gitTokenSecretName(entry.match) };
-  if (scheme === "ssh" && entry.sshKey !== undefined) return { kind: "ssh", secret: entry.sshKey };
-  return undefined;
 }
 
 /** The token Secret's name for one entry — deterministic in `match`, so a redeploy finds its own
@@ -176,28 +184,34 @@ export function isSshUrl(url: string): boolean {
   }
 }
 
-// An env var on the Harness container, in the CR's (corev1.EnvVar) shape — `value` or a
-// `valueFrom` secret/configmap reference, passed through to the pod template verbatim.
-/** One env var of the Harness container, in the Kubernetes `EnvVar` shape. The Agent can read it,
- * so it must not hold a model key: put a model key in `secrets`. */
+// An env var of the `harness` containers (ADR-0059, ADR-0076), in the corev1.EnvVar shape — `value`
+// or a `valueFrom` reference of a Secret, a ConfigMap, a field or a resource, passed through to the pod
+// spec as it is.
+/** One env var of the `harness` container of each Custodian and of the provider check pod, in the
+ * Kubernetes `EnvVar` shape. It never reaches the Sandbox. The Harness holds Stand-ins only, so it
+ * must not hold a model key: put a model key in `secrets`. */
 export type HarnessEnvVar = {
   /** The env var's name. A known model key name, such as `ANTHROPIC_API_KEY`, is refused:
-   * `harness.env[<i>] sets <NAME>, a model key the Agent could read and take out of the pod — hold it instead`. */
+   * `harness.env[<i>] sets <NAME>, a model key, and the Harness holds Stand-ins only — hold it instead`. */
   name: string;
-  /** The value, usually read from `process.env`. `jr2 up` writes it into a Secret of the Instance.
-   * Write `value` or `valueFrom`. */
+  /** The value, usually read from `process.env`. `jr2 up` writes it into the Secret `jr2-harness-env`
+   * of the Instance, which holds no other value. Write `value` or `valueFrom`. */
   value?: string;
   /** Or a Kubernetes `valueFrom` reference, such as `{ secretKeyRef: { name, key } }`, given to the
-   * pod as it is. A reference to a Secret of the kit is refused:
-   * `harness.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Harness's`. */
+   * container as it is. It holds exactly one of `secretKeyRef`, `configMapKeyRef`, `fieldRef` and
+   * `resourceFieldRef`; a `fileKeyRef` is refused, because each volume of the pod is jr2's. A reference to a Secret or a ConfigMap whose name starts with `jr2-` is
+   * refused, because it is the kit's:
+   * `harness.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Harness's`.
+   * So is a Secret that a `git.credentials` entry names. */
   valueFrom?: Record<string, unknown>;
 };
 
-// A whole-Secret/ConfigMap env injection (corev1.EnvFromSource) for the Harness container.
-/** A Secret or a ConfigMap whose keys all become env vars of the Harness container, in the
- * Kubernetes `EnvFromSource` shape. Write `secretRef` or `configMapRef`. The Agent can read every
- * key, so `jr2 up` refuses one that holds a known model key:
- * `harness.envFrom[<i>] loads <where>, which carries <KEY> — a model key the Agent could read`. */
+// A whole-Secret/ConfigMap env injection (corev1.EnvFromSource) for the `harness` containers.
+/** A Secret or a ConfigMap whose keys all become env vars of the `harness` container of each
+ * Custodian and of the provider check pod, in the Kubernetes `EnvFromSource` shape. They never reach
+ * the Sandbox. Write `secretRef` or `configMapRef`. Each key takes the name rules of `harness.env`, so
+ * `jr2 up` refuses one that holds a known model key:
+ * `harness.envFrom[<i>] loads <where>, which carries <KEY> — a model key, and the Harness holds Stand-ins only`. */
 export type HarnessEnvFromSource = {
   /** Text put before each key's name, as Kubernetes does. Default: none. */
   prefix?: string;
@@ -206,7 +220,49 @@ export type HarnessEnvFromSource = {
     /** The name of the Secret. */
     name: string;
   };
-  /** A ConfigMap that you manage, by name: `{ name }`. */
+  /** A ConfigMap that you manage, by name: `{ name }`. `jr2 up` checks that it exists. */
+  configMapRef?: {
+    /** The name of the ConfigMap. */
+    name: string;
+  };
+};
+
+// An env var of the `sandbox` container of each Sandbox's pod (ADR-0059, ADR-0076): the shape of
+// `HarnessEnvVar`, for the other trust tier. The Agent's programs read it.
+/** One env var of the `sandbox` container of each Sandbox, in the Kubernetes `EnvVar` shape: each
+ * program that an Agent starts in the Sandbox, and a person's shell, get it. It never reaches a
+ * Custodian or the provider check pod. The Agent reads each value, so a credential goes in
+ * `secrets`, never here. */
+export type SandboxEnvVar = {
+  /** The env var's name. A known model key name, such as `ANTHROPIC_API_KEY`, is refused:
+   * `sandbox.env[<i>] sets <NAME>, a model key, and the Agent reads each value of the Sandbox — hold it instead`. */
+  name: string;
+  /** The value, usually read from `process.env`. `jr2 up` writes it into the Secret `jr2-sandbox-env`
+   * of the Instance, which holds no other value. Write `value` or `valueFrom`. */
+  value?: string;
+  /** Or a Kubernetes `valueFrom` reference, such as `{ secretKeyRef: { name, key } }`, given to the
+   * container as it is. It holds exactly one of `secretKeyRef`, `configMapKeyRef`, `fieldRef` and
+   * `resourceFieldRef`; a `fileKeyRef` is refused, because each volume of the pod is jr2's. A reference to a Secret or a ConfigMap whose name starts with `jr2-` is
+   * refused, because it is the kit's:
+   * `sandbox.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Sandbox's`.
+   * So is a Secret that a `git.credentials` entry names. */
+  valueFrom?: Record<string, unknown>;
+};
+
+/** A Secret or a ConfigMap whose keys all become env vars of the `sandbox` container of each
+ * Sandbox, in the Kubernetes `EnvFromSource` shape. They never reach a Custodian or the provider check
+ * pod. Write `secretRef` or `configMapRef`. Each key takes the name rules of `sandbox.env`, so `jr2 up`
+ * refuses one that holds a known model key:
+ * `sandbox.envFrom[<i>] loads <where>, which carries <KEY> — a model key, and the Agent reads each value of the Sandbox`. */
+export type SandboxEnvFromSource = {
+  /** Text put before each key's name, as Kubernetes does. Default: none. */
+  prefix?: string;
+  /** A Secret that you manage, by name: `{ name }`. `jr2 up` checks that it exists. */
+  secretRef?: {
+    /** The name of the Secret. */
+    name: string;
+  };
+  /** A ConfigMap that you manage, by name: `{ name }`. `jr2 up` checks that it exists. */
   configMapRef?: {
     /** The name of the ConfigMap. */
     name: string;
@@ -304,11 +360,12 @@ export type CatalogReach = {
 /**
  * One secret of the Instance. You do not say where it goes: it goes where something names it.
  *
- * - It is a Held secret in each Harness pod that names it. A pod names it when its `workspace()`
- *   lists it under `secrets`, or when it is the model key of a provider that an Agent there uses. The Harness
- *   process then holds only its Stand-in, a secret value that starts `jr2-held-<name>.`, and the
- *   pod's Custodian puts the value into requests toward `hosts` only. The Agent's programs get the
- *   Stand-in, in their env under this name, only when the `workspace()` lists it under `secrets`.
+ * - It is a Held secret in each Custodian that names it. A Workspace's Custodian names it when its
+ *   `workspace()` lists it under `secrets`, or when it is the model key of a provider that an Agent
+ *   there uses. The Harness then holds only its Stand-in, a secret value that starts
+ *   `jr2-held-<name>.`, and the Custodian's `proxy` puts the value into requests toward `hosts` only.
+ *   The Agent's programs in the Sandbox get the Stand-in, in their env under this name, only when the
+ *   `workspace()` lists it under `secrets`.
  * - It is an Effect secret where an Effect names it with `secret("name")`: a file in that
  *   Effect's Effector.
  *
@@ -322,8 +379,9 @@ export type SecretEntry = {
    * `workspace()` lists it under `secrets`. As an Effect secret, the name that `secret("<name>")` names, and the name of the
    * Effector's file. For a Held secret, it must match `[A-Z_][A-Z0-9_]*`:
    * `secrets[<i>].name "<name>" is not an env var name ([A-Z_][A-Z0-9_]*)`. It must not start with
-   * `JR2_` and must not be a proxy or trust variable of the kit:
-   * `secrets[<i>].name <NAME> is the kit's — JR2_ names and the proxy and trust variables belong to the mechanism`.
+   * `JR2_`, and must not be a proxy or trust variable of the kit, `LD_PRELOAD`, or a name of the
+   * Agent's own env (`PATH`, `HOME`, `TMPDIR`, the CPU hints, git's system config):
+   * `secrets[<i>].name <NAME> is the kit's — JR2_ names, the proxy and trust variables, LD_PRELOAD and the names of the Agent's own env (PATH, HOME, TMPDIR, the CPU hints, git's system config) belong to the mechanism`.
    * One name, one entry: `secrets[<i>].name <NAME> is held twice`. */
   name: string;
   // `jr2 up` writes it into the Secret of each placement that names it —
@@ -362,6 +420,17 @@ export type SecretEntry = {
    * `/`. Default: every path. Narrow it for a gateway key that can reach admin routes, such as a
    * LiteLLM key that can make new keys. The Agent could take away a key made that way. */
   paths?: readonly string[];
+  // The swap's forms are ADR-0059's; `TokenSchemes` of effector/internal/proxy is the default list.
+  /** The one auth scheme in which the Custodian puts the value in place of the Stand-in, such as
+   * `Splunk` for `Authorization: Splunk <Stand-in>`. Default: none. With no `scheme`, the Custodian
+   * swaps the Stand-in alone and a scheme of `Bearer`, `Token`, `ApiKey`, `Bot` and `SSWS`, in any
+   * case, one space and the Stand-in. With a `scheme`, it swaps only that scheme, in any case, one
+   * space and the Stand-in: not the Stand-in alone, and not another scheme of the list. A scheme is
+   * an RFC 7235 token of at most 64 characters, and not `Basic`:
+   * `secrets[<i>].scheme "<scheme>" is not an auth scheme`. The secret of an MCP server states no
+   * scheme or `Bearer`, because the Harness sends it as `Bearer <Stand-in>`:
+   * `secrets[<i>].scheme "<scheme>" is not Bearer`. */
+  scheme?: string;
 };
 
 // One MCP server of the Instance (ADR-0079), by the author's name. A url and a secret are facts of
@@ -401,10 +470,9 @@ export type McpRemoteServer = {
 
 /**
  * A stdio MCP server: a program of the Sandbox Image that the Harness starts for each Agent
- * conversation, through jr2's spawner, inside the Agent's confinement. It is Workspace code: its env
- * holds only the Stand-ins that the `workspace()` grants, so it has no `secret` of its own. A
- * `"none"` Agent cannot name one, because its Turns run on the Instance Harness, where no Workspace
- * code runs.
+ * conversation, through the guest agent, in the Sandbox. It is Workspace code: its env holds only
+ * the Stand-ins that the `workspace()` grants, so it has no `secret` of its own. A `"none"` Agent
+ * cannot name one, because its Turns run on the Instance Harness, which has no Sandbox.
  *
  * @example
  * ```ts
@@ -427,9 +495,8 @@ export type McpStdioServer = {
 export type McpServer = McpRemoteServer | McpStdioServer;
 
 // The agent-runtime section (ADR-0018): what the stock Harness image consumes alongside the Agent
-// definition each Turn hands it (ADR-0049). Moved out of `sandbox` deliberately — `sandbox` is pod
-// transport (it still CARRIES this env to the Harness container), but model concerns are Harness
-// semantics.
+// definition each Turn hands it (ADR-0049). It is apart from `sandbox` on purpose: `sandbox` is
+// the Sandbox's pod, and model concerns are the Harness's, in the Custodian.
 //
 // It declares what this instance can REACH — endpoints, credentials, trust — and never WHICH
 // model to use (ADR-0018). This config holds no instance-wide `model` default and no Agent
@@ -452,22 +519,21 @@ export type HarnessConfig = {
   catalog?: Readonly<Record<string, CatalogReach>>;
   // Values read from `process.env`/`.env` are materialized into the instance-owned Secret by
   // `jr2 up`. A known model key here is refused (ADR-0059).
-  /** Env vars for the Harness container. The Agent can read every one of them, so do not put a
-   * credential here. A known model key is refused here. Put it in the top-level `secrets` list.
-   * The Harness process gets each one, except a name that loads code from a path, such as
-   * `NODE_OPTIONS` or `LD_PRELOAD`, and `HOME`, which is its own; the Agent's programs get each
-   * one. A name that starts with `JR2_` is jr2's own, and is refused. A credential file that the
-   * Harness process reads, such as `AWS_CONFIG_FILE`, is refused in a folder that the Agent's code
-   * writes (`/work`, `/tmp`, `/home/jr2`), and gives a warning anywhere else.
-   * See {@link HarnessEnvVar}. */
+  /** Env vars of the Harness: the `harness` container of each Custodian (each Workspace's and the
+   * Instance Custodian's) and the check container of the provider check pod. They never reach the
+   * Sandbox, so the Agent's programs do not get them. The Harness holds Stand-ins only, so a known
+   * model key is refused here: put it in the top-level `secrets` list. A name that starts with
+   * `JR2_`, a trust or a proxy variable, a variable that loads code from a path (`NODE_OPTIONS`,
+   * `LD_PRELOAD` and the rest), `HOME` and `PATH` are jr2's own, and are refused. See {@link HarnessEnvVar}. */
   env?: readonly HarnessEnvVar[];
-  // `jr2 up` preflights that each referenced Secret exists (ADR-0019), and refuses one that
-  // carries a known model key (ADR-0059).
+  // `jr2 up` preflights that each referenced Secret and ConfigMap exists (ADR-0019), and refuses one
+  // that carries a known model key (ADR-0059).
   /** Secrets and ConfigMaps that you manage, whose keys all become env vars of the Harness
-   * process and of the Agent's programs, as `env` does. In the container's spec each key has the
-   * prefix `JR2_ENVFROM_`, so that the Harness can tell jr2's names from the image's; the Harness
-   * removes it. A key that starts with `JR2_` is refused: `jr2 up` refuses it, and the Harness does
-   * not start with one. See {@link HarnessEnvFromSource}. */
+   * containers, as `env` does, and never of the Sandbox. `jr2 up` reads the key names of each one,
+   * refuses a key that `env` would refuse, and gives each container one entry for each key. A
+   * changed value reaches the next pod; a key that you add after `jr2 up` reaches no pod until the
+   * next `jr2 up`. An entry of `env` wins over a key of the same name, and jr2's own env wins over
+   * both. See {@link HarnessEnvFromSource}. */
   envFrom?: readonly HarnessEnvFromSource[];
   // Only `jr2 up` reads it (host-side): it materializes the `jr2-ca` ConfigMap and runs the
   // provider preflight with the same trust (ADR-0020, ADR-0059).
@@ -519,10 +585,28 @@ export type SandboxPlacement = {
 
 // The Instance's Sandbox defaults (ADR-0052, ADR-0060).
 /** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), and the Size
- * of a Workspace that states none. The config load refuses a `sandbox` that is not an object:
- * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources? }`. A key that
- * this type does not have fails the typecheck that `jr2 up` runs. */
+ * of a Workspace that states none, and the env of its `sandbox` container. The config load refuses a
+ * `sandbox` that is not an object:
+ * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom? }`.
+ * A key that this type does not have fails the typecheck that `jr2 up` runs. */
 export type SandboxConfig = SandboxPlacement & {
+  // The Sandbox's trust tier (ADR-0059, ADR-0076): the env of the Agent's tools and builds. The
+  // operator puts it in the `sandbox` container alone; `harness.env` is the other tier.
+  /** Env vars of the `sandbox` container of each Sandbox: each program that an Agent starts there,
+   * and a person's shell, get them. They never reach a Custodian, the Harness or the provider check
+   * pod. The Agent reads each value, so a known model key is refused here: put it in the top-level
+   * `secrets` list. A name that starts with `JR2_`, a trust or a proxy variable, a variable that
+   * loads code from a path (`LD_PRELOAD` and the rest), a name that jr2 sets in the container
+   * (`PATH`, `HOME`, the CPU hints), and the name of a Held secret are refused. See
+   * {@link SandboxEnvVar}. */
+  env?: readonly SandboxEnvVar[];
+  /** Secrets and ConfigMaps that you manage, whose keys all become env vars of the `sandbox`
+   * container, as `env` does. `jr2 up` reads the key names of each one, refuses a key that `env`
+   * would refuse, and gives the container one entry for each key. A changed value reaches the next
+   * pod; a key that you add after `jr2 up` reaches no pod until the next `jr2 up`. An entry of `env`
+   * wins over a key of the same name, and jr2's own env wins over both. See
+   * {@link SandboxEnvFromSource}. */
+  envFrom?: readonly SandboxEnvFromSource[];
   // NEVER an override of a Size a Machine states: a Size is a fact of the Machine, and its one
   // override path is `customize(machine, { resources })` (ADR-0060).
   /**
@@ -765,7 +849,7 @@ export type JR2Config = {
   secrets?: readonly SecretEntry[];
   // NOT a list of Repos (ADR-0051): a Machine names those itself, through its `workspace()`'s Repo
   // Slots, and whether the instance has a data plane at all is read off the registered Machines.
-  /** How the cluster authenticates to Repos, and the fence that a per-run url must pass. It is not
+  /** How the cluster authenticates to Repos, and the match that a per-run url must pass. It is not
    * a list of Repos: a Machine names its Repos in the Repo Slots of its `workspace()`. See
    * {@link GitConfig}. */
   git?: GitConfig;
@@ -773,17 +857,10 @@ export type JR2Config = {
    * vars, and CAs. See {@link HarnessConfig}. */
   harness?: HarnessConfig;
   // The Instance's default Egress list (ADR-0084). A `workspace()` that states its own replaces it
-  // for that Workspace; the Instance Harness takes from it only the hosts that `jr2 up` requires.
+  // for that Workspace. The Instance Custodian has no Sandbox, so it has no Egress list.
   /** The Egress list, what a Sandbox may reach: {@link EgressEntry}. A `workspace()` can replace
-   * it. A host that jr2 uses with no secret needs an entry. */
+   * it. A host that jr2 itself calls needs no entry. */
   egress?: readonly EgressEntry[];
-  // The two ranges of the Fence (ADR-0084): a pod's address and a placeholder address are never an
-  // address of the cluster or of a host of the author's, so an Instance can move them. loadConfig
-  // checks `fence` in the Orchestrator too, where `.env` is absent: each value must be a literal,
-  // or jr2 up and the Orchestrator read different ranges ({@link FenceConfig}).
-  /** The two IPv4 ranges of the Fence. Default:
-   * `{ segment: "198.19.0.0/20", placeholders: "198.18.0.0/16" }`. */
-  fence?: FenceConfig;
   // See `SandboxPlacement` (ADR-0052) and `SandboxConfig` (ADR-0060).
   /** Which nodes are Sandbox nodes, and the Size of a Workspace that states none. Default: a
    * Sandbox runs wherever an ordinary pod runs, at the kit's Size. See {@link SandboxConfig}. */
@@ -862,6 +939,29 @@ export type JR2Config = {
   /** Settings of the operator layer, for kit development. */
   operator?: {
     /** `false`: `jr2 up` does not converge the operator, and you run its controller yourself.
+     *
+     * When a Machine composes a Sandbox, your operator signs each pair's capability at the Repo
+     * cache with an Ed25519 key. Then the cluster's admin makes two objects in `jr2-system`: the
+     * Secret `jr2-capability-key` with the key `private.pem`, the PKCS #8 PEM of the private key,
+     * which your operator mounts; and the ConfigMap `jr2-capability-key` with the key `public`,
+     * the base64 of the 32 bytes of the public key. `jr2 up` reads only the ConfigMap and writes
+     * the public key into the Repo cache's config, so it needs no right on the Secrets of
+     * `jr2-system`. When the ConfigMap is absent, or its `public` is not the base64 of 32 bytes,
+     * `jr2 up` refuses and names the ConfigMap. With `true`, `jr2 up` makes the Secret when it is
+     * absent, and at each converge it applies the ConfigMap from the Secret's public key.
+     *
+     * With `false`, `jr2 up` makes no pod and writes no object in `jr2-system`. It reads only the
+     * ConfigMap `jr2-capability-key` and the ConfigMap `jr2-kata-nodes` there. The second is the
+     * record of the facts of each node (KVM, vsock and the size of `/dev/shm`) that
+     * `jr2 cluster init` writes, so the cluster's admin runs `jr2 cluster init` first, and again
+     * after a node joins. `jr2 up` names each Sandbox node that the record does not have, and it
+     * refuses when the record has no Sandbox node. With `true`, `jr2 up` reads each Sandbox node
+     * with a short pod in `jr2-system` at each converge, and writes the record. In both cases the
+     * trial pod of jr2's Kata runs in the Instance's namespace. One more read names `jr2-system`:
+     * after each converge, the sweep of images lists the pods of each namespace, so it needs
+     * `list` on pods in all namespaces, and it keeps each image that a pod of `jr2-system` runs.
+     * With no such right, the sweep is skipped with a warning, and the converge stands.
+     *
      * Default: `true`. */
     manage?: boolean;
   };
@@ -924,27 +1024,9 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.hooks !== undefined) checkHooks(mod.default.hooks, file);
   if (mod.default.mcp !== undefined) checkMcp(mod.default.mcp, mod.default.secrets ?? [], file);
   if (mod.default.runs !== undefined) checkRuns(mod.default.runs, file);
-  if (mod.default.fence !== undefined) checkFence(mod.default.fence, file);
   if (mod.default.egress !== undefined) checkEgress(mod.default.egress, file);
   return mod.default;
 }
-
-/**
- * The two IPv4 ranges of the Fence (`fence` in `jr2.config.ts`). Change one only when an address of
- * your network is in it. Each is a network address with its prefix, at least as large as its
- * default, outside loopback, link-local and `0.0.0.0/8`, which the Custodian never dials, and
- * outside multicast and reserved IPv4 (`224.0.0.0/4`, `240.0.0.0/4`), and the two do not overlap.
- * The config load refuses another value: `<file> at fence.<key>: <problem>`. When you give a
- * Sandbox node the optional `unreachable` route of the Fence, make it for the same segment. The load
- * runs in the Orchestrator too, where `.env` is absent: write each value as a literal.
- */
-export type FenceConfig = {
-  /** The segment, where each Harness pod has its address. Default `"198.19.0.0/20"`; at least a /20. */
-  segment?: string;
-  /** The range from which the resolver gives each name an address in each Sandbox. Default
-   * `"198.18.0.0/16"`; at least a /16. */
-  placeholders?: string;
-};
 
 /** `egress`' SHAPE (ADR-0084): a list. Its entries are not checked here: in-cluster an entry that
  * reads `.env` (the address of a local model) is `""` or `undefined`, because `.env` is absent, so
@@ -1276,6 +1358,7 @@ const SecretShape = z
     hosts: z.array(z.string()).optional(),
     headers: z.array(z.string()).optional(),
     paths: z.array(z.string()).optional(),
+    scheme: z.string().optional(),
   })
   .strict();
 const CatalogReachShape = z.object({ baseUrl: z.string() }).strict();
@@ -1314,14 +1397,16 @@ function checkHarness(harness: unknown, where: string): void {
 }
 
 const SECRET_HINT =
-  "an entry is { name, value? | valueFrom?: { secretKeyRef: { name, key } }, hosts?, headers?, paths? } (ADR-0059, ADR-0068)";
+  "an entry is { name, value? | valueFrom?: { secretKeyRef: { name, key } }, hosts?, headers?, paths?, scheme? } (ADR-0059, ADR-0068)";
 const CATALOG_HINT = "an entry is <provider id>: { baseUrl } (ADR-0059)";
 
 /** `sandbox.resources`' SHAPE (ADR-0060), checked at load by field — `requests`, or any key beside
  * the two limits, is refused naming itself (`sandbox.resources.requests`). */
 function checkSandbox(sandbox: unknown, where: string): void {
   if (typeof sandbox !== "object" || sandbox === null || Array.isArray(sandbox)) {
-    throw new Error(`${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources? }`);
+    throw new Error(
+      `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom? }`,
+    );
   }
   const { resources } = sandbox as { resources?: unknown };
   if (resources !== undefined) assertSize(`${where} at sandbox.resources`, resources);

@@ -30,14 +30,11 @@ parsing names.
      `docker.io/library/`). A labeled image none of it names is garbage — user Sandbox Images and `jr2-*` kit images by
      the same rule. **"Kit images are never pruned" dissolves into reachability**: a kit ref is kept because some
      instance's map names it, and when the last instance leaves the cluster, kit images collect like everything else
-     instead of being permanent by fiat. A Pinned image — the Custodian's Envoy
-     ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), agent-sandbox's controller
-     ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)), the three
-     images of kata-deploy
+     instead of being permanent by fiat. A Pinned image — agent-sandbox's controller
+     ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)),
+     the three images of kata-deploy
      ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) — is never taken at
-     all: jr2 did not build it, so it carries no stamp, and what jr2 did not stamp, jr2 does not sweep. The Envoy is a
-     root besides (the map's `custodian` key, the Custodian's own pod), so no sweep would take it from under a live pod
-     even if it were stamped.
+     all: jr2 did not build it, so it carries no stamp, and what jr2 did not stamp, jr2 does not sweep.
 - **`jr2 up` sweeps after a successful converge** — the moment the root set moves, which is where the iteration garbage
   comes from. Nodes get a **one-generation grace**: refs named by the map this converge replaced stay one more round, so
   the ConfigMap's kubelet propagation window cannot provision a just-swept ref. The **host daemon is swept

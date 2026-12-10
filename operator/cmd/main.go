@@ -7,16 +7,22 @@ SPDX-License-Identifier: MIT
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -25,11 +31,11 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	corev1alpha1 "github.com/snapwich/jr2/operator/api/v1alpha1"
+	jr2v1alpha1 "github.com/snapwich/jr2/operator/api/jr2/v1alpha1"
 	"github.com/snapwich/jr2/operator/internal/controller"
+	"github.com/snapwich/jr2/operator/internal/instancecache"
 	"github.com/snapwich/jr2/operator/internal/nodefacts"
-	"github.com/snapwich/jr2/operator/internal/repocache"
-	"github.com/snapwich/jr2/operator/internal/repoview"
+	"github.com/snapwich/jr2/operator/internal/workspace"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -48,26 +54,25 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
-	utilruntime.Must(corev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(jr2v1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
+// subcommands are the first arguments that run another program of this binary instead of the manager.
+var subcommands = []string{"instance-cache", "node-read", "guest-read"}
+
 // nolint:gocyclo
 func main() {
-	// The same binary is the cache agent (ADR-0051): `/manager repo-cache …`
-	// runs one node's agent instead of the manager, with its own flags.
-	if len(os.Args) > 1 && os.Args[1] == "repo-cache" {
-		os.Exit(repocache.Main(os.Args[2:]))
-	}
-	// The cache agent's init container makes the read-only view of the Repo cache on its node (ADR-0085).
-	if len(os.Args) > 1 && os.Args[1] == "repo-view" {
-		os.Exit(repoview.Main(os.Args[2:]))
+	// The Instance's cache, one pod that serves git's fetch and Git LFS to the Custodians (ADR-0051, ADR-0053):
+	// `/manager instance-cache serve|probe|status|gc`.
+	if len(os.Args) > 1 && os.Args[1] == "instance-cache" {
+		os.Exit(instancecache.Main(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	// `jr2 up` reads each Sandbox node's KVM and vsock listeners with a short pod (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "node-read" {
 		os.Exit(nodefacts.Main(os.Args[2:]))
 	}
-	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp, Landlock and emptyDir (ADR-0085).
+	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp and emptyDir (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "guest-read" {
 		os.Exit(nodefacts.GuestMain(os.Args[2:]))
 	}
@@ -80,6 +85,14 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
+	var operatorNamespace, operatorLabels, capabilityKey string
+	flag.StringVar(&operatorNamespace, "operator-namespace", envOr("POD_NAMESPACE", "jr2-system"),
+		"The namespace of the operator's own pods, which each Custodian's NetworkPolicy admits to its key ports (ADR-0084).")
+	flag.StringVar(&operatorLabels, "operator-pod-labels", "control-plane=controller-manager",
+		"The labels of the operator's own pods, as k=v,k=v (ADR-0084).")
+	flag.StringVar(&capabilityKey, "capability-key", "/var/run/jr2/capability-key/private.pem",
+		"The PEM file of the operator's Ed25519 key, which signs each pair's capability at the Repo cache: "+
+			"the Secret jr2-capability-key, mounted read-only (ADR-0051).")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -102,6 +115,14 @@ func main() {
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
+	// flag.Parse stops at the first argument that is not a flag. A subcommand that this binary does not
+	// know (a stale one, or a typo) must never start the manager with the caller's ServiceAccount: it is
+	// a usage error.
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "usage: manager [flags] | manager %s ...: unknown argument %q\n",
+			strings.Join(subcommands, "|"), flag.Arg(0))
+		os.Exit(2)
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
@@ -178,6 +199,19 @@ func main() {
 	restConfig.QPS = clientQPS
 	restConfig.Burst = clientBurst
 
+	// The Sandbox kind of agent-sandbox, which `jr2 up` installs only for an Instance with a
+	// Workspace (ADR-0001): with no such kind the operator runs with no Workspace controller.
+	disco, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	if err != nil {
+		setupLog.Error(err, "Failed to make a discovery client")
+		os.Exit(1)
+	}
+	sandboxServed, err := controller.SandboxServed(disco)
+	if err != nil {
+		setupLog.Error(err, "Failed to read whether the cluster serves agent-sandbox's Sandbox kind")
+		os.Exit(1)
+	}
+
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
@@ -185,6 +219,9 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "2f738fb7.jr2.dev",
+		// The cache holds the Workspace objects whole, and only the pods, Services,
+		// NetworkPolicies, ConfigMaps and Sandbox CRs of a pair (ADR-0001).
+		Cache: controller.CacheOptions(sandboxServed),
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
 		// when the Manager ends. This requires the binary to immediately end when the
 		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
@@ -202,11 +239,39 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := (&controller.RepoReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+	peerLabels, err := labels.ConvertSelectorToLabelsMap(operatorLabels)
+	if err != nil || len(peerLabels) == 0 {
+		setupLog.Error(err, "--operator-pod-labels is not k=v,k=v", "value", operatorLabels)
+		os.Exit(1)
+	}
+	if sandboxServed {
+		if err := (&controller.WorkspaceReconciler{
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Scheme:    mgr.GetScheme(),
+			Keys:      workspace.NewHTTPKeyReader(),
+			Operator:  workspace.Peer{Namespace: operatorNamespace, Labels: peerLabels},
+			CapabilityKey: func() (ed25519.PrivateKey, error) {
+				return instancecache.ReadCapabilityKey(capabilityKey)
+			},
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create controller", "controller", "workspace")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("the cluster does not serve agent-sandbox's Sandbox kind: no Workspace controller until it does")
+		if err := mgr.Add(controller.SandboxKindWatch{Discovery: disco, Interval: 5 * time.Second}); err != nil {
+			setupLog.Error(err, "Failed to add the watch of the Sandbox kind")
+			os.Exit(1)
+		}
+	}
+	if err := (&controller.CommandReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Keys:      workspace.NewHTTPKeyReader(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "repo")
+		setupLog.Error(err, "Failed to create controller", "controller", "command")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
@@ -225,4 +290,12 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+// envOr is the value of an env variable, or def when it is not set.
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
 }

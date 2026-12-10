@@ -1,7 +1,7 @@
 // The Harness's MCP client (ADR-0079), socket-free: `McpHost` and `McpConversation` against a
 // scripted server (`support/mcp-server.ts`) over pi-mcp's in-memory transport or an in-process
-// Streamable HTTP `fetch`, and a stdio server started through the real spawner, in a Landlock
-// domain (`support/children.ts`).
+// Streamable HTTP `fetch`, and a stdio server started through a real guest agent
+// (`support/children.ts`).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +22,7 @@ import {
 import { mcpTools } from "../src/mcp-tools.ts";
 import { mcpToolsSeat, type McpToolsSeat, type RecordedMcpTool } from "../src/record.ts";
 import type { AgentMcpServerSpec, McpServerSpec } from "../src/spec.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { testChildren } from "./support/children.ts";
 import { FakeMcpServer, RpcError, type FakeTool } from "./support/mcp-server.ts";
 
 const STDIO_SERVER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "mcp-stdio-server.mjs");
@@ -445,16 +445,13 @@ test("the presenter: each tool is an engine tool with the server's declaration; 
   await host.close();
 });
 
-test("a stdio server runs through the spawner, in the domain, with only the Stand-ins the workspace() grants (ADR-0079, ADR-0076)", async () => {
-  const runJr2 = deniedDir("mcp-run-jr2-");
-  const controlFile = join(runJr2, "control-standin");
-  writeFileSync(controlFile, "the-control-stand-in");
+test("a stdio server runs through the spawner, in the Sandbox, with only the Stand-ins the workspace() grants (ADR-0079, ADR-0084)", async () => {
   const standIns = new Map([
     ["GH_TOKEN", "stand-in-of-GH"],
     ["SLACK_TOKEN", "stand-in-of-SLACK"],
     ["ANTHROPIC_API_KEY", "stand-in-of-the-model-key"],
   ]);
-  const children = testChildren({ standIns, granted: ["GH_TOKEN"], control: "the-control-stand-in", deny: [runJr2] });
+  const children = testChildren({ standIns, granted: ["GH_TOKEN"] });
   const host = new McpHost({
     servers: { notes: { command: process.execPath, args: [STDIO_SERVER, "--serve"], timeoutMs: 10_000 } },
     // The Harness process holds every Stand-in; the server must get none it was not granted.
@@ -485,12 +482,10 @@ test("a stdio server runs through the spawner, in the domain, with only the Stan
   const env = JSON.parse((await a.call(named("env"), {}, never)).text) as Record<string, string>;
   assert.equal(env.GH_TOKEN, "stand-in-of-GH");
   const values = Object.values(env);
-  for (const withheld of ["stand-in-of-SLACK", "stand-in-of-the-model-key", "the-control-stand-in"]) {
+  for (const withheld of ["stand-in-of-SLACK", "stand-in-of-the-model-key"]) {
     assert.ok(!values.includes(withheld), `the server holds ${withheld}`);
   }
   assert.ok(!Object.keys(env).some((k) => k.startsWith("JR2_")), "no JR2_ variable reaches the domain");
-  // In the domain: what the domain may not reach, the server cannot read.
-  assert.deepEqual(await a.call(named("read"), { path: controlFile }, never), { text: "EACCES", isError: true });
 
   // One process for each conversation, never shared.
   const pidA = (await a.call(named("pid"), {}, never)).text;
@@ -528,6 +523,6 @@ test("a Harness with no domain starts no stdio server: the first Turn fails with
         "/work",
         never,
       ),
-    /notes did not answer: it is a stdio server, and this Harness has no domain to start it in/,
+    /notes did not answer: it is a stdio server, and this Harness has no Sandbox to start it in/,
   );
 });

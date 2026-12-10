@@ -131,7 +131,7 @@ func TestAPinnedPushOfACommitTheAgentPrunedIsRejectedAndNothingIsPushed(t *testi
 	req.Push.Pin = approved
 	out := f.runner.Run(context.Background(), req)
 	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "import" ||
-		!strings.Contains(out.Reason, "not in the Agent's") {
+		!strings.Contains(out.Reason, "did not pack commit "+approved) {
 		t.Fatalf("got %+v %+v", out, out.Push)
 	}
 	if remoteRef(f) != "" {

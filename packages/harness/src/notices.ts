@@ -33,6 +33,13 @@ export function isNotice(n: unknown): n is Notice {
       (cause === undefined || (processes !== undefined && (KILL_CAUSES as readonly unknown[]).includes(cause)))
     );
   }
+  if (kind === "sandbox-restart") {
+    // `cause` is the one cause jr2 can say of a container's end; a limit only with it.
+    return (
+      scope === "workspace" &&
+      (cause === undefined ? limit === undefined : cause === "memory" && (limit === undefined || str(limit)))
+    );
+  }
   if (kind === "pick-answer") {
     const { pick, cut, answer, stopped } = n as Record<string, unknown>;
     return (

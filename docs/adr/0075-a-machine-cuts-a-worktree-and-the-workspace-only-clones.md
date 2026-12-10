@@ -53,18 +53,21 @@ worktree({ expect: "existing" }); // refuse a branch that does not exist, and ma
   that a cut already made needs no fetch, and `found` is `held`. A detached cut says `commit`. A cut at a Handoff says
   `handoff`; it takes the commit from the parent Sandbox and checks the Handoff against the run's ledger
   ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)).
-- **A failed fetch degrades.** `stale` carries ADR-0053's warning, and the cut uses what the clone holds. A name that
-  the clone does not hold is `refused`, because the remote cannot confirm that it is new.
+- **A failed fetch degrades.** `stale` carries ADR-0053's warning, which the Harness takes from what the cache told
+  `proxy` and not from git's output, and the cut uses what the clone holds. A name that the clone does not hold is
+  `refused`, because the remote cannot confirm that it is new.
 - **`expect` is static**, so a Chart cannot change it. The string can grow. A boolean cannot, and its absent value and
   its `false` would mean different things.
-- **A cut runs on the `command` machinery**: a kit program in the Harness container, no new wire kind, marked
-  idempotent. A cut at a Handoff adds two legs on the Harness wire, which carry the Handoff's files to the child's
-  Harness before its exec starts (ADR-0080). Each thing that an Agent's word can cause settles as `refused`, and never
-  as `onError` (ADR-0067). A cut writes a record before it changes git, so `refused` changes nothing and the next cut in
-  the clone repairs a killed cut. So does a cut that adds again a Worktree whose folder an Agent removed: its record
-  says so before the add, and the next cut removes the half-made folder and adds it again. Under the lock, a cut also
-  removes the folder in `TMPDIR` that a killed cut of the same clone left. It never removes a folder that its record
-  does not name. A re-cut that disagrees with the first cut is `refused`. Cuts of one clone are serialized by a lock.
+- **A cut runs on the `command` machinery**: a step of the Harness, which runs each git command and each file operation
+  of the cut through the guest agent (ADR-0076), no new wire kind, marked idempotent. A cut at a Handoff adds two legs
+  on the Harness wire, which carry the Handoff's files to the child's Harness, and through its guest agent into the
+  child's Sandbox, before the exec starts (ADR-0080). Each thing that an Agent's word can cause settles as `refused`,
+  and never as `onError` (ADR-0067). A cut writes a record before it changes git, so `refused` changes nothing and the
+  next cut in the clone repairs a killed cut. So does a cut that adds again a Worktree whose folder an Agent removed:
+  its record says so before the add, and the next cut removes the half-made folder and adds it again. Under the lock, a
+  cut also removes the folder in `TMPDIR` that a killed cut of the same clone left. It never removes a folder that its
+  record does not name. A re-cut that disagrees with the first cut is `refused`. Cuts of one clone are serialized by a
+  lock.
 - **A cut writes a Worktree's files from a git folder of its own.** The cut runs as the uid of the Workspace's Agents,
   so they write the clone's config and `info/` folder, and each Worktree's config, index and HEAD. Each of these changes
   what a checkout writes, and none is in a diff
@@ -75,15 +78,13 @@ worktree({ expect: "existing" }); // refuse a branch that does not exist, and ma
   out from a git folder that it makes for that cut, which takes its config, HEAD and index from no file of the clone,
   and then gives that index to the Worktree. It reads no ignore or attributes file of a `HOME` (`core.excludesFile` and
   `core.attributesFile` are `/dev/null`). The objects are the clone's (`alternates`), and an Agent writes them too
-  (below). The one filter that this checkout runs is jr2's Git LFS filter, set by `-c` with git-lfs and jr2's transfer
-  agent at their absolute paths on the runtime volume, and with `lfs.storage` at the clone's LFS store. This transfer
-  agent asks for nothing (`jr2-lfs transfer --no-ask`), because the cut asked for the commit's large files before the
-  checkout (below): a large file that no store holds at the checkout makes the cut `refused`, naming the file. The git
-  folder's alternates also name the node cache's object store that the clone borrows from, because git-lfs reads the
-  large files beside each alternate and does not follow an alternate's own alternates
-  ([ADR-0053](0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md)). A cut refuses a
-  Worktree whose `.git` names another admin folder, and one whose own git works in another folder (a `core.worktree`):
-  each later git of an Agent there would read that other folder.
+  (below). The one filter that this checkout runs is jr2's Git LFS filter, set by `-c` with git-lfs at its absolute path
+  beside the guest agent, and with `lfs.storage` at the clone's LFS store
+  ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)). This filter asks no
+  server, because the cut asked for the commit's large files before the checkout (below): a large file that the store
+  does not hold at the checkout makes the cut `refused`, naming the file. A cut refuses a Worktree whose `.git` names
+  another admin folder, and one whose own git works in another folder (a `core.worktree`): each later git of an Agent
+  there would read that other folder.
 - **A detached cut is forced from its own record** and cleaned with `-ffd`, from the same git folder. Its index starts
   at the commit that the cut last wrote there, which the record keeps, and not at the Worktree's HEAD, which an Agent
   sets. So a file that the new commit removed goes. Before the checkout, each `.gitattributes` that is not in that
@@ -102,9 +103,9 @@ worktree({ expect: "existing" }); // refuse a branch that does not exist, and ma
 
 - **A cut needs a Repo Slot.** `jr2 up` and the invoke refuse `worktree()` under a Workspace with no Repo Slot, as they
   refuse a `push` (ADR-0051).
-- **A cut gets its commit's large files first.** After the fetch and before it changes git, a cut asks the node cache
-  for each Git LFS object of its commit
-  ([ADR-0053](0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md)). An object that the
+- **A cut gets its commit's large files first.** After the fetch and before it changes git, a cut asks the Instance's
+  cache, through `proxy`, for each Git LFS object of its commit
+  ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)). An object that the
   cache does not hold and cannot get makes the cut `refused`, and the reason names the file. The ask gets what is left
   of the Effect's `timeout` less one minute for the checkout, so an object that does not come in time also makes the cut
   `refused`, naming the file, and never ends the Effect at its `timeout`. When no time is left, no ask goes, and the
@@ -149,13 +150,13 @@ send:    { name: "r.md", worktree: "/work/app/fix" } // http with a file body
 - A cut lent to a Chart must state `expect`, and a Chart reads it with the kit guard `jr2.ready`.
 - The door refuses `expect: "existing"` beside a lent force push, because together they let a Chart force-push any
   existing branch that `default/` does not hold.
-- The cut checks `expect` in the Agents' domain, and a process of that domain can write the cut's answer (ADR-0076). So
-  the push checks `expect: "new"` again where no Agent writes: the first push of the run to the branch of such a cut
+- The cut checks `expect` with git in the Sandbox, and each process there can change what that git answers (ADR-0076).
+  So the push checks `expect: "new"` again where no Agent writes: the first push of the run to the branch of such a cut
   goes with an empty lease (`--force-with-lease=refs/heads/<branch>:`, and no `+`), and the remote refuses it when it
   holds the branch. The push is then `rejected`, and the remote does not change. A later push of the run to that branch
   goes as before. "The run" includes each of its Workspaces: a push of a nested Workspace, or of the Workspace around
   it, that published the branch of the same Repo (one identity,
-  [ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)) makes the next push a later one,
+  [ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)) makes the next push a later one,
   because the remote holds that branch by this run's own push. A known limit: when the first push with the empty lease
   published and its answer was lost (the Orchestrator or the Effector restarted before the ledger kept it), the push
   that goes again finds the branch on the remote, and is `rejected` with the reason of `expect: "new"`, although the
@@ -185,31 +186,29 @@ send:    { name: "r.md", worktree: "/work/app/fix" } // http with a file body
 All Worktrees of a clone share `refs/remotes/origin/*`. A `git fetch` updates a ref only if it still holds the value
 that the fetch read, so two fetches that overlap on a moved remote can fail with
 `cannot lock ref … is at <sha> but expected <sha>`. The failure does no harm: the ref is already newer, and a second
-fetch works. But it costs a Turn, so `jr2-upload-pack` takes a per-clone lock and keeps it until the fetch ends. It
-takes the lock after it asks the node cache, so a dead remote does not make coders wait in line. The program execs
-`git upload-pack`. That process can end before the fetch writes its refs: that happens when a pack moves. In a shared
-clone, git often keeps the connection open to the end. The lock must last to the end of the fetch in both cases, so a
-small child process that watches the fetch holds it, and ends when the fetch ends. The child watches the `git fetch`
-process and not its parent, because `git remote-ext` ends with the connection.
+fetch works. But it costs a Turn, so `proxy` carries one fetch of a Repo at a time for its Sandbox, to the end of the
+answer, and the next one waits
+([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)). It takes that turn after
+the cache answered the ask, so a dead remote does not make coders wait in line. `proxy` sees the connection and not the
+`git fetch` process, which writes its refs after the answer ends. So its turn is the lock "for the connection only" of
+the table below, and not the lock to the end of the fetch, which needs a program of jr2's around each `git fetch` in the
+Sandbox.
 
-A cut keeps its own lock, and fetches under it. A fetch waits only for a fetch: a cut can wait for the fetch lock, and
-nothing that holds the fetch lock waits for a cut, so the two cannot deadlock. A fetch waits at most 30 s in line, then
-runs with no lock, because the lock only helps and must not fail a fetch.
+A cut keeps its own lock, in the Harness, which is the only program that cuts in its Sandbox, and fetches under it. A
+fetch waits only for a fetch: a cut can wait for a fetch's turn, and nothing that holds that turn waits for a cut, so
+the two cannot deadlock. A fetch waits at most 30 s in line, then `proxy` carries it at once, because the turn only
+helps and must not fail a fetch.
 
-| Measured                                                               | 4 coders              | 8 coders |
-| ---------------------------------------------------------------------- | --------------------- | -------- |
-| Real pod, `ext::` path, 90 s, moving remote, no lock                   | 29% of fetches failed | 39%      |
-| Local, no lock                                                         | 8%                    | 11%      |
-| Local, `core.filesRefLockTimeout=5000`                                 | 8%                    | 11%      |
-| Local, lock for the connection only                                    | 3%                    | 4%       |
-| Local, lock held to the end of the fetch                               | 0%                    | 0%       |
-| Real pod, same load, lock held to the end of the fetch: failed fetches | 0 of 349              | 0 of 725 |
-| The same on Kata (ADR-0085), four runs: failed fetches                 | 0 of 558              | 0 of 777 |
-| Real pod, same load, with the lock: fetch p95                          | 1066 ms               | 1078 ms  |
-| Real pod, same load, with the lock: cut p95                            | 4289 ms               | 8256 ms  |
+| Measured                                 | 4 coders | 8 coders |
+| ---------------------------------------- | -------- | -------- |
+| Local, no lock                           | 8%       | 11%      |
+| Local, `core.filesRefLockTimeout=5000`   | 8%       | 11%      |
+| Local, lock for the connection only      | 3%       | 4%       |
+| Local, lock held to the end of the fetch | 0%       | 0%       |
 
-Git's lock timeout does not help, because no lock is busy: the compare fails. If the wait under the lock is too long in
-a pod, jr2 drops this lock and adds a `@model` claim that an Agent runs the fetch again.
+The numbers are of fetches on one host, with no pod: no run has measured a fetch through `proxy`. Git's lock timeout
+does not help, because no lock is busy: the compare fails. If the failures that stay cost too many Turns, the next step
+is a `@model` claim that an Agent runs the fetch again.
 
 ### Smaller rules
 
@@ -358,14 +357,13 @@ publishing: { invoke: { src: "publish", input: ({ context }) => ({ worktree: mer
 - Park and restore can only restore all of `/work`. A restore from the remote alone cannot work: settled cuts do not run
   again, and unpushed work is gone. v1 does not promise that form.
 - A packaged Machine with two slots still needs a static `slot` on its `push`.
-- A kill of the cut's node process alone can leave `git worktree add` running after the cut's lock frees, because git
-  does not inherit the lock.
-- The fetch lock's holder ends as an orphan, so PID 1 must reap it. A User Container whose PID 1 does not reap keeps one
-  more zombie for each fetch there: 50 fetches left 50, beside the 52 that git leaves by itself with no jr2 program.
+- A Harness that restarts during a cut can leave `git worktree add` running in the Sandbox with no lock held, because
+  the lock is in the Harness's memory. The cut's record repairs what that cut left.
+
 - A kill in the short `update-ref` step leaves a stale ref lock, and no cut removes it. So that name stays `refused`.
-- The cut's own git folder is in the domain's `TMPDIR`, and the Agents run as the same uid in the same domain. So an
-  Agent's process that runs during a cut can write that folder: a race with one cut, not a file put there before it.
-  Inside the Sandbox the Agents have free rein (ADR-0028), so jr2 accepts it.
+- The cut's own git folder is in the Sandbox's `TMPDIR`, and the Agents run as the same uid there. So an Agent's process
+  that runs during a cut can write that folder: a race with one cut, not a file put there before it. Inside the Sandbox
+  the Agents have free rein (ADR-0028), so jr2 accepts it.
 - A `.gitignore` that an Agent writes in another Agent's review Worktree keeps the files that it ignores through a
   re-cut, and no `git status` there shows them. The cut cannot tell such a file from a `.venv`'s own `.gitignore`.
   Inside the Sandbox the Agents have free rein over the files (ADR-0028), so jr2 accepts it. Such a file does not reach
@@ -379,7 +377,7 @@ publishing: { invoke: { src: "publish", input: ({ context }) => ({ worktree: mer
   (`.idx`) that points an id at another object, changes what each later cut writes and what each Worktree's git reads.
   The cut and the sync read no commit-graph and no multi-pack-index (`core.commitGraph=false`,
   `core.multiPackIndex=false`): an Agent can write either one with no object rewritten, and git 2.56 then checks out
-  another tree for a commit. The git that `jr2-lfs fetch` starts in the cut reads neither one, and no attributes file of
+  another tree for a commit. The git that `git lfs fetch` starts in the cut reads neither one, and no attributes file of
   the cut's `HOME`. It runs in the clone, so it reads the clone's `info/attributes`: an Agent that writes a rule there
   changes which large files the cut asks for. The cut's checkout asks for none, so a large file of the commit that the
   fetch did not ask for makes the cut refused. The cut also trusts the clone's `info/attributes`, the clone's LFS store
@@ -390,11 +388,11 @@ publishing: { invoke: { src: "publish", input: ({ context }) => ({ worktree: mer
   commit's closure into the clone, checks each of its objects with fsck, and lands only a large file that a pointer of
   the range names and whose sha256 is its oid (ADR-0080).
 - Several Agents now share one Sandbox (concurrent coders, or a reviewer beside a coder), and so do the workers of a
-  Pool in one clone. They share the one Harness and `/work`. Only the Harness process holds the control credential, and
-  each process it starts in `/work` runs confined, so no Agent's code can act as another Agent
+  Pool in one clone. They share the one Sandbox and `/work`. The Harness holds the control credential outside the
+  Sandbox, so no Agent's code can act as another Agent
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)).
 - This change alters the Frame, the Chart briefing and the door's refusal text. The full `@model` run read 18 of 19
   scenarios. `chart-refusal/off` read 6 of 10, below its floor of 7, and each miss failed at the Menu's validation,
-  before the door, on the JSON-string Chart that ADR-0070 records. Run alone, two runs on each side at one time, `main`
-  read 8 and 8 of 10, and this change read 9 and 7 of 10. So this change does not lower the cell. The floor stays, and a
-  full run can miss it.
+  before the door, on a Chart sent as a string of JSON text: a Chart was a JSON object then (ADR-0070, Considered
+  options). Run alone, two runs on each side at one time, `main` read 8 and 8 of 10, and this change read 9 and 7 of 10.
+  So this change does not lower the cell.

@@ -22,7 +22,7 @@
 
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { formatBytes } from "./memory-guard.ts";
+import { formatBytes } from "./kill-board.ts";
 import { allowedPicksText, answerText, sanitizeToolNamePart } from "./menu.ts";
 import type { ResolvedDefinition } from "./spec.ts";
 import type { Notice, SteeringMessage } from "./wire.ts";
@@ -54,6 +54,44 @@ export function seatFacts(env: Record<string, string | undefined>, cgroupRoot = 
   return {
     ...(Number.isInteger(cpus) && cpus > 0 ? { cpus } : {}),
     ...(memoryBytes !== undefined ? { memoryBytes } : {}),
+  };
+}
+
+/** The binary and decimal suffixes of a Kubernetes quantity, as multipliers. */
+const QUANTITY_SUFFIX: Readonly<Record<string, number>> = {
+  "": 1,
+  k: 1e3,
+  M: 1e6,
+  G: 1e9,
+  T: 1e12,
+  Ki: 2 ** 10,
+  Mi: 2 ** 20,
+  Gi: 2 ** 30,
+  Ti: 2 ** 40,
+};
+
+/** A Kubernetes quantity (`2`, `1500m`, `4Gi`, `512Mi`, `1073741824`) as a number, or undefined
+ * for anything else. Bounded: at most 32 characters, and a finite positive value. */
+function quantity(value: string | undefined): number | undefined {
+  if (value === undefined || value.length > 32) return undefined;
+  const m = /^([0-9]+(?:\.[0-9]+)?)(m|k|M|G|T|Ki|Mi|Gi|Ti)?$/.exec(value.trim());
+  if (m === null) return undefined;
+  const n = Number(m[1]) * (m[2] === "m" ? 1e-3 : QUANTITY_SUFFIX[m[2] ?? ""]!);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+/**
+ * The seat's facts of a Harness in a Custodian (ADR-0060, ADR-0076): the Sandbox's CPUs and Size,
+ * as the env gives them (`JR2_SANDBOX_CPUS`, `JR2_SANDBOX_MEMORY`, each a Kubernetes quantity).
+ * Never the Harness's own cgroup: that is the Custodian's, not the Sandbox's. The CPUs are rounded
+ * up. A value that is not a quantity is unknown, and is not stated.
+ */
+export function sandboxSeatFacts(env: Record<string, string | undefined>): SeatFacts {
+  const cpus = quantity(env.JR2_SANDBOX_CPUS);
+  const memory = quantity(env.JR2_SANDBOX_MEMORY);
+  return {
+    ...(cpus !== undefined && cpus <= 4096 ? { cpus: Math.ceil(cpus) } : {}),
+    ...(memory !== undefined && memory >= 1 && memory < 2 ** 53 ? { memoryBytes: Math.floor(memory) } : {}),
   };
 }
 
@@ -313,6 +351,20 @@ export function noticeText(notice: Notice, toolName: (name: string) => string = 
       return (
         `Notice: the Sandbox's processes were killed at its memory limit${at} during \`${notice.agent}\`'s Turn; ` +
         "/dev/shm was cleared. Anything that was running in the Sandbox at that time is gone."
+      );
+    }
+    case "sandbox-restart": {
+      // A restart of the Sandbox's container (ADR-0061, layer 5). The Harness is in the Custodian
+      // and lived; each process in the Sandbox did not. The cause is said only when the container
+      // ended `OOMKilled`: on Kata a kill of the guest agent ends `Error`, and jr2 cannot say why.
+      const why =
+        notice.cause === "memory"
+          ? `: its processes passed its memory limit${notice.limit === undefined ? "" : ` of ${notice.limit}`}, and the kernel killed the container. `
+          : ", and jr2 cannot say why. ";
+      return (
+        `Notice: the Sandbox's container restarted${why}` +
+        "Each process that ran in the Sandbox ended. Each file outside /work and the Sandbox's other volumes is " +
+        "as the image has it, so a package that was installed there is gone."
       );
     }
     case "conversation-new":

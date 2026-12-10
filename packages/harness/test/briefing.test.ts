@@ -21,6 +21,7 @@ import {
   steeringText,
   turnPart,
 } from "../src/briefing.ts";
+import { isNotice } from "../src/notices.ts";
 
 const GI = 1024 ** 3;
 const INSTRUCTIONS = "You review diffs.";
@@ -216,18 +217,49 @@ test("a guard kill while no Submission ran names no Turn and says nothing of whe
   assert.doesNotMatch(part, /during|while/);
 });
 
+test("a restart of the Sandbox's container says what ended and what stayed, and a cause only when the end was OOMKilled (ADR-0061, layer 5)", () => {
+  const part = (notice: Record<string, unknown>) =>
+    turnPart({
+      workspace: "write",
+      cwd: "/work",
+      allowed: [],
+      notices: [{ kind: "sandbox-restart", scope: "workspace", ...notice } as never],
+    });
+  const kept =
+    "Each process that ran in the Sandbox ended\\. Each file outside \\/work and the Sandbox's other volumes is as the image has it, so a package that was installed there is gone\\.";
+  assert.match(
+    part({ cause: "memory", limit: "2Gi" }),
+    new RegExp(
+      `Notice: the Sandbox's container restarted: its processes passed its memory limit of 2Gi, and the kernel killed the container\\. ${kept}`,
+    ),
+  );
+  assert.match(part({ cause: "memory" }), /passed its memory limit, and the kernel killed/);
+  const none = part({});
+  assert.match(none, new RegExp(`Notice: the Sandbox's container restarted, and jr2 cannot say why\\. ${kept}`));
+  assert.doesNotMatch(none, /memory/);
+});
+
+test("a restart notice is worded only with the facts it can say: a limit only with the memory cause", () => {
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace" }), true);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: "2Gi" }), true);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace", limit: "2Gi" }), false);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace", cause: "disk" }), false);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "conversation" }), false);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: 2 }), false);
+});
+
 test("a Chart pick's briefing is said right before the Allowed picks, only on a Turn that may make it (ADR-0070)", () => {
-  const briefings = new Map([["run_chart", "A Chart is a workflow written as data."]]);
+  const briefings = new Map([["run_chart", "A Chart is a workflow written in TOML."]]);
   const toolName = (name: string) => `mcp__jr2__${name}`;
   const may = turnPart({ workspace: "none", cwd: "/work", allowed: ["run_chart", "stop"], toolName, briefings });
-  assert.match(may, /`mcp__jr2__run_chart` takes a Chart\. A Chart is a workflow written as data\.\nAllowed now: /);
+  assert.match(may, /`mcp__jr2__run_chart` takes a Chart\. A Chart is a workflow written in TOML\.\nAllowed now: /);
   const mayNot = turnPart({ workspace: "none", cwd: "/work", allowed: ["stop"], toolName, briefings });
   assert.doesNotMatch(mayNot, /takes a Chart/);
   // The restatement says it too when the pick opens mid-Turn.
   const restated = restatedTurnPart(["run_chart"], toolName, briefings);
   assert.match(
     restated,
-    /state changed.*`mcp__jr2__run_chart` takes a Chart\. A Chart is a workflow written as data\.\nAllowed now: `mcp__jr2__run_chart`\./s,
+    /state changed.*`mcp__jr2__run_chart` takes a Chart\. A Chart is a workflow written in TOML\.\nAllowed now: `mcp__jr2__run_chart`\./s,
   );
   assert.doesNotMatch(restatedTurnPart(["stop"], toolName, briefings), /takes a Chart/);
 });

@@ -5,6 +5,7 @@
 // cluster itself is e2e-tier.
 
 import { mock, test } from "node:test";
+import { placementKey } from "../src/placement-key.ts";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { z } from "zod";
@@ -115,7 +116,7 @@ class FakeSandbox implements SandboxPort {
   /** The `projectContext` each provision was asked for (ADR-0062), as the Machine states it. */
   projectContexts: Array<string | undefined> = [];
   /** The Docker access each provision was asked for (ADR-0085), as the Machine states it. */
-  dockers: Array<string | undefined> = [];
+  dockers: Array<true | undefined> = [];
   /** The Docker daemon's share of the Size each provision was asked for (ADR-0085). */
   dockerShares: unknown[] = [];
   /** The Repo Slots each provision resolved (ADR-0051), in declaration order. */
@@ -126,6 +127,8 @@ class FakeSandbox implements SandboxPort {
   routes: PlacementRoute[] = [];
   /** What each attach was asked to attach — the persisted bindings, as the port sees them. */
   attached: Array<Array<{ slot: string; url: string; ref?: string }>> = [];
+  /** The pinned config of the Harness that each attach was given (ADR-0058), or undefined. */
+  attachedOn: unknown[] = [];
 
   async place(req: PlaceRequest, opts: { onWait: (wait: PlacingWait) => void; signal?: AbortSignal }): Promise<void> {
     this.calls.push(`place:${req.name}`);
@@ -162,10 +165,11 @@ class FakeSandbox implements SandboxPort {
       name: string;
       repos: Array<{ slot: string; url: string; ref?: string }>;
     },
-    _opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; harness?: unknown },
   ): Promise<{ repos: Record<string, string> }> {
     this.calls.push(`attach:${req.name}`);
     this.attached.push(req.repos);
+    this.attachedOn.push(opts?.harness);
     return { repos: Object.fromEntries(req.repos.map((r) => [r.slot, `/work/${r.slot}`])) };
   }
   async renew(name: string): Promise<void> {
@@ -364,6 +368,28 @@ const slotlessBody = jr2Setup({
   output: ({ event }) => (event as { output?: unknown }).output,
 });
 
+test("the attach is given the Sandbox Harness's mutual TLS when the host has a pinned config for it (ADR-0058)", async () => {
+  const sandbox = new FakeSandbox();
+  const pinnedFor = new Map<string, unknown>();
+  const host = new RunHost({
+    store: await mkStore(),
+    sandbox,
+    harnessPinned: (placement) => {
+      const pinned = { own: placementKey(Buffer.alloc(32, 1), placement), harnessKey: "" };
+      pinnedFor.set(placement, pinned);
+      return pinned;
+    },
+  });
+  host.register(wsDef());
+  const { runId } = await host.start("ws");
+  await waitFor(() => host.gates(runId).length === 1);
+  const name = [...sandbox.provisioned.keys()][0]!;
+  assert.equal(sandbox.attachedOn.length, 1);
+  assert.equal(sandbox.attachedOn[0], pinnedFor.get(name), "the pinned config of THIS Sandbox's Harness");
+  host.sendToGate(runId, "hold", { type: "approve" });
+  await waitFor(() => host.status(runId) === undefined);
+});
+
 test("no Repo Slot: place with no Repo, no attach, the body gets { repos: {} } and no branch (ADR-0051)", async () => {
   const sandbox = new FakeSandbox();
   const host = new RunHost({ store: await mkStore(), sandbox });
@@ -375,7 +401,7 @@ test("no Repo Slot: place with no Repo, no attach, the body gets { repos: {} } a
 
   // The Harness's attach refuses an empty list, and `/work` needs nothing from it.
   assert.deepEqual(lifecycle(sandbox), ["place", "provision", "destroy"]);
-  assert.deepEqual(sandbox.repos, [[]], "the Sandbox names no Repo, so no cache is mounted");
+  assert.deepEqual(sandbox.repos, [[]], "the Sandbox names no Repo, so the attach is skipped");
   const final = await host.read(runId);
   assert.equal(final?.status, "done");
   assert.deepEqual((final?.context as { output?: unknown }).output, { handles: { repos: {} } });
@@ -409,45 +435,48 @@ test("`projectContext` is a static option that reaches the provision as the Mach
   assert.deepEqual(sandbox.projectContexts, ["workspace", undefined]);
 });
 
-test("`docker` is a static option: rootless and rootful reach the provision with a share, none and absent ask for no daemon (ADR-0085)", async () => {
+test("`docker` is a static option: true and the object form reach the provision with a share, false and absent ask for no daemon (ADR-0085)", async () => {
   const sandbox = new FakeSandbox();
   const host = new RunHost({ store: await mkStore(), sandbox });
   const share = { limits: { memory: "1Gi" } };
-  host.register({ name: "dockered", machine: workspace(slotlessBody, { docker: "rootless" }), provide: () => ({}) });
-  host.register({ name: "rootful", machine: workspace(slotlessBody, { docker: "rootful" }), provide: () => ({}) });
+  host.register({ name: "dockered", machine: workspace(slotlessBody, { docker: true }), provide: () => ({}) });
   host.register({
     name: "shared",
-    machine: workspace(slotlessBody, { docker: { access: "rootful", resources: share } }),
+    machine: workspace(slotlessBody, { docker: { enabled: true, resources: share } }),
     provide: () => ({}),
   });
-  host.register({ name: "none", machine: workspace(slotlessBody, { docker: "none" }), provide: () => ({}) });
+  host.register({ name: "off", machine: workspace(slotlessBody, { docker: false }), provide: () => ({}) });
   host.register({ name: "plain", machine: workspace(slotlessBody, {}), provide: () => ({}) });
-  for (const name of ["dockered", "rootful", "shared", "none", "plain"]) {
+  for (const name of ["dockered", "shared", "off", "plain"]) {
     const { runId } = await host.start(name);
     await waitFor(() => host.gates(runId).length === 1);
     await host.stop(runId);
   }
-  assert.deepEqual(sandbox.dockers, ["rootless", "rootful", "rootful", undefined, undefined]);
-  assert.deepEqual(sandbox.dockerShares, [undefined, undefined, share, undefined, undefined]);
+  assert.deepEqual(sandbox.dockers, [true, true, undefined, undefined]);
+  assert.deepEqual(sandbox.dockerShares, [undefined, share, undefined, undefined]);
 });
 
-test("a `docker` that is not a value or { access, resources? } is refused when the Machine is built (ADR-0085)", () => {
-  for (const docker of ["yes", true, "", null, ["rootless"]] as never[]) {
+test("a `docker` that is not a boolean or { enabled: true, resources? } is refused when the Machine is built (ADR-0085)", () => {
+  for (const docker of ["yes", "rootless", "rootful", "none", "", null, ["rootless"]] as never[]) {
     assert.throws(
       () => workspace(slotlessBody, { docker }),
-      /workspace\(\): `docker` is "none", "rootless", "rootful" or \{ access, resources\? \} \(got .*\) — .*\(ADR-0085\)/,
+      /workspace\(\): `docker` is true, false or \{ enabled: true, resources\? \} \(got .*\) — .*\(ADR-0085\)/,
     );
   }
   assert.throws(
-    () => workspace(slotlessBody, { docker: { access: "none" } as never }),
-    /workspace\(\): docker\.access is "rootless" or "rootful" in the object form \(got "none"\)/,
+    () => workspace(slotlessBody, { docker: { enabled: false } as never }),
+    /workspace\(\): docker\.enabled is true in the object form \(got false\)/,
   );
   assert.throws(
-    () => workspace(slotlessBody, { docker: { access: "rootless", memory: "1Gi" } as never }),
+    () => workspace(slotlessBody, { docker: { access: "rootless" } as never }),
+    /workspace\(\): docker\.access is not accepted/,
+  );
+  assert.throws(
+    () => workspace(slotlessBody, { docker: { enabled: true, memory: "1Gi" } as never }),
     /workspace\(\): docker\.memory is not accepted/,
   );
   assert.throws(
-    () => workspace(slotlessBody, { docker: { access: "rootless", resources: { requests: {} } } as never }),
+    () => workspace(slotlessBody, { docker: { enabled: true, resources: { requests: {} } } as never }),
     /workspace\(\) docker\.resources\.requests is not accepted/,
   );
 });

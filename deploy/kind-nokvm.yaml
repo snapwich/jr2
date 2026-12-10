@@ -2,7 +2,8 @@
 # shares the kernel of its node, and `jr2 up` warns at each converge. The empty regular file tmp/jr2-nokvm-kvm of this
 # checkout (the recipe makes it; kind reads a relative hostPath from the folder where it runs) is mounted read-only over
 # the node's /dev/kvm. So the node has a /dev/kvm that is not the KVM device, jr2's read of the node finds no KVM, and
-# kata-deploy never runs there. It has the registry setting of deploy/kind.yaml, and not the two node settings of Kata.
+# kata-deploy never runs there. It has the registry setting of deploy/kind.yaml and its CNI setting, and not the two
+# node settings of Kata.
 #
 # Never mount a device of the host into a kind node, and never mount a file of the host over a device of the node. At
 # its start, systemd-tmpfiles in the node applies its static-nodes-permissions.conf (`z /dev/kvm 0660 - kvm -`, and
@@ -14,6 +15,11 @@
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: jr2-nokvm
+# kind's own CNI (kindnet) is off: kindnet lets a new pod out for its first 0.6 to 0.8 s, before it enforces the pod's
+# NetworkPolicy, so it does not hold the Fence, and `jr2 up` refuses it (ADR-0084). The recipe that makes the cluster
+# installs Cilium at the pinned version (`cilium_version` in the justfile) and waits for it (ADR-0010).
+networking:
+  disableDefaultCNI: true
 nodes:
   - role: control-plane
     extraMounts:

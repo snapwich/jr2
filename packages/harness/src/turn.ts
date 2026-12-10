@@ -2,7 +2,7 @@
 // Per Submission the definition is read off the ADMISSION that queued it (ADR-0049: the Agent
 // definition rides the Turn; model, instructions and thinkingLevel resolve when the turn starts,
 // with the Frame's cwd beside them — ADR-0057 — so a later Submission on the same conversation may
-// carry a retuned one and a different worktree), the surface is read afresh through the Custodian
+// carry a retuned one and a different worktree), the surface is read afresh from the Orchestrator
 // (menu.ts) — the Menu, fixed for the conversation, becomes the tools block, and the Turn's Allowed
 // picks go into the Briefing's Turn part after the prompt (ADR-0029/0062) — and the same engine
 // part carries the conversation: a later Submission is the next run of the same engine.
@@ -77,7 +77,7 @@ import type { EngineSeat } from "./record.ts";
 import type { ConversationKeeper } from "./keep.ts";
 import { mcpServersFor, resolveDefinition, type HarnessSpec, type ResolvedDefinition } from "./spec.ts";
 import type { HistoryMessage, SubmissionUsage } from "./wire.ts";
-import type { MemoryGuard } from "./memory-guard.ts";
+import type { MemoryKills } from "./kill-board.ts";
 import { workingToolsFor } from "./working-tools.ts";
 import { hasProjectContext, projectContexts, type ContextOptions } from "./project-context.ts";
 
@@ -86,9 +86,9 @@ import { hasProjectContext, projectContexts, type ContextOptions } from "./proje
 export type TurnDeps = {
   /** The model registry (`provider.ts` — pi's catalog + the instance's custom provider). */
   models: Models;
-  /** Where the Menu is read and picks go: the Custodian (`control-fetch.ts`), with
-   * the control Stand-in that the Harness process alone holds — ADR-0013, ADR-0059, ADR-0076. Each
-   * request states this conversation's slot, which its admission names (`TurnFrame.slot`). */
+  /** Where the Menu is read and picks go: the Orchestrator's listener for Harnesses, over mutual
+   * TLS with the Harness's own key (`orchestratorReach`) — ADR-0013, ADR-0058. Each request states
+   * this conversation's slot, which its admission names (`TurnFrame.slot`). */
   menu: MenuReach & Partial<Omit<MenuOptions, keyof MenuReach | "slot">>;
   /** The domain: where the Working tools start a process and do their file I/O (ADR-0076).
    * Omitted (the Instance Harness), no Agent gets Working tools. */
@@ -114,9 +114,10 @@ export type TurnDeps = {
   /** The kept conversation (`keep.ts`, ADR-0023): each body the print makes is also an entry, sent
    * to the Orchestrator in batches. Omitted, nothing is kept past the pod. */
   keep?: Pick<ConversationKeeper, "add" | "kick" | "slot">;
-  /** The process's memory guard (ADR-0061), watching every `bash` call. `main.ts` passes the one
-   * over this pod's cgroup; omitted, no guard watches. */
-  guard?: MemoryGuard;
+  /** The memory guard's kills (ADR-0061), watching every `bash` call. `main.ts` passes the guard
+   * over this pod's cgroup, or the guest agent's kills (`ChildPolicy.memoryKills`, ADR-0084);
+   * omitted, no guard watches. */
+  guard?: MemoryKills;
   /** The Harness's output folder (ADR-0076), which each `bash` call prunes when it ends. `main.ts`
    * passes the Sandbox's; omitted, nothing prunes. */
   output?: OutputFolder;
@@ -125,9 +126,8 @@ export type TurnDeps = {
    * CPUs and no Size — a host run. */
   standing?: StandingBriefing;
   /** The project context's load (`project-context.ts`, ADR-0062): its scope (the Workspace's
-   * `projectContext`) and the image user's context mount, which `main.ts` passes; where its failure
-   * is said (default `console.error`, the pod log); and, for a test, another child entry, bounds,
-   * or work root. */
+   * `projectContext`), which `custodian-main.ts` passes; where its failure is said (default
+   * `console.error`, the pod log); and, for a test, bounds or a work root. */
   projectContext?: ContextOptions & {
     log?: (line: string) => void;
   };

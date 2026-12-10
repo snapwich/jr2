@@ -5,20 +5,94 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
-  - core.jr2.dev
+  - ""
   resources:
-  - repos
+  - configmaps
   verbs:
+  - create
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - services
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - agents.x-k8s.io
+  resources:
+  - sandboxes
+  verbs:
+  - create
+  - delete
   - get
   - list
   - patch
+  - watch
+- apiGroups:
+  - jr2.dev
+  resources:
+  - commands
+  verbs:
+  - get
+  - list
   - update
   - watch
 - apiGroups:
-  - core.jr2.dev
+  - jr2.dev
   resources:
-  - repos/status
+  - commands/finalizers
+  - workspaces/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - jr2.dev
+  resources:
+  - commands/status
+  - workspaces/status
   verbs:
   - get
   - patch
+- apiGroups:
+  - jr2.dev
+  resources:
+  - workspaces
+  verbs:
+  - delete
+  - get
+  - list
   - update
+  - watch
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - node.k8s.io
+  resources:
+  - runtimeclasses
+  verbs:
+  - get

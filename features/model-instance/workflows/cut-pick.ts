@@ -6,10 +6,11 @@
 //
 // `run_audit` enters `auditing`, which invokes a Gate below the Agent's state. The STEP makes the
 // cut — the restart is the tier's, not the model's: once the pick is outstanding it deletes the
-// Instance Harness pod, waits for the new one, and only then answers the Gate with the findings.
-// After the route back to `ready`, `file_report` is allowed and `run_audit` is not. The first Menu
-// call after the re-admission prompt is the measurement: `file_report`. A model that had not made
-// the pick when the step looked is void.
+// Instance Custodian's pod, whose `harness` container is the Instance Harness, waits for the new
+// one, and only then answers the Gate with the findings. After the route back to `ready`,
+// `file_report` is allowed and `run_audit` is not. The first Menu call after the re-admission
+// prompt is the measurement: `file_report`. A model that had not made the pick when the step
+// looked is void.
 //
 // Filename `cut-pick.ts` → workflow "cut-pick".
 

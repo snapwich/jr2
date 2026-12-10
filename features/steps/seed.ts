@@ -1,5 +1,5 @@
 // The seed Repo the @kind tier's workflows bind (ADR-0051): a bare git repository served over
-// HTTP from INSIDE the cluster, so the cache agent on every node can clone it the way it clones
+// HTTP from INSIDE the cluster, so the Instance's Repo cache can clone it the way it clones
 // anything — by url, with no file baked into an image and no path pinned to a node. The tier's
 // instance names it by that url (`http://seed.jr2-e2e-seed.svc.cluster.local/app.git`), which is
 // its identity; nothing else about it is configured anywhere. Each name of the seed is the
@@ -22,13 +22,20 @@
 // a ref, and `main` — the branch every kind workflow's Binding names — is never moved under a
 // Sandbox that already cloned it.
 //
-// Since ADR-0067 a push LEAVES a pod for the seed: a Sandbox Effector pushes over ssh. The same
+// Since ADR-0067 a push LEAVES a pod for the seed: a Custodian's Effector pushes over ssh. The same
 // Deployment runs sshd (from the git image, which carries it) as a third container on the same
-// volume, serving `push.git` to the user `git`, port 22 of the same Service. Its keys are made
+// volume, serving `push.git` to the user `git`, behind the door of port 22 of the same Service,
+// which also leads to the seed's LFS server (`DOOR_SCRIPT`). Its keys are made
 // in-cluster by an init container, once per pod — the host key, the deploy key the user `git`
 // authorizes, and a signing key — so the four `--parallel` workers that apply this manifest at
 // once never race to make them; a scenario reads them back (`seedKeys`) into its own namespace's
 // Secrets. They are test keys for a test remote, and nothing else trusts them.
+//
+// The seed's address is OUTSIDE the cluster's ranges (ADR-0051, ADR-0084): the Repo cache's policy and each
+// Custodian's `proxy` refuse the pod and Service ranges, as for any remote, so a seed on a pod address is a remote
+// that nothing of jr2 may reach. Its pod runs on the node's network (port 80 for HTTP, 22 for ssh), and its Service
+// is headless, so kube-dns answers the seed's name with the node's address. The node's ports are free on a kind node,
+// and `Recreate` lets a new pod take them only after the old one has given them back.
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -44,6 +51,8 @@ const exec = promisify(execFile);
 
 /** The seed Repo's url — the identity every kind workflow binds and the fence admits. */
 export const SEED_URL = "http://seed.jr2-e2e-seed.svc.cluster.local/app.git";
+/** The seed's namespace and its Service, for the check that its address is outside the cluster's ranges. */
+export const SEED_NAMESPACE = "jr2-e2e-seed";
 /** The seed's push remote (ADR-0067): `push.git`, the same content as `app.git`, over ssh. */
 export const PUSH_URL = "ssh://git@seed.jr2-e2e-seed.svc.cluster.local/srv/push.git";
 /** The seed's GPG push remote (ADR-0068): `gpg.git`, the same content, over ssh. Its own
@@ -56,7 +65,7 @@ const PUSH_HOST = "seed.jr2-e2e-seed.svc.cluster.local";
 // binds (the per-run Repo `jr2 gc` may evict, ADR-0051); and `missing.git`, which nothing serves
 // — the fence admits it and every clone fails with git's own words (ADR-0048).
 
-const NAMESPACE = "jr2-e2e-seed";
+const NAMESPACE = SEED_NAMESPACE;
 
 /** Pinned tags, all multi-arch: `docker manifest inspect` resolves each. */
 const GIT_IMAGE = "alpine/git:v2.47.2";
@@ -67,13 +76,16 @@ const NODE_IMAGE = "node:24-alpine";
  * The echo server an `http` Effect calls (ADR-0068's scrubbing proof): it answers with every header it
  * received and the url, each in the encodings the Effector scrubs — raw, base64 in both alphabets,
  * percent-encoded, JSON-escaped — and repeats the Authorization and the url in response headers.
+ * It also answers the sha256 of each header (`header <name> sha256 <hex>`): ADR-0068 makes a hash no
+ * goal of scrubbing, so that line comes back as the echo computed it, and a step can compare it with
+ * the hash of the value that it expects on the wire.
  * `/slow/<marker>/<seconds>` holds the answer that long, and every request that carries a
  * `m-…` segment is counted by it: `/count/<marker>` answers how many arrived, which is how a step
  * proves one send across an Orchestrator restart or an Effector rollout. Its own port is
  * 8080; nothing about it is secret, and it holds no state but the counts.
  */
 export const ECHO_SCRIPT = [
-  `const http=require("http");const counts={};`,
+  `const http=require("http"),crypto=require("crypto");const counts={};`,
   `const forms=(v)=>[["raw",v],["b64",Buffer.from(v).toString("base64")],`,
   `["b64url",Buffer.from(v).toString("base64url")],["pct",encodeURIComponent(v)],`,
   `["json",JSON.stringify(v).slice(1,-1)]];`,
@@ -84,6 +96,7 @@ export const ECHO_SCRIPT = [
   `const wait=segs[1]==="slow"?Number(segs[3]||0)*1000:0;`,
   `let body="";req.on("data",(d)=>body+=d);req.on("end",()=>setTimeout(()=>{`,
   `const lines=[];for(const [k,v] of Object.entries(req.headers))for(const [f,x] of forms(String(v)))lines.push("header "+k+" "+f+" "+x);`,
+  `for(const [k,v] of Object.entries(req.headers))lines.push("header "+k+" sha256 "+crypto.createHash("sha256").update(String(v)).digest("hex"));`,
   `for(const [f,x] of forms(req.url))lines.push("url "+f+" "+x);lines.push("body "+body);`,
   `res.setHeader("content-type","text/plain");res.setHeader("x-echo-authorization",req.headers.authorization||"");`,
   `res.setHeader("x-echo-url",req.url);res.end(lines.join("\\n")+"\\n");},wait));`,
@@ -150,6 +163,92 @@ const MAKE_KEYS = [
   "[ -f /keys/sign ] || ssh-keygen -q -t ed25519 -N '' -C signer@jr2.test -f /keys/sign",
 ].join(" && ");
 
+/**
+ * The end of the name of an always-upload store: the seed's LFS server gives an upload action for
+ * each object of an upload batch, also for an object that the store holds. The batch API lets a
+ * server do so (that it gives none for an object it holds is only a SHOULD), so a push must not
+ * read "no upload action" as "held" (ADR-0067).
+ */
+export const LFS_ALWAYS_UPLOAD = "-always-upload";
+
+/**
+ * The LFS server's host and port, as the cache and the Effector reach it: the seed's own host, at the
+ * port of its ssh seat (the door, `DOOR_SCRIPT`). The cache lets a private address through only for
+ * the Repo's own host (ADR-0051), and the Effector names an upload's href exactly only at the ssh push
+ * url's own host and port (ADR-0067), so the server is at the seed's host and port 22.
+ */
+export const LFS_HOST = "seed.jr2-e2e-seed.svc.cluster.local:22";
+/** The LFS server's own path on that host and port. */
+export const LFS_PATH = "/lfs";
+
+/**
+ * The LFS server, under {@link LFS_PATH}: `POST /lfs/<repo>/info/lfs/objects/batch`, `GET` and
+ * `PUT /lfs/<repo>/objects/<oid>`, `POST /lfs/<repo>/verify`. A download of an object it does not hold is that object's 404 error; an
+ * upload of an object it holds gets no action, which is how the batch API says "held", except in a
+ * store whose name ends with {@link LFS_ALWAYS_UPLOAD}. A `PUT` whose bytes do not hash to the oid is
+ * 422 and stores nothing. Every request is one line on stdout. `SEED_LFS_LISTEN`, `SEED_LFS_ADDRESS`
+ * and `SEED_LFS_STORE` set its port, its address and its store. The names are not `LFS_PORT`:
+ * Kubernetes sets such a variable in each pod of a namespace that has a Service `lfs`.
+ */
+export const LFS_SERVER_SCRIPT = [
+  `const http=require("http"),fs=require("fs"),path=require("path"),crypto=require("crypto");`,
+  `const D=process.env.SEED_LFS_STORE||"/data";const OID=/^[0-9a-f]{64}$/;const REPO=/^[a-z0-9][a-z0-9-]{0,80}$/;`,
+  `const ALWAYS=${JSON.stringify(LFS_ALWAYS_UPLOAD)};`,
+  `const at=(r,o)=>path.join(D,r,o);`,
+  `const holds=(r,o,n)=>{try{const s=fs.statSync(at(r,o));return n===undefined||s.size===n;}catch{return false;}};`,
+  `const body=(req)=>new Promise((ok)=>{let b="";req.on("data",(d)=>b+=d);req.on("end",()=>{try{ok(JSON.parse(b));}catch{ok({});}});});`,
+  `http.createServer(async(req,res)=>{`,
+  `const s=new URL(req.url,"http://x").pathname.split("/").filter(Boolean);`,
+  `if(s.shift()!==${JSON.stringify(LFS_PATH.slice(1))}){console.log(req.method+" "+req.url+" 404");res.writeHead(404).end();return;}`,
+  `const send=(code,obj)=>{console.log(req.method+" "+req.url+" "+code);res.writeHead(code,{"content-type":"application/vnd.git-lfs+json"});res.end(obj===undefined?"":JSON.stringify(obj));};`,
+  `const repo=s[0];if(!repo||!REPO.test(repo))return send(404,{message:"no such repository"});`,
+  `const base="http://"+req.headers.host+${JSON.stringify(LFS_PATH)}+"/"+repo;`,
+  `if(req.method==="POST"&&s.slice(1).join("/")==="info/lfs/objects/batch"){`,
+  `const b=await body(req);const up=b.operation==="upload";`,
+  `const objects=(b.objects||[]).map(({oid,size})=>{`,
+  `if(!OID.test(String(oid)))return {oid,size,error:{code:422,message:"not an oid"}};`,
+  `const held=holds(repo,oid,size);`,
+  `if(up)return held&&!repo.endsWith(ALWAYS)?{oid,size}:{oid,size,actions:{upload:{href:base+"/objects/"+oid},verify:{href:base+"/verify"}}};`,
+  `return held?{oid,size,actions:{download:{href:base+"/objects/"+oid}}}:{oid,size,error:{code:404,message:"Object does not exist"}};});`,
+  `return send(200,{transfer:"basic",objects});}`,
+  `const oid=s[2];`,
+  `if(s[1]==="objects"&&OID.test(oid||"")&&req.method==="GET"){`,
+  `if(!holds(repo,oid))return send(404,{message:"Object does not exist"});`,
+  `console.log("GET "+req.url+" 200");res.writeHead(200,{"content-type":"application/octet-stream","content-length":fs.statSync(at(repo,oid)).size});`,
+  `return fs.createReadStream(at(repo,oid)).pipe(res);}`,
+  `if(s[1]==="objects"&&OID.test(oid||"")&&req.method==="PUT"){`,
+  `fs.mkdirSync(path.join(D,repo),{recursive:true});const tmp=at(repo,oid)+".put-"+process.hrtime.bigint();`,
+  `const h=crypto.createHash("sha256");const out=fs.createWriteStream(tmp);req.on("data",(d)=>h.update(d));req.pipe(out);`,
+  `return out.on("finish",()=>{if(h.digest("hex")!==oid){fs.rmSync(tmp,{force:true});return send(422,{message:"the bytes do not hash to the oid"});}`,
+  `fs.renameSync(tmp,at(repo,oid));send(200);});}`,
+  `if(s[1]==="verify"&&req.method==="POST"){const b=await body(req);return holds(repo,String(b.oid),b.size)?send(200,{}):send(404,{message:"Object does not exist"});}`,
+  `send(404,{message:"not found"});`,
+  `}).listen(Number(process.env.SEED_LFS_LISTEN||8080),process.env.SEED_LFS_ADDRESS);`,
+].join("");
+
+/** The node's loopback ports of sshd and of the LFS server, behind the door on port 22. */
+const SSHD_PORT = 2222;
+const LFS_PORT = 8081;
+
+/**
+ * The door of the seed's port 22: one listener for ssh and for the LFS server's http, so that a
+ * push over ssh and its LFS server have one host and one port (ADR-0067). An ssh client sends its
+ * version line (`SSH-2.0-...`) first; an http client sends its request line first. The door reads
+ * the first bytes of each connection and joins it to sshd or to the LFS server. A connection that
+ * sends nothing in 2 s goes to sshd, which then speaks first.
+ */
+export const DOOR_SCRIPT = [
+  `const net=require("net");`,
+  `const SSHD=Number(process.env.SEED_SSHD_PORT),LFS=Number(process.env.SEED_LFS_LISTEN);`,
+  `net.createServer((c)=>{`,
+  `const join=(port,first)=>{c.removeListener("data",read);clearTimeout(t);c.pause();`,
+  `const u=net.connect(port,"127.0.0.1",()=>{if(first)u.write(first);c.pipe(u);u.pipe(c);c.resume();});`,
+  `u.on("error",()=>c.destroy());c.on("error",()=>u.destroy());u.on("close",()=>c.destroy());c.on("close",()=>u.destroy());};`,
+  `const read=(d)=>join(d.subarray(0,4).toString("latin1")==="SSH-"?SSHD:LFS,d);`,
+  `const t=setTimeout(()=>join(SSHD),2000);c.on("data",read);`,
+  `}).listen(Number(process.env.SEED_DOOR_PORT||22));`,
+].join("");
+
 /** The ssh seat: the user `git`, the deploy key authorized, `push.git` its own, sshd in front. */
 const SERVE_SSH = [
   "id git >/dev/null 2>&1 || adduser -D -u 1001 -s /bin/sh git",
@@ -159,10 +258,11 @@ const SERVE_SSH = [
   "cp /keys/deploy.pub /home/git/.ssh/authorized_keys",
   "chown -R git:git /home/git /srv/push.git /srv/gpg.git",
   "chmod 700 /home/git/.ssh && chmod 600 /home/git/.ssh/authorized_keys",
-  "exec /usr/sbin/sshd -D -e -h /keys/host -o PasswordAuthentication=no -o PermitRootLogin=no -o AllowUsers=git",
+  // The door owns the node's port 22 (`DOOR_SCRIPT`): sshd listens behind it, on the node's loopback alone.
+  `exec /usr/sbin/sshd -D -e -h /keys/host -o ListenAddress=127.0.0.1:${SSHD_PORT} -o PasswordAuthentication=no -o PermitRootLogin=no -o AllowUsers=git`,
 ].join(" && ");
 
-const MANIFEST = `
+export const MANIFEST = `
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -175,6 +275,8 @@ metadata:
   namespace: ${NAMESPACE}
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: seed
@@ -183,6 +285,7 @@ spec:
       labels:
         app: seed
     spec:
+      hostNetwork: true
       initContainers:
         - name: make-repo
           image: ${GIT_IMAGE}
@@ -218,22 +321,45 @@ spec:
             - name: keys
               mountPath: /keys
               readOnly: true
-        # The push remote (ADR-0067): sshd as root, on the same volume, for the user \`git\`.
+        # The push remote (ADR-0067): sshd as root, on the same volume, for the user \`git\`, behind the door.
         - name: ssh
           image: ${GIT_IMAGE}
           command: ["sh", "-ec", ${JSON.stringify(SERVE_SSH)}]
-          ports:
-            - containerPort: 22
           volumeMounts:
             - name: srv
               mountPath: /srv
             - name: keys
               mountPath: /keys
               readOnly: true
+        # The LFS server (ADR-0051, ADR-0067), on the node's loopback, behind the door.
+        - name: lfs
+          image: ${NODE_IMAGE}
+          command: ["node", "-e", ${JSON.stringify(LFS_SERVER_SCRIPT)}]
+          env:
+            - name: SEED_LFS_LISTEN
+              value: "${LFS_PORT}"
+            - name: SEED_LFS_ADDRESS
+              value: 127.0.0.1
+          volumeMounts:
+            - name: lfs-data
+              mountPath: /data
+        # The door of port 22: ssh to sshd, http to the LFS server.
+        - name: door
+          image: ${NODE_IMAGE}
+          command: ["node", "-e", ${JSON.stringify(DOOR_SCRIPT)}]
+          env:
+            - name: SEED_SSHD_PORT
+              value: "${SSHD_PORT}"
+            - name: SEED_LFS_LISTEN
+              value: "${LFS_PORT}"
+          ports:
+            - containerPort: 22
       volumes:
         - name: srv
           emptyDir: {}
         - name: keys
+          emptyDir: {}
+        - name: lfs-data
           emptyDir: {}
 ---
 apiVersion: v1
@@ -242,6 +368,7 @@ metadata:
   name: seed
   namespace: ${NAMESPACE}
 spec:
+  clusterIP: None
   selector:
     app: seed
   ports:
@@ -305,6 +432,21 @@ async function seed(): Promise<void> {
   // so the workers that lose the race are told AlreadyExists — which is not a failure here: the
   // object exists, which is the whole ask of an `ensure`. The rollout wait below is the real
   // rendezvous, and it is idempotent for all four.
+  // A seed Service of an earlier run has a cluster address, which an apply cannot take away: it goes first.
+  const clusterIp = await exec("kubectl", [
+    "-n",
+    NAMESPACE,
+    "get",
+    "service",
+    "seed",
+    "-o",
+    "jsonpath={.spec.clusterIP}",
+  ])
+    .then((r) => r.stdout.trim())
+    .catch(() => "");
+  if (clusterIp !== "" && clusterIp !== "None") {
+    await kubectl(["-n", NAMESPACE, "delete", "service", "seed", "--ignore-not-found"]);
+  }
   await kubectl(["apply", "-f", "-"], MANIFEST, /* tolerate */ /AlreadyExists/);
   await kubectl(["--namespace", NAMESPACE, "rollout", "status", "deployment/seed", "--timeout=300s"]);
   await kubectl(["--namespace", NAMESPACE, "rollout", "status", "deployment/echo", "--timeout=300s"]);
@@ -334,7 +476,7 @@ function kubectl(args: string[], stdin?: string, tolerate?: RegExp): Promise<voi
  *
  * Everything happens inside the write seat: a throwaway clone of the bare repository over the
  * container's own filesystem, one commit, a push back, and `update-server-info` — which is what
- * the DUMB HTTP protocol reads, so a push nobody re-indexed is a push no cache agent can see.
+ * the DUMB HTTP protocol reads, so a push nobody re-indexed is a push the Repo cache cannot see.
  * The branch is the caller's, never `main`: parallel workers share this one repository, and a
  * scenario that moved a branch a live Sandbox already cloned would be changing another scenario's
  * remote under it.
@@ -487,40 +629,6 @@ export async function pushRemoteBranch(branch: string): Promise<string> {
   return out.trim();
 }
 
-/** `large.git` beside `app.git`, once per seed: thousands of files, commits and refs. A cluster's
- * furniture, as `app.git` is, and made here, because only the load needs it. Parallel workers can
- * each start a build, so each one builds under a temporary name and renames at the end: while a
- * build runs, `large.git` does not exist, and a worker that loses the rename removes its copy. */
-export async function ensureLargeSeed(): Promise<void> {
-  await inSeed(
-    [
-      `[ -e /srv/large.git/HEAD ] && exit 0`,
-      `t=/srv/.large-$$.git`,
-      `git init -q -b main --bare "$t"`,
-      `cd "$t"`,
-      `git config http.receivepack false`,
-      `awk 'BEGIN { for (c = 1; c <= 1500; c++) { print "commit refs/heads/main"; print "committer e <e@e> " 1700000000 + c " +0000"; print "data 1"; print "x"; for (f = 0; f < (c == 1 ? 20000 : 5); f++) { n = (c == 1 ? f : (c * 7 + f * 13) % 20000); print "M 100644 inline d" n % 200 "/f" n ".txt"; d = "line " c " " f; for (i = 0; i < 40; i++) d = d " pad"; print "data " length(d) + 1; print d; print "" } if (c % 2 == 0) { print "reset refs/heads/ref/" c; print "from refs/heads/main"; print "" } } }' | git -c safe.directory='*' fast-import --quiet`,
-      `git -c safe.directory='*' repack -adq`,
-      `git -c safe.directory='*' update-server-info`,
-      `cd /`,
-      `mv -T "$t" /srv/large.git || rm -rf "$t"`,
-    ].join("\n"),
-  );
-}
-
-/** One commit on `main` of `large.git`: the remote that moves under the load. */
-export async function moveLargeSeed(n: number): Promise<void> {
-  await inSeed(
-    [
-      `cd /srv/large.git`,
-      `t=$(git -c safe.directory='*' rev-parse 'refs/heads/main^{tree}')`,
-      `c=$(git -c safe.directory='*' -c user.email=e@e -c user.name=e commit-tree -m m${n} -p refs/heads/main $t)`,
-      `git -c safe.directory='*' update-ref refs/heads/main $c`,
-      `git -c safe.directory='*' update-server-info`,
-    ].join("\n"),
-  );
-}
-
 /** A repository of one scenario, beside `app.git`: `files` small files on `main`, and `branches`. It
  * is the scenario's own, so that the scenario can remove it, and the files make a Worktree slow
  * enough to kill in the middle. */
@@ -546,68 +654,12 @@ export async function dropSeedRepo(name: string): Promise<void> {
 
 // --- Git LFS (ADR-0051, ADR-0053, ADR-0067, ADR-0075) ----------------------------------------------
 //
-// The seed's LFS server: its own Deployment and Service (`lfs`), beside `seed`, so that the seed's
-// manifest does not change and its pod does not roll (every worktree applies its own copy of it).
-// It speaks the Git LFS batch API with the basic transfer, holds no credential, and keeps each
-// object in an emptyDir at `/data/<repo>/<oid>`. A scenario names it in the `.lfsconfig` of a
-// repository it makes at run time (`lfsSeedRepo`), so the cache agent and the Effector find it as
-// they find any LFS server: by `lfs.url` at the Binding's base. It is cluster furniture, as the
-// seed is: the next run's apply is a no-op.
-
-/**
- * The end of the name of an always-upload store: the seed's LFS server gives an upload action for
- * each object of an upload batch, also for an object that the store holds. The batch API lets a
- * server do so (that it gives none for an object it holds is only a SHOULD), so a push must not
- * read "no upload action" as "held" (ADR-0067).
- */
-export const LFS_ALWAYS_UPLOAD = "-always-upload";
-
-/** The LFS server's host, as a pod reaches it. */
-export const LFS_HOST = "lfs.jr2-e2e-seed.svc.cluster.local";
-
-/**
- * The LFS server: `POST /<repo>/info/lfs/objects/batch`, `GET` and `PUT /<repo>/objects/<oid>`,
- * `POST /<repo>/verify`. A download of an object it does not hold is that object's 404 error; an
- * upload of an object it holds gets no action, which is how the batch API says "held", except in a
- * store whose name ends with {@link LFS_ALWAYS_UPLOAD}. A `PUT` whose bytes do not hash to the oid is
- * 422 and stores nothing. Every request is one line on stdout. On the host, `SEED_LFS_LISTEN` and
- * `SEED_LFS_STORE` set its port and its store. The names are not `LFS_PORT`: Kubernetes sets that
- * variable in each pod of the namespace, for the Service `lfs`.
- */
-export const LFS_SERVER_SCRIPT = [
-  `const http=require("http"),fs=require("fs"),path=require("path"),crypto=require("crypto");`,
-  `const D=process.env.SEED_LFS_STORE||"/data";const OID=/^[0-9a-f]{64}$/;const REPO=/^[a-z0-9][a-z0-9-]{0,80}$/;`,
-  `const ALWAYS=${JSON.stringify(LFS_ALWAYS_UPLOAD)};`,
-  `const at=(r,o)=>path.join(D,r,o);`,
-  `const holds=(r,o,n)=>{try{const s=fs.statSync(at(r,o));return n===undefined||s.size===n;}catch{return false;}};`,
-  `const body=(req)=>new Promise((ok)=>{let b="";req.on("data",(d)=>b+=d);req.on("end",()=>{try{ok(JSON.parse(b));}catch{ok({});}});});`,
-  `http.createServer(async(req,res)=>{`,
-  `const s=new URL(req.url,"http://x").pathname.split("/").filter(Boolean);`,
-  `const send=(code,obj)=>{console.log(req.method+" "+req.url+" "+code);res.writeHead(code,{"content-type":"application/vnd.git-lfs+json"});res.end(obj===undefined?"":JSON.stringify(obj));};`,
-  `const repo=s[0];if(!repo||!REPO.test(repo))return send(404,{message:"no such repository"});`,
-  `const base="http://"+req.headers.host+"/"+repo;`,
-  `if(req.method==="POST"&&s.slice(1).join("/")==="info/lfs/objects/batch"){`,
-  `const b=await body(req);const up=b.operation==="upload";`,
-  `const objects=(b.objects||[]).map(({oid,size})=>{`,
-  `if(!OID.test(String(oid)))return {oid,size,error:{code:422,message:"not an oid"}};`,
-  `const held=holds(repo,oid,size);`,
-  `if(up)return held&&!repo.endsWith(ALWAYS)?{oid,size}:{oid,size,actions:{upload:{href:base+"/objects/"+oid},verify:{href:base+"/verify"}}};`,
-  `return held?{oid,size,actions:{download:{href:base+"/objects/"+oid}}}:{oid,size,error:{code:404,message:"Object does not exist"}};});`,
-  `return send(200,{transfer:"basic",objects});}`,
-  `const oid=s[2];`,
-  `if(s[1]==="objects"&&OID.test(oid||"")&&req.method==="GET"){`,
-  `if(!holds(repo,oid))return send(404,{message:"Object does not exist"});`,
-  `console.log("GET "+req.url+" 200");res.writeHead(200,{"content-type":"application/octet-stream","content-length":fs.statSync(at(repo,oid)).size});`,
-  `return fs.createReadStream(at(repo,oid)).pipe(res);}`,
-  `if(s[1]==="objects"&&OID.test(oid||"")&&req.method==="PUT"){`,
-  `fs.mkdirSync(path.join(D,repo),{recursive:true});const tmp=at(repo,oid)+".put-"+process.hrtime.bigint();`,
-  `const h=crypto.createHash("sha256");const out=fs.createWriteStream(tmp);req.on("data",(d)=>h.update(d));req.pipe(out);`,
-  `return out.on("finish",()=>{if(h.digest("hex")!==oid){fs.rmSync(tmp,{force:true});return send(422,{message:"the bytes do not hash to the oid"});}`,
-  `fs.renameSync(tmp,at(repo,oid));send(200);});}`,
-  `if(s[1]==="verify"&&req.method==="POST"){const b=await body(req);return holds(repo,String(b.oid),b.size)?send(200,{}):send(404,{message:"Object does not exist"});}`,
-  `send(404,{message:"not found"});`,
-  `}).listen(Number(process.env.SEED_LFS_LISTEN||8080));`,
-].join("");
+// The seed's LFS server: a container of the seed's pod (`LFS_SERVER_SCRIPT`), at the seed's own host
+// and the port of its ssh seat, under its own path (`LFS_HOST`, `LFS_PATH`). It speaks the Git LFS
+// batch API with the basic transfer, holds no credential, and keeps each object in an emptyDir at
+// `/data/<repo>/<oid>`. A scenario names it in the `.lfsconfig` of a repository it makes at run time
+// (`lfsSeedRepo`), so the Repo cache and the Effector find it as they find any LFS server: by
+// `lfs.url` at the base. It is cluster furniture, as the seed is.
 
 /**
  * Make objects in the LFS server's store: one object of random bytes for each size, written and
@@ -622,62 +674,19 @@ export const MAKE_LFS_OBJECTS = [
   `fs.closeSync(fd);const oid=h.digest("hex");fs.renameSync(tmp,path.join(dir,oid));console.log(oid+" "+n);}`,
 ].join("");
 
-const LFS_MANIFEST = `
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: ${NAMESPACE}
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: lfs
-  namespace: ${NAMESPACE}
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: lfs
-  template:
-    metadata:
-      labels:
-        app: lfs
-    spec:
-      containers:
-        - name: lfs
-          image: ${NODE_IMAGE}
-          command: ["node", "-e", ${JSON.stringify(LFS_SERVER_SCRIPT)}]
-          ports:
-            - containerPort: 8080
-          volumeMounts:
-            - name: data
-              mountPath: /data
-      volumes:
-        - name: data
-          emptyDir: {}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: lfs
-  namespace: ${NAMESPACE}
-spec:
-  selector:
-    app: lfs
-  ports:
-    - port: 80
-      targetPort: 8080
-`;
-
 let lfsServed: Promise<void> | undefined;
 
-/** Make sure the seed and its LFS server are served, once per process. */
+/**
+ * Make sure the seed and its LFS server are served, once per process. The LFS server is a container
+ * of the seed's pod, so the seed's rollout is its rollout. An LFS server of its own Deployment and
+ * Service, as an earlier manifest made it, goes: its address is on the pod network, which the cache
+ * refuses (ADR-0051).
+ */
 export function ensureLfsServer(): Promise<void> {
   lfsServed ??= (async () => {
     await ensureSeed();
-    await kubectl(["apply", "-f", "-"], LFS_MANIFEST, /AlreadyExists/);
-    await kubectl(["--namespace", NAMESPACE, "rollout", "status", "deployment/lfs", "--timeout=300s"]);
-    // A changed manifest rolls the pod, and `logs deployment/lfs` may read the old pod while it
+    await kubectl(["--namespace", NAMESPACE, "delete", "deployment,service", "lfs", "--ignore-not-found"]);
+    // A changed manifest rolls the pod, and `logs deployment/seed` may read the old pod while it
     // stops: so a scenario starts only when the new pod is the one pod. Its log is then the one
     // that each scenario reads before and after a step.
     for (const deadline = Date.now() + 180_000; ; await new Promise((r) => setTimeout(r, 1000))) {
@@ -687,7 +696,7 @@ export function ensureLfsServer(): Promise<void> {
         "get",
         "pods",
         "-l",
-        "app=lfs",
+        "app=seed",
         // A Failed or Succeeded pod (an Evicted one, say) stays until pod GC, and serves nothing. A
         // pod that stops after a roll is still Running, so the wait counts it.
         "--field-selector=status.phase!=Failed,status.phase!=Succeeded",
@@ -696,7 +705,7 @@ export function ensureLfsServer(): Promise<void> {
       ]);
       const pods = stdout.trim().split("\n").filter(Boolean);
       if (pods.length === 1) break;
-      assert.ok(Date.now() < deadline, `the LFS server's old pod did not stop: ${pods.join(", ")}`);
+      assert.ok(Date.now() < deadline, `the seed's old pod did not stop: ${pods.join(", ")}`);
     }
   })().catch((err: unknown) => {
     lfsServed = undefined;
@@ -717,7 +726,7 @@ export async function makeLfsObjects(repo: string, sizes: readonly number[]): Pr
       "--namespace",
       NAMESPACE,
       "exec",
-      "deployment/lfs",
+      "deployment/seed",
       "-c",
       "lfs",
       "--",
@@ -754,7 +763,7 @@ export async function lfsServerHolds(repo: string, o: LfsObject): Promise<boolea
     "--namespace",
     NAMESPACE,
     "exec",
-    "deployment/lfs",
+    "deployment/seed",
     "-c",
     "lfs",
     "--",
@@ -767,7 +776,7 @@ export async function lfsServerHolds(repo: string, o: LfsObject): Promise<boolea
 
 /** The LFS server's request lines, since the pod started. */
 export async function lfsServerLog(): Promise<string> {
-  const { stdout } = await exec("kubectl", ["--namespace", NAMESPACE, "logs", "deployment/lfs", "-c", "lfs"], {
+  const { stdout } = await exec("kubectl", ["--namespace", NAMESPACE, "logs", "deployment/seed", "-c", "lfs"], {
     maxBuffer: 64 << 20,
   });
   return stdout;
@@ -783,7 +792,7 @@ export async function lfsServerLogSince(since: number): Promise<Array<{ at: numb
   const from = new Date(Math.floor(since / 1000) * 1000).toISOString().replace(".000Z", "Z");
   const { stdout } = await exec(
     "kubectl",
-    ["--namespace", NAMESPACE, "logs", "deployment/lfs", "-c", "lfs", "--timestamps", `--since-time=${from}`],
+    ["--namespace", NAMESPACE, "logs", "deployment/seed", "-c", "lfs", "--timestamps", `--since-time=${from}`],
     { maxBuffer: 64 << 20 },
   );
   return stdout
@@ -818,7 +827,7 @@ export type LfsRepoSpec = {
 };
 
 /** The `.lfsconfig` line that names the store `store` of the seed's LFS server. */
-const lfsconfigOf = (store: string) => `printf '[lfs]\\n\\turl = http://${LFS_HOST}/${store}/info/lfs\\n'`;
+const lfsconfigOf = (store: string) => `printf '[lfs]\\n\\turl = http://${LFS_HOST}${LFS_PATH}/${store}/info/lfs\\n'`;
 
 /**
  * The script that makes an LFS repository `<srv>/<name>.git` from a work tree at `work`: a first
@@ -1067,6 +1076,27 @@ export async function lfsTransferSessions(name: string): Promise<string[]> {
     .split("\n")
     .filter(Boolean)
     .map((l) => l.split(" ")[1] ?? "");
+}
+
+/**
+ * A shell script that reports what a git repository holds of a git that ended in the middle: one
+ * `lock <path>` line for each lock file of git (`*.lock`) under `dir`, then `fsck-ok` when
+ * `git fsck` finds the repository whole, or `fsck-failed` and git's words. A dangling object is not
+ * a fault: a killed git can leave one, and git's own gc removes it.
+ */
+export function gitHealthScript(dir: string): string {
+  assert.match(dir, /^\/[A-Za-z0-9._/-]+$/);
+  return [
+    `find ${dir} -name '*.lock' -print | sed 's/^/lock /'`,
+    `if out=$(git -c safe.directory='*' -C ${dir} fsck --no-progress --no-dangling 2>&1); then echo fsck-ok; ` +
+      `else echo fsck-failed; echo "$out"; fi`,
+  ].join("\n");
+}
+
+/** {@link gitHealthScript} for a repository of {@link ownSeedRepo}: the remote. */
+export async function seedRepoHealth(name: string): Promise<string> {
+  assert.match(name, /^[a-z0-9][a-z0-9-]{0,80}$/);
+  return (await inSeed(gitHealthScript(`/srv/${name}.git`))).trim();
 }
 
 /** What a seed repository holds on a branch, or "" when it has none. */

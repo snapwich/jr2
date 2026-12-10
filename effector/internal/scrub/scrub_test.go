@@ -3,6 +3,7 @@ package scrub
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -291,6 +292,40 @@ func TestBase64OfWhatTheEffectorBuiltAtAnOffsetIsScrubbed(t *testing.T) {
 func TestNothingHeldScrubsNothing(t *testing.T) {
 	st := New(nil).Stream()
 	if got := string(st.Write([]byte("plain"))) + string(st.Flush()); got != "plain" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// With sorts its forms one time, whatever the count of built values: a hostile answer that gives
+// a push many credential values costs one sort, not one sort of the whole set for each value. A
+// form that two values share is held one time.
+func TestWithSortsItsFormsOneTime(t *testing.T) {
+	base := scrubber()
+	built := map[string]string{}
+	for i := range 200 {
+		built[fmt.Sprintf("built-credential-value-%04d", i)] = "lfs:action-header"
+	}
+	before := sorts.Load()
+	s := base.With(built)
+	if n := sorts.Load() - before; n != 1 {
+		t.Fatalf("With sorted %d times for %d values, want 1", n, len(built))
+	}
+	seen := map[string]bool{}
+	for i, f := range s.forms {
+		if seen[f.value] {
+			t.Fatalf("the form %q is held two times", f.value)
+		}
+		seen[f.value] = true
+		if i > 0 && len(f.value) > len(s.forms[i-1].value) {
+			t.Fatalf("the forms are not longest first at %d", i)
+		}
+	}
+	for v := range built {
+		if got := s.String("x " + v + " y"); got != "x [secret:lfs:action-header] y" {
+			t.Fatalf("got %q", got)
+		}
+	}
+	if got := s.String(jira); got != "[secret:jira]" {
 		t.Fatalf("got %q", got)
 	}
 }

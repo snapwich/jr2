@@ -40,14 +40,17 @@ composition and does not replace it. The two uses stay two mechanisms.
 - **Two placements, read from the target, and the author writes none.** With no `target` the Effect runs in the
   Orchestrator's own process and starts the run through the run host and the ledger directly, no wire and no token: the
   Orchestrator holds the Instance token already
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)) and is the single writer of runs, so a
-  start that went out through an Effector and back in over HTTP would carry a token for nothing. That is a fourth
-  Placement, `orchestrator`, and this is the one Effect that has it. With a target,
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)) and is the single writer of
+  runs, so a start that went out through an Effector and back in over HTTP would carry a token for nothing. That is a
+  fourth Placement, `orchestrator`, and this is the one Effect that has it. With a target,
   `target: { url, token: secret("ops-instance") }`, the Effect runs in the Instance Effector, which gains a `dispatch`
   kind, holds the token as an Effect secret and calls the foreign door; the url is an origin, scheme and host and a
   port, and a path, a query or userinfo in it is refused at build, since the Effector appends the door's path and the
-  origin is what its match (`effector.json`) names. A packaged Machine leaves it `target: open` and the composer binds
-  the url and the token together, one Open part, with `customize(m, { effects: { task: { target: { url, token } } } })`
+  origin is what its match in the Effector's config names. A url that names a Service of the cluster names it in full,
+  as an Effect's url does, and `jr2 up` gives the same warning for a short name
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A packaged Machine leaves
+  it `target: open` and the composer binds the url and the token together, one Open part, with
+  `customize(m, { effects: { task: { target: { url, token } } } })`
   ([ADR-0054](0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md)); `secret(open)` inside a
   target is refused, since the whole target is the part. Another Instance may run another Kit version, so the HTTP door
   is the only contract there. The token is any Caller's credential of the other Instance with `start` for the callee

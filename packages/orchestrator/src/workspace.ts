@@ -74,6 +74,7 @@ import {
   type SandboxParts,
   type WrapperActors,
 } from "./parts.ts";
+import type { HarnessPinned } from "./harness-transport.ts";
 import { actorPath, runBindingOf, type AnyActorSystem } from "./registration.ts";
 import { assertSize, assertUserSeat, userSeatOf, type Size, type UserContainer } from "./size.ts";
 import { assertDockerAccess, dockerSeatOf, type DockerDaemon } from "./docker.ts";
@@ -247,7 +248,7 @@ type SlotHandles<TSlots extends string> = {
  * @see docs/concepts/workspaces.md
  * @see docs/guides/write-a-workflow.md
  * @see docs/reference/decisions/0012-workspace-wrapper-machine.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 export type Workspaced<TInput, TSlots extends string> = WithoutEmptyIndex<TInput> & {
   workspace: WorkspaceHandles<TSlots>;
@@ -292,12 +293,18 @@ export type SandboxLoss = { reason: string; message: string };
  */
 export type PlacingWait = { on: "node" | "quota"; message: string };
 
-/** The Harness container's restarts on the Sandbox's one pod, and how it last ended — off the pod
+/** The restarts of the `harness` container of the Workspace's Custodian pod, and how it last ended
  * (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
 export type HarnessRestarts = {
   restartCount: number;
-  lastTerminated?: { reason?: string; exitCode?: number; finishedAt?: string };
+  lastTerminated?: ContainerEnd;
+  /** The last end of the Sandbox's own container (`sandbox`), when it has one: a kernel kill of
+   * the Sandbox ends it `OOMKilled`, and the Harness, in the Custodian, lives (ADR-0061, layer 5). */
+  sandboxLastTerminated?: ContainerEnd;
 };
+
+/** How a container last ended, as the Workspace object's status copies it (ADR-0063). */
+export type ContainerEnd = { reason?: string; exitCode?: number; finishedAt?: string };
 
 /** What the port writes when a Workspace is placed (ADR-0012, ADR-0064). */
 export type PlaceRequest = {
@@ -308,7 +315,7 @@ export type PlaceRequest = {
    * The port writes it on the CR, where the `jr2 workspace` verbs read it (ADR-0009). */
   path: string;
   /** The placement route from the registered Machine to this `workspace()` (`actorRoute`). With
-   * `workflow`, it names the pod whose Held secrets and Sandbox Effector `jr2 up` placed (ADR-0059). */
+   * `workflow`, it names the Custodian whose Held secrets and Effector `jr2 up` placed (ADR-0059). */
   route: PlacementRoute;
   image?: string;
   user?: string;
@@ -319,15 +326,11 @@ export type PlaceRequest = {
   repos: ProvisionedRepo[];
   resources?: Size;
   userResources?: Size;
-  /** The Sandbox Effector's image as the `workspace()` names it (ADR-0068): the port resolves it,
-   * and adds the container only when `jr2 up` placed an Effect there. Absent → the Sandbox Image. */
-  effector?: string;
   /** How far up the Harness reads an Agent's context files (ADR-0062). Absent → `"worktree"`. */
   projectContext?: "worktree" | "workspace";
-  /** The Workspace's Docker access (ADR-0085), only when it has one: the pod gets the container
-   * `dockerd`, whose daemon runs rootless or as root in the guest. Absent → `"none"`: no Docker
-   * daemon. */
-  docker?: "rootless" | "rootful";
+  /** True when the Workspace has Docker access (ADR-0085): the pod gets the container `dockerd`,
+   * whose daemon runs as root in the guest. Absent: no Docker daemon. */
+  docker?: true;
   /** The Docker daemon's split of the Size (ADR-0085), as stated. Absent → no limit of its own. */
   dockerResources?: Size;
   /** The hash of the Assembly the run holds (ADR-0069). When it is not the current one, an image
@@ -370,14 +373,17 @@ export interface SandboxPort {
    * rejects naming why.
    */
   provision(name: string): Promise<{ endpoint: string }>;
-  /** Post-Ready attach (ADR-0004): per slot, `git clone --shared` off the node's read-only
-   * cache (the `default/` checkout). A Machine cuts each Worktree (ADR-0075). Resolves with the
-   * folder of each slot; `stale` names the slots whose cache could not be fetched before this
-   * attach, with git's own error (ADR-0051: freshness degrades, absence does not). `signal` ends
-   * the attach early, rejecting with its reason, and closes its request to the Harness. */
+  /** Post-Ready attach (ADR-0004): per slot, a clone of the Repo through `proxy` and the
+   * Instance's cache (the `default/` checkout, ADR-0053). A Machine cuts each Worktree (ADR-0075).
+   * Resolves with the folder of each slot; `stale` names the slots whose clone the cache served
+   * with no remote fetch that passed, with git's own error (ADR-0051: freshness degrades, absence
+   * does not). `signal` ends
+   * the attach early, rejecting with its reason, and closes its request to the Harness. `harness`,
+   * given, is the mutual TLS of the Sandbox's Harness in a Custodian: the attach goes over it and
+   * sends no bearer (ADR-0058). */
   attach(
     req: { name: string; repos: Array<{ slot: string; url: string; ref?: string }> },
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; harness?: HarnessPinned },
   ): Promise<{
     repos: Record<string, string>;
     bases?: Record<string, string>;
@@ -413,23 +419,33 @@ export interface SandboxPort {
    */
   continuity(name: string, listener: (seen: Continuity) => void): () => void;
   /**
-   * Hear the Harness container's restarts on this Sandbox's pod (ADR-0021): once the watch has
+   * Hear the restarts of the `harness` container of this Workspace's Custodian (ADR-0021): once the watch has
    * listed, then on every change. A Turn records the count at its admission, and a count above it
    * means the conversation it waits on is gone. Silent for a name the watch does not hold — the
    * Instance Harness is a StatefulSet, not a Sandbox. Returns the unsubscribe.
    */
   harnessRestarts(name: string, listener: (seen: HarnessRestarts) => void): () => void;
   /**
-   * Name a memory kill (ADR-0061): when the Harness container of this Sandbox last ended
+   * Name a memory kill (ADR-0061, layer 5): when the Sandbox's own container last ended
    * `OOMKilled` at or after `since`, the kill — its fault reason, starting with the fixed prefix
    * `memory limit`, and the data the next Turn's notice is made of (ADR-0062) — else undefined.
    * Asked when a Turn faults on a lost conversation; it may wait a moment for the kubelet's word,
-   * which can trail the Harness's restart. Asked too before an admission into the Workspace whose
-   * watch shows a last end `OOMKilled`, with `since` that end: a kill while no Turn ran (ADR-0062).
+   * which can trail the restart. Asked too, for the limit that the notice of a restart names, when
+   * the watch shows a new last end `OOMKilled` of the Sandbox's container (`sandboxLastTerminated`),
+   * with `since` that end (ADR-0061, layer 5; ADR-0062).
    * A backend that cannot see the container answers undefined, and every lost conversation stays
    * lost — never an optional method (ADR-0021).
    */
   memoryFault(name: string, since: Date): Promise<MemoryKill | undefined>;
+  /**
+   * Wait for the operator's verdict that this Workspace is lost (ADR-0021): its object gone, or
+   * `Lost` with the pod, its reason and its words. Resolves the loss as `workspace.lost` carries
+   * it, or undefined when no verdict came in `withinMs`, and at once with undefined for a name that
+   * the watch does not hold. Never rejects. Asked when a Turn's fault can be the loss of the
+   * Workspace's pods: the Harness settles the Turn before its pod ends, so the fault comes before
+   * the verdict. Optional: a backend with no operator has no verdict to wait for.
+   */
+  lossVerdict?(name: string, withinMs: number): Promise<SandboxLoss | undefined>;
   /** Delete the Sandbox CR. Absent is success. */
   destroy(name: string): Promise<void>;
   /** How often to renew. Must be well inside the end that a renewal sets, since a lapsed Lease is
@@ -437,7 +453,7 @@ export interface SandboxPort {
   readonly leaseIntervalMs?: number;
 }
 
-/** A kernel memory kill of a Sandbox's Harness container (ADR-0061, layer 5). */
+/** A kernel memory kill of a Sandbox's container (ADR-0061, layer 5). */
 export type MemoryKill = {
   /** The fault reason, starting with the fixed prefix `memory limit`. */
   reason: string;
@@ -764,30 +780,24 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
   // ADR-0084: the Workspace's own list replaces the Instance's, whole. Not a seat of `customize()`:
   // what a Workspace's code may reach is the Machine author's fact, as its `secrets` are.
   /**
-   * The Egress list of this Sandbox: the names, and the exact addresses, that its code may reach.
-   * It replaces the Instance's `egress` for this Workspace, whole: an empty list permits no entry.
-   * Default: the Instance's `egress`. The entries have the forms of the Instance's list
-   * ({@link EgressEntry}): `"host"`, `"host:port"`, `"*.example.com"`, `"*"`, `"10.0.0.5:8000"`, and
-   * `{ host, port?, intercept: true }`. A host that a Held secret of this pod is bound to needs no
-   * entry, and each SSH Repo that the Workspace binds is permitted with no entry, on the port of its
-   * url, 22 by default. A host
-   * that jr2 uses from this pod with no secret needs an entry here, because this list replaces the
-   * Instance's: `jr2 up` refuses to converge without it, and prints the entry to add. The list is
-   * checked when the module loads, in-cluster also, where `.env` is absent: write each entry as a
-   * literal.
+   * The Egress list of this Sandbox: the names that its code may reach. An address is never an
+   * entry. It replaces the Instance's `egress` for this Workspace, whole: an empty list permits no
+   * entry. Default: the Instance's `egress`. The entries have the forms of the Instance's list
+   * ({@link EgressEntry}): `"host"`, `"host:port"`, `"*.example.com"`, `"*"`, and
+   * `{ host, port?, intercept: true }`. A host that a Held secret that this `workspace()` grants is
+   * bound to needs no entry, and neither does a host that jr2 itself calls (a model endpoint, an MCP
+   * server, an Effect's target). The list is checked when the module loads, in-cluster also, where
+   * `.env` is absent: write each entry as a literal.
    */
   egress?: readonly EgressEntry[];
-  // The container exists only when an Effect below this `workspace()` is placed there (ADR-0068,
-  // ADR-0005). It runs as its own `USER`.
+  // The Command pod's image (ADR-0068). The Effector of the Workspace's Custodian makes a Command pod
+  // for each run of a credentialed command.
   /**
-   * The image of the Sandbox Effector. This container runs three kinds of Effect for this
-   * Workspace: a `push`, an `http` Effect with a Worktree file as its body, and a `command` with an
-   * Effect secret in its `env`. It gets the Effect secrets that those Effects name. Give an image
-   * when those Effects need tools or credentials that you keep out of the Sandbox Image, such as
-   * `terraform`. A `file:` URL or a registry ref, as for `image`. Default: the Sandbox Image,
-   * which already holds `git`.
+   * The image of the Command pod, where each `command` with an Effect secret in its `env` runs for
+   * this Workspace. The pod gets the Effect secrets that the command names, and the Sandbox does
+   * not. Give an image when such a command needs tools that you keep out of the Sandbox Image, such
+   * as `terraform`. A `file:` URL or a registry ref, as for `image`. Default: the Sandbox Image.
    */
-  // The default is the Sandbox Image, whose floor already holds `git` (ADR-0037).
   effector?: { image: string };
   // ADR-0062: the bound of the project context's walk. The Harness enforces it on what the child
   // that loads the files gives back; nothing above `/work` is read with either value.
@@ -809,38 +819,32 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
   // ADR-0085: a fact of the Machine, like its image, and never of a run. The daemon is a container
   // of the pod that is privileged in the guest, so only a Sandbox on a kernel of its own has it.
   /**
-   * Docker access: whether the Sandbox has a Docker daemon that its Agents' programs can use, and
-   * as whom the daemon runs.
-   * - `"none"` (default): no Docker daemon.
-   * - `"rootless"`: a rootless Docker daemon in a container of the Sandbox. Use this value when
-   *   your Agents need Docker. Code that runs in a container of the daemon cannot read what the
-   *   Harness holds, so it cannot act as an Agent.
-   * - `"rootful"`: the daemon runs as root in the Sandbox's kernel. Only this name gives it. A
-   *   container that the Agents' programs start can then be root in that kernel, read and change
-   *   each file of the Sandbox's other containers, act as each Agent of the Sandbox, spend each
-   *   Stand-in of the Sandbox at its host, use the secrets and the push and signing keys that its
-   *   Sandbox Effector holds, and reach a person's session in its User Container. `jr2 up` warns at
-   *   each converge. `docker run --memory` holds.
-   * - `{ access, resources }`: one of the two values above, and the daemon's part of the Size
-   *   (see {@link DockerDaemon}).
+   * Docker access: whether the Sandbox has a Docker daemon that its Agents' programs can use.
+   * - `false` (default): no Docker daemon.
+   * - `true`: a Docker daemon in a container of the Sandbox, as root in the Sandbox's kernel. A
+   *   container that the Agents' programs start can be root in that kernel and reach each file and
+   *   process of the Sandbox: `/work`, and the Stand-in of each secret that the `workspace()`
+   *   grants, which its code can read without Docker. No key of jr2's is in the Sandbox. With a
+   *   User Container, it can also reach a person's session there, so `jr2 up` warns at each
+   *   converge.
+   * - `{ enabled: true, resources }`: `true`, and the daemon's part of the Size (see
+   *   {@link DockerDaemon}).
    *
-   * The Agents' programs reach the daemon at `DOCKER_HOST=tcp://127.0.0.1:2375`, which is in their
-   * env. The Sandbox Image brings the `docker` CLI: jr2 adds none, and the Sandbox does not start
-   * without it. The daemon mounts `/work` and each `/repos/<key>` at the same paths, so
-   * `-v /work/...:/...` names the same files. A file that a container of the daemon writes under a
-   * Repo Slot's folder on `/work` belongs to the work group and is group-writable, so the Agent can
-   * change it; elsewhere it has the mode that the container gives it. A container that runs git on
-   * a Worktree also needs `-v /repos:/repos:ro`. An image pull goes through the Egress list: list
-   * each name of the registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io` and
-   * `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
+   * The daemon listens on Docker's own socket, `/var/run/docker.sock`, where each tool looks for it,
+   * with no setting. The Sandbox Image brings the `docker` CLI: jr2 adds none, and the Sandbox does
+   * not start without it. The daemon mounts `/work` at the same path, so `-v /work/...:/...` names
+   * the same files. A file that a container of the daemon writes under a Repo Slot's folder on
+   * `/work` is root's, with the work group, and group-writable, so the Agent can change it;
+   * elsewhere it has the mode that the container gives it. An image pull goes through the Egress
+   * list: list each name of the registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io`
+   * and `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
    *
-   * Docker access needs a Sandbox on a kernel of its own: in the node's-kernel case, `jr2 up`
-   * refuses the Machine. Without a part of the Size, the daemon's containers use the Size of the
-   * Sandbox, and with `"rootless"`, `docker run --memory` does not limit them. The Instance that
-   * registers the Machine can lower the value, or raise `"none"` to `"rootless"`, with
-   * `customize(machine, { docker })`; it can never set `"rootful"`.
+   * Docker access needs a Sandbox on a kernel of its own: outside the VM case, `jr2 up` refuses the
+   * Machine. Without a part of the Size, the daemon's containers use the Size of the Sandbox;
+   * `docker run --memory` limits them. The Instance that registers the Machine can change the value
+   * with `customize(machine, { docker })`.
    */
-  docker?: "none" | "rootless" | "rootful" | DockerDaemon;
+  docker?: boolean | DockerDaemon;
 };
 
 // How a Workspace with a declared door is configured (ADR-0012, ADR-0033) — the wrapper's own
@@ -967,16 +971,14 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * - a bad `secrets` list: ``workspace(): `secrets` must be a list of distinct names from
  *   jr2.config.ts's `secrets` list (got <value>) — secrets: ["JIRA_TOKEN"] (ADR-0059).``
  * - a bad `egress` entry: ``workspace(): egress[<i>] "<entry>" <problem> — an entry is "host",
- *   "host:port", "*.domain", "*", "a.b.c.d:port", or { host, port?, intercept: true } (ADR-0084)``.
- *   The problem is one of: an IPv6 address, a range, an address with no port, an address that the
- *   Custodian never dials, an address in 198.18.0.0/15, a multicast or reserved address, a URL, a name whose last label is a
- *   number, a loopback name, a name in `jr2.internal`, or a wildcard with `intercept: true`.
- *   `jr2 up` checks the list again against the Instance's `fence`.
+ *   "host:port", "*.domain", "*", or { host, port?, intercept: true } (ADR-0084)``.
+ *   The problem is one of: an address (IPv4 or IPv6) or a range, a URL, a name whose last label is
+ *   a number, a loopback name, a name in `jr2.internal`, or a wildcard with `intercept: true`.
  * - a `projectContext` that is not `"worktree"` or `"workspace"`: ``workspace(): `projectContext` is
  *   "worktree" or "workspace" (got <value>) (ADR-0062).``
- * - a `docker` that is not `"none"`, `"rootless"`, `"rootful"` or a {@link DockerDaemon}:
- *   ``workspace(): `docker` is "none", "rootless", "rootful" or { access, resources? } (got <value>)
- *   — …`` (ADR-0085), and the refusals of {@link DockerDaemon}
+ * - a `docker` that is not a boolean or a {@link DockerDaemon}: ``workspace(): `docker` is true,
+ *   false or { enabled: true, resources? } (got <value>) — …`` (ADR-0085), and the refusals of
+ *   {@link DockerDaemon}
  * - a bad `effector`: ``workspace(): `effector` is { image } — a `file:` URL to a docker context
  *   or a registry ref (got <value>) — effector: { image: import.meta.resolve("./effector") }
  *   (ADR-0068).``
@@ -1141,7 +1143,7 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * @see docs/guides/size-a-workspace.md
  * @see docs/guides/add-tools-to-the-sandbox.md
  * @see docs/reference/decisions/0012-workspace-wrapper-machine.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 // `TSlots` defaults to `never`: with `repos` left out there is nothing to infer it from, and the
 // Workspace has no Repo Slot (ADR-0051). The no-slot options are a union member, not overloads of
@@ -1255,8 +1257,7 @@ export function workspace(
       );
     }
   }
-  // The Egress list it states (ADR-0084), checked NOW against the Fence's default ranges; `jr2 up`
-  // checks it again against the Instance's own `fence`.
+  // The Egress list it states (ADR-0084), checked NOW: an entry here is a literal.
   const egress = options.egress;
   if (egress !== undefined) parseEgressList("workspace(): egress", egress);
   const effector = options.effector;
@@ -1546,10 +1547,9 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         // that retuned it reaches the next provision, and no snapshot holds it.
         ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
         ...(user.resources !== undefined ? { userResources: user.resources } : {}),
-        ...(parts.effector !== undefined ? { effector: parts.effector.image } : {}),
         ...(parts.projectContext !== undefined ? { projectContext: parts.projectContext } : {}),
         // Re-read like the images (ADR-0049): a `customize()` that changed it reaches this provision.
-        ...(docker !== undefined ? { docker: docker.access } : {}),
+        ...(docker !== undefined ? { docker: true as const } : {}),
         ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(binding.assembly !== undefined ? { assembly: binding.assembly } : {}),
       },
@@ -1628,18 +1628,22 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     signal.addEventListener("abort", onAbort, { once: true });
     let out: Awaited<ReturnType<typeof port.attach>>;
     try {
-      const attaching = port.attach({ name, repos: attachedRepos(input.bindings) }, { signal: ended.signal });
+      // The Harness's wire of this placement (ADR-0058): its mutual TLS when the seam has it.
+      const harness = runBindingOf(system).harnessPinned?.(name);
+      const attaching = port.attach(
+        { name, repos: attachedRepos(input.bindings) },
+        { signal: ended.signal, ...(harness ? { harness } : {}) },
+      );
       attaching.catch(() => {});
       out = await Promise.race([attaching, loss]);
     } finally {
       unsubscribe();
       signal.removeEventListener("abort", onAbort);
     }
-    // Announced, never persisted (ADR-0051): a stale cache is a degraded attach the run proceeds
-    // through on the objects the node holds. The pod cannot heal it — the worktree's `origin`
-    // fetches from the cache, not the remote (ADR-0005: the pod holds no credential) — so stale
-    // lasts until the cache agent's next successful fetch lands in place, which the Agent's own
-    // `git fetch` then picks up. It is a notice, not a fact of the run.
+    // Announced, never persisted (ADR-0051): a stale clone is a degraded attach that the run
+    // proceeds through on the objects that the Instance's cache holds. It lasts until the next
+    // fetch that anyone in the Sandbox runs: `origin` asks the cache, and the cache asks the remote
+    // (ADR-0053). It is a notice, not a fact of the run.
     for (const [slot, error] of Object.entries(out.stale ?? {})) {
       console.error(`workspace ${name}: Repo Slot "${slot}" attached from a stale cache — ${error}`);
     }

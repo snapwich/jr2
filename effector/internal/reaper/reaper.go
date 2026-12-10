@@ -10,14 +10,9 @@
 // remain. An Effect is settled only after that loop, so no descendant of a settled Effect outlives
 // it with the secret its command named.
 //
-// Membership is the process group. So that a descendant the Effector adopts belongs to no live
-// Effect, an Effect whose program may start a daemon — a credentialed command, whose program is
-// the author's or the Agent's code — runs under a keeper of its own (Keep): the keeper is the
-// subreaper of everything its child starts, so a daemon that leaves its group while its Effect is
-// live is the keeper's, never the Effector's, and the settle of another Effect does not see it.
-// The keeper kills what it holds when its child ends; when the keeper itself is killed, what it
-// held is the Effector's, and its own Effect's settle ends it. jr2's own kinds start no daemon
-// that leaves its group (the push's gpg-agent keeps its group).
+// Membership is the process group. jr2's own kinds start no daemon that leaves its group (the
+// push's gpg-agent keeps its group), and a credentialed command runs in a Command pod, not in the
+// Effector's container (ADR-0068).
 //
 // The scan and every start hold one lock, so a child that has just been forked is registered
 // before any scan can see it.

@@ -64,7 +64,7 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   tier's kept evidence ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)),
   see what came back where the call alone said `[publish] {}`. The print scrubs nothing of its own, as the rest of the
   conversation print scrubs nothing. What an Effector returns is scrubbed as
-  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md) claims, before it signs its answer: it
+  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md) claims, before it answers: it
   does not return a secret it holds in the forms it sent or in common encodings. The scrub does not try to catch a
   transformed secret (a hash, a truncation, an encoding it does not list), a partial echo, or a side channel, and a
   credentialed command's child reads the secret its command names (the argv can run a file the Agent wrote), so it can
@@ -111,26 +111,26 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   that the Harness lost with its pod starts again under the same iid, and its new entries must come after the old ones.
   An entry is made when it is complete (at `message_end` for the model's words), so text and thinking deltas are not in
   it. The Harness writes each entry locally first, and then sends the entries in batches to the Orchestrator while the
-  Turn runs, on `POST /agents/<iid>/conversation`, through the Custodian, with its pod's control token
+  Turn runs, on `POST /agents/<iid>/conversation`, on the Orchestrator's listener for Harnesses
   ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md),
-  [ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)): a Sandbox's control token, or the
-  Instance Harness's own control token, which is signed for its placement. The Instance token is never one of them. The
-  route takes entries only for an iid that the run's admission ledger places in the token's pod, and only when the slot
-  that the Harness states is the ledger's
-  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It checks the ledger, not
-  the live registration: the ledger outlives the Turn and the run's end, so a batch that comes after the Turn's sweep or
-  after the run ended is still kept, and those are the entries that tell how a run ended. The Harness starts a send of
-  its pending entries when the model's answer ends (before its picks run) and at a Turn's end, and does not wait for it.
-  On SIGTERM it tries again for a few seconds. While a live run's ledger does not name the iid yet (the batch came
-  before the admission's save), the route answers 409 and the Harness sends the batch again. The Instance-token door of
-  ADR-0013 does not open it: a holder of the Instance token can speak as an Agent, but it cannot write an Agent's kept
-  conversation. Each entry's `seq` makes a send idempotent: the Orchestrator keeps each `seq` of a conversation once, so
-  a batch that the Harness sends again after a failure or a restart adds nothing twice. A batch that fails stays in the
-  local copy and goes with the next batch. Menu-only Agents send the same way, from the Instance Harness
-  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). The kept conversation holds what the print holds:
-  no Working tool's result and no MCP tool's result, but the residual of a pick's answer stated above (a Held value that
-  an upstream echoed into a `command` Effect's output, an Effect secret in a form that the scrub does not catch). The
-  Orchestrator keeps that residual for `runs.retain`, behind `read`.
+  [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The listener proves the Harness's key, which is its
+  control credential, and so knows the Harness's placement: a Sandbox's Custodian, or the Instance Custodian. A bearer
+  that the Harness sent is dropped, and the Instance token does not open this route. The route takes entries only for an
+  iid that the run's admission ledger places in that placement, and only when the slot that the Harness states is the
+  ledger's ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It checks the
+  ledger, not the live registration: the ledger outlives the Turn and the run's end, so a batch that comes after the
+  Turn's sweep or after the run ended is still kept, and those are the entries that tell how a run ended. The Harness
+  starts a send of its pending entries when the model's answer ends (before its picks run) and at a Turn's end, and does
+  not wait for it. On SIGTERM it tries again for a few seconds. While a live run's ledger does not name the iid yet (the
+  batch came before the admission's save), the route answers 409 and the Harness sends the batch again. The
+  Instance-token door of ADR-0013 does not open it: a holder of the Instance token can speak as an Agent, but it cannot
+  write an Agent's kept conversation. Each entry's `seq` makes a send idempotent: the Orchestrator keeps each `seq` of a
+  conversation once, so a batch that the Harness sends again after a failure or a restart adds nothing twice. A batch
+  that fails stays in the local copy and goes with the next batch. Menu-only Agents send the same way, from the Instance
+  Harness ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). The kept conversation holds what the print
+  holds: no Working tool's result and no MCP tool's result, but the residual of a pick's answer stated above (a Held
+  value that an upstream echoed into a `command` Effect's output, an Effect secret in a form that the scrub does not
+  catch). The Orchestrator keeps that residual for `runs.retain`, behind `read`.
 - **The Orchestrator keeps it in `conversations.db`.** It is a second SQLite file beside `state.db` on the
   Orchestrator's state volume ([ADR-0065](0065-a-persist-survives-a-crash-and-history-is-kept-for-a-set-time.md)), with
   plain JSON rows, so a person or a tool can query it with SQLite alone. It is a second file because its writes are
@@ -155,22 +155,22 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   Menu-only Agents too, and `-f` follows them until the run ends ([ADR-0009](0009-cli-and-instance-interface.md)). The
   Console shows a conversation in its bottom drawer ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)).
   An ended run reads the same as a live one, for as long as the run is kept.
-- **A Harness also prints the run's narrative — feed events the Orchestrator pushes to an echo endpoint.** A Workspace's
-  pod log should read as the whole story of the run that owns it: not just the conversations hosted there, but the
-  decisions and Emits that happened around them — a ticket claimed before the Workspace existed, a Menu pick a
+- **A Harness also prints the run's narrative — feed events the Orchestrator pushes to an echo endpoint.** The log of a
+  Workspace's Harness should read as the whole story of the run that owns it: not just the conversations hosted there,
+  but the decisions and Emits that happened around them — a ticket claimed before the Workspace existed, a Menu pick a
   [Menu-only Agent](0031-menu-only-agents-run-on-the-instance-harness.md) made on the Instance Harness. The mechanism is
   a projection of the observation feed (ADR-0022), not a second record: the Harness wire gains one endpoint ("print
-  these events"), gated like every Harness route on the placement's bearer
-  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)), and the Orchestrator — the feed's one subscriber —
-  tees the owning run's events to the enclosing Workspace's Harness. At attach it replays the run's feed-so-far (the log
-  opens with its preamble: why this Workspace exists); thereafter it tees live. The Harness renders — the wire payload
-  is the structured event, and printing stays this ADR's craft. Three boundaries: **markers, not mirrors** — a
-  remotely-hosted Turn echoes its admission and its pick, never its transcript (the transcript prints exactly once,
-  where the Turn ran); **fire and forget** — a failed echo never fails anything, the feed remains the record and the log
-  is a courtesy view; **Emit is the only author API** — a workflow that wants prose in the log Emits it (ADR-0011's
-  vocabulary discipline holds; no `log()` primitive exists or will). The echo's lines carry no iid: `[run] [status] …`,
-  `[run] [emit] …`, `[<agent>] [admitted] …` and `[<agent>] [pick] …`. A Workspace's Harness serves one run, so its log
-  needs no run in a line, and a marker stands for a conversation that is in another log.
+  these events"), signed like every Harness route ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)), and
+  the Orchestrator — the feed's one subscriber — tees the owning run's events to the enclosing Workspace's Harness. At
+  attach it replays the run's feed-so-far (the log opens with its preamble: why this Workspace exists); thereafter it
+  tees live. The Harness renders — the wire payload is the structured event, and printing stays this ADR's craft. Three
+  boundaries: **markers, not mirrors** — a remotely-hosted Turn echoes its admission and its pick, never its transcript
+  (the transcript prints exactly once, where the Turn ran); **fire and forget** — a failed echo never fails anything,
+  the feed remains the record and the log is a courtesy view; **Emit is the only author API** — a workflow that wants
+  prose in the log Emits it (ADR-0011's vocabulary discipline holds; no `log()` primitive exists or will). The echo's
+  lines carry no iid: `[run] [status] …`, `[run] [emit] …`, `[<agent>] [admitted] …` and `[<agent>] [pick] …`. A
+  Workspace's Harness serves one run, so its log needs no run in a line, and a marker stands for a conversation that is
+  in another log.
 - **A status is a level, so the echo coalesces it.** In an echo's queue, pending statuses collapse to the latest;
   markers and Emits keep their order. A Harness that answers slowly holds at most one status plus the markers since its
   last push, and a burst of transitions across a Pool's workers costs each Harness one push per flush, not one per
@@ -193,7 +193,7 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
 - **A trace from the Custodian.** Tempting, and wrong on the facts. The Custodian carries the Menu's reads and the
   Agent's picks — a handful of deliveries per turn — and the model calls, and it logs names only, never a body
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The Agent's working tools execute in
-  the Harness, and only the traffic that they send out reaches it. A Custodian trace shows
+  the Sandbox, and only the traffic that they send out reaches it. A Custodian trace shows
   `action=intercept … method=POST` and none of the four things worth watching.
 - **Keep no conversation past its pod.** The Harness serves the stream from any offset for the life of the pod
   (ADR-0027), and a copy costs growth, a retention policy and a redaction surface. Rejected: a conversation that goes
@@ -227,10 +227,10 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
 
 ## Consequences
 
-- **The echo does not widen ADR-0014's open band.** The echo endpoint is authenticated wire (the placement's bearer,
-  ADR-0058), so Emit payloads may ride it — the tokenless observation band still carries Emit types alone. What it does
-  widen is the pod-log surface: a run's narrative becomes readable by whoever can read the Workspace pod's logs, the
-  same audience the conversation bullet below already grants.
+- **The echo does not widen ADR-0014's open band.** The echo endpoint is authenticated wire (ADR-0058), so Emit payloads
+  may ride it — the tokenless observation band still carries Emit types alone. What it does widen is the pod-log
+  surface: a run's narrative becomes readable by whoever can read the logs of the Workspace's Custodian pod, the same
+  audience the conversation bullet below already grants.
 - **A scoped exception to ADR-0014**, recorded there. Observation is open and everything sensitive sits behind a
   Caller's scope; the print puts an Agent's reasoning, and the answers jr2 gave its picks, in front of whoever can read
   pod logs. The kept conversation is not part of the exception: it is behind `read`. Excluding a Working tool's results

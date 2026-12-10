@@ -142,7 +142,7 @@ export async function startFakeProvider(opts: {
         return;
       }
       // The key or nothing (ADR-0059). A request carries it only if its Custodian swapped the
-      // Stand-in for it: a Harness pod's and the check pod's alike.
+      // Stand-in for it: a Custodian pod's and the check pod's alike.
       if (req.headers.authorization !== `Bearer ${opts.apiKey}`) {
         unauthorized.push({ url: req.url ?? "", headers: req.headers });
         res.writeHead(401, { "content-type": "application/json" });
@@ -254,7 +254,7 @@ export async function startFakeProvider(opts: {
         // not the (usually empty) set at the moment the step started polling. The total request
         // count is in the message because it splits the two failure classes an empty menu list
         // cannot: "the pod never reached this endpoint at all" (0 requests — look at the network
-        // and the Harness pod's logs) vs "requests arrived but no turn ever parked" (preflights
+        // and the Custodian pod's logs) vs "requests arrived but no turn ever parked" (preflights
         // only, or a stream that closed early — look at the turn admission).
         () =>
           `a parked turn request offering "${tool}" (menus seen: ${JSON.stringify(held.map((h) => h.call.tools))}; ` +

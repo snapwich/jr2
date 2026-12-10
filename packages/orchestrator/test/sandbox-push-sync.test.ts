@@ -17,7 +17,7 @@ import type { SyncAnswer, SyncRequest } from "../src/wire.ts";
 import { jr2Setup } from "../src/setup.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { worktreeWith } from "../src/worktree.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { fakeWorkspace, handles, readyCuts } from "./_effects.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
@@ -32,8 +32,8 @@ const A = "a".repeat(40);
 const B = "b".repeat(40);
 const C = "c".repeat(40);
 
-const target = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082", key: EFFECTOR_KEY }) };
-const port = (fake: FakeEffector) => () => createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+const target = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082" }) };
+const port = (fake: FakeEffector) => () => createEffectorClient({ transport: fake.transport });
 
 /** The Workspace's Harness sync, in-process: each call, and the answers in turn. */
 class FakeSync {
@@ -525,7 +525,7 @@ test("D1 for the Sandbox kinds: its state exits while it runs — polling stops,
   );
   await waitFor(() => feed.some((e) => e.kind === "effect" && e.stage === "aborted"));
   const aborted = feed.find((e) => e.kind === "effect" && e.stage === "aborted") as { text: string } | undefined;
-  assert.match(aborted?.text ?? "", /the Sandbox Effector may still run it; outcome unknown/);
+  assert.match(aborted?.text ?? "", /its Effector may still run it; outcome unknown/);
   const calls = fake.calls.length;
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(fake.calls.length, calls, "nobody polls it any more");

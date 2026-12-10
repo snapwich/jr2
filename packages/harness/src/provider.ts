@@ -36,6 +36,7 @@ import {
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { PreflightVerdict } from "./preflight-line.ts";
+import { modelTargetOf, targetUrl } from "./proxy-reach.ts";
 import type { CatalogReachSpec, ProviderSpec, HarnessSpec, ResolvedDefinition, ThinkingLevel } from "./spec.ts";
 
 /** The wire protocols a custom provider may name. One entry today: the OpenAI-compatible path is
@@ -54,12 +55,20 @@ const customSpecs = new WeakMap<Models, ProviderSpec>();
 /** The catalog providers this registry sends somewhere else (ADR-0059), remembered per registry. */
 const catalogReach = new WeakMap<Models, Record<string, CatalogReachSpec>>();
 
+/** `proxy`'s loopback listener, of a registry whose every model call goes there (ADR-0059). */
+const loopbackOf = new WeakMap<Models, string>();
+
 /**
  * The registry an instance's model specifiers resolve against: pi-ai's built-in catalog
  * (`anthropic/…` etc., keys from ambient env), plus `harness.provider` when the spec carries one.
  */
-export function modelsFor(harness: HarnessSpec | undefined, env: Record<string, string | undefined>): MutableModels {
+export function modelsFor(
+  harness: HarnessSpec | undefined,
+  env: Record<string, string | undefined>,
+  opts: { loopback?: string } = {},
+): MutableModels {
   const models = builtinModels();
+  if (opts.loopback !== undefined) loopbackOf.set(models, opts.loopback);
   const spec = harness?.provider;
   if (spec) {
     const api = CUSTOM_APIS[spec.api];
@@ -109,6 +118,19 @@ export function modelsFor(harness: HarnessSpec | undefined, env: Record<string, 
  * the catalog's, so the gateway must serve that name.
  */
 export function resolveModel(models: Models, specifier: string): Model<Api> {
+  const model = resolveUpstream(models, specifier);
+  const loopback = loopbackOf.get(models);
+  // A Harness in a Custodian (ADR-0059): the call goes to `proxy` on the pod's loopback, at the
+  // provider's target, and `proxy` knows the URL above (the gateway, the catalog's or the custom
+  // provider's). The engine sends the Stand-in, which `proxy` swaps. Every other fact of the model
+  // rides along.
+  if (loopback !== undefined) return { ...model, baseUrl: targetUrl(loopback, modelTargetOf(model.provider)) };
+  return model;
+}
+
+/** The model of a specifier with the `baseUrl` of its upstream: the gateway of `harness.catalog`,
+ * the catalog's own, or the custom provider's. */
+function resolveUpstream(models: Models, specifier: string): Model<Api> {
   const slash = specifier.indexOf("/");
   if (slash <= 0 || slash === specifier.length - 1) {
     throw new Error(`model "${specifier}" is not a <provider>/<modelId> specifier (ADR-0018)`);

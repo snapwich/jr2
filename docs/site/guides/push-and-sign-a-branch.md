@@ -5,7 +5,7 @@ description: Push the branch of a Worktree, and sign its commits with a key that
 
 Push the branch of a [Worktree](../reference/glossary.md#worktree) with a `push`
 [Effect](../reference/glossary.md#effect), signed with a key that the [Agent](../reference/glossary.md#agent) does not
-read. A Sandbox with rootful Docker access is the exception (see [Run jr2 up](#run-jr2-up)).
+read.
 
 [`push(options)`](../reference/authoring-surface/push.md) pushes the branch to the [Repo](../reference/glossary.md#repo)
 that the [Binding](../reference/glossary.md#binding) of its [Repo Slot](../reference/glossary.md#repo-slot) names. Its
@@ -30,10 +30,9 @@ the [Gate](../reference/glossary.md#gate) of the state `review`, then sends `app
 
 Write your GitHub user name in place of `<you>`. The Agent uses the model of the tab.
 
-The sections below give the push a credential and a signing key, and give the
-[Sandbox Effector](../reference/glossary.md#sandbox-effector) the program that signs. In the commands, write the
-namespace of your Instance in place of `<namespace>`. It is the [`name`](../reference/config.md#name) in
-`jr2.config.ts`, or the name of the Instance folder when `jr2.config.ts` sets no `name`.
+The sections below give the push a credential and a signing key. In the commands, write the namespace of your Instance
+in place of `<namespace>`. It is the [`name`](../reference/config.md#name) in `jr2.config.ts`, or the name of the
+Instance folder when `jr2.config.ts` sets no `name`.
 
 ## Give the push a credential
 
@@ -51,12 +50,13 @@ JR2_GIT_TOKEN=<token>
 [Give the cluster git credentials](give-the-cluster-git-credentials.md) tells how to use an ssh key, and how an entry
 matches a URL.
 
-The push goes out of the [Sandbox](../reference/glossary.md#sandbox) through the
-[Custodian](../reference/glossary.md#custodian), as all traffic of a Sandbox does. For a push over ssh, jr2 permits port
-22 of the host of each ssh Repo that the Workspace binds. The Custodian carries the bytes, so `ssh` sees the host key of
-the real host, and the ssh key stays in the Sandbox Effector. For a push over `https://`, the Custodian holds the token.
-The Sandbox Effector holds only its [Stand-in](../reference/glossary.md#stand-in), and the Custodian puts the token in
-place of the Stand-in. See [Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox).
+A `push` runs in the [Effector](../reference/glossary.md#effector) of the
+[Custodian](../reference/glossary.md#custodian) of the Workspace, not in the
+[Sandbox](../reference/glossary.md#sandbox). The Effector reads the commits from the Sandbox through the
+[guest agent](../reference/glossary.md#guest-agent), and pushes them itself. It holds the token or the ssh key of the
+entry, and the signing key. No [Workspace code](../reference/glossary.md#workspace-code) runs in the Effector, so the
+Agent cannot read them. The Effector is outside the Sandbox, so the host of the Repo needs no entry on the
+[Egress list](../reference/glossary.md#egress-list) for the push.
 
 ## Make a signing key
 
@@ -82,7 +82,7 @@ secret/jr2-git-sign created
 ```
 
 Then delete `jr2-sign`. The `jr2 up` in [Run jr2 up](#run-jr2-up) copies the key into the push Secret of the entry, and
-the Sandbox Effector reads it from there.
+the Effector reads it from there.
 
 ## Add the key to git.credentials
 
@@ -103,27 +103,11 @@ To sign with GPG, write `sign: { gpgKey: "<secret>", name, email }`. The Secret 
 kubectl -n <namespace> create secret generic <secret> --from-file=private.asc=<file>
 ```
 
-## Give the Sandbox Effector the program that signs
+## The programs of the push
 
-A `push` runs in the Sandbox Effector of the Workspace. By default, the Sandbox Effector runs in the
-[Sandbox Image](../reference/glossary.md#sandbox-image). It runs the programs of a push only from `/usr/local/bin`,
-`/usr/bin` and `/bin`. Each form of push needs these programs in the image:
-
-| The push                          | The programs                          | The Debian package |
-| --------------------------------- | ------------------------------------- | ------------------ |
-| Over `https://`, with a token     | `git`                                 | `git`              |
-| Over ssh                          | `ssh`, and a passwd entry for its uid | `openssh-client`   |
-| Signed with an ssh key (`sshKey`) | `ssh-keygen`                          | `openssh-client`   |
-| Signed with GPG (`gpgKey`)        | `gpg` and `gpg-agent`                 | `gnupg`            |
-
-The `images/default/Dockerfile` that `jr2 init` writes installs `git` and no ssh. Add `openssh-client` to its
-`apt-get install` line. The example shows the file without the comments that `jr2 init` writes:
-
-<<< @/examples/guides/push-and-sign-a-branch/images/default/Dockerfile{dockerfile}
-
-To keep these programs out of the Sandbox Image, give the `workspace()` an image for the Sandbox Effector only:
-`effector: { image }` (see [`SandboxOptions`](../reference/authoring-surface/type-sandboxoptions.md)).
-[Add tools to the Sandbox](add-tools-to-the-sandbox.md) tells how to change an image.
+The Effector runs in jr2's own image, `jr2-effector`. That image holds `git`, `ssh`, `ssh-keygen`, `gpg` and
+`gpg-agent`, and the Effector uploads the Git LFS objects with its own client. Thus a push needs no program of the
+[Sandbox Image](../reference/glossary.md#sandbox-image).
 
 ## Run jr2 up
 
@@ -133,33 +117,27 @@ Run [`jr2 up`](../reference/cli.md#up). It shows the push, and the push Secret o
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 effects: workflow "publish" — what it runs outside itself (ADR-0067)
-  cut: worktree — 600s, in the Harness
-  publish: push (sign) — 300s, in the Sandbox Effector
+  cut: worktree — 600s, in the Sandbox
+  publish: push (sign) — 300s, in the Workspace's Effector
 …
-Workspace of workflow "publish": Sandbox Effector (image the Sandbox Image) holds no Effect secret; pushes Repo Slot "app" with git.credentials "github.com/<you>/"
+Workspace of workflow "publish": the Workspace's Effector holds no Effect secret; pushes Repo Slot "app" with git.credentials "github.com/<you>/"
 …
 git.credentials "github.com/<you>/": push Secret jr2-git-push-<hash> — pushes over https; signs with ssh
-warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace <namespace> — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)
+warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace <namespace> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)
 git.credentials "*": push Secret jr2-git-push-684888c0 — pushes over https
 …
 ```
 
-`<hash>` comes from the `match` of the entry. The entry `*` names the Secret `jr2-git-ssh` for a push over ssh. When
-that Secret does not exist, `jr2 up` gives the warning, and jr2 refuses a push over ssh under `*`. A push to your Repos
-uses the entry `github.com/<you>/`, so the warning does not stop it. `jr2 up` reads the image of the Sandbox Effector
-when `jr2 up` built that image. When the Workspace names no image and the Instance has no `images/default`, the Sandbox
-Effector runs in the stock [Harness](../reference/glossary.md#harness) image. `jr2 up` knows what that image holds. When
-the image does not hold a program that the push needs, `jr2 up` stops. See [Rules](#rules).
-
-[Workspace code](../reference/glossary.md#workspace-code) cannot read the push credential or the signing key. A
-`workspace()` with rootful [Docker access](../reference/glossary.md#docker-access) is the exception: there, Workspace
-code can read each file of the Sandbox Effector. Then `jr2 up` warns at each converge that the code can push with the
-credential and sign with the key. The Sandbox Effector holds the signing key of the entry also for a `push` that does
-not sign, so the warning names the key for such a `push` too. See
-[Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker).
+In these lines, `the Workspace's Effector` is the [Effector](../reference/glossary.md#effector) of the Custodian of the
+Workspace. The push runs there, in the `jr2-effector` image. `<hash>` comes from the `match` of the entry. The entry `*`
+names the Secret `jr2-git-ssh` for a push over ssh. When that Secret does not exist, `jr2 up` gives the warning, and jr2
+refuses a push over ssh under `*`. A push to your Repos uses the entry `github.com/<you>/`, so the warning does not stop
+it.
 
 ## Run the Workflow
 
@@ -203,7 +181,7 @@ Each outcome is output for `onDone`. Route on `outcome`
 ([`PushOutput`](../reference/authoring-surface/type-pushoutput.md)):
 
 - `pushed`: the remote has the commit. `published` is the commit on the remote, and `source` is the Agent's commit.
-- `rejected`: git, the remote or the Sandbox Effector refused the push. `stage` tells where, and `reason` tells why. A
+- `rejected`: git, the remote or the Effector refused the push. `stage` tells where, and `reason` tells why. A
   `worktree` that jr2 cannot use is `rejected` at the `stage` `start`, and jr2 pushes nothing. See [Rules](#rules).
 - `diverged`: in a signed push, the commit on the remote is not in the history of the Agent's branch, and jr2 cannot
   pair it with an Agent commit. jr2 pushed nothing. An unsigned push to a remote branch that moved is `rejected`.
@@ -227,7 +205,7 @@ jr2 send <run id> --gate body.notPushed --event approve
 ## Push large files
 
 A Repo that keeps its large files with Git LFS needs no option. When the commits of a push have LFS pointers, the
-Sandbox Effector uploads their objects to the LFS server before it updates the branch:
+Effector uploads their objects to the LFS server before it updates the branch:
 
 1. It asks the batch API of the LFS server which objects the server holds. It asks as for a download. The server holds
    an object when the answer gives the object a download action and no error. An object that the server holds needs no
@@ -298,29 +276,20 @@ but an object that went up stays on the server. See [Rules](#rules).
   `<push>, and git.credentials entry "<match>" holds no credential a push over <scheme> can spend; add <field> to it (ADR-0051)`
 - a push over `https://` when the variable of the token is not set:
   `Workspace of workflow "<workflow>": the push of Repo Slot "<slot>" (<url>): git.credentials entry "<match>" cannot push — its token's variable <NAME> is not set — set it in .env (ADR-0051)`
-- an image with no program that the push needs. `<program>` is `ssh`, `ssh-keygen`, `gpg` or `gpg-agent`, and `<form>`
-  is `over ssh`, `signed with an ssh key` or `signed with GPG`. `<package>` is the package to install, for example
-  `openssh-client` or `gnupg`:
-  `Workspace of workflow "<workflow>": the push of Repo Slot "<slot>" (<url>) <form> needs <program>, and its Sandbox Effector's image <ref> holds none in /usr/local/bin, /usr/bin, /bin — the Effector runs jr2's programs from there alone; install it in the image (<package>) (ADR-0068)`
-- the same, when the Sandbox Effector runs in the stock Harness image:
-  `Workspace of workflow "<workflow>": the push of Repo Slot "<slot>" (<url>) <form> needs <program>, and its Sandbox Effector runs in the stock Harness image <ref>, which holds git alone — the Workspace names no image and the instance has no images/default; give it an image that holds <program> (<package>): an images/default Sandbox Image, the workspace()'s image, or its effector: { image } (ADR-0068)`
-- for a push over ssh, an image with no user for the uid that the Sandbox Effector runs as:
-  `Workspace of workflow "<workflow>": the push of Repo Slot "<slot>" (<url>) over ssh needs a passwd entry for the <user> the Sandbox Effector runs as, and its image <ref> has none — ssh exits "No user exists for uid" before it connects; add <fix> (ADR-0068)`.
-  `<user>` is `user <name>` when the image has a `USER` line with a name, or `uid <uid>`. `<fix>` is
-  `a USER line naming a user the image's /etc/passwd holds`, or `RUN adduser -D -u <uid> <name> in the image`.
 
-`jr2 up` checks an image that it built, or the stock Harness image. It does not check an image that is a registry ref.
-It checks only a Repo Slot that the Machine binds. It does not check a URL that the run input or `customize()` gives.
+`jr2 up` checks only a Repo Slot that the Machine binds. It does not check a URL that the run input or `customize()`
+gives.
 
 When the Secret of the signing key does not exist, `jr2 up` does not stop. It shows this warning:
-`warning: git.credentials "<match>": the Secret "<secret>" does not exist in namespace <namespace> — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)`.
-Then the Orchestrator refuses the push when it makes the Sandbox:
-`Sandbox "<name>" refuses the push of Repo Slot "<slot>" (<url>), and jr2 up placed no signing key for git.credentials entry "<match>" — its token's variable was not set, or a Secret it names did not exist, when jr2 up last ran; set it or create it, and run jr2 up again (ADR-0051)`
+`warning: git.credentials "<match>": the Secret "<secret>" does not exist in namespace <namespace> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)`.
+Then the Effector of the Workspace's Custodian refuses the push when it starts, because its config holds no signing key
+for the entry, and the run faults. The refusal includes
+`the push signs, and git.credentials entry "<match>" holds no sign field`. Create the Secret and run `jr2 up` again.
 
 When a `push` starts, it refuses:
 
 - a state outside a `workspace()`:
-  `push "<slot>" runs in the Sandbox Effector of a Workspace, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
+  `push "<slot>" runs in the Effector of a Workspace's Custodian, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
 - no `slot` under a Workspace with more than one Repo Slot:
   `push "<slot>" runs under a Workspace carrying more than one Repo Slot (<slots>) — say which: { slot: "<slot>" } (ADR-0051)`
 - a `slot` that the Workspace does not have:
@@ -362,7 +331,7 @@ ends `and <n> more` when there are more:
   `the server answered <code>[ (<message>)]`, the server's error for the first of those objects.
 - jr2 cannot write the LFS settings of its scratch repository: `the LFS upload could not be configured`
 - the base of the Binding is not in the Repo cache:
-  `the LFS server could not be read: the Binding's base "<base>" is not in the node cache`
+  `the LFS server could not be read: the push could not fetch the Binding's base "<base>" from the Instance's Repo cache or from the remote`
 - jr2 cannot list the LFS pointers of the commits:
   `the LFS pointers of the commits to publish could not be listed: <why>`
 - `.lfsconfig` names a server that jr2 does not upload to:
@@ -422,7 +391,7 @@ the push Secret of the entry, `jr2-git-push-<hash>`, as `jr2 up` shows it. It is
   [`git.credentials[].sign`](../reference/config.md#git-credentials-sign).
 - [ADR-0067](../reference/decisions/0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md):
   the `push` Effect, signed copies, the sync of the branch and the upload of large files.
-- [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md): the Sandbox
+- [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md): the
   Effector and its image.
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): the credential
-  entries.
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): the
+  credential entries.

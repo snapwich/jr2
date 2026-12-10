@@ -191,8 +191,8 @@ still answer the Gate with `jr2 send`. [Answer a Gate from a forge](answer-a-gat
   ships Machines, and a shipped Machine leaves its parts Open.
 - [ADR-0049](../reference/decisions/0049-a-machine-carries-its-parts-and-composes-by-invoke.md): a Machine carries its
   parts, and `customize()` changes them.
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): a Repo is a slot
-  on the `workspace()`.
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): a Repo is a
+  slot on the `workspace()`.
 - [Workspaces](../concepts/workspaces.md)
 - [Publish a Machine as an npm package](publish-a-machine-as-an-npm-package.md), to leave parts Open in a Machine of
   your own.

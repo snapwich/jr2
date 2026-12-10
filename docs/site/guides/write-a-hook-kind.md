@@ -127,5 +127,5 @@ while the Instance runs.
   [`hooks`](../reference/config.md#hooks) field of `jr2.config.ts`
 - [ADR-0078](../reference/decisions/0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md): a
   Hook kind, the three verifiers, and the window
-- [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md): the Instance
-  Effector holds a `mac` secret
+- [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md): the
+  Instance Effector holds a `mac` secret

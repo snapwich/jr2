@@ -1,7 +1,8 @@
 {
   "kind": "command",
   "command": {
-    "repo": { "gitDir": "app/default/.git", "worktree": "app/jr2-run-1", "cache": "app-14189a29" },
+    "repo": { "gitDir": "app/default/.git", "worktree": "app/jr2-run-1" },
+    "url": "https://github.com/ourorg/app.git",
     "branch": "jr2/run-1",
     "argv": ["terraform", "apply", "-auto-approve"],
     "env": { "AWS_SECRET": { "secret": "aws" }, "KUBECONFIG": { "secret": "kube", "path": true } },

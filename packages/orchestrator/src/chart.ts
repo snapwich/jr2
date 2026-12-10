@@ -1,32 +1,38 @@
 // The Chart (ADR-0070): a Machine written as data alone, and the door that admits one.
 //
-// A Chart is xstate's own JSON-serializable config with every guard, action and delay named and
-// every `invoke.src` a slot name. It carries no function, no import, no secret name, no url, no
-// argv, no image and no Repo. It MINTS its states, its events and its own Agents; it BORROWS every
-// other part by slot name from the Open body it binds (open-body.ts). So authority is a constant
-// the door checks, and data flows only through references: a placeholder `{{context.ticket}}` or
-// an object `{ "$ref": "event.notes" }`, a path lookup that jr2's own code performs. There is no
-// evaluation, no operator and no call, and the roots are `context`, `event` and `input` only.
+// A Chart's text is a TOML document. Its parsed data is xstate's own JSON-serializable config with
+// every guard, action and delay named and every `invoke.src` a slot name. It carries no function,
+// no import, no secret name, no url, no argv, no image and no Repo. It MINTS its states, its events
+// and its own Agents; it BORROWS every other part by slot name from the Open body it binds
+// (open-body.ts). So authority is a constant the door checks, and data flows only through
+// references: a placeholder `{{context.ticket}}` or an object `{ "$ref": "event.notes" }`, a path
+// lookup that jr2's own code performs. There is no evaluation, no operator and no call, and the
+// roots are `context`, `event` and `input` only.
+//
+// TOML, because each table header is an absolute path: a model that writes a long Chart has no
+// closing braces to count, and a parse error names a line and a column.
 //
 // The door is static and mandatory, because xstate refuses nothing: an un-lent `src` kills the
 // Chart wrapper, an unknown action is ignored, an unknown delay fires at once, and an unguarded `always`
-// cycle exhausts the heap. `admitChart` checks, in this order: (1) the size, (2) the grammar,
-// (3) the names, (4) the events, (5) the minted Agents, (6) the structure, (7) the dataflow and
-// (8) the lent input shapes. Each refusal is one line that starts with the path in the Chart, so
-// an author (or a planner Agent, which reads the report as its answer) can find and fix it.
+// cycle exhausts the heap. `admitChart` checks, in this order: (1) the text (a string, its size,
+// the TOML parse, the values TOML has and JSON does not), (2) the grammar, (3) the names, (4) the
+// events, (5) the minted Agents, (6) the structure, (7) the dataflow and (8) the lent input
+// shapes. Each refusal is one line that starts with the path in the Chart, so an author (or a
+// planner Agent, which reads the report as its answer) can find and fix it.
 //
 // This module is socket-free. It builds a Machine once, as the last check: a trial `compileChart`
 // (open-body.ts), so that `jr2Setup`'s own refusals and load warnings are lines of the same report.
 
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import { defineEvent, type EventAudience, type EventDef } from "@jr2/agent-protocol";
 import type { AgentDefinition, ThinkingLevel, WorkspaceAccess } from "./agent.ts";
 import { inputKeysOf, inputShapeOf, isEffect, oneOfHolds, type InputShape } from "./effect.ts";
 import { FAILURE_GUARD } from "./fail.ts";
 import { isGateSlot } from "./gate.ts";
-import { compileChart, durationMs, type LentParts, type OpenBodyDeclaration } from "./open-body.ts";
+import { compileChart, durationMs, MAX_CHART_SIZE, type LentParts, type OpenBodyDeclaration } from "./open-body.ts";
 import { SENT_BY } from "./party.ts";
 import { loadWarningsOf } from "./vocabulary.ts";
 
@@ -84,7 +90,8 @@ export type ChartInvoke = {
   onError?: ChartTransitions;
 };
 
-/** A state node. */
+/** A state node. It has no `output`: the Chart's own `output`, at its root, is what a Chart
+ * outputs (a Chart has no state `onDone` to read a state's). */
 export type ChartState = {
   type?: "atomic" | "compound" | "parallel" | "final" | "history";
   initial?: string;
@@ -96,7 +103,6 @@ export type ChartState = {
   after?: Record<string, ChartTransitions>;
   entry?: ChartAction[];
   exit?: ChartAction[];
-  output?: ChartValue;
   meta?: ChartJson;
   tags?: string[];
   description?: string;
@@ -114,8 +120,9 @@ export type ChartAgent = {
   workspace?: WorkspaceAccess;
 };
 
-/** The Chart text (ADR-0070). Every key here is the whole grammar: the door refuses any other. */
-export type ChartText = {
+/** A Chart's data: its TOML text, parsed (ADR-0070). Every key here is the whole grammar: the door
+ * refuses any other. */
+export type ParsedChart = {
   version?: 1;
   /** The machine id. Default: the Open body's slot key. A `#` target needs it. */
   id?: string;
@@ -148,56 +155,80 @@ export const READY_GUARD = "jr2.ready";
 
 /**
  * The Chart briefing (ADR-0070): jr2's text on how a Chart runs, for whoever writes one. It is the
- * grammar's root description, so it rides `GET /workflows/<wrapper>/chart-schema` and a pick's tool
- * parameters; and the surface marks a pick whose parameter is a Chart with it, so the Harness says
- * it in the Turn part when that pick is Allowed (`AgentSurfaceView`). Each sentence is a fault a
- * measured planner made without it. It names no task and no pick.
+ * description of a Chart field (`chartSchema`, `chartSchemaFor`), so it rides a pick's tool
+ * parameters; it is the root description of `GET /workflows/<wrapper>/chart-schema`; and the
+ * surface marks a pick whose parameter is a Chart with it, so the Harness says it in the Turn part
+ * when that pick is Allowed (`AgentSurfaceView`). It is one rule a line, and each rule is a fault a
+ * measured planner made without it. It names no task and no pick, and it shows no whole Chart: a
+ * rule shows the pattern of one table header or one key (the instrument copies what it is shown).
  */
 export const CHART_BRIEFING = chartBriefing();
 
 /**
- * The Chart briefing for one body's grammar: the sentence on where an Agent comes from names the
- * lent Agents, and a body that allows no model has no `agents` to speak of.
+ * The Chart briefing for one body: the sentence on where an Agent comes from names the lent
+ * Agents, and a body that allows no model has no `[agents]` to speak of.
  */
 export function chartBriefing(narrow?: Narrow): string {
   const lent = narrow?.lentAgents.length ? ` (${narrow.lentAgents.map((n) => `\`${n}\``).join(", ")})` : "";
   const mints = narrow !== undefined && narrow.models.length === 0;
   const gate = narrow?.gate
-    ? ' `src: "gate"` is the kit\'s Gate: the Chart waits there for an outside answer (a human, a webhook), ' +
-      'one of its `events` with `audience: "external"`, not an Agent\'s Turn.'
-    : "";
+    ? [
+        '`src = "gate"` is the kit\'s Gate: the Chart waits there for an outside answer (a human, a webhook), ' +
+          'one of its `events` with `audience = "external"`, not an Agent\'s Turn.',
+      ]
+    : [];
   const fail = narrow?.fail
-    ? ' `src: "fail"` with `input: { reason }` ends the run as a Failure: work that did not succeed, with ' +
-      `the reason for a person; an \`onError\` with the guard \`${FAILURE_GUARD}\` catches it. A final state means done.`
-    : "";
+    ? [
+        '`src = "fail"` with `reason` in `[states.<state>.invoke.input]` ends the run as a Failure: work that did not ' +
+          `succeed, with the reason for a person; an \`onError\` with \`guard = "${FAILURE_GUARD}"\` catches it. A final state means done.`,
+      ]
+    : [];
   // A declaration is names alone, so this says "a lent Effect that cuts".
   const cut =
     narrow === undefined || narrow.lendsEffects
-      ? ' In a Workspace with Repo Slots, work happens in a Worktree. A lent Effect that cuts one takes `input: { path: "/work/<slot>/<name>", ' +
-        'branch: "<branch>" }`: `<name>` is one folder name that you choose, and it is not the branch. The Open body sets the cut\'s `expect`, ' +
-        "so its input has no `expect`. Give its `onDone` two edges: the guard " +
-        `\`${READY_GUARD}\` on the one that goes on, and one with no guard for a refused cut. Then write that same literal path as \`cwd\` in an ` +
-        "Agent's `input` and as `worktree` in an Effect's `input`: each Turn and each Effect there must say where it works. " +
-        "The slot's folder `/work/<slot>` is not a Worktree."
-      : "";
+      ? [
+          "In a Workspace with Repo Slots, work happens in a Worktree. A lent Effect that cuts one takes " +
+            '`path = "/work/<slot>/<name>"` and `branch = "<branch>"` in `[states.<state>.invoke.input]`: `<name>` is ' +
+            "one folder name that you choose, and it is not the branch. The Open body sets the cut's `expect`, so its input has no `expect`.",
+          "Give the cut's `onDone` two edges, as two `[[states.<state>.invoke.onDone]]` entries: " +
+            `\`guard = "${READY_GUARD}"\` on the one that goes on, and one with no guard for a refused cut.`,
+          "Then write that same literal path as `cwd` in an Agent's `input` and as `worktree` in an Effect's " +
+            "`input`: each Turn and each Effect there must say where it works. The slot's folder `/work/<slot>` is " +
+            "not a Worktree.",
+        ]
+      : [];
   const agents = mints
-    ? `A state runs an Agent with \`invoke: { src, input: { prompt } }\`: \`src\` is a lent Agent's name${lent}. ` +
-      "This Chart mints no Agent of its own: there is no `agents`."
-    : `A state runs an Agent with \`invoke: { src, input: { prompt } }\`: \`src\` is a lent Agent's name${lent} or ` +
-      "a key of `agents`; a lent Agent needs no entry in `agents`, which mints new ones.";
-  return (
-    `A Chart is a workflow written as data: states, the events its Agents pick${mints ? "" : ", and the Agents it mints"}. ` +
-    `${agents}${gate}${fail}${cut} An Agent's Turn ends only when it ` +
-    "picks one of the Chart's `events`: declare each pick in `events` with an `input` schema " +
-    '(`{ "type": "object", "properties": { "<field>": { "type": "string" } }, "required": ["<field>"] }`; a field not in ' +
-    "`required` may be absent), and " +
-    "handle it in the `on` of the invoking state or a state above it, with a `target`; `onDone` never fires for an " +
-    "Agent. A value is a reference: `{{input.<key>}}` (the Chart's input), `{{context.<path>}}`, or " +
-    "`{{event.<field>}}` on a transition for the pick it handles. Keep what a pick says with an action " +
-    '`{ "type": "set", "path": "<path>", "from": "{{event.<field>}}" }`, and read it back from ' +
-    '`context`. The Chart ends at a state of `type: "final"`, and its `output` is resolved from `context` then. ' +
-    "A cycle between states needs a guard on one of its edges."
-  );
+    ? `A state runs an Agent with \`[states.<state>.invoke]\` setting \`src = "<name>"\` and ` +
+      '`[states.<state>.invoke.input]` setting `prompt = "..."`: ' +
+      `\`src\` is a lent Agent's name${lent}. This Chart mints no Agent of its own: there is no \`[agents]\`.`
+    : `A state runs an Agent with \`[states.<state>.invoke]\` setting \`src = "<name>"\` and ` +
+      '`[states.<state>.invoke.input]` setting `prompt = "..."`: ' +
+      `\`src\` is a lent Agent's name${lent} or the \`<slot>\` of an \`[agents.<slot>]\` table; a lent Agent needs no entry in \`[agents]\`, which mints new ones.`;
+  // One rule a line (ADR-0070).
+  const rules = [
+    "Give the Chart as a TOML document (a string). Always use `[dotted.tables]` and `[[arrays.of.tables]]` rather than mixing inline tables `{ ... }` with dotted headers, and never redefine a table.",
+    'Set top-level `initial = "<state>"` before any `[table]` header.',
+    agents,
+    ...gate,
+    ...fail,
+    ...cut,
+    "An Agent's Turn ends only when it picks one of the Chart's `events`. Declare each pick under " +
+      '`[events.<event>.input]` with `type = "object"`, `required = ["<field>"]`, and ' +
+      '`[events.<event>.input.properties.<field>]` with `type = "string"` (or another JSON Schema type).',
+    "Put each field of a pick that the Chart reads in that event's `required`: a field not in `required` may be absent.",
+    'Handle each pick under `[states.<state>.on.<event>]` with `target = "<next>"` (or on a state above it). ' +
+      "An Agent's invoke never settles: its `onDone` never fires.",
+    'A value is a reference (always quoted as a TOML string): `"{{input.<key>}}"` (the Chart\'s input), ' +
+      '`"{{context.<path>}}"`, or `"{{event.<field>}}"` on a transition for the pick it handles.',
+    "Keep what a pick says with an array-of-tables entry `[[states.<state>.on.<event>.actions]]` setting " +
+      '`type = "set"`, `path = "<path>"` (no `context.` prefix), and `from = "{{event.<field>}}"`, then read it back as `"{{context.<path>}}"`.',
+    'The Chart ends at a state `[states.<final>]` with `type = "final"`. Its `[output]` table is at the root of the Chart (never on a state), and is resolved from `context` then.',
+    "A cycle between states needs a guard on one of its edges.",
+  ];
+  return [
+    `A Chart is a workflow written in TOML: states, the events its Agents pick${mints ? "" : ", and the Agents it mints"}.`,
+    ...rules.map((rule) => `- ${rule}`),
+  ].join("\n");
 }
 
 /** A Turn's placement (ADR-0057's `AgentTurnPlacement`): never the Chart's to name. The Open body
@@ -255,6 +286,10 @@ type Narrow = {
   srcs: string[];
   lentAgents: string[];
   lendsEffects: boolean;
+  lendsMachines: boolean;
+  /** Does the body lend an actor that settles (an Effect or a Machine)? Only such an invoke has an
+   * `onDone`: an Agent's Turn and a Gate never settle. */
+  settles: boolean;
   gate: boolean;
   fail: boolean;
   guards: string[];
@@ -266,6 +301,87 @@ type Narrow = {
 
 const enumOf = (values: string[]): z.ZodType<string> =>
   values.length ? (z.enum(values as [string, ...string[]]) as unknown as z.ZodType<string>) : z.never();
+
+/** Why a value is not plain JSON, or undefined when it is. One walk with an explicit stack; the
+ * raw-JSON check ({@link jsonFaults}) bounds the depth before the grammar reads a value. */
+function jsonValueFault(value: unknown): string | undefined {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (v === null || typeof v === "string" || typeof v === "boolean") continue;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) return `${v} is not a JSON number`;
+      continue;
+    }
+    // A loop, not a spread: a spread of a long list exceeds the call's argument limit.
+    if (Array.isArray(v)) {
+      for (const x of v) stack.push(x);
+      continue;
+    }
+    if (typeof v === "object") {
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null)
+        return "expected a JSON value: an object here is not plain data";
+      for (const x of Object.values(v)) stack.push(x);
+      continue;
+    }
+    return `expected a JSON value, received ${typeof v}`;
+  }
+  return undefined;
+}
+
+/**
+ * Any JSON value. Its JSON Schema is `{}`: an editor shows no recursive union of the six JSON types
+ * at each value of the grammar, and the zod check still refuses what is not JSON.
+ */
+const jsonValue = (): z.ZodType<unknown> =>
+  z.unknown().superRefine((v, ctx) => {
+    const fault = jsonValueFault(v);
+    if (fault) ctx.addIssue({ code: "custom", message: fault, input: v });
+  });
+
+/** The line for a key that is not in the Chart grammar where it is written. */
+const NOT_IN_GRAMMAR = "this key is not in the Chart grammar here";
+
+/**
+ * A strict object of the grammar, with keys (`passed`) that its JSON Schema does not show: zod
+ * checks each such key with its own schema and passes it on, so that the door refuses it with its
+ * own line, in one report with every other fault (ADR-0070). A measured lure (a state `output`)
+ * does not stop the check at the grammar, before the door's other lines. Any other key is refused,
+ * as a strict object refuses it, and the JSON Schema is closed (`additionalProperties: false`), so
+ * that an editor marks such a key in a Chart file.
+ */
+function passingObject<S extends z.ZodRawShape>(shape: S, passed: Record<string, z.ZodType>) {
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+  return z
+    .looseObject(shape)
+    .superRefine(
+      (value, ctx) => {
+        if (!isRecord(value)) return;
+        const unknown: string[] = [];
+        for (const key of Object.keys(value)) {
+          if (Object.hasOwn(shape, key)) continue;
+          const schema = Object.hasOwn(passed, key) ? passed[key] : undefined;
+          if (!schema) {
+            unknown.push(key);
+            continue;
+          }
+          const checked = schema.safeParse(value[key]);
+          if (checked.success) continue;
+          for (const issue of checked.error.issues) {
+            ctx.addIssue({ ...issue, path: [key, ...issue.path] } as Parameters<typeof ctx.addIssue>[0]);
+          }
+        }
+        if (unknown.length) {
+          ctx.addIssue({ code: "unrecognized_keys", keys: unknown, input: value, message: NOT_IN_GRAMMAR });
+        }
+      },
+      // Also where a field of the shape is refused: a strict object reports both.
+      { when: (payload) => isRecord(payload.value) },
+    )
+    .meta({ additionalProperties: false as never });
+}
 
 /** Check a value's placeholders and `$ref` objects, adding an issue per fault at its path. */
 function referenceIssues(value: unknown, ctx: z.RefinementCtx, path: PropertyKey[]): void {
@@ -298,11 +414,11 @@ function referenceIssues(value: unknown, ctx: z.RefinementCtx, path: PropertyKey
   }
 }
 
-/** The deepest a Chart's JSON may nest (objects and lists): zod and the canonical form recurse. */
+/** The deepest a Chart's data may nest (tables, objects and lists): zod and the canonical form recurse. */
 const MAX_JSON_DEPTH = 64;
 
 /**
- * The faults of a Chart's raw JSON that zod cannot report: nesting deeper than
+ * The faults of a Chart's parsed data that zod cannot report: nesting deeper than
  * {@link MAX_JSON_DEPTH} (zod's walk would overflow the stack) and a key that reaches the
  * prototype (`__proto__`, which zod drops with no message, `constructor` and `prototype`). One
  * walk with an explicit stack, so no text can overflow it; at most a few lines.
@@ -339,36 +455,20 @@ export function jsonFaults(value: unknown): Array<{ path: PropertyKey[]; message
 const ID_PREFIX = "jr2.";
 
 /**
- * The grammar's worked fragment (ADR-0070): one Agent state and the pick that ends its Turn, with
- * the body's first lent Agent as the name. It is the one shape every Agent state must have to run,
- * and nothing of a Chart's path. A grammar with no lent Agent shows nothing: there is no real name.
+ * The Chart grammar over a Chart's parsed data: broad (no `narrow`), the check of `admitChart`; or
+ * narrowed to one Open body, the JSON Schema of `GET /workflows/<wrapper>/chart-schema`, whose
+ * lent names, models and Workspace accesses are `enum`s, so that an editor completes them.
  */
-function fragmentOf(narrow?: Narrow): { state: unknown; events: unknown } | undefined {
-  const agent = narrow?.lentAgents[0];
-  if (agent === undefined) return undefined;
-  return {
-    state: {
-      invoke: { src: agent, input: { prompt: "Do this step." } },
-      on: { finished: { target: "next", actions: [{ type: "set", path: "result", from: "{{event.result}}" }] } },
-    },
-    events: {
-      finished: { input: { type: "object", properties: { result: { type: "string" } }, required: ["result"] } },
-    },
-  };
-}
-
-function grammar(narrow?: Narrow): z.ZodType<ChartText> {
-  const fragment = fragmentOf(narrow);
+function grammar(narrow?: Narrow): z.ZodType<ParsedChart> {
   const name = (what: string) => z.string().regex(NAME, `a ${what} is letters, digits, "_" and "-" only`);
-  const template = z
-    .json()
+  const template = jsonValue()
     .superRefine((v, ctx) => referenceIssues(v, ctx, []))
     .describe(
       'JSON. A string may hold placeholders like "{{context.ticket.title}}", and an object { "$ref": "event.notes" } ' +
         "is replaced by the value. The roots are context, event and input; a reference is a path, never an expression.",
     );
   // Plain data: a `{{` or a `$ref` in it is never resolved, as in any value a reference inserts.
-  const plain = z.json();
+  const plain = jsonValue();
   const contextPath = z
     .string()
     .superRefine((p, ctx) => {
@@ -378,9 +478,11 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
     .describe('A context path without the "context." root, like "round" or "ticket.notes".');
 
   // `jr2.sentBy` is the kit's routing guard (ADR-0015), and `jr2.failure` its test for a Failure on
-  // an `onError` (ADR-0073): every Chart has both, and neither is lent.
+  // an `onError` (ADR-0073): every Chart has both, and neither is lent. A narrowed grammar has the
+  // arm of a lent guard with params only where the body lends a guard: a reader sees only what it
+  // can use.
   const sentByArm = z.strictObject({ type: z.literal(SENT_BY), params: z.strictObject({ id: z.string() }) });
-  const failureArm = z.strictObject({ type: z.union([z.literal(FAILURE_GUARD), z.literal(READY_GUARD)]) });
+  const failureArm = z.strictObject({ type: z.enum([FAILURE_GUARD, READY_GUARD]) });
   const lentGuardName = narrow
     ? enumOf([...narrow.guards, FAILURE_GUARD, READY_GUARD])
     : z.string().refine((t) => t !== SENT_BY, { message: `"${SENT_BY}" takes params { id }` });
@@ -390,12 +492,13 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
         .string()
         .refine((t) => t !== SENT_BY, { message: `"${SENT_BY}" takes params { id }` })
         .refine((t) => t !== FAILURE_GUARD && t !== READY_GUARD, { message: "that guard takes no params" });
+  const lendsGuards = narrow === undefined || narrow.guards.length > 0;
   const guard: z.ZodType<ChartGuard> = z
     .union([
       lentGuardName,
       sentByArm,
       failureArm,
-      z.strictObject({ type: paramGuardName, params: template.optional() }),
+      ...(lendsGuards ? [z.strictObject({ type: paramGuardName, params: template.optional() })] : []),
       z.strictObject({
         get not() {
           return guard;
@@ -414,7 +517,9 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
     ])
     .meta({
       id: `${ID_PREFIX}ChartGuard`,
-      description: `A lent guard by name, \`jr2.sentBy\`, \`${FAILURE_GUARD}\`, \`${READY_GUARD}\`, or not/and/or of guards.`,
+      description: lendsGuards
+        ? `A lent guard by name, \`jr2.sentBy\`, \`${FAILURE_GUARD}\`, \`${READY_GUARD}\`, or not/and/or of guards.`
+        : `\`jr2.sentBy\`, \`${FAILURE_GUARD}\`, \`${READY_GUARD}\`, or not/and/or of guards.`,
     }) as never;
 
   const lentActionName = narrow
@@ -422,17 +527,20 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
     : z.string().refine((t) => !(GENERIC_ACTIONS as readonly string[]).includes(t), {
         message: "a generic action takes its own fields",
       });
+  const lendsActions = narrow === undefined || narrow.actions.length > 0;
   const action: z.ZodType<ChartAction> = z
     .union([
       z.strictObject({ type: z.literal("set"), path: contextPath, from: template }),
       z.strictObject({ type: z.literal("append"), path: contextPath, from: template }),
       z.strictObject({ type: z.literal("increment"), path: contextPath, by: z.number().int().optional() }),
       z.strictObject({ type: z.literal("clear"), path: contextPath }),
-      z.strictObject({ type: lentActionName, params: template.optional() }),
+      ...(lendsActions ? [z.strictObject({ type: lentActionName, params: template.optional() })] : []),
     ])
     .meta({
       id: `${ID_PREFIX}ChartAction`,
-      description: "A generic action (set, append, increment, clear) or a lent one.",
+      description: lendsActions
+        ? "A generic action (set, append, increment, clear) or a lent one."
+        : "A generic action: set, append, increment or clear.",
     }) as never;
 
   const target = z.string().min(1);
@@ -453,45 +561,85 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
     }) as never;
   const transitions = z.union([transition, z.array(transition)]);
 
+  const mints = narrow === undefined || narrow.models.length > 0;
   const src = narrow
-    ? z.union([enumOf(narrow.srcs), z.string().describe("A minted Agent: a key of this Chart's own `agents`.")])
+    ? mints
+      ? z.union([enumOf(narrow.srcs), z.string().describe("A minted Agent: a key of this Chart's own `agents`.")])
+      : enumOf(narrow.srcs)
     : z.string();
+  // A narrowed grammar names only the kinds the body lends: a reader sees only what it can use.
+  const lentKinds = narrow
+    ? [
+        ...(narrow.lentAgents.length ? ["Agent"] : []),
+        ...(narrow.lendsEffects ? ["Effect"] : []),
+        ...(narrow.lendsMachines ? ["Machine"] : []),
+      ]
+    : ["Agent", "Effect", "Machine"];
+  const orList = (items: string[]): string =>
+    items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`;
+  const srcText = narrow
+    ? [
+        ...(lentKinds.length ? [`A lent ${orList(lentKinds)} by its name`] : []),
+        ...(narrow.gate ? ["the kit's `gate` (waits for an outside answer: a human, a webhook)"] : []),
+        ...(narrow.fail ? ["the kit's `fail` (ends the run as a Failure, with `input: { reason }`)"] : []),
+        ...(mints ? ["a key of this Chart's `agents`"] : []),
+      ]
+    : [
+        "A lent Agent, Effect or Machine by its name",
+        "the kit's `gate` (waits for an outside answer: a human, a webhook) or `fail` (ends the run as a Failure, " +
+          "with `input: { reason }`) where the body lends it",
+        "a key of this Chart's `agents`",
+      ];
+  const capital = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
+  const srcDescription = capital(
+    srcText.length === 1 ? `${srcText[0]}.` : `${srcText.slice(0, -1).join("; ")}; or ${srcText[srcText.length - 1]}.`,
+  );
+  const settling = [
+    ...(lentKinds.includes("Effect") ? ["an Effect"] : []),
+    ...(lentKinds.includes("Machine") ? ["a Machine"] : []),
+  ];
+  const inputText = [
+    ...(lentKinds.includes("Agent") || mints ? ["An Agent takes `{ prompt }`"] : []),
+    ...(settling.length ? [`${settling.join(" or ")} takes its own input`] : []),
+    ...(narrow?.fail ? ["`fail` takes `{ reason }`"] : []),
+  ];
+  // Only an Effect or a Machine settles: a narrowed grammar shows `onDone` only under a body that
+  // lends one. The broad grammar takes an `onDone` on every invoke, and the door says whether it can
+  // run (an Agent's Turn never settles).
+  const settles = narrow === undefined || narrow.settles;
+  const transitionsOnDone = transitions
+    .optional()
+    .describe("For an Effect or a Machine that settles. Never for an Agent: its Turn ends by a pick, handled in `on`.");
   const invoke = z
     .strictObject({
-      // A narrowed grammar names `fail` only where the body lends it: a model reads only what it can use.
-      src: src.describe(
-        narrow && !narrow.fail
-          ? "A lent Agent, Effect or Machine by its name; the kit's `gate` (waits for an outside answer: a human, a " +
-              "webhook) where the body lends it; or a key of this Chart's `agents`."
-          : "A lent Agent, Effect or Machine by its name; the kit's `gate` (waits for an outside answer: a human, a " +
-              "webhook) or `fail` (ends the run as a Failure, with `input: { reason }`) where the body lends it; or a " +
-              "key of this Chart's `agents`.",
-      ),
+      src: src.describe(srcDescription),
       id: name("invoke id").optional(),
-      input: template.optional().describe("An Agent takes `{ prompt }`; an Effect or a Machine takes its own input."),
-      onDone: transitions
+      input: template
         .optional()
-        .describe(
-          "For an Effect or a Machine that settles. Never for an Agent: its Turn ends by a pick, handled in `on`.",
-        ),
+        .describe(inputText.length ? `${capital(inputText.join("; "))}.` : "The invoked actor's input."),
+      ...(settles ? { onDone: transitionsOnDone } : {}),
       onError: transitions.optional(),
     })
     .meta({ id: `${ID_PREFIX}ChartInvoke` });
 
+  // Built only for a narrowed grammar: the broad one is built when this module loads.
+  const msKey = () =>
+    z
+      .string()
+      .regex(/^(0|[1-9][0-9]{0,9})$/)
+      .describe(`an integer of ms, at most ${MAX_TIMER_MS} (a longer timer fires at once) and the wall clock`);
   const delayKey = narrow
-    ? z.union([
-        enumOf(narrow.delays),
-        z
-          .string()
-          .regex(/^(0|[1-9][0-9]{0,9})$/)
-          .describe(`an integer of ms, at most ${MAX_TIMER_MS} (a longer timer fires at once) and the wall clock`),
-      ])
+    ? narrow.delays.length
+      ? z.union([enumOf(narrow.delays), msKey()])
+      : msKey()
     : z
         .string()
         .regex(/^(?:[A-Za-z_][A-Za-z0-9_-]*|0|[1-9][0-9]*)$/, "a delay is a lent delay name or an integer of ms");
 
-  const state: z.ZodType<ChartState> = z
-    .strictObject({
+  // A state has no `output`: the Chart's own, at its root, is what a Chart outputs. A state
+  // `output` is a measured lure, so zod passes it on and the door says where `output` goes.
+  const state: z.ZodType<ChartState> = passingObject(
+    {
       type: z.enum(["atomic", "compound", "parallel", "final", "history"]).optional(),
       initial: z.string().optional(),
       get states() {
@@ -504,18 +652,15 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
       after: z.record(delayKey, transitions).optional(),
       entry: z.array(action).optional(),
       exit: z.array(action).optional(),
-      output: template.optional(),
-      meta: z.json().optional(),
+      meta: plain.optional(),
       tags: z.array(z.string()).optional(),
       description: z.string().optional(),
-    })
-    .meta({
-      id: `${ID_PREFIX}ChartState`,
-      description: "A state. One that runs an Agent handles, in `on`, the pick that ends its Turn.",
-      // The one shape every Agent state must have to run, with a real lent name, and nothing of
-      // the path: not how many states, not their order, not the prompts (ADR-0070, measured).
-      ...(fragment ? { examples: [fragment.state] } : {}),
-    }) as never;
+    },
+    { output: template },
+  ).meta({
+    id: `${ID_PREFIX}ChartState`,
+    description: "A state. One that runs an Agent handles, in `on`, the pick that ends its Turn.",
+  }) as never;
 
   const event = z.strictObject({
     description: z.string().optional(),
@@ -527,12 +672,15 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
       ),
     audience: z.enum(["agent", "external", "any"]).optional(),
   });
+  const workspaceAccess = narrow === undefined || narrow.workspace.length > 0;
   const agentDef = z.strictObject({
     model: narrow ? enumOf(narrow.models) : z.string().min(1),
     instructions: z.string(),
     description: z.string().optional(),
     thinkingLevel: z.enum(THINKING as [ThinkingLevel, ...ThinkingLevel[]]).optional(),
-    workspace: (narrow ? enumOf(narrow.workspace) : z.enum(["write", "read", "none"])).optional(),
+    ...(workspaceAccess
+      ? { workspace: (narrow ? enumOf(narrow.workspace) : z.enum(["write", "read", "none"])).optional() }
+      : {}),
   });
 
   return z
@@ -543,76 +691,66 @@ function grammar(narrow?: Narrow): z.ZodType<ChartText> {
       events: z
         .record(name("event name"), event)
         .optional()
-        .meta({
-          description: "Every pick an Agent of this Chart may make, by name; a state handles it in `on`.",
-          ...(fragment ? { examples: [fragment.events] } : {}),
-        }),
-      // A body that allows no model mints nothing, so its grammar has no `agents` at all: a planner
-      // reads a field it cannot fill as one to fill (measured: eight of ten first Charts minted).
-      ...(narrow !== undefined && narrow.models.length === 0
-        ? {}
-        : {
+        .describe("Every pick an Agent of this Chart may make, by name; a state handles it in `on`."),
+      // A body that allows no model mints nothing, so its grammar has no `agents` at all: a field
+      // that no Chart can fill is not shown (the door refuses `agents` there with its own line).
+      ...(mints
+        ? {
             agents: z
               .record(name("slot key"), agentDef)
               .optional()
               .describe("The Agents this Chart mints. A lent Agent is not listed here: it is invoked by its name."),
-          }),
+          }
+        : {}),
       initial: z.string(),
       states: z.record(name("state key"), state),
-      output: template.optional().describe("Resolved from `context` when the Chart reaches a final state."),
+      output: template
+        .optional()
+        .describe(
+          "The Chart's output, at its root: no state has one. Resolved from `context` when the Chart reaches a final state.",
+        ),
     })
-    .describe(chartBriefing(narrow)) as unknown as z.ZodType<ChartText>;
+    .meta({ description: chartBriefing(narrow) }) as unknown as z.ZodType<ParsedChart>;
 }
+
+/** The broad grammar: the check `admitChart` runs over a Chart's parsed data. */
+const BROAD_GRAMMAR = grammar();
+
+/** A Chart field: a string, the Chart's TOML text, described by the briefing. */
+function chartField(briefing: string): z.ZodType<string> {
+  const schema = z.string().describe(briefing);
+  const def = (schema as unknown as { _zod: { def: object } })._zod.def;
+  chartSchemaDefs.add(def);
+  chartBriefings.set(def, briefing);
+  return schema;
+}
+
+/** The def of every Chart field: {@link chartSchema} and each {@link chartSchemaFor}. */
+const chartSchemaDefs = new WeakSet<object>();
+/** The briefing of every Chart field, by def: the text the surface marks a Chart pick with. */
+const chartBriefings = new WeakMap<object, string>();
 
 // A door field or a pick param that IS this schema is a Chart field: `isChartSchema` tells, and
 // jr2 reads a Chart wrapper's one-shot door off it (ADR-0070).
 /**
- * The Chart grammar, as a zod schema. Make a field of the run input of a Chart wrapper this schema,
- * as in `z.object({ topic: z.string(), chart: chartSchema })`. Then a run input can carry a Chart,
- * and the wrapper can keep Charts under names: Chart files in `workflows/<wrapper>/`, and runtime
- * Charts. For the pick of a planner, use `chartSchemaFor`, which knows the names that the Open body
- * lends.
+ * A Chart field, as a zod schema: a string that holds a Chart's TOML text. Make a field of the run
+ * input of a Chart wrapper this schema, as in `z.object({ topic: z.string(), chart: chartSchema })`.
+ * Then a run input can carry a Chart, and the wrapper can keep Charts under names: Chart files in
+ * `workflows/<wrapper>/`, and runtime Charts. The schema takes each string; the door checks the
+ * text when the Chart binds. For the pick of a planner, use `chartSchemaFor`, whose description
+ * names what the Open body lends.
  *
  * @see docs/guides/run-a-chart-by-name.md
  * @see docs/concepts/charts.md
  */
-export const chartSchema: z.ZodType<ChartText> = guarded(grammar());
+export const chartSchema: z.ZodType<string> = chartField(CHART_BRIEFING);
 
-/** The defs of every Chart grammar: {@link chartSchema} and each {@link chartSchemaFor}. */
-const chartSchemaDefs = new WeakSet<object>([(chartSchema as unknown as { _zod: { def: object } })._zod.def]);
-/** The briefing of every Chart grammar, by def: the text the surface marks a Chart pick with. */
-const chartBriefings = new WeakMap<object, string>([
-  [(chartSchema as unknown as { _zod: { def: object } })._zod.def, CHART_BRIEFING],
-]);
-
-/** A grammar behind the raw-JSON check, which runs before zod's own walk. */
-function guarded(inner: z.ZodType<ChartText>, narrow?: Narrow): z.ZodType<ChartText> {
-  return z.preprocess((value, ctx) => {
-    // Before zod's own walk, which recurses: a text too deep for it is a report line, never a throw.
-    for (const fault of jsonFaults(value)) {
-      ctx.addIssue({ code: "custom", path: fault.path, message: fault.message, input: value });
-    }
-    // The grammar has no `agents` under a body that mints nothing: the line says why, where the
-    // strict object would say "unrecognized key".
-    if (narrow?.models.length === 0 && typeof value === "object" && value !== null && "agents" in value) {
-      const lent = narrow.lentAgents.length ? narrow.lentAgents.join(", ") : "none";
-      ctx.addIssue({
-        code: "custom",
-        path: ["agents"],
-        message: `this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: ${lent}`,
-        input: value,
-      });
-    }
-    return value;
-  }, inner) as unknown as z.ZodType<ChartText>;
-}
-
-/** Is this schema a Chart grammar, under `.optional()`, `.nullable()`, `.default()` or a description? */
+/** Is this schema a Chart field, under `.optional()`, `.nullable()`, `.default()` or a description? */
 export function isChartSchema(schema: unknown): boolean {
   return chartBriefingOf(schema) !== undefined;
 }
 
-/** The Chart briefing of a Chart field's grammar, or undefined for a schema that is no Chart grammar. */
+/** The Chart briefing of a Chart field's schema, or undefined for a schema that is no Chart field. */
 export function chartBriefingOf(schema: unknown): string | undefined {
   let s = schema as { _zod?: { def?: { innerType?: unknown } } } | undefined;
   for (let i = 0; i < 8 && s?._zod?.def; i++) {
@@ -622,19 +760,20 @@ export function chartBriefingOf(schema: unknown): string | undefined {
   return undefined;
 }
 
-const narrowedSchemas = new WeakMap<OpenBodyDeclaration, z.ZodType<ChartText>>();
+const narrowedSchemas = new WeakMap<OpenBodyDeclaration, z.ZodType<string>>();
 
 // Either way it is a Chart field (`isChartSchema`), and the door still admits the Chart against
 // the lent set the body has at its start. One schema per declaration (ADR-0070).
 /**
- * The Chart grammar for one Open body, as a zod schema. The names that the Open body lends, and the
- * models and the Workspace accesses that it allows, are the only values that the schema takes.
- * Make it the parameter of the pick of a planner. The model then gets the grammar as the
- * parameters of its tool, and the Briefing tells it how a Chart runs. The door still checks each
- * Chart before it runs.
+ * A Chart field for one Open body, as a zod schema: a string that holds a Chart's TOML text. Its
+ * description is the Chart briefing for that body, which names the Agents that the body lends.
+ * Make it the parameter of the pick of a planner. The model then gets a string parameter, and the
+ * Briefing tells it how to write a Chart and how a Chart runs. Each Chart that the model sends
+ * gets to the door, which checks it before it runs; a refusal is the answer to the pick, one line
+ * for each fault.
  *
  * @param decl - The declaration of the Open body that the Chart binds.
- * @returns The schema of a Chart for that Open body.
+ * @returns The schema of a Chart field for that Open body.
  *
  * @example
  * ```ts
@@ -657,13 +796,10 @@ const narrowedSchemas = new WeakMap<OpenBodyDeclaration, z.ZodType<ChartText>>()
  * @see docs/guides/let-an-agent-write-a-chart.md
  * @see docs/concepts/charts.md
  */
-export function chartSchemaFor(decl: OpenBodyDeclaration): z.ZodType<ChartText> {
+export function chartSchemaFor(decl: OpenBodyDeclaration): z.ZodType<string> {
   const hit = narrowedSchemas.get(decl);
   if (hit) return hit;
-  const narrow = narrowOf(decl);
-  const schema = guarded(grammar(narrow), narrow);
-  chartSchemaDefs.add((schema as unknown as { _zod: { def: object } })._zod.def);
-  chartBriefings.set((schema as unknown as { _zod: { def: object } })._zod.def, chartBriefing(narrow));
+  const schema = chartField(chartBriefing(narrowOf(decl)));
   narrowedSchemas.set(decl, schema);
   return schema;
 }
@@ -685,9 +821,10 @@ function lendsOf(decl: OpenBodyDeclaration) {
 
 /**
  * The Chart grammar as JSON Schema, narrowed to one Open body (ADR-0070): `GET
- * /workflows/<wrapper>/chart-schema`. The lent `src` names, guard, action and delay names, and the
- * allowed models and Workspace accesses are `enum`s, so an editor completes them and a planner's
- * pick is constrained when the model writes it.
+ * /workflows/<wrapper>/chart-schema`. It is the schema of a Chart's parsed data, which an editor
+ * that checks a TOML file against a JSON Schema can read. The lent `src` names, guard, action and
+ * delay names, and the allowed models and Workspace accesses are `enum`s, so an editor completes
+ * them. Its root description is the Chart briefing.
  */
 export function narrowedChartSchema(decl: OpenBodyDeclaration): Record<string, unknown> {
   return z.toJSONSchema(grammar(narrowOf(decl)), { unrepresentable: "any" }) as Record<string, unknown>;
@@ -707,6 +844,8 @@ function narrowOf(decl: OpenBodyDeclaration): Narrow {
     ],
     lentAgents: l.agents,
     lendsEffects: l.effects.length > 0,
+    lendsMachines: l.machines.length > 0,
+    settles: l.effects.length > 0 || l.machines.length > 0,
     gate: l.gate,
     fail: l.fail,
     guards: l.guards,
@@ -745,15 +884,28 @@ export function canonicalJson(value: unknown): string {
   return walk(value);
 }
 
-/** A Chart's identity (ADR-0070, D-B): sha256 of its canonical JSON, 12 hex. Key order does not count. */
-export function chartHash(text: ChartText): string {
-  return chartDigest(text).slice(0, 12);
+/**
+ * A Chart's identity (ADR-0070, D-B): sha256 of the canonical JSON of its parsed data, 12 hex. So
+ * key order, layout and comments in the text do not count.
+ */
+export function chartHash(chart: ParsedChart): string {
+  return chartDigest(chart).slice(0, 12);
 }
 
 /** The full sha256 of a Chart's canonical JSON, 64 hex: a key no one can collide by search, as
  * the compile memo needs. {@link chartHash} is its first 12 hex, for display and the stamp. */
-export function chartDigest(text: ChartText): string {
-  return createHash("sha256").update(canonicalJson(text)).digest("hex");
+export function chartDigest(chart: ParsedChart): string {
+  return createHash("sha256").update(canonicalJson(chart)).digest("hex");
+}
+
+/** The media type of a Chart's text, which the door schema states on each Chart field (`contentMediaType`). */
+export const CHART_MEDIA_TYPE = "application/toml";
+
+/** The hash of a Chart's text: {@link chartHash} of its parsed data. Throws {@link ChartRefusal}
+ * when the text is not a TOML document of plain data, or is larger than the most that an Open body
+ * may allow ({@link MAX_CHART_SIZE}): no text is parsed with no bound. */
+export function chartTextHash(text: unknown): string {
+  return chartHash(parseChart(text, MAX_CHART_SIZE, "the most that an Open body may allow is") as ParsedChart);
 }
 
 // --- References -----------------------------------------------------------------------------------
@@ -854,13 +1006,16 @@ export class ChartRefusal extends Error {
   }
 }
 
-/** A Chart the door admitted: its text and hash, its minted events and Agents, its size. */
+/** A Chart the door admitted: its text, its parsed data and hash, its minted events and Agents, its size. */
 export type AdmittedChart = {
-  text: ChartText;
+  /** The Chart's TOML text, as given: its layout and comments stay. */
+  text: string;
+  /** The text's parsed data, which the grammar and the door admitted. */
+  chart: ParsedChart;
   hash: string;
   events: EventDef[];
   agents: Record<string, AgentDefinition>;
-  /** The bytes of the text's canonical JSON. */
+  /** The bytes of the text, in UTF-8. */
   size: number;
   /** The invoke ids of the Chart's Gates (ADR-0011), as `jr2Setup` names them: the names that the
    * `answer` scope can name them by (ADR-0078). */
@@ -952,7 +1107,7 @@ function issueLines(
     }
     if (issue.code === "unrecognized_keys") {
       for (const key of issue.keys) {
-        out.push({ path: [...path, key], code: issue.code, message: "this key is not in the Chart grammar here" });
+        out.push({ path: [...path, key], code: issue.code, message: NOT_IN_GRAMMAR });
       }
       continue;
     }
@@ -998,9 +1153,102 @@ const listAt = <T>(v: T | T[] | undefined, path: string): Array<[T, string]> =>
   v === undefined ? [] : Array.isArray(v) ? v.map((x, i) => [x, `${path}.${i}`]) : [[v, path]];
 const names = (xs: readonly string[]): string => (xs.length ? xs.join(", ") : "none");
 
+/** The longest part of a source line that a parse error's line shows. */
+const SOURCE_LINE_MAX = 120;
+
+/** A control character, or a line or paragraph separator: a space in the excerpt of a source line. */
+const CONTROL = /[\x00-\x1f\x7f\u2028\u2029]/g;
+
 /**
- * Admit a Chart against an Open body's declaration and the lent set it has now (ADR-0070). Returns
- * the admitted Chart, or throws {@link ChartRefusal} with every fault, rule by rule.
+ * A parse error's one line: its line, its column, the parser's message and the source line. The
+ * source line is found as `smol-toml` counts lines (a line ends at each `\n`); each control
+ * character in it is a space, so the report stays one line, and it is cut by code points, so the
+ * cut never splits a surrogate pair.
+ */
+function parseErrorLine(text: string, err: unknown): string {
+  const e = err as { line?: unknown; column?: unknown; message?: unknown };
+  const first = (String(e.message ?? err).split("\n")[0] ?? "").replace(/^Invalid TOML document: /, "");
+  if (typeof e.line !== "number" || typeof e.column !== "number") return `(chart): the text is not TOML: ${first}`;
+  const line = (text.split("\n")[e.line - 1] ?? "").replace(CONTROL, " ").trim();
+  const source = Array.from(line).slice(0, SOURCE_LINE_MAX).join("");
+  return `(chart): the text is not TOML, line ${e.line} column ${e.column}: ${first}${source ? `: ${source}` : ""}`;
+}
+
+/** The kind of a value that is not a string, as the first refusal line names it. */
+function valueKind(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "a list";
+  const t = typeof value;
+  return t === "object" ? "an object" : t === "undefined" ? "nothing" : `a ${t}`;
+}
+
+/**
+ * The values TOML has and a Chart does not: a TOML date or time (`smol-toml` gives a `Date`), and
+ * `inf` or `nan`. One walk with an explicit stack, so no text can overflow it; at most a few lines.
+ */
+function tomlValueFaults(value: unknown): string[] {
+  const out: string[] = [];
+  const stack: Array<{ v: unknown; path: PropertyKey[] }> = [{ v: value, path: [] }];
+  while (stack.length && out.length < 8) {
+    const { v, path } = stack.pop()!;
+    if (v instanceof Date) {
+      out.push(`${pathText(path)}: a TOML date is not a Chart value; write it as a string, in quotes`);
+      continue;
+    }
+    if (typeof v === "number" && !Number.isFinite(v)) {
+      const toml = Number.isNaN(v) ? "nan" : v > 0 ? "inf" : "-inf";
+      out.push(`${pathText(path)}: ${toml} is not a Chart value; a Chart number is finite (not inf or nan)`);
+      continue;
+    }
+    if (typeof v !== "object" || v === null || path.length >= MAX_JSON_DEPTH) continue;
+    if (Array.isArray(v)) v.forEach((x, i) => stack.push({ v: x, path: [...path, i] }));
+    else for (const [k, x] of Object.entries(v)) stack.push({ v: x, path: [...path, k] });
+  }
+  return out;
+}
+
+/** Plain data with the prototype of a plain object: `smol-toml` gives tables with none. The
+ * nesting is bounded by {@link jsonFaults} first, so the recursion is too. */
+function plainCopy(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(plainCopy);
+  if (typeof value !== "object" || value === null) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = plainCopy(v);
+  return out;
+}
+
+/**
+ * Read a Chart's text as data (ADR-0070), step 1 of the door: a string, at most `maxBytes` of
+ * UTF-8 (checked before the parse), a TOML document, and only values that JSON has, nested at most
+ * {@link MAX_JSON_DEPTH} deep with no key that reaches the prototype. An integer that a JavaScript
+ * number cannot hold is a parse error of `smol-toml`. Throws {@link ChartRefusal}. TOML has no
+ * `null`, so the data holds none.
+ */
+function parseChart(text: unknown, maxBytes: number, ceiling = "this Open body's ceiling is"): unknown {
+  if (typeof text !== "string") {
+    throw new ChartRefusal([`(chart): a Chart is a TOML document, given as a string; got ${valueKind(text)}`]);
+  }
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > maxBytes) {
+    throw new ChartRefusal([`(chart): the text is ${bytes} bytes; ${ceiling} ${maxBytes}`]);
+  }
+  let data: unknown;
+  try {
+    data = parseToml(text);
+  } catch (err) {
+    throw new ChartRefusal([parseErrorLine(text, err)]);
+  }
+  const values = tomlValueFaults(data);
+  if (values.length) throw new ChartRefusal(values);
+  const shape = jsonFaults(data);
+  if (shape.length) throw new ChartRefusal(shape.map((f) => `${pathText(f.path)}: ${f.message}`));
+  return plainCopy(data);
+}
+
+/**
+ * Admit a Chart against an Open body's declaration and the lent set it has now (ADR-0070). `text`
+ * is the Chart's TOML text; any other value is refused. Returns the admitted Chart, or throws
+ * {@link ChartRefusal} with every fault, rule by rule.
  */
 export function admitChart(
   text: unknown,
@@ -1008,32 +1256,63 @@ export function admitChart(
   lent: LentParts,
   options: AdmitOptions = {},
 ): AdmittedChart {
-  // 1. Size: the JSON's nesting and keys, the canonical JSON, the state count, the state nesting.
-  const shape = jsonFaults(text);
-  if (shape.length) throw new ChartRefusal(shape.map((f) => `${pathText(f.path)}: ${f.message}`));
-  let canonical: string;
-  try {
-    canonical = canonicalJson(text);
-  } catch (err) {
-    throw new ChartRefusal([`(chart): the text is not JSON: ${(err as Error).message}`]);
-  }
-  const size = Buffer.byteLength(canonical, "utf8");
+  // 1. The text: a string, its size, the parse, its values; then the state count and nesting.
+  const data = parseChart(text, decl.ceilings.size);
+  const size = Buffer.byteLength(text as string, "utf8");
   const sized: string[] = [];
-  if (size > decl.ceilings.size) {
-    sized.push(`(chart): the text is ${size} bytes; this Open body's ceiling is ${decl.ceilings.size}`);
-  }
-  const { states: stateCount, depth } = measure(text);
+  const { states: stateCount, depth } = measure(data);
   if (stateCount > MAX_STATES) sized.push(`states: the Chart has ${stateCount} states; at most ${MAX_STATES}`);
   if (depth > MAX_NESTING) sized.push(`states: the Chart nests states ${depth} deep; at most ${MAX_NESTING}`);
   if (sized.length) throw new ChartRefusal(sized);
 
-  // 2. Grammar.
-  const parsed = chartSchema.safeParse(text);
-  if (!parsed.success) {
-    throw new ChartRefusal(issueLines(parsed.error.issues).map((l) => `${pathText(l.path)}: ${l.message}`));
+  // 2. Grammar. Under a body that allows no model, `agents` is one line of its own, and the grammar
+  // does not read it: a planner removes the table, so a line about one of its entries misleads.
+  const root = data as Record<string, unknown>;
+  const mintless = decl.allows.models.length === 0 && Object.hasOwn(root, "agents");
+  const agentsLine = mintless ? noModelAgentsLine(lentActorsOf(lendsOf(decl), lent)) : undefined;
+  const { agents, ...rest } = root;
+  const checked = mintless ? rest : data;
+  let parsed: ReturnType<typeof BROAD_GRAMMAR.safeParse>;
+  try {
+    parsed = BROAD_GRAMMAR.safeParse(checked);
+  } catch (err) {
+    // The depth is bounded above, so the stack overflows only where zod spreads a list of issues
+    // into one call: a list or a table with more wrong values than a call takes.
+    if (!(err instanceof RangeError)) throw err;
+    throw new ChartRefusal([...(agentsLine ? [agentsLine] : []), TOO_MANY_FAULTS]);
   }
-  const chart = parsed.data;
-  return new Door(chart, decl, lent, options).admit(size);
+  if (!parsed.success) {
+    const lines = issueLines(parsed.error.issues).map((l) => `${pathText(l.path)}: ${l.message}`);
+    throw new ChartRefusal(agentsLine ? [agentsLine, ...lines] : lines);
+  }
+  // The door reads the names of the Chart's `agents` (a `src` that names one is not a lent name's
+  // fault), never their fields: it refuses the table with `agentsLine` alone.
+  const table = typeof agents === "object" && agents !== null && !Array.isArray(agents);
+  const chart = mintless ? ({ ...parsed.data, ...(table ? { agents } : {}) } as ParsedChart) : parsed.data;
+  return new Door(chart, text as string, decl, lent, options, agentsLine).admit(size);
+}
+
+/** The line of a grammar that overflows the stack: a list or a table with too many wrong values. */
+const TOO_MANY_FAULTS =
+  "(chart): the text has more values that are not in the Chart grammar than one report can name; a list or a table holds too many";
+
+/** The one line for `agents` under a body that allows no model: it names the Agents lent now. */
+function noModelAgentsLine(lentNow: ReadonlyArray<{ name: string; kind: string }>): string {
+  const agents = lentNow.filter((a) => a.kind === "Agent").map((a) => a.name);
+  return `agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: ${names(agents)}`;
+}
+
+/** The lent actors by kind, as the lent set has them now: a declared name with no actor slot is not lent. */
+function lentActorsOf(
+  lends: ReturnType<typeof lendsOf>,
+  lent: LentParts,
+): Array<{ name: string; kind: "Agent" | "Effect" | "Machine" | "Gate slot" }> {
+  const out: Array<{ name: string; kind: "Agent" | "Effect" | "Machine" | "Gate slot" }> = [];
+  for (const name of lends.agents) if (name in lent.actors) out.push({ name, kind: "Agent" });
+  for (const name of lends.effects) if (name in lent.actors) out.push({ name, kind: "Effect" });
+  for (const name of lends.machines) if (name in lent.actors) out.push({ name, kind: "Machine" });
+  for (const name of lends.gates) if (name in lent.actors) out.push({ name, kind: "Gate slot" });
+  return out;
 }
 
 /** What an Effect's input takes, for a line of the door. */
@@ -1083,13 +1362,25 @@ class Door {
   /** The Gates' invoke ids, which the party check finds. */
   private readonly gateIds = new Set<string>();
 
-  private readonly chart: ChartText;
+  private readonly chart: ParsedChart;
+  private readonly text: string;
   private readonly decl: OpenBodyDeclaration;
   private readonly lent: LentParts;
   private readonly options: AdmitOptions;
+  /** The line for `agents` under a body that allows no model, when the Chart has `agents`. */
+  private readonly agentsLine: string | undefined;
 
-  constructor(chart: ChartText, decl: OpenBodyDeclaration, lent: LentParts, options: AdmitOptions) {
+  constructor(
+    chart: ParsedChart,
+    text: string,
+    decl: OpenBodyDeclaration,
+    lent: LentParts,
+    options: AdmitOptions,
+    agentsLine?: string,
+  ) {
     this.chart = chart;
+    this.agentsLine = agentsLine;
+    this.text = text;
     this.decl = decl;
     this.lent = lent;
     this.options = options;
@@ -1145,7 +1436,8 @@ class Door {
     const agents: Record<string, AgentDefinition> = {};
     for (const [slot, a] of Object.entries(this.chart.agents ?? {})) agents[slot] = { ...a };
     const admitted: AdmittedChart = {
-      text: this.chart,
+      text: this.text,
+      chart: this.chart,
       hash: chartHash(this.chart),
       events,
       agents,
@@ -1178,12 +1470,7 @@ class Door {
 
   /** The lent actors by kind, as the lent set has them now. */
   private lentActors(): Array<{ name: string; kind: "Agent" | "Effect" | "Machine" | "Gate slot" }> {
-    const out: Array<{ name: string; kind: "Agent" | "Effect" | "Machine" | "Gate slot" }> = [];
-    for (const name of this.lends.agents) if (name in this.lent.actors) out.push({ name, kind: "Agent" });
-    for (const name of this.lends.effects) if (name in this.lent.actors) out.push({ name, kind: "Effect" });
-    for (const name of this.lends.machines) if (name in this.lent.actors) out.push({ name, kind: "Machine" });
-    for (const name of this.lends.gates) if (name in this.lent.actors) out.push({ name, kind: "Gate slot" });
-    return out;
+    return lentActorsOf(this.lends, this.lent);
   }
 
   private lentText(): string {
@@ -1417,6 +1704,12 @@ class Door {
   // --- rule 5: minted Agents ------------------------------------------------------------------------
 
   private checkAgents(): void {
+    // A body that allows no model: a Chart under it mints no Agent, so `agents` is one line, which
+    // names the Agents the Chart can run (ADR-0070).
+    if (this.agentsLine !== undefined) {
+      this.fail(5, this.agentsLine);
+      return;
+    }
     const lentNames = new Set([
       ...this.lends.agents,
       ...this.lends.effects,
@@ -1467,25 +1760,18 @@ class Door {
     if ((node.kind === "atomic" || node.kind === "final" || node.kind === "history") && kids.length) {
       this.fail(6, `${path}.states: a ${node.kind} state has no child states`);
     }
+    // The grammar passes a state `output` on (a measured lure), so that this line comes in one
+    // report with every other fault: a Chart has no state `onDone` to read a state's output.
+    if (Object.hasOwn(s, "output")) {
+      this.fail(
+        6,
+        `${path}.output: a state has no \`output\`; write the Chart's \`output\` at its root, beside \`states\`: it is resolved from \`context\` when the Chart reaches a final state`,
+      );
+    }
     if (node.kind === "final") {
       for (const key of ["on", "invoke", "always", "after"] as const) {
         if (s[key] !== undefined) this.fail(6, `${path}.${key}: a final state has no \`${key}\``);
       }
-      // A final state's output is read only as the Chart's own output: a Chart has no state
-      // `onDone`, and the Chart's `output`, when it has one, is what the Chart outputs.
-      if (s.output !== undefined && node.parent !== this.root) {
-        this.fail(
-          6,
-          `${path}.output: only a final state directly under the Chart's \`states\` has an output that is read; a Chart has no state \`onDone\``,
-        );
-      } else if (s.output !== undefined && this.chart.output !== undefined) {
-        this.fail(
-          6,
-          `${path}.output: the Chart has its own \`output\`, which is what it outputs; this one is never read: keep one of the two`,
-        );
-      }
-    } else if (s.output !== undefined) {
-      this.fail(6, `${path}.output: only a final state has an \`output\``);
     }
     if (s.history !== undefined && node.kind !== "history")
       this.fail(6, `${path}.history: only a history state has \`history\``);
@@ -1692,8 +1978,6 @@ class Door {
       this.checkDelay(key, path);
       this.checkTransitions(ts, path, node, none("an `after` transition handles no event"), false);
     }
-    if (s.output !== undefined)
-      this.checkOutput(s.output, `${doc}.output`, none("a final state's output is resolved on entering it"));
   }
 
   private checkOutput(value: ChartValue | undefined, path: string, scope: EventScope): void {

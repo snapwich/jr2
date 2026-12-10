@@ -1,10 +1,10 @@
 // What the @model tier keeps of every trial (ADR-0066). Pure, apart from the step files, so a unit
 // test pins each piece without a cluster or a model.
 //
-// A trial's evidence is read from places that do not outlive it: a Sandbox pod is reaped when its
-// run settles (ADR-0012), and the scenario's namespace is deleted at teardown. So the tier keeps,
-// for every trial, pass or not, the Harness container's printed conversation (ADR-0023), the
-// Effector container's log, the Harness history view (ADR-0027), the Machine's final record, and
+// A trial's evidence is read from places that do not outlive it: a Workspace's Custodian pod is
+// reaped when its run settles (ADR-0012), and the scenario's namespace is deleted at teardown. So the
+// tier keeps, for every trial, pass or not, the `harness` container's printed conversation (ADR-0023),
+// the Effector container's log, the Harness history view (ADR-0027), the Machine's final record, and
 // for a push claim the push remote's log, under one folder per trial. Every probe only reads.
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -304,7 +304,7 @@ export type KeptSide = {
 
 /**
  * `trialUsage` over every Harness a trial kept: a Sandbox trial whose Workspace encloses a
- * Menu-only seat keeps its Sandbox pod's Harness and the Instance Harness, where that seat's Turns
+ * Menu-only seat keeps its Workspace's Harness and the Instance Harness, where that seat's Turns
  * run. The same Instance ID can be kept on both sides; each Submission still counts once.
  */
 export function trialUsageAcross(sides: readonly KeptSide[]): Usage | undefined {
@@ -328,7 +328,7 @@ export function menuOnlyAgents(agentsSource: string): Set<string> {
 /**
  * Whether a claim workflow's `workspace()` encloses a Menu-only seat: its machine is a
  * `workspace()` and it imports a Menu-only Agent from `_agents.ts`. That seat's Turns run on the
- * Instance Harness (ADR-0031), not in the Sandbox, so the trial keeps both.
+ * Instance Harness (ADR-0031), not on the Workspace's Harness, so the trial keeps both.
  */
 export function enclosesMenuOnlySeat(workflowSource: string, menuOnly: ReadonlySet<string>): boolean {
   if (!/export const machine = workspace\(/.test(workflowSource)) return false;
@@ -353,7 +353,7 @@ export function menuOnlySeatedWorkflows(dir: string): Set<string> {
 
 /**
  * `harness-history.txt`: each Agent's last history view read, and after it every settlement its
- * stream carried that the view does not hold. A Sandbox Harness exits at the reap, so the view
+ * stream carried that the view does not hold. A Workspace's Harness exits at the reap, so the view
  * after a Turn that settled just before it can be too late to read; that Turn's
  * `submission-settled` was read off the stream while it landed. `why` is said when nothing was kept.
  */

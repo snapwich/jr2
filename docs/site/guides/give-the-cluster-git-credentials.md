@@ -106,13 +106,15 @@ Each run of "generate" makes a new key, so your key and its fingerprint are diff
 
 Add the public key to the repository as a deploy key. Then push Enter. At the end, `jr2 up` shows the key again:
 
+<!-- output: not run -->
+
 ```text
 …
 converged — `jr2 run <workflow>` when ready
 git ssh: a deploy key was generated into "github-deploy-key" this converge and nothing has registered it yet:
   ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGeFTbAhIVF4+h0L0T+jix9DjRb6fZJuTO+YB/TLHYyk jr2-git-ssh
   until it is registered, git@github.com:<you>/app.git will not sync (the Orchestrator serves anyway)
-  the cache agent retries on its own — `jr2 status` reports each Repo's last error per node
+  the Repo cache tries again at its next fetch — `jr2 status` prints each Repo's last fetch or git's error
 ```
 
 `jr2 up` asks once for each Secret that does not exist. When the Secret exists, it does not ask again.
@@ -143,7 +145,7 @@ kubectl -n <namespace> create secret generic <name> --from-file=identity=<privat
 ```
 
 With `known_hosts`, the Repo cache accepts only the host keys in that file. With no `known_hosts`, it accepts the host
-key on the first connection, and keeps it while the Repo cache agent runs.
+key on the first connection, and keeps it while the Repo cache runs.
 
 ## Narrow the match
 
@@ -194,9 +196,9 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
 - `jr2 up` refuses a key that has a passphrase:
   `refusing the key from <where>: it is passphrase-protected. The in-cluster clone runs unattended and cannot answer a passphrase, and jr2 will not store a decrypted copy — use an unencrypted key, or let jr2 generate a deploy key`.
 - When a [Workflow](../reference/glossary.md#workflow) pushes, `jr2 up` checks each push and signing Secret. It warns
-  when a Secret does not exist, or when it does not hold a key that it needs, such as `known_hosts`. The Orchestrator
-  then refuses a push under that entry until the Secret holds the key and you run `jr2 up` again:
-  `warning: git.credentials "<match>": <why> — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)`.
+  when a Secret does not exist, or when it does not hold a key that it needs, such as `known_hosts`. The Effector of the
+  Workspace's Custodian then refuses a push under that entry until the Secret holds the key and you run `jr2 up` again:
+  `warning: git.credentials "<match>": <why> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)`.
   `<why>` is `the Secret "<name>" does not exist in namespace <namespace>` or `the Secret "<name>" holds no key <key>`.
 - `jr2 up` warns about an ssh url whose entry names no `sshKey`:
   `<url> is an ssh url and no git.credentials entry names a key for it — its cache clone will fail unless the host allows anonymous ssh`.
@@ -205,9 +207,9 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
   For a Workspace inside a different Machine, `Workspace of workflow "<workflow>"` continues with its route, such as
   ` → "<state>"`.
 - An attach whose base has a large file that the Repo cache cannot get fails. The run faults, and the Sandbox stays, so
-  that you can look inside it. `<files>` is `the large file` or `<n> large files`, and `<list>` has the form that
+  that you can look inside it. `<commit>` is the commit of `<base>`. `<why>`, `<files>` and `<list>` have the forms that
   [Cut a Worktree](cut-a-worktree.md#rules) gives:
-  `Sandbox "<name>": the attach failed (500): the attach of slot "<slot>" failed at get the base's large files: the node cache cannot get <files> of <base>: <list>`.
+  `Sandbox "<name>": the attach failed (500): the attach of slot "<slot>" failed at get the base's large files of <base>: the cache cannot get (<why>) <files> of <commit>: <list>`.
 
 ## Read next
 
@@ -217,6 +219,6 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
 - [Push and sign a branch](push-and-sign-a-branch.md): the `push` Effect.
 - [`git.credentials`](../reference/config.md#git-credentials) in the `jr2.config.ts` Reference, and
   [`jr2 up`](../reference/cli.md#up) in the CLI Reference.
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): the entries, and
-  the match.
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): the entries,
+  and the match.
 - [ADR-0047](../reference/decisions/0047-the-git-ssh-key-source-is-the-users-choice.md): the choice of the ssh key.

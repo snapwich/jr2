@@ -1,11 +1,11 @@
 // The sync's client (ADR-0067): after a push whose published commit is not the Agent's own, the
-// Orchestrator asks the Workspace's Harness to move the Agent's branch to it (`POST /sync`), carrying the bundle the Sandbox
-// Effector wrote. The bundle travels through here, never through a shared volume: the Worktree is
+// Orchestrator asks the Workspace's Harness to move the Agent's branch to it (`POST /sync`), carrying the bundle that the
+// Workspace's Effector wrote. The bundle travels through here, never through a shared volume: the Worktree is
 // read-only on the credentialed side, and nothing the Effector writes is a channel into the Agent's
 // container but this one call, which moves one ref. The Harness's answer is a report the next push
 // never trusts.
 
-import { routedFetch } from "./custodian-client.ts";
+import { harnessTransport, harnessWireOf, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
 import type { SyncAnswer, SyncRequest } from "./wire.ts";
 
 /** The Harness's sync, as a push drives it. It never throws: a Harness that cannot be reached, or
@@ -13,30 +13,22 @@ import type { SyncAnswer, SyncRequest } from "./wire.ts";
 export interface SyncPort {
   sync(req: SyncRequest, signal: AbortSignal): Promise<SyncAnswer>;
 }
-export type SyncPortFactory = (endpoint: string, bearer?: string) => SyncPort;
+export type SyncPortFactory = (endpoint: string, pinned?: HarnessPinned) => SyncPort;
 
 /** How long a sync may take before it answers `not-synced`: its git steps are bounded at 120 s each. */
 const SYNC_TIMEOUT_MS = 5 * 60_000;
 
-export function createSyncPort(options: {
-  baseUrl: string;
-  /** The Workspace's Harness bearer (ADR-0058). */
-  token?: string;
-  /** Injectable for socket-free tests. Default: `routedFetch` (through the Custodian to a slot
-   * address, ADR-0084). */
-  fetch?: typeof fetch;
-}): SyncPort {
-  const fetchImpl = options.fetch ?? routedFetch;
+export function createSyncPort(options: { baseUrl: string } & HarnessWire): SyncPort {
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the plain path on the global `fetch`.
+  const wire = harnessTransport(options.baseUrl, options, (input, init) => fetch(input, init));
+  const fetchImpl = wire.fetch;
   return {
     sync: async (req, signal) => {
-      const url = new URL("/sync", options.baseUrl).toString();
+      const url = new URL("/sync", wire.baseUrl).toString();
       try {
         const res = await fetchImpl(url, {
           method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-          },
+          headers: { "content-type": "application/json" },
           body: JSON.stringify(req),
           // Bounded: a Harness that never answers is a sync that did not finish, never a push held open.
           signal: AbortSignal.any([signal, AbortSignal.timeout(SYNC_TIMEOUT_MS)]),
@@ -51,6 +43,6 @@ export function createSyncPort(options: {
   };
 }
 
-/** The real factory: the Workspace's Harness, with its bearer. */
-export const harnessSyncPort: SyncPortFactory = (endpoint, bearer) =>
-  createSyncPort({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) });
+/** The real factory: the Workspace's Harness, on its mutual TLS or on the plain path (ADR-0058). */
+export const harnessSyncPort: SyncPortFactory = (endpoint, pinned) =>
+  createSyncPort({ baseUrl: endpoint, ...harnessWireOf(pinned) });

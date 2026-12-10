@@ -2,6 +2,9 @@
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: jr2
+# kind's own CNI does not enforce a NetworkPolicy from the first packet of a pod. You install Cilium in its place.
+networking:
+  disableDefaultCNI: true
 nodes:
   - role: control-plane
     # The VM of each Sandbox keeps its memory in /dev/shm. The node's own /dev/shm is too small.

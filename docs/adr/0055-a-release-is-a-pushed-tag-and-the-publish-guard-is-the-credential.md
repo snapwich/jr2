@@ -33,14 +33,14 @@ version, images, gate, trigger.
   tag disagrees with any manifest, and then asks every other refusal of the publish
   (`scripts/publish.sh --stage --check`: the tree, the ref, the strict docs build, no output block not yet run). These
   take seconds, so a tag that cannot publish starts no tier. Then the full gate, as parallel jobs that each need that
-  first one — unit, harness conformance, the default e2e profile, the docs site build and the Custodian suite in one
-  job; `@kind` as eight shards of one worker, each on a kind cluster its own runner creates (the operator's own e2e job
-  already works this way); and `@dist` on one more — so the installed path is proven on the tree that publishes, not on
-  a maintainer's box the day before. The tiers are jobs and not steps of one job because one runner ran them in series:
-  v0.5.0's job spent 37 minutes in `@kind` alone, two workers being the most a 4-vCPU runner held, and then failed at a
-  refusal of the publish that takes a second. Only when every tier job passes does the one job that holds the rights
-  run: `scripts/kit-push.sh ghcr.io/snapwich` (multi-arch, `GITHUB_TOKEN` with `packages: write`), and **only then**
-  npm: each public package is packed with pnpm, which rewrites `workspace:*` to the exact version, and **staged** with
+  first one — unit, harness conformance, the default e2e profile and the docs site build in one job; `@kind` as eight
+  shards of one worker, each on a kind cluster its own runner creates (the operator's own e2e job already works this
+  way); and `@dist` on one more — so the installed path is proven on the tree that publishes, not on a maintainer's box
+  the day before. The tiers are jobs and not steps of one job because one runner ran them in series: v0.5.0's job spent
+  37 minutes in `@kind` alone, two workers being the most a 4-vCPU runner held, and then failed at a refusal of the
+  publish that takes a second. Only when every tier job passes does the one job that holds the rights run:
+  `scripts/kit-push.sh ghcr.io/snapwich` (multi-arch, `GITHUB_TOKEN` with `packages: write`), and **only then** npm:
+  each public package is packed with pnpm, which rewrites `workspace:*` to the exact version, and **staged** with
   `npm stage publish`, the client that speaks trusted publishing — in pnpm's topological order, dependencies first,
   skipping a version npm already holds live so a re-run converges. The order is the contract: a package whose images are
   not at the home fails at pull on the user's first `jr2 up`
@@ -79,8 +79,8 @@ version, images, gate, trigger.
   tag), and so is the guard: a login alone publishes nothing under write-2FA, so a dev box holds no credential that
   publishes by itself.
 - **`ci.yml` on push and PR is the light gate**: frozen install, typecheck, format check, `pnpm -r test`, the default
-  Cucumber profile — minutes, no docker. The heavy tiers and the Custodian suite run on the tag and by hand
-  (`just e2e-kind`, `just e2e-dist`, `just custodian-test`) when a change touches build, deploy, or dist code.
+  Cucumber profile — minutes, no docker. The heavy tiers run on the tag and by hand (`just e2e-kind`, `just e2e-dist`)
+  when a change touches build, deploy, or dist code.
 - **`@jr2/machines` peers on `@jr2/orchestrator` exactly.** `workspace:*` stays; a Machine is written against one
   orchestrator, and a mismatched pair fails at install with a peer error instead of at run.
 - **`engines.node: ">=24"` on every public package and the root.** Every runtime the kit runs in is Node 24 already

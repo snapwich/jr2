@@ -10,7 +10,6 @@ import {
   askAfter,
   calledIn,
   follow,
-  harnessRestarts,
   isNudge,
   isRestatement,
   menuCalls,
@@ -18,7 +17,8 @@ import {
   modesOf,
   ofRun,
   printedLine,
-  restartedHarnessRunning,
+  restartedRunning,
+  restartsOf,
   saidAfterPrompt,
   saidIn,
   told,
@@ -228,33 +228,36 @@ test("after a Harness restart: what the model said after the re-admission prompt
   assert.equal(saidAfterPrompt("[advisor] [prompt] [t0-a] x", "advisor", "Your previous turn was cut"), undefined);
 });
 
-// A Sandbox's Harness container restarted in place keeps its pod, and the reap when the run settles
-// takes the pod and every log it held: the restarted container's log is followed while it lives.
-const sandboxPod = (restartCount: number, state: Record<string, unknown>) => ({
+// The `harness` container of a Workspace's Custodian pod, restarted in place, keeps its pod, and the
+// reap when the run settles takes the pod and every log it held: the restarted container's log is
+// followed while it lives.
+const custodianPod = (restartCount: number, state: Record<string, unknown>) => ({
   status: {
     containerStatuses: [
-      { name: "repo-sync", restartCount: 9, state: { running: {} } },
+      { name: "proxy", restartCount: 9, state: { running: {} } },
       { name: "harness", restartCount, state },
     ],
   },
 });
 
-test("harnessRestarts reads the Harness container's restart count, and nothing without that container", () => {
-  assert.equal(harnessRestarts(sandboxPod(2, { running: {} })), 2);
-  assert.equal(harnessRestarts({ status: { containerStatuses: [{ name: "repo-sync", restartCount: 1 }] } }), undefined);
-  assert.equal(harnessRestarts({}), undefined);
+test("restartsOf reads the named container's restart count, and nothing without that container", () => {
+  assert.equal(restartsOf(custodianPod(2, { running: {} }), "harness"), 2);
+  assert.equal(restartsOf(custodianPod(2, { running: {} }), "proxy"), 9);
+  assert.equal(restartsOf(custodianPod(2, { running: {} }), "sandbox"), undefined);
+  assert.equal(restartsOf({}, "harness"), undefined);
 });
 
-test("restartedHarnessRunning holds once the Harness container restarted past `before` and runs again", () => {
-  assert.equal(restartedHarnessRunning(sandboxPod(0, { running: {} }), 0), false, "not restarted yet");
+test("restartedRunning holds once the named container restarted past `before` and runs again", () => {
+  assert.equal(restartedRunning(custodianPod(0, { running: {} }), "harness", 0), false, "not restarted yet");
   assert.equal(
-    restartedHarnessRunning(sandboxPod(1, { waiting: { reason: "CrashLoopBackOff" } }), 0),
+    restartedRunning(custodianPod(1, { waiting: { reason: "CrashLoopBackOff" } }), "harness", 0),
     false,
     "restarted, not running",
   );
-  assert.equal(restartedHarnessRunning(sandboxPod(1, { running: {} }), 0), true);
-  assert.equal(restartedHarnessRunning(sandboxPod(3, { running: {} }), 2), true);
-  assert.equal(restartedHarnessRunning({}, 0), false, "no Harness container");
+  assert.equal(restartedRunning(custodianPod(1, { running: {} }), "harness", 0), true);
+  assert.equal(restartedRunning(custodianPod(3, { running: {} }), "harness", 2), true);
+  assert.equal(restartedRunning(custodianPod(3, { running: {} }), "proxy", 9), false, "another container");
+  assert.equal(restartedRunning({}, "harness", 0), false, "no such container");
 });
 
 // What a trial note says the model called (ADR-0066), read off the conversation the tier kept: the

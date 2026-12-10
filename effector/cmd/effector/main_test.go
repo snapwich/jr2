@@ -1,15 +1,19 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/hex"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -22,49 +26,28 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snapwich/jr2/effector/internal/confine"
-	"github.com/snapwich/jr2/effector/internal/gitclean"
-	"github.com/snapwich/jr2/effector/internal/reaper"
-	"github.com/snapwich/jr2/effector/internal/sign"
+	"github.com/snapwich/jr2/effector/internal/custodian"
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 )
 
 // The test binary doubles as the effector: re-executed with JR2_EFFECTOR_TEST_MAIN set, it runs
 // main() — so these tests drive the real process, its env, its mount layout and its SIGTERM.
 func TestMain(m *testing.M) {
-	// A credentialed command's confiner: the Effector execs its own binary, which here is this one.
-	if len(os.Args) > 1 && os.Args[1] == "keep" {
-		// syscall.Exit, not os.Exit: under -coverprofile the test binary's exit hook writes
-		// "GOCOVERDIR not set" to stderr, into the output the test reads. The Effector's binary has no such hook.
-		syscall.Exit(reaper.Keep(os.Args[2:]))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "confine" {
-		// syscall.Exit, not os.Exit: under -coverprofile the test binary's exit hook writes
-		// "GOCOVERDIR not set" to stderr, into the output the test reads. The Effector's binary has no such hook.
-		syscall.Exit(confine.Main(os.Args[2:]))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "nocore" {
-		syscall.Exit(noCore(os.Args[2:]))
-	}
-	// The overlap tests' gpg-agent, which tells the test when an agent starts and what it left.
-	if len(os.Args) > 1 && os.Args[1] == "agent-witness" {
-		syscall.Exit(agentWitness(os.Args[2:]))
-	}
 	if os.Getenv("JR2_EFFECTOR_TEST_MAIN") == "1" {
 		os.Args = os.Args[:1]
 		// The tests' remotes are local paths.
 		allowLocalRemotes = true
-		// A node whose kernel cannot confine a child, for the probe's tests.
-		if os.Getenv("JR2_EFFECTOR_TEST_NO_LANDLOCK") == "1" {
-			confine.SetProbe(func() (int, error) { return 0, syscall.EOPNOTSUPP })
-		}
-		// A kernel whose Landlock is older than jr2's minimum (ADR-0077).
-		if abi := os.Getenv("JR2_EFFECTOR_TEST_LANDLOCK_ABI"); abi != "" {
-			n, _ := strconv.Atoi(abi)
-			confine.SetProbe(func() (int, error) { return n, nil })
-		}
-		// A toolset of the test's own for jr2's programs: the overlap tests' gpg-agent witness.
-		if tools := os.Getenv("JR2_EFFECTOR_TEST_TOOLS"); tools != "" {
-			gitclean.Path = tools
+		// The tests' servers listen on loopback, which the dial guard always refuses.
+		dialGuard = &dialguard.Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
+		// The tests' guest agent runs on the host: the Sandbox's work root is the test's.
+		sandboxRoot = os.Getenv("JR2_EFFECTOR_TEST_SANDBOX_ROOT")
+		// No Instance's Repo cache serves the tests' remotes.
+		repoCache = ""
+		// And the work folder of a Command pod, whose guest agent runs on the host too.
+		commandPodRoot = os.Getenv("JR2_EFFECTOR_TEST_COMMAND_POD_ROOT")
+		// Its clone of the Repo comes from the fixture's cache, by its path.
+		if clone := os.Getenv("JR2_EFFECTOR_TEST_COMMAND_CLONE"); clone != "" {
+			commandCloneURL = func(string) (string, error) { return clone, nil }
 		}
 		logger := log.New(os.Stdout, "", 0)
 		if err := run(logger); err != nil {
@@ -76,15 +59,22 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-const placementKey = "an-effector-placement-key-0123456789abcdef"
 const jiraSecret = "jira-secret-value-0123"
 
+// effector is the binary run as the Instance Effector (ADR-0068, ADR-0058): the `effector`
+// container of the Instance Custodian, with the key that `jr2 up` gives it.
 type effector struct {
-	cmd  *exec.Cmd
-	base string
-	out  *lockedBuffer
-	// keyFile is the placement key's file, when a test started the binary over a directory.
-	keyFile string
+	cmd *exec.Cmd
+	out *lockedBuffer
+	// orch is the port of the Orchestrator's wire; health, the loopback port of /healthz.
+	orch, health string
+	// orchPriv is the Orchestrator's key of the placement `instance`; pub, the Effector's given key.
+	orchPriv ed25519.PrivateKey
+	pub      ed25519.PublicKey
+	// ended is closed when the process has ended; err is then what its Wait gave. Only the rig
+	// calls Wait: a second Wait on one exec.Cmd blocks for ever.
+	ended chan struct{}
+	err   error
 }
 
 // lockedBuffer is the process's combined output: exec's copying goroutine writes it while a test
@@ -112,76 +102,117 @@ func startEffector(t *testing.T, upstream string, extra ...string) *effector {
 	return startEffectorFor(t, u.Scheme, u.Hostname(), u.Port(), extra...)
 }
 
-// startEffectorFor runs the binary with one target, the jira secret allowed on it.
-func startEffectorFor(t *testing.T, scheme, host, port string, extra ...string) *effector {
+// givenKey writes an Ed25519 key in dir as `jr2 up` gives the Instance Effector its key: the file
+// effector.key, PKCS#8 PEM (ADR-0058).
+func givenKey(t *testing.T, dir string) ed25519.PublicKey {
 	t.Helper()
-	dir := t.TempDir()
-	must(t, os.MkdirAll(filepath.Join(dir, "secrets"), 0o700))
-	must(t, os.WriteFile(filepath.Join(dir, "key"), []byte(placementKey+"\n"), 0o400))
-	must(t, os.WriteFile(filepath.Join(dir, "secrets", "jira"), []byte(jiraSecret+"\n"), 0o400))
-	must(t, os.WriteFile(filepath.Join(dir, "effector.json"), fmt.Appendf(nil,
-		`{"version":1,"placement":"instance","targets":[{"scheme":%q,"host":%q,"port":%s,"secrets":["jira"]}]}`,
-		scheme, host, port), 0o400))
-	listen := freePort(t)
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(),
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(dir, custodian.KeyFile), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY",
+		Bytes: der}), 0o400))
+	return pub
+}
+
+// instanceEnv is the env of the Instance Effector over dir: its given key in dir/keys, its config
+// in dir/effector.json, its secrets in dir/secrets, and four ports.
+func instanceEnv(dir string, orchPub ed25519.PublicKey, ports []string) []string {
+	return append(os.Environ(),
 		"JR2_EFFECTOR_TEST_MAIN=1",
-		"JR2_EFFECTOR_PORT="+listen,
-		"JR2_EFFECTOR_KEY="+filepath.Join(dir, "key"),
+		"JR2_PLACEMENT=instance",
+		"JR2_ORCHESTRATOR_KEY="+custodian.RawKey(orchPub),
+		"JR2_KEY_DIR="+filepath.Join(dir, "keys"),
+		"JR2_TEST_PORTS="+strings.Join(ports, ","),
 		"JR2_EFFECTOR_CONFIG="+filepath.Join(dir, "effector.json"),
 		"JR2_EFFECTOR_SECRETS="+filepath.Join(dir, "secrets"),
 		"POD_NAME=effector-test-0",
 		"POD_IP=127.0.0.1",
 	)
-	cmd.Env = append(cmd.Env, extra...)
-	out := &lockedBuffer{}
-	cmd.Stdout = out
-	cmd.Stderr = out
+}
+
+// startEffectorFor runs the binary with one target, the jira secret allowed on it; again with new
+// ports when another process took one of the four free ports that it chose.
+func startEffectorFor(t *testing.T, scheme, host, port string, extra ...string) *effector {
+	t.Helper()
+	for range 4 {
+		if e := tryEffector(t, scheme, host, port, extra...); e != nil {
+			return e
+		}
+	}
+	t.Fatal("the effector found no four free ports")
+	return nil
+}
+
+func tryEffector(t *testing.T, scheme, host, port string, extra ...string) *effector {
+	t.Helper()
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "secrets"), 0o700))
+	must(t, os.MkdirAll(filepath.Join(dir, "keys"), 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, "secrets", "jira"), []byte(jiraSecret+"\n"), 0o400))
+	must(t, os.WriteFile(filepath.Join(dir, "effector.json"), fmt.Appendf(nil,
+		`{"version":1,"placement":"instance","targets":[{"scheme":%q,"host":%q,"port":%s,"secrets":["jira"]}]}`,
+		scheme, host, port), 0o400))
+	orchPub, orchPriv, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	e := &effector{out: &lockedBuffer{}, orch: freePort(t), health: freePort(t), orchPriv: orchPriv,
+		pub: givenKey(t, filepath.Join(dir, "keys"))}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(instanceEnv(dir, orchPub, []string{freePort(t), e.health, e.orch, freePort(t)}), extra...)
+	cmd.Stdout, cmd.Stderr = e.out, e.out
 	must(t, cmd.Start())
-	e := &effector{cmd: cmd, base: "http://127.0.0.1:" + listen, out: out}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	e.cmd = cmd
+	ended := make(chan struct{})
+	e.ended = ended
+	go func() { e.err = cmd.Wait(); close(ended) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-ended })
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		resp, err := http.Get(e.base + "/healthz")
-		if err == nil {
+		if resp, err := http.Get("http://127.0.0.1:" + e.health + "/healthz"); err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == 200 {
 				return e
 			}
 		}
+		select {
+		case <-ended:
+			if strings.Contains(e.out.String(), "address already in use") {
+				return nil
+			}
+			t.Fatalf("the effector ended: %s", e.out.String())
+		default:
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the effector never served: %s", out.String())
+			t.Fatalf("the effector never served: %s", e.out.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// signedAt is the time a test's request carries: a minute ahead of the host's wall clock. The
-// binary refuses a request signed before its process started (ADR-0068), and a host's clock sync
-// can step the wall clock back after the start — a WSL2 host steps it back by 1.6 s to 2.9 s about
-// every half minute — so a request signed at the clock's now, just after a start, can read as signed
-// before it. A minute ahead is inside the 5-minute window and past such a step.
-func signedAt() string { return strconv.FormatInt(time.Now().Add(time.Minute).UnixMilli(), 10) }
-
+// call sends one request as the Orchestrator does: mutual TLS, with the Orchestrator's key of the
+// placement, and the Effector's given key pinned.
 func (e *effector) call(t *testing.T, method, path, body string) (int, string) {
 	t.Helper()
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	nonce := hex.EncodeToString(b)
-	at := signedAt()
-	req, _ := http.NewRequest(method, e.base+path, strings.NewReader(body))
-	req.Header.Set(sign.HeaderTime, at)
-	req.Header.Set(sign.HeaderNonce, nonce)
-	req.Header.Set(sign.HeaderSignature, sign.RequestMAC([]byte(placementKey), method, strings.TrimPrefix(e.base, "http://"), path, at, nonce, []byte(body)))
-	resp, err := http.DefaultClient.Do(req)
+	cert, err := custodian.Certificate(e.orchPriv)
+	must(t, err)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
+		InsecureSkipVerify: true, //nolint:gosec // the key is pinned below
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			c, err := x509.ParseCertificate(raw[0])
+			if err != nil || !custodian.SameKey(c, e.pub) {
+				return errors.New("not the Effector's given key")
+			}
+			return nil
+		}}}}
+	defer client.CloseIdleConnections()
+	req, _ := http.NewRequest(method, "https://127.0.0.1:"+e.orch+path, strings.NewReader(body))
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
-	if resp.Header.Get(sign.HeaderSignature) != sign.ResponseMAC([]byte(placementKey), resp.StatusCode, method, path, nonce, raw) {
-		t.Fatalf("an unsigned answer: %d %s", resp.StatusCode, raw)
-	}
 	return resp.StatusCode, string(raw)
 }
 
@@ -248,12 +279,10 @@ func TestSigtermFinishesTheEffectInFlightAndRefusesNewOnes(t *testing.T) {
 			t.Fatalf("%s: got %d %s", id, status, raw)
 		}
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- e.cmd.Wait() }()
 	select {
-	case err := <-exited:
-		if err != nil {
-			t.Fatalf("exit: %v\n%s", err, e.out.String())
+	case <-e.ended:
+		if e.err != nil {
+			t.Fatalf("exit: %v\n%s", e.err, e.out.String())
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the effector did not exit once its outcome was read")
@@ -307,9 +336,7 @@ func TestTheInstanceCaBundleIsTrustedBesideTheSystemRoots(t *testing.T) {
 	notPem := filepath.Join(dir, "empty.crt")
 	must(t, os.WriteFile(notPem, []byte("not a certificate\n"), 0o400))
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "JR2_EFFECTOR_TEST_MAIN=1", "JR2_EFFECTOR_PORT="+freePort(t),
-		"JR2_EFFECTOR_KEY="+keyFile(t), "JR2_EFFECTOR_CONFIG="+emptyConfig(t),
-		"JR2_EFFECTOR_SECRETS="+filepath.Join(dir, "none"), "JR2_CA_FILE="+notPem)
+	cmd.Env = append(instanceDir(t, nil), "JR2_CA_FILE="+notPem)
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "holds no PEM certificate") {
 		t.Fatalf("got %v: %s", err, out)
 	}
@@ -334,57 +361,85 @@ func TestNoProxyIsReadFromTheEnvironment(t *testing.T) {
 	}
 }
 
-func keyFile(t *testing.T) string {
+// instanceDir is the env of an Instance Effector over a new folder with an empty config, its given
+// key, and secrets: the files of secrets, each one's name and value.
+func instanceDir(t *testing.T, secrets map[string]string) []string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "key")
-	must(t, os.WriteFile(path, []byte(placementKey), 0o400))
-	return path
-}
-
-func emptyConfig(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "effector.json")
-	must(t, os.WriteFile(path, []byte(`{"version":1,"placement":"instance","targets":[]}`), 0o400))
-	return path
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "secrets"), 0o700))
+	must(t, os.MkdirAll(filepath.Join(dir, "keys"), 0o700))
+	for name, value := range secrets {
+		must(t, os.WriteFile(filepath.Join(dir, "secrets", name), []byte(value), 0o400))
+	}
+	must(t, os.WriteFile(filepath.Join(dir, "effector.json"), []byte(`{"version":1,"placement":"instance","targets":[]}`),
+		0o400))
+	givenKey(t, filepath.Join(dir, "keys"))
+	orchPub, _, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	return instanceEnv(dir, orchPub, []string{freePort(t), freePort(t), freePort(t), freePort(t)})
 }
 
 func TestAShortSecretStopsTheStart(t *testing.T) {
-	dir := t.TempDir()
-	must(t, os.MkdirAll(filepath.Join(dir, "secrets"), 0o700))
-	must(t, os.WriteFile(filepath.Join(dir, "key"), []byte(placementKey), 0o400))
-	must(t, os.WriteFile(filepath.Join(dir, "secrets", "tiny"), []byte("short"), 0o400))
-	must(t, os.WriteFile(filepath.Join(dir, "effector.json"), []byte(`{"version":1,"placement":"instance","targets":[]}`), 0o400))
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "JR2_EFFECTOR_TEST_MAIN=1", "JR2_EFFECTOR_PORT="+freePort(t),
-		"JR2_EFFECTOR_KEY="+filepath.Join(dir, "key"), "JR2_EFFECTOR_CONFIG="+filepath.Join(dir, "effector.json"),
-		"JR2_EFFECTOR_SECRETS="+filepath.Join(dir, "secrets"))
+	cmd.Env = instanceDir(t, map[string]string{"tiny": "short"})
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "secret tiny is shorter than 8") {
 		t.Fatalf("got %v: %s", err, out)
 	}
 }
 
-// An Effector answers nothing, its probe included, until it holds its key: the key is read before
-// it listens, and one it cannot read ends it. So the kubelet's probe of /healthz, which holds the
-// pod's Ready (ADR-0068), never passes for an Effector that could not verify a request.
-func TestAnEffectorWithoutItsKeyEndsBeforeItListens(t *testing.T) {
-	dir := t.TempDir()
-	must(t, os.WriteFile(filepath.Join(dir, "effector.json"), []byte(`{"version":1,"placement":"instance","targets":[]}`), 0o400))
-	port := freePort(t)
+// ADR-0058: the Instance Effector is given its key and makes none. Without it, it ends before it
+// listens: it answers nothing, its probe included, so the pod is never Ready with a key that the
+// Orchestrator was not given.
+func TestAnInstanceEffectorWithoutItsGivenKeyEndsBeforeItListens(t *testing.T) {
+	env := instanceDir(t, nil)
+	var keyDir, ports string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "JR2_KEY_DIR="); ok {
+			keyDir = v
+		}
+		if v, ok := strings.CutPrefix(kv, "JR2_TEST_PORTS="); ok {
+			ports = v
+		}
+	}
+	must(t, os.Remove(filepath.Join(keyDir, custodian.KeyFile)))
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "JR2_EFFECTOR_TEST_MAIN=1", "JR2_EFFECTOR_PORT="+port,
-		"JR2_EFFECTOR_KEY="+filepath.Join(dir, "absent"), "JR2_EFFECTOR_CONFIG="+filepath.Join(dir, "effector.json"),
-		"JR2_EFFECTOR_SECRETS="+filepath.Join(dir, "none"))
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "no placement key") {
+	if err == nil || !strings.Contains(string(out), "the Instance Effector is given its key, and makes none") {
 		t.Fatalf("got %v: %s", err, out)
 	}
 	if strings.Contains(string(out), "jr2.effector ready") {
 		t.Fatalf("an Effector without its key said it was ready: %s", out)
 	}
-	if c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second); err == nil {
-		_ = c.Close()
-		t.Fatal("something answers on the Effector's port")
+	if entries, _ := os.ReadDir(keyDir); len(entries) != 0 {
+		t.Fatalf("the Instance Effector made a key: %v", entries)
+	}
+	for port := range strings.SplitSeq(ports, ",") {
+		if c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second); err == nil {
+			_ = c.Close()
+			t.Fatalf("something answers on the Effector's port %s", port)
+		}
+	}
+}
+
+// ADR-0068: the Effector runs only as a container of a Custodian, with mutual TLS. A start with no
+// JR2_PLACEMENT (the old composition, whose requests were signed) ends at once.
+func TestAnEffectorWithNoPlacementDoesNotStart(t *testing.T) {
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "JR2_EFFECTOR_TEST_MAIN=1", "JR2_PLACEMENT=")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "JR2_PLACEMENT is not set") {
+		t.Fatalf("got %v: %s", err, out)
+	}
+}
+
+// ADR-0068: the Hook door's mac check is the Instance Effector's: its wire serves `POST /mac`.
+func TestTheInstanceEffectorServesTheMacCheck(t *testing.T) {
+	e := startEffector(t, "http://127.0.0.1:9")
+	status, raw := e.call(t, "POST", "/mac", `{"secret":"jira","alg":"sha256","bytes":"aGk=","signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	if status != 200 || raw != `{"match":false}` {
+		t.Fatalf("got %d %s", status, raw)
 	}
 }
 

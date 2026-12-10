@@ -196,8 +196,8 @@ export type EngineAdapter = {
 export function refuseEngineInDomain(adapter: EngineAdapter): EngineAdapter {
   if (adapter.loop !== "harness") {
     throw new Error(
-      `the engine adapter runs its engine in the domain (loop: ${String(adapter.loop)}): every Agent of the Sandbox ` +
-        "shares the domain, so another Agent's code could drive that engine. jr2 runs an engine's loop in the " +
+      `the engine adapter runs its engine in the Sandbox (loop: ${String(adapter.loop)}): every Agent of the Sandbox ` +
+        "shares it, so another Agent's code could drive that engine. jr2 runs an engine's loop in the " +
         "Harness process only (ADR-0076)",
     );
   }

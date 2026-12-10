@@ -1,7 +1,8 @@
-// No image user's context (ADR-0062): this Workspace's Sandbox Image has a `USER` and no
-// `~/.pi/agent` (`images/user-home`), so the pod mounts none and tells the Harness none. The
-// command, in the domain, makes that folder with a context file in it, in the user's own writable
-// home. The reader must not read it. See `_contexted.ts`.
+// A user context that an Agent's program makes (ADR-0062): this Workspace's Sandbox Image has a
+// `USER` and no `~/.pi/agent` (`images/user-home`). The command, as each of the Agent's programs,
+// makes that folder with a context file in it, in the user's own writable HOME, before the reader's
+// first Turn. The Harness reads the folder as it is in HOME, so the reader's prompt has the file,
+// first. See `_contexted.ts`.
 
 import { workspace } from "@jr2/orchestrator";
 import { contextedBody } from "./_contexted.ts";

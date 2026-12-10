@@ -234,14 +234,17 @@ When(
   },
 );
 
-Then("the pick's answer names {string}", async function (this: E2EWorld, needle: string): Promise<void> {
-  const last = picked.get(this);
+/**
+ * The door's report that answers the last pick, and the whole receipt as text. The refusal is the
+ * body's OUTPUT (D-A), so it is a link the pick's answer carries: read that link, not the whole
+ * receipt, so a payload the receipt echoes can never satisfy the step.
+ */
+async function refusalAnswer(world: E2EWorld): Promise<{ report: unknown[]; text: string }> {
+  const last = picked.get(world);
   assert.ok(last, "a pick was made in a prior step");
   const receipt = last.receipt.outstanding
-    ? await this.deliveryAnswer(last.iid, last.receipt.deliveryId!)
+    ? await world.deliveryAnswer(last.iid, last.receipt.deliveryId!)
     : last.receipt;
-  // The refusal is the body's OUTPUT (D-A), so it is a link the pick's answer carries: read that
-  // link, not the whole receipt, so a payload the receipt echoes can never satisfy the step.
   const text = JSON.stringify(receipt);
   const answered = receipt as {
     answered?: boolean;
@@ -252,10 +255,22 @@ Then("the pick's answer names {string}", async function (this: E2EWorld, needle:
   assert.equal(answered.answer?.output?.outcome, "refused", `the answer carries the refused outcome: ${text}`);
   const report = answered.answer?.output?.report;
   assert.ok(Array.isArray(report), `the refused output carries its report: ${text}`);
+  return { report, text };
+}
+
+Then("the pick's answer names {string}", async function (this: E2EWorld, needle: string): Promise<void> {
+  const { report, text } = await refusalAnswer(this);
   assert.ok(
     report.some((line) => typeof line === "string" && line.includes(needle) && line.includes("lent:")),
     `a report line names "${needle}" and what the Open body lends: ${text}`,
   );
+});
+
+Then("the pick's answer is the door's line {string}", async function (this: E2EWorld, head: string): Promise<void> {
+  // A text that does not parse is ONE line: the door reads no key of it, so it reports no other fault.
+  const { report, text } = await refusalAnswer(this);
+  assert.equal(report.length, 1, `the report is one line: ${text}`);
+  assert.ok(String(report[0]).startsWith(head), `the line starts with "${head}": ${text}`);
 });
 
 // --- the run -------------------------------------------------------------------------------------

@@ -64,7 +64,7 @@ test("only the Glossary page changes: a bold lead elsewhere, or not a term there
 
 test("an ADR's page opens with its number and a link to the Decisions page, before its H1", async () => {
   const adr =
-    "reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md";
+    "reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md";
   const html = await md.render("# Sandboxes\n\nText.\n", { path: `${site}${adr}`, relativePath: adr });
   assert.ok(
     html.startsWith(

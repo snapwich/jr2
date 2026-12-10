@@ -19,6 +19,7 @@
 // persisted — so the snapshot is JSON-safe and restore re-attaches by rewriting the child's
 // persisted input (drop `prompt`, set `attach` from the ledger) rather than re-POSTing the prompt.
 
+import type { HarnessPinned } from "./harness-client.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -114,8 +115,9 @@ import type { AgentAdmission } from "./actor.ts";
 import type { AnyHandler } from "./gate.ts";
 import { dropSavedTails, type EffectRow } from "./effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
+import type { CommandPods } from "./command-kube.ts";
 import { reattachAgentRuns, serializeSnapshot } from "./durability.ts";
-import { admitChart, chartBriefingOf, chartHash, ChartRefusal, isChartSchema, type ChartText } from "./chart.ts";
+import { admitChart, CHART_MEDIA_TYPE, chartBriefingOf, ChartRefusal, chartTextHash, isChartSchema } from "./chart.ts";
 import type { ChartOrigin, NamedChart } from "./charts.ts";
 import {
   admitBodyChart,
@@ -161,7 +163,7 @@ export type WorkflowDef = {
    * wrapper's. A start supplies every Chart field of the wrapper's door from `text` and takes the
    * rest from the caller.
    */
-  chart?: { wrapper: string; name: string; text: ChartText; hash: string; origin: ChartOrigin };
+  chart?: { wrapper: string; name: string; text: string; hash: string; origin: ChartOrigin };
 };
 
 /**
@@ -232,7 +234,13 @@ function chartDrift(machine: AnyStateMachine, routes: readonly BoundChartRoute[]
     }
     const logic = resolved ? (at.implementations.actors as Record<string, unknown>)[route.src] : undefined;
     if (!isOpenBody(logic)) return `${where}: the Machine has no Open body "${route.src}" now`;
-    const hash = chartHash(route.chart);
+    let hash: string;
+    try {
+      hash = chartTextHash(route.chart);
+    } catch (err) {
+      if (!(err instanceof ChartRefusal)) throw err;
+      return `${where}: ${err.report.join("; ")}`;
+    }
     if (hash !== route.chartHash) {
       return `${where}: its hash ${route.chartHash} does not match its text (${hash}); the stored run was edited`;
     }
@@ -1119,13 +1127,17 @@ export type RunHostOptions = {
   /** The name this Orchestrator gives itself at another Orchestrator's door, as a foreign
    * dispatch's `dispatchedBy.instance` (ADR-0071): stable and not secret. Deployed, its namespace. */
   orchestratorName?: string;
-  /** The Harness bearer for a placement (ADR-0058) — `startInstance` closes `harnessToken` over the
-   * signing key. Handed to every run's binding, and to the echo pusher below. Absent, no Harness
-   * call bears one: only the stub Harness answers such a host. */
-  harnessBearer?: (placement: string) => string;
+  /** How a Harness in a Custodian is dialed, with mutual TLS (ADR-0058) — `startInstance` closes
+   * `placementKey` and the Harness keys' seam over the signing key. Handed to every run's binding,
+   * and to the echo pusher below. Absent, the plain path. Given, it throws for a name that is no
+   * placement: a host with Harness keys never dials the plain path. */
+  harnessPinned?: (placement: string) => HarnessPinned;
   /** Where an Effector placement is, and its key (ADR-0068) — `startInstance` derives both, the key
    * from the signing key. Handed to every run's binding; absent, an http Effect faults pointedly. */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
+  /** The Command pods (ADR-0068), handed to every run's binding: a credentialed command writes a
+   * Command object, and deletes it when it has read the outcome. Absent, such a command faults. */
+  commandPods?: CommandPods;
   /**
    * Why a listed named Chart cannot run now, or undefined (ADR-0070): the registry of named Charts
    * keeps the unrunnable ones, never the host. An in-process `dispatch` of one is refused 409 with
@@ -1136,17 +1148,19 @@ export type RunHostOptions = {
   /**
    * Build the run-narrative echo pusher for one Workspace's Harness (ADR-0023) — the seam a fake
    * echo server rides in tests; `startInstance` binds the real wire push (harness-client.ts).
-   * `bearer` is that Workspace's Harness bearer (ADR-0058), when the host derives one. Absent = no
+   * `pinned` is the mutual TLS of its Harness in a Custodian (ADR-0058), when the host knows one;
+   * otherwise the plain path. Absent = no
    * echo: a host without it runs identically, because the echo is a courtesy view of the feed,
    * never a dependency of the run.
    */
-  echo?: (endpoint: string, bearer: string | undefined) => (events: EchoEvent[]) => Promise<void>;
+  echo?: (endpoint: string, pinned?: HarnessPinned) => (events: EchoEvent[]) => Promise<void>;
   /**
    * Build the live-set statement to the Instance Harness (ADR-0031) — the seam a fake rides in
-   * tests; `startInstance` binds the real wire push (harness-client.ts). `bearer` is the Instance
-   * Harness's (ADR-0058). Absent, or with no `instanceHarness`, nothing is stated.
+   * tests; `startInstance` binds the real wire push (harness-client.ts). `pinned` is the Instance
+   * Harness's mutual TLS (ADR-0058), when the host knows one; otherwise the plain path. Absent,
+   * or with no `instanceHarness`, nothing is stated.
    */
-  liveSet?: (endpoint: string, bearer: string | undefined) => (live: LiveConversation[]) => Promise<unknown>;
+  liveSet?: (endpoint: string, pinned?: HarnessPinned) => (live: LiveConversation[]) => Promise<unknown>;
   /** How often the live set is stated, before jitter. Default: the Lease's cadence (ADR-0021).
    * Tests shrink it. */
   liveSetIntervalMs?: number;
@@ -1388,8 +1402,9 @@ export class RunHost {
   private readonly sandbox?: SandboxPort;
   private readonly instanceHarness?: string;
   private readonly orchestratorName?: string;
-  private readonly harnessBearer?: (placement: string) => string;
+  private readonly harnessPinned?: (placement: string) => HarnessPinned;
   private readonly effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
+  private readonly commandPods?: CommandPods;
   private readonly unrunnableChart?: (name: string) => string | undefined;
   /**
    * Run id → what waits for that run to settle (ADR-0071): a `dispatch` with `wait`. Keyed by the
@@ -1401,10 +1416,7 @@ export class RunHost {
    * same Workflow with the same key before the first has spawned its run answers the first's run,
    * never a second. */
   private readonly dispatching = new Map<string, Promise<DispatchedRun>>();
-  private readonly echoFactory?: (
-    endpoint: string,
-    bearer: string | undefined,
-  ) => (events: EchoEvent[]) => Promise<void>;
+  private readonly echoFactory?: RunHostOptions["echo"];
   private readonly liveSetPush?: (live: LiveConversation[]) => Promise<unknown>;
   private readonly liveSetIntervalMs: number;
   private readonly now: () => number;
@@ -1482,13 +1494,14 @@ export class RunHost {
     this.sandbox = opts.sandbox;
     this.instanceHarness = opts.instanceHarness;
     this.orchestratorName = opts.orchestratorName;
-    this.harnessBearer = opts.harnessBearer;
+    this.harnessPinned = opts.harnessPinned;
     this.effector = opts.effector;
+    this.commandPods = opts.commandPods;
     this.unrunnableChart = opts.unrunnableChart;
     this.echoFactory = opts.echo;
     this.liveSetPush =
       opts.instanceHarness && opts.liveSet
-        ? opts.liveSet(opts.instanceHarness, opts.harnessBearer?.(INSTANCE_HARNESS_SERVICE))
+        ? opts.liveSet(opts.instanceHarness, opts.harnessPinned?.(INSTANCE_HARNESS_SERVICE))
         : undefined;
     this.liveSetIntervalMs = opts.liveSetIntervalMs ?? DEFAULT_LEASE_INTERVAL_MS;
     this.now = opts.now ?? Date.now;
@@ -1670,7 +1683,16 @@ export class RunHost {
     }
     // `io: "input"`: this schema describes what a caller SENDS — a defaulted field is optional
     // at the door (the default is applied by `start`'s parse), not required of the form.
-    return schema ? (z.toJSONSchema(schema, { io: "input" }) as Record<string, unknown>) : null;
+    if (!schema) return null;
+    const json = z.toJSONSchema(schema, { io: "input" }) as Record<string, unknown>;
+    // A Chart field is a string, the Chart's TOML text; its media type says so to a client that
+    // makes a form from the door (the Console's start form gives it a multi-line input).
+    const properties = json.properties as Record<string, Record<string, unknown>> | undefined;
+    for (const field of def.chart ? [] : (def.wrapper?.chartFields ?? [])) {
+      const prop = properties?.[field];
+      if (prop) prop.contentMediaType = CHART_MEDIA_TYPE;
+    }
+    return json;
   }
 
   /**
@@ -4090,7 +4112,8 @@ export class RunHost {
     const factory = this.echoFactory;
     if (!run || !factory) return () => {};
     let reported = false;
-    const enqueue = echoOutbox(factory(endpoint, this.harnessBearer?.(placement)), (err) => {
+    const push = factory(endpoint, this.harnessPinned?.(placement));
+    const enqueue = echoOutbox(push, (err) => {
       // Log-and-continue, ONCE per attachment — an unreachable Harness must not turn every
       // transition into an error line, and must not surface anywhere a run could trip on.
       if (reported) return;
@@ -4202,8 +4225,9 @@ export class RunHost {
       sandboxDeleting: (name) => this.deletes.get(deleteKey(record.runId, name)),
       deleteSandbox: (name, after) => this.deleteStopped(record.runId, name, { binding, after }),
       instanceHarness: this.instanceHarness,
-      ...(this.harnessBearer ? { harnessBearer: this.harnessBearer } : {}),
+      ...(this.harnessPinned ? { harnessPinned: this.harnessPinned } : {}),
       ...(this.effector ? { effector: this.effector } : {}),
+      ...(this.commandPods ? { commandPods: this.commandPods } : {}),
       // The admission ledger's write half (ADR-0016): the Agent's Actor reports the durable handle the
       // moment the Harness admits it, and the ledger hits the store in the same RunBlob save. An
       // admission arriving around stop/untrack still lands in `agents` but skips the save,

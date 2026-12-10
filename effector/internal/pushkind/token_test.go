@@ -70,7 +70,7 @@ func TestATokenPushGoesBasicThroughTheHelperAndTheTokenIsInNoOutput(t *testing.T
 		t.Fatal(err)
 	}
 	f.runner.CAFile = ca
-	f.runner.Scrubber = scrub.New(map[string]string{"git:push/token": token})
+	f.runner.Scrubber = scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token})
 	url := srv.URL + "/" + filepath.Base(f.pod.Remote)
 	f.runner.Config.Git[0].Match = "*"
 
@@ -188,7 +188,7 @@ func TestARedirectTakesTheTokenToNoOtherOrigin(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.runner.CAFile = ca
-			f.runner.Scrubber = scrub.New(map[string]string{"git:push/token": token})
+			f.runner.Scrubber = scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token})
 
 			req := f.request(false, nil)
 			req.Push.URL = binding.URL + "/redir/" + filepath.Base(f.pod.Remote)

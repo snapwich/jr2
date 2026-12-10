@@ -3,10 +3,10 @@
 // Kit images live at a canonical public home (`ghcr.io/snapwich`, baked into `publishedKitRefs()`).
 // A cluster that cannot reach it — air-gapped, mirror-only, or simply policy-bound to one registry —
 // needs those refs at its own address, which is what `kitRegistry` names in the config. This
-// command is how the bytes get there. It moves one more image the same way: the Custodian's, the
-// pinned upstream Envoy every Harness pod runs (ADR-0059), which jr2 deploys and never builds — a
-// mirror-only cluster needs it just as much, and `kitRegistry` re-homes it the same way. So are the images of
-// the kata-deploy manifest (ADR-0085) and agent-sandbox's controller (ADR-0001).
+// command is how the bytes get there. It moves the pinned upstream images that jr2 deploys and never
+// builds the same way: the images of the kata-deploy manifest (ADR-0085) and agent-sandbox's
+// controller (ADR-0001). A mirror-only cluster needs them just as much, and `kitRegistry` re-homes
+// them the same way.
 //
 // It is deliberately INSTANCE-LESS: no `jr2.config.ts`, no kube context, no namespace. Kit images are
 // shared by every instance on a cluster (and possibly by every instance in an org), so moving them
@@ -26,7 +26,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { custodianRef, KIT_VERSION } from "@jr2/orchestrator/internal";
+import { KIT_VERSION } from "@jr2/orchestrator/internal";
 import { KIT_IMAGES, publishedKitRefs, type KitImageName } from "../build.ts";
 import { agentSandboxMirrorRef } from "../agent-sandbox-install.ts";
 import { kataMirrorRefs } from "../kata-install.ts";
@@ -78,11 +78,9 @@ export async function kit(args: string[], io: Io, docker: RunDocker = dockerCli)
   for (const image of Object.keys(KIT_IMAGES) as KitImageName[]) {
     rows.push(await mirror(io, docker, image, sources[image], targets[image]));
   }
-  // The Custodian's: pinned by digest, and a registry-to-registry copy keeps the digest — so the
-  // ref a converge with this `kitRegistry` deploys (`custodianRef`) resolves in the mirror.
-  rows.push(await mirror(io, docker, "custodian", custodianRef(), custodianRef(target)));
-  // The images of the kata-deploy manifest that `jr2 up` applies to install Kata (ADR-0085), each pinned by digest:
-  // `kitRegistry` re-homes each by the last part of its name, at the same tag and digest.
+  // The images of the kata-deploy manifest that `jr2 cluster init` applies to install Kata (ADR-0085),
+  // each pinned by digest: `kitRegistry` re-homes each by the last part of its name, at the same tag
+  // and digest, and a registry-to-registry copy keeps the digest.
   for (const k of await kataMirrorRefs(target)) rows.push(await mirror(io, docker, k.name, k.source, k.target));
   // agent-sandbox's controller (ADR-0001), pinned by digest, which `kitRegistry` re-homes in the same way.
   const as = await agentSandboxMirrorRef(target);

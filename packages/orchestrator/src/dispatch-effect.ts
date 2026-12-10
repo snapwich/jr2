@@ -53,7 +53,6 @@ import {
   EffectorNotSent,
   EffectorRefused,
   MAX_START_BYTES,
-  nodeEffectorTransport,
   ORIGIN,
   WORKFLOW_NAME,
   type DispatchStartRequest,
@@ -61,7 +60,7 @@ import {
   type EffectState,
   type Replica,
 } from "./effector-wire.ts";
-import { OPEN_SECRET, secret, type EffectorPortFactory, type NamedSecret } from "./http-effect.ts";
+import { effectorClientOf, OPEN_SECRET, secret, type EffectorPortFactory, type NamedSecret } from "./http-effect.ts";
 import { boundRun, type AnyActorSystem, type DispatchedBy } from "./registration.ts";
 import { open } from "./open.ts";
 import { effectBindingShape, openEffectLogic, type OpenOf } from "./open-effect.ts";
@@ -1053,9 +1052,5 @@ export function dispatch<
   workflow: string,
   def?: DispatchDefinition<S> & { target?: T },
 ): EffectLogic<DispatchInput<S>, DispatchOutput> & OpenOf<DispatchOpenParts<T>> {
-  return dispatchWith(
-    (target) => createEffectorClient({ key: target.key, transport: nodeEffectorTransport(target.service) }),
-    workflow,
-    def,
-  );
+  return dispatchWith(effectorClientOf, workflow, def);
 }

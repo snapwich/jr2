@@ -28,7 +28,7 @@ import { ambientHandlesFor } from "./ambient.ts";
 import {
   admitChart,
   chartDigest,
-  chartHash,
+  chartTextHash,
   ChartRefusal,
   GENERIC_ACTIONS,
   pathSegments,
@@ -42,7 +42,6 @@ import {
   type ChartInvoke,
   type ChartState,
   type ChartValue,
-  type ChartText,
   type ChartTransition,
   type ChartTransitions,
 } from "./chart.ts";
@@ -74,7 +73,7 @@ export type Ceilings = {
   transitions: number;
   /** The children that run under the Open body at one time. */
   fanOut: number;
-  /** The size of the Chart, as JSON, in bytes. At most 1048576 (1 MiB). */
+  /** The size of the Chart's TOML text, in bytes of UTF-8. At most 1048576 (1 MiB). */
   size: number;
 };
 
@@ -310,7 +309,7 @@ function frozen(decl: OpenBodyDeclaration): OpenBodyDeclaration {
 // (ADR-0070).
 /**
  * Make an Open body: the actor slot that a Chart binds. Put it in `actors`, and invoke it from a
- * state with `{ chart, ...input }`. `chart` is the text of a Chart, or `{ name }` for a named
+ * state with `{ chart, ...input }`. `chart` is the TOML text of a Chart, or `{ name }` for a named
  * Chart of this wrapper. The other keys are the input of the Chart, which it reads as
  * `{{input.<key>}}`. A Machine with an Open body is a Chart wrapper.
  *
@@ -331,7 +330,7 @@ function frozen(decl: OpenBodyDeclaration): OpenBodyDeclaration {
  * import { z } from "zod";
  * import { agent, chartSchema, fail, jr2Setup, openBody, type OpenBodyOutput } from "@jr2/orchestrator";
  *
- * // `chart` is a Chart, so a run input can carry one, and Charts can have names.
+ * // `chart` is a Chart's TOML text, so a run input can carry one, and Charts can have names.
  * const door = z.object({ topic: z.string(), chart: chartSchema });
  * type Input = z.infer<typeof door>;
  * type Context = Input & { result?: OpenBodyOutput };
@@ -456,7 +455,7 @@ export function lentOf(logic: OpenBodyLogic): LentParts | undefined {
 // planner reads the report as a link in its Chain. An error of the body stays a defect.
 
 /** What an Open body is invoked with: the Chart, by text or by name, and its `input` (the rest). */
-export type OpenBodyInput = { chart: ChartText | { name: string } } & Record<string, unknown>;
+export type OpenBodyInput = { chart: string | { name: string } } & Record<string, unknown>;
 
 /**
  * The output of an Open body. Route on `outcome` in the `onDone` of the state that invokes it:
@@ -510,7 +509,7 @@ type Counters = { turns: number; transitions: number };
 
 /** What the body keeps beside the compiled Machine's snapshot. `chart` and `chartHash` are absent
  * on a body that bound no Chart (a refusal at start). */
-type BodyFields = { chart?: ChartText; chartHash?: string; startedAt: number; counters: Counters };
+type BodyFields = { chart?: string; chartHash?: string; startedAt: number; counters: Counters };
 
 type BodySnapshot = Record<string, unknown> &
   BodyFields & {
@@ -1028,7 +1027,6 @@ function stateOf(st: ChartState, agents: ReadonlySet<string>, gates: ReadonlySet
   if (st.after !== undefined) out.after = mapValues(st.after, transitionsOf);
   if (st.entry !== undefined) out.entry = st.entry.map(actionOf);
   if (st.exit !== undefined) out.exit = st.exit.map(actionOf);
-  if (st.output !== undefined) out.output = resolver(st.output);
   if (st.meta !== undefined) out.meta = st.meta;
   if (st.tags !== undefined) out.tags = [...st.tags];
   if (st.description !== undefined) out.description = st.description;
@@ -1048,7 +1046,7 @@ export type CompileOptions = OpenBodyOptions & {
  * generic ones; the lent delays. Every reference resolves at invoke time, so the Machine holds the
  * text's shape and no run's data. The Chart's
  * input is the context key {@link CHART_INPUT_KEY}; a done Chart outputs `{ outcome: "done",
- * output }`, its `output` resolved (or, without one, its final state's). The transitions ceiling
+ * output }`, its root `output` resolved (a state has none). The transitions ceiling
  * is xstate's `maxIterations` as well, so a guarded `always` loop that never ends in one macrostep
  * still ends. `jr2Setup`'s own refusals (a parallel state below an Agent's) throw here, but not its
  * `agent.fault` refusal: in a Chart that route is optional, and the body sends an `agent.fault` that
@@ -1060,7 +1058,7 @@ export function compileChart(
   decl: OpenBodyDeclaration,
   options: CompileOptions = {},
 ): AnyStateMachine {
-  const text = admitted.text;
+  const text = admitted.chart;
   const mint = options.mintAgent ?? ((_slot: string, definition: AgentDefinition) => agent(definition));
   const minted = mapValues(admitted.agents, (def) => def);
   const actors: Record<string, UnknownActorLogic> = chartActors(lent.actors);
@@ -1087,10 +1085,7 @@ export function compileChart(
     output: ({ context, event }: Args) =>
       ({
         outcome: "done",
-        output:
-          text.output !== undefined
-            ? resolveAt(text.output, { context, event })
-            : (event as { output?: unknown } | undefined)?.output,
+        output: text.output !== undefined ? resolveAt(text.output, { context, event }) : undefined,
       }) satisfies OpenBodyOutput,
     options: { maxIterations: decl.ceilings.transitions },
     // In a Chart the `agent.fault` route is optional (ADR-0070): the Open body sends an `agent.fault`
@@ -1138,7 +1133,7 @@ function compiledFor(
     .sort()
     .map((slot) => `${slot}:${kindOf(lent.actors[slot])}`)
     .join(",");
-  const key = `${chartDigest(admitted.text)}#${admitted.text.id ?? options.id ?? "chart"}#${kinds}`;
+  const key = `${chartDigest(admitted.chart)}#${admitted.chart.id ?? options.id ?? "chart"}#${kinds}`;
   let machine = byKey.get(key);
   if (machine) {
     byKey.delete(key);
@@ -1170,7 +1165,7 @@ export function boundMachineOf(actor: AnyActorRef): AnyStateMachine | undefined 
 
 /** A Chart a persisted (or live) snapshot tree binds: the child ids down to its body, the body's
  * slot key, and the text and hash the body keeps. */
-export type BoundChart = { path: string[]; src: string; chart: ChartText; chartHash: string };
+export type BoundChart = { path: string[]; src: string; chart: string; chartHash: string };
 
 /** {@link BoundChart} with the slot key of every actor on the path, root's child first: what the
  * host resolves the body slot through, Machine by Machine. */
@@ -1190,8 +1185,8 @@ export function boundChartRoutesOf(snapshot: unknown): BoundChartRoute[] {
       const src = typeof child.src === "string" ? child.src : "";
       const at = [...path, id];
       const route = [...srcs, src];
-      if (inner && typeof inner.chart === "object" && inner.chart !== null && typeof inner.chartHash === "string") {
-        out.push({ path: at, src, srcs: route, chart: inner.chart as ChartText, chartHash: inner.chartHash });
+      if (inner && typeof inner.chart === "string" && typeof inner.chartHash === "string") {
+        out.push({ path: at, src, srcs: route, chart: inner.chart, chartHash: inner.chartHash });
       }
       walk(inner, at, route);
     }
@@ -1642,7 +1637,12 @@ export function openBodyLogic(decl: OpenBodyDeclaration, options: OpenBodyOption
     restoreSnapshot(persisted: unknown, scope: AnyActorScope): BodySnapshot {
       const p = persisted as BodySnapshot;
       if (p.status !== "active" || p.chart === undefined) return p;
-      const hash = chartHash(p.chart);
+      let hash: string | undefined;
+      try {
+        hash = chartTextHash(p.chart);
+      } catch (err) {
+        if (!(err instanceof ChartRefusal)) throw err;
+      }
       if (hash !== p.chartHash) {
         throw new Error(`Open body: the Chart's hash ${String(p.chartHash)} does not match its text (${hash})`);
       }

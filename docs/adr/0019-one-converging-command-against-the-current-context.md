@@ -12,251 +12,175 @@ the interface has failed.
 ## Decision
 
 **The Orchestrator always runs in-cluster.** There is no host dev mode. `jr2` targets whatever cluster the current
-`kubectl` context points at (the argo/cilium model) — which may be a local kind cluster. No baked mounts, no recorded
+`kubectl` context points at (the argo/cilium model), which may be a local kind cluster. No baked mounts, no recorded
 pod→host route, no `.jr2/dev.json` / `.jr2/cluster.json`. A kind cluster is special in one way only, because its nodes
 are containers on the user's own host that jr2 reaches through docker: `up` delivers images with `kind load`
-([ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)). The Fence's prerequisites are installed in the same way on
-each cluster (below). `jr2 dev`, `jr2 cluster up|down`, and `jr2 harness build` are removed.
+([ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)). `jr2 dev` and `jr2 harness build` are removed.
 
-**`jr2 up` is the one command.** It idempotently converges the target namespace to match the instance — every layer,
-loudly narrated, safe to re-run:
+**`jr2 up` is the one command that an Instance needs, and it changes no node.** It converges the target namespace to
+match the instance, every layer, with a line for each, and it is safe to run again. All that it writes is an object of
+the Kubernetes API. It installs no runtime, writes no file on a node, loads no kernel module and restarts no service of
+a node. So a person who may not change the nodes of a cluster can converge an Instance there, and a cluster that permits
+no change of its nodes can run one. What a cluster lacks decides how an Instance runs, never whether `up` changes the
+cluster: the Isolation case follows the runtimes that the cluster has
+([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and a cluster whose CNI
+enforces no NetworkPolicy is refused ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+`jr2 cluster init` is the command that changes nodes, for a person who may (below).
 
-- **Operator** (per-cluster, shared): CRD + Deployment applied from manifests shipped _inside the installed npm
-  package_. The image ref follows [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md): in a kit checkout, `up`
-  builds the operator image and content-addresses it; installed from npm, the ref is the published `<kitversion>` tag at
-  the canonical home, re-homed by `kitRegistry`
-  ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)). `up` upgrades an older deployed
-  operator and **never downgrades** — if another instance upgraded it past this kit's pin, warn and leave it (CRD
-  versioning is the skew contract). The Orchestrator of each Instance composes its own Sandbox pod (ADR-0001), so what
-  still couples an Instance to the operator's version is the Repo kind and the cache agent's read-only view of the
-  cache, which each Sandbox pod mounts. `operator.manage: false` skips the layer to run the controller loop in the
-  foreground (kit development). The operator serves the Repo kind alone. So an Instance whose Kit is from before
-  agent-sandbox cannot make a Sandbox on a cluster that this Kit converged: converge such an Instance with this Kit or a
-  newer one. A cluster that an older Kit converged can still have jr2's own Sandbox kind (the CRD
-  `sandboxes.core.jr2.dev`, ADR-0001's Considered option): after the operator's rollout, `up` deletes that CRD and its
-  three ClusterRoles when no object of it is left. While one is left, it keeps the CRD and the three ClusterRoles and
-  names each object, because a delete of a CRD deletes each object at once with its pod, and no controller ends such an
-  object now. `down --all` does the same after it deletes the operator.
-- **The lifecycle controller** (per-cluster, shared): agent-sandbox
-  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)), from the core
-  manifest of its pinned release that the CLI ships: the namespace `agent-sandbox-system` with the controller's
-  ServiceAccount, Deployment and metrics Service, a ClusterRole and its binding, and the CRD
-  `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's extensions. `up` converges this layer at each converge of an
-  Instance whose Machines have a Workspace, as it does the kernel boundary, and at no other converge: an Instance with
-  no Workspace makes no Sandbox, so `up` installs nothing of agent-sandbox for it and pulls no image of it. `up` marks
-  each object that it applies with the annotation `jr2.dev/agent-sandbox`, and it runs the controller with
-  `--cache-label-selectors=true`. A CRD `sandboxes.agents.x-k8s.io` without jr2's annotation is an agent-sandbox of
-  another owner: `up` uses it as it is and never changes it, when the CRD serves `agents.x-k8s.io/v1beta1` with each
-  field of the spec that jr2 writes (`podTemplate`, `service`, `shutdownPolicy` and `shutdownTime`). Otherwise it
-  refuses, and names the version of agent-sandbox that the Kit pins as the version that jr2 needs. `up` cannot read the
-  version of another owner's controller, so it does not judge it. That is the limit that `up` states at each converge
-  that uses such an install: it prints that the agent-sandbox is another owner's and that jr2 needs a controller of the
-  pinned version or newer. A controller older than its CRD can, for example, ignore `service: false` or `shutdownTime`.
-  Then it can make a Service for a Sandbox, whose endpoint is the slot's address, which nothing on the cluster's network
-  reaches ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)); and it can keep a Sandbox after its
-  shutdown time, so a Sandbox whose Orchestrator is gone holds its Size until a person deletes it, while the
-  Orchestrator's own teardown still deletes it. jr2 still reads each fact of Continuity from the pod
-  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A later converge of a newer Kit changes jr2's install with
-  no question, as it does the operator, and never downgrades it. With it, in each case, `up` applies two
-  ValidatingAdmissionPolicies of jr2's, each with a ValidatingAdmissionPolicyBinding of the same name that binds it to
-  the namespaces with the label `jr2.dev/instance`: `jr2-sandbox-created-once`, which refuses a second pod for a Sandbox
-  ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)), and `jr2-repo-gate`, which limits the cache
-  agent to the condition of the Repo readiness gate on a Sandbox pod
-  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)). The first install of a part is under
-  the first-contact confirmation, which lists each part: the objects of agent-sandbox when `up` installs it, with the
-  statement that the controller can make pods in each namespace of the cluster; and the two policies and their bindings,
-  which are cluster-wide objects, with what each refuses. Beside an agent-sandbox of another owner, the list names the
-  policies only, and `up` asks for them in the same way. A converge that finds each part asks nothing. `up` applies
-  agent-sandbox and the policies after every check of the converge passed, with the operator, and proves `jr2-repo-gate`
-  before the instance's objects give the cache agent's Role `patch` on `pods/status`: a ServiceAccount of jr2's,
-  `jr2-repo-gate-check`, with `get` and `patch` on `pods/status` in the Instance's namespace, no token and no pod that
-  runs, makes a server-side dry run of a write through `pods/status` that sets a label on the proof's own pod of that
-  name, which is not a Sandbox pod. A scheduling gate keeps that pod from each node, so it never runs, and the proof
-  needs no Sandbox node ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)) and
-  no other pod of the Instance. `jr2-repo-gate` judges that ServiceAccount as it judges the cache agent's, and it must
-  deny the write and be named. The proof has its own ServiceAccount because the API server checks the right before it
-  runs a policy, so a dry run with no right proves nothing, and the cache agent's own ServiceAccount gets the right only
-  from the objects that the proof comes before. So no pod of the cache agent holds the right before the proof, also on a
-  converge that adds the right to an Instance whose cache agent runs. The user of the context needs the right to
-  impersonate a ServiceAccount of the Instance's namespace. An admitted dry run, or one that RBAC refuses while the new
-  Role settles, is tried again for 30 s, as for the Fence's guard. Then the proof's objects go, in each case. A proof
-  that passes is one line of the converge, as each layer is. A dry run that is admitted, or that something else refuses,
-  removes the cache agent's Role and stops the converge, because a binding that matches nothing leaves that right with
-  no limit. `up` makes no proof of `jr2-sandbox-created-once`: the Orchestrator's verdict by the pod's UID does not
-  depend on it, and a second pod is `Lost` whatever the policy did (ADR-0021).
+The layers of `up`:
+
+- **Operator** (per-cluster, shared): its two CRDs, `workspaces.jr2.dev` and `commands.jr2.dev`, its ClusterRole and its
+  Deployment
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)),
+  applied from manifests shipped _inside the installed npm package_. The image ref follows
+  [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md): in a kit checkout, `up` builds the operator image and
+  content-addresses it; installed from npm, the ref is the published `<kitversion>` tag at the canonical home, re-homed
+  by `kitRegistry` ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)). `up` upgrades an
+  older deployed operator and **never downgrades**: if another instance upgraded it past this kit's pin, it warns and
+  leaves it. The operator composes each Sandbox and its Custodian from an Instance's Workspace object and converged
+  ConfigMap, so the versions of the two CRDs and the shape of that ConfigMap are the skew contract between an Instance
+  and a newer operator. `operator.manage: false` skips the layer to run the controller loop in the foreground (kit
+  development); `up` then writes no object in `jr2-system` (ADR-0051, ADR-0085).
+- **The lifecycle controller** (per-cluster, shared): agent-sandbox (ADR-0001), from the core manifest of its pinned
+  release that the CLI ships: the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and
+  metrics Service, a ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's
+  extensions. `up` converges this layer at each converge of an Instance whose Machines have a Workspace, and at no other
+  converge: an Instance with no Workspace makes no Sandbox, so `up` installs nothing of agent-sandbox for it and pulls
+  no image of it. `up` marks each object that it applies with the annotation `jr2.dev/agent-sandbox`, and it runs the
+  controller with `--cache-label-selectors=true`. A CRD `sandboxes.agents.x-k8s.io` without jr2's annotation is an
+  agent-sandbox of another owner: `up` uses it as it is and never changes it, when the CRD serves
+  `agents.x-k8s.io/v1beta1` with each field of the spec that the operator writes (`podTemplate`, `service`,
+  `shutdownPolicy` and `shutdownTime`). Otherwise it refuses, and names the version of agent-sandbox that the Kit pins
+  as the version that jr2 needs. `up` cannot read the version of another owner's controller, so it does not judge it,
+  and it says so at each converge that uses such an install: it prints that the agent-sandbox is another owner's and
+  that jr2 needs a controller of the pinned version or newer. A controller older than its CRD can, for example, ignore
+  `service: false` or `shutdownTime`. Then it can make a Service for a Sandbox, which the Sandbox's policy admits no
+  connection from (ADR-0084); and it can keep a Sandbox after its shutdown time, so a Sandbox whose Orchestrator is gone
+  holds its Size until a person deletes it. A later converge of a newer Kit changes jr2's install with no question, as
+  it does the operator, and never downgrades it. With it, in each case, `up` applies jr2's ValidatingAdmissionPolicy
+  `jr2-sandbox-created-once`, with a binding of the same name that binds it to the namespaces with the label
+  `jr2.dev/instance`: it refuses a second pod for a Sandbox
+  ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). `up` makes no proof of it: the verdict by the
+  pod's UID does not depend on it, and a second pod is `Lost` whatever the policy did (ADR-0021).
+- **The first install of a cluster-wide part is under the first-contact confirmation**, which lists each part: the
+  operator's CRDs and ClusterRole; the objects of agent-sandbox when `up` installs it, with the statement that the
+  controller can make pods in each namespace of the cluster; each admission policy and its binding, with what it
+  refuses; and the two PriorityClasses ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)).
+  Beside an agent-sandbox of another owner, the list does not name it. A converge that finds each part asks nothing.
+  `up` applies the operator, agent-sandbox and its policy after every check of the converge passed.
 - **Orchestrator** (per-instance): a Kit image at the Kit version, resolved like the operator's, plus the instance's
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)). A kit upgrade rolls the
   image; a Machine edit publishes an Assembly and rolls nothing. Hashing the instance _folder_ instead — where deps
   appear only as version ranges — is what let `up` skip work it needed. `--force` publishes against an unchanged hash.
-- **Harness**: no per-instance Harness image (ADR-0018). The Harness is a Kit image, resolved like the operator's
-  (checkout-built or published, ADR-0038/0044), and the Custodian, one for the Instance outside every Harness pod, runs
-  a Pinned image ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); the Harness reaches
-  each Sandbox as an `/opt/jr2` volume injected at pod time, over a Sandbox Image the instance builds or brings
-  ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)). Each Turn carries its Agent's
+- **The kit's other images**: no image is built for an Agent (ADR-0018). The three containers of a Custodian, the init
+  container that carries the guest agent, the cache and the stock Sandbox Image are Kit images, resolved like the
+  operator's (checkout-built or published, ADR-0038/0044). The guest agent reaches each Sandbox as a volume that is
+  filled at pod time, over a Sandbox Image that the instance builds or brings
+  ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). Each Turn carries its Agent's
   definition to the Harness in the admission (ADR-0049); `up` delivers no roster.
+- **The converged ConfigMap**: for each Assembly, `up` writes one immutable ConfigMap of the facts of its Machines,
+  names and no value, which the operator and each Custodian read (ADR-0001,
+  [ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). `up` writes it before it publishes
+  the Assembly, and deletes one that neither the current Assembly nor a live run holds.
 - **Secrets**: values declared in config (which may read `process.env`, populated from the uncommitted `.env`) are
-  materialized into an instance-owned Secret, by server-side apply, so that no value is in a
-  `last-applied-configuration` annotation
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). Referenced-but-unmanaged Secrets
-  (`envFrom` refs, git credentials) are **preflighted**: `up` fails naming the missing Secret with the exact creation
-  hint — converting the `CreateContainerConfigError` hang into an immediate error. Sealed Secrets/External Secrets ride
-  this seam untouched: jr2's contract is "a Secret named X exists", however it got there. `up` also refuses a held
-  secret's name that is a key of an `envFrom` Secret, and names the Secret, the key and the held secret (ADR-0059, R14).
-  A credential the Harness uses is a held secret
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)): `up` writes a literal value into
-  `jr2-held-secrets-<pod>` for each pod that names it, which only the Custodian reads, and checks that a referenced
-  Secret and key exist. Like the signing key, the held-secret CA that `up` mints (`jr2-held-ca`) is kept across
-  converges — minted on first need, never rotated by `up` — because a live pod trusts it. A Sandbox has a CA of its own
-  (ADR-0059).
-- **Repos**: `up`'s walk of the registered Machines collects every bound Repo Slot (ADR-0049, ADR-0051) — to refuse an
-  open slot nobody bound, and to see which urls need a key. The Orchestrator creates one `Repo` resource per url at
-  boot, and the operator's cache agent clones each onto the nodes that need it (ADR-0004). There is no `repos` config
-  list and no host `repos/` directory. Private repos: `git.credentials` matches each url to a token env var or an ssh
-  Secret by longest prefix (ADR-0051); the scaffold's wildcard entry makes `JR2_GIT_TOKEN` from `.env` the default path
-  for https; for ssh URLs whose entry names a Secret that does not exist, `up` asks where the key comes from — a fresh
-  in-cluster deploy keypair (the recommended default, public key printed to register), a local key, or one pasted on
-  stdin ([ADR-0047](0047-the-git-ssh-key-source-is-the-users-choice.md)) — declining bails. A personal key never enters
-  a cluster silently: only by that explicit, warned choice.
-- **The Fence**: `up` installs the Custodian's uplink, the Custodian and its resolver
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). It also installs the Fence's three cluster
-  prerequisites when the cluster lacks one, on any cluster, with kubectl: jr2's two admission policies with their
-  bindings, which keep a pod of another namespace off the Instance's attachments; Multus, from the manifest that the CLI
-  ships, when the cluster has no Multus (a Multus of another owner is used as it is, and never changed); and the
-  DaemonSet `jr2-fence-node`, which runs as root on each node's network, puts the stock CNI plugins `bridge`, `static`
-  and `tuning` on each node that has no file of that name, and loads the Fence's rule table into the node with the
-  capability `NET_ADMIN` at each start of its pod. The first time it installs something, it writes a list of each part
-  (the namespace `jr2-system`; the DaemonSet and what its pod does on a node; the policies and what they refuse; Multus
-  and its cluster-wide and privileged objects), and asks under the first-contact confirmation (`--yes` answers it); a
-  converge that finds each part asks nothing. A later converge of a newer Kit changes the DaemonSet and the policies
-  with no question, as it does the operator, and asks before it changes the Multus that it installed. Where an install
-  is not safe, it refuses. Before it applies anything, for what it reads in the API: a Cilium with
-  `cni-exclusive: "true"`, or a read that fails. Right after the Instance's namespace: policies that the cluster
-  refuses. After it applies the namespace `jr2-system` and the DaemonSet, and before Multus, for what the DaemonSet's
-  pod finds on a node: CNI folders that are not the default ones, a `bridge` plugin older than v1.8.0, that prints no
-  version or that is a link that the pod cannot run, a folder that it cannot write, a rule table that does not load, or
-  no pod. Those refusals keep what was applied, and say so. It still creates no cluster. Then it probes the Fence: it
-  refuses to converge while a Sandbox node fails, and names the node, the part and the likely causes. Before it applies
-  the Custodian, it reads Multus from the API, checks the policies with server-side dry runs, which must be denied, and
-  refuses while the cluster has a pod or an attachment that the policies refuse now; after the Custodian is Ready, it
-  probes the attachment, the bridge and the rule table with a one-shot pod on each Sandbox node that has no privilege; a
-  node with no rule table is a refusal too. ADR-0084 states what it checks and what it cannot see. `jr2 down --all`
-  removes the rule table and the bridge `jr2fence0` from each node, the DaemonSet, the policies with their bindings, and
-  a Multus that jr2 installed, with its definition, unless the cluster has a NetworkAttachmentDefinition of another
-  owner; the plugin files, the files of Multus on each node and the kernel module `8021q` stay.
+  materialized into Secrets that the instance owns, by server-side apply, so that no value is in a
+  `last-applied-configuration` annotation (ADR-0059). `up` is the only writer of a Secret of jr2's: the Orchestrator and
+  the operator write none (ADR-0001). Referenced-but-unmanaged Secrets and ConfigMaps (the `envFrom` refs of `harness`
+  and of `sandbox`, a `valueFrom` of a secret, git credentials) are **preflighted**: `up` fails naming the missing
+  Secret or ConfigMap with the exact creation hint, which turns the `CreateContainerConfigError` hang into an immediate
+  error. Sealed Secrets/External Secrets ride this seam untouched: jr2's contract is "a Secret named X exists", however
+  it got there. `up` also refuses a held secret's name that is a key of an `envFrom` source, and names the source, the
+  key and the held secret (ADR-0059, R14). A credential that an Agent's work uses is a held secret: `up` writes a
+  literal value into `jr2-held-secrets-<key>` for each placement that names it, which only that placement's `proxy`
+  mounts, and each Effect secret into its placement's own Secret
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). The signing key and the key
+  pairs of the Instance Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)) are kept across
+  converges: made on first need, never rotated by `up`, because live pods verify against them. `up` makes no CA: the
+  `proxy` of each Sandbox's Custodian makes its own (ADR-0059).
+- **Repos**: `up`'s walk of the registered Machines collects every bound Repo Slot (ADR-0049,
+  [ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)), to refuse an open slot nobody
+  bound, and to see which urls need a key. For an Instance with a Repo Slot it deploys the Instance's cache, one pod
+  with a volume, and tells it each bound identity, which the cache probes; no object names a Repo (ADR-0051). There is
+  no `repos` config list and no host `repos/` directory. Private repos: `git.credentials` matches each url to a token
+  env var or an ssh Secret by longest prefix (ADR-0051); the scaffold's wildcard entry makes `JR2_GIT_TOKEN` from `.env`
+  the default path for https; for ssh URLs whose entry names a Secret that does not exist, `up` asks where the key comes
+  from: a new deploy key pair in the cluster (the recommended default, public key printed to register), a local key, or
+  one pasted on stdin ([ADR-0047](0047-the-git-ssh-key-source-is-the-users-choice.md)); a "no" stops the converge. A
+  personal key never enters a cluster silently: only by that explicit, warned choice.
+- **The Fence**: `up` writes NetworkPolicies in the Instance's namespace and nothing else: the policy that denies all
+  traffic of each Sandbox and Command pod, before the first such pod, and the policies of the Instance's own pods
+  (ADR-0084). The operator writes the policy of each pair. Then `up` checks the Fence with one short pod, made as a
+  Sandbox is, and refuses to converge while it does not hold: a cluster whose CNI enforces no NetworkPolicy, or enforces
+  it only some time after a pod starts, fails that check, and the refusal names the CNI as the likely cause. `up`
+  installs no CNI and no part of one. ADR-0084 states what the check proves and what it cannot see.
 - **The kernel boundary**: at each converge of an Instance whose Machines have a Workspace, `up` finds the Instance's
-  Isolation case and prints it: a Sandbox runs on a kernel of its own, in a Kata Containers VM, where a Sandbox node has
-  KVM, and on the node's kernel where no Sandbox node has it
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). When a Sandbox node
-  with KVM has no Kata with jr2's handler, `up` installs Kata on each such node, with kubectl, from the kata-deploy
-  manifest that the CLI ships, with jr2's handler as a custom runtime of it. It reads KVM after the question, with a
-  short pod with no privilege on each Sandbox node, so the question lists the install for each Sandbox node with no Kata
-  that jr2 has not recorded as a node with no KVM. It lists each part (in the namespace `kube-system` the dispatcher Job
-  with its objects and the node Jobs, `/opt/kata`, the line and the drop-in in containerd's configuration, the files in
-  `/etc/modules-load.d` and the kernel modules that the install loads, an empty `/etc/crio` and `/run/lock` on a node
-  that has none, the lock file in `/run/lock`, `/run/kata` and `/run/kata-containers` that Kata's runtime makes, with
-  the folder that it keeps in `/run/kata-containers/shared/direct-volumes` for each block-plain emptyDir of each pod on
-  jr2's RuntimeClass until the node restarts, the node labels and annotation, the RuntimeClass, the cluster RBAC, and a
-  Role and a RoleBinding in the namespace `default`) and says that the install restarts containerd on each such node. It
-  asks under the first-contact confirmation; a converge that finds each part asks nothing and writes one line. In the
-  node's-kernel case it prints a warning at each converge, which says that the Sandboxes share the node's kernel; in the
-  Kata case it names each live Sandbox that still runs on the node's kernel. At each converge it prints the vsock
-  listeners of each Sandbox node's network namespace, with the node and the port, and says that those of the other
-  network namespaces are unknown; a node whose read fails prints as unknown, never as none. It refuses a node with KVM
-  where Kata cannot run, or whose `/dev/shm` cannot hold one Sandbox's VM, with the node, the cause and the fix, and a
-  Kata of another owner that has no handler of jr2's, with the values that the owner of that Kata adds. It asks again,
-  and installs again, on a node of jr2's Kata whose containerd lists no handler of jr2's. In the Kata case, at each
-  converge, the trial pod on jr2's RuntimeClass reads the guest on each node of jr2's Kata, and `up` refuses a node
-  whose guest has Landlock below ABI 3, a seccomp mode other than 2, or an emptyDir that is not a block device
-  (ADR-0085); the Fence's probe pod also runs on jr2's RuntimeClass, and proves Multus and the Fence for a pod in a VM.
-  For Docker access (ADR-0085), `up` refuses each Machine whose `workspace()` asks for it in the node's-kernel case, a
-  built image of such a Workspace (its Sandbox Image, its User Container's image or its Sandbox Effector's own image)
-  whose `USER` is a uid of the Docker daemon, each Machine with rootless Docker access when the trial pod on jr2's
-  RuntimeClass reports no uid for its container, and an Instance whose namespace refuses a privileged container on jr2's
-  RuntimeClass (a server-side dry run), with the cluster's reason; at each converge of an Instance with Docker access,
-  right after the Instance's namespace, it applies the admission policy that keeps a privileged container of a Sandbox
-  on jr2's RuntimeClass, a cluster-wide object, which the first such converge lists with what it refuses under the
-  first-contact confirmation and a later converge of a newer Kit changes with no question; before it applies the
-  Custodian, it checks the policy with a dry run that must be denied by it, and a dry run that is admitted, or that
-  something else refuses, stops the converge; a check that passes says so in one line. The policy matches a Sandbox's
-  pod by the label `sandbox.jr2.dev/name`, which the Orchestrator writes in the pod template and agent-sandbox gives the
-  pod; the pod of the dry run has that label and no controller owner, so `jr2-sandbox-created-once` does not judge it,
-  and `jr2-repo-gate` judges only a write through `pods/status`. `up` warns at each converge for each Workspace with
-  rootful Docker access, with what its code can do there: read and change the files of the pod's other containers, act
-  as each Agent, change the Harness's record of the conversations, send entries to the Orchestrator's record of them,
-  spend the Stand-ins that it names, use the key, the Effect secrets and the push and signing keys of its Sandbox
-  Effector, and reach a User Container. `jr2 down --all` removes the Kata that jr2 installed, and never a Kata of
-  another owner, and the admission policy of Docker access with its binding; the empty `imports = []` line in
-  containerd's configuration, the empty `/opt/kata`, `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the
-  empty `/run/kata`, `/run/kata-containers` with the folders that Kata's runtime keeps for the block-plain emptyDirs of
-  the pods that ran on jr2's RuntimeClass (two to five for each Sandbox and one for each converge's trial pod, until the
-  node restarts), and the loaded modules stay. For each Instance, `up` also lists the privileged init container of the
-  cache agent's DaemonSet and the read-only bind mount that it leaves on each Sandbox node, under the first-contact
-  confirmation.
-- **Landlock**: `up` refuses to converge while the kernel that runs Workspace code lacks Landlock
-  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). In the Kata case that is the guest
-  kernel, and the trial pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node (ADR-0085). In the
-  node's-kernel case it is the node's kernel: `up` reads the pods of the Repo cache agent's DaemonSet, which probe
-  Landlock on each Sandbox node, within the rollout wait it already makes for the cache. It is an ordinary converge
-  failure: it names each node that reports none, the probe's reason, and the fix (keep the node out with
-  `sandbox.nodeSelector` or a taint, ADR-0052, or enable Landlock); a run after the fix converges.
+  Isolation case and prints it: the VM case where a Sandbox node has Kata with jr2's handler, and the node's-kernel case
+  otherwise (ADR-0085). It installs no runtime. Outside the VM case the line is a warning that names what the case lacks
+  and that `jr2 cluster init` gives the VM case on a node with KVM. It judges the case's runtime with a trial pod, a pod
+  of the Instance's namespace, on each Sandbox node that serves it, and refuses a node that fails, with the node and the
+  fact. With `operator.manage: false` it reads the facts of each Sandbox node from the record that `jr2 cluster init`
+  writes, and makes no pod in `jr2-system`. In the VM case it prints the vsock listeners of each Sandbox node's network
+  namespace, and refuses a node whose `/dev/shm` cannot hold one Sandbox's VM. For Docker access, it refuses each
+  Machine whose `workspace()` asks for it outside the VM case, sets the Pod Security level of the Instance's namespace,
+  and applies and proves the admission policy `jr2-sandbox-privileged`, which is a cluster-wide object under the
+  first-contact confirmation (ADR-0085).
+- **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, a Workspace or the Instance
+  Custodian below 1.33, where the ServiceCIDR object states the Service range, and an Agent with a guest harness below
+  1.35 (ADR-0037). It refuses a Workspace whose User Container or Docker daemon states no split of the Size on a server
+  that drops pod-level resources ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)).
 - **Provider preflight**: `up` checks each provider that a carried model names, and the tool list of each remote MCP
   server that an Agent names (below). It checks from inside the cluster, with one trivial tool-call completion for a
   model. An endpoint that the pods cannot reach, a wrong or missing key, or a vLLM without `--enable-auto-tool-choice`
   then fails at converge time, not as `agent.fault` in a run. Reachability is the user's concern (`localhost` never
-  works from a pod). A Harness pod reaches an endpoint only when a Held secret is bound to its host or its Egress list
-  permits it: by its name, or by an exact address with a port that the author wrote as an entry (ADR-0084). A host with
-  no secret needs an entry, also when jr2 itself uses it, such as a model endpoint with no key or a remote MCP server
-  with no token: `up` refuses to converge while such a host has no entry, and prints the entry to add. The check must
-  take the path that the Harness takes. If it does not, a pass means nothing.
+  works from a pod). The Harness is in a Custodian, on the cluster's network, and it calls a model through that
+  Custodian's `proxy`, whose dial guard permits the url that the config names (ADR-0059). So the host of a model or of
+  an MCP server needs no entry on an Egress list, with a secret or with none (ADR-0084). The check must take the path
+  that the Harness takes. If it does not, a pass means nothing.
   - **One path for every provider.** `up` checks the custom provider (`harness.provider`, ADR-0018) and a provider of
-    pi's catalog (for example `anthropic/…`) in the same way. A key of either is a held secret, and only the Custodian
-    can use it ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So no key enters a pod
-    spec, an argv or a script. The check calls the custom provider as a Turn calls it: it does not force the tool,
-    because a vLLM without a tool parser answers a forced tool and then fails every Turn. When the custom provider
-    answers twice with no tool call, the check fails. `up` refuses a `harness.provider.api` that the Harness does not
-    speak before it builds or applies anything: the list is the Harness's own (`CUSTOM_APIS`, held equal to
-    `CUSTOM_PROVIDER_APIS` in `@jr2/orchestrator` by a test). When the check container cannot build its registry from
-    the config, each model's result says why, in words.
-  - **The check pod.** It is a Harness pod with no Harness in it. It has the stock Harness image's
-    `provider-preflight.ts`, and it reaches the Instance's Custodian as a pod of its class does: it is behind a Fence,
-    as each Harness pod is (ADR-0084). The function that gives the Custodian the rules of every Harness pod gives it the
-    check pod's too. Its token is a value that the Orchestrator never signed. Its Stand-ins are secret and its own:
-    `jr2 up` mints them with the signing key, as it does for the Instance Harness
-    ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The check pod runs no Workspace
-    code, so it may hold them in env. `provider-preflight.ts` gets the env of the Harness container of its class, with
-    the Stand-ins in it: the harness config, `harness.env`, `harness.envFrom`, the Stand-ins, and the rest of that
-    container's env, the trust included. pi resolves each model and uses its api, as in a Turn. The `harness.catalog`
-    gateway applies. The key never enters the check container, its argv or its log.
-  - **Its own objects.** The check pod reads no object of the Instance. `up` writes copies from the values on the host:
-    - a ConfigMap with the harness config;
-    - a ConfigMap with the trust bundles;
-    - a Secret with the check pod's Stand-ins;
+    pi's catalog (for example `anthropic/…`) in the same way. A key of either is a held secret, and only a `proxy` holds
+    it (ADR-0059). So no key enters a pod spec, an argv or a script. The check calls the custom provider as a Turn calls
+    it: it does not force the tool, because a vLLM without a tool parser answers a forced tool and then fails every
+    Turn. When the custom provider answers twice with no tool call, the check fails. `up` refuses a
+    `harness.provider.api` that the Harness does not speak before it builds or applies anything: the list is the
+    Harness's own (`CUSTOM_APIS`, held equal to `CUSTOM_PROVIDER_APIS` in `@jr2/orchestrator` by a test). When the check
+    container cannot build its registry from the config, each model's result says why, in words.
+  - **The check pod.** It is made as a Custodian is made, with no Harness in it: a `proxy` container, and a check
+    container with the Harness image's `provider-preflight.ts`. The function that gives each Custodian's `proxy` its
+    rules gives the check pod's `proxy` its rules too. The check container gets the env of a Harness container: the
+    harness config, `harness.env`, the keys of `harness.envFrom` (ADR-0059), the Stand-ins, and the rest of that
+    container's env, the trust included. It gets no `sandbox.env` and no `sandbox.envFrom`: those are the Sandbox's
+    (ADR-0059). It calls `proxy` on the pod's loopback, as the Harness does, and `proxy` swaps each Stand-in and dials
+    through its guard. pi resolves each model and uses its api, as in a Turn. The `harness.catalog` gateway applies. The
+    key never enters the check container, its argv or its log. The check pod runs no Workspace code and has no Sandbox.
+  - **Its own objects.** The check pod reads no object that an Instance's pod reads. `up` writes copies from the values
+    on the host:
+    - a ConfigMap with the harness config and the rules of its `proxy`;
+    - a ConfigMap with the trust bundle;
+    - a Secret with the literal values of the held secrets that it checks, which only its `proxy` container mounts;
     - a Secret with the literal `harness.env` values.
 
-    The Custodian gets the check pod's rules, its token, the literal values of its held secrets and its leaves of the
-    Instance's CA in the Secret of slot 1 of the Instance's range, as it gets a Sandbox's in the Sandbox's slot
-    (ADR-0059, ADR-0084). `up` writes it before the pod, and starts the pod only after each Custodian pod says that the
-    slot's rules are live. A held secret from `valueFrom` stays a reference to the user's Secret. A literal value is
-    thus held twice while the check pod lives. `up` deletes slot 1's Secret after the check.
+    A held secret from `valueFrom` stays a reference to the user's Secret. A literal value is thus held twice while the
+    check pod lives. `up` deletes these objects after the check, and also when it stops on a signal (below).
 
-  - **What it checks.** It checks every carried model that a Harness pod runs, in one check pod. A typo, a retired model
-    and a model that the key cannot use are each per model. Every Harness pod, a Sandbox or the Instance Harness, is on
-    a Sandbox node (`config.sandbox`, ADR-0052) behind the Fence, and reaches a provider through the Custodian
-    (ADR-0084). So one check pod with the Sandbox placement stands for all of them. For each provider, it holds the keys
-    that the first pod that runs one of its models holds, with that pod's binding, and it holds the secret of each MCP
-    server that an Agent names. Its Egress list is each rule of each Harness pod.
+  - **What it checks.** It checks every carried model that a Harness runs, in one check pod. A typo, a retired model and
+    a model that the key cannot use are each per model. Each Harness, of a Sandbox's Custodian or of the Instance
+    Custodian, calls out from an ordinary pod of the Instance's namespace through a `proxy` with the same guard. So one
+    check pod stands for all of them. For each provider, it holds the keys that the first placement that runs one of its
+    models holds, with that placement's binding, and it holds the secret of each MCP server that an Agent names.
 
-    When no pod holds a key of the provider, the check pod holds none. Then pi refuses the call (`not configured`), and
-    the converge fails. A signing credential in `harness.env` reaches the check pod, as it reaches a Turn. An id that pi
-    does not know (a typo) fails, because pi resolves no model for it. An id that pi knows, and for which jr2 knows no
-    key name, is checked with no held key, as a Turn runs it. The check pod has the priority class of the Sandbox tier,
-    as the Harness pods have (ADR-0060).
+    When no placement holds a key of the provider, the check pod holds none. Then pi refuses the call
+    (`not configured`), and the converge fails. A signing credential in `harness.env` reaches the check pod, as it
+    reaches a Turn. An id that pi does not know (a typo) fails, because pi resolves no model for it. An id that pi
+    knows, and for which jr2 knows no key name, is checked with no held key, as a Turn runs it. The model of an Agent
+    with a guest harness is checked in the same way, through pi's adapter for its provider: that proves the key, the
+    model's id and the path, and not the guest harness's own request. The check pod has the priority class of the
+    control tier (ADR-0060).
 
   - **MCP servers.** The check pod also checks each remote MCP server that an Agent names
     ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)). It
-    reads the server's `tools/list` through the Custodian, with the Stand-in of the server's secret, as a Turn reads it.
+    reads the server's `tools/list` through its `proxy`, with the Stand-in of the server's secret, as a Turn reads it.
     An allowlisted tool name that the list does not have fails the converge, and the result names the server and the
     tool. A server that refuses the request (a 401 or a 403: a wrong or expired token) fails the converge, as a model
     key that the provider refuses does. A server that does not answer is a warning: the first Turn of a conversation
@@ -306,41 +230,38 @@ loudly narrated, safe to re-run:
     is not `globalThis.fetch`, so the check passes them none and does not replace the global one. For them only the
     final error counts: a 429 followed by a retry that never answers fails the check, where for the other apis it is
     busy. A second call that runs out does not change the verdict of the first.
-  - **The order.** The checks run before `up` writes an object that the Instance or the operator reads. Only these come
-    before them, because the check pod needs them, in this order: the namespace and its label; the admission policies of
-    the Fence (ADR-0084) and of Docker access (ADR-0085), with their bindings; the PriorityClasses; the operator's
-    image; the rest of the Fence's prerequisites (the namespace `jr2-system`, the DaemonSet `jr2-fence-node` and
-    Multus); the node read on each Sandbox node, the install of Kata where it asks for one, and the trial pod on jr2's
-    RuntimeClass (ADR-0085); the other images that `up` builds and delivers; the dry runs of the policy of Docker access
-    (ADR-0085); and the Custodian, its uplink and its resolver, which the check pod's calls cross. The operator (its
-    CRDs, RBAC and Deployment, its label and its rollout), agent-sandbox and jr2's policies of it, a deploy key and the
-    wait for its registration (ADR-0047), the trust bundles, the held objects and the instance List come after every
-    check passes.
+  - **The order.** The checks run before `up` writes an object that the Orchestrator, the operator or a Custodian reads.
+    Only these come before them, in this order: the namespace, its label and its Pod Security level; the admission
+    policy of Docker access with its binding (ADR-0085); the PriorityClasses; the policy that denies all traffic of each
+    Sandbox; the images that `up` builds and delivers; the trial pod of the Isolation case and the check of the Fence,
+    each with objects of its own (ADR-0084, ADR-0085). The operator (its CRDs, RBAC and Deployment, its label and its
+    rollout), agent-sandbox and jr2's policy of it, a deploy key and the wait for its registration (ADR-0047), the trust
+    bundle, each Secret of values, the converged ConfigMap and the instance List come after every check passes.
   - **When a check fails.** The converge stops. `up` applied only the items above and the check pod with its own
     objects, and it deleted the check pod and its objects. It also deleted the leftovers of earlier runs (below). The
-    Fence's prerequisites, Kata and the admission policy of Docker access stay, as when the DaemonSet refuses a node
-    (above). The operator, agent-sandbox, the Orchestrator, its Assembly and every pod of the Instance continue to run
-    as before. Nothing else is deleted, and no Assembly is published.
+    admission policy of Docker access stays. The operator, agent-sandbox, the Orchestrator, its Assembly and every pod
+    of the Instance continue to run as before. Nothing else is deleted, and no Assembly is published.
   - **The pod.** `up` reports every failure of the check pod in one error. When the cluster refuses the check pod (a
     quota, a Pod Security level, a webhook), the check of each of its models fails. In a new namespace, `up` waits up to
     10 s for the `default` ServiceAccount before it calls a refusal a refusal. The check container writes a start line
     and a result line for each model. `up` reads its log while it runs, and writes each result as it comes. When the pod
     stops before the end, the error names the model that the check was on, and each model that it never reached. The
-    name of the pod is unique to the run (`jr2-provider-preflight-<run>-<n>`), so two runs in one namespace do not touch
-    each other's pods; they share slot 1, so two runs at once in one namespace are not supported. `up` deletes the
-    objects of the check after it. `up` waits up to 300 s for the check container to start (two cold image pulls), and
-    it writes each new reason that the pod gives for the wait. Then it waits 360 s for each model (the model's own
-    budget in the check), and 30 s more for the Node.js process, which runs under tini as the Harness does, to start. It
-    stops at once in these cases:
+    name of the pod is unique to the run (`jr2-provider-preflight-<run>-<n>`), and each object of the check carries that
+    name, so two runs in one namespace do not touch each other. `up` deletes the objects of the check after it. `up`
+    waits up to 300 s for the check container to start (two cold image pulls), and it writes each new reason that the
+    pod gives for the wait. Then it waits 360 s for each model (the model's own budget in the check), and 30 s more for
+    the Node.js process, which runs under tini as the Harness does, to start. It stops at once in these cases:
     - A container cannot start: a crash loop, a missing Secret or key in the env (`CreateContainerConfigError`), or a
       pull that the registry refuses (not found, manifest unknown, unauthorized, denied). A slow or limited pull, and a
       `CreateContainerError`, can pass by themselves, so the wait goes on.
-    - A volume cannot mount: the trust ConfigMap or the Stand-in Secret of the check pod is missing. This is a jr2
-      defect, and the error says to run `up` again. The kubelet says so in a `FailedMount` event. It counts when the
-      kubelet says it again (its count or its last time goes up), because the first can be a race with the objects of
-      the same apply.
-  - **Leftovers.** `up` has no signal handler. If `up` stops (Ctrl-C), the kubelet stops a running pod at its
-    `activeDeadlineSeconds`. A pod that no node took has no start time, and that deadline never applies to it. So a
+    - A volume cannot mount: the trust ConfigMap or a Secret of the check pod is missing. This is a jr2 defect, and the
+      error says to run `up` again. The kubelet says so in a `FailedMount` event. It counts when the kubelet says it
+      again (its count or its last time goes up), because the first can be a race with the objects of the same apply.
+  - **Leftovers.** While the check pod lives, `up` handles `SIGINT` (Ctrl-C) and `SIGTERM` (a supervisor): it deletes
+    the check pod and each of its objects, because its Secrets can hold a literal model key, and then it exits as the
+    signal would end it (128 and the signal's number). A second signal while it deletes takes the signal's default
+    action. A stop that no handler sees (`SIGKILL`, a lost host) leaves the pod: the kubelet stops a running pod at its
+    `activeDeadlineSeconds`, and a pod that no node took has no start time, so that deadline never applies to it. So a
     later `up` of the same Instance deletes these objects:
     - each check pod that ended more than 10 minutes before: in that time, the run that made the pod can still read its
       log;
@@ -355,27 +276,55 @@ loudly narrated, safe to re-run:
     which names each model and each MCP server that it did not check. `up` still deletes the leftovers of earlier runs,
     because their Secrets can hold a key. The flag has no config key, because no flag of `up` has one (CI gives `--yes`
     as a flag). A model that does not work then fails in a run, as `agent.fault`.
-  - **Its labels.** The check pod has labels of its own, which no Harness pod has. No NetworkPolicy applies to a check
-    pod or to a Harness pod, because each is behind a Fence (ADR-0084). So no policy that selects a Harness pod by label
-    can let a check pass while a Turn of that pod fails.
+  - **Its labels.** The check pod has labels of its own, which no Custodian has. So no policy of a pair admits a Sandbox
+    to it, and neither the operator nor the Orchestrator reads it as a Custodian. Its own NetworkPolicy gives it what a
+    Custodian's gives for calls out, and admits nothing in.
 
 **`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
-takes the operator too, and jr2's two policies `jr2-sandbox-created-once` and `jr2-repo-gate` with their bindings, also
-when the agent-sandbox is another owner's. It takes the agent-sandbox that jr2 installed — the namespace
-`agent-sandbox-system` (with the controller's leader-election Lease), the ClusterRole and its binding, and the CRD
-`sandboxes.agents.x-k8s.io` — only while no Sandbox CR exists in a namespace without the label `jr2.dev/instance`. A
-delete of the CRD deletes each Sandbox of each owner at once, with its pod (measured on kind, 2026-11-29), and a Sandbox
-with no controller runs on with nothing to delete it at its shutdown time (measured on kind: a Sandbox of another owner
-stayed `Running` after the controller went, 2026-11-29). So while such a Sandbox exists, or when the list fails, the CRD
-and the controller stay, as Multus stays for a NetworkAttachmentDefinition of another owner (ADR-0084), and `down` names
-what it kept, why, and the commands that remove it. It never removes an agent-sandbox of another owner.
+takes the operator too, with its CRDs, and jr2's admission policies with their bindings, also when the agent-sandbox is
+another owner's. It takes the agent-sandbox that jr2 installed (the namespace `agent-sandbox-system` with the
+controller's leader-election Lease, the ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`) only while
+no Sandbox CR exists in a namespace without the label `jr2.dev/instance`. A delete of the CRD deletes each Sandbox of
+each owner at once, with its pod (measured on kind, 2026-11-29), and a Sandbox with no controller runs on with nothing
+to delete it at its shutdown time (measured on kind: a Sandbox of another owner stayed `Running` after the controller
+went, 2026-11-29). So while such a Sandbox exists, or when the list fails, the CRD and the controller stay, and `down`
+names what it kept, why, and the commands that remove it. It never removes an agent-sandbox of another owner. `down`
+changes no node, as `up` changes none: what `jr2 cluster init` installed stays until `jr2 cluster remove`.
+
+## `jr2 cluster init` prepares the nodes, for a person who may change them
+
+`jr2 up` gives each Instance the best Isolation case that its cluster already has. `jr2 cluster init` is how a cluster
+with no runtime of that kind gets one: a kind cluster on a laptop, a home lab, a cluster whose owner is the person at
+the keyboard.
+
+- **`up` needs it only with `operator.manage: false`.** Otherwise an Instance converges on a cluster where it never ran,
+  in a lower Isolation case, with a warning that names the command, and a managed cluster that brings its own runtime
+  needs no run of it. With `operator.manage: false`, `up` reads the facts of each Sandbox node only from the record that
+  this command writes, and it refuses an Instance whose Machines have a Workspace while no Sandbox node is read
+  (ADR-0085).
+- **It is the only command of jr2 that changes a node.** It installs Kata Containers with jr2's handler on each node
+  that has KVM (ADR-0085). Before it applies anything, it lists each part: the objects in the cluster, the files and the
+  kernel modules on each node, and that the install restarts containerd on each such node. It asks under its own
+  confirmation, which `--yes` answers. Each run that does not refuse or abort reads each node with a short pod and
+  records its facts. The read asks nothing, and before a read that no question comes before, the command prints what the
+  read does on a node (ADR-0085). A run that finds each part asks nothing, writes one line, and changes no node. A node
+  that joins later has no Kata until the next run.
+- **It targets the current context**, as each command does, and it reads no instance: it needs no `jr2.config.ts`, so
+  the owner of a cluster can run it before an Instance exists.
+- **It creates no cluster, and installs no CNI.** A kind cluster needs node settings that only a kind config file can
+  give; jr2 ships that file, and the install page gives the command (ADR-0085). The file also turns kind's own CNI off,
+  and the install page gives the install of a CNI that holds the Fence (ADR-0084).
+- **`jr2 cluster remove` removes what `jr2 cluster init` installed**, and never a Kata of another owner. ADR-0085 states
+  what kata-deploy's own cleanup leaves on a node.
 
 ## Addressing: cluster is address, namespace is identity, the cluster is the record
 
 - **Cluster = address**: always the current kube context (`--context` to override), never recorded in the repo. The
   instance repo must stay deployable anywhere.
 - **Namespace = identity**: set in `jr2.config.ts` (default: the instance `name`), `-n` overrides. The same namespace on
-  kind and prod is what makes switching painless.
+  kind and prod is what makes switching painless. `up` refuses the namespace `jr2-system`, from the name or from `-n`,
+  before it reads the cluster or applies anything: it is the operator's namespace, and an Instance there would put its
+  pods and its user's env beside the operator's own objects.
 - **Convergence is claimed only of observed state.** Every layer `up` rolls out is checked against the pod actually
   serving — the running image must be the intended one before `up` says `converged`. The staleness labels `up` stamps
   decide whether to spend a build; they are never evidence that the cluster is correct, because a run that reports
@@ -423,22 +372,29 @@ from env.
   Rejected: the two-worlds split _is_ the footgun factory, and "same folder runs locally and deployed" (ADR-0008) is
   only actually delivered when there is one world. Inner-loop cost is absorbed by staleness-checked builds; a `--watch`
   rebuild-redeploy loop can come later.
-- **Split setup from run** (`jr2 install` + `jr2 up`). Rejected: a two-step runbook reintroduces "you forgot step 1",
-  which `up` would have to detect anyway — at which point it may as well fix it.
+- **A setup command that `up` needs first** (`jr2 install`, then `jr2 up`). Rejected: a two-step runbook reintroduces
+  "you forgot step 1", which `up` would have to detect anyway. So each thing that an Instance needs, `up` converges, and
+  `jr2 cluster init` adds only what raises the Isolation case.
+- **`up` installs the runtime on the nodes when a node can run it**, after it asks. Rejected: the person who converges
+  an Instance is often not a person who may restart containerd on a node, and a command that sometimes changes nodes
+  cannot be given to a pipeline or to a team with rights in one namespace. A cluster whose nodes nobody may change could
+  not converge at all.
 - **A committed or locally-cached deployment target.** Rejected twice: committed addresses break repo reuse; a local
   cache (`.jr2/target.json`) is derived state that can lie. The cluster itself is the record.
 - **`jr2` creating clusters** (`jr2 cluster up`, or an interactive offer). Rejected: with no baked mounts, a cluster
-  needs nothing of jr2 beyond the Fence's prerequisites, which `jr2 up` installs on any cluster after it asks
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)); creating a cluster is infrastructure
-  provisioning, like installing docker.
+  needs nothing of jr2 but a CNI that enforces NetworkPolicy from a pod's first packet; creating a cluster is
+  infrastructure provisioning, like installing docker.
 
 ## Consequences
 
 - The everyday story is two commands ever: `jr2 init`, `jr2 up`. The rest of the CLI is in ADR-0009's table, and the
   workspace verbs `workspace ls|shell|forward|rm` are among them.
-- **The workspace verbs are not run-verbs.** They address the Sandbox CRs of the current context with its kube
-  credentials alone: no port-forward to the Orchestrator, no Instance token and no Caller scope. So they work when the
-  Orchestrator is down, and kube RBAC on the Sandbox CRs and their pods is the whole gate.
+- **The workspace verbs are not run-verbs.** They address the Workspace objects of the current context, and the pods of
+  each, with its kube credentials alone: no port-forward to the Orchestrator, no Instance token and no Caller scope. So
+  they work when the Orchestrator is down, and kube RBAC on those objects and their pods is the whole gate.
+- **An Instance of a Kit before 1.0 is not changed in place.** Such a Kit installed parts on the nodes and cluster-wide
+  objects that this Kit does not know. Remove such an Instance with `jr2 down --all` of its own Kit, then converge with
+  this one.
 - **Simplification must not surprise**: `up` prompts exactly when meeting a cluster that isn't yet home, and run-verbs
   print the context they're talking to — the ambient-context magic stays visible.
 - The snapshot store (sqlite) moves onto a PVC in the instance's namespace; `.jr2/` shrinks to scratch.

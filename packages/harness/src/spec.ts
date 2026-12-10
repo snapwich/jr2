@@ -281,7 +281,7 @@ export function mcpAdmissionFault(
   const stdio = servers.servers.find((server) => server.transport.kind === "stdio");
   if (stdio !== undefined && !hasDomain) {
     return (
-      `the definition names the stdio MCP server "${stdio.name}", and this Harness has no domain to start it in: ` +
+      `the definition names the stdio MCP server "${stdio.name}", and this Harness has no Sandbox to start it in: ` +
       "a Menu-only Agent gets remote servers only (ADR-0079)"
     );
   }

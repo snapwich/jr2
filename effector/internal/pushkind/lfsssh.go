@@ -1,10 +1,10 @@
 package pushkind
 
-// The check's client of git-lfs's pure SSH protocol (ADR-0067): `git-lfs-transfer <path>
+// The Effector's client of git-lfs's pure SSH protocol (ADR-0067): `git-lfs-transfer <path>
 // <operation>` over the call's own ssh command, as git-lfs's docs/proposals/ssh_adapter.md gives
-// it and as git-lfs 3.x speaks it (ssh/protocol.go, tq/ssh.go). The client uses only what the
-// check needs: the capability advertisement, `version 1`, `batch` and `quit`. It never sends an
-// object and never asks for one.
+// it and as git-lfs 3.x speaks it (ssh/protocol.go, tq/ssh.go). The client uses only what a push
+// needs: the capability advertisement, `version 1`, `batch`, `put-object`, `verify-object` and
+// `quit`. It never asks for an object.
 //
 // The wire is git's pkt-line: four hex digits give the length of the packet with those four
 // digits; 0000 is a flush, 0001 a delimiter. A text packet ends with a LF.
@@ -114,11 +114,26 @@ func (s *lfsTransfer) version() error {
 	return nil
 }
 
-// batch sends one download batch request for objects and reads the answer: an object is held when
-// a line gives it the `download` action. A server that lacks an object gives it `noop`. The pure
-// SSH protocol has no error for one object. An oid that the answer does not list has no entry.
-// hash-algo and transfer are the arguments that git-lfs sends.
+// batch sends one batch request of a download session for objects and reads the answer: an
+// object is held when a line gives it the `download` action. A server that lacks an object gives
+// it `noop`. The pure SSH protocol has no error for one object. An oid that the answer does not
+// list has no entry.
 func (s *lfsTransfer) batch(objects []lfsObject) (map[string]lfsState, error) {
+	actions, err := s.batchActions(objects)
+	if err != nil {
+		return nil, err
+	}
+	states := map[string]lfsState{}
+	for oid, list := range actions {
+		states[oid] = lfsState{held: slices.Contains(list, "download")}
+	}
+	return states, nil
+}
+
+// batchActions sends one batch request for objects and reads the actions that the answer gives
+// each oid that was asked: in an upload session `upload` or `noop`, in a download session
+// `download` or `noop`. hash-algo and transfer are the arguments that git-lfs sends.
+func (s *lfsTransfer) batchActions(objects []lfsObject) (map[string][]string, error) {
 	lines := make([]string, 0, len(objects))
 	asked := map[string]bool{}
 	for _, o := range objects {
@@ -140,7 +155,7 @@ func (s *lfsTransfer) batch(objects []lfsObject) (map[string]lfsState, error) {
 			return nil, fmt.Errorf("the LFS server's batch answer names the hash %q, not sha256", v)
 		}
 	}
-	states := map[string]lfsState{}
+	actions := map[string][]string{}
 	for _, line := range answer {
 		f := strings.Fields(line)
 		if len(f) < 3 {
@@ -150,11 +165,76 @@ func (s *lfsTransfer) batch(objects []lfsObject) (map[string]lfsState, error) {
 		if !asked[f[0]] {
 			continue
 		}
-		state := states[f[0]]
-		state.held = state.held || f[2] == "download"
-		states[f[0]] = state
+		actions[f[0]] = append(actions[f[0]], f[2])
 	}
-	return states, nil
+	return actions, nil
+}
+
+// putObject sends the bytes of o, read from file, as `put-object <oid>` with its size: the
+// bytes go in data packets after a delimiter. The server's status must be 200.
+func (s *lfsTransfer) putObject(o lfsObject, file string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return fmt.Errorf("the staged object could not be read: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	var head strings.Builder
+	for _, text := range []string{"put-object " + o.oid, "size=" + strconv.FormatInt(o.size, 10)} {
+		if err := pktText(&head, text); err != nil {
+			return err
+		}
+	}
+	head.WriteString("0001")
+	if _, err := io.WriteString(s.w, head.String()); err != nil {
+		return fmt.Errorf("the LFS server closed the session: %w", err)
+	}
+	buf := make([]byte, pktMax-4)
+	var sent int64
+	for {
+		n, err := f.Read(buf)
+		if n > 0 {
+			if _, werr := fmt.Fprintf(s.w, "%04x", n+4); werr != nil {
+				return fmt.Errorf("the LFS server closed the session: %w", werr)
+			}
+			if _, werr := s.w.Write(buf[:n]); werr != nil {
+				return fmt.Errorf("the LFS server closed the session: %w", werr)
+			}
+			sent += int64(n)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("the staged object could not be read: %w", err)
+		}
+	}
+	if sent != o.size {
+		return fmt.Errorf("the staged object holds %d bytes, and the pointer says %d", sent, o.size)
+	}
+	if _, err := io.WriteString(s.w, "0000"); err != nil {
+		return fmt.Errorf("the LFS server closed the session: %w", err)
+	}
+	return s.status("put-object")
+}
+
+// verifyObject asks the server to verify o, as `verify-object <oid>` with its size.
+func (s *lfsTransfer) verifyObject(o lfsObject) error {
+	if err := s.send("verify-object "+o.oid, []string{"size=" + strconv.FormatInt(o.size, 10)}, nil); err != nil {
+		return err
+	}
+	return s.status("verify-object")
+}
+
+// status reads the status of command, which must be 200.
+func (s *lfsTransfer) status(command string) error {
+	status, _, lines, err := s.readStatus()
+	if err != nil {
+		return err
+	}
+	if status != 200 {
+		return fmt.Errorf("the LFS server answered %s %d%s", command, status, firstLine(lines))
+	}
+	return nil
 }
 
 // close sends `quit`, reads its status, and waits for the process. Its errors change nothing: the
@@ -304,8 +384,20 @@ func (c *call) takeSSHLine() string {
 	}
 	raw, _ := os.ReadFile(c.sshLog)
 	_ = os.Remove(c.sshLog)
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	return oneLine(lines[len(lines)-1])
+	return oneLine(sshLine(string(raw)))
+}
+
+// sshLine is the line of ssh's stderr that a reason names: the line of its ProxyCommand when that
+// failed (ssh-dial: the guard's refusal, a refused connection), since ssh's own last line then
+// says only that the connection closed; else ssh's last line.
+func sshLine(stderr string) string {
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	for _, line := range slices.Backward(lines) {
+		if strings.HasPrefix(line, sshDialPrefix) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // firstLine is " (<the first line>)" of a status's lines, or "".

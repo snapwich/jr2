@@ -1,7 +1,7 @@
 // Git LFS in a cut (ADR-0075, ADR-0053). The run's one Repo is a per-run LFS repository of the seed
 // (`steps/seed.ts`). The first Gate lets a step read default/ after the attach and time the cut. The
 // first cut is of `branch`, a remote branch whose commit holds a large file that the attach did not
-// get, so the cut asks the node cache for it. The second Gate lets a step read the Worktree. The
+// get, so the cut asks the Repo cache for it, through `proxy`. The second Gate lets a step read the Worktree. The
 // second cut is of a new name on the base, whose large files the attach got, so it asks for none.
 import { z } from "zod";
 import { assign } from "xstate";

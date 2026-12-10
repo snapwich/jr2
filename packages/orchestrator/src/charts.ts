@@ -1,9 +1,10 @@
 // Named Charts (ADR-0070): a Chart under a name is a Workflow and a child of its Chart wrapper,
 // named `<wrapper>/<name>`, from one of two origins. A Chart FILE is the Assembly's own:
-// `workflows/<wrapper>/<name>.chart.json`, one level below the flat `workflows/*.ts` (ADR-0050),
+// `workflows/<wrapper>/<name>.chart.toml`, one level below the flat `workflows/*.ts` (ADR-0050),
 // published by `jr2 up` and admitted by the door. A RUNTIME Chart is data a caller `PUT`s behind the
-// Instance token: it lives on the Orchestrator's volume at `.jr2/charts/<wrapper>/<name>.chart.json`,
-// beside the Assemblies, and survives restarts.
+// Instance token: it lives on the Orchestrator's volume at `.jr2/charts/<wrapper>/<name>.chart.toml`,
+// beside the Assemblies, and survives restarts. Each holds the Chart's TOML text as given, so the
+// author's comments stay.
 //
 // This file holds three things: the volume layout and the Chart-file discovery; what makes a
 // Machine a Chart wrapper (the two facts jr2 already reads: an Open body in its `actors`, and a
@@ -16,8 +17,7 @@ import { mkdir, readdir, readFile, realpath, rm, rmdir } from "node:fs/promises"
 import { join, sep } from "node:path";
 import type { AnyStateMachine } from "xstate";
 import { DURABLE_TMP, fsyncPath, writeDurably } from "./assembly.ts";
-import { chartHash, ChartRefusal, isChartSchema, narrowedChartSchema, type AdmittedChart } from "./chart.ts";
-import type { ChartText } from "./chart.ts";
+import { ChartRefusal, chartTextHash, isChartSchema, narrowedChartSchema, type AdmittedChart } from "./chart.ts";
 import {
   chartInputOf,
   admitBodyChart,
@@ -40,7 +40,9 @@ export type ChartOrigin = "file" | "runtime";
 export type NamedChart = {
   wrapper: string;
   name: string;
-  text: ChartText;
+  /** The Chart's TOML text, as given. */
+  text: string;
+  /** Its hash; empty when the text does not parse (the door then says why). */
   hash: string;
   origin: ChartOrigin;
   unrunnable?: string;
@@ -51,7 +53,7 @@ export type NamedChart = {
 export const CHART_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** The suffix of a Chart file, in the Assembly and on the volume. */
-export const CHART_FILE = ".chart.json";
+export const CHART_FILE = ".chart.toml";
 
 /** The runtime Charts' directory on the volume: `<dir>/.jr2/charts`, beside the Assemblies. */
 export function chartsDir(dir: string): string {
@@ -80,7 +82,7 @@ export function chartNameFault(name: string): string | undefined {
 // --- Chart files ---------------------------------------------------------------------------------
 
 /**
- * Every `workflows/<wrapper>/<name>.chart.json` of an Assembly root (ADR-0070), sorted. Only one
+ * Every `workflows/<wrapper>/<name>.chart.toml` of an Assembly root (ADR-0070), sorted. Only one
  * level below the flat `workflows/*.ts`; a directory whose name starts with `_` or `.` is a helper
  * directory and is not read. Any other file in a wrapper directory is ignored and named to
  * `warn` (default: `console.warn`), because a directory named after its wrapper holds nothing
@@ -152,19 +154,17 @@ async function contextReader(
   };
 }
 
-/** One Chart file, read: its text, or why it could not be read as JSON. */
+/** One Chart file, read: its TOML text. A text that does not parse is the door's to refuse. */
 export type ChartFile = {
   wrapper: string;
   name: string;
-  /** The path relative to the Assembly root: `workflows/<wrapper>/<name>.chart.json`. */
+  /** The path relative to the Assembly root: `workflows/<wrapper>/<name>.chart.toml`. */
   path: string;
-  text: unknown;
-  /** Set when the file is not JSON; `text` is then undefined. */
-  error?: string;
+  text: string;
 };
 
-/** Discover and read every Chart file of an Assembly root. A file that is not JSON is returned with
- * its `error`, for the door to refuse by name. `contexts` is as {@link discoverChartFiles} has it. */
+/** Discover and read every Chart file of an Assembly root. `contexts` is as
+ * {@link discoverChartFiles} has it. */
 export async function readChartFiles(
   root: string,
   warn?: (line: string) => void,
@@ -172,28 +172,22 @@ export async function readChartFiles(
 ): Promise<ChartFile[]> {
   const out: ChartFile[] = [];
   for (const { wrapper, name, file } of await discoverChartFiles(root, warn, contexts)) {
-    const path = `workflows/${wrapper}/${name}${CHART_FILE}`;
-    const raw = await readFile(file, "utf8");
-    try {
-      out.push({ wrapper, name, path, text: JSON.parse(raw) as unknown });
-    } catch (err) {
-      out.push({ wrapper, name, path, text: undefined, error: `not JSON: ${(err as Error).message}` });
-    }
+    out.push({ wrapper, name, path: `workflows/${wrapper}/${name}${CHART_FILE}`, text: await readFile(file, "utf8") });
   }
   return out;
 }
 
 // --- Runtime Charts on the volume ----------------------------------------------------------------
 
-/** `<dir>/.jr2/charts/<wrapper>/<name>.chart.json`. */
+/** `<dir>/.jr2/charts/<wrapper>/<name>.chart.toml`. */
 function runtimeChartPath(dir: string, wrapper: string, name: string): string {
   return join(chartsDir(dir), wrapper, `${name}${CHART_FILE}`);
 }
 
 /**
- * Every runtime Chart on the volume, sorted by name. A file that is not JSON, or whose name is not
- * a Chart name, is returned `unrunnable` with the reason: it is someone else's, so it is reported
- * and never deleted.
+ * Every runtime Chart on the volume, sorted by name. A file whose name is not a Chart name is
+ * returned `unrunnable` with the reason, and a text that does not parse has no hash: the next
+ * admission says why. Each is someone else's, so it is reported and never deleted.
  */
 export async function readRuntimeCharts(dir: string): Promise<NamedChart[]> {
   const root = chartsDir(dir);
@@ -209,43 +203,40 @@ export async function readRuntimeCharts(dir: string): Promise<NamedChart[]> {
     for (const f of (await readdir(join(root, w.name))).sort()) {
       if (!f.endsWith(CHART_FILE) || f.length === CHART_FILE.length) continue; // a temp file of a write
       const name = f.slice(0, -CHART_FILE.length);
-      const raw = await readFile(join(root, w.name, f), "utf8");
-      let text: ChartText;
-      try {
-        text = JSON.parse(raw) as ChartText;
-      } catch (err) {
-        out.push({
-          wrapper: w.name,
-          name,
-          text: {} as ChartText,
-          hash: "",
-          origin: "runtime",
-          unrunnable: `the file on the volume is not JSON: ${(err as Error).message}`,
-        });
-        continue;
-      }
-      let hash = "";
-      try {
-        hash = chartHash(text);
-      } catch {
-        // Not hashable: the admission that follows names the fault.
-      }
+      const text = await readFile(join(root, w.name, f), "utf8");
       const fault = chartNameFault(name);
-      out.push({ wrapper: w.name, name, text, hash, origin: "runtime", ...(fault ? { unrunnable: fault } : {}) });
+      out.push({
+        wrapper: w.name,
+        name,
+        text,
+        hash: hashOrEmpty(text),
+        origin: "runtime",
+        ...(fault ? { unrunnable: fault } : {}),
+      });
     }
   }
   return out;
 }
 
+/** The hash of a Chart's text, or "" when the text does not parse: the admission names the fault. */
+function hashOrEmpty(text: string): string {
+  try {
+    return chartTextHash(text);
+  } catch (err) {
+    if (err instanceof ChartRefusal) return "";
+    throw err;
+  }
+}
+
 /** Write a runtime Chart durably (temp file, fsync, rename, fsync the directory), as the
  * Assemblies are written: a crash leaves the old text or the new, never a part. A directory the
- * write created has its own entry made durable too, up to `.jr2`. The file holds the Chart text
- * alone. */
+ * write created has its own entry made durable too, up to `.jr2`. The file holds the Chart's TOML
+ * text alone, byte for byte as given. */
 export async function writeRuntimeChart(dir: string, chart: NamedChart): Promise<void> {
   const target = runtimeChartPath(dir, chart.wrapper, chart.name);
   const parent = join(chartsDir(dir), chart.wrapper);
   const first = await mkdir(parent, { recursive: true });
-  await writeDurably(target, `${JSON.stringify(chart.text, null, 2)}\n`);
+  await writeDurably(target, chart.text);
   if (first !== undefined) {
     // `first` is the top directory mkdir made: fsync each parent from the wrapper's up to it.
     for (let at = parent; at.length >= first.length; at = join(at, "..")) await fsyncPath(join(at, ".."));
@@ -395,8 +386,8 @@ export function wrapperFault(
 
 /**
  * The door's refusals for an Assembly's Chart files (ADR-0070), one line per fault, each naming the
- * file: a bad name, a wrapper that is no registered Machine, no Chart wrapper or no Chart door, a
- * file that is not JSON, and every line of the Chart door's report.
+ * file: a bad name, a wrapper that is no registered Machine, no Chart wrapper or no Chart door, and
+ * every line of the Chart door's report (a text that does not parse is its first rule).
  */
 export function chartFileRefusals(files: readonly ChartFile[], workflows: readonly ChartMachine[]): string[] {
   const lines: string[] = [];
@@ -411,10 +402,6 @@ export function chartFileRefusals(files: readonly ChartFile[], workflows: readon
       lines.push(
         `${f.path}: ${fault.status === 404 ? `no workflows/${f.wrapper}.ts registers the Chart wrapper "${f.wrapper}" this Chart file is under` : fault.error}`,
       );
-      continue;
-    }
-    if (f.error !== undefined) {
-      lines.push(`${f.path}: ${f.error}`);
       continue;
     }
     const w = chartWrapperOf(workflows.find((x) => x.name === f.wrapper)!.machine)!;
@@ -469,8 +456,6 @@ export class NamedCharts {
   private files = new Map<string, NamedChart>();
   /** The runtime Charts on the volume, by Workflow name. */
   private readonly runtime = new Map<string, NamedChart>();
-  /** The runtime Charts whose file on the volume is not JSON: nothing to admit, the reason stays. */
-  private readonly broken = new Set<string>();
   /** The names registered on the host now. */
   private readonly registered = new Set<string>();
   private binding: ChartBinding = { workflows: [], files: [] };
@@ -490,7 +475,6 @@ export class NamedCharts {
     for (const c of await readRuntimeCharts(this.dir)) {
       const name = chartName(c.wrapper, c.name);
       this.runtime.set(name, c);
-      if (c.hash === "" && c.unrunnable !== undefined) this.broken.add(name);
     }
   }
 
@@ -505,19 +489,16 @@ export class NamedCharts {
     this.binding = binding;
     this.files = new Map();
     for (const f of binding.files) {
-      let hash = "";
-      try {
-        hash = chartHash(f.text as ChartText);
-      } catch {
-        // Not hashable: the admission below names the fault.
-      }
-      const chart: NamedChart = { wrapper: f.wrapper, name: f.name, text: f.text as ChartText, hash, origin: "file" };
+      const chart: NamedChart = {
+        wrapper: f.wrapper,
+        name: f.name,
+        text: f.text,
+        hash: hashOrEmpty(f.text),
+        origin: "file",
+      };
       this.files.set(chartName(f.wrapper, f.name), this.admit(chart));
     }
-    for (const [name, c] of this.runtime) {
-      if (this.broken.has(name)) continue;
-      this.runtime.set(name, this.judgeRuntime(c));
-    }
+    for (const [name, c] of this.runtime) this.runtime.set(name, this.judgeRuntime(c));
     const live = new Set<string>();
     for (const [name, c] of [...this.files, ...this.runtime]) {
       if (c.unrunnable !== undefined || live.has(name)) continue;
@@ -693,7 +674,6 @@ export class NamedCharts {
     const created = !this.runtime.has(full);
     const judged = this.judgeRuntime(chart);
     this.runtime.set(full, judged);
-    this.broken.delete(full);
     if (judged.unrunnable === undefined) this.registerOnHost(judged);
     else if (this.registered.delete(full)) this.host.unregisterChart(wrapper, name);
     return {
@@ -743,7 +723,6 @@ export class NamedCharts {
       : false;
     if (!held && !removed) throw new NamedChartError(404, { error: `no named Chart "${full}"` });
     this.runtime.delete(full);
-    this.broken.delete(full);
     if (this.registered.delete(full)) this.host.unregisterChart(wrapper, name);
   }
 }

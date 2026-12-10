@@ -25,6 +25,7 @@ export const PRIVATE_FILES = {
   edit: "./core/tools/edit.js",
   bash: "./core/tools/bash.js",
   find: "./core/tools/find.js",
+  paths: "./core/tools/path-utils.js",
   mime: "./utils/mime.js",
 } as const;
 
@@ -37,6 +38,7 @@ type WriteFile = { createWriteToolDefinition(cwd: string, options?: WriteToolOpt
 type EditFile = { createEditToolDefinition(cwd: string, options?: EditToolOptions): PiToolDefinition };
 type BashFile = { createBashToolDefinition(cwd: string, options?: BashToolOptions): PiToolDefinition };
 type FindFile = { createFindToolDefinition(cwd: string, options?: FindToolOptions): PiToolDefinition };
+type PathsFile = { resolveToCwd(filePath: string, cwd: string): string };
 type MimeFile = { detectSupportedImageMimeType(buffer: Uint8Array): string | null };
 
 const root = import.meta.resolve("@earendil-works/pi-coding-agent");
@@ -47,6 +49,7 @@ const writeFile = await load<WriteFile>(PRIVATE_FILES.write);
 const editFile = await load<EditFile>(PRIVATE_FILES.edit);
 const bashFile = await load<BashFile>(PRIVATE_FILES.bash);
 const findFile = await load<FindFile>(PRIVATE_FILES.find);
+const pathsFile = await load<PathsFile>(PRIVATE_FILES.paths);
 const mimeFile = await load<MimeFile>(PRIVATE_FILES.mime);
 
 export const createReadToolDefinition = readFile.createReadToolDefinition;
@@ -54,5 +57,7 @@ export const createWriteToolDefinition = writeFile.createWriteToolDefinition;
 export const createEditToolDefinition = editFile.createEditToolDefinition;
 export const createBashToolDefinition = bashFile.createBashToolDefinition;
 export const createFindToolDefinition = findFile.createFindToolDefinition;
+/** pi's resolution of a tool's `path` against its cwd: `~`, a leading `@`, the Unicode spaces. */
+export const resolveToCwd = pathsFile.resolveToCwd;
 /** pi's image sniff over a file's first bytes: a MIME type that `read` sends as an image, or null. */
 export const detectSupportedImageMimeType = mimeFile.detectSupportedImageMimeType;

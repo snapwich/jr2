@@ -10,8 +10,8 @@
 // (`workflows/_profile.ts` says why a file and not env). The one deployment-varying value that
 // stays on env is the key (`JR2_MODEL_API_KEY`), never a file of this checkout. It is a literal
 // Held secret (ADR-0059): `jr2 up` writes it into the held Secret `jr2-held-secrets-<pod>` of each
-// Harness pod that names it, which only the Custodian of the Instance reads, and into the check
-// pod's slot Secret, which `jr2 up` deletes after the check (ADR-0019, ADR-0084). The Harness
+// Custodian whose Agents name it, which only that Custodian's `proxy` reads, and into the check
+// pod's Secret, which `jr2 up` deletes after the check (ADR-0019, ADR-0084). The `harness`
 // container holds only its Stand-in.
 //
 // NO IMAGE IS NAMED HERE (ADR-0038): this checkout's `jr2 up` builds and loads every image it
@@ -45,13 +45,8 @@ export default defineConfig({
   // the server is plain HTTP and has no secret, which a server with no `secret` may be. In-cluster
   // the url reads empty, which is safe: the Harness reads what `jr2 up` resolved.
   mcp: { orders: { url: process.env.JR2_FAKE_MCP_URL ?? "" } },
-  // The hosts jr2 reaches with no secret (ADR-0084): each needs an entry, else `jr2 up` refuses.
-  // The endpoint of a profile with no key, by its name, and the fake MCP server, by its address and
-  // its port, which it has no name for. In-cluster the url reads empty, and the entry is left out.
-  egress: [
-    ...(profile.key === undefined ? [new URL(profile.baseUrl).host] : []),
-    ...(process.env.JR2_FAKE_MCP_URL ? [new URL(process.env.JR2_FAKE_MCP_URL).host] : []),
-  ],
+  // No `egress` (ADR-0084): the list governs Workspace code alone. The endpoint of a profile with no key and the fake
+  // MCP server are hosts that jr2 itself calls, from the Custodian, so neither needs an entry.
   // The key is a Held secret either way (ADR-0059). A catalog provider (`profile.key`) reads a known
   // model key, so the key goes in `secrets` under that name, exactly as a user's instance holds it;
   // a custom provider's key is its `apiKey`.

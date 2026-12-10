@@ -1,7 +1,7 @@
 // Conformance for MCP tools (ADR-0027, ADR-0079): the claims that the socket-free MCP tests cannot
-// see, driven through the REAL turn loop — pi at the exact pin, the Menu over a real socket to the
-// Custodian's address, a scripted provider, and a stdio MCP server that the real spawner starts in
-// a Landlock domain. An MCP tool call is a step and not a pick: the Turn goes on after it, and the
+// see, driven through the REAL turn loop — pi at the exact pin, the Menu over mutual TLS from a fake
+// Orchestrator's listener for Harnesses, a scripted provider, and a stdio MCP server that a real
+// guest agent starts. An MCP tool call is a step and not a pick: the Turn goes on after it, and the
 // pick after it delivers. The tools block is the Working tools, then the MCP tools, then the Menu,
 // and it is the same bytes on every Turn of the conversation (ADR-0029).
 
@@ -22,12 +22,11 @@ import type { Settlement, StreamEvent } from "../src/wire.ts";
 import type { Surface } from "../src/menu.ts";
 import { testChildren } from "./support/children.ts";
 import {
-  CONTROL_STAND_IN,
   severKeepAliveSockets,
-  startFakeCustodian,
+  startFakeOrchestrator,
   startFakeProvider,
   type FakeProvider,
-  type FakeSandbox,
+  type FakeOrchestrator,
 } from "./support/rig.ts";
 
 const STDIO_SERVER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "mcp-stdio-server.mjs");
@@ -62,14 +61,14 @@ const definitions: Record<string, AgentDefinition> = {
 };
 
 let provider: FakeProvider;
-let sandbox: FakeSandbox;
+let sandbox: FakeOrchestrator;
 let app: Hono;
 let host: McpHost;
 const printed = new Map<string, string>();
 
 before(async () => {
   provider = await startFakeProvider();
-  sandbox = await startFakeCustodian(surface);
+  sandbox = await startFakeOrchestrator(surface);
   const spec: HarnessSpec = {
     provider: {
       id: "fake",
@@ -93,17 +92,15 @@ before(async () => {
     conversationsDir: mkdtempSync(join(tmpdir(), "jr2-mcp-conf-")),
     longPollMs: 250,
     sweepWaitMs: 50,
-    checkBearer: () => true,
     checkAdmission: (resolved) => admissionFault(models, resolved),
     conversationFreed: (agent, iid) => void host.end(key(agent, iid)),
     runSubmissionFor: (seat) =>
       runSubmissionFor({
         models,
-        // Over HTTPS at jr2's own name, under the pod's CA, as on the Fence (ADR-0059, ADR-0084).
+        // The Orchestrator's listener for Harnesses, over mutual TLS with pinned keys (ADR-0058).
         menu: {
-          url: sandbox.https.url,
-          token: CONTROL_STAND_IN,
-          fetch: sandbox.https.fetch,
+          url: sandbox.reach.url,
+          fetch: sandbox.reach.fetch,
           retryWindowMs: 50,
           retryInitialMs: 1,
         },

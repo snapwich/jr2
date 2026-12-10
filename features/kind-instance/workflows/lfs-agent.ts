@@ -1,7 +1,7 @@
 // Git LFS in an Agent's own git (ADR-0053). The run's one Repo is a per-run LFS repository of the seed
 // (`steps/seed.ts`) with two commits on `main`, each with its own large file. The cut gets the base's
-// large file. The Agent then checks out the older commit in its Worktree: git-lfs's smudge asks jr2's
-// transfer agent, which asks the node cache for that one object by its oid.
+// large file. The Agent then checks out the older commit in its Worktree: the smudge of the Sandbox's
+// git-lfs asks the Repo cache for that one object by its oid, through the Custodian's `proxy`.
 import { z } from "zod";
 import { agent, defineEvent, fail, jr2Setup, workspace, worktree, type Workspaced } from "@jr2/orchestrator";
 

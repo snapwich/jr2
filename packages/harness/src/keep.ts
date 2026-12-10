@@ -310,9 +310,8 @@ export class ConversationKeeper {
 }
 
 /**
- * The send over the Harness's control channel (ADR-0076): `POST /agents/<iid>/conversation` to the
- * Custodian, with the control Stand-in that this process alone holds and the
- * conversation's slot. The Custodian puts the pod's control token in the Stand-in's place.
+ * The send over the Harness's control channel (ADR-0058, ADR-0076): `POST /agents/<iid>/conversation`
+ * to the Orchestrator's listener for Harnesses, with the conversation's slot.
  */
 export function keepSendOver(reach: MenuReach): KeepSend {
   const base = reach.url.replace(/\/+$/, "");
@@ -324,19 +323,17 @@ export function keepSendOver(reach: MenuReach): KeepSend {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: `Bearer ${reach.token}`,
             [SLOT_HEADER]: slot,
           },
           body: JSON.stringify({ entries }),
           signal,
         },
       );
-      if (res.ok && res.headers.get("x-jr2-custodian") !== "unreachable") {
+      if (res.ok) {
         const answer = (await res.json().catch(() => undefined)) as { cut?: unknown } | undefined;
         return answer?.cut === true ? "cut" : "kept";
       }
       await res.body?.cancel();
-      if (res.headers.get("x-jr2-custodian") === "unreachable") return "again";
       if (res.status >= 500 || [408, 409, 425, 429].includes(res.status)) return "again";
       return "refused";
     } catch {

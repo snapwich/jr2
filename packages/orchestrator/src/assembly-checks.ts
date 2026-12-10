@@ -20,6 +20,7 @@ import { open } from "./open.ts";
 import { refuseEffectSecrets, type PlacementWalk } from "./secret-placement.ts";
 import {
   admitUnder,
+  CHART_FILE,
   chartFileRefusals,
   chartName,
   chartWrapperOf,
@@ -417,9 +418,6 @@ export function mcpUrlRefusals(config: JR2Config | undefined): string[] {
  * sends a Worktree file names it — a file that the Agent wrote. */
 function spendersOf(pod: ReturnType<typeof workspacePodsOf>[number], secret: string): string | undefined {
   if (pod.secrets.includes(secret)) return "its workspace() lists it under secrets";
-  // Rootful Docker access (ADR-0085): a container that Workspace code starts reads each Stand-in of the pod.
-  if (pod.docker === "rootful")
-    return "its workspace() has rootful Docker access, so Workspace code can read each Stand-in of its Sandbox";
   for (const effect of pod.effects) {
     if (!(effect.secrets ?? []).includes(secret)) continue;
     if (effect.kind === "command") return `the command Effect "${effect.name}" names it`;
@@ -542,7 +540,7 @@ function calleeOf(
   }
   const machine = workflows.find((w) => w.name === wrapper)!.machine;
   const door = doorOf(machine, chartWrapperOf(machine)?.chartFields ?? []);
-  const file = `workflows/${wrapper}/${short}.chart.json`;
+  const file = `workflows/${wrapper}/${short}${CHART_FILE}`;
   if (charts.some((c) => chartName(c.wrapper, c.name) === name)) return { door };
   if (runtime === undefined) {
     return {
@@ -660,7 +658,7 @@ function gateHoldersOf(root: AnyStateMachine): GateHolder[] {
 /** A Chart file's Gates, or none when the Chart does not admit: `chartFileRefusals` says why. */
 function chartHolder(file: ChartFile, machine: AnyStateMachine): GateHolder | undefined {
   const wrapper = chartWrapperOf(machine);
-  if (!wrapper || file.error !== undefined) return undefined;
+  if (!wrapper) return undefined;
   try {
     return { label: file.path, gates: new Set(admitUnder(wrapper, file.text).gates) };
   } catch {
@@ -736,7 +734,7 @@ export type AssemblyRefusalInput = {
   /** Every Workflow the Assembly registers, loaded. */
   workflows: readonly LoadedWorkflow[];
   /**
-   * The Assembly's Chart files (ADR-0070), read: `workflows/<wrapper>/<name>.chart.json`. Each is
+   * The Assembly's Chart files (ADR-0070), read: `workflows/<wrapper>/<name>.chart.toml`. Each is
    * admitted against its wrapper's Open body by the same door a run's Chart passes. Absent, none.
    */
   charts?: readonly ChartFile[];
@@ -788,7 +786,7 @@ export async function assemblyRefusals(input: AssemblyRefusalInput): Promise<str
   try {
     // The door has no `.env`: a key the host reads there is absent here, so the Egress refusals
     // are the host's alone (ADR-0084), as the `mcp` block's urls are.
-    refuseEffectSecrets(input.config ?? {}, placementWalkOf(input.workflows), { egress: false });
+    refuseEffectSecrets(input.config ?? {}, placementWalkOf(input.workflows));
   } catch (err) {
     lines.push(err instanceof Error ? err.message : String(err));
   }

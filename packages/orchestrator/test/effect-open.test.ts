@@ -33,14 +33,13 @@ import { fingerprintOf } from "../src/fingerprint.ts";
 import { machineBodies, serializeMachine } from "../src/machine-doc.ts";
 import { workspace } from "../src/workspace.ts";
 import { dispatch } from "../src/dispatch-effect.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { fakeWorkspace, FakeHarnessExec } from "./_effects.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 import { agentActorWith } from "../src/actor.ts";
 
 const fake = new FakeEffector();
-const ports = (target: { key: string | Buffer }) =>
-  createEffectorClient({ key: target.key, transport: fake.transport });
+const ports = () => createEffectorClient({ transport: fake.transport });
 const execs = new FakeHarnessExec();
 
 /** The http Effect a package ships: the host is the Instance's, so the url is Open. */
@@ -327,7 +326,7 @@ test("a composed Machine's Open part is reported on its route, and the fix line 
   assert.deepEqual(partsOf([bound]).openEffects, []);
 });
 
-test("jr2 up places what a bound part names: the Instance Effector's fence is the bound host, and a credentialed command's Workspace keeps its Sandbox Effector", () => {
+test("jr2 up places what a bound part names: the Instance Effector's fence is the bound host, and a credentialed command's Workspace keeps its Workspace's Effector", () => {
   const body = jr2Setup({
     events: [],
     actors: {
@@ -341,7 +340,7 @@ test("jr2 up places what a bound part names: the Instance Effector's fence is th
       release: { argv: ["./release.sh", "--prod"] },
     },
   });
-  // The credentialed command was placed in the Sandbox Effector before it was bound: naming a
+  // The credentialed command was placed in the Workspace's Effector before it was bound: naming a
   // secret is the placement, and the argv names none.
   const before = workspacePodsOf(workspace(body, { repos }));
   assert.deepEqual(
@@ -543,7 +542,7 @@ for (const { what, kind, slot, part, effect } of unbound) {
         faulted: {},
       },
     });
-    const effector = () => ({ placement: "instance" as const, service: "svc:8082", key: EFFECTOR_KEY });
+    const effector = () => ({ placement: "instance" as const, service: "svc:8082" });
     const store = await mkStore();
     const host = new RunHost({ store, effector });
     host.register({ name: "unbound", machine, provide: () => ({}) });
@@ -598,7 +597,7 @@ test("an http whose body is a Worktree file may leave its url Open too, and bind
   const bound = customize(wrapped, { effects: { report: { url: "https://files.example.com/upload" } } });
   const [effect] = partsOf([bound]).effects;
   assert.equal(effect?.kind, "http");
-  assert.equal((effect as { file?: true }).file, true, "a file body keeps it in the Sandbox Effector");
+  assert.equal((effect as { file?: true }).file, true, "a file body keeps it in the Workspace's Effector");
   assert.deepEqual((effect as { target?: unknown }).target, { scheme: "https", host: "files.example.com", port: 443 });
 });
 
@@ -718,7 +717,7 @@ test("a dispatch with no target is placed in the Orchestrator's own process, and
   assert.deepEqual(placed.sandbox, []);
 });
 
-test("a dispatch inside a Workspace's body never joins its pod: no Sandbox Effector holds or runs it, with or without a target", () => {
+test("a dispatch inside a Workspace's body never joins its pod: no Effector of a Workspace holds or runs it, with or without a target", () => {
   const body = jr2Setup({
     events: [],
     actors: {
@@ -745,7 +744,7 @@ test("a dispatch inside a Workspace's body never joins its pod: no Sandbox Effec
       workspaces: pods.map((pod) => ({ workflow: "inside", pod })),
     },
   );
-  assert.deepEqual(placed.sandbox, [], "no Sandbox Effector plan");
+  assert.deepEqual(placed.sandbox, [], "no plan of a Workspace's Effector");
   assert.deepEqual(placed.instance?.targets, [
     { scheme: "https", host: "ops.example.com", port: 443, secrets: ["ops"] },
   ]);

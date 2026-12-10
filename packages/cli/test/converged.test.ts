@@ -1,0 +1,462 @@
+// The converged ConfigMap (ADR-0001, ADR-0059, ADR-0068, ADR-0084): what `jr2 up` writes for each
+// Assembly, in the operator's format. The golden file `operator/testdata/converged.cli.json` is what
+// the real writer writes for one rich fixture Instance, through the real placement of its secrets;
+// a Go test of the operator parses the file with unknown fields refused and composes each pod of it.
+// `JR2_UPDATE_GOLDEN=1` writes the file again.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import {
+  heldSecretsOf,
+  resolveSize,
+  secretPlacementsOf,
+  type CarriedEffect,
+  type CarriedSize,
+  type JR2Config,
+  type PlacementWalk,
+  type WorkspacePod,
+} from "@jr2/orchestrator/internal";
+import { KIT_COMMANDS } from "../src/build.ts";
+import {
+  containerSecretObject,
+  convergedConfigMap,
+  convergedConfigRefusals,
+  convergedOf,
+  ConvergedRefusal,
+  clusterCidrsOf,
+  egressFactsOf,
+  effectorSecretName,
+  type ConvergedInput,
+} from "../src/converged.ts";
+
+const GOLDEN = new URL("../../../operator/testdata/converged.cli.json", import.meta.url);
+
+/** The values of the fixture's secrets: each one must appear in a Secret, and in nothing else. */
+const VALUES = {
+  ANTHROPIC_API_KEY: "sk-ant-api03-fixture-value-0001",
+  GITHUB_TOKEN: "ghp_fixtureGithubTokenValue0002",
+  aws: "aws-fixture-secret-value-0003",
+  JR2_PROVIDER_API_KEY: "vllm-fixture-key-value-0004",
+};
+
+const config: JR2Config = {
+  name: "demo",
+  secrets: [
+    { name: "ANTHROPIC_API_KEY", value: VALUES.ANTHROPIC_API_KEY },
+    { name: "GITHUB_TOKEN", value: VALUES.GITHUB_TOKEN, hosts: ["api.github.com"], scheme: "token" },
+    { name: "LINEAR_TOKEN", valueFrom: { secretKeyRef: { name: "user-linear", key: "token" } } },
+    { name: "aws", value: VALUES.aws },
+  ],
+  harness: {
+    env: [
+      { name: "TEAM_REGION", value: "eu-fixture-region-0005" },
+      { name: "TEAM_ZONE", valueFrom: { configMapKeyRef: { name: "team", key: "zone" } } },
+    ],
+    envFrom: [{ secretRef: { name: "team-env" } }],
+    provider: {
+      id: "local",
+      api: "openai-completions",
+      baseUrl: "https://vllm.lab.example/v1",
+      apiKey: VALUES.JR2_PROVIDER_API_KEY,
+      models: [{ id: "qwen" }],
+    } as never,
+  },
+  mcp: { linear: { url: "https://mcp.linear.app/mcp", secret: "LINEAR_TOKEN" } },
+  egress: ["registry.npmjs.org"],
+  git: {
+    credentials: [
+      { match: "github.com/acme/", token: "ACME_TOKEN" },
+      { match: "gitlab.example.com/", sshKey: "gitlab-deploy-key", push: { sshKey: "gitlab-deploy-key" } },
+    ],
+  } as never,
+  sandbox: {
+    nodeSelector: { "kubernetes.io/arch": "amd64" },
+    tolerations: [{ key: "jr2.dev/sandbox", operator: "Exists", effect: "NoSchedule" }],
+    env: [
+      { name: "BUILD_MODE", value: "fixture-build-mode-0006" },
+      { name: "TEAM_REGISTRY", valueFrom: { configMapKeyRef: { name: "team", key: "registry" } } },
+    ],
+    envFrom: [{ configMapRef: { name: "build-env" } }],
+  } as never,
+};
+
+const command = (name: string, secrets: string[]): CarriedEffect =>
+  ({
+    name,
+    path: [],
+    route: ["coder"],
+    kind: "command",
+    placement: "sandbox",
+    argv: ["./deploy.sh"],
+    secrets,
+    timeoutMs: 600_000,
+  }) as CarriedEffect;
+
+const coder: WorkspacePod = {
+  path: [],
+  route: ["coder"],
+  secrets: ["GITHUB_TOKEN"],
+  egress: ["registry.npmjs.org", "*.githubusercontent.com", { host: "api.github.com", intercept: true }],
+  models: ["anthropic/claude-sonnet-4-6", "local/qwen"],
+  mcp: [{ slot: "coder", path: [], entry: { server: "linear", tools: "*" } }],
+  effects: [command("deploy", ["aws"])],
+  bindings: { app: "https://github.com/acme/app.git", lib: undefined },
+};
+const review: WorkspacePod = {
+  path: [],
+  route: ["review"],
+  secrets: [],
+  egress: ["registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com"],
+  models: ["local/qwen"],
+  effects: [],
+  bindings: {},
+  noSlot: true,
+};
+
+const walk: PlacementWalk = {
+  effects: coder.effects.map((effect) => ({ workflow: "ticket", effect })),
+  workspaces: [
+    { workflow: "ticket", pod: coder },
+    { workflow: "ticket", pod: review },
+  ],
+};
+
+const sized = (carried: CarriedSize) => ({
+  workflow: "ticket",
+  size: resolveSize(carried.resources, undefined),
+  carried,
+});
+
+/** The fixture's input, through the real placement and the real normalization of its secrets. */
+export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput {
+  const lookups = {
+    secretKeys: (s: string) => (s === "user-linear" ? ["token"] : undefined),
+    valueLength: () => 32,
+  };
+  const placements = secretPlacementsOf(config, walk, lookups);
+  const envFromKeys = new Map([
+    ["secret/team-env", ["TEAM_ZONE", "REGION"]],
+    ["configmap/build-env", ["REGISTRY"]],
+  ]);
+  const { manifest, values } = heldSecretsOf(config, placements.claimed, {
+    envFromKeys,
+    secretKeys: lookups.secretKeys,
+    models: [...coder.models, ...review.models],
+  });
+  return {
+    assembly: "0123456789ab",
+    config,
+    walk,
+    sizes: [
+      sized({
+        path: [],
+        route: ["coder"],
+        resources: { limits: { cpu: "2", memory: "3Gi" } },
+        user: { limits: { cpu: "500m", memory: "512Mi" } },
+        userContainer: true,
+        userImage:
+          "registry.local/jr2-demo/user-sshd@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        workGroup: 2000,
+        projectContext: "worktree",
+      }),
+      sized({
+        path: [],
+        route: ["review"],
+        resources: { limits: { cpu: "1", memory: "2Gi" } },
+        docker: true,
+      }),
+    ],
+    placements,
+    heldManifest: manifest,
+    heldValues: values,
+    envFromKeys,
+    kit: {
+      harness:
+        "ghcr.io/snapwich/jr2-harness:0.10.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      proxy:
+        "ghcr.io/snapwich/jr2-proxy:0.10.0@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      effector:
+        "ghcr.io/snapwich/jr2-effector:0.10.0@sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      guest:
+        "ghcr.io/snapwich/jr2-guest:0.10.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      dockerd:
+        "ghcr.io/snapwich/jr2-dockerd:0.10.0@sha256:8888888888888888888888888888888888888888888888888888888888888888",
+    },
+    commands: KIT_COMMANDS,
+    image: (image) =>
+      image === undefined
+        ? {
+            ref: "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+            fallbackUser: true,
+          }
+        : { ref: image, fallbackUser: false },
+    orchestrator: {
+      address: "jr2-orchestrator.jr2-demo.svc.cluster.local:9443",
+      podLabels: { app: "jr2-orchestrator", "jr2.dev/instance": "demo" },
+    },
+    isolation: { case: "vm", runtimeClass: "kata-jr2" },
+    priorityClass: "jr2-sandbox",
+    trust: "jr2-ca",
+    pushSecrets: new Map([["github.com/acme/", "jr2-git-push-acme"]]),
+    clusterCidrs: ["10.244.0.0/16", "10.96.0.0/16"],
+    harnessConfig: {
+      provider: {
+        id: "local",
+        api: "openai-completions",
+        baseUrl: "https://vllm.lab.example/v1",
+        models: [{ id: "qwen" }],
+      },
+      mcp: { linear: { url: "https://mcp.linear.app/mcp", secret: "LINEAR_TOKEN" } },
+    },
+    effectValues: { aws: VALUES.aws },
+    ...over,
+  };
+}
+
+test("the writer's output for the fixture Instance is the golden file operator/testdata/converged.cli.json", async () => {
+  const { converged } = convergedOf(fixtureInput());
+  const text = `${JSON.stringify(converged, null, 2)}\n`;
+  if (process.env.JR2_UPDATE_GOLDEN === "1") await writeFile(GOLDEN, text);
+  let want: unknown;
+  try {
+    want = JSON.parse(await readFile(GOLDEN, "utf8"));
+  } catch (err) {
+    assert.fail(`${(err as Error).message} — write it with JR2_UPDATE_GOLDEN=1`);
+  }
+  assert.deepEqual(
+    JSON.parse(text),
+    want,
+    "the converged ConfigMap differs from operator/testdata/converged.cli.json; if the change is meant, write it " +
+      "with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace/...` in operator/",
+  );
+});
+
+// ADR-0059, ADR-0076: `harness.env` and `harness.envFrom` go to the operator once for the Instance,
+// for the `harness` container of each Custodian. A literal value is never in the ConfigMap: it is a
+// key of the Secret `jr2-harness-env`, by the entry's name. Each key of `harness.envFrom` is an entry
+// of its own, and an `env` entry wins over a key of the same name (TEAM_ZONE).
+test("the converged facts carry harness.env as refs, and no value of it", () => {
+  const { converged, secrets } = convergedOf(fixtureInput());
+  assert.deepEqual(converged.harnessEnv, {
+    env: [
+      { name: "TEAM_REGION", valueFrom: { secretKeyRef: { name: "jr2-harness-env", key: "TEAM_REGION" } } },
+      { name: "TEAM_ZONE", valueFrom: { configMapKeyRef: { name: "team", key: "zone" } } },
+      { name: "REGION", valueFrom: { secretKeyRef: { name: "team-env", key: "REGION" } } },
+    ],
+  });
+  const text = JSON.stringify(convergedConfigMap({ name: "demo", namespace: "jr2-demo", converged }));
+  assert.ok(!text.includes("eu-fixture-region-0005"), "a value of harness.env is in the ConfigMap");
+  assert.ok(!JSON.stringify(secrets).includes("eu-fixture-region-0005"), "a container's Secret holds harness.env");
+  // No harness.env: no field.
+  const none = convergedOf(
+    fixtureInput({ config: { ...config, harness: { ...config.harness, env: [], envFrom: [] } } }),
+  );
+  assert.equal(none.converged.harnessEnv, undefined);
+});
+
+// ADR-0059, ADR-0076: `sandbox.env` and `sandbox.envFrom` go to the operator once for the Instance,
+// for the `sandbox` container of each Sandbox. A literal value is never in the ConfigMap: it is a key
+// of the Secret `jr2-sandbox-env`, by the entry's name, apart from the Harness's tier.
+test("the converged facts carry sandbox.env as refs, and no value of it", () => {
+  const { converged, secrets } = convergedOf(fixtureInput());
+  assert.deepEqual(converged.sandboxEnv, {
+    env: [
+      { name: "BUILD_MODE", valueFrom: { secretKeyRef: { name: "jr2-sandbox-env", key: "BUILD_MODE" } } },
+      { name: "TEAM_REGISTRY", valueFrom: { configMapKeyRef: { name: "team", key: "registry" } } },
+      { name: "REGISTRY", valueFrom: { configMapKeyRef: { name: "build-env", key: "REGISTRY" } } },
+    ],
+  });
+  assert.ok(!JSON.stringify(converged.harnessEnv).includes("BUILD_MODE"), "sandbox.env is in the Harness's tier");
+  assert.ok(!JSON.stringify(converged.sandboxEnv).includes("TEAM_ZONE"), "harness.env is in the Sandbox's tier");
+  const text = JSON.stringify(convergedConfigMap({ name: "demo", namespace: "jr2-demo", converged }));
+  assert.ok(!text.includes("fixture-build-mode-0006"), "a value of sandbox.env is in the ConfigMap");
+  assert.ok(!JSON.stringify(secrets).includes("fixture-build-mode-0006"), "a container's Secret holds sandbox.env");
+  const none = convergedOf(
+    fixtureInput({ config: { ...config, sandbox: { ...config.sandbox, env: [], envFrom: [] } } }),
+  );
+  assert.equal(none.converged.sandboxEnv, undefined);
+});
+
+test("the facts of a Workspace: its id is the Orchestrator's, and proxy, the Harness and the Effector each get their own part", () => {
+  const { converged } = convergedOf(fixtureInput());
+  const ids = Object.keys(converged.workspaces);
+  assert.equal(ids.length, 2);
+  const c = Object.values(converged.workspaces).find((w) => w.user !== undefined)!;
+  assert.deepEqual(
+    c.proxy.held?.map((h) => [h.name, h.secret, h.key, h.sandbox === true]),
+    [
+      ["ANTHROPIC_API_KEY", `jr2-held-secrets-${ids[0]}`, "ANTHROPIC_API_KEY", false],
+      ["GITHUB_TOKEN", `jr2-held-secrets-${ids[0]}`, "GITHUB_TOKEN", true],
+      ["LINEAR_TOKEN", "user-linear", "token", false],
+      ["JR2_PROVIDER_API_KEY", `jr2-held-secrets-${ids[0]}`, "JR2_PROVIDER_API_KEY", false],
+    ],
+  );
+  assert.deepEqual(
+    c.proxy.held?.map((h) => [h.name, h.scheme]),
+    [
+      ["ANTHROPIC_API_KEY", undefined],
+      ["GITHUB_TOKEN", "token"],
+      ["LINEAR_TOKEN", undefined],
+      ["JR2_PROVIDER_API_KEY", undefined],
+    ],
+    "a stated scheme rides the fact to proxy (ADR-0059)",
+  );
+  assert.deepEqual(
+    c.proxy.targets?.map((t) => t.id),
+    ["model-anthropic", "model-local", "mcp-linear"],
+    "a model target per provider, an MCP target per remote server (ADR-0059)",
+  );
+  assert.deepEqual(
+    c.harness.heldSecrets,
+    ["ANTHROPIC_API_KEY", "JR2_PROVIDER_API_KEY", "LINEAR_TOKEN"],
+    "the Stand-ins of its Agents' keys",
+  );
+  assert.deepEqual(c.harness.grantedSecrets, ["GITHUB_TOKEN"]);
+  assert.deepEqual(c.env, [{ name: "GITHUB_TOKEN", value: "jr2-held-GITHUB_TOKEN" }], "a Stand-in, never a value");
+  assert.deepEqual(c.secrets.effector, [{ name: "aws", secret: effectorSecretName(ids[0]!), key: "aws" }]);
+  assert.deepEqual(c.secrets.push, ["jr2-git-push-acme"], "the push Secret of the entry that the bound url matches");
+  assert.deepEqual(Object.keys(c.commands ?? {}), ["deploy"]);
+  assert.deepEqual(c.proxy.repos, [{ slot: "app", url: "https://github.com/acme/app.git" }]);
+});
+
+test("each value is in the Secret of the one container that holds it, and in no ConfigMap", () => {
+  const input = fixtureInput();
+  const { converged, secrets } = convergedOf(input);
+  const cm = JSON.stringify(convergedConfigMap({ name: "demo", namespace: "jr2-demo", converged }));
+  for (const value of Object.values(VALUES)) assert.ok(!cm.includes(value), "no value in the converged ConfigMap");
+  assert.deepEqual(
+    secrets.map((s) => [s.container, Object.keys(s.data)]),
+    [
+      ["proxy", ["ANTHROPIC_API_KEY", "GITHUB_TOKEN", "JR2_PROVIDER_API_KEY"]],
+      ["effector", ["aws"]],
+      ["proxy", ["JR2_PROVIDER_API_KEY"]],
+    ],
+    "one Secret for each container that holds a value: the model and granted keys for proxy, the Effect secret for the Effector",
+  );
+  for (const s of secrets) {
+    const obj = containerSecretObject({ name: "demo", namespace: "jr2-demo", secret: s }) as {
+      data: Record<string, string>;
+      stringData?: unknown;
+    };
+    assert.equal(obj.stringData, undefined, "data, never stringData (ADR-0059)");
+    for (const [k, v] of Object.entries(obj.data)) assert.equal(Buffer.from(v, "base64").toString(), s.data[k]);
+  }
+  const parsed = JSON.parse(cm) as { immutable: boolean; metadata: { name: string } };
+  assert.equal(parsed.immutable, true);
+  assert.equal(parsed.metadata.name, "jr2-converged-0123456789ab");
+});
+
+test("`jr2 check` refuses a bad entry of the Instance's Egress list also when no Workspace reads the list (ADR-0084)", () => {
+  const refusals = convergedConfigRefusals(
+    { egress: ["a.example.com", "10.1.2.3:443"] },
+    { effects: [], workspaces: [] },
+  );
+  assert.equal(refusals.length, 1);
+  assert.match(
+    refusals[0]!,
+    /^jr2\.config\.ts at egress\[1\] "10\.1\.2\.3:443" is an address, and an address is never an entry/,
+  );
+});
+
+test("the Egress list's refusals (ADR-0084): an address, a port of the Custodian, two raw hosts on one port, a wildcard intercept", () => {
+  assert.throws(() => egressFactsOf(["10.0.0.5"], "w"), ConvergedRefusal);
+  assert.throws(() => egressFactsOf([{ host: "192.168.1.4", port: 22 }], "w"), /an address is never an entry/);
+  assert.throws(() => egressFactsOf(["git.corp.example:8443"], "w"), /a port of the Custodian/);
+  assert.throws(() => egressFactsOf(["db.corp.example:53"], "w"), /a port of the Custodian/);
+  assert.throws(
+    () => egressFactsOf(["git.corp.example:22", "other.corp.example:22"], "w"),
+    /two hosts on port 22 that speak neither TLS nor HTTP, "git.corp.example" and "other.corp.example"/,
+  );
+  assert.throws(() => egressFactsOf([{ host: "*.example.com", intercept: true }], "w"), /exact name/);
+  assert.deepEqual(
+    egressFactsOf(["Git.Corp.Example:22", "a.example.com", { host: "b.example.com", intercept: true }], "w"),
+    [
+      { host: "git.corp.example", port: 22, raw: true },
+      { host: "a.example.com" },
+      { host: "b.example.com", intercept: true },
+    ],
+  );
+});
+
+test("Docker access in the node's-kernel case is refused, before anything is applied (ADR-0085)", () => {
+  assert.throws(() => convergedOf(fixtureInput({ isolation: { case: "node" } })), /Docker access.*node's kernel/);
+});
+
+test("a credentialed command that names a secret that the list does not hold is refused (ADR-0068)", () => {
+  const input = fixtureInput();
+  const bad = {
+    ...input,
+    walk: {
+      ...input.walk,
+      workspaces: [
+        { workflow: "ticket", pod: { ...coder, effects: [command("deploy", ["nope"])] } },
+        input.walk.workspaces[1]!,
+      ],
+    },
+  };
+  assert.throws(() => convergedOf(bad), /names the secret "nope"/);
+});
+
+test("the cluster's ranges: each node's pod range and each ServiceCIDR, many node ranges as one, and a refusal when one kind is not found", () => {
+  const svc = [{ spec: { cidrs: ["10.96.0.0/16", "fd00:10:96::/112"] } }];
+  assert.deepEqual(
+    clusterCidrsOf(
+      [
+        { spec: { podCIDR: "10.244.0.0/24", podCIDRs: ["10.244.0.0/24", "fd00:10:244::/64"] } },
+        { spec: { podCIDRs: ["10.244.1.0/24"] } },
+      ],
+      svc,
+    ),
+    ["10.244.0.0/24", "10.244.1.0/24", "fd00:10:244:0:0:0:0:0/64", "10.96.0.0/16", "fd00:10:96:0:0:0:0:0/112"],
+  );
+  const many = Array.from({ length: 20 }, (_, i) => ({ spec: { podCIDRs: [`10.244.${i}.0/24`, 7, "nope"] } }));
+  assert.deepEqual(
+    clusterCidrsOf(many, svc).slice(0, 1),
+    ["10.244.0.0/19"],
+    "20 node ranges become the one range that holds them",
+  );
+  assert.throws(() => clusterCidrsOf([{ spec: {} }], svc), /pod range/);
+  assert.throws(() => clusterCidrsOf([{ spec: { podCIDR: "10.244.0.0/24" } }], []), /ServiceCIDR/);
+});
+
+test("a built User Container image that runs as root, or whose USER the kubelet cannot prove non-root, is refused at jr2 up, naming the line (ADR-0005)", () => {
+  const userRef =
+    "registry.local/jr2-demo/user-sshd@sha256:5555555555555555555555555555555555555555555555555555555555555555";
+  const withUser = (user: string | undefined) =>
+    fixtureInput({
+      image: (image) =>
+        image === userRef
+          ? { ref: userRef, fallbackUser: user === "", ...(user !== undefined ? { user } : {}) }
+          : { ref: image ?? "registry.local/jr2-demo/sandbox-default@sha256:" + "4".repeat(64), fallbackUser: false },
+    });
+  for (const [user, words] of [
+    ["", /declares no USER, so it runs as root/],
+    ["root", /USER root runs as root/],
+    ["0:0", /USER 0:0 runs as root/],
+    ["dev", /USER dev is a name/],
+    // The group: root's, a name, a number above the range that a pod spec takes.
+    ["1000:0", /USER 1000:0, and its group 0 is root's group/],
+    ["1000:root", /USER 1000:root, and its group root is root's group/],
+    ["1000:dev", /USER 1000:dev, and its group dev is a name/],
+    ["1000:", /USER 1000:, which is not uid or uid:gid/],
+    ["1000:2147483648", /USER 1000:2147483648, whose gid is above 2147483647/],
+    ["2147483648", /USER 2147483648, whose uid is above 2147483647/],
+    ["1000:1000:1000", /USER 1000:1000:1000, which is not uid or uid:gid/],
+  ] as const) {
+    assert.throws(
+      () => convergedOf(withUser(user)),
+      (err: Error) =>
+        err instanceof ConvergedRefusal &&
+        words.test(err.message) &&
+        /User Container/.test(err.message) &&
+        /ADR-0005/.test(err.message),
+      `USER ${JSON.stringify(user)}`,
+    );
+  }
+  assert.doesNotThrow(() => convergedOf(withUser("1000")));
+  assert.doesNotThrow(() => convergedOf(withUser("1000:1000")));
+  assert.doesNotThrow(() => convergedOf(withUser("2147483647:2147483647")));
+  // A ref was never inspected: its USER is unknown here, and the provision judges it (ADR-0037).
+  assert.doesNotThrow(() => convergedOf(withUser(undefined)));
+});

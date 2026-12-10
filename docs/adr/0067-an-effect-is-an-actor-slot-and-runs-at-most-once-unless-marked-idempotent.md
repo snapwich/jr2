@@ -10,9 +10,10 @@ resource or get its prompt
 ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)). Beside
 them, `worktree()` is a kit Effect on the `command` machinery that cuts a Worktree
 ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)). An Effect that holds a secret runs in an
-Effector ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). A `command` whose env names a
-secret — the credentialed `command` — runs there too, its child confined (below). A `dispatch` with no target runs in
-the Orchestrator's own process, the one Effect that does: it starts the run through the run host and holds no secret.
+Effector ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A `command` whose
+env names a secret, the credentialed `command`, runs Workspace code with that secret, so it runs in a Command pod
+(below). A `dispatch` with no target runs in the Orchestrator's own process, the one Effect that does: it starts the run
+through the run host and holds no secret.
 
 ## Decision
 
@@ -78,32 +79,31 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   Harness spawns `argv[0]` with no shell. `sh -c` is the author's explicit choice, in the argv, and its result is not a
   trusted verdict.
 - **Placement follows the kind and what it names; it is never authored.** A `command` that names no secret, an `http`
-  Effect whose body is not a Worktree file, and a `push` each have one place: the Harness container, the Instance
-  Effector, and the Sandbox Effector of the Workspace whose body invokes it. A `command` that names a secret, and an
-  `http` whose body is a Worktree file, are placed in that Sandbox Effector — the command runs there with its child
-  confined (below). A `dispatch` with no target runs in the Orchestrator's own process, the fourth Placement,
-  `orchestrator`, and the one Effect that has it; with a target it runs in the Instance Effector
+  Effect whose body is not a Worktree file, and a `push` each have one place: the Sandbox, the Instance Effector, and
+  the Effector of the Custodian of the Workspace whose body invokes it. An `http` whose body is a Worktree file is
+  placed in that Effector too, and a `command` that names a secret runs in a Command pod, which that Effector drives
+  (below). A `dispatch` with no target runs in the Orchestrator's own process, the Placement `orchestrator`, and the one
+  Effect that has it; with a target it runs in the Instance Effector
   ([ADR-0071](0071-a-run-starts-a-run-through-a-dispatch-effect.md)). An `mcp` Effect runs in the Instance Effector,
   because in v1 it calls a remote server only. There is no `placement:` key and no kind per placement: naming a secret
   places a command, the body places an `http`, and the target places a `dispatch` — one name per thing, so there is no
   `upload` kind beside it (ADR-0068).
-- **A `command` that names no secret runs in the Harness container of its Workspace's Sandbox**, as a confined child of
-  the Harness process ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): the
-  Agent's user, the Sandbox Image's tools, the same confined env and Stand-ins as the Agent's `bash` (ADR-0059), and no
-  credential of its own. The Harness serves it on `/exec/:id`, behind the same bearer as every Harness route (ADR-0058);
-  the Instance Harness holds no Workspace and refuses it (ADR-0031). Outside a `workspace()` a command is refused at
-  invoke. Its cwd is the Worktree its input names (`worktree`), which is required under Repo Slots, because a Workspace
-  that only clones has no Worktree for a default to name (ADR-0075). In a Workspace with no Repo Slot its cwd is
-  `/work`, which the Workspace's steps share — named in the start, never left to the Harness, whose own cwd is the
-  Sandbox Image's `WORKDIR`.
+- **A `command` that names no secret runs in its Workspace's Sandbox**, as a child of the guest agent, at the Harness's
+  call ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): the image's user, the
+  Sandbox Image's tools, the same env and Stand-ins as the Agent's `bash` (ADR-0059), and no credential of its own. The
+  Harness serves it on `/exec/:id`, on the Harness's wire as every Harness route (ADR-0058); the Instance Harness has no
+  Sandbox and refuses it (ADR-0031). Outside a `workspace()` a command is refused at invoke. Its cwd is the Worktree its
+  input names (`worktree`), which is required under Repo Slots, because a Workspace that only clones has no Worktree for
+  a default to name (ADR-0075). In a Workspace with no Repo Slot its cwd is `/work`, which the Workspace's steps share —
+  named in the start, never left to the guest agent, whose own cwd is the Sandbox Image's `WORKDIR`.
 - **`worktree()` runs on the `command` machinery.** `actors: { cut: worktree({ expect? }) }`, with the input
-  `{ path, branch, from? }` or `{ path, detach }`: a kit program in the Harness container, its git confined (ADR-0076),
-  no new wire kind, marked idempotent. Its outcomes are `ready | refused | unknown`, and its output is the contract in
-  ADR-0075. Each thing that an Agent's word can cause settles `refused`, with nothing changed, and never goes to
-  `onError`. A settled `ready` row in the ledger holds the cut's Repo Slot, path and branch, and it is the one thing a
-  `push`, a credentialed `command` and an `http` file body read for their target. The Orchestrator writes these three
-  fields from what it sent to the cut, and takes only the head from the cut's answer. The answer is the last line of an
-  exec in the Agents' domain, and a process of that domain can write it (ADR-0076). An answer that names another slot,
+  `{ path, branch, from? }` or `{ path, detach }`: a step of the Harness, whose commands the guest agent runs in the
+  Sandbox (ADR-0075), no new wire kind, marked idempotent. Its outcomes are `ready | refused | unknown`, and its output
+  is the contract in ADR-0075. Each thing that an Agent's word can cause settles `refused`, with nothing changed, and
+  never goes to `onError`. A settled `ready` row in the ledger holds the cut's Repo Slot, path and branch, and it is the
+  one thing a `push`, a credentialed `command` and an `http` file body read for their target. The Orchestrator writes
+  these three fields from what it sent to the cut, and takes only the head from the cut's answer. The answer is the last
+  line of an exec in the Sandbox, and each process there can write it (ADR-0076). An answer that names another slot,
   path or branch settles `unknown`.
 - **Every outcome is output**: `exited | timeout | killed | unknown` for a `command` (`killed` with the signal that
   ended it; a stopped credentialed command's is `exited` with the stop's signal, D1);
@@ -134,15 +134,17 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   the Worktree its input names (`worktree`), which needs a cut's settled row, as a `push` does — or to `/work` itself in
   a Workspace with no Repo Slot (ADR-0051), the folder its steps share — and the url's path segments — each a value or a
   function of the input; no `request` is written beside it, since `file()` carries the run's part. Such an `http` is
-  placed in the Sandbox Effector of the Workspace whose body invokes it, and `jr2 up` refuses one that no `workspace()`
-  invokes, where no Worktree exists to read. It is sent with `PUT`, `POST` or `PATCH`. The Sandbox Effector opens the
-  file with `openat2` beneath the work root — `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`,
-  `RESOLVE_NO_XDEV`, non-blocking — then `fstat`: a symlink at any component (one that stays inside included), `..`, an
-  absolute path, a FIFO, a directory and a file with more than one link are refused, in words, as output. The content
-  type is `file()`'s `contentType` or a `content-type` header of the definition's, not both: a definition with both is
-  refused when the Machine loads ("write one of them", as for `auth` beside an `authorization` header). With neither it
-  is `application/octet-stream`. A later body form (a multipart file and fields) is one more body on `http`, never a
-  kind.
+  placed in the Effector of the Custodian of the Workspace whose body invokes it, and `jr2 up` refuses one that no
+  `workspace()` invokes, where no Worktree exists to read. It is sent with `PUT`, `POST` or `PATCH`. The Effector asks
+  the Sandbox's guest agent for the file, and reads only the bytes that it is sent (ADR-0068). The guest agent opens the
+  file with its safe open, the one that reads a Handoff's files too
+  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): `openat2` beneath the work
+  root — `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, `RESOLVE_NO_XDEV`, non-blocking — then
+  `fstat`: a symlink at any component (one that stays inside included), `..`, an absolute path, a FIFO, a directory and
+  a file with more than one link are refused, in words, as output. The content type is `file()`'s `contentType` or a
+  `content-type` header of the definition's, not both: a definition with both is refused when the Machine loads ("write
+  one of them", as for `auth` beside an `authorization` header). With neither it is `application/octet-stream`. A later
+  body form (a multipart file and fields) is one more body on `http`, never a kind.
 - **An `mcp` Effect has the shape of `http`, with a server and a tool in place of a url.**
   `mcp.call(server, tool, { input?, timeout?, maxBody?, idempotent? })`,
   `mcp.read(server, uri, { timeout?, maxBody?, idempotent? })` and
@@ -162,54 +164,45 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   request did not run: the server answered a 3xx or a 4xx status (a 401 or a 403 included) at any step, the handshake
   too, refused the handshake, or answered the request with the JSON-RPC error `-32700`, `-32600`, `-32601` or `-32602`
   (a request it could not read, an unknown method, an unknown tool, bad arguments), or answered a read with `-32002`
-  (the resource does not exist); or the Effector sent nothing because the server or its secret is not in its
-  `effector.json`, the second match behind the `jr2 up` refusal; `unreachable` — nothing of the request was sent: the
-  name did not resolve, or the connection, TLS or the handshake failed otherwise (a 5xx, the timeout, an answer that is
-  not MCP's, a handshake that names an MCP revision the client does not speak); `input-required` — the server asked for
-  input, which jr2 does not give, so the Machine routes it: the error `-32042` (URL elicitation required), after which
-  the tool did not run, or an `elicitation/create` request, which the client declared no capability for and which comes
-  while the tool runs, so the tool may have begun; jr2 does not send the request again, and a Machine that invokes the
-  Effect again after a Gate can run a part of the tool two times; `unknown` — the request was sent and no answer came
-  (the timeout, a reset, a stream that ended first and that the server did not give again from its last event id), or
-  the server answered with a 5xx or with another JSON-RPC error, after which the tool may have acted. `idempotent` is
-  the author's mark alone; the server's `idempotentHint` is ignored. `mcp.read` and `mcp.prompt` settle the same
-  outcomes, and their `returned` is `{ text, structured?, truncated? }`: for a read, `text` joins the text of the
-  resource's contents and `structured` is the `contents` list, with a blob given only as its `mimeType` and size; for a
-  prompt, `text` joins the text of the prompt's messages and `structured` is the `messages` list. An `output:` schema
-  for `structured` is Later.
-- **A credentialed `command`: `command(argv, { env: { NAME: secret("x") | secret("x").path }, pin? })`.** Naming a
-  secret is what places it: it runs in the Sandbox Effector of the Workspace whose body invokes it, with no `placement:`
-  key — and so does an env that names `secret(open)`, whose name the composer binds (ADR-0054). Its child runs as the
-  Effector's uid beside the Effector's key, the secrets it does not name and the push credentials, and its argv may run
-  a file the Agent wrote, so the Effector confines the child with Landlock before `execve` (ADR-0068): it may read and
-  run the image's system paths, read and write its own scratch (its `HOME` and its `TMPDIR`; never `/tmp`, which every
-  child would share), and read the secret files it names — nothing else. A node whose kernel cannot confine it runs
-  none: the Effector of a Workspace that holds one does not become ready there, and the provision fails naming the node
-  (ADR-0068). Its input names its Worktree (`worktree`), and that path needs a cut's settled row with a branch, as a
-  `push` does: a path alone does not name the target of a credential. With none it settles `exited` 127, and nothing
-  runs. It runs against one commit: the tip of that row's branch when it starts, or — with `pin` — the commit the
-  Effect's input names (`{ sha }`, one a Gate approved). That commit is checked out into a fresh scratch of the Effect's
-  own by the push's import procedure (below), so the Agent's uncommitted edits are never seen. That checkout runs no LFS
-  filter, so each Git LFS file in it is its pointer (ADR-0053): a credentialed command that must read a large file's
-  contents is not served; the answer carries `dirty: true` beside the output when the Worktree held uncommitted edits (a
-  status in jr2's clean repository over a copy of the Worktree's index, against the Worktree's own HEAD — never the pin,
-  so the commits the Agent made after an approved one are not edits — read as data; when it cannot tell, it says dirty).
-  The child's env is what the author named — a secret's value, or its file's path — plus `PATH`, `HOME` and `TMPDIR`,
-  and nothing else; `PATH` is the Effector container's own, as its image set it (the tools are the author's), and
-  `argv[0]` is looked up there; `HOME` and `TMPDIR` are the scratch's, and the scratch is removed once the outcome is
-  read. Its output is scrubbed as it streams, before it is cut to its tail (ADR-0068). The Agent's files are the
-  author's choice to run — a tool's plugins, a `local-exec`, a `credential_process` — so "no program the Agent's files
-  name runs" is not claimed for it. Its claims are three: the Agent never reads or spends the secret (a container it
-  cannot exec in, and a child confined from the files of every other secret and of the Effector's key; not in a Sandbox
-  with rootful Docker access,
-  [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), the tool sees a pinned
-  commit and not the live Worktree, and the output is scrubbed. Landlock governs files, not `connect()`, and a
-  GPG-signed push holds the signing key on a `gpg-agent` socket while it signs; so the Sandbox Effector never runs the
-  two at once: one lock over two classes, `gpg` and `command`, and a waiter that settles timed out past its own timeout
-  (ADR-0068). A Workspace may hold both. A Workspace with no Repo Slot has no commit to run it against, so there it is
-  refused — by `jr2 up` and at invoke, with the fix: declare a slot, or name no secret, and it runs in `/work` beside
-  the Agent (ADR-0051). A run of the live files under a credential is the claim this kind exists not to make.
-- **A `push` pushes a Worktree's branch to its Repo Slot's Binding**, from the Sandbox Effector:
+  (the resource does not exist); or the Effector sent nothing because the server or its secret is not in its config, the
+  second match behind the `jr2 up` refusal; `unreachable` — nothing of the request was sent: the name did not resolve,
+  or the connection, TLS or the handshake failed otherwise (a 5xx, the timeout, an answer that is not MCP's, a handshake
+  that names an MCP revision the client does not speak); `input-required` — the server asked for input, which jr2 does
+  not give, so the Machine routes it: the error `-32042` (URL elicitation required), after which the tool did not run,
+  or an `elicitation/create` request, which the client declared no capability for and which comes while the tool runs,
+  so the tool may have begun; jr2 does not send the request again, and a Machine that invokes the Effect again after a
+  Gate can run a part of the tool two times; `unknown` — the request was sent and no answer came (the timeout, a reset,
+  a stream that ended first and that the server did not give again from its last event id), or the server answered with
+  a 5xx or with another JSON-RPC error, after which the tool may have acted. `idempotent` is the author's mark alone;
+  the server's `idempotentHint` is ignored. `mcp.read` and `mcp.prompt` settle the same outcomes, and their `returned`
+  is `{ text, structured?, truncated? }`: for a read, `text` joins the text of the resource's contents and `structured`
+  is the `contents` list, with a blob given only as its `mimeType` and size; for a prompt, `text` joins the text of the
+  prompt's messages and `structured` is the `messages` list. An `output:` schema for `structured` is Later.
+- **A credentialed `command`: `command(argv, { env: { NAME: secret("x") | secret("x").path }, pin?, image? })`.** Naming
+  a secret is what places it: it runs in a Command pod of the Workspace whose body invokes it
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), with no `placement:` key,
+  and so does an env that names `secret(open)`, whose name the composer binds (ADR-0054). Its argv may run a file the
+  Agent wrote, so the pod holds only the secrets that the command names, and nothing of jr2's. Its input names its
+  Worktree (`worktree`), and that path needs a cut's settled row with a branch, as a `push` does: a path alone does not
+  name the target of a credential. With none it settles `exited` 127, and nothing runs. It runs against one commit: the
+  tip of that row's branch when it starts, or, with `pin`, the commit the Effect's input names (`{ sha }`, one a Gate
+  approved). The Command pod holds a clone with that commit checked out, fetched by its id (ADR-0068), so the Agent's
+  uncommitted edits are never seen. That checkout runs no LFS filter, so each Git LFS file in it is its pointer
+  (ADR-0053): a credentialed command that must read a large file's contents is not served. The answer carries
+  `dirty: true` beside the output when the Sandbox's guest agent says that the Worktree held uncommitted edits: a status
+  against the Worktree's own HEAD, never the pin, so the commits the Agent made after an approved one are not edits;
+  when it cannot tell, it says dirty. That is the Sandbox's word, and it decides nothing. The child's env is what the
+  author named, a secret's value or its file's path, plus `PATH`, `HOME` and `TMPDIR`, and nothing else. `PATH` is the
+  image's own, and `argv[0]` is looked up there: the tools are the author's, in the image that the Workspace states for
+  its Command pods (`effector: { image }`, resolved as a Sandbox Image is) or in the Workspace's Sandbox Image. Its cwd
+  is the checkout. Its output is scrubbed as it streams, in the Effector, before it is cut to its tail (ADR-0068). The
+  Agent's files are the author's choice to run (a tool's plugins, a `local-exec`, a `credential_process`), so "no
+  program the Agent's files name runs" is not claimed for it. Its claims are three: the Agent never reads or spends the
+  secret, the tool sees a pinned commit and not the live Worktree, and the output is scrubbed. A Workspace with no Repo
+  Slot has no commit to run it against, so there it is refused, by `jr2 up` and at invoke, with the fix: declare a slot,
+  or name no secret, and it runs in `/work` beside the Agent (ADR-0051). A run of the live files under a credential is
+  the claim this kind exists not to make.
+- **A `push` pushes a Worktree's branch to its Repo Slot's Binding**, from the Effector of its Workspace's Custodian:
   `push({ pin?, sign?, squash?, force?, slot?, timeout? })`, with `worktree` in its input and no `to` and no `branch`.
   `slot` stays static: a Machine with one slot leaves it out, and a Machine with two names it. The Orchestrator finds
   the cut's settled row in the run's ledger, by the path and this Sandbox, and tells the Effector which branch to
@@ -217,66 +210,89 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   `git switch main` would publish `main`. With an input key, a Chart could aim at any remote branch. A push with no row,
   a row of another slot, or a detached Worktree is `rejected` at stage `start`. The ledger key is (slot, branch). The
   local name equals the remote name, so an Agent, a Gate and a person in the pod all see the real branch. Its credential
-  is the push credential of the `git.credentials` entry the Repo Slot's url falls under (ADR-0051): the provision
-  matches the url the run binds — static, per-run or `customize()`-bound, one path — and names that entry's push Secret
-  on the Sandbox, and the Effector, which holds only the entries named there, matches the push's url as the provision
-  does. git never runs with the Agent's repository as its repository: each call makes a new bare repository in the
-  Effector's scratch, configured by jr2 under a cleared environment; it reads that branch as data (a loose ref or
-  `packed-refs`, opened beneath with no symlink, bounded); it imports the Agent's objects as data — one `pack-objects`
-  over the Agent's object store with a deadline (a FIFO in place of an object blocks an open forever),
-  `index-pack --strict`, and a connectivity check — borrowing only from the node's Repo cache; and it pushes
-  `<commit>:refs/heads/<branch>` to the Binding url, never to a remote of the Agent's config, and never to a local path
-  (git's local transport runs that repository's config and hooks, and a path in the pod can be the Agent's own
-  repository; only the binary's tests can allow one). So no config, hook, attribute or program of the Agent's runs; a
-  test plants each in the Agent's repository and proves none ran. A token goes Basic over https through a credential
-  helper only — an `http://` url with a token is `rejected` with nothing sent — and the helper is the Effector binary
+  is the push credential of the `git.credentials` entry the Repo Slot's url falls under (ADR-0051): the operator matches
+  the url the run binds — static, per-run or `customize()`-bound, one path — and mounts that entry's push Secret into
+  the Effector, which holds only those entries and matches the push's url as the operator does. The Effector never opens
+  the Agent's repository: it mounts nothing of the Sandbox (ADR-0068). Each call makes a new bare repository in the
+  Effector's scratch, configured by jr2 under a cleared environment. It asks the Sandbox's guest agent for the commit id
+  of that branch, and for a bundle of that commit, which the guest agent makes with git in the Sandbox, bounded in size
+  and in time, without the commits that the cache's refs hold. The Effector fetches those from the Instance's cache
+  (ADR-0051), imports the bundle as data (`index-pack --strict` with a bound on its input, and a connectivity check),
+  and pushes `<commit>:refs/heads/<branch>` to the Binding url, never to a remote of the Agent's config, and never to a
+  local path (git's local transport runs that repository's config and hooks, and a path in the pod can be the Agent's
+  own repository; only the binary's tests can allow one). So no config, hook, attribute or program of the Agent's runs
+  in the Effector; a test plants each in the Agent's repository and proves none ran. What a bundle holds is the
+  Sandbox's word, and the commit's id is the check: an object's id is the hash of its content, so the commit that the
+  Effector pushes is the one whose id it pinned. A token goes Basic over https through a credential helper only — an
+  `http://` url with a token is `rejected` with nothing sent — and the helper is the Effector binary
   (`effector git-credential`), which reads the token's file when git asks for the Binding's own host over https and
-  answers nothing for any other; that file holds the token's Stand-in, and the Custodian puts the token in its place
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)); the clean repository follows no
-  redirect, so neither the push nor the token reaches an origin outside the entry; an ssh key is copied into the call's
-  directory (a Secret mount's mode is one ssh refuses), with `known_hosts` checked strictly. The commit is pinned when
-  the push starts: the tip of that branch, never HEAD, or with `pin` the commit the input names (`{ sha }`); the
-  Effector's first answer names it, and it is written to the intent row. A pinned commit the Agent pruned fails the
+  answers nothing for any other; the Effector holds the token itself
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)); the clean repository
+  follows no redirect, so neither the push nor the token reaches an origin outside the entry; an ssh key is copied into
+  the call's directory (a Secret mount's mode is one ssh refuses), with `known_hosts` checked strictly. The commit is
+  pinned when the push starts: the tip of that branch, never HEAD, or with `pin` the commit the input names (`{ sha }`);
+  the Effector's first answer names it, and it is written to the intent row. A pinned commit the Agent pruned fails the
   import and is never substituted. `squash` makes one commit with the input's `{ message }`, on the published base: the
   Agent's tree, its author line and date, the Machine's message. It is a new commit, so it needs a committer. With
   `sign`, the signer is the committer, as for every signed copy. Without it (signing is optional, and `squash` is an
   option of its own), the matching `git.credentials` entry's `committer: { name, email }` commits it, at the Effector's
   clock — or, when the entry names no committer, its `sign` field's name and email. `jr2 up` refuses `squash` without
   `sign` only when the matched entry has neither `sign` nor `committer`, naming both fixes (a `committer`, or a signed
-  push and its `sign` field), and the provision refuses it the same way for a slot the run or a `customize()` binds.
-  `force` replaces what the remote holds. A Workspace with no Repo Slot has no branch to push, so a `push` there is
-  refused, by `jr2 up` and at invoke (ADR-0051).
+  push and its `sign` field), and the Effector refuses it at the start of the push for a slot the run or a `customize()`
+  binds. `force` replaces what the remote holds. A Workspace with no Repo Slot has no branch to push, so a `push` there
+  is refused, by `jr2 up` and at invoke (ADR-0051).
 - **A push uploads its large files first.** When the commits that a push publishes hold Git LFS pointers, the Effector
   uploads their objects before it updates the branch. It asks the server's batch API first, with a download batch: an
   object that the answer gives a download action and no error, the server holds already, so it is not uploaded and needs
   no local copy. The question is a download batch because the batch API requires that answer of a server. That a server
   gives no upload action for an object it holds is only a recommendation, and a server that gives one anyway must not
-  make a good push `rejected`. An object that the answer leaves out is `rejected` at once. The Effector reads each
-  object that the server lacks as data from the Agent's `.git/lfs/objects`, else from the node cache's `lfs/objects`,
-  checks it against its oid, and runs its own git-lfs in its own scratch repository. An object that the server lacks and
+  make a good push `rejected`. An object that the answer leaves out is `rejected` at once. The Effector asks the
+  Sandbox's guest agent for each object that the server lacks, from the clone's `.git/lfs/objects`, else the Instance's
+  cache, checks it against its oid, and copies it into its own scratch repository. An object that the server lacks and
   that neither store holds is `rejected`, naming its file and the cause: no file, bytes that do not match the oid, a
-  file the opener refuses, or a read error. After git-lfs exits 0, the Effector asks the same download batch again, and
-  the server must hold each object that went up: git-lfs's exit code does not say so, because a PUT or a verify that
-  answers 422 makes it exit 0. The server is the first of `lfs.pushurl`, `lfs.url`, `remote.origin.lfspushurl` and
-  `remote.origin.lfsurl` of `.lfsconfig` at the Binding's base, as git-lfs chooses for an upload, else the one that
-  git-lfs derives from the push url. A push url is honored because a repository that names one can read from a server
-  that takes no upload, a mirror; the same scheme and host rule applies to it. The upload spends the push credential and
-  follows ADR-0051's LFS rule: an ssh server only on the push url's host; the token, after a 401, only to the push url's
-  own origin (scheme, host and port), the batch API and an upload href there included; and an href on any other origin
-  gets only the headers of the batch answer. On a Sandbox Effector the helper answers the token's Stand-in, and the
-  Custodian swaps it toward the push url's host (ADR-0068); a server there that puts the batch request's pair into its
-  upload and verify actions, as Gitea does, hands back the value, and the Custodian carries that pair toward the same
-  host alone (ADR-0059). A server that makes a credential of its own for an action on the push url's host is not served:
-  the Custodian refuses that header with 403, and the push is `rejected` at `upload`; such a server takes the push over
-  ssh. When a url on another origin asks for a credential, the refusal says that jr2 sends the token only to the push
-  url's origin. An ssh server is asked as git-lfs asks it with `lfs.sshtransfer=negotiate`, git-lfs's default, which the
-  Effector and the cache agent set: over the pure SSH protocol (`git-lfs-transfer`) when the server speaks it, else
-  through `git-lfs-authenticate`. The Effector's own batch questions go in the same order, through the push's ssh
-  command, so a server that speaks only one of the two takes the push. A pointer is each blob that git-lfs reads as one,
-  so a pointer that is not in the canonical form also gets its object uploaded. An upload that fails is `rejected`, and
-  nothing is pushed: the branch does not move, though an object that went up stays on the server. Its output shows no
-  query of a url, because an upload href can carry its credential there. A signed or squashed copy keeps the pointers,
-  so it uploads the same objects.
+  file the guest agent refuses, or a read error. Then the Effector uploads with its own client of the batch API, and no
+  `git-lfs` runs ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)): an upload
+  batch, and for each object that the answer gives an `upload` action, a PUT of its bytes to that href and a POST to its
+  `verify` href (the `basic` transfer). An object with no upload action is one that the server holds. After the upload,
+  the Effector asks the same download batch again, and the server must hold each object that went up: a PUT and a verify
+  that succeed do not prove that the server stored the object. The server is the first of `lfs.pushurl`, `lfs.url`,
+  `remote.origin.lfspushurl` and `remote.origin.lfsurl` of `.lfsconfig` at the Binding's base, as git-lfs chooses for an
+  upload, else the one that git-lfs derives from the push url. A push url is honored because a repository that names one
+  can read from a server that takes no upload, a mirror; the same scheme and host rule applies to it. The upload spends
+  the push credential and follows ADR-0051's LFS rule: an ssh server only on the push url's host; the token, after a
+  401, only to the push url's own origin (scheme, host and port), the batch API and an upload href there included; and
+  an href on any other origin gets only the headers of the batch answer. When a url on another origin asks for a
+  credential, the refusal says that jr2 sends the token only to the push url's origin. An ssh server is asked as git-lfs
+  asks it with `lfs.sshtransfer=negotiate`, git-lfs's default: over the pure SSH protocol (`git-lfs-transfer`, with
+  `put-object` and `verify-object`) when the server speaks it, else over https, at the href and with the headers that
+  `git-lfs-authenticate` gives. Each question goes through the push's ssh command, so a server that speaks only one of
+  the two takes the push, and the scrubber gets each value that `git-lfs-authenticate` gives. The cache's own git-lfs
+  sets the same `lfs.sshtransfer`.
+  - **Each dial of the upload goes through the dial guard (ADR-0059).** The LFS server's host is named exactly only when
+    it is the push url's own host, and for an http(s) push url only at the push url's own port; for an ssh push url, the
+    host at any port, because the batch API of an ssh url is not on ssh's port. The host of an href is named exactly
+    only when it is the push url's own host and port. Each other host and port is the repository's or the server's word,
+    so the guard judges its address: an href cannot reach a private, a loopback or a cluster address. An href with an
+    address that has a zone, or on the host of the Instance's Repo cache, is refused before any dial. A redirect of an
+    upload keeps its method and its scheme, goes at most 3 times, and goes to no other host and port when the request
+    carries a credential (an action's header or the token). A redirect to another scheme is never followed: from https
+    to http on the same host and port, it would send the credential in clear text.
+  - **Each answer that the upload reads is bounded.** A batch answer is at most 16 MiB, and a longer one is refused, not
+    cut, because the bytes after the bound would change what it says. It names at most the objects that its request
+    asked about. The answer of an href (a PUT, a verify) is read to 64 KiB, of which only the status and its message are
+    used. The answer of `git-lfs-authenticate` is at most 64 KiB, and one message of `git-lfs-transfer` at most 4 096
+    packets and 16 MiB. A push of more than 10 000 LFS objects is `rejected`, with the fix (push the commits in smaller
+    parts), so the batches of one push, 100 objects each, are bounded too. The headers of an action are bounded, because
+    the scrubber holds each value in each of its forms: at most 32 headers, a name of at most 256 bytes and a value of
+    at most 16 KiB, and for the distinct values of one push at most 32 MiB in the scrubber (the bytes of each form, and
+    128 bytes more for each form). Above a bound the push is `rejected`, and a value is never cut: a cut value is a
+    credential that the scrubber does not hold.
+
+  A pointer is each blob that git-lfs reads as one, so a pointer that is not in the canonical form also gets its object
+  uploaded. An upload that fails is `rejected`, and nothing is pushed: the branch does not move, though an object that
+  went up stays on the server. Its output shows no query of a url, because an upload href can carry its credential
+  there. A signed or squashed copy keeps the pointers, so it uploads the same objects.
+
 - **`sign`: nothing unsigned leaves.** The Effector re-creates the Agent's commits, each signed with the entry's `sign`
   key — ssh (`ssh-keygen -Y sign`) by default, GPG allowed; a GPG key with a passphrase is refused, by name. The author
   line, its date included, stays the Agent's; the committer is the entry's name and email at the Effector's clock. The
@@ -314,80 +330,77 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   that push's own `squashed`, which its pair carries), and — whenever the published commit is not the Agent's own — the
   published commits as a bundle for the sync step (`git bundle create` of the published tip, with the Agent's tip as its
   prerequisite: the new commits, and the trees and blobs git adds beside them, which the Agent's store may already
-  hold). A push that publishes nothing new carries one too: when `pair` or `cherry` maps the published tip itself (a
-  restore that sends a pinned push again, a push after a sync that did not finish), or the published tip is this
-  squash's own (a restore that sends a squash push again), the Agent's branch still holds its own commits. The bundle
-  never reaches the Machine. A push sends every pair the ledger holds for its Workspace and its (slot, branch) — one
-  branch on one remote — oldest push first (`pairs`, omitted when there is none): each push that published, with its
-  published commit, its source and its `squashed`; the Effector stays stateless. The pair stands for the published tip
-  only while the remote still holds that push: a remote that moved past it (another writer) is paired by `cherry` or is
-  `diverged`, never grafted onto. The Agent is never told to rebase: a rebase repair loses a reworded message and
-  duplicates empty commits and merges. A published commit is never signed twice, for every signer and key type: a side
-  branch the Agent made before the push and merges later carries the unsigned original of a commit the remote holds
-  signed, which ancestry calls new, and the map replaces it by its twin — a merge the Agent made before the first push
-  included, and, through the ledger's pairs, a side branch made before a squash and merged by any later push, whose
-  commits the squashed commit stands for: the squash's pair maps its source to the squashed commit however many pushes
-  came after it, so a side branch merged by one push and a branch made on it merged by the next publish only what is
-  new. The pair maps a squash's SOURCE only, and that is a named limit: a side branch made at an earlier commit of the
-  squashed range publishes the commits it descends from as signed copies beside the squashed commit. Those commits were
-  never published, none is signed twice, and the trees are the Agent's; such a commit has no faithful twin, and mapped
-  to the squashed commit the push would publish a false diff. The committer date stays the Effector's clock; a
-  deterministic re-sign (the Agent's committer date) was rejected, since it rests on one key type's property, not GPG's
-  or ECDSA's. A key alone does not pair: a commit the Agent reverts and applies again with cherry-pick has the key of
-  the first one, and the first one's published copy has older parents, so paired with it the push would offer that older
-  copy as the new tip — `rejected` as non-fast-forward without `force`, a rewind of the remote with it. The faithful
-  image is the rule; the cherry fallback keeps its own, that the last paired commit holds the published tip's tree. The
-  map's cost is bounded by the push's size.
+  hold). The bundle is at most 32 MiB: it rides the push's answer as base64, about 43 MiB, and the Orchestrator reads at
+  most 64 MiB of an Effector's answer. A larger one is `rejected` at stage `sign`, before anything is pushed, with a
+  reason that tells the Agent to push fewer commits at a time. A push that publishes nothing new carries one too: when
+  `pair` or `cherry` maps the published tip itself (a restore that sends a pinned push again, a push after a sync that
+  did not finish), or the published tip is this squash's own (a restore that sends a squash push again), the Agent's
+  branch still holds its own commits. The bundle never reaches the Machine. A push sends every pair the ledger holds for
+  its Workspace and its (slot, branch) — one branch on one remote — oldest push first (`pairs`, omitted when there is
+  none): each push that published, with its published commit, its source and its `squashed`; the Effector stays
+  stateless. The pair stands for the published tip only while the remote still holds that push: a remote that moved past
+  it (another writer) is paired by `cherry` or is `diverged`, never grafted onto. The Agent is never told to rebase: a
+  rebase repair loses a reworded message and duplicates empty commits and merges. A published commit is never signed
+  twice, for every signer and key type: a side branch the Agent made before the push and merges later carries the
+  unsigned original of a commit the remote holds signed, which ancestry calls new, and the map replaces it by its twin —
+  a merge the Agent made before the first push included, and, through the ledger's pairs, a side branch made before a
+  squash and merged by any later push, whose commits the squashed commit stands for: the squash's pair maps its source
+  to the squashed commit however many pushes came after it, so a side branch merged by one push and a branch made on it
+  merged by the next publish only what is new. The pair maps a squash's SOURCE only, and that is a named limit: a side
+  branch made at an earlier commit of the squashed range publishes the commits it descends from as signed copies beside
+  the squashed commit. Those commits were never published, none is signed twice, and the trees are the Agent's; such a
+  commit has no faithful twin, and mapped to the squashed commit the push would publish a false diff. The committer date
+  stays the Effector's clock; a deterministic re-sign (the Agent's committer date) was rejected, since it rests on one
+  key type's property, not GPG's or ECDSA's. A key alone does not pair: a commit the Agent reverts and applies again
+  with cherry-pick has the key of the first one, and the first one's published copy has older parents, so paired with it
+  the push would offer that older copy as the new tip — `rejected` as non-fast-forward without `force`, a rewind of the
+  remote with it. The faithful image is the rule; the cherry fallback keeps its own, that the last paired commit holds
+  the published tip's tree. The map's cost is bounded by the push's size.
 - **The sync: after every push whose published commit is not the Agent's own, the Agent's branch moves to it** — signed
   copies, or one squashed commit, signed or not; the decision keys on `published` ≠ `source`, never on `sign` — in the
-  Harness container (`POST /sync`, behind the Harness bearer, ADR-0058), from the bundle the Effector wrote, which the
-  Orchestrator relays — never a shared volume: the Worktree stays read-only on the credentialed side. Under a cleared
-  environment and a config that names no hook, no fsmonitor, no alternate-refs command and no maintenance, and reads no
-  commit-graph and no multi-pack-index, which an Agent can forge (ADR-0075) — and with its git confined, as every
-  process it starts in `/work` (ADR-0076), because a filter or a textconv in the shared `.git/config` runs in git's
-  process — the Harness verifies and unbundles the bundle (objects only), checks that the published tip is a commit with
-  the source's tree (it reads no signature), answers `busy` when a rebase of the branch, or a merge, cherry-pick, revert
-  or sequence in a worktree whose HEAD is the branch, is in progress, and otherwise copies each commit the Agent made
-  after the source as its raw object with only its parents changed, then moves the branch with one
-  `git update-ref <new> <old>` — a compare-and-swap, tried again from the new tip at most 3 times — so files, index,
-  HEAD and stash do not change. Its answer is a field of the push's output beside the outcome:
-  `sync: synced | already | skipped | busy | not-synced`, with `syncReason` when it moved nothing (a push that published
-  the Agent's own commit is `skipped`, with no call and no bundle; every other push is synced, one that published
-  nothing new included, so a plain push of the slot after a squash is a fast-forward of the squashed commit). A Harness
-  that cannot be reached answers `not-synced`; the push stays `pushed`. When the last push of a (slot, branch) answered
-  `busy` or `not-synced`, jr2 runs its sync again before the next push of that key, in the Worktree of that push and
-  with its bundle, which its row keeps until a sync finished or a newer push of that key published. The push never
-  trusts the sync's answer: the Agent owns its repository and can move the branch at any time, so the next push derives
-  everything again from the remote and the Agent's objects. After such a push the Agent reads, beside the output, what
-  moved — signed copies of its commits with new ids, or its commits squashed into one commit, named "signed" only when
-  it is — and that jr2 moved its branch to it, or did not and why; that its files, index and stash did not change; and
-  that amending, rebasing or resetting the pushed commits makes the next push `diverged`. The Harness keys that
-  paragraph on a synced push whose published commit is not the Agent's, and its words on `squashed`. A push in which jr2
-  counted no new commit (`newCommits: 0`) is still `pushed`, because the push ran and the remote's branch may have moved
-  (a new branch at a commit the remote held on another branch). But `pushed` alone does not tell the Agent that its work
-  did not go out: in a real Haiku 5.5 run, the model sent a `git commit` that failed and the push in one answer, the
-  push published the branch at a commit the remote already held, and the model read `pushed` as its work published. So
-  beside the output the Agent reads that jr2 counted no new commit in this push, that it found the published commit
-  already on the remote or in jr2's copy of the remote, and that a change it did not commit before the push is not in
-  this push. The words name where jr2 looked because the count reads the Repo cache, which fetches without pruning: a
-  commit the remote dropped can stay there, and then a count of 0 is not a fact about the remote, which is why the first
-  clause names what jr2 counted. No @model claim reaches `newCommits: 0`, so no measurement has read these words. When
-  the signed-copies or squash paragraph above also applies, it names "an earlier push" as the one that signed or
-  squashed, so the two do not contradict. The Harness keys the sentence on `newCommits: 0` alone, and says nothing with
-  no count. The count is optional on the wire: a live Sandbox keeps the runtime it started with (ADR-0037), so after
-  `jr2 up` its older Effector answers `pushed` with no `newCommits`, and a required field would fault a push that
-  reached the remote. The count's input to `git rev-list --stdin` is revisions only (`^<sha>` for each tip the remote
-  held), never `--not`: git takes an option there only from 2.42, and the Sandbox Effector runs its image's git — the
-  Sandbox Image's, unless the `workspace()` names one — which can be older (Debian bookworm's is 2.39). A distinct
-  outcome (`unchanged`, `up-to-date`) was rejected: every consumer of a push keys on `pushed` (the ledger's pairs, the
-  sync, the Machines' guards), and a push that made a new branch did change the remote.
+  Sandbox, at the Harness's call (`POST /sync`, on the Harness's signed wire, ADR-0058), from the bundle the Effector
+  wrote, which the Orchestrator relays: the Effector writes nothing into the Sandbox. The Harness sends the bundle to
+  the guest agent. Under a cleared environment and a config that names no hook, no fsmonitor, no alternate-refs command
+  and no maintenance, and reads no commit-graph and no multi-pack-index, which an Agent can forge (ADR-0075), the guest
+  agent verifies and unbundles the bundle (objects only), checks that the published tip is a commit with the source's
+  tree (it reads no signature), answers `busy` when a rebase of the branch, or a merge, cherry-pick, revert or sequence
+  in a worktree whose HEAD is the branch, is in progress, and otherwise copies each commit the Agent made after the
+  source as its raw object with only its parents changed, then moves the branch with one `git update-ref <new> <old>` —
+  a compare-and-swap, tried again from the new tip at most 3 times — so files, index, HEAD and stash do not change. Its
+  answer is a field of the push's output beside the outcome: `sync: synced | already | skipped | busy | not-synced`,
+  with `syncReason` when it moved nothing (a push that published the Agent's own commit is `skipped`, with no call and
+  no bundle; every other push is synced, one that published nothing new included, so a plain push of the slot after a
+  squash is a fast-forward of the squashed commit). A Harness that cannot be reached answers `not-synced`; the push
+  stays `pushed`. When the last push of a (slot, branch) answered `busy` or `not-synced`, jr2 runs its sync again before
+  the next push of that key, in the Worktree of that push and with its bundle, which its row keeps until a sync finished
+  or a newer push of that key published. The push never trusts the sync's answer: the Agent owns its repository and can
+  move the branch at any time, so the next push derives everything again from the remote and the Agent's objects. After
+  such a push the Agent reads, beside the output, what moved — signed copies of its commits with new ids, or its commits
+  squashed into one commit, named "signed" only when it is — and that jr2 moved its branch to it, or did not and why;
+  that its files, index and stash did not change; and that amending, rebasing or resetting the pushed commits makes the
+  next push `diverged`. The Harness keys that paragraph on a synced push whose published commit is not the Agent's, and
+  its words on `squashed`. A push in which jr2 counted no new commit (`newCommits: 0`) is still `pushed`, because the
+  push ran and the remote's branch may have moved (a new branch at a commit the remote held on another branch). But
+  `pushed` alone does not tell the Agent that its work did not go out: in a real Haiku 5.5 run, the model sent a
+  `git commit` that failed and the push in one answer, the push published the branch at a commit the remote already
+  held, and the model read `pushed` as its work published. So beside the output the Agent reads that jr2 counted no new
+  commit in this push, that it found the published commit already on the remote or in jr2's copy of the remote, and that
+  a change it did not commit before the push is not in this push. The words name where jr2 looked because the count
+  reads the Repo cache, which fetches without pruning: a commit the remote dropped can stay there, and then a count of 0
+  is not a fact about the remote, which is why the first clause names what jr2 counted. No @model claim reaches
+  `newCommits: 0`, so no measurement has read these words. When the signed-copies or squash paragraph above also
+  applies, it names "an earlier push" as the one that signed or squashed, so the two do not contradict. The Harness keys
+  the sentence on `newCommits: 0` alone, and says nothing with no count. The count is optional on the wire: a live
+  Custodian keeps the image it started with, so after `jr2 up` its older Effector answers `pushed` with no `newCommits`,
+  and a required field would fault a push that reached the remote. A distinct outcome (`unchanged`, `up-to-date`) was
+  rejected: every consumer of a push keys on `pushed` (the ledger's pairs, the sync, the Machines' guards), and a push
+  that made a new branch did change the remote.
 - **The process group ends with the exec.** Each exec leads its own group; its timeout, a kill, and its top process's
-  exit each SIGKILL the group, so nothing that stays in the group outlives it. In the Harness container a descendant
-  that leaves the group (`setsid`) is not killed; it holds no credential. A credentialed command's descendant cannot
-  leave: its Effect's keeper and the Sandbox Effector are subreapers, and every process an Effect started, a `setsid`
-  escapee included, is killed and reaped before the Effect settles, while a live command's daemon is not another
-  Effect's to kill (ADR-0068). A descendant that keeps the output open does not hold the outcome. A bounded tail
-  (default 4096 characters) is the output; the full stream goes to the run's feed (Instance-token band).
+  exit each SIGKILL the group, so nothing that stays in the group outlives it. In the Sandbox a descendant that leaves
+  the group (`setsid`) is not killed; it holds no credential. A credentialed command's descendant cannot outlive its
+  Command pod, which ends with the command (ADR-0068). A descendant that keeps the output open does not hold the
+  outcome. A bounded tail (default 4096 characters) is the output; the full stream goes to the run's feed
+  (Instance-token band).
 - **A write-ahead ledger; no second fire the author did not mark.** One row per Effect in the run's blob (ADR-0007,
   ADR-0065): an `intent` row saved at the write, with the snapshot that holds the Effect, before the request leaves; a
   `settled` row with the output, saved at the write just before the transition it drives and kept by the save that
@@ -396,17 +409,17 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   that names no secret re-attaches to the exec by id, or settles `unknown` when the Harness no longer knows it (it
   restarted); it is never run again by jr2: it runs the Agent's code, which may spend a Stand-in. A cut is the
   exception: it runs the kit's program and is marked idempotent, so a restore or a Harness restart sends it again with
-  the same id. A `push` intent row names its Sandbox and, once the Effector's first answer names it, the pinned commit:
-  a restore asks the Effector for the id and follows it, and when the Effector no longer holds it the push is sent again
-  with only that commit — never the Agent's tip now — because its run is a function of the commit and its credential,
-  what the intent row records; with no commit recorded it settles `unknown`. A credentialed command follows the push's
-  rule: its intent row names its Sandbox and, once the first answer names it, the pinned commit, and one the Effector
-  lost is sent again with only that commit, since its run is a function of (commit, argv, secrets). An `http` or `mcp`
-  intent row names its placement — the Instance Effector, or the Sandbox of a file-body `http` — and no replica: the
-  Effect asks every replica of that Effector for its id and follows the one that holds it; when none does, it is sent
-  again only when the author marked it `idempotent`, and any other settles `unknown`. Retry is the author's choice — a
-  route back into the state, or `idempotent` for a call that carries its own idempotency key or only reads. No row is
-  dropped: each settled or aborted row keeps the Effect's id, kind and outcome for the run's life, the record of what
+  the same id. A `push` intent row names its Workspace and, once the Effector's first answer names it, the pinned
+  commit: a restore asks the Effector for the id and follows it, and when the Effector no longer holds it the push is
+  sent again with only that commit — never the Agent's tip now — because its run is a function of the commit and its
+  credential, what the intent row records; with no commit recorded it settles `unknown`. A credentialed command follows
+  the push's rule: its intent row names its Workspace and, once the first answer names it, the pinned commit, and one
+  the Effector lost is sent again with only that commit, in a new Command pod, since its run is a function of (commit,
+  argv, secrets). An `http` or `mcp` intent row names its placement — the Instance Effector, or the Workspace of a
+  file-body `http`: the Effect asks that Effector for its id and follows it; when the Effector does not hold it, it is
+  sent again only when the author marked it `idempotent`, and any other settles `unknown`. Retry is the author's choice
+  — a route back into the state, or `idempotent` for a call that carries its own idempotency key or only reads. No row
+  is dropped: each settled or aborted row keeps the Effect's id, kind and outcome for the run's life, the record of what
   the run's Effects did. A settled row's output tail is dropped once the save that carries its transition is on disk;
   the full stream is on the feed. An `http` response's body and headers are its tail: the row keeps the outcome, the
   status, the content type and the size, and the settled line on the feed carries the whole response. A `push` row keeps
@@ -427,36 +440,36 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   connection was refused, the name did not resolve). Any other failure — a reset, a 5xx, no answer — may follow a start
   the Harness ran: the Orchestrator reads the exec by id instead, follows it when the Harness knows it, and settles
   `unknown` when it does not. It then sends a kill for that id, which keeps a start still on the wire from running. An
-  `http` start follows the same rule over the Effector's replicas: one that was never reached, or that answered it is
-  stopping (it starts nothing then), is sent to another; any other failure asks every replica first, and the restore
-  rule above decides when none holds it. A replica that stops answering for an Effect it was followed on — gone, or
-  restarted — is the same case.
+  `http` start follows the same rule toward its Effector: one that was never reached, or that answered that it is
+  stopping (it starts nothing then), is sent again (ADR-0068); any other failure asks the Effector for the id first, and
+  the restore rule above decides when it does not hold it. An Effector that stops answering for an Effect it was
+  followed on, gone or restarted, is the same case.
 - **D1: an Effect is stopped when its state exits.** A `command` that names no secret: the exec's group is killed. The
   kill is sent again until the Harness keeps it, for at most the command's timeout (past it the Harness's own timer has
   ended the group); a kill that never reaches it is said on the feed. A fast exit can send the kill while the start is
   still on the wire: the Harness keeps a kill of an id it does not know, and the start that arrives after it runs
   nothing. A credentialed `command`: when its actor stops before its process ends — the state exits, or the run is
-  cancelled — the Orchestrator sends one `DELETE /effects/<id>` on the Effect's own path to its Sandbox Effector, signed
-  like every Effector request (ADR-0068), so nothing in the Harness container can send it. The Effector sends SIGTERM to
-  the command's process group, waits 5 s, then sends SIGKILL, and runs its settle loop (ADR-0068's subreaper rule), so
-  no process the command started outlives it; the Effect settles `exited` with the signal the stop sent last — SIGTERM,
-  or SIGKILL past the wait — and, when the program caught SIGTERM and exited, with its code too. A stop that comes
-  before the program starts — while the command waits for a GPG-signing push of its Sandbox Effector to end, or while
-  its pinned commit is checked out — signals nothing: the Effect settles `unknown`, "its state exited before the command
-  started; it did not run". What the DELETE answers is said on the feed after the abort's line: "its Sandbox Effector
-  stopped it: exited with SIGTERM"; "its Sandbox Effector stopped it:" and the Effector's reason, for one that did not
-  run; the outcome it had already ended with; that the Effector had not settled it when the stop answered, outcome
-  unknown; that no replica held the Effect, so a start still on the way runs nothing; or that the stop did not reach the
-  Effector and the command may run until its timeout. A run that has ended (a cancel, a final state) has no feed: the
-  line goes to the Orchestrator's log, as does a kill that never reached a Harness. The abort goes to the ledger
-  (`aborted`, saved with the transition that exited the state — a cancel's final save carries it) and the feed, "outcome
-  unknown"; the Machine does not get it — the state that asked has left. An `http` Effect has no stop route: its state's
-  exit stops the polling, and the abort goes to the ledger and the feed the same way, "the Effector may still send it;
-  outcome unknown". The Effector finishes the call and drops an outcome nobody reads. A file-body `http` and a `push`
-  have none either: each is one request that ends on its own, and one a state exit cut runs on in the Sandbox Effector
-  to its end; the abort says "the Sandbox Effector may still run it; outcome unknown". Two stops are not exits: the host
-  parking the run (`hostStopping`, ADR-0024) and an Orchestrator shutdown (it stops no actor). Neither stops a command;
-  the Effect then re-attaches on restore, or settles `unknown`. There is no "finally": cleanup is a state.
+  cancelled — the Orchestrator sends one `DELETE /effects/<id>` on the Effect's own path to its Effector, signed like
+  every Effector request (ADR-0068), so nothing in a Sandbox can send it. The Effector has the guest agent of the
+  Command pod send SIGTERM to the command's process group, wait 5 s, then send SIGKILL, and the pod goes with its
+  Command object, so no process the command started outlives it; the Effect settles `exited` with the signal the stop
+  sent last — SIGTERM, or SIGKILL past the wait — and, when the program caught SIGTERM and exited, with its code too. A
+  stop that comes before the program starts — while its Command pod starts, or while its pinned commit is checked out —
+  signals nothing: the Effect settles `unknown`, "its state exited before the command started; it did not run". What the
+  DELETE answers is said on the feed after the abort's line: "its Effector stopped it: exited with SIGTERM"; "its
+  Effector stopped it:" and the Effector's reason, for one that did not run; the outcome it had already ended with; that
+  the Effector had not settled it when the stop answered, outcome unknown; that the Effector did not hold the Effect, so
+  a start still on the way runs nothing; or that the stop did not reach the Effector and the command may run until its
+  timeout. A run that has ended (a cancel, a final state) has no feed: the line goes to the Orchestrator's log, as does
+  a kill that never reached a Harness. The abort goes to the ledger (`aborted`, saved with the transition that exited
+  the state — a cancel's final save carries it) and the feed, "outcome unknown"; the Machine does not get it — the state
+  that asked has left. An `http` Effect has no stop route: its state's exit stops the polling, and the abort goes to the
+  ledger and the feed the same way, "the Effector may still send it; outcome unknown". The Effector finishes the call
+  and drops an outcome nobody reads. A file-body `http` and a `push` have none either: each is one request that ends on
+  its own, and one a state exit cut runs on in the Effector to its end; the abort says "the Effector may still run it;
+  outcome unknown". Two stops are not exits: the host parking the run (`hostStopping`, ADR-0024) and an Orchestrator
+  shutdown (it stops no actor). Neither stops a command; the Effect then re-attaches on restore, or settles `unknown`.
+  There is no "finally": cleanup is a state.
 - **Must-finish is a pattern.** An Effect that must not be cut goes in its own state, whose only exit is its `onDone`,
   and that state handles the ancestor's events itself.
 - **No fire-and-forget form.** Two patterns keep D1: an Effect in its own state; or a second invoke with no `onDone`
@@ -485,10 +498,10 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
 
 ## Considered options
 
-- **Run every command in the Sandbox Effector.** Rejected: a command that names no secret runs the Workspace's own code
-  with the Sandbox Image's tools and the Agent's user, and gains nothing from a container the Agent cannot reach. Only a
-  command that names a secret is placed there, because a tool that signs with its credential (`terraform apply`, `aws`
-  with SigV4) cannot be given a Stand-in (ADR-0059); there its child is confined from the Effector's mount (above).
+- **Run every command in a Command pod.** Rejected: a command that names no secret runs the Workspace's own code on the
+  live Worktree, with the Sandbox Image's tools, and gains nothing from a pod of its own. Only a command that names a
+  secret has one, because a tool that signs with its credential (`terraform apply`, `aws` with SigV4) cannot be given a
+  Stand-in (ADR-0059).
 - **A `placement:` key on a command.** Rejected: naming a secret is the placement, and a key could disagree with it.
 - **A trailer on each signed commit naming its source.** Rejected: forges show it, and the map must be read off every
   published commit or an unsigned one leaks; ancestry, the sync and the read-only fallback need no stored map.
@@ -497,9 +510,9 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   from a script, a spent Stand-in), and its run is the live Worktree's, which no row records. The Machine gets `unknown`
   and decides. A credentialed command runs against a pinned commit its intent row holds, so a restore that found no
   Effect sends it again with that commit (above).
-- **Sync through a volume the Effector writes and the Harness container reads.** Rejected: the Worktree is read-only on
-  the credentialed side so that nothing there is a channel into the Agent's container; the bundle rides the
-  Orchestrator's one call instead.
+- **The Effector sends the sync's bundle to the guest agent itself.** Rejected: the Effector only reads its Sandbox, and
+  the ledger keeps the bundle for a sync that must run again, so the bundle rides the Orchestrator's one call to the
+  Harness.
 - **Tell the Agent to rebase onto the published commits.** Rejected: measured on a real repository, a rebase repair
   loses a reworded message, drops a re-applied commit, and duplicates empty commits and merges.
 - **A fire-and-forget Effect (`spawnChild`, or a flag).** Rejected for the reasons above; nothing the Machine starts may
@@ -512,8 +525,8 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
 - A command a Harness restart cut settles `unknown`; the stream before the restart is on the feed.
 - An Orchestrator restart mid-command gives one run: the restored Effect reads the exec from its current end and settles
   with its output.
-- An `http` call an Orchestrator restart caught in flight gives one send: the restored Effect finds it on the replica
-  that holds it. One the Effector lost gives `unknown`, or a second send when it is `idempotent`.
+- An `http` call an Orchestrator restart caught in flight gives one send: the restored Effect finds it on its Effector.
+  One the Effector lost gives `unknown`, or a second send when it is `idempotent`.
 - A push the Orchestrator restart caught in flight gives one push of the pinned commit; one the Effector lost is pushed
   again with that commit alone. A credentialed command the Effector lost runs again with its pinned commit, so its tool
   can run twice against one commit.
@@ -526,14 +539,14 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   not for the outside world. The stop is sent once, at the exit: a DELETE that reaches the Effector before the command's
   start (a fast exit while the start is still on the wire) is kept there, and the start that arrives after it runs
   nothing (ADR-0068), as a Harness keeps a kill.
-- The Orchestrator reaches a Sandbox Effector through the Custodian's uplink, as it reaches the Harness beside it: a
-  Sandbox has no Service ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). The uplink accepts a dial
-  toward a Harness pod from the Orchestrator only, and the Effector's check of the signature is the second control
-  (ADR-0058, ADR-0068). That path stays open while the pod is not ready, so a restore can ask the Effector for an Effect
-  while the Harness beside it restarts.
+- The Orchestrator reaches the Effector of a Sandbox's Custodian at the Custodian's address, as it reaches the Harness
+  beside it ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). The Custodian's policy admits the
+  Orchestrator alone to those two ports, and the Effector's check of the signature is the second control (ADR-0058,
+  ADR-0068). The Effector is a container of its own, so a restore can ask it for an Effect while the Harness beside it
+  restarts.
 - The `@kind` tier pushes to a remote of its own: the seed's sshd serves a push remote, and the tier's scenarios push
   signed over ssh and verify the published commit with the signing key as the one allowed signer, read the Agent's
   branch and Worktree after the sync, and push again after the Agent amended the pushed commit (`diverged`). A token
   push over https has no remote there. Its credentialed-command scenarios read the secret from env and from its file,
-  scrubbed, say `dirty` over an uncommitted edit, show a child of the child denied the Effector's key, and show a
-  command whose state exited gone from the Effector container.
+  scrubbed, say `dirty` over an uncommitted edit, show that the pod holds no other secret, and show the pod of a command
+  whose state exited gone.

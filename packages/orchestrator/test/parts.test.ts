@@ -577,7 +577,7 @@ test("the walk reports every workspace()'s Size and User Container split, locate
 test("one workspace() Machine under two Actor slots is two pods: the walk reports its Size and its Docker access at each route (ADR-0060, ADR-0085)", () => {
   const ws = workspace(carrier("inner", "coder", "p/m"), {
     repos: { app: "https://example.test/app.git" },
-    docker: "rootful",
+    docker: true,
   });
   const top = setup({ actors: { first: ws, second: ws } }).createMachine({
     id: "top",
@@ -588,8 +588,8 @@ test("one workspace() Machine under two Actor slots is two pods: the walk report
   assert.deepEqual(
     parts.sizes.map((s) => [s.path, s.route, s.docker]),
     [
-      [["first"], ["first"], "rootful"],
-      [["second"], ["second"], "rootful"],
+      [["first"], ["first"], true],
+      [["second"], ["second"], true],
     ],
   );
   // The same pods as the placement walk lists.
@@ -672,7 +672,7 @@ test("each Workspace's pod: its workspace()'s secrets and the models its Turns r
   assert.deepEqual(workspacePodsOf(outer)[0], { path: [], route: [], ...outerPod }, "the registered root is route []");
 });
 
-test("each Workspace's pod carries the Effects placed in its Sandbox Effector, down to the next workspace(), and its effector image (ADR-0068)", () => {
+test("each Workspace's pod carries the Effects placed in its Workspace's Effector, down to the next workspace(), and its effector image (ADR-0068)", () => {
   const inner = jr2Setup({ events: [], actors: { ship: push({ sign: true }) } }).createMachine({
     on: { "workspace.lost": {} },
     id: "inner",

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   createEffectorClient,
+  createMacClient,
   DispatchOutputShape,
   DispatchStartShape,
   EffectorForged,
@@ -35,11 +36,10 @@ import {
   fileStartOf,
   type CommandEnv,
 } from "../src/sandbox-effect.ts";
-import { effectorKey } from "../src/tokens.ts";
 import { dispatchParts, dispatchStartOf } from "../src/dispatch-effect.ts";
 import { mcp, mcpStartOf } from "../src/mcp-effect.ts";
 import type { McpParts } from "../src/effect.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 
 /** The fixtures, by the relative path the ADR names: one directory both languages read. */
 const FIXTURES = fileURLToPath(new URL("../../../effector/testdata/wire/", import.meta.url));
@@ -112,7 +112,7 @@ test("every request fixture is what a definition encodes", () => {
       }),
       { path: ["a/b", "ü ñ", "%2e%2e", ".."] },
     ),
-    // The Sandbox Effector's kinds (ADR-0067).
+    // The Workspace's Effector's kinds (ADR-0067).
     "request.push-signed.json": pushStartOf(
       pushParts({ sign: true }),
       repo("git@github.com:ourorg/app.git"),
@@ -160,6 +160,18 @@ test("every request fixture is what a definition encodes", () => {
       ["terraform", "apply", "-auto-approve"],
       repo("https://github.com/ourorg/app.git"),
       "jr2/run-1",
+    ),
+    // ADR-0068: a credentialed command in a Command pod names the Command object's value.
+    "request.command-pod.json": commandStartOf(
+      commandParts(["terraform", "apply", "-auto-approve"], {
+        AWS_SECRET: secret("aws"),
+        KUBECONFIG: secret("kube").path,
+      }),
+      ["terraform", "apply", "-auto-approve"],
+      repo("https://github.com/ourorg/app.git"),
+      "jr2/run-1",
+      undefined,
+      "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0",
     ),
     "request.http-file-body.json": fileStartOf(
       httpParts({
@@ -235,7 +247,7 @@ function mcpParts(logic: unknown): McpParts {
 
 /** A Repo Slot's repositories as the request fixtures name them. */
 function repo(url: string) {
-  return { gitDir: "app/default/.git", worktree: "app/jr2-run-1", cache: "app-14189a29", url };
+  return { gitDir: "app/default/.git", worktree: "app/jr2-run-1", url };
 }
 
 /** A credentialed command's parts, as `command(argv, { env })` builds them. */
@@ -366,19 +378,12 @@ test("a dispatch start's shape refuses a url that is not an origin, a name `jr2 
   assert.ok(!StartRequestShape.safeParse({ ...good, dispatchedBy: by }).success);
 });
 
-test("the placement's key is derived, as the Harness bearer is: the same signing key gives the same key", () => {
-  const signing = Buffer.alloc(32, 7);
-  assert.equal(effectorKey(signing, "instance"), effectorKey(signing, "instance"));
-  assert.notEqual(effectorKey(signing, "instance"), effectorKey(signing, "sandbox-a"));
-  assert.notEqual(effectorKey(signing, "instance"), effectorKey(Buffer.alloc(32, 8), "instance"));
-});
-
 const req = startRequestOf(httpParts({ method: "GET", url: "https://api.example.com" }), {});
 const signal = new AbortController().signal;
 
 test("the client starts on a replica, which its answer names, and polls that replica", async () => {
   const fake = new FakeEffector(["a", "b"]);
-  const client = createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+  const client = createEffectorClient({ transport: fake.transport });
   const started = await client.start("e1", req, signal);
   assert.equal(started.state, "running");
   const holder = fake.starts[0]!.replica;
@@ -389,29 +394,30 @@ test("the client starts on a replica, which its answer names, and polls that rep
   assert.ok(fake.calls.filter((c) => c.method === "GET").every((c) => c.address === started.replica.address));
 });
 
-test("a start is signed for the replica it is sent to: the same request sent to another replica is refused", async () => {
-  const fake = new FakeEffector(["a", "b"]);
+test("a client takes only a transport that proves both keys, and a start sends no signature and no bearer (ADR-0058, ADR-0068)", async () => {
+  const fake = new FakeEffector(["a"]);
+  const unproven = { replicas: fake.transport.replicas, send: fake.transport.send } as unknown as EffectorTransport;
+  assert.throws(() => createEffectorClient({ transport: unproven }), /proves both keys/);
+  assert.throws(() => createMacClient({ transport: unproven }), /proves both keys/);
   const sent: Array<Parameters<EffectorTransport["send"]>> = [];
   const recording: EffectorTransport = {
+    proven: true,
     replicas: fake.transport.replicas,
     send: (...args) => {
       sent.push(args);
       return fake.transport.send(...args);
     },
   };
-  const client = createEffectorClient({ key: EFFECTOR_KEY, transport: recording });
-  const started = await client.start("e1", req, signal);
-  const [address, method, path, headers, body] = sent.find((s) => s[1] === "POST")!;
-  assert.equal(address, started.replica.address);
-  const other = fake.replicas.find((r) => r.address !== address)!;
-  const replayed = await fake.transport.send(other.address, method, path, headers, body, signal);
-  assert.equal(replayed.status, 401, "another replica refuses a start signed for the first");
-  assert.equal(fake.starts.length, 1, "the one Effect started once");
+  await createEffectorClient({ transport: recording }).start("e1", req, signal);
+  assert.deepEqual(
+    sent.map((s) => s[3]),
+    [{ "content-type": "application/json" }],
+  );
 });
 
 test("find asks every replica: the one that holds it, or none", async () => {
   const fake = new FakeEffector(["a", "b", "c"]);
-  const client = createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+  const client = createEffectorClient({ transport: fake.transport });
   await client.start("e1", req, signal);
   const found = await client.find("e1", signal);
   assert.equal(found?.replica.name, fake.starts[0]!.replica);
@@ -422,7 +428,7 @@ test("find asks every replica: the one that holds it, or none", async () => {
 test("a stopping replica starts nothing, and another takes it; none left is EffectorNotSent", async () => {
   const fake = new FakeEffector(["a", "b"]);
   fake.replica("a").stopping = true;
-  const client = createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+  const client = createEffectorClient({ transport: fake.transport });
   const started = await client.start("e1", req, signal);
   assert.equal(started.replica.name, "b");
   fake.replica("b").stopping = true;
@@ -432,39 +438,19 @@ test("a stopping replica starts nothing, and another takes it; none left is Effe
   await assert.rejects(client.start("e3", req, signal), EffectorNotSent);
 });
 
-test("an answer that is not the Effector's signed answer is forged; a 400 is a refusal", async () => {
-  const wrongKey = new FakeEffector(["a"], "another-key-entirely");
+test("a peer that does not prove the Effector's key is forged, and starts nothing; a 400 is a refusal", async () => {
+  const impostor = new FakeEffector(["a"], { impostor: true });
   await assert.rejects(
-    createEffectorClient({ key: EFFECTOR_KEY, transport: wrongKey.transport }).start("e1", req, signal),
+    createEffectorClient({ transport: impostor.transport }).start("e1", req, signal),
     EffectorForged,
   );
-  const impostor: EffectorTransport = {
-    replicas: async () => ["10.0.0.9:8082"],
-    send: async () => ({
-      status: 202,
-      headers: {},
-      body: '{"effect":"e1","replica":{"name":"x","address":"y"},"state":"running"}',
-    }),
-  };
-  await assert.rejects(
-    createEffectorClient({ key: EFFECTOR_KEY, transport: impostor }).start("e1", req, signal),
-    EffectorForged,
-  );
+  assert.equal(impostor.starts.length, 0);
   const refusing: EffectorTransport = {
-    replicas: async () => ["10.0.0.1:8082"],
-    send: async (_a, method, path, headers) => {
-      const body = '{"error":"the request is malformed: x"}';
-      return {
-        status: 400,
-        headers: { "x-jr2-signature": responseMac(EFFECTOR_KEY, 400, method, path, headers["x-jr2-nonce"]!, body) },
-        body,
-      };
-    },
+    proven: true,
+    replicas: async () => ["10.0.0.1:8444"],
+    send: async () => ({ status: 400, headers: {}, body: '{"error":"the request is malformed: x"}' }),
   };
-  await assert.rejects(
-    createEffectorClient({ key: EFFECTOR_KEY, transport: refusing }).start("e1", req, signal),
-    EffectorRefused,
-  );
+  await assert.rejects(createEffectorClient({ transport: refusing }).start("e1", req, signal), EffectorRefused);
 });
 
 test("a `pushed` with no `newCommits` parses: a live Sandbox's older Effector sends none after `jr2 up` (ADR-0037, ADR-0067)", () => {

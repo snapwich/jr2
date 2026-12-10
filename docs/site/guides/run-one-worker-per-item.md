@@ -68,13 +68,15 @@ Run [`jr2 up`](../reference/cli.md#up) to converge the Instance with the new Wor
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 …
 effects: workflow "issues" — what it runs outside itself (ADR-0067)
-  cut: worktree — 600s, in the Harness
+  cut: worktree — 600s, in the Sandbox
 …
 failures: workflow "issues" — the states that fail the run (ADR-0073)
   issues.failing: invokes fail

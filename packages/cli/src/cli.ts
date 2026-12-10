@@ -24,6 +24,7 @@ import { up } from "./commands/up.ts";
 import { check } from "./commands/check.ts";
 import { down } from "./commands/down.ts";
 import { gc } from "./commands/gc.ts";
+import { cluster } from "./commands/cluster.ts";
 import { kit } from "./commands/kit.ts";
 import { version } from "./commands/version.ts";
 import { whoami } from "./commands/whoami.ts";
@@ -98,6 +99,8 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
         return await down(rest, io);
       case "gc":
         return await gc(rest, io);
+      case "cluster":
+        return await cluster(rest, io);
       case "kit":
         return await kit(rest, io);
       case "whoami":

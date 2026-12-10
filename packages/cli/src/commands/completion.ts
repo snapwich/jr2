@@ -4,7 +4,7 @@
 // complete the command line, with `jr2 completion __complete <words…>`, the last word being the one
 // the cursor is in. The answer comes from the command table (`complete`), so a verb, a sub-verb or a
 // flag that the CLI does not take never completes. Some values come from the deployment: Workspace
-// handles (from the Sandbox CRs' labels, over kube), live run ids, Workflow names, and a run's Agent
+// handles (from the Workspace objects, over kube), live run ids, Workflow names, and a run's Agent
 // slots (from the Orchestrator). Each lookup has 2 s: a slower one offers nothing, so a slow cluster
 // never holds the shell. `__complete` is not in the table: no person types it.
 
@@ -12,7 +12,7 @@ import { JR2Client } from "../client.ts";
 import { commandsFor, COMMANDS, parseCommand, usageLine, type Command } from "../command-table.ts";
 import { resolveRoot, resolveTarget } from "../instance.ts";
 import { activity, type Io } from "../output.ts";
-import { kubectlWorkspaces, rowOf } from "../workspaces.ts";
+import { kubectlWorkspaces, rowsOf } from "../workspaces.ts";
 import { basename } from "node:path";
 import { loadConfig } from "@jr2/orchestrator/internal";
 
@@ -157,7 +157,7 @@ export async function bounded(p: Promise<string[]>, ms = LOOKUP_BUDGET_MS): Prom
   }
 }
 
-/** The real lookups: the Sandbox CRs over kube, and the Orchestrator for the rest. Quiet: no
+/** The real lookups: the Workspace objects over kube, and the Orchestrator for the rest. Quiet: no
  * activity. With them, the close of each forward to the Orchestrator that a lookup holds now: a
  * lookup past its budget is still in flight when `__complete` exits. */
 function deploymentLookup(io: Io): { lookup: Lookup; closeOpen: () => void } {
@@ -172,10 +172,7 @@ function deploymentLookup(io: Io): { lookup: Lookup; closeOpen: () => void } {
         namespace = (await loadConfig(root))?.name ?? basename(root);
       }
       const listed = await kube.list({ namespace, ...(ctx.context ? { context: ctx.context } : {}) });
-      return listed.items.flatMap((cr) => {
-        const row = rowOf(cr, listed.serverNow);
-        return row.path ? [row.handle, row.name] : [row.name];
-      });
+      return rowsOf(listed.items, listed.serverNow).flatMap((row) => (row.path ? [row.handle, row.name] : [row.name]));
     }
     const target = await resolveTarget(quiet, { namespace: ctx.namespace, context: ctx.context });
     const close = () => target.close?.();

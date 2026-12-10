@@ -47,7 +47,7 @@ that names an `anthropic/` model uses this key.
 == Local
 
 Open `jr2.config.ts`. Add the `harness` entry after the `git` entry. Keep the other lines and their comments. This is
-the result, before the `egress` entry that you add below. Its comments are shorter than the comments in your file:
+the result. Its comments are shorter than the comments in your file:
 
 <<< @/examples/shared/local/jr2.config.ts
 
@@ -55,10 +55,9 @@ The entry adds a custom provider with the id `local`. An [Agent](../reference/gl
 provider as `local/<model>`, such as `local/qwen3.6-35b-a3b`. `<model>` is the name that the endpoint gives for
 `GET /v1/models`.
 
-Also add this entry after the `harness` entry: `egress: ["<address>:8000"],`. `<address>` is the address of
-`LOCAL_MODEL_URL` (the next step). The endpoint has no key, so a [Harness](../reference/glossary.md#harness) reaches it
-only by an entry on the [Egress list](../reference/glossary.md#egress-list). Without the entry, `jr2 up` refuses to
-converge when an Agent names the model, and it prints the entry to add.
+The endpoint needs no entry on the [Egress list](../reference/glossary.md#egress-list). The Egress list states what code
+in a [Sandbox](../reference/glossary.md#sandbox) can reach. The [Harness](../reference/glossary.md#harness) calls the
+model from outside each Sandbox, and an address is never an entry on the list.
 
 :::
 
@@ -210,11 +209,12 @@ it converges. It is the first `jr2 up` that reaches the model.
 
 == Anthropic
 
-The API key is a [Held secret](../reference/glossary.md#held-secret). In this Instance, `jr2 up` gives its value only to
-the Custodian. The Custodian is a part of the Instance in which no Agent executes code. The
-[Harness](../reference/glossary.md#harness), where the Agent works, holds only a
-[Stand-in](../reference/glossary.md#stand-in): a value that is worth nothing to a different host. The Custodian puts the
-real key into each request to the Anthropic API. Thus the Agent never holds the key
+The API key is a [Held secret](../reference/glossary.md#held-secret). When an Agent names an Anthropic model, `jr2 up`
+gives its value only to `proxy`, a container of the [Custodian](../reference/glossary.md#custodian). The Custodian is a
+pod of jr2's own programs, in which no Agent executes code. The [Harness](../reference/glossary.md#harness), the
+container of the Custodian that calls the model for the Agent, holds only a
+[Stand-in](../reference/glossary.md#stand-in): a value that is worth nothing to a different host. `proxy` puts the real
+key into each request to the Anthropic API. Thus the Agent never holds the key
 ([ADR-0059](../reference/decisions/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
 
 To use a gateway or a different hosted provider, read
@@ -225,14 +225,15 @@ To use a gateway or a different hosted provider, read
 `harness.provider` adds a custom provider to the [Harness](../reference/glossary.md#harness). The Harness speaks to it
 over the OpenAI chat completions API
 ([ADR-0018](../reference/decisions/0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)). When an Agent
-names a `local/` model, `jr2 up` checks the endpoint from a pod in the cluster before it converges. It asks for the list
-of models, and then for one tool call. If the check fails, `jr2 up` stops and says why.
+names a `local/` model, `jr2 up` checks the endpoint from a pod in the cluster before it converges. It asks the model
+for one tool call. If the check fails, `jr2 up` stops and says why.
 
 This endpoint has no key, so jr2 permits plain `http://`. To add TLS and a key, read
-[Use a local model](../guides/use-a-local-model.md). With no key, the endpoint is not the host of a
-[Held secret](../reference/glossary.md#held-secret). Thus each Harness reaches it only by the entry on the Egress list,
-the Harness of a [Sandbox](../reference/glossary.md#sandbox) and the
-[Instance Harness](../reference/glossary.md#instance-harness) alike.
+[Use a local model](../guides/use-a-local-model.md). Each Harness is in a
+[Custodian](../reference/glossary.md#custodian), outside each [Sandbox](../reference/glossary.md#sandbox), and it calls
+the model through that Custodian. The Custodian dials an address on your network only when the config names it exactly,
+as `harness.provider.baseUrl` does. No code in a Sandbox can reach the endpoint
+([ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
 
 :::
 

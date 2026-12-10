@@ -49,11 +49,12 @@ for one Turn, because then the name of the Agent would not tell what it is.
 ## The Working tools
 
 The [Working tools](../reference/glossary.md#working-tools) are the file and shell tools of an Agent: read, write, edit,
-bash, grep and find. The [Harness](../reference/glossary.md#harness) runs them in its own container. Each program that
-they start, and the file I/O of read, write and edit, runs confined with Landlock. It can do all that the user of the
-container can do, but it cannot read what the Harness holds. [Secrets and trust](secrets-and-trust.md) tells why, and
-what changes with [Docker access](../reference/glossary.md#docker-access). The `workspace` field selects the Working
-tools:
+bash, grep and find. The [Harness](../reference/glossary.md#harness) is outside the
+[Sandbox](../reference/glossary.md#sandbox), and runs each of them in the Sandbox, through the
+[guest agent](../reference/glossary.md#guest-agent). Each program that they start, and the file I/O of read, write and
+edit, runs as the user of the `sandbox` container. It can do all that this user can do, and it cannot reach what the
+Harness holds, because the Harness is in a different pod. [Secrets and trust](secrets-and-trust.md) tells why, and what
+[Docker access](../reference/glossary.md#docker-access) changes. The `workspace` field selects the Working tools:
 
 - `"write"` gives all the Working tools.
 - `"read"` gives no write tool and no edit tool. The Agent keeps bash, so a command can still write a file. A review
@@ -61,11 +62,10 @@ tools:
   [Workspaces](workspaces.md) tells how.
 - `"none"` gives no Working tools. The Agent reads its prompt and picks from its Menu. This is a Menu-only Agent.
 
-The field also tells where the Turn runs. An Agent with `"write"` or `"read"` works in the
-[Sandbox](../reference/glossary.md#sandbox) of a Workspace, so a state invokes it in the body of a
-[`workspace()`](../reference/authoring-surface/workspace.md). A Menu-only Agent has no Sandbox. Its Turn runs on the
-[Instance Harness](../reference/glossary.md#instance-harness), also when a `workspace()` holds it.
-[Architecture](architecture.md) shows where each Harness runs.
+The field also tells where the Turn runs. An Agent with `"write"` or `"read"` works in the Sandbox of a Workspace, so a
+state invokes it in the body of a [`workspace()`](../reference/authoring-surface/workspace.md). A Menu-only Agent has no
+Sandbox. Its Turn runs on the [Instance Harness](../reference/glossary.md#instance-harness), also when a `workspace()`
+holds it. [Architecture](architecture.md) shows where each Harness runs.
 
 ## The MCP tools
 
@@ -279,16 +279,11 @@ jr2 reads the files with the rights of the Agent's own processes. A link from `A
 cannot read gives no text. In `~/.pi/agent`, jr2 reads only the context file and `skills/`, and not a file such as
 `auth.json`.
 
-Each Agent of the Workspace runs as the user of the image, and that user can write in its home. Thus jr2 does not read
-`~/.pi/agent` as it is in the home: an Agent could write text there for the system prompt of each later Agent. `jr2 up`
-records the directory when the image has it, and the Sandbox pod mounts that directory of the image again, read-only, at
-the same path and at `/run/jr2/user-context`. The Agents read the image's files and cannot change them. jr2 reads the
-user context in `/run/jr2/user-context` alone, which no Agent can move. The prompt names each file there, so the model
-reads a skill's file in `/run/jr2/user-context` too. A `~/.pi/agent` that an Agent makes gets no read. The directory
-must be a real directory in the image, and each directory above it too, not a link. Its path must have no empty, `.` or
-`..` part: a `HOME` such as `/home//u` gives no user context. `jr2 up` prints `user context:` for each Sandbox Image
-that it builds, with the directory or why there is none. For example, when `~/.pi` is a link, the line is
-`user context: none (/home/node/.pi is a link, and the mount needs a real folder)`, and no Agent reads the user context.
+Each Agent of the Workspace runs as the user of the image, and that user can write in its home. jr2 reads the user
+context in `~/.pi/agent` of that home, in the Sandbox, as the Workspace code left it. Thus an Agent can write text there
+for the system prompt of each later Agent of the Sandbox. jr2 accepts this, because each Agent of a Sandbox can change
+all its files. In that directory, jr2 reads no link. The prompt names each file there with its path in the Sandbox, so
+the model reads a skill's file there too.
 
 When jr2 cannot read the project context, the Turn runs without it, and the Harness's log tells why.
 

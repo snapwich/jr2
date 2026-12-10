@@ -68,6 +68,21 @@ export type MemoryLimitNotice = {
   cause?: KillCause;
 };
 
+/** The Sandbox's container ended and the kubelet started it again (ADR-0061, layer 5): each
+ * process in it ended, and each file outside `/work` and the Sandbox's other volumes is as the image
+ * has it. The Harness is in the Custodian and lived, so this is a notice and no fault. `cause`
+ * `"memory"` only when the container's last end was `OOMKilled`, with the container's `limit` when
+ * it is known; absent, jr2 cannot say why (on Kata, a kill of the guest agent ends `Error`, exit
+ * 137). Workspace scope: the open Turn at its next step boundary, and the next Turn of any Agent in
+ * that Workspace. */
+export type SandboxRestartNotice = {
+  kind: "sandbox-restart";
+  scope: "workspace";
+  cause?: "memory";
+  /** Only with `cause`. */
+  limit?: string;
+};
+
 /** This conversation is new and earlier context is gone — stated to that Agent's next Turn. */
 export type ConversationNewNotice = { kind: "conversation-new"; scope: "conversation"; reason: string };
 
@@ -95,7 +110,7 @@ export type PickAnswerNotice = {
   stopped?: true;
 };
 
-export type Notice = MemoryLimitNotice | ConversationNewNotice | PickAnswerNotice;
+export type Notice = MemoryLimitNotice | SandboxRestartNotice | ConversationNewNotice | PickAnswerNotice;
 
 /** Who wrote a Steering message (ADR-0002, ADR-0062). `caller`: a Caller sent it from outside the
  * run, with the name jr2 shows and the party it says it acts for. `machine`: the Machine sent it;
@@ -252,8 +267,8 @@ export const LIVE_LONG_POLL = "long-poll";
 // frees what it would have. The Harness frees the memory and the directory of every conversation
 // not named, except one whose Submission is still running: that one is kept until it settles and
 // goes on the next statement. No idle TTL — a run parked on a Gate for a day keeps its
-// conversation, because the live set is the only thing that can say it is gone. Idempotent; gated
-// on the same bearer as every route (ADR-0058). Only the Instance Harness is told: a Sandbox's
+// conversation, because the live set is the only thing that can say it is gone. Idempotent; its gate
+// is the mutual TLS of every route (ADR-0058). Only the Instance Harness is told: a Sandbox's
 // Harness is freed whole by its Workspace's teardown.
 
 /** One conversation a live run holds: the `:name` and `:id` of its `/agents/:name/:id` route. */
@@ -328,8 +343,8 @@ export const MAX_KILLS_BODY = 256 * 1024;
 // tees the owning run's feed to the enclosing Workspace's Harness, which renders it into its own
 // pod log beside the conversations it hosts. The wire payload is the STRUCTURED event, never a
 // preformatted string — the Harness renders, and printing stays ADR-0023's craft (printer.ts).
-// Instance-token-gated (200 `{ printed }`; 401 on a bad bearer; 403 when the Harness has no gate
-// configured), and FIRE-AND-FORGET on the pushing side: the feed remains the record, the log is
+// Its gate is the mutual TLS of every route (ADR-0058); it answers 200 `{ printed }`. It is
+// FIRE-AND-FORGET on the pushing side: the feed remains the record, the log is
 // a courtesy view, and a failed echo never fails a turn, a state, or a run.
 
 /** One live child MACHINE's place, nested — state keys and spawn ids only, by construction. A
@@ -367,25 +382,34 @@ export type EchoRequest = { events: EchoEvent[] };
 // ---- The attach (`POST /attach` — ADR-0063) ----------------------------------------------------
 // The post-Ready attach (ADR-0004, ADR-0051), run by the Harness in its own container instead of
 // by the Orchestrator over `kubectl exec`: no stream per Workspace crosses the API server, and a
-// pod already running can receive its Repos late. Gated on the same bearer as every route
+// pod already running can receive its Repos late. Its gate is the mutual TLS of every route
 // (ADR-0058). Idempotent: a second attach with the same body finds every clone present and answers
 // the same paths.
 
-/** One Repo Slot to attach. The Orchestrator resolves the Repo's `identity` and cache `key`
- * (repo-identity.ts) — the Harness never re-derives them, so the cache path this side clones from
- * and the node cache that the pod template mounted agree by construction (ADR-0051). `url` is the Binding's
- * own spelling, the push url (ADR-0005); `ref` is the base that `default/` stays on and a new branch
- * starts from, omitted for the Repo's default branch. */
-export type AttachSlot = { slot: string; url: string; identity: string; key: string; ref?: string };
+/** One Repo Slot to attach. `url` is the Binding's own spelling, which the attach clones over the
+ * Sandbox's network (ADR-0051); `ref` is the base that `default/` stays on and a new branch starts
+ * from, omitted for the Repo's default branch. */
+export type AttachSlot = {
+  slot: string;
+  url: string;
+  ref?: string;
+  /** `"full"`: the clone takes every blob, not only those up to 1 MiB (ADR-0051). */
+  clone?: "full";
+};
 
 /** What `POST /attach` accepts: the slots in declaration order. The Workspace only clones, so the
  * request names no branch and no commit (ADR-0075). */
 export type AttachRequest = { slots: AttachSlot[] };
 
 /** What `POST /attach` answers (200): the folder of each slot, and the base that each slot's
- * `default/` holds. Freshness (`stale`) is not here: it is the Repo readiness gate's verdict on the pod,
- * which the Orchestrator reads itself. */
-export type AttachResponse = { repos: Record<string, string>; bases: Record<string, string> };
+ * `default/` holds. `stale` names each slot whose clone the Instance's cache served without a
+ * remote fetch that passed, with ADR-0053's warning (git's error and the time of the cache's last
+ * fetch): the attach goes on, on the objects the cache holds (ADR-0051). Absent when none is. */
+export type AttachResponse = {
+  repos: Record<string, string>;
+  bases: Record<string, string>;
+  stale?: Record<string, string>;
+};
 
 /** What a failed attach answers: 400 for a body that is not an `AttachRequest`, 500 when a step
  * failed — `slot` names the Repo Slot, and `error` carries the step and git's own stderr. */
@@ -400,7 +424,7 @@ export type AttachPending = { attaching: true };
 // After a push whose published commit is not the Agent's own — signed copies of its commits, or
 // one squashed commit, signed or not — the sync moves the Agent's branch to it, here, in the
 // Harness container, with one `update-ref` (files, index, HEAD and stash do not change). The
-// bundle of the published commits travels through the Orchestrator. Same bearer as every Harness route (ADR-0058).
+// bundle of the published commits travels through the Orchestrator. Its gate is the mutual TLS of every Harness route (ADR-0058).
 
 /** What `POST /sync` accepts: the branch Worktree (absolute, under `/work`), the branch, the pair
  * the push published (`published`, the published tip; `source`, the Agent's commit it re-creates) and,
@@ -419,15 +443,24 @@ export type SyncAnswer =
   | { sync: "skipped" | "busy" | "not-synced"; reason: string };
 
 // --- the exec (a `command` Effect, ADR-0067) ----------------------------------------------------
-// A Machine's `command` Effect runs here, in the Harness container of its Workspace's Sandbox: a
-// child of the Harness process, so the Agent's user and the same Stand-ins, never through a shell.
+// A Machine's `command` Effect that names no Effect secret runs in the Sandbox of its Workspace: the
+// Harness asks the guest agent to start it, as the Agent's user, never through a shell.
 // The Orchestrator names each exec by its Effect's id, so one id runs once whoever asks again.
-// Same bearer as every Harness route (ADR-0058).
+// Its gate is the mutual TLS of every Harness route (ADR-0058).
 
 /** What `POST /exec/:id` accepts. `argv` is never shell text: each entry is one argument. `cwd` is
  * absolute, or absent for the Harness's own (`/work`). `tail`: how many characters of the end of
  * the stream the output keeps. */
-export type ExecRequest = { argv: string[]; cwd?: string; root?: true; timeoutMs: number; tail: number };
+export type ExecRequest = {
+  argv: string[];
+  cwd?: string;
+  root?: true;
+  timeoutMs: number;
+  tail: number;
+  /** One of jr2's own steps (ADR-0075, ADR-0076): set by the Orchestrator for a `worktree()` alone,
+   * never from an Effect's input. The Harness runs the step itself. */
+  step?: "cut";
+};
 
 /** How an exec ended: it exited (a command not found is exit 127), its timeout killed its process
  * group, or a signal ended it. Every one is output; none is a fault. */
@@ -450,8 +483,8 @@ export type ExecRead = {
 // --- the Handoff's files (ADR-0080) -------------------------------------------------------------
 // The Orchestrator asks the source Harness for the files of a Handoff (`POST /handoff`) when it
 // runs the cut of a nested Workspace. The bundle step (`handoff-bundle.ts`) runs in the parent
-// Agent's domain, and the answer is one stream of frames. Same bearer as every Harness route
-// (ADR-0058).
+// Agent's domain, and the answer is one stream of frames. Its gate is the mutual TLS of every
+// Harness route (ADR-0058).
 
 /** What `POST /handoff` accepts: the Worktree and the head of the ledger row (ADR-0080). The
  * Worktree names the clone (`<root>/<slot>/default`); the head is a full commit id. */

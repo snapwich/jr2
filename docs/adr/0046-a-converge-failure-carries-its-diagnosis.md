@@ -19,9 +19,10 @@ equally blind.
   (belt-and-braces under ADR-0045, and the only trace left for pre-0045 images and registry-ref Sandbox Images jr2 never
   built); `ImagePullBackOff`/`ErrImagePull` → the ref and the registry it resolved to (the `docker.io/library/`
   normalization trap); `CrashLoopBackOff` → lead with the log tail, which IS the diagnosis; `CreateContainerConfigError`
-  → name the missing object (already preflighted for `envFrom` Secrets — this catches what slips past). The hard rule
-  that keeps the table honest: a named diagnosis may only interpret evidence that is also printed raw beneath it — a
-  table that swallows evidence turns a wrong match into a lie; one that annotates it costs nothing when wrong.
+  → name the missing object (already preflighted for `envFrom` Secrets and ConfigMaps — this catches what slips past).
+  The hard rule that keeps the table honest: a named diagnosis may only interpret evidence that is also printed raw
+  beneath it — a table that swallows evidence turns a wrong match into a lie; one that annotates it costs nothing when
+  wrong.
 - **Scope: the rollout wait only.** A converge that never reaches a rollout (config error, build error, apply error)
   keeps its existing errors — no general "dump the namespace on any error" reflex. Those failures already name
   themselves; the rollout timeout was the one that did not.

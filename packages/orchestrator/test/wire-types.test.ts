@@ -45,6 +45,7 @@ const steering: Mutual<client.SteeringMessage, harness.SteeringMessage> = agree;
 const steeringAuthor: Mutual<client.SteeringAuthor, harness.SteeringAuthor> = agree;
 const notKept: Mutual<client.NotKeptResponse, harness.NotKeptResponse> = agree;
 const memoryLimitNotice: Mutual<client.MemoryLimitNotice, harness.MemoryLimitNotice> = agree;
+const sandboxRestartNotice: Mutual<client.SandboxRestartNotice, harness.SandboxRestartNotice> = agree;
 const conversationNew: Mutual<client.ConversationNewNotice, harness.ConversationNewNotice> = agree;
 const pickAnswerNotice: Mutual<client.PickAnswerNotice, harness.PickAnswerNotice> = agree;
 const pickAnswer: Mutual<client.PickAnswer, harness.PickAnswer> = agree;
@@ -97,6 +98,7 @@ test("the client's wire shapes and the Harness's are one contract", () => {
     steering,
     steeringAuthor,
     memoryLimitNotice,
+    sandboxRestartNotice,
     conversationNew,
     pickAnswerNotice,
     pickAnswer,

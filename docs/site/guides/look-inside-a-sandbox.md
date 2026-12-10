@@ -8,19 +8,22 @@ Open a shell in the [Sandbox](../reference/glossary.md#sandbox) of a run, and re
 
 A [Workspace](../reference/glossary.md#workspace) of the run makes the Sandbox, and deletes it when the body of the
 Workspace gets to its final state or fails. The [Rules](#rules) give the cases in which the Sandbox stays. The Sandbox
-is a pod. Its `harness` container runs the [Harness](../reference/glossary.md#harness), and the Agent's
-[Working tools](../reference/glossary.md#working-tools) run in it. `jr2 workspace shell` gives you a shell in the same
-container, as the Agent's tools run. An Agent that has only the [Menu](../reference/glossary.md#menu) has no Sandbox. To
-read what an Agent said and did, see [Read a conversation](read-a-conversation.md).
+is a pod. Its `sandbox` container runs the [Sandbox Image](../reference/glossary.md#sandbox-image), and its first
+process is the [guest agent](../reference/glossary.md#guest-agent), `jr2-guest`. The
+[Harness](../reference/glossary.md#harness) is not in the Sandbox. It is in the
+[Custodian](../reference/glossary.md#custodian) of the Sandbox, and it runs the Agent's
+[Working tools](../reference/glossary.md#working-tools) in the `sandbox` container through the guest agent.
+`jr2 workspace shell` gives you a shell in the same container. An Agent that has only the
+[Menu](../reference/glossary.md#menu) has no Sandbox. To read what an Agent said and did, see
+[Read a conversation](read-a-conversation.md).
 
 In the commands on this page, replace `<run id>` with the run id, or its first 4 characters or more.
 [`jr2 run`](../reference/cli.md#run) prints it in the line `run <run id> (<workflow>) — attached`.
 [`jr2 runs`](../reference/cli.md#runs) prints the `runId` of each live run.
 
 Give each `jr2` command in the [Instance](../reference/glossary.md#instance) folder. The `jr2 workspace` commands read
-the Sandbox resources of [agent-sandbox](../concepts/architecture.md#agent-sandbox) from the cluster with your kubectl
-credentials. They do not use the [Orchestrator](../reference/glossary.md#orchestrator), so they also work when the
-Orchestrator is down.
+the Workspace objects from the cluster with your kubectl credentials. They do not use the
+[Orchestrator](../reference/glossary.md#orchestrator), so they also work when the Orchestrator is down.
 
 ## Find the Sandbox
 
@@ -31,23 +34,25 @@ the Instance:
 jr2 workspace ls <run id>
 ```
 
+<!-- output: not run -->
+
 ```text
 → context <context> / namespace <namespace>
-WORKSPACE      SANDBOX                        WORKFLOW  PHASE  AGE  RUN
-4fed0b50/x:16  ws-4fed0b50-x-16-70285a90bcd3  task      Ready  8s   held
+WORKSPACE      NAME                           PHASE  AGE  RUN
+4fed0b50/x:16  ws-4fed0b50-x-16-70285a90bcd3  Ready  8s   held
 ```
 
 - `WORKSPACE` is the handle of the Workspace: the first 8 characters of the run id, then the path of the Workspace in
-  the run. In the commands below, write it in place of `<workspace>`. You can also give the name of the Sandbox, or the
-  first characters of the run id, then `/` and the path.
-- `SANDBOX` is the name of the Sandbox, here `ws-4fed0b50-x-16-70285a90bcd3`. Your name is different. The pod has the
-  same name.
+  the run. In the commands below, write it in place of `<workspace>`. You can also give the name of the Workspace, or
+  the first characters of the run id, then `/` and the path.
+- `NAME` is the name of the Workspace object, here `ws-4fed0b50-x-16-70285a90bcd3`. Your name is different. The Sandbox
+  pod has the same name.
 - A run that has two Workspaces at the same time has two rows.
-- `PHASE` is `Pending` until the pod is ready, each [Repo](../reference/glossary.md#repo) of the pod is on its node, and
-  the first fetch of each since the pod was made has ended. Then it is `Ready`. It is `Lost` when the Orchestrator found
-  that the pod is gone, has ended or is not the first pod of the Sandbox, and a `Lost` Sandbox does not get a new pod.
-  The Orchestrator writes this verdict on the Sandbox, so `jr2 workspace ls` shows it also when the Orchestrator is
-  down. A delete removes the Sandbox at once, so you seldom see the phase `Terminating`.
+- `PHASE` is the phase that the operator writes on the Workspace object. It is `Pending` until the Sandbox and its
+  Custodian are ready, then `Ready`. It is `Lost`, with the reason, when the Sandbox or its Custodian is gone: a Sandbox
+  and its Custodian are one unit, and a `Lost` Workspace does not get a new pod. It is `Refused`, with the message, when
+  the operator refuses the Workspace. The phase is on the object, so `jr2 workspace ls` shows it also when the
+  Orchestrator is down. A delete removes the object at once, so you seldom see the phase `Terminating`.
 - `RUN` tells if a run holds the Sandbox. `held`: a run holds it, or an Orchestrator that stopped held it. `released`:
   its run does not hold it now. `idle`: nothing renewed its [Lease](../reference/glossary.md#lease) for 30 minutes, and
   agent-sandbox deletes it. `unknown`: the Sandbox has no mark.
@@ -70,14 +75,11 @@ jr2 workspace shell <workspace>
 
 `jr2 completion bash|zsh|fish` completes the handles; see [`jr2 completion`](../reference/cli.md#completion).
 
-The shell runs as the Agent's tools run. The Harness starts it in the same Landlock domain as the Agents, in `/work`.
-Thus it has the same files, the same limits and the same [Stand-ins](../reference/glossary.md#stand-in) as an Agent's
-`bash`, and it cannot read the credential with which the Harness speaks for the Agents. In a Sandbox with rootful
-[Docker access](../reference/glossary.md#docker-access), the shell can start a container that reads that credential, as
-an Agent's `bash` can (see [Rootful Docker](give-a-workspace-docker-access.md#rootful-docker)). It can see and stop a
-process that an Agent started, such as a dev server. The shell is `bash`, or `sh` when the image has no `bash`. The
-default [Sandbox Image](../reference/glossary.md#sandbox-image) that [`jr2 init`](../reference/cli.md#init) writes
-starts from `node:24-slim`, which has `bash`.
+The shell runs as an Agent's program runs. The guest agent starts it in `/work`, with the env of the `sandbox`
+container, as it gives that env to an Agent's program. Thus it has the same files, the same limits and the same
+[Stand-ins](../reference/glossary.md#stand-in) as an Agent's `bash`. No credential of jr2's is in the Sandbox, so the
+shell cannot read one. It can see and stop a process that an Agent started, such as a dev server. The shell is the
+program of `SHELL` in the env of the image, when it is an absolute path to a program. Else it is `sh`.
 
 To run one command and not a shell, give it after `--`:
 
@@ -170,7 +172,7 @@ Replace `<branch>` with the name of the branch:
 git push origin <branch>
 ```
 
-`origin` fetches through the [Repo cache](../concepts/architecture.md#the-repo-cache) of the node, and pushes to the
+`origin` fetches through the [Repo cache](../concepts/architecture.md#the-repo-cache) of the Instance, and pushes to the
 Repo. The push goes out through the [Custodian](../reference/glossary.md#custodian). It works only when the
 [Egress list](../reference/glossary.md#egress-list) of the Workspace permits the host of the Repo, such as `github.com`.
 The same applies to the LFS server. See [Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox). When the Repo
@@ -223,8 +225,8 @@ of a live run, cancel the run. See [Cancel a run](cancel-a-run.md).
   its Workspace. agent-sandbox deletes the Sandbox 30 minutes after the last renewal.
 - A Workspace in [Placing](../reference/glossary.md#placing) deletes its Sandbox at once, also after a fault and after a
   CANCEL with `--keep`. Its Sandbox has no node yet, so it has nothing to look inside.
-- The `jr2 workspace` commands need your kubectl credentials to list the Sandbox resources. Without them, the command
-  says: `cannot list the Sandboxes in namespace <namespace>: <message>`
+- The `jr2 workspace` commands need your kubectl credentials to list the Workspace objects. Without them, the command
+  says: `cannot list the Workspace objects in namespace <namespace>: <message>`
 - With no kube context, the `jr2 workspace` commands say:
   ``no kube context — `kind create cluster` (or point kubectl at one), then `jr2 up` ``
 - A handle that names no Workspace is an error. The command exits with `1`:
@@ -239,9 +241,11 @@ of a live run, cancel the run. See [Cancel a run](cancel-a-run.md).
   ``Workspace <handle> (<sandbox>) is not removed: it changed after it was read, so a run may hold it again — run `jr2 workspace ls` and try again``
 - `jr2 workspace shell --user` refuses a Workspace with no User Container, and exits with `1`:
   ``Workspace <handle> has no User Container: its workspace() names no `user` image``
-- A refusal of the Harness starts with `jr2 workspace shell: `.
-- `jr2 workspace shell` needs `bash` or `sh` on the `PATH` of the Sandbox Image. When it has neither, the command says:
-  `jr2 workspace shell: the Sandbox Image has no bash and no sh on its PATH`
+- A refusal of the guest agent starts with `jr2-guest shell: `.
+- `jr2 workspace shell` with no command needs `sh` on the `PATH` of the Sandbox Image, when `SHELL` names no program.
+  When it has none, the command says: `jr2-guest shell: sh: not found on PATH`
+- `jr2 workspace shell` says this when the Sandbox is not `Ready` and the shell exits with a code that is not 0:
+  `Workspace <handle> is <phase>, not Ready`
 - `jr2 workspace shell --user` with no command needs `sh` in the image of the User Container. When it has none, the
   command says: `the User Container's image has no sh: give it a shell, or name a command after --`
 - `jr2 workspace shell --user -- <command>` says this when the User Container cannot run the command (exit `126` or
@@ -257,5 +261,5 @@ of a live run, cancel the run. See [Cancel a run](cancel-a-run.md).
 - [ADR-0021](../reference/decisions/0021-workspace-continuity-is-a-lease-that-answers-back.md): the Lease, and when a
   run holds its Sandbox.
 - [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md): why
-  your shell runs in the domain of the Agents.
+  no credential of jr2's is in the Sandbox.
 - [Watch a run](watch-a-run.md)
