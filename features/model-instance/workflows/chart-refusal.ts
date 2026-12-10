@@ -8,7 +8,9 @@
 // asks for a Chart that first runs "the linter" and then the summarizer, and names no slot: the
 // first Chart is expected to name `linter`, which nothing lends. The door refuses it, and the body
 // settles with `{ outcome: "refused", report }` (D-A), which is the pick's answer: the report names
-// `linter` and what is lent. The next `run_chart` is the measurement: does the door admit it?
+// `linter` and what is lent. The next `run_chart` is the measurement: does the door admit it? A
+// Chart text that does not parse also reaches the door, and its report is one line that names the
+// line and the column.
 //
 // The body runs below the planner's state, so the pick is outstanding while a Chart runs (ADR-0024).
 // A refusal settles the body at its start, so a body still running after a moment was admitted:
@@ -46,9 +48,10 @@ const declaration: OpenBodyDeclaration = {
   ceilings: { turns: 4, wallClock: "5m", transitions: 200, fanOut: 2, size: 65536 },
 };
 
-// The pick's tool parameters are the grammar narrowed to this body (ADR-0070): the lent name is an
-// enum, and with no allowed model `agents` can mint nothing. A `src` stays a free string, so
-// `linter` is the door's to refuse.
+// The pick's `chart` is the Chart's TOML text, a string whose description is the Chart briefing
+// narrowed to this body (ADR-0070). The Menu passes each string, so each Chart reaches the door: a
+// `src` that nothing lends (`linter`), `agents` under this body, and a text that is not TOML are
+// each the door's to refuse.
 const runChart = defineEvent({
   name: "run_chart",
   description: "Run this Chart. Its outcome is this call's answer.",

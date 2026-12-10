@@ -28,6 +28,7 @@ import {
 } from "../src/tokens.ts";
 import { approveDef, gatedDef, mkStore, waitFor } from "./_fixtures.ts";
 import { chartedSrc, machineOf } from "./_assembly.ts";
+import { toml } from "./_toml.ts";
 
 const shipDef = defineEvent({ name: "ship_it", input: z.object({}) });
 
@@ -430,7 +431,7 @@ test("a Chart wrapper's per-Gate names: its Chart files are checked, and a runti
     initial: "wait",
     states: { wait: { invoke: { src: "gate" }, on: { go: "over" } }, over: { type: "final" } },
   };
-  const charts = [{ wrapper: "charted", name: "loop", path: "workflows/charted/loop.chart.json", text: gated }];
+  const charts = [{ wrapper: "charted", name: "loop", path: "workflows/charted/loop.chart.toml", text: toml(gated) }];
   const check = (answer: Scopes["answer"]) => gateScopeChecks(workflows, config(answer), charts);
 
   assert.deepEqual(check([{ workflow: "charted", gates: ["wait"] }]), { errors: [], warnings: [] });
@@ -444,7 +445,9 @@ test("a Chart wrapper's per-Gate names: its Chart files are checked, and a runti
     /has no Gate "nope" .*a runtime Chart of it may have one, which jr2 up cannot check$/,
   );
   // A Chart file that does not admit gets its own refusal from chartFileRefusals, and no second line.
-  const broken = [{ wrapper: "charted", name: "loop", path: "workflows/charted/loop.chart.json", text: { states: 1 } }];
+  const broken = [
+    { wrapper: "charted", name: "loop", path: "workflows/charted/loop.chart.toml", text: "states = 1\n" },
+  ];
   assert.deepEqual(gateScopeChecks(workflows, config([{ workflow: "charted/loop", gates: ["nope"] }]), broken), {
     errors: [],
     warnings: [],

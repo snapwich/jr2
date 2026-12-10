@@ -117,7 +117,7 @@ import { dropSavedTails, type EffectRow } from "./effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
 import type { CommandPods } from "./command-kube.ts";
 import { reattachAgentRuns, serializeSnapshot } from "./durability.ts";
-import { admitChart, chartBriefingOf, chartHash, ChartRefusal, isChartSchema, type ChartText } from "./chart.ts";
+import { admitChart, CHART_MEDIA_TYPE, chartBriefingOf, ChartRefusal, chartTextHash, isChartSchema } from "./chart.ts";
 import type { ChartOrigin, NamedChart } from "./charts.ts";
 import {
   admitBodyChart,
@@ -163,7 +163,7 @@ export type WorkflowDef = {
    * wrapper's. A start supplies every Chart field of the wrapper's door from `text` and takes the
    * rest from the caller.
    */
-  chart?: { wrapper: string; name: string; text: ChartText; hash: string; origin: ChartOrigin };
+  chart?: { wrapper: string; name: string; text: string; hash: string; origin: ChartOrigin };
 };
 
 /**
@@ -234,7 +234,13 @@ function chartDrift(machine: AnyStateMachine, routes: readonly BoundChartRoute[]
     }
     const logic = resolved ? (at.implementations.actors as Record<string, unknown>)[route.src] : undefined;
     if (!isOpenBody(logic)) return `${where}: the Machine has no Open body "${route.src}" now`;
-    const hash = chartHash(route.chart);
+    let hash: string;
+    try {
+      hash = chartTextHash(route.chart);
+    } catch (err) {
+      if (!(err instanceof ChartRefusal)) throw err;
+      return `${where}: ${err.report.join("; ")}`;
+    }
     if (hash !== route.chartHash) {
       return `${where}: its hash ${route.chartHash} does not match its text (${hash}); the stored run was edited`;
     }
@@ -1677,7 +1683,16 @@ export class RunHost {
     }
     // `io: "input"`: this schema describes what a caller SENDS — a defaulted field is optional
     // at the door (the default is applied by `start`'s parse), not required of the form.
-    return schema ? (z.toJSONSchema(schema, { io: "input" }) as Record<string, unknown>) : null;
+    if (!schema) return null;
+    const json = z.toJSONSchema(schema, { io: "input" }) as Record<string, unknown>;
+    // A Chart field is a string, the Chart's TOML text; its media type says so to a client that
+    // makes a form from the door (the Console's start form gives it a multi-line input).
+    const properties = json.properties as Record<string, Record<string, unknown>> | undefined;
+    for (const field of def.chart ? [] : (def.wrapper?.chartFields ?? [])) {
+      const prop = properties?.[field];
+      if (prop) prop.contentMediaType = CHART_MEDIA_TYPE;
+    }
+    return json;
   }
 
   /**

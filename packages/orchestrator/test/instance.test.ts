@@ -1191,11 +1191,11 @@ async function bootCharted(dir?: string): Promise<{ inst: RunningInstance; dir: 
   return { inst, dir: at };
 }
 
-const putChart = (inst: RunningInstance, path: string, text: unknown) =>
+const putChart = (inst: RunningInstance, path: string, text: string) =>
   fetch(`${inst.url}${path}`, {
     method: "PUT",
-    body: JSON.stringify(text),
-    headers: { ...auth(inst).headers, "content-type": "application/json" },
+    body: text,
+    headers: { ...auth(inst).headers, "content-type": "application/toml" },
   });
 
 type Listing = Array<{
@@ -1213,7 +1213,7 @@ test("a runtime Chart survives a restart: the next boot reads it off the volume 
     // Behind the Instance token: a Chart is data, so it is not the publish token's (ADR-0070).
     const anon = await fetch(`${inst.url}/workflows/charted/charts/other`, {
       method: "PUT",
-      body: JSON.stringify(text),
+      body: text,
     });
     assert.equal(anon.status, 401);
   } finally {

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Hono } from "hono";
-import { narrowedChartSchema } from "@jr2/orchestrator/internal";
+import { chartBriefingOf, chartSchemaFor, type OpenBodyDeclaration } from "@jr2/orchestrator/internal";
 import {
   cutPickResult,
   stalePickResult,
@@ -1452,29 +1452,25 @@ test("a Menu pick reaches the Orchestrator and its receipt reaches the model; th
   );
 });
 
-test("a pick whose parameters are the Chart grammar (recursive `$ref`s) is offered, filled and delivered (ADR-0070)", async () => {
-  // The planner's pick `{ chart }` (ADR-0070): the grammar narrowed to an Open body, whose states,
-  // invokes and transitions are recursive, so the tool's parameters carry `$defs` and `$ref`s.
-  const grammar = narrowedChartSchema({
+test("a pick whose parameter is a Chart field is a string, and a text that is not TOML still reaches the Orchestrator (ADR-0070)", async () => {
+  // The planner's pick `{ chart }` (ADR-0070): a Chart field is a string, the Chart's TOML text,
+  // described by the Chart briefing. The argument check passes each string, so a Chart that does
+  // not parse reaches the door, whose refusal line the planner reads.
+  const decl: OpenBodyDeclaration = {
     lends: { agents: ["summarizer"] },
-    allows: { models: ["fake/model-x"], workspace: ["none"] },
+    allows: { models: [], workspace: [] },
     ceilings: { turns: 4, wallClock: "5m", transitions: 200, fanOut: 2, size: 65536 },
-  });
-  const { $defs, $schema: _schema, ...chartField } = grammar as { $defs: unknown; $schema?: unknown };
-  const input = { type: "object", properties: { chart: chartField }, required: ["chart"], $defs };
-  const chart = {
-    initial: "summarize",
-    events: { done: { input: { type: "object", properties: {} } } },
-    states: {
-      summarize: {
-        invoke: { src: "summarizer", input: { prompt: "Summarize {{input.change}}" } },
-        on: { done: "end" },
-      },
-      end: { type: "final" },
-    },
   };
+  const briefing = chartBriefingOf(chartSchemaFor(decl))!;
+  const input = {
+    type: "object",
+    properties: { chart: { type: "string", description: briefing } },
+    required: ["chart"],
+  };
+  // A text with a fault of TOML: the argument check does not read it.
+  const broken = 'initial = "summarize"\n[states.summarize\n';
   provider.reset([
-    { text: "", toolCall: { id: "call_1", name: "mcp__jr2__run_chart", args: JSON.stringify({ chart }) } },
+    { text: "", toolCall: { id: "call_1", name: "mcp__jr2__run_chart", args: JSON.stringify({ chart: broken }) } },
     { text: "Done." },
   ]);
   const event = { name: "run_chart", description: "Run this Chart.", input, semantics: "ack" as const };
@@ -1485,10 +1481,11 @@ test("a pick whose parameters are the Chart grammar (recursive `$ref`s) is offer
   assert.equal((await settled(iid, admission)).outcome, "aborted");
 
   const tool = provider.calls[0]?.tools?.find((t) => t.function?.name === "mcp__jr2__run_chart");
-  const offered = JSON.stringify(tool ?? {});
-  assert.match(offered, /\$ref/, "the recursive grammar reaches the provider with its references");
-  assert.match(offered, /"enum":\["summarizer"\]/, "narrowed: the lent names are an enum");
-  assert.deepEqual(sandbox.delivered, [{ type: "run_chart", chart }]);
+  const params = (tool?.function as { parameters?: { properties?: { chart?: { type?: string } } } } | undefined)
+    ?.parameters;
+  assert.equal(params?.properties?.chart?.type, "string", "the Chart field reaches the provider as a string");
+  assert.match(JSON.stringify(tool ?? {}), /A Chart is a workflow written in TOML/);
+  assert.deepEqual(sandbox.delivered, [{ type: "run_chart", chart: broken }]);
 });
 
 test("the instructions reach a custom provider as `system`, never `developer`: a chat template knows only the first", async () => {

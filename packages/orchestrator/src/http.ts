@@ -226,7 +226,8 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     method: "GET",
     path: "/workflows/:wrapper/chart-schema",
     band: "open",
-    summary: "The Chart grammar, narrowed to the Open body of one Chart wrapper.",
+    summary:
+      "The JSON Schema of a Chart's data (its TOML text, parsed), narrowed to the Open body of one Chart wrapper. Its description is the Chart briefing.",
     response: "JSON Schema",
     stream: false,
     adrs: ["0070"],
@@ -235,8 +236,9 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     method: "PUT",
     path: "/workflows/:wrapper/charts/:name",
     band: "instanceOnly",
-    summary: "Admit and keep a runtime Chart under a name. Its Workflow is `<wrapper>/<name>`.",
-    body: "the Chart text alone",
+    summary:
+      "Admit and keep a runtime Chart under a name. Its Workflow is `<wrapper>/<name>`. The volume keeps the text as given.",
+    body: "the Chart's TOML text alone (send it as `text/plain` or `application/toml`)",
     response: "201 { name, origin, hash } when new, 200 when it replaced one; 422 { error, report } when refused",
     stream: false,
     adrs: ["0070"],
@@ -305,7 +307,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "start",
     summary:
       "Start a run of a registered workflow. A `dispatch` from another Orchestrator sends the header `jr2-dispatched-by`, and a repeated start with its key answers the run that it started. With the header `jr2-key-only: true` too, the start is a key-only ask: it answers the run under the key, and starts nothing. For a standing Workflow, jr2 starts the run: the start only resumes a paused one, and `?drop-held=true` resumes it with no held item.",
-    body: "the workflow's input, checked against its declared input schema",
+    body: "the workflow's input, checked against its declared input schema; a Chart in it is its TOML text, a string",
     response:
       "201 { runId, instanceId }; 201 { runId, instanceId, resumed: true } for a resumed standing Workflow; 200 { runId, instanceId, existing: true } for a repeated dispatch; 200 { existing: false } for a key-only ask with no run under the key; 409 for a standing Workflow that is not paused, or a dispatch to one; 422 { error, report } when the door refuses a Chart in the input",
     stream: false,
@@ -1282,16 +1284,11 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     return schema ? c.json(schema) : c.json({ error: `no Chart wrapper "${wrapper}"` }, 404);
   });
 
-  // The body is the Chart text alone. 201 when new, 200 when it replaced one: a live run of the
-  // old text holds its own.
+  // The body is the Chart's TOML text alone, read as text whatever its content type. 201 when new,
+  // 200 when it replaced one: a live run of the old text holds its own.
   app.put("/workflows/:wrapper/charts/:name", instanceOnly, async (c) => {
     if (!opts.charts) return noCharts(c);
-    let text: unknown;
-    try {
-      text = JSON.parse(await c.req.text());
-    } catch (err) {
-      return c.json({ error: "refused", report: [`(chart): the body is not JSON: ${errMessage(err)}`] }, 422);
-    }
+    const text = await c.req.text();
     try {
       const put = await opts.charts.put(c.req.param("wrapper"), c.req.param("name"), text);
       // `unrunnable`: a publish bound a wrapper that refuses the text while it was written. It is

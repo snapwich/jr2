@@ -593,10 +593,10 @@ type ChartListing = Array<{
 test("a Chart file is published with its Assembly, listed inside its wrapper as `file`, and named in the answer", async () => {
   const { inst, dir } = await bootScratch();
   try {
-    const text = JSON.stringify(await reviewLoop());
+    const text = await reviewLoop();
     const answer = await admitTree(inst, dir, {
       "workflows/charted.ts": chartedSrc(),
-      "workflows/charted/sample.chart.json": text,
+      "workflows/charted/sample.chart.toml": text,
     });
     assert.equal(answer.status, 200, JSON.stringify(answer.body));
     assert.deepEqual(answer.body.charts, undefined, "no named Chart is unrunnable, so the answer adds nothing");
@@ -618,12 +618,12 @@ test("a Chart file under a Workflow that is no Chart wrapper refuses the publish
   try {
     const answer = await admitTree(inst, dir, {
       "workflows/plain.ts": plainSrc("plain"),
-      "workflows/plain/loop.chart.json": JSON.stringify(await reviewLoop()),
+      "workflows/plain/loop.chart.toml": await reviewLoop(),
     });
     assert.equal(answer.status, 422);
     const report = answer.body.report as string[];
     assert.equal(report.length, 1, report.join("\n"));
-    assert.match(report[0]!, /^workflows\/plain\/loop\.chart\.json: workflow "plain" is no Chart wrapper/);
+    assert.match(report[0]!, /^workflows\/plain\/loop\.chart\.toml: workflow "plain" is no Chart wrapper/);
     assert.equal(inst.assembly, null, "nothing landed");
   } finally {
     await inst.close();
@@ -638,7 +638,7 @@ test("a publish that stops lending a slot refuses a Chart file that uses it, and
     await publishTree(inst, dir, { "workflows/charted.ts": chartedSrc() });
     const put = await fetch(`${inst.url}/workflows/charted/charts/loop`, {
       method: "PUT",
-      body: JSON.stringify(text),
+      body: text,
       headers: { authorization: `Bearer ${inst.instanceToken}` },
     });
     assert.equal(put.status, 201, await put.clone().text());
@@ -646,13 +646,13 @@ test("a publish that stops lending a slot refuses a Chart file that uses it, and
     // The Chart file is the Instance's own: it refuses the publish.
     const refused = await admitTree(inst, dir, {
       "workflows/charted.ts": chartedSrc({ lendCoder: false }),
-      "workflows/charted/sample.chart.json": JSON.stringify(text),
+      "workflows/charted/sample.chart.toml": text,
     });
     assert.equal(refused.status, 422);
     const report = refused.body.report as string[];
     assert.ok(report.length >= 1);
     assert.ok(
-      report.every((l) => l.startsWith("workflows/charted/sample.chart.json: Chart refused: ")),
+      report.every((l) => l.startsWith("workflows/charted/sample.chart.toml: Chart refused: ")),
       report.join("\n"),
     );
     assert.match(report.join("\n"), /coder/);
@@ -664,7 +664,7 @@ test("a publish that stops lending a slot refuses a Chart file that uses it, and
     assert.equal(charts.unrunnable.length, 1);
     assert.equal(charts.unrunnable[0]!.name, "charted/loop");
     assert.match(charts.unrunnable[0]!.reason, /coder/);
-    assert.ok(existsSync(join(dir, ".jr2", "charts", "charted", "loop.chart.json")), "never deleted");
+    assert.ok(existsSync(join(dir, ".jr2", "charts", "charted", "loop.chart.toml")), "never deleted");
     const listing = await json<ChartListing>(fetch(`${inst.url}/workflows`));
     assert.match(
       listing.find((w) => w.name === "charted")?.wrapper?.charts.find((c) => c.name === "loop")?.unrunnable ?? "",
@@ -703,7 +703,7 @@ test("a publish's own answer names the Charts it left unrunnable, though a secon
     await publishTree(inst, dir, { "workflows/charted.ts": chartedSrc() });
     const put = await fetch(`${inst.url}/workflows/charted/charts/loop`, {
       method: "PUT",
-      body: JSON.stringify(await reviewLoop()),
+      body: await reviewLoop(),
       headers: { authorization: `Bearer ${inst.instanceToken}` },
     });
     assert.equal(put.status, 201);
@@ -734,14 +734,14 @@ test("the announce line names the named Charts when any exists: files, runtime, 
   try {
     await publishTree(first, dir, {
       "workflows/charted.ts": chartedSrc(),
-      "workflows/charted/sample.chart.json": JSON.stringify(await reviewLoop()),
+      "workflows/charted/sample.chart.toml": await reviewLoop(),
     });
   } finally {
     await first.close();
   }
   // A runtime Chart left on the volume whose wrapper the Assembly does not hold.
   await mkdir(join(dir, ".jr2", "charts", "gone"), { recursive: true });
-  await writeFile(join(dir, ".jr2", "charts", "gone", "loop.chart.json"), JSON.stringify(await reviewLoop()));
+  await writeFile(join(dir, ".jr2", "charts", "gone", "loop.chart.toml"), await reviewLoop());
   const lines: string[] = [];
   const inst = await serverMain({
     dir,

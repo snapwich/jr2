@@ -210,7 +210,7 @@ for (const folder of folders) {
         await symlink(join(EXAMPLES, f), join(root, "workflows", basename(f)));
       }
       const charts = files.filter(
-        (c) => c.endsWith(".chart.json") && (dirname(c) === folder || dirname(c) === dirname(folder)),
+        (c) => c.endsWith(".chart.toml") && (dirname(c) === folder || dirname(c) === dirname(folder)),
       );
       for (const f of charts.length ? mine : []) {
         const wrapper = join(root, "workflows", basename(f, ".ts"));

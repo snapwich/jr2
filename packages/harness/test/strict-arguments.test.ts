@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import { narrowedChartSchema } from "@jr2/orchestrator/internal";
+import { chartBriefingOf, chartSchemaFor } from "@jr2/orchestrator/internal";
 import { strictArguments } from "../src/strict-arguments.ts";
 
 const schema = {
@@ -109,51 +109,25 @@ test("a $ref that names nothing rejects only a value at its place, as pi-ai's do
   assert.throws(() => check({ b: 1 }), /unresolved reference/);
 });
 
-test("a Chart pick: a key that the narrowed grammar passes to the door, or refuses with a line of its own, passes the argument check (ADR-0070)", () => {
-  // The pick's parameters as the surface serves them: the grammar narrowed to a body that lends one
-  // Agent and allows no model (the `chart-refusal` claim's body).
-  const grammar = narrowedChartSchema({
+test("a Chart pick: the Chart field is a string, so each text passes the argument check and reaches the door (ADR-0070)", () => {
+  // The pick's parameters as the surface serves them: a Chart field, a string described by the
+  // briefing of a body that lends one Agent and allows no model (the `chart-refusal` claim's body).
+  const field = chartSchemaFor({
     lends: { agents: ["summarizer"] },
     allows: { models: [], workspace: [] },
     ceilings: { turns: 4, wallClock: "5m", transitions: 200, fanOut: 2, size: 65536 },
   });
-  const { $defs, $schema: _schema, ...chartField } = grammar as { $defs: unknown; $schema?: unknown };
-  const input = { type: "object", properties: { chart: chartField }, required: ["chart"], $defs };
+  const input = {
+    type: "object",
+    properties: { chart: { type: "string", description: chartBriefingOf(field) } },
+    required: ["chart"],
+  };
   const check = strictArguments("mcp__jr2__run_chart", input);
-  const chart = {
-    events: { finished: { input: { type: "object" } } },
-    initial: "work",
-    states: {
-      work: { invoke: { src: "summarizer", input: { prompt: "p" }, onDone: "done" }, on: { finished: "done" } },
-      done: { type: "final", output: "{{context.x}}" },
-    },
-  };
-  // `agents`, a state `output`, and an `onDone` where nothing settles: the Orchestrator's grammar
-  // or its door refuses each with its own line; the argument check does not hide it.
-  const args = { chart: { ...chart, agents: { linter: { model: "m", instructions: "i" } } } };
-  assert.equal(check(args), args);
-  // The objects that pass those keys are open in the JSON Schema, so any other key on them passes
-  // here too: the Chart root, a state, and an invoke where nothing settles. The grammar refuses it
-  // at the pick's delivery.
-  const unknownThere = {
-    chart: {
-      ...chart,
-      foo: 1,
-      states: {
-        ...chart.states,
-        work: { ...chart.states.work, onDone: "done", invoke: { ...chart.states.work.invoke, bar: 1 } },
-      },
-    },
-  };
-  assert.equal(check(unknownThere), unknownThere);
-  // A key on any other object of the grammar is still refused here, at its path.
-  const loose = {
-    chart: {
-      ...chart,
-      states: { ...chart.states, work: { ...chart.states.work, on: { finished: { target: "done", why: "x" } } } },
-    },
-  };
-  assert.throws(() => check(loose), /chart\.states\.work\.on\.finished/);
-  // A Chart sent as a string of JSON text is refused as it was: no value is converted (ADR-0027).
-  assert.throws(() => check({ chart: JSON.stringify(chart) }), /- chart: expected object, got string/);
+  // A text that the door admits, and one with a fault of TOML: the door, not this check, refuses it.
+  const good = { chart: 'initial = "done"\n\n[states.done]\ntype = "final"\n' };
+  assert.equal(check(good), good);
+  const broken = { chart: 'initial = "work"\n[states.work\n' };
+  assert.equal(check(broken), broken);
+  // A Chart sent as an object is refused: no value is converted (ADR-0027).
+  assert.throws(() => check({ chart: { initial: "done" } }), /- chart: expected string, got object/);
 });

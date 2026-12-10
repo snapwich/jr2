@@ -8,7 +8,7 @@
 //      with that Assembly's hash (workflow name = filename, mirroring flue's
 //      `agents/<name>.ts`; module contract, ADR-0011 revised by ADR-0015: `export const machine`
 //      — the vocabulary rides the machine object via jr2Setup); register on the RunHost. Then the
-//      named Charts (ADR-0070): the Assembly's Chart files `workflows/<wrapper>/<name>.chart.json`
+//      named Charts (ADR-0070): the Assembly's Chart files `workflows/<wrapper>/<name>.chart.toml`
 //      and the runtime Charts on the volume (`<dir>/.jr2/charts`), each admitted against its
 //      wrapper and registered as the Workflow `<wrapper>/<name>`, or kept unrunnable with why;
 //   3. `restore()` in-flight runs from the store (reconcile against the live world — ADR-0007),
@@ -924,7 +924,7 @@ export async function loadWorkflows(dir: string): Promise<Array<{ name: string; 
 
 /**
  * Discover + read every Chart file an Assembly root holds (ADR-0070):
- * `workflows/<wrapper>/<name>.chart.json`, one level below the flat `workflows/*.ts`. The sibling
+ * `workflows/<wrapper>/<name>.chart.toml`, one level below the flat `workflows/*.ts`. The sibling
  * of {@link loadWorkflows}, for `jr2 up`'s host-side walk, which admits each file against its
  * wrapper with `chartFileRefusals`, the check the door's `assemblyRefusals({ charts })` runs. Any other file in a
  * wrapper's directory is ignored and named to `warn`, except in a docker context that one of

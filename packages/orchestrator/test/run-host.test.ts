@@ -14,7 +14,8 @@ import { doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
 import { agentActorWith, type AgentAdmission } from "../src/actor.ts";
 import { agent } from "../src/harness-client.ts";
 import { jr2Setup } from "../src/setup.ts";
-import { chartSchema, ChartRefusal, type ChartText } from "../src/chart.ts";
+import { chartSchema, ChartRefusal } from "../src/chart.ts";
+import { toml } from "./_toml.ts";
 import { openBody } from "../src/open-body.ts";
 import type { AgentDefinition } from "../src/agent.ts";
 import { observe, RunHost, type RunStatus, type WorkflowDef } from "../src/run-host.ts";
@@ -1911,7 +1912,7 @@ function chartWrapper() {
   return { wf, coder, machine };
 }
 
-const oneTurn: ChartText = {
+const oneTurnData = {
   events: { finish: { input: { type: "object", properties: {}, additionalProperties: false } } },
   initial: "work",
   states: {
@@ -1923,6 +1924,7 @@ const oneTurn: ChartText = {
   },
   output: { finished: true },
 };
+const oneTurn = toml(oneTurnData);
 
 test("a Chart wrapper registers with its body and Chart fields; the listing shows both facts (ADR-0070)", async () => {
   const host = new RunHost({ store: await mkStore() });
@@ -2006,14 +2008,14 @@ test("a named Chart's start supplies the Chart field from its text and takes the
 test("the one-shot door refuses a Chart before any run exists: ChartRefusal with the report", async () => {
   const host = new RunHost({ store: await mkStore() });
   host.register(chartWrapper().wf);
-  const bad = { ...oneTurn, agents: { tester: { model: "openai/gpt-5", instructions: "test" } } };
+  const bad = toml({ ...oneTurnData, agents: { tester: { model: "openai/gpt-5", instructions: "test" } } });
   await assert.rejects(
     () => host.start("charted", { endpoint: "http://harness.invalid", chart: bad }),
     (err: unknown) =>
       err instanceof ChartRefusal &&
       err.report.some((l) => l.startsWith("agents.tester.model") && l.includes("stub/model")),
   );
-  // The grammar is the door's schema: a text that is no Chart is the door's own 400.
+  // A Chart field is a string: a value that is no string is the door's own 400.
   await assert.rejects(
     () => host.start("charted", { endpoint: "http://harness.invalid", chart: { states: {} } }),
     EventValidationError,
@@ -2468,7 +2470,7 @@ test("the binding's dispatch.start answers a Chart the door refuses 422 with the
   const probe = setup({
     actors: {
       probe: fromPromise(async ({ system }) => {
-        const bad = { ...oneTurn, agents: { tester: { model: "openai/gpt-5", instructions: "test" } } };
+        const bad = toml({ ...oneTurnData, agents: { tester: { model: "openai/gpt-5", instructions: "test" } } });
         answer = await boundRun(system)!.dispatch!.start(
           wf.name,
           { endpoint: "http://harness.invalid", chart: bad },

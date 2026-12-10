@@ -5294,11 +5294,11 @@ test("the Orchestrator's Role writes no Service: a pod on the Fence has none (AD
 const OPEN_BODY_SRC = new URL("./open-body.ts", KIT_SRC).href;
 
 /** A Chart wrapper lending `coder`, `tests` and a guard, allowing two models and `none`, with a
- * Chart door and one Chart file (`chart`: its text, by default one the door admits). */
+ * Chart door and one Chart file (`chart`: its TOML text, by default one the door admits). */
 async function withChartWrapper(
   root: string,
   allows: { models: string[]; workspace: string[] },
-  chart: unknown = { initial: "a", states: { a: { type: "final" } } },
+  chart = 'initial = "a"\n\n[states.a]\ntype = "final"\n',
 ): Promise<string> {
   await writeFile(
     join(root, "workflows", "charted.ts"),
@@ -5315,7 +5315,7 @@ async function withChartWrapper(
       `    states: { run: { invoke: { src: "body", input: ({ event }) => event.input } } } });\n`,
   );
   await mkdir(join(root, "workflows", "charted"), { recursive: true });
-  await writeFile(join(root, "workflows", "charted", "sample.chart.json"), JSON.stringify(chart));
+  await writeFile(join(root, "workflows", "charted", "sample.chart.toml"), chart);
   return root;
 }
 
@@ -5347,14 +5347,14 @@ test("a Chart file the door would refuse is refused by `jr2 up` before any clust
   const root = await withChartWrapper(
     await mkInstance(`export default { name: "myinst" };\n`),
     { models: ["anthropic/claude-x"], workspace: ["write"] },
-    { initial: "a", states: { a: { invoke: { src: "linter" } } } },
+    'initial = "a"\n\n[states.a.invoke]\nsrc = "linter"\n',
   );
-  await writeFile(join(root, "workflows", "loose.chart.json"), "{}");
+  await writeFile(join(root, "workflows", "loose.chart.toml"), "");
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 1);
   const err = w.err.join("\n");
-  assert.match(err, /refusing: workflows\/charted\/sample\.chart\.json: Chart refused: .*linter/);
-  assert.match(err, /warning: workflows\/loose\.chart\.json: ignored/, "a Chart file at the flat level is named");
+  assert.match(err, /refusing: workflows\/charted\/sample\.chart\.toml: Chart refused: .*linter/);
+  assert.match(err, /warning: workflows\/loose\.chart\.toml: ignored/, "a Chart file at the flat level is named");
   assert.equal(appliedObjects(w).size, 0, "nothing was applied");
 });
 

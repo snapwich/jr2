@@ -31,7 +31,8 @@ const declaration: OpenBodyDeclaration = {
 // #endregion body
 
 // #region pick
-// The pick of the planner. Its parameter is a Chart, in the grammar of this Open body.
+// The pick of the planner. Its parameter is the text of a Chart, a TOML document. Its description
+// is the Chart briefing: how to write a Chart that this Open body runs.
 const runChart = defineEvent({
   name: "run_chart",
   description: "Run this Chart. Its outcome is the answer to this call.",

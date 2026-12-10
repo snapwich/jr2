@@ -353,12 +353,12 @@ export async function up(args: string[], io: Io): Promise<number> {
   // The walk above loaded the Instance folder; the door loads the Assembly (ADR-0069). The two must
   // hold the same Workflows, or a Workflow the walk built and placed for is absent at the door, and
   // `jr2 run` names it unknown after a converge that said it succeeded.
-  // A Chart file is a Workflow too (ADR-0070), `<wrapper>/<name>`, at `workflows/<wrapper>/<name>.chart.json`.
+  // A Chart file is a Workflow too (ADR-0070), `<wrapper>/<name>`, at `workflows/<wrapper>/<name>.chart.toml`.
   const walked = [...workflows.map((w) => w.name), ...chartFiles];
   const inAssembly = [...assembly.workflows, ...stagedCharts];
   const absent = walked.filter((n) => !inAssembly.includes(n));
   const extra = inAssembly.filter((n) => !walked.includes(n));
-  const fileOf = (n: string) => (n.includes("/") ? `workflows/${n}.chart.json` : `workflows/${n}.ts`);
+  const fileOf = (n: string) => (n.includes("/") ? `workflows/${n}.chart.toml` : `workflows/${n}.ts`);
   if (absent.length || extra.length) {
     activity(
       io,

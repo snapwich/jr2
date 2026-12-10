@@ -1,7 +1,8 @@
 // An e2e fixture for ADR-0070's Machine door: a Chart wrapper whose planner Agent writes the Chart.
-// The planner's pick `run_chart` carries a Chart (`chartSchemaFor` the Open body's declaration, so the
-// grammar narrowed to what the body lends is the pick's tool parameters), and the state it enters
-// invokes the Open body with it through `fromPick`.
+// The planner's pick `run_chart` carries a Chart's TOML text (`chartSchemaFor` the Open body's
+// declaration: a string, whose description is the Chart briefing narrowed to what the body lends),
+// and the state it enters invokes the Open body with it through `fromPick`. The Menu passes each
+// string, so each Chart reaches the door, a text that is not TOML too.
 //
 // The body runs in a state BELOW the planner's, so the pick is outstanding while the Chart runs and
 // is answered at Rest (ADR-0024). A Chart the door refuses settles the body with

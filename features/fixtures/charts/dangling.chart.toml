@@ -1,0 +1,22 @@
+# The prompt reads `context.notes`, and nothing writes it: the door refuses it.
+
+initial = "draft"
+
+[events.submit]
+description = "The notes are applied."
+
+[events.submit.input]
+type = "object"
+properties = {}
+
+[states.draft.invoke]
+src = "coder"
+
+[states.draft.invoke.input]
+prompt = "Apply these notes: {{context.notes}}"
+
+[states.draft.on]
+submit = "done"
+
+[states.done]
+type = "final"

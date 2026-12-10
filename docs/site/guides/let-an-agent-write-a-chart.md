@@ -42,9 +42,11 @@ The Machine:
 - [`openBody(declaration)`](../reference/authoring-surface/openbody.md) is the slot that the Chart binds. Its
   declaration lends the Agent `writer` and the Gate, lets a Chart add Agents with `model` and no Sandbox, and sets the
   ceilings. [Charts](../concepts/charts.md#the-open-body) tells what each part does.
-- The pick `run_chart` has one parameter, `chart`. Its schema is
-  [`chartSchemaFor(declaration)`](../reference/authoring-surface/chartschemafor.md): the Chart grammar with the names of
-  this Open body. The model gets it as the parameters of its tool.
+- The pick `run_chart` has one parameter, `chart`: the text of a Chart, a TOML document. Its schema is
+  [`chartSchemaFor(declaration)`](../reference/authoring-surface/chartschemafor.md): a string, with the Chart briefing
+  of this Open body as its description. The briefing gives the rules for how to write a Chart in TOML, with the names
+  that this Open body lends. The model reads it in the parameters of its tool. Each text that the planner sends goes to
+  the door, and the door checks it.
 - The state `running` is below the state of the planner. Thus the pick is
   [outstanding](../reference/glossary.md#outstanding) while the Chart runs, and the Turn of the planner stays open.
 - [`fromPick`](../reference/authoring-surface/frompick.md) gives the Chart of the pick to the Open body, and adds
@@ -109,8 +111,17 @@ it. Then the Chart ends, and the run ends with the status `done`.
   - `lends.<kind>: "<name>" is not an Agent slot (agent(...))`, or `is not an Effect slot`, or `is not a Machine`
   - `lends.<kind>: "<name>" is no <guard, action or delay> of this Machine; its <kind>: <names>`
   - `lends.<kind>: "<name>" is the Open body itself`
-- The door refuses a Chart, and gives one line for each problem. Each line starts with the path in the Chart. For
-  example:
+- The door first reads the text. It refuses the Chart with one line when the text is not a TOML document:
+  - `(chart): a Chart is a TOML document, given as a string; got <kind>`, where `<kind>` is, for example, `an object`
+  - `(chart): the text is <bytes> bytes; this Open body's ceiling is <size>`. The door counts the bytes of the text
+    before it parses it.
+  - `(chart): the text is not TOML, line <line> column <column>: <message>: <source line>`
+- TOML has values that a Chart does not have. The door refuses each one, and gives its path:
+  - `<path>: a TOML date is not a Chart value; write it as a string, in quotes`
+  - `<path>: <value> is not a Chart value; a Chart number is finite (not inf or nan)`
+- The door refuses a Chart, and gives one line for each problem. Each line starts with the path in the Chart: the keys
+  of its TOML tables, joined by `.`, such as `states.approve.invoke.input.prompt`. A number in a path counts the entries
+  of an array of tables, from `0`. For example:
   - `<path>: "<name>" is not a lent actor or an Agent of this Chart; lent: <names>; kit: <gate, fail or none>; minted: <names>`
   - `<path>: "<name>" is not a lent guard; lent guards: <names> (and jr2.sentBy with params { id }, jr2.failure and jr2.ready)`
   - `<path>.type: "<name>" is not a generic or a lent action; generic: set, append, increment, clear; lent: <names>`
@@ -126,8 +137,10 @@ it. Then the Chart ends, and the run ends with the status `done`.
   - ``<path>: a cut at a Handoff takes no `from` ``
   - ``<path>.cwd: "<cwd>" is a Repo Slot's folder, not a Worktree; `cwd` is a Worktree that a cut made, "/work/<slot>/<name>", or "/work/<slot>/default" to read, or "/work"``
   - ``<path>: <agent> works under a Workspace with Repo Slots, and a Turn there says where: `cwd` is a Worktree, or "/work"``
-- The door then compiles the Chart as the Open body does. A line of this last check starts with `(chart):`, and names a
-  state by its [xstate](https://xstate.js.org) id (for example `body.writing`), not by its path in the Chart.
+  - `agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: <names>`
+- The door then compiles the Chart as the Open body does. A line of this last check starts with `(chart):`, as a line of
+  the read of the text does. It names a state by its [xstate](https://xstate.js.org) id (for example `body.writing`),
+  not by its path in the Chart.
 - A refusal is output, not an error: the Open body ends with `{ outcome: "refused", report }`. A Chart wrapper that
   routes `onDone` back to the state of the pick gives the report to the planner.
 - When the Turn of an Agent of the Chart cannot go on, and no transition of the Chart takes

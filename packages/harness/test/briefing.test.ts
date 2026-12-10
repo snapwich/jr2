@@ -249,17 +249,17 @@ test("a restart notice is worded only with the facts it can say: a limit only wi
 });
 
 test("a Chart pick's briefing is said right before the Allowed picks, only on a Turn that may make it (ADR-0070)", () => {
-  const briefings = new Map([["run_chart", "A Chart is a workflow written as data."]]);
+  const briefings = new Map([["run_chart", "A Chart is a workflow written in TOML."]]);
   const toolName = (name: string) => `mcp__jr2__${name}`;
   const may = turnPart({ workspace: "none", cwd: "/work", allowed: ["run_chart", "stop"], toolName, briefings });
-  assert.match(may, /`mcp__jr2__run_chart` takes a Chart\. A Chart is a workflow written as data\.\nAllowed now: /);
+  assert.match(may, /`mcp__jr2__run_chart` takes a Chart\. A Chart is a workflow written in TOML\.\nAllowed now: /);
   const mayNot = turnPart({ workspace: "none", cwd: "/work", allowed: ["stop"], toolName, briefings });
   assert.doesNotMatch(mayNot, /takes a Chart/);
   // The restatement says it too when the pick opens mid-Turn.
   const restated = restatedTurnPart(["run_chart"], toolName, briefings);
   assert.match(
     restated,
-    /state changed.*`mcp__jr2__run_chart` takes a Chart\. A Chart is a workflow written as data\.\nAllowed now: `mcp__jr2__run_chart`\./s,
+    /state changed.*`mcp__jr2__run_chart` takes a Chart\. A Chart is a workflow written in TOML\.\nAllowed now: `mcp__jr2__run_chart`\./s,
   );
   assert.doesNotMatch(restatedTurnPart(["stop"], toolName, briefings), /takes a Chart/);
 });

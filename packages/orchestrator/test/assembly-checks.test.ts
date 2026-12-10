@@ -190,7 +190,7 @@ test("a named Chart: a Chart file resolves it; a slashed name under a known wrap
     { name: "watch", machine: caller(slot) },
     { name: "task", machine: wrapper },
   ];
-  const file = { wrapper: "task", name: "loop", path: "workflows/task/loop.chart.json", text: {} };
+  const file = { wrapper: "task", name: "loop", path: "workflows/task/loop.chart.toml", text: "" };
   // The door of a named Chart is the wrapper's minus its Chart field: `{ endpoint, task }`.
   const body = z.object({ endpoint: z.string(), task: z.string() });
   assert.deepEqual(dispatchRefusals(workflows(dispatch("task/loop", { input: body })), [file]), {
@@ -206,7 +206,7 @@ test("a named Chart: a Chart file resolves it; a slashed name under a known wrap
   assert.deepEqual(host.errors, []);
   assert.match(
     host.warnings[0]!,
-    /^workflow "watch" dispatches "task\/other": the Assembly has no Chart file workflows\/task\/other\.chart\.json, and a runtime Chart lives on the Orchestrator's volume alone/,
+    /^workflow "watch" dispatches "task\/other": the Assembly has no Chart file workflows\/task\/other\.chart\.toml, and a runtime Chart lives on the Orchestrator's volume alone/,
   );
   // The door sees the volume: a runtime Chart resolves it, and a miss refuses.
   assert.deepEqual(dispatchRefusals(workflows(dispatch("task/other")), [], [{ name: "task/other" }]).errors, []);

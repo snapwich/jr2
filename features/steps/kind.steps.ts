@@ -28,6 +28,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { stringify } from "smol-toml";
 import {
   commandView,
   HARNESS_LISTENER_PORT,
@@ -4722,27 +4723,29 @@ const WT_DRIVERS: Record<string, (w: E2EWorld, m: string) => Promise<void>> = {
     assert.match(status.stdout + status.stderr, new RegExp(`worktree: /work/app/run \\(app\\), branch ${branch}\\b`));
   },
   // A planner's Chart: a literal Worktree, `jr2.ready`, a Turn, a lent force push. Its door says no to `to`.
+  // The door takes the Chart's TOML text, so the step writes the Chart as data and sends its text.
   async s9(w, m) {
-    const chart = (extra: object) => ({
-      events: { committed: { input: { type: "object", properties: {}, additionalProperties: false } } },
-      initial: "cutting",
-      states: {
-        cutting: {
-          invoke: {
-            src: "cut",
-            input: { path: "/work/app/run", branch: `chart-${m}` },
-            onDone: [{ guard: "jr2.ready", target: "working" }, { target: "blocked" }],
+    const chart = (extra: object): string =>
+      stringify({
+        events: { committed: { input: { type: "object", properties: {}, additionalProperties: false } } },
+        initial: "cutting",
+        states: {
+          cutting: {
+            invoke: {
+              src: "cut",
+              input: { path: "/work/app/run", branch: `chart-${m}` },
+              onDone: [{ guard: "jr2.ready", target: "working" }, { target: "blocked" }],
+            },
           },
+          working: {
+            invoke: { src: "coder", input: { prompt: "work", cwd: "/work/app/run" } },
+            on: { committed: "pushing" },
+          },
+          pushing: { invoke: { src: "publish", input: { worktree: "/work/app/run", ...extra }, onDone: "finished" } },
+          finished: { type: "final" },
+          blocked: { invoke: { src: "fail", input: { reason: "no Worktree" } } },
         },
-        working: {
-          invoke: { src: "coder", input: { prompt: "work", cwd: "/work/app/run" } },
-          on: { committed: "pushing" },
-        },
-        pushing: { invoke: { src: "publish", input: { worktree: "/work/app/run", ...extra }, onDone: "finished" } },
-        finished: { type: "final" },
-        blocked: { invoke: { src: "fail", input: { reason: "no Worktree" } } },
-      },
-    });
+      });
     const refused = await w.runCli([
       "run",
       "wt-s9",

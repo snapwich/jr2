@@ -43,7 +43,8 @@ import { agentActorWith } from "../src/actor.ts";
 import { fromPick } from "../src/pick.ts";
 import { FakeEffector } from "./_effector.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
-import { chartedSrc, machineOf, reviewLoop } from "./_assembly.ts";
+import { chartedSrc, machineOf, reviewLoopData } from "./_assembly.ts";
+import { toml } from "./_toml.ts";
 
 // --- The callee: a door `{ ticket }`, a gate that ends it, and an output ------------------------
 
@@ -304,12 +305,12 @@ test("in-process: a door refusal is output — 400 naming the door's shape, 404 
 
 test("in-process: a Chart the wrapper's door refuses is output `refused` 422, with the door's report", async () => {
   const charted = await machineOf(chartedSrc());
-  const text = await reviewLoop();
+  const text = await reviewLoopData();
   const r = await rig(dispatch("charted"), {
     body: {
       endpoint: "http://127.0.0.1:9",
       task: "t",
-      chart: { ...text, states: { ...(text.states as object), draft: { invoke: { src: "linter" } } } },
+      chart: toml({ ...text, states: { ...(text.states as object), draft: { invoke: { src: "linter" } } } }),
     },
     extra: [def("charted", charted)],
   });

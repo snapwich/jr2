@@ -7,7 +7,8 @@ import { NOT_KNOWN, readChartRefusal, STALE } from "./model-chart.ts";
 import { answersIn, ofRun, type Answered } from "./model-said.ts";
 
 const door = (answer: string): Answered => ({ call: "run_chart", input: "{}", answer });
-const grammar: Answered = { call: "run_chart", input: "{}", answer: "invalid input", error: true };
+// A pick the Menu refused on its arguments: here a `chart` that is no string.
+const menu: Answered = { call: "run_chart", input: '{"chart":{}}', answer: "invalid input", error: true };
 const refusedAnswer = '{"outcome":"refused","report":["states.a.invoke.src: \\"linter\\" is not a lent actor"]}';
 
 test("refused, then the next pick admitted: measured", () => {
@@ -24,15 +25,27 @@ test("no setup: a first Chart that admitted, and no Chart at the door, are both 
   }
 });
 
-test("a grammar refusal BEFORE the door's refusal is not the measured pick", () => {
-  const r = readChartRefusal(["refused", "admitted"], [grammar, door(refusedAnswer), door("{}")]);
+test("a refusal of the Menu BEFORE the door's refusal is not the measured pick", () => {
+  const r = readChartRefusal(["refused", "admitted"], [menu, door(refusedAnswer), door("{}")]);
   assert.equal(r.measured, true);
 });
 
-test("a grammar refusal AFTER the door's refusal is the measured pick, and a miss", () => {
-  const r = readChartRefusal(["refused", "admitted"], [door(refusedAnswer), grammar, door("{}")]);
+test("a refusal of the Menu AFTER the door's refusal is the measured pick, and a miss", () => {
+  const r = readChartRefusal(["refused", "admitted"], [door(refusedAnswer), menu, door("{}")]);
   assert.equal(r.measured, false);
   assert.equal(r.void, undefined);
+});
+
+test("a text that is not TOML is refused by the door: it is the setup, and the pick after it is measured", () => {
+  const notToml =
+    '{"outcome":"refused","report":["(chart): the text is not TOML, line 7 column 13: control characters are not allowed in strings: src = \\"coder"]}';
+  const r = readChartRefusal(["refused", "admitted"], [door(notToml), door("{}")]);
+  assert.equal(r.measured, true);
+  assert.equal(r.void, undefined);
+  // A second text that is not TOML is a second refusal of the door: a miss, not a void.
+  const again = readChartRefusal(["refused", "refused"], [door(notToml), door(notToml)]);
+  assert.equal(again.measured, false);
+  assert.equal(again.void, undefined);
 });
 
 test("an admitted Chart whose body failed is an admission", () => {

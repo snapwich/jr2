@@ -33,9 +33,11 @@ Feature: a real model drives the kit
   Rule: a planner told why its Chart was refused picks a Chart the door admits
     ADR-0070. A Chart the door refuses is the Open body's output (D-A), so the pick that carried it
     is answered with the door's report: one line per fault, naming the path in the Chart and what
-    the Open body lends. The report is jr2's text, and the claim measures it; the prompt is fixed
-    data. The `chart-refusal` workflow's planner is asked for a Chart that runs "the linter" and
-    then the summarizer, and is told no slot name; its Open body lends `summarizer` alone. The
+    the Open body lends. A Chart is its TOML text, a string, so each Chart reaches the door, and a
+    text that does not parse is one line that names its line and column. The report is jr2's text,
+    and the claim measures it; the prompt is fixed data. The `chart-refusal` workflow's planner is
+    asked for a Chart that runs "the linter" and then the summarizer, and is told no slot name; its
+    Open body lends `summarizer` alone. The
     first Chart is expected to name `linter`, and the next `run_chart` is the measurement: the door
     admits it. A trial whose first Chart admits saw no refusal, and is void. The floor, 7 of 10, was
     set ahead of a measured run. The `off` cell's rate is about 0.69 (103 of 150 trials, 2026-10-25
