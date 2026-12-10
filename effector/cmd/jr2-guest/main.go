@@ -48,6 +48,9 @@ func run() int {
 		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v\n", err)
 		return 1
 	}
+	// An fd that the container runtime left open is no program's: none goes past exec, from the
+	// image's git that SeatOf asks to each program of the Agent.
+	spawner.CloseOnExecInherited()
 	if err := guest.NotDumpable(); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v\n", err)
 		return 1

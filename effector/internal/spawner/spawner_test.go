@@ -86,8 +86,9 @@ func socketPair(t *testing.T) (mine, theirs *os.File) {
 	return os.NewFile(uintptr(fds[0]), "mine"), os.NewFile(uintptr(fds[1]), "theirs")
 }
 
-// start runs the spawner in a process of its own.
-func start(t *testing.T) *harness {
+// start runs the spawner in a process of its own. extra are its fds from 3 on, which it inherits
+// with no close-on-exec.
+func start(t *testing.T, extra ...*os.File) *harness {
 	t.Helper()
 	args := []string{"spawner"}
 	inMine, inTheirs := socketPair(t)
@@ -96,6 +97,7 @@ func start(t *testing.T) *harness {
 		ended: make(chan struct{})}
 	h.cmd = exec.Command(os.Args[0], args...)
 	h.cmd.Stdin, h.cmd.Stdout, h.cmd.Stderr = inTheirs, outTheirs, h.stderr
+	h.cmd.ExtraFiles = extra
 	if err := h.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -573,6 +575,30 @@ func TestAChildHoldsNoFdOfTheChannel(t *testing.T) {
 	if n := len(strings.Split(strings.TrimSpace(r.stdout), "\n")); n > 4 {
 		// 0, 1, 2 and the one the glob read, at most.
 		t.Fatalf("the child holds more fds than its own: %q", r.stdout)
+	}
+}
+
+// A child holds no fd that the serving process inherited from its parent with no close-on-exec, as
+// the guest agent can from the container runtime: the spawn names its 0, 1 and 2, and nothing more.
+func TestAChildHoldsNoFdThatTheSpawnerInherited(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeAll(r, w) })
+	inherited, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(w.Fd())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The spawner gets the pipe as its fd 3, with no close-on-exec.
+	h := start(t, w)
+	h.send(spawnFrame("fds", "sh", "-c", `for f in /proc/$$/fd/*; do echo "$f $(readlink "$f")"; done`))
+	got := h.collect("fds")
+	if got.exit["code"] != float64(0) {
+		t.Fatalf("the child ended with %v: %q", got.exit, got.stderr)
+	}
+	if strings.Contains(got.stdout, inherited) {
+		t.Fatalf("the child holds the spawner's inherited fd %s: %q", inherited, got.stdout)
 	}
 }
 

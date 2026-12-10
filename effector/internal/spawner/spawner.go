@@ -4,7 +4,8 @@
 // peer asks it to start each process that a model drives and to do each file tool's I/O.
 //
 // A child holds no fd of the channel: every fd that the serving process opens is close-on-exec, and
-// a child's 0, 1 and 2 are its own pipes (or /dev/null).
+// a child's 0, 1 and 2 are its own pipes (or /dev/null). Nor does it hold an fd that the serving
+// process inherited: ServeWith marks each one close-on-exec first (CloseOnExecInherited).
 //
 // A frame is one JSON object on one line. Bytes travel as base64. From the peer:
 //
@@ -343,6 +344,7 @@ type proc struct {
 // ServeWith runs the channel on in and out until it ends, with the seams of opts. It gives 0 when
 // the channel ended, and 2 on a frame that breaks the channel.
 func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int {
+	CloseOnExecInherited()
 	if opts.Env == nil {
 		opts.Env = os.Environ()
 	}
