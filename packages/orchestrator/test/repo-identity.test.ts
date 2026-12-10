@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { repoIdentity, repoKey } from "../src/repo-identity.ts";
+import { repoHostFault, repoIdentity, repoKey } from "../src/repo-identity.ts";
 
 test("every spelling of one repository resolves to one identity — scheme, user, .git, port, host case dropped", () => {
   const spellings = [
@@ -130,4 +130,23 @@ test("the demonstrated 32-bit collision is two keys now", () => {
 
 test("two repositories sharing a last segment get distinct keys — the hash carries the rest", () => {
   assert.notEqual(repoKey("git@github.com:a/app.git"), repoKey("git@github.com:b/app.git"));
+});
+
+test("a remote's host is lower-cased, with no port and no IPv6 brackets; a local repository has none", () => {
+  assert.equal(repoIdentity("git@GitHub.com:a/b.git").host, "github.com");
+  assert.equal(repoIdentity("ssh://git@git.corp.example:2222/a/b").host, "git.corp.example");
+  assert.equal(repoIdentity("https://[FD00::1]:8443/a/b").host, "fd00::1");
+  assert.equal(repoIdentity("/srv/x.git").host, undefined);
+});
+
+test("repoHostFault is proxy's rule for a Repo's host: an address in any spelling, or a name of other characters (ADR-0084)", () => {
+  for (const host of ["10.0.0.5", "127.1", "2130706433", "x.0x7f", "svc.10", "fd00::1", "localhost", "a.localhost"]) {
+    assert.equal(repoHostFault(host), "address", host);
+  }
+  for (const host of ["git_host.example", "a..b", "-a.example", `${"a.".repeat(127)}com`]) {
+    assert.equal(repoHostFault(host), "name", host);
+  }
+  for (const host of ["github.com", "git-10.corp.example", "10-0-0-5.corp.example", "localhost.example"]) {
+    assert.equal(repoHostFault(host), undefined, host);
+  }
 });

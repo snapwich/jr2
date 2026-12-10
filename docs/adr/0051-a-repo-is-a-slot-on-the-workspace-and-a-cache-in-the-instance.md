@@ -102,7 +102,7 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and each request carries the capability of its
   Custodian, which names the Repos that the Custodian may ask for (below). Its egress is open on the network, as a
   Custodian's is and for the same reason: a policy cannot decide by name, so the cache's own dial guard decides each
-  address that its git reaches, and a remote that the config names at a private address stays reachable on each CNI. The
+  address that its git reaches, and a remote whose DNS name has a private address stays reachable on each CNI. The
   cache's NetworkPolicy admits ingress alone, so that guard is the only control of its egress. It has the rules of the
   Custodian's guard, the refusal of the pod's own addresses included
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), in a copy of its own, because the

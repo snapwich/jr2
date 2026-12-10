@@ -31,6 +31,7 @@ import {
   matchCredential,
   MODEL_KEYS,
   PROVIDER_KEY_NAME,
+  repoHostFault,
   repoIdentity,
   type CarriedEffect,
   type CarriedSize,
@@ -307,8 +308,9 @@ export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: stri
 /**
  * The refusals of the converged facts that need no fact of the cluster (ADR-0068, ADR-0084): an Egress entry that
  * the list refuses (`egressFactsOf`; the Instance's list and each `workspace()`'s own list), a host of a Held secret
- * that `proxy` would refuse (`heldHostRefusal`: an address, for example), two Workspaces of one id, and a credentialed
- * command that names a secret that the `secrets` list does not hold. The Instance check runs them, so `jr2 up` refuses before it builds or applies
+ * that `proxy` would refuse (`heldHostRefusal`: an address, for example), the host of a bound Repo that `proxy` would
+ * refuse (`boundRepoRefusal`), two Workspaces of one id, and a credentialed command that names a secret that the
+ * `secrets` list does not hold. The Instance check runs them, so `jr2 up` refuses before it builds or applies
  * anything, and `jr2 check` gives the same answer. `convergedOf` runs them again, with the cluster's facts.
  */
 export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk): string[] {
@@ -344,6 +346,10 @@ export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk):
     ids.add(id);
     // The `workspace()`'s own list; the Instance's list is above.
     if (ws.pod.egress) refused(() => egressFactsOf(ws.pod.egress ?? [], where));
+    for (const [slot, url] of Object.entries(ws.pod.bindings)) {
+      const refusal = url === undefined ? undefined : boundRepoRefusal(where, slot, url);
+      if (refusal !== undefined) out.push(refusal);
+    }
     for (const effect of ws.pod.effects as readonly CarriedEffect[]) {
       if (effect.kind !== "command") continue;
       for (const name of new Set(effect.secrets ?? [])) {
@@ -356,6 +362,45 @@ export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk):
     }
   }
   return out;
+}
+
+/**
+ * Why `proxy` would refuse the url that a Machine binds on a Repo Slot, at its load, or undefined (ADR-0051,
+ * ADR-0053, ADR-0084). Its url is a local path or a `git://` url: a Sandbox fetches a Repo from the Repo cache, and
+ * the cache fetches over https, http and ssh only. Or its host is an address, or it is not a name that `proxy` reads
+ * (`repoHostFault`): the host of a Repo is an Intercepted host of the Sandbox, so the Sandbox's resolver answers its
+ * name, and `proxy` ends its TLS with a leaf for that name. A url that a run gives is checked at the attach, with
+ * the same rule.
+ */
+export function boundRepoRefusal(where: string, slot: string, url: string): string | undefined {
+  let host: string | undefined;
+  let scheme: string;
+  try {
+    ({ host, scheme } = repoIdentity(url));
+  } catch {
+    return undefined; // The walk refuses a url that names no Repo when the Machine binds it.
+  }
+  if (scheme === "local" || scheme === "git") {
+    const what = scheme === "local" ? "a path on a disk" : "a git:// url";
+    return (
+      `${where}: Repo Slot "${slot}" binds ${JSON.stringify(url)}, which is ${what}. A Sandbox fetches a Repo from ` +
+      "the Repo cache of the Instance, and the cache fetches over https, http and ssh only. Bind an https, http or " +
+      "ssh url (ADR-0051, ADR-0053)"
+    );
+  }
+  if (host === undefined) return undefined;
+  const fault = repoHostFault(host);
+  if (fault === undefined) return undefined;
+  const why =
+    fault === "address"
+      ? "is an address. A Sandbox reaches a Repo by a DNS name only: the Custodian's resolver answers that name, " +
+        "and the Custodian serves it with a certificate for that name"
+      : "is not a DNS name that the Custodian can serve: labels of letters, digits and -, at most 253 characters " +
+        "in all";
+  return (
+    `${where}: Repo Slot "${slot}" binds ${JSON.stringify(url)}, and its host ${host} ${why}. ` +
+    "Bind a url whose host is a DNS name (ADR-0053, ADR-0084)"
+  );
 }
 
 // --- the facts ----------------------------------------------------------------------------------
@@ -568,7 +613,11 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     // The bound Repos (ADR-0053): each Repo Slot whose url the Machine binds.
     const repos: BoundRepo[] = Object.entries(ws.pod.bindings)
       .filter((e): e is [string, string] => e[1] !== undefined)
-      .map(([slot, url]) => ({ slot, url }));
+      .map(([slot, url]) => {
+        const refusal = boundRepoRefusal(where, slot, url);
+        if (refusal !== undefined) throw new ConvergedRefusal(refusal);
+        return { slot, url };
+      });
     const push = [...new Set(repos.map((r) => pushOf(r.url)).filter((s): s is string => s !== undefined))];
 
     // The Effector (ADR-0068): its Effect secrets as files, its targets, and the credentialed commands.

@@ -277,8 +277,9 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // publish door place the same set.
   const placementWalk = placementWalkOf(workflows);
   refuseEffectSecrets(config, placementWalk);
-  // The refusals of the converged facts that read no cluster (an Egress entry, a Workspace's id, a command's secret,
-  // ADR-0068, ADR-0084): here, so that a refused converge builds and applies nothing.
+  // The refusals of the converged facts that read no cluster (an Egress entry, the host of a Held secret or of a bound
+  // Repo, a Workspace's id, a command's secret, ADR-0053, ADR-0068, ADR-0084): here, so that a refused converge builds
+  // and applies nothing.
   const factRefusals = convergedConfigRefusals(config, placementWalk);
   if (factRefusals.length) {
     for (const line of factRefusals) activity(io, `refusing: ${line}`);

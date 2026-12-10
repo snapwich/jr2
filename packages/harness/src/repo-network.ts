@@ -17,6 +17,7 @@
 // Each output of git here is the Sandbox's data: bounded, and a path in it is only named in a
 // message, never acted on.
 
+import { isIP } from "node:net";
 import type { GitBytes } from "./lfs-pointer.ts";
 import { batchBlobs, lastLine, MAX_POINTER, pointerOf } from "./lfs-pointer.ts";
 
@@ -26,8 +27,31 @@ export type NetGit = (args: readonly string[], opts?: { stdin?: string; timeoutM
 /** The blobs that a clone takes at once (ADR-0051): a larger one comes when a checkout needs it. */
 export const CLONE_FILTER = "--filter=blob:limit=1m";
 
-/** A host name as the cache takes it (operator/internal/instancecache, `ParseRepo`). */
+/** A host name as `proxy` takes it (`parseRepo` in effector/internal/proxy/repos.go). */
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+
+/**
+ * Why `proxy` refuses `host` (lower-case, no IPv6 brackets) as the host of a Repo, or undefined: an address in any
+ * spelling (an IPv4 or IPv6 address, a name whose last label is a number, decimal or `0x` and hex, which a URL parser
+ * and `inet_aton` read as an address, or `localhost` and each name below it; ADR-0084), or a name that is not labels
+ * of letters, digits and `-`, at most 253 characters in all. It is the rule of `parseRepo` in
+ * effector/internal/proxy/repos.go, and of `repoHostFault` in `@jr2/orchestrator`, which `jr2 up` applies to a bound
+ * url. The Harness cannot import that package, so a test holds the two equal.
+ */
+export function repoHostFault(host: string): "address" | "name" | undefined {
+  const last = host.slice(host.lastIndexOf(".") + 1);
+  if (
+    isIP(host) !== 0 ||
+    /^[0-9]+$/.test(last) ||
+    /^0x[0-9a-f]*$/i.test(last) ||
+    host === "localhost" ||
+    host.endsWith(".localhost")
+  ) {
+    return "address";
+  }
+  if (host.length > 253 || !HOST.test(host)) return "name";
+  return undefined;
+}
 const SEGMENT = /^[A-Za-z0-9._~-]+$/;
 const SCP = /^(?:([A-Za-z0-9._-]+)@)?([^:/@]+):(.+)$/;
 
@@ -89,7 +113,7 @@ export function httpsUrlOf(raw: string): string {
     host = m[2]!.toLowerCase();
     path = m[3]!;
   }
-  if (!HOST.test(host) || host.length > 253 || /^[0-9.]+$/.test(host)) {
+  if (repoHostFault(host) !== undefined) {
     throw new Error(`the url's host "${host}" is not a DNS name`);
   }
   const defaults: Record<string, string> = { ssh: "22", https: "443", http: "80" };

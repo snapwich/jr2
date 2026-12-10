@@ -537,6 +537,9 @@ a container does not lose the Workspace: the pods and `/work` stay.
 - A per-run url must match an entry of [`git.credentials`](../reference/config.md#git-credentials). jr2 refuses the url
   before it makes the Sandbox when no entry matches it. Thus a run cannot send the cluster's credentials to a host that
   it chooses.
+- The host of a Repo is a DNS name, never an address. `jr2 up` refuses a bound url whose host is an address, and the
+  attach refuses such a per-run url.
+- The url of a Repo is an https, http or ssh url. `jr2 up` refuses a bound url that is a local path or a `git://` url.
 - `jr2 up` refuses a Repo Slot name that starts with `.`, because `/work/.jr2/` is reserved for jr2.
 - A cut of the branch that `default/` holds is `refused`, and the reason names `/work/<slot>/default`.
 - An attach whose base has a large file that the Repo cache cannot get fails. The run faults, and the Sandbox stays.

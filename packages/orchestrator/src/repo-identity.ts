@@ -13,12 +13,16 @@
 // string, and nothing ever writes one down.
 
 import { createHash } from "node:crypto";
+import { isAddressLike } from "./egress.ts";
 
 export type RepoIdentity = {
   /** `host/path` for a remote (host lower-cased, a non-default port kept as `host:port`), or the
    * absolute path for a local repository. Path case is KEPT: hosts are case-insensitive, paths on
    * most forges are not. */
   identity: string;
+  /** The url's host for a remote: lower-cased, with no port and no IPv6 brackets. Absent for a
+   * local repository. */
+  host?: string;
   /** `<slug>-<sha256(identity)[:32]>` — a DNS-1123 label of at most 49 characters: a slug of at
    * most 16 characters and 128 bits of the hash, so no one finds two identities with one key. */
   key: string;
@@ -56,6 +60,23 @@ export function repoIdentity(url: string): RepoIdentity {
   return { ...resolved, key: keyOf(resolved.identity) };
 }
 
+/** A host of a Repo as `proxy` and the Harness's attach read it: labels of letters, digits and `-`. */
+const REPO_HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+
+/**
+ * Why `proxy` refuses `host` (from {@link RepoIdentity.host}) as the host of a Repo, or undefined. It is the rule of
+ * `parseRepo` in `effector/internal/proxy/repos.go`, which `proxy` applies at its load: a name of labels of letters,
+ * digits and `-`, at most 253 characters in all, that is not an address in any spelling (`isAddressLike`, ADR-0084).
+ * The host of a Repo is an Intercepted host of each Sandbox that has the Repo (ADR-0053): the Sandbox's resolver
+ * answers its name, and the Sandbox's CA names no address. `httpsUrlOf` in `packages/harness/src/repo-network.ts`
+ * applies the same rule to a url that a run gives.
+ */
+export function repoHostFault(host: string): "address" | "name" | undefined {
+  if (isAddressLike(host)) return "address";
+  if (host.length > 253 || !REPO_HOST.test(host)) return "name";
+  return undefined;
+}
+
 /** The cache key alone — `repoIdentity(url).key`. */
 export function repoKey(url: string): string {
   return repoIdentity(url).key;
@@ -66,7 +87,7 @@ function resolveRemote(raw: string): Omit<RepoIdentity, "key"> | undefined {
     const scp = SCP_STYLE.exec(raw);
     if (!scp) return undefined;
     const [, host, path] = scp as unknown as [string, string, string];
-    return { scheme: "ssh", identity: remoteIdentity(host.toLowerCase(), path) };
+    return { scheme: "ssh", host: host.toLowerCase(), identity: remoteIdentity(host.toLowerCase(), path) };
   }
   let parsed: URL;
   try {
@@ -84,7 +105,7 @@ function resolveRemote(raw: string): Omit<RepoIdentity, "key"> | undefined {
   if (parsed.hostname === "") throw new Error(`repo url "${raw}" has no host`);
   const host = parsed.hostname.toLowerCase();
   const port = parsed.port !== "" && parsed.port !== DEFAULT_PORT[scheme] ? `:${parsed.port}` : "";
-  return { scheme, identity: remoteIdentity(host + port, parsed.pathname) };
+  return { scheme, host: host.replace(/^\[(.*)\]$/, "$1"), identity: remoteIdentity(host + port, parsed.pathname) };
 }
 
 function resolveLocal(raw: string): Omit<RepoIdentity, "key"> {

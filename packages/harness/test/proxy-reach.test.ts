@@ -17,7 +17,8 @@ import {
   targetUrl,
   type RepoFetches,
 } from "../src/proxy-reach.ts";
-import { httpsUrlOf } from "../src/repo-network.ts";
+import { repoHostFault as jr2UpRepoHostFault } from "@jr2/orchestrator/internal";
+import { httpsUrlOf, repoHostFault } from "../src/repo-network.ts";
 
 test("a Repo's https url is read as proxy and the cache read its url (ADR-0053)", () => {
   assert.equal(httpsUrlOf("https://github.com/acme/app.git"), "https://github.com/acme/app.git");
@@ -42,6 +43,54 @@ test("a Repo's https url is read as proxy and the cache read its url (ADR-0053)"
     `https://github.com/${"a".repeat(600)}`,
   ]) {
     assert.throws(() => httpsUrlOf(bad), Error, bad);
+  }
+});
+
+test("a Repo's url at an address, in each spelling that proxy reads as one, is refused as proxy refuses it (ADR-0084)", () => {
+  for (const bad of [
+    "git@127.1:acme/app.git",
+    "git@2130706433:acme/app.git",
+    "git@git.0x7f:acme/app.git",
+    "git@svc.10:acme/app.git",
+    "git@localhost:acme/app.git",
+    "git@git.localhost:acme/app.git",
+    "https://localhost/acme/app",
+    "https://git.localhost:8443/acme/app",
+    "https://127.1/acme/app",
+    "https://[fd00::1]/acme/app",
+    "ssh://git@10.0.0.5:2222/acme/app",
+  ]) {
+    assert.throws(() => httpsUrlOf(bad), /the url's host ".*" is not a DNS name/, bad);
+  }
+  assert.equal(httpsUrlOf("git@git-10.corp.example:acme/app.git"), "https://git-10.corp.example/acme/app.git");
+});
+
+test("the Harness's rule for a Repo's host is the rule that jr2 up applies to a bound url (ADR-0053, ADR-0084)", () => {
+  for (const host of [
+    "github.com",
+    "git.corp.example",
+    "git-10.corp.example",
+    "10-0-0-5.corp.example",
+    "x0x7f.example",
+    "0x",
+    "a.0x",
+    "0xg.example",
+    "127.0.0.1",
+    "127.1",
+    "2130706433",
+    "x.0x7f",
+    "svc.10",
+    "fd00::1",
+    "::ffff:10.0.0.5",
+    "localhost",
+    "git.localhost",
+    "localhost.example",
+    "git_host.example",
+    "a..b",
+    "-a.example",
+    `${"a.".repeat(127)}com`,
+  ]) {
+    assert.equal(repoHostFault(host), jr2UpRepoHostFault(host), host);
   }
 });
 

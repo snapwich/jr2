@@ -12,14 +12,17 @@ a freshness model. **How a fetch inside a Sandbox reaches the remote, and who ma
   an ssh url, and `git remote -v` shows that url. Git speaks its ordinary protocol and prints its ordinary output. The
   Sandbox's resolver answers the host with the Custodian's address
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and the host of each Repo of a Workspace is an
-  Intercepted host of its Sandbox ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
-  `proxy` knows the Repos of its Workspace. A request for git's fetch service on the path of one of them
-  (`…/info/refs?service=git-upload-pack` and `…/git-upload-pack`) does not go to the host: `proxy` sends it to the
-  Instance's cache, with the Repo's url and the pair's capability (ADR-0051), and it removes each header of jr2's name
-  (`Jr2-…`) that the Sandbox sent, so a Sandbox never gives a capability of its own. So `git fetch`, `git pull`,
-  `git ls-remote origin` and `git fetch --dry-run` all pass through it, and every fetch inside a Sandbox is a fetch of
-  the remote's now. Nothing else in git talks to a remote, so `status`, `log` and `rebase` stay local. No program of
-  jr2's is on this path in the Sandbox.
+  Intercepted host of its Sandbox ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So
+  the host of a Repo is a DNS name, never an address, in any spelling (ADR-0084). `proxy` refuses a bound url whose host
+  is an address at its load, and `jr2 up` refuses it first; `proxy` skips such a per-run url, and the attach refuses it.
+  The cache fetches a Repo over https, http or ssh only: a local path and a `git://` url are not a Repo's url, and
+  `jr2 up` refuses a bound one. `proxy` knows the Repos of its Workspace. A request for git's fetch service on the path
+  of one of them (`…/info/refs?service=git-upload-pack` and `…/git-upload-pack`) does not go to the host: `proxy` sends
+  it to the Instance's cache, with the Repo's url and the pair's capability (ADR-0051), and it removes each header of
+  jr2's name (`Jr2-…`) that the Sandbox sent, so a Sandbox never gives a capability of its own. So `git fetch`,
+  `git pull`, `git ls-remote origin` and `git fetch --dry-run` all pass through it, and every fetch inside a Sandbox is
+  a fetch of the remote's now. Nothing else in git talks to a remote, so `status`, `log` and `rebase` stay local. No
+  program of jr2's is on this path in the Sandbox.
 - **The fetch is the ask.** When the cache gets a fetch for a Repo, it fetches that Repo from its remote first, then
   answers from the bare cache. The ask is a coalescer: however many fetches are in flight before one lands, the remote
   is fetched once, and a remote fetch that started before an ask does not satisfy it. What the caller sees is a fetch on

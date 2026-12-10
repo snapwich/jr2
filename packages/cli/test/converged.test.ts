@@ -452,6 +452,96 @@ test("`jr2 check` and `jr2 up` refuse a host of a Held secret that proxy would r
   );
 });
 
+test("`jr2 check` and `jr2 up` refuse a bound Repo url whose host proxy would refuse, before anything is applied (ADR-0053, ADR-0084)", () => {
+  const pod = (bindings: Record<string, string | undefined>): PlacementWalk => ({
+    effects: [],
+    workspaces: [
+      { workflow: "ticket", pod: { path: [], route: ["coder"], secrets: [], models: [], effects: [], bindings } },
+    ],
+  });
+  const ADDRESS =
+    "is an address. A Sandbox reaches a Repo by a DNS name only: the Custodian's resolver answers that name, and the " +
+    "Custodian serves it with a certificate for that name.";
+  const FIX = "Bind a url whose host is a DNS name (ADR-0053, ADR-0084)";
+
+  // Each spelling of an address that proxy's `isAddressLike` reads, in each form of a url that git takes.
+  for (const [url, host] of [
+    ["https://10.0.0.5/acme/app.git", "10.0.0.5"],
+    ["https://10.0.0.5:8443/acme/app.git", "10.0.0.5"],
+    ["http://127.1/acme/app", "127.0.0.1"],
+    ["https://[fd00::1]:8443/acme/app", "fd00::1"],
+    ["ssh://git@192.168.1.20:2222/acme/app.git", "192.168.1.20"],
+    ["git@192.168.1.20:acme/app.git", "192.168.1.20"],
+    ["git@127.1:acme/app.git", "127.1"],
+    ["git@git.0x7f:acme/app.git", "git.0x7f"],
+    ["git@svc.2130706433:acme/app.git", "svc.2130706433"],
+    ["https://localhost:8443/acme/app", "localhost"],
+    ["git@git.localhost:acme/app.git", "git.localhost"],
+  ] as const) {
+    assert.deepEqual(
+      convergedConfigRefusals({}, pod({ app: url })),
+      [`workflow "ticket": Repo Slot "app" binds ${JSON.stringify(url)}, and its host ${host} ${ADDRESS} ${FIX}`],
+      url,
+    );
+  }
+
+  // A name that proxy does not read as a Repo's host.
+  assert.deepEqual(convergedConfigRefusals({}, pod({ app: "https://git_host.corp.example/acme/app" })), [
+    'workflow "ticket": Repo Slot "app" binds "https://git_host.corp.example/acme/app", and its host ' +
+      "git_host.corp.example is not a DNS name that the Custodian can serve: labels of letters, digits and -, at " +
+      `most 253 characters in all. ${FIX}`,
+  ]);
+
+  // A url that the Repo cache does not fetch from: a local path in each spelling, and a git:// url.
+  const CACHE =
+    "A Sandbox fetches a Repo from the Repo cache of the Instance, and the cache fetches over https, http and ssh " +
+    "only. Bind an https, http or ssh url (ADR-0051, ADR-0053)";
+  for (const [url, what] of [
+    ["/srv/git/app.git", "a path on a disk"],
+    ["file:///srv/git/app.git", "a path on a disk"],
+    ["git://git.corp.example/acme/app.git", "a git:// url"],
+    ["git://10.0.0.5/acme/app.git", "a git:// url"],
+  ] as const) {
+    assert.deepEqual(
+      convergedConfigRefusals({}, pod({ app: url })),
+      [`workflow "ticket": Repo Slot "app" binds ${JSON.stringify(url)}, which is ${what}. ${CACHE}`],
+      url,
+    );
+  }
+
+  // A DNS name is taken, also one whose labels hold digits; an open slot has no url.
+  assert.deepEqual(
+    convergedConfigRefusals(
+      {},
+      pod({
+        app: "https://github.com/acme/app.git",
+        lib: "git@git-10.corp.example:acme/lib.git",
+        docs: "ssh://git@10-0-0-5.corp.example:2222/acme/docs",
+        open: undefined,
+      }),
+    ),
+    [],
+  );
+
+  // `convergedOf`, which `jr2 up` runs with the cluster's facts, makes the same refusal.
+  const input = fixtureInput();
+  const atAddress = pod({ app: "https://10.0.0.5/acme/app.git" });
+  const refusal = convergedConfigRefusals({}, atAddress)[0]!;
+  assert.throws(
+    () =>
+      convergedOf({
+        ...input,
+        walk: {
+          ...input.walk,
+          workspaces: input.walk.workspaces.map((w, i) =>
+            i === 0 ? { ...w, pod: { ...w.pod, bindings: { app: "https://10.0.0.5/acme/app.git" } } } : w,
+          ),
+        },
+      }),
+    { message: refusal },
+  );
+});
+
 test("heldHostFault is proxy's rule: an address in any spelling, and a name that is not labels of 1 to 63 characters (ADR-0059, ADR-0084)", () => {
   for (const host of [
     "10.0.0.5",

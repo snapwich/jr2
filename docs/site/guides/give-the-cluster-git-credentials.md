@@ -185,6 +185,20 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
 
 - The Sandbox refuses a per-run url that matches no entry, when it attaches the Repo. The run then faults:
   `Sandbox "<name>" refuses the per-run repo <url> for slot "<slot>": no git.credentials entry matches "<identity>" (entries: <entries>). A per-run url can spend the cluster's credential against any host, so jr2.config.ts must admit it by prefix (ADR-0051).`
+- The host of a Repo is a DNS name, never an address. A Sandbox reaches a Repo by its name only. `jr2 up` and
+  `jr2 check` refuse a url that a Machine binds when its host is an address, before `jr2 up` builds or applies anything.
+  `<host>` is the host of `<url>`, with no port:
+  `refusing: workflow "<workflow>": Repo Slot "<slot>" binds "<url>", and its host <host> is an address. A Sandbox reaches a Repo by a DNS name only: the Custodian's resolver answers that name, and the Custodian serves it with a certificate for that name. Bind a url whose host is a DNS name (ADR-0053, ADR-0084)`.
+  For a host that is not labels of letters, digits and `-`, such as a name with `_`, the text says
+  `is not a DNS name that the Custodian can serve: labels of letters, digits and -, at most 253 characters in all` in
+  place of `is an address` and the sentence after it.
+- The Repo cache fetches over https, http and ssh only. `jr2 up` and `jr2 check` refuse a url that a Machine binds when
+  it is a local path or a `git://` url:
+  `refusing: workflow "<workflow>": Repo Slot "<slot>" binds "<url>", which is a path on a disk. A Sandbox fetches a Repo from the Repo cache of the Instance, and the cache fetches over https, http and ssh only. Bind an https, http or ssh url (ADR-0051, ADR-0053)`.
+  For a `git://` url, the text says `which is a git:// url`.
+- The Sandbox refuses a per-run url whose host is an address, or is not a DNS name, when it attaches the Repo. The run
+  then faults:
+  `Sandbox "<name>": the attach failed (500): the attach of slot "<slot>" failed: the Repo's url "<url>" has no https form that the cache takes: the url's host "<host>" is not a DNS name`.
 - When `jr2 up` or the Orchestrator loads the config, it refuses an entry with a wrong shape:
   `<file> at git.credentials[<i>]<path>: <problem> — an entry is { match, token?, sshKey?, push?: { sshKey } | { token }, sign?: { sshKey | gpgKey, name, email }, committer?: { name, email } } (ADR-0051)`.
 - `jr2 up` stops when you select no key source:
