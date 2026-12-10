@@ -386,7 +386,7 @@ shim
 **guest harness**:
 A program of another maker that has an engine of its own, such as Claude Code or Codex, and that the Harness starts in
 the Sandbox and drives for one conversation. It is in the Sandbox with Workspace code, so jr2 trusts what it puts out as
-it trusts the Sandbox: not at all.
+it trusts the Sandbox: not at all. jr2 has the design of a guest harness and does not run one in v1.
 _Avoid_: Harness (unqualified: that is jr2's own, in a Custodian), engine (the loop that it holds), agent, CLI, runner
 
 **Harness**:
@@ -435,8 +435,9 @@ _Avoid_: shared Custodian, global Custodian
 
 **Fence**:
 The network of a Sandbox or a Command pod, which is its only one: the pod can send to its Custodian and to nothing else,
-each name that it asks for resolves to that Custodian, and all else that it sends is dropped, whatever rights a process
-has in the pod. Through it the pod cannot reach another Sandbox, another Custodian, a node or the cluster.
+each permitted name that it asks for resolves to that Custodian, each other name does not exist for it, and all else
+that it sends is dropped, whatever rights a process has in the pod. Through it the pod cannot reach another Sandbox,
+another Custodian, a node or the cluster.
 _Avoid_: network policy (its mechanism), firewall, sandbox network, isolation (unqualified)
 
 **Egress list**:
@@ -559,8 +560,8 @@ cap)
 An optional container in a Sandbox pod: a user-owned image, named by the Workspace like the Sandbox Image, that runs its
 own entrypoint and shares the pod's checkouts and ports. It is the zero-contract seat for unattended services and for
 sessions whose credentials the Agent must not reach (not in a Sandbox with Docker access, where Workspace code can reach
-each container's files: ADR-0085): jr2 puts nothing in its process, not even the Sandbox's trust bundle, and never
-commands or probes it.
+each container's files: ADR-0085): jr2 puts nothing in its process and never commands or probes it. It gets only what
+the checkouts need and the trust of the Sandbox's CA, as each container of the Sandbox does.
 _Avoid_: sidecar (its deployment shape), debug container (a one-off attach, not a seat), dev container
 
 ### Work, Workspaces and Repos

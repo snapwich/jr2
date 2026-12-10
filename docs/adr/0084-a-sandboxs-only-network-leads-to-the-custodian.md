@@ -20,7 +20,7 @@ and that holds when Workspace code is root in the Sandbox.
   a public address.
 - **The Fence is outside the pod, and it is there before the pod.** `jr2 up` writes a NetworkPolicy in the Instance's
   namespace that denies all traffic of each pod with the role of a Sandbox or of a Command pod, before the first such
-  pod. The operator writes the pair's policy and the Custodian's Service before it makes a pod of the pair, and it
+  pod. The operator writes the pair's policies and the Custodian's Service before it makes a pod of the pair, and it
   writes the Sandbox CR only after the Custodian is Ready (ADR-0001). So, on a CNI that enforces a policy from a pod's
   first packet, a Sandbox's first packet meets a policy, and a Sandbox with no pair policy reaches nothing. Nothing in
   the pod is part of the Fence. A CNI that permits a new pod's traffic for a time does not hold the Fence: a User

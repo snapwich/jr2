@@ -45,13 +45,14 @@ becomes the owner of every build) and promotes incidental image properties into 
   Container ([ADR-0005](0005-sandbox-pod-composition.md)).
 - **The Harness is not in the image, and needs nothing from it.** It is a container of the Sandbox's Custodian, from the
   kit's own image (ADR-0076). So a Sandbox Image owes no node and no C library to jr2.
-- **A guest harness's program arrives by an image volume.** A program such as Claude Code is some hundreds of megabytes,
-  so a copy of it for each pod is not acceptable (Considered options). A Sandbox of an Agent with a guest harness mounts
-  the Kit image that holds the program as an `image` volume, read-only: the kubelet mounts the image's own layers, so
-  nothing is copied, and every Sandbox on a node reads one set of pages. Image volumes are on by default from Kubernetes
-  1.35, with containerd 2.1 or later. `jr2 up` reads the server version and refuses an Agent with a guest harness below
-  1.35, naming the version found and the floor ([ADR-0046](0046-a-converge-failure-carries-its-diagnosis.md)). The guest
-  harness reads its own user context from the image user's home (`~/.claude`), as the Harness reads `~/.pi/agent`
+- **A guest harness's program arrives by an image volume.** This is the design of a guest harness: v1 does not have one,
+  and no Agent can name one. A program such as Claude Code is some hundreds of megabytes, so a copy of it for each pod
+  is not acceptable (Considered options). A Sandbox of an Agent with a guest harness mounts the Kit image that holds the
+  program as an `image` volume, read-only: the kubelet mounts the image's own layers, so nothing is copied, and every
+  Sandbox on a node reads one set of pages. Image volumes are on by default from Kubernetes 1.35, with containerd 2.1 or
+  later. `jr2 up` reads the server version and refuses an Agent with a guest harness below 1.35, naming the version
+  found and the floor ([ADR-0046](0046-a-converge-failure-carries-its-diagnosis.md)). The guest harness reads its own
+  user context from the image user's home (`~/.claude`), as the Harness reads `~/.pi/agent`
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)).
 - **PATH is appended at the process level, never prepended.** The guest agent gives each program that it starts
   `PATH="${PATH}:/opt/jr2/bin"`, so the image's `rg` and toolchain win where present and jr2's are the fallback;

@@ -131,15 +131,16 @@ as another, whatever it writes.
   never reaches a Gate ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)). No route
   gives a Sandbox a Handoff: the Orchestrator asks the source Harness for the bundle and puts it to the child's Harness
   before the cut that asks for it (ADR-0080).
-- **A guest harness is the one exception, and jr2 says so.** A guest harness, such as Claude Code, has an engine of its
-  own, and it runs in the Sandbox, where its tools are. The Harness starts it through the guest agent, drives it for one
-  conversation over the stream that the guest agent carries, and serves it the Menu's tools on that stream. The guest
-  harness holds no key: the Harness still signs and delivers each pick. But Workspace code is beside it at the same uid.
-  While a Turn of a guest harness is open, that code can write on its stream, so it can deliver a pick of that Turn's
-  Allowed picks as that Agent, and it can call the model with the Turn's token (ADR-0059). It cannot act for an Agent
-  with no open Turn, for an Agent whose engine is in the Harness, or outside the Allowed picks. `jr2 up` names each
-  Agent with a guest harness and says this. An Agent whose pick must be its own, a reviewer above all, uses the engine
-  in the Harness. The Instance Custodian has no Sandbox, so a Menu-only Agent has no guest harness.
+- **A guest harness is the one exception, and jr2 says so.** This is the design of a guest harness: v1 does not have
+  one. A guest harness, such as Claude Code, has an engine of its own, and it runs in the Sandbox, where its tools are.
+  The Harness starts it through the guest agent, drives it for one conversation over the stream that the guest agent
+  carries, and serves it the Menu's tools on that stream. The guest harness holds no key: the Harness still signs and
+  delivers each pick. But Workspace code is beside it at the same uid. While a Turn of a guest harness is open, that
+  code can write on its stream, so it can deliver a pick of that Turn's Allowed picks as that Agent, and it can call the
+  model with the Turn's token (ADR-0059). It cannot act for an Agent with no open Turn, for an Agent whose engine is in
+  the Harness, or outside the Allowed picks. `jr2 up` names each Agent with a guest harness and says this. An Agent
+  whose pick must be its own, a reviewer above all, uses the engine in the Harness. The Instance Custodian has no
+  Sandbox, so a Menu-only Agent has no guest harness.
 - **Docker access does not change the boundary.** Workspace code that is root in the Sandbox's kernel reaches each file
   and each process of the Sandbox pod
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The control

@@ -53,15 +53,16 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   own limit, so an OOM stays per container where it can. `jr2 up` refuses a split that leaves the `sandbox` container
   below its floor (256Mi) and names the line.
 - **A container with no split shares the pod's budget, and that needs pod-level resources.** A User Container or a
-  Docker daemon with no split has no limit of its own, and pod-level resources (KEP-2837) hold the whole-pod ceiling. A
-  server with the PodLevelResources gate off drops them without a word (the gate is on by default from Kubernetes 1.34),
-  so for a Workspace that has such a container `jr2 up` dry-runs a pod that states them, and refuses that Workspace when
-  they are gone. The refusal names the two fixes: state a split, or a server that has the gate. A Sandbox of one
-  container states no pod-level resources, so it runs on each server that jr2 takes
-  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). In the VM case a container with no split has
-  the whole Size as its own limit in the guest, as the `sandbox` container has (measured on jr2's RuntimeClass:
-  `memory.max` is the Size in both). So the two together can use more memory than the guest has, which no container's
-  limit stops, and the guest's kernel then kills the process with the highest mark, an Agent's
+  Docker daemon with no split has no limit of its own, and pod-level resources (KEP-2837) hold the whole-pod ceiling; a
+  split that states only memory or only cpu leaves the other shared, so it counts as no split. A server with the
+  PodLevelResources gate off drops them without a word (the gate is on by default from Kubernetes 1.34), so for a
+  Workspace that has such a container `jr2 up` dry-runs a pod that states them, and refuses that Workspace when they are
+  gone. The refusal names each such Workspace and container, and the two fixes: state a split of memory and cpu, or a
+  server that has the gate. A Sandbox of one container states no pod-level resources, so it runs on each server that jr2
+  takes ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). In the VM case a container with no
+  split has the whole Size as its own limit in the guest, as the `sandbox` container has (measured on jr2's
+  RuntimeClass: `memory.max` is the Size in both). So the two together can use more memory than the guest has, which no
+  container's limit stops, and the guest's kernel then kills the process with the highest mark, an Agent's
   ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)), while the `sandbox` container is below
   its limit. jr2 tells the Agent that kill with its cause (ADR-0061). A split keeps the other container's programs
   inside a limit of their own; an author need not give one.
