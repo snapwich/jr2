@@ -219,14 +219,14 @@ _Avoid_: wrapper (unqualified: any Machine with a body slot, `workspace()` and `
 template, scaffold, fixture
 
 **Chart**:
-A Machine written as data alone, with no code of its own, that a run supplies to bind an Open body. Its author is an
-Agent whose pick carries it; a Chart kept under a name is the same text, kept. Its states, transitions, events and
+A Machine written as data alone, with no code of its own, that a run supplies to bind an Open body. Its text is a TOML
+document. Its author is an Agent whose pick carries it; a Chart kept under a name is the same text, kept. Its states, transitions, events and
 Agents are its own; every other part is one that the Open body lends it, named by its slot. It carries no url and names
 no Turn's placement: the Open body places the Turns its Chart starts.
 _Avoid_: dynamic workflow (a Chart under a name IS a Workflow), plan, script, template, body (the slot, not what fills it)
 
 **Reference**:
-A path lookup a Chart writes in place of data, `{{context.ticket.title}}` or `{ "$ref": "event.summary" }`, that jr2
+A path lookup a Chart writes in place of data, `{{context.ticket.title}}` or `{ "$ref" = "event.summary" }`, that jr2
 resolves on the run's context, event or input at invoke time. A path walk and nothing else: no operator, no call.
 _Avoid_: template, expression, interpolation, variable, placeholder (the `{{ }}` spelling of a reference, not the thing)
 

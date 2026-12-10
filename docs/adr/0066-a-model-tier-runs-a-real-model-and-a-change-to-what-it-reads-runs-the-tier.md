@@ -55,28 +55,27 @@ recover, finish — are exercised only one scripted tool call at a time.
   at the floor can hold: 9 of 10 where the ADR measured 10/10. Every run writes a scorecard,
   `features/.tmp/model-scorecard.json`, keyed by model id and cell; a committed baseline per model id sits in
   `features/model-baselines/`, and a cell that fell below its baseline while still above its floor is **reported**, not
-  failed. Drift is a signal to read; a floor is a defect, but for one cell: unchanged code reads below the floor of
-  `chart-refusal` in some single runs, so one such run is not by itself a defect
-  ([ADR-0070](0070-a-machine-lends-its-parts-to-a-chart.md)). Each cell also records what its trials spent: the tokens
-  and the cost summed off each trial's Settlements
+  failed. Drift is a signal to read; a floor is a defect. Each cell also records what its trials spent: the tokens and
+  the cost summed off each trial's Settlements
   ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), in the scorecard and as one line of
   `features/.tmp/model-usage.jsonl`, and the tier prints the cell's cost beside the cost of the month so far. A trial
   whose usage cannot be read records that, and never fails.
 - **The instrument is a model shown to catch the known regressions.** Today that is the home-lab vLLM model
-  (Qwen3.6-35B-A3B, FP8 weights). ADR-0029's numbers are why a strong model does not qualify by default: a frontier
-  model obeys either placement and hides the regression. A model qualifies when the known regressions, put back, take
-  their cells below the floor: (a) ADR-0029's, the Allowed picks stated ahead of the prompt (`obedience`; Qwen obeyed 0
-  of 10), and (b) a draft's Chart briefing text that Qwen admitted 5 of 10 times (`chart-refusal`, floor 7; a snapshot
-  kept outside the repo). Unchanged code reads about 0.69 on that cell, and 5 of 10 in some single runs (ADR-0070). So
-  one run at or below the floor does not tell regression (b) from the cell's noise: a pattern over runs, or over cells,
-  does. On 2026-10-25 Claude Haiku 5.5 caught neither: with the picks ahead of the prompt its first call was the allowed
-  `hold` in 20 of 20 trials, and on the draft's text it admitted 10 of 10. So a Haiku run checks the tier's machinery,
-  cheaply, and never a change to what the model reads. The same model served another way is another instrument: NVIDIA's
-  NVFP4 checkpoint on vLLM 0.32 with MTP, about twice the throughput, took `answered` from 10 of 10 to 6 of 10 (4 trials
-  fixed the failing test and shipped) and `chart-refusal` to 4 of 10, so the home lab serves the FP8 weights on the
-  image the baselines were measured on. Any other model must clear the same floors and cannot lower them; adding a model
-  adds a baseline row, never a floor. The run is measured once per invocation, on whichever endpoint is selected,
-  because it costs minutes and its failure is a defect to read, not a rate.
+  (Qwen4-35B-A3B, FP8 weights). ADR-0029's numbers are why a strong model does not qualify by default: a frontier model
+  obeys either placement and hides the regression. A model qualifies when a known regression, put back, takes its cell
+  below the floor. Two are known. (a) ADR-0029's, the Allowed picks stated ahead of the prompt: on 2026-12-09 Qwen4
+  obeyed 0 of 10 in each `obedience` cell, against 10 of 10 with the picks after the prompt. (b) The Chart as a JSON
+  object ([ADR-0070](0070-a-machine-lends-its-parts-to-a-chart.md)): Qwen4 read 4 of 10 on `chart-refusal` in each of
+  two runs, below the floor of 7, and 9 of 10 in one run with the Chart as TOML text. On 2026-10-25 Claude Haiku 5.5
+  caught neither regression that was known then: with the picks ahead of the prompt its first call was the allowed
+  `hold` in 20 of 20 trials, and it admitted 10 of 10 on a draft of the Chart briefing that the instrument of that time,
+  Qwen3.6-35B-A3B, admitted 5 of 10 times. So a Haiku run checks the tier's machinery, cheaply, and never a change to
+  what the model reads. The same model served another way is another instrument: NVIDIA's NVFP4 checkpoint of
+  Qwen3.6-35B-A3B on vLLM 0.32 with MTP, about twice the throughput, took `answered` from 10 of 10 to 6 of 10 (4 trials
+  fixed the failing test and shipped), so the home lab serves FP8 weights on the image that the baselines were measured
+  on. Any other model must clear the same floors and cannot lower them; adding a model adds a baseline row, never a
+  floor. The run is measured once per invocation, on whichever endpoint is selected, because it costs minutes and its
+  failure is a defect to read, not a rate.
 - **The endpoint is a profile, selected by env, and the key never enters a file.**
   `features/model-endpoints/<name>.json` carries `id`, `api`, `baseUrl` and `model`, plus the tier's own `thinking`
   cells, `trials`, `parallel` and `workers` (below), and optionally a `caBundle` path for a private CA
@@ -176,17 +175,17 @@ recover, finish — are exercised only one scripted tool call at a time.
   against about 70 one scenario at a time; Haiku's runs 4 × 2, 10.6 minutes. With each Sandbox on Kata
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), a full home-lab run
   of the 23 scenarios took 32 minutes on 2026-11-29, and the host held it at 4 × 4: a sample each 30 s of the run's last
-  23 minutes saw at most 41 pods on the node and at most 18 GiB of the host's 45 GiB in use. Cucumber starts scenarios
-  in file order, so `model.feature` lists its longest Rules first. `chart-refusal` is the longest, 21 of the 26.5
-  minutes: its trials write long answers and call `run_chart` up to 16 times. A step reads a run's status from the
-  Orchestrator API that `jr2 status` uses, with the same Instance token, over one port-forward per scenario, opened on
-  the first read and again when it dies; a `jr2 status` process per read every 2 s cost about 0.4 host cores per trial
-  in flight. On a cold host, `just e2e-model-warm` runs one converge first and serially (`features/model-warm.feature`,
-  tagged `@warm` and excluded from the `model` profile), as `e2e-kind-warm` does for `@kind`, so the workers do not each
-  build the same images. Converges on two clusters at the same moment share the host daemon, and one's sweep keeps only
-  its own cluster's images ([ADR-0039](0039-image-garbage-collects-by-reachability.md)), so it can take the other's
-  fresh Sandbox image before its use. `jr2 up` builds a ref it finds missing again from BuildKit's cache and goes on;
-  before it did, 5 of 19 converges in one `workers: 4` run failed this way.
+  23 minutes saw at most 41 pods on the node and at most 18 GiB of the host's 45 GiB in use. On Qwen4-35B-A3B a full run
+  took 27.7 minutes on 2026-12-10. Cucumber starts scenarios in file order, so `model.feature` lists its long Rules
+  first. A step reads a run's status from the Orchestrator API that `jr2 status` uses, with the same Instance token,
+  over one port-forward per scenario, opened on the first read and again when it dies; a `jr2 status` process per read
+  every 2 s cost about 0.4 host cores per trial in flight. On a cold host, `just e2e-model-warm` runs one converge first
+  and serially (`features/model-warm.feature`, tagged `@warm` and excluded from the `model` profile), as `e2e-kind-warm`
+  does for `@kind`, so the workers do not each build the same images. Converges on two clusters at the same moment share
+  the host daemon, and one's sweep keeps only its own cluster's images
+  ([ADR-0039](0039-image-garbage-collects-by-reachability.md)), so it can take the other's fresh Sandbox image before
+  its use. `jr2 up` builds a ref it finds missing again from BuildKit's cache and goes on; before it did, 5 of 19
+  converges in one `workers: 4` run failed this way.
 - Each trial's line in the failure list says how its run ended, whatever stopped the trial (a driver that threw prints
   what it threw, and names the run it had started, if any: `threw: <message> (run <id>)`). A run that ended `failed`
   also prints its Failure, and a run in error its fault, which carry the reason (`features/lib/model-status.ts`): the

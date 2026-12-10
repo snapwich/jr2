@@ -40,12 +40,14 @@ Layers, each a backstop for the one before:
    conversation, and can retry smaller. The guard polls from the guest agent's start, not only during a call. A process
    that an earlier Turn left running (a dev server, a watcher) can pass the limit while no Submission runs. For example,
    the workflow waits at a human's Gate. Then no call returns the text. The guest agent reports each kill to the
-   Harness, which keeps every kill for the Orchestrator to read, and a read removes nothing. The next Agent that works
-   in that Workspace is told ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). The same poll
-   reads the kernel's own count of the processes that it killed for memory in the container (`oom_kill` in
-   `memory.events`). A rise that no kill of the guard explains is a kernel kill that the guard missed and that the guest
-   agent lived through. It is reported as a kill of the guard is, with the count of processes, its cause where the guard
-   can tell it, and no peak (below).
+   Harness, which keeps the kills in a list for the Orchestrator to read, and a read removes nothing. A report is data
+   of the Sandbox, so the Harness takes at most 10 kills in 60 seconds from one guest agent: a flood of reports could
+   only push real kills out of the list. It drops the rest, says so once in its log, and logs their count with the first
+   report after those 60 seconds. The next Agent that works in that Workspace is told
+   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). The same poll reads the kernel's own count
+   of the processes that it killed for memory in the container (`oom_kill` in `memory.events`). A rise that no kill of
+   the guard explains is a kernel kill that the guard missed and that the guest agent lived through. It is reported as a
+   kill of the guard is, with the count of processes, its cause where the guard can tell it, and no peak (below).
 5. **The kernel's group kill is the last backstop, and it is a notice, not a fault.** Where the kernel ends the whole
    container, the guest agent ends with it, the kubelet starts the container again, and the new guest agent dials its
    Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The Harness sees that the guest agent
