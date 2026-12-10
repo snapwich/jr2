@@ -14,6 +14,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  CHART_FILE,
   chartFileRefusals,
   CUSTOM_PROVIDER_APIS,
   dispatchRefusals,
@@ -377,7 +378,7 @@ function sizeLine(path: readonly string[]): string {
 
 /**
  * The Chart files under an Assembly root (ADR-0070), as Workflow names `<wrapper>/<name>`: each
- * `workflows/<wrapper>/<name>.chart.json`, one level below the flat `workflows/*.ts`, in a directory
+ * `workflows/<wrapper>/<name>.chart.toml`, one level below the flat `workflows/*.ts`, in a directory
  * named after its wrapper. The layout the Orchestrator's discovery reads (charts.ts); a directory
  * whose name starts with `_` or `.` is not a wrapper's.
  */
@@ -388,8 +389,7 @@ export async function chartFilesIn(root: string): Promise<string[]> {
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith("_") || entry.name.startsWith(".")) continue;
     const files = await readdir(join(dir, entry.name)).catch(() => [] as string[]);
-    for (const f of files)
-      if (f.endsWith(".chart.json")) out.push(`${entry.name}/${f.slice(0, -".chart.json".length)}`);
+    for (const f of files) if (f.endsWith(CHART_FILE)) out.push(`${entry.name}/${f.slice(0, -CHART_FILE.length)}`);
   }
   return out.sort();
 }

@@ -39,7 +39,6 @@ import type { AnswerSeat } from "./pick.ts";
 import type { Notice, PickAnswer } from "./wire.ts";
 import type { SandboxPort } from "./workspace.ts";
 import { invokingMachine, vocabularyOf } from "./vocabulary.ts";
-import type { ChartText } from "./chart.ts";
 import { notTaken, senderText, takesNow, type NotTakenWriting } from "./party.ts";
 import { restOf } from "./rest.ts";
 import type { RunStatus } from "./run-host.ts";
@@ -838,7 +837,7 @@ export type RunBinding = {
    * wrapper that is the run's Workflow (`<wrapper>` of `<wrapper>/<name>`, or the Workflow itself),
    * and only for a body that wrapper invokes itself. Absent outside a RunHost: no name resolves.
    */
-  chartNamed?: (name: string) => ChartText | undefined;
+  chartNamed?: (name: string) => string | undefined;
 };
 
 /** A conversation's latest outstanding pick, as the Agent's Actor reads it (ADR-0024). `answered`: the Machine

@@ -20,6 +20,7 @@ import { open } from "./open.ts";
 import { refuseEffectSecrets, type PlacementWalk } from "./secret-placement.ts";
 import {
   admitUnder,
+  CHART_FILE,
   chartFileRefusals,
   chartName,
   chartWrapperOf,
@@ -539,7 +540,7 @@ function calleeOf(
   }
   const machine = workflows.find((w) => w.name === wrapper)!.machine;
   const door = doorOf(machine, chartWrapperOf(machine)?.chartFields ?? []);
-  const file = `workflows/${wrapper}/${short}.chart.json`;
+  const file = `workflows/${wrapper}/${short}${CHART_FILE}`;
   if (charts.some((c) => chartName(c.wrapper, c.name) === name)) return { door };
   if (runtime === undefined) {
     return {
@@ -657,7 +658,7 @@ function gateHoldersOf(root: AnyStateMachine): GateHolder[] {
 /** A Chart file's Gates, or none when the Chart does not admit: `chartFileRefusals` says why. */
 function chartHolder(file: ChartFile, machine: AnyStateMachine): GateHolder | undefined {
   const wrapper = chartWrapperOf(machine);
-  if (!wrapper || file.error !== undefined) return undefined;
+  if (!wrapper) return undefined;
   try {
     return { label: file.path, gates: new Set(admitUnder(wrapper, file.text).gates) };
   } catch {
@@ -733,7 +734,7 @@ export type AssemblyRefusalInput = {
   /** Every Workflow the Assembly registers, loaded. */
   workflows: readonly LoadedWorkflow[];
   /**
-   * The Assembly's Chart files (ADR-0070), read: `workflows/<wrapper>/<name>.chart.json`. Each is
+   * The Assembly's Chart files (ADR-0070), read: `workflows/<wrapper>/<name>.chart.toml`. Each is
    * admitted against its wrapper's Open body by the same door a run's Chart passes. Absent, none.
    */
   charts?: readonly ChartFile[];
