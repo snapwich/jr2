@@ -14,6 +14,7 @@ import {
   chartBriefingOf,
   chartDigest,
   chartHash,
+  chartTextHash,
   ChartRefusal,
   chartSchema,
   chartSchemaFor,
@@ -23,14 +24,17 @@ import {
   referencesOf,
   resolveReferences,
   type AdmitOptions,
-  type ChartText,
+  type ParsedChart,
 } from "../src/chart.ts";
+import { toml } from "./_toml.ts";
 import { createMachine } from "xstate";
 import { defineEvent } from "@jr2/agent-protocol";
 import { gate } from "../src/gate.ts";
 import { arg, commandWith, type ExecPortFactory } from "../src/effect.ts";
 import { agent } from "../src/harness-client.ts";
 import { dispatch } from "../src/dispatch-effect.ts";
+import { worktree } from "../src/worktree.ts";
+import { parse } from "smol-toml";
 import {
   attachLent,
   declarationFaults,
@@ -72,16 +76,17 @@ const lent: LentParts = {
   delays: { cooldown: 1000 },
 };
 
-const fixture = JSON.parse(
-  readFileSync(new URL("./fixtures/charts/review-loop.chart.json", import.meta.url), "utf8"),
-) as ChartText;
+/** The review-loop fixture: a hand-written TOML file, with comments. */
+const fixture = readFileSync(new URL("./fixtures/charts/review-loop.chart.toml", import.meta.url), "utf8");
 
 /** The smallest Chart: one final state. */
 const base = (): Record<string, unknown> => ({ initial: "a", states: { a: { type: "final" } } });
 
+/** The door's report for a Chart: an object is written as its TOML text first; a string is the
+ * text itself. */
 function report(text: unknown, options?: AdmitOptions, d: OpenBodyDeclaration = decl, l: LentParts = lent): string[] {
   try {
-    admitChart(text, d, l, options);
+    admitChart(toml(text), d, l, options);
   } catch (err) {
     assert.ok(err instanceof ChartRefusal, `not a ChartRefusal: ${(err as Error).message}`);
     return err.report;
@@ -131,9 +136,12 @@ test("the review-loop fixture admits, with its events, its minted Agent, hash an
   assert.equal(revise.input.safeParse({}).success, false);
   assert.deepEqual(Object.keys(admitted.agents), ["reviewer"]);
   assert.equal(admitted.agents.reviewer!.model, "stub/model");
-  assert.equal(admitted.hash, chartHash(fixture));
+  assert.equal(admitted.hash, chartTextHash(fixture));
   assert.match(admitted.hash, /^[0-9a-f]{12}$/);
-  assert.ok(admitted.size > 0 && admitted.size < decl.ceilings.size);
+  // The text as given, comments and all; its size is the text's bytes.
+  assert.equal(admitted.text, fixture);
+  assert.equal(admitted.size, Buffer.byteLength(fixture, "utf8"));
+  assert.equal(admitted.chart.initial, "draft");
 });
 
 test("the smallest Chart admits", () => admits(base()));
@@ -165,22 +173,18 @@ test("1. nesting deeper than 8 is refused; exactly 8 admits", () => {
 });
 
 test("1. a text of exactly the size ceiling admits, and one byte more is refused", () => {
-  const sized = (n: number) => ({ ...base(), context: { blob: "x".repeat(n) } });
-  const bytes = (n: number) => Buffer.byteLength(JSON.stringify(sized(n)));
-  const ceiling = bytes(100);
+  const sized = (n: number) => toml({ ...base(), context: { blob: "x".repeat(n) } });
+  const ceiling = Buffer.byteLength(sized(100), "utf8");
   const d = { ...decl, ceilings: { ...decl.ceilings, size: ceiling } };
   assert.deepEqual(report(sized(100), undefined, d), []);
   assert.equal(report(sized(101), undefined, d).length, 1);
 });
 
-test("1. JSON nested deeper than 64 is a report line, never a stack overflow, at the door and in zod", () => {
+test("1. data nested deeper than 64 is a report line, never a stack overflow", () => {
   let deep: unknown = 1;
-  for (let i = 0; i < 3000; i++) deep = [deep];
+  for (let i = 0; i < 200; i++) deep = [deep];
   const text = { ...base(), context: { deep } };
   refusedOnce(text, /^context\.deep(\.0)+: the text nests deeper than 64 objects and lists here$/);
-  // A door field or a pick param that holds the grammar parses it too: an issue, not a throw.
-  const parsed = chartSchema.safeParse(text);
-  assert.equal(parsed.success, false);
   let ok: unknown = 1;
   for (let i = 0; i < 60; i++) ok = [ok];
   admits({ ...base(), context: { ok } });
@@ -1101,7 +1105,7 @@ test("the report lists every fault after the grammar, in rule order", () => {
   assert.match(lines[2]!, /target "nowhere" resolves to no state/);
   const err = (() => {
     try {
-      admitChart({ initial: "a", states: { a: { invoke: { src: "linter" } } } }, decl, lent);
+      admitChart(toml({ initial: "a", states: { a: { invoke: { src: "linter" } } } }), decl, lent);
     } catch (e) {
       return e as ChartRefusal;
     }
@@ -1152,27 +1156,152 @@ test("referencesOf lists placeholders and $ref paths", () => {
 // --- Hash, brand, narrowed schema ----------------------------------------------------------------
 
 test("chartDigest is the full sha256; chartHash is its first 12 hex", () => {
-  const text = base() as ChartText;
-  assert.match(chartDigest(text), /^[0-9a-f]{64}$/);
-  assert.ok(chartDigest(text).startsWith(chartHash(text)));
+  const chart = base() as ParsedChart;
+  assert.match(chartDigest(chart), /^[0-9a-f]{64}$/);
+  assert.ok(chartDigest(chart).startsWith(chartHash(chart)));
 });
 
 test("chartHash does not depend on key order", () => {
-  const a = { initial: "a", states: { a: { type: "final" } }, context: { x: 1, y: 2 } } as ChartText;
-  const b = { context: { y: 2, x: 1 }, states: { a: { type: "final" } }, initial: "a" } as ChartText;
+  const a = { initial: "a", states: { a: { type: "final" } }, context: { x: 1, y: 2 } } as ParsedChart;
+  const b = { context: { y: 2, x: 1 }, states: { a: { type: "final" } }, initial: "a" } as ParsedChart;
   assert.equal(chartHash(a), chartHash(b));
   assert.notEqual(chartHash(a), chartHash({ ...a, initial: "b" }));
 });
 
-test("isChartSchema sees the grammar under a door field's wrappers", () => {
+test("the hash is the parsed data's: comments, layout, quotes and key order in the text do not change it", () => {
+  const plain = ['initial = "a"', "", "[context]", "x = 1", 'y = "two"', "", "[states.a]", 'type = "final"', ""].join(
+    "\n",
+  );
+  const written = [
+    "# A Chart with one final state.",
+    "initial   =   'a'   # a literal string",
+    "",
+    "[states]",
+    "  [states.a]",
+    '  type = "final"',
+    "",
+    "[context] # the initial context",
+    "y = '''two'''",
+    "x = 1",
+    "",
+  ].join("\n");
+  const one = admitChart(plain, decl, lent);
+  const other = admitChart(written, decl, lent);
+  assert.equal(one.hash, other.hash);
+  assert.equal(chartTextHash(written), one.hash);
+  // The text stays as given; only the data counts.
+  assert.equal(other.text, written);
+  assert.deepEqual(other.chart, one.chart);
+  assert.notEqual(chartTextHash(plain.replace("x = 1", "x = 2")), one.hash);
+});
+
+// --- 1. The text: a TOML document, given as a string --------------------------------------------
+
+test("1. a value that is not a string is refused with one line that names what it is", () => {
+  const line = (value: unknown) => {
+    try {
+      admitChart(value, decl, lent);
+    } catch (err) {
+      assert.ok(err instanceof ChartRefusal);
+      assert.equal(err.report.length, 1);
+      return err.report[0];
+    }
+    assert.fail("admitted");
+  };
+  assert.equal(line(base()), "(chart): a Chart is a TOML document, given as a string; got an object");
+  assert.equal(line(42), "(chart): a Chart is a TOML document, given as a string; got a number");
+  assert.equal(line(undefined), "(chart): a Chart is a TOML document, given as a string; got nothing");
+  assert.equal(line(null), "(chart): a Chart is a TOML document, given as a string; got null");
+  assert.equal(line([]), "(chart): a Chart is a TOML document, given as a string; got a list");
+});
+
+test("1. a text that is not TOML is one line: its line, its column, the parser's message and the source line", () => {
+  const text = ['initial = "a"', "", "[states.a]", "type = ", ""].join("\n");
+  assert.deepEqual(report(text), ["(chart): the text is not TOML, line 4 column 8: invalid value: type ="]);
+  // A table written twice: the line names the second header.
+  const twice = ['initial = "a"', "[states.a]", 'type = "final"', "[states.a]", 'description = "x"'].join("\n");
+  assert.deepEqual(report(twice), [
+    "(chart): the text is not TOML, line 4 column 2: trying to redefine an already defined table or value: [states.a]",
+  ]);
+  // A long source line is cut at 120 characters.
+  const long = `initial = "a"\n[states.a]\ntype = "final" ${"x".repeat(200)}\n`;
+  const [line] = report(long);
+  assert.match(line!, /^\(chart\): the text is not TOML, line 3 column \d+: [^:\n]+: type = "final" x+$/);
+  assert.equal(line!.split(": ").at(-1)!.length, 120);
+});
+
+test("1. the size is the text's bytes, checked before the parse: a text over the ceiling that is not TOML is refused by its size", () => {
+  const d = { ...decl, ceilings: { ...decl.ceilings, size: 100 } };
+  const text = `initial = "a"\n${"[".repeat(200)}\n`;
+  assert.deepEqual(report(text, undefined, d), [
+    `(chart): the text is ${Buffer.byteLength(text)} bytes; this Open body's ceiling is 100`,
+  ]);
+  // The bytes are UTF-8: a character of three bytes counts three.
+  const wide = `initial = "a"\n[context]\nnote = "${"€".repeat(30)}"\n[states.a]\ntype = "final"\n`;
+  assert.equal(Buffer.byteLength(wide), wide.length + 60);
+  assert.equal(report(wide, undefined, { ...d, ceilings: { ...d.ceilings, size: wide.length + 59 } }).length, 1);
+  assert.deepEqual(report(wide, undefined, { ...d, ceilings: { ...d.ceilings, size: wide.length + 60 } }), []);
+});
+
+test("1. a bare TOML date or time is refused with its path: a Chart value is JSON, so a date is a string", () => {
+  const text = (value: string) =>
+    ['initial = "a"', "[context]", `due = ${value}`, "[states.a]", 'type = "final"', ""].join("\n");
+  for (const value of ["1979-05-27", "1979-05-27T07:32:00Z", "07:32:00", "1979-05-27T07:32:00"]) {
+    assert.deepEqual(
+      report(text(value)),
+      ["context.due: a TOML date is not a Chart value; write it as a string, in quotes"],
+      value,
+    );
+  }
+  assert.deepEqual(report(text('"1979-05-27"')), []);
+});
+
+test("1. inf and nan are refused with their path; an integer that a number cannot hold is a parse error", () => {
+  const text = (value: string) =>
+    ['initial = "a"', "[context]", `n = ${value}`, "[states.a]", 'type = "final"', ""].join("\n");
+  assert.deepEqual(report(text("inf")), [
+    "context.n: Infinity is not a Chart value; a Chart number is finite (not inf or nan)",
+  ]);
+  assert.deepEqual(report(text("-inf")), [
+    "context.n: -Infinity is not a Chart value; a Chart number is finite (not inf or nan)",
+  ]);
+  assert.deepEqual(report(text("nan")), [
+    "context.n: NaN is not a Chart value; a Chart number is finite (not inf or nan)",
+  ]);
+  assert.deepEqual(report(text("9007199254740993")), [
+    "(chart): the text is not TOML, line 3 column 5: integer value cannot be represented losslessly: n = 9007199254740993",
+  ]);
+  assert.deepEqual(report(text("9007199254740991")), []);
+});
+
+test("1. the parsed data is plain: each table has the prototype of a plain object", () => {
+  const admitted = admitChart(fixture, decl, lent, { inputKeys: ["task", "endpoint"] });
+  assert.equal(Object.getPrototypeOf(admitted.chart), Object.prototype);
+  assert.equal(Object.getPrototypeOf(admitted.chart.context), Object.prototype);
+  assert.equal(Object.getPrototypeOf(admitted.chart.states.draft!.invoke), Object.prototype);
+});
+
+// --- A Chart field and the narrowed grammar ------------------------------------------------------
+
+test("isChartSchema sees a Chart field under a door field's wrappers", () => {
   assert.equal(isChartSchema(chartSchema), true);
   assert.equal(isChartSchema(chartSchema.optional()), true);
   assert.equal(isChartSchema(chartSchema.describe("the Chart to run")), true);
+  assert.equal(isChartSchema(z.string()), false);
   assert.equal(isChartSchema(z.object({})), false);
   const door = z.object({ endpoint: z.string(), chart: chartSchema });
   assert.equal(isChartSchema(door.shape.chart), true);
   const json = z.toJSONSchema(door) as unknown as { properties: { chart: unknown } };
-  assert.ok(json.properties.chart);
+  assert.deepEqual(json.properties.chart, { type: "string", description: CHART_BRIEFING });
+});
+
+test("a Chart field takes each string: every Chart reaches the door", () => {
+  for (const schema of [chartSchema, chartSchemaFor(decl)]) {
+    assert.equal(schema.safeParse("").success, true);
+    assert.equal(schema.safeParse("this is { not TOML").success, true);
+    assert.equal(schema.safeParse(fixture).success, true);
+    assert.equal(schema.safeParse(base()).success, false, "an object is no Chart field's value");
+  }
 });
 
 test("the narrowed schema carries the Open body's names as enums", () => {
@@ -1189,90 +1318,67 @@ test("the narrowed schema carries the Open body's names as enums", () => {
   assert.match(text, /"workspace":\{"type":"string","enum":\["none","write"\]\}/);
   // The free arm for a minted Agent stays, described.
   assert.match(invoke, /A minted Agent/);
+  // A body that mints nothing: `src` is the lent names alone.
+  const lentOnly = narrowedChartSchema({ ...decl, allows: { models: [], workspace: [] } }) as {
+    $defs: { "jr2.ChartInvoke": { properties: { src: Record<string, unknown> } } };
+  };
+  assert.deepEqual(lentOnly.$defs["jr2.ChartInvoke"].properties.src.enum, ["coder", "tests", "sub", "gate"]);
 });
 
-test("chartSchemaFor: the narrowed grammar as zod is a Chart field, and a pick's tool parameters carry its enums", () => {
+test("chartSchemaFor: one Chart field per declaration, a string whose description is that body's briefing", () => {
   const narrowed = chartSchemaFor(decl);
   assert.equal(chartSchemaFor(decl), narrowed, "one schema per declaration");
   assert.equal(isChartSchema(narrowed), true);
   assert.equal(isChartSchema(z.object({ chart: narrowed.optional() }).shape.chart), true);
-  const params = JSON.stringify(z.toJSONSchema(z.object({ chart: narrowed }), { unrepresentable: "any" }));
-  assert.match(params, /"enum":\["underLimit"\]/);
-  assert.match(params, /"enum":\["stub\/model"\]/);
-  // At generation time an unknown guard or model fails the grammar, before the door.
-  const chart = fixture as ChartText;
-  assert.equal(narrowed.safeParse(chart).success, true);
-  const badGuard = { ...chart, states: { a: { always: { target: "a", guard: "nope" } } }, initial: "a" };
-  assert.equal(narrowed.safeParse(badGuard).success, false);
-  assert.equal(chartSchema.safeParse(badGuard).success, true, "the un-narrowed grammar leaves names to the door");
+  // A pick's tool parameter is a string described by the briefing.
+  const params = z.toJSONSchema(z.object({ chart: narrowed })) as unknown as { properties: { chart: unknown } };
+  assert.deepEqual(params.properties.chart, { type: "string", description: chartBriefingOf(narrowed) });
 });
 
-test("the Chart briefing is the grammar's root description, per body: no model allowed means no `agents` (ADR-0070)", () => {
-  // The un-narrowed grammar carries the generic text; a narrowed one names the lent Agents.
+test("the Chart briefing describes each Chart field and is the narrowed grammar's root, per body: no model allowed means no `[agents]` (ADR-0070)", () => {
+  // The un-narrowed field carries the generic text; a narrowed one names the lent Agents.
   assert.equal(chartBriefingOf(chartSchema), CHART_BRIEFING);
-  assert.match(CHART_BRIEFING, /`src` is a lent Agent's name or a key of `agents`/);
+  assert.match(CHART_BRIEFING, /`src` is a lent Agent's name or the `<slot>` of an `\[agents\.<slot>\]` table/);
   // In a Chart the `agent.fault` route is optional (ADR-0070), so the briefing does not teach it.
   assert.doesNotMatch(CHART_BRIEFING, /agent\.fault/);
   assert.equal(
-    (z.toJSONSchema(chartSchema, { unrepresentable: "any" }) as { description?: string }).description,
-    CHART_BRIEFING,
+    (narrowedChartSchema(decl) as { description?: string }).description,
+    chartBriefingOf(chartSchemaFor(decl)),
   );
-  assert.match(chartBriefingOf(chartSchemaFor(decl))!, /a lent Agent's name \(`coder`\) or a key of `agents`/);
+  assert.match(
+    chartBriefingOf(chartSchemaFor(decl))!,
+    /a lent Agent's name \(`coder`\) or the `<slot>` of an `\[agents\.<slot>\]` table/,
+  );
   assert.equal(chartBriefingOf(z.object({})), undefined);
 
-  // A body that allows no model mints nothing: its grammar has no `agents`, its briefing says so,
-  // and a Chart that brings one reads why, where a strict object would say "unrecognized key".
-  const mintless = chartSchemaFor({ ...decl, allows: { models: [], workspace: [] } });
-  const json = z.toJSONSchema(mintless, { unrepresentable: "any" }) as {
-    description?: string;
-    properties: Record<string, unknown>;
-  };
+  // A body that allows no model mints nothing: its grammar has no `agents`, and its briefing says so.
+  const mintless = { ...decl, allows: { models: [], workspace: [] } };
+  const json = narrowedChartSchema(mintless) as { description?: string; properties: Record<string, unknown> };
   assert.equal("agents" in json.properties, false);
   assert.match(
     json.description!,
-    /`src` is a lent Agent's name \(`coder`\)\. This Chart mints no Agent of its own: there is no `agents`\./,
+    /`src` is a lent Agent's name \(`coder`\)\. This Chart mints no Agent of its own: there is no `\[agents\]`\./,
   );
   assert.doesNotMatch(json.description!, /and the Agents it mints/);
-  const minted = mintless.safeParse({ ...(fixture as ChartText), agents: { x: { model: "m", instructions: "i" } } });
-  assert.equal(minted.success, false);
-  assert.ok(
-    minted.error!.issues.some(
-      (i) =>
-        i.code === "unrecognized_keys" &&
-        i.keys.join() === "agents" &&
-        i.message ===
-          "this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: coder",
-    ),
-    JSON.stringify(minted.error!.issues),
-  );
-  const { agents: _minted, ...lentOnly } = fixture as ChartText & { agents?: unknown };
-  assert.equal(mintless.safeParse(lentOnly).success, true, "the grammar; the door judges the names");
+  assert.equal(chartBriefingOf(chartSchemaFor(mintless)), json.description);
 });
 
-test("a narrowed grammar shows one Agent state and its pick as `examples`, with the first lent Agent's name; it admits (ADR-0070)", () => {
-  type Json = { $defs: Record<string, { examples?: unknown[] }>; properties: Record<string, { examples?: unknown[] }> };
-  const json = (schema: z.ZodType<ChartText>) => z.toJSONSchema(schema, { unrepresentable: "any" }) as unknown as Json;
-  const narrowed = json(chartSchemaFor(decl));
-  const [state] = narrowed.$defs["jr2.ChartState"]!.examples as [
-    { invoke: { src: string }; on: Record<string, unknown> },
-  ];
-  assert.equal(state.invoke.src, "coder");
-  // The pick only: in a Chart the `agent.fault` route is optional (ADR-0070).
-  assert.deepEqual(Object.keys(state.on), ["finished"]);
-  const [events] = narrowed.properties.events!.examples as [Record<string, unknown>];
-  assert.deepEqual(Object.keys(events), ["finished"]);
-  // The fragment is a runnable Chart once given its next state: the door admits it as shown.
-  assert.deepEqual(
-    report({ initial: "step", events, states: { step: state, next: { type: "final" } }, output: "{{context.result}}" }),
-    [],
+test("5. `agents` under a body that allows no model is one line of the door, which names the lent Agents (ADR-0070)", () => {
+  const mintless = { ...decl, allows: { models: [], workspace: [] } };
+  const data = { ...(parse(fixture) as Record<string, unknown>) };
+  refusedOnce(
+    data,
+    /^agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: coder$/,
+    { inputKeys: ["task", "endpoint"] },
+    mintless,
   );
-  // No lent Agent, no real name to show; the un-narrowed grammar shows nothing either.
-  assert.equal(
-    json(chartSchemaFor({ ...decl, lends: { guards: ["underLimit"] } })).$defs["jr2.ChartState"]!.examples,
+  // An empty `[agents]` table is the same line: the key itself is the fault.
+  refusedOnce(
+    { ...base(), agents: {} },
+    /^agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: none$/,
     undefined,
+    { ...mintless, lends: { gate: true } },
   );
-  assert.equal(json(chartSchema).$defs["jr2.ChartState"]!.examples, undefined);
-  assert.equal(json(chartSchema).properties.events!.examples, undefined);
 });
 
 /** A body that lends one Agent and allows no model: the `chart-refusal` claim's body. */
@@ -1304,6 +1410,8 @@ test("a narrowed grammar's JSON Schema leaves out each field and arm that its bo
     (narrowed.$defs["jr2.ChartInvoke"]!.properties![p] as { description: string }).description;
   assert.equal(invokeText("src"), "A lent Agent by its name.");
   assert.equal(invokeText("input"), "An Agent takes `{ prompt }`.");
+  // No worked example: the briefing's patterns carry the shape.
+  assert.doesNotMatch(text, /"examples"/);
 
   // A body that lends each kind keeps each arm and field.
   const full = narrowedChartSchema(decl) as unknown as JsonSchema;
@@ -1313,7 +1421,7 @@ test("a narrowed grammar's JSON Schema leaves out each field and arm that its bo
   assert.ok("agents" in full.properties);
 });
 
-test("a JSON value in the grammar is `{}` in its JSON Schema, and zod still refuses what is not JSON (ADR-0070)", () => {
+test("a JSON value in the grammar is `{}` in its JSON Schema, and the door still refuses what is not JSON (ADR-0070)", () => {
   const narrowed = narrowedChartSchema(agentOnly) as unknown as JsonSchema & { $defs: Record<string, unknown> };
   // No recursive union of the six JSON types: no `$defs` entry of zod's own, and no self-reference.
   assert.deepEqual(Object.keys(narrowed.$defs).sort(), [
@@ -1327,54 +1435,27 @@ test("a JSON value in the grammar is `{}` in its JSON Schema, and zod still refu
   assert.deepEqual(Object.keys(input), ["description"], "any JSON value, with its description");
   const output = narrowed.properties.output as Record<string, unknown>;
   assert.deepEqual(Object.keys(output), ["description"]);
-  // The grammar's own check is unchanged: a value that is not JSON is refused.
-  const base = { initial: "a", states: { a: { type: "final" } } };
-  assert.equal(chartSchemaFor(agentOnly).safeParse({ ...base, output: { n: Number.NaN } }).success, false);
-  assert.equal(chartSchema.safeParse({ ...base, output: () => 1 }).success, false);
-  assert.equal(chartSchema.safeParse({ ...base, context: { at: new Date(0) } }).success, false);
-  assert.equal(
-    chartSchema.safeParse({ ...base, states: { a: { type: "final", entry: [{ type: "set", path: "x" }] } } }).success,
-    false,
-    "a `set` has its `from`",
+  // The door's check: a `set` has its `from`; a list of mixed values is JSON.
+  refusedOnce(
+    { ...base(), states: { a: { type: "final", entry: [{ type: "set", path: "x" }] } } },
+    /^states\.a\.entry/,
   );
-  assert.equal(chartSchema.safeParse({ ...base, output: { n: [1, "two", null, { ok: true }] } }).success, true);
+  admits({ ...base(), output: { n: [1, "two", { ok: true }] } });
 });
 
-test("a narrowed grammar passes a state `output` and an `onDone` on to the door, and its root says the `agents` line (ADR-0070)", () => {
-  const narrowed = narrowedChartSchema(agentOnly) as unknown as JsonSchema & {
+test("each object of the narrowed grammar is closed, as in the broad one; the door says its own line for a state `output` and an Agent's `onDone` (ADR-0070)", () => {
+  type Closed = JsonSchema & {
     additionalProperties?: unknown;
     $defs: Record<string, { additionalProperties?: unknown; properties?: Record<string, unknown> }>;
   };
-  // The tool's JSON Schema shows none of these keys and does not close the objects that pass
-  // them, so a pick's argument check lets them reach the grammar and the door.
-  assert.equal("additionalProperties" in narrowed, false, "`agents` under a body that mints none");
-  assert.equal("additionalProperties" in narrowed.$defs["jr2.ChartState"]!, false, "a state `output`");
-  assert.equal("additionalProperties" in narrowed.$defs["jr2.ChartInvoke"]!, false, "`onDone` with nothing to settle");
-  assert.equal("output" in narrowed.$defs["jr2.ChartState"]!.properties!, false);
-  // A body that mints and settles keeps its root and its invoke closed.
-  const full = narrowedChartSchema(decl) as typeof narrowed;
-  assert.equal(full.additionalProperties, false);
-  assert.equal(full.$defs["jr2.ChartInvoke"]!.additionalProperties, false);
-  // The broad grammar (a Chart file, `GET chart-schema`) stays closed: an editor marks each key
-  // that is not in it, a state `output` too.
-  const broad = z.toJSONSchema(chartSchema, { unrepresentable: "any" }) as typeof narrowed;
-  assert.equal(broad.additionalProperties, false);
-  assert.equal(broad.$defs["jr2.ChartState"]!.additionalProperties, false);
-  assert.equal(broad.$defs["jr2.ChartInvoke"]!.additionalProperties, false);
-  assert.equal("output" in broad.$defs["jr2.ChartState"]!.properties!, false);
+  for (const d of [agentOnly, decl]) {
+    const narrowed = narrowedChartSchema(d) as unknown as Closed;
+    assert.equal(narrowed.additionalProperties, false);
+    assert.equal(narrowed.$defs["jr2.ChartState"]!.additionalProperties, false);
+    assert.equal(narrowed.$defs["jr2.ChartInvoke"]!.additionalProperties, false);
+    assert.equal("output" in narrowed.$defs["jr2.ChartState"]!.properties!, false);
+  }
 
-  const lines = (chart: unknown) => {
-    const parsed = chartSchemaFor(agentOnly).safeParse(chart);
-    if (parsed.success) return [];
-    // A union (`invoke` is one invoke or a list) holds its arms' issues: the line is in the first.
-    const flat = (issues: readonly z.core.$ZodIssue[], base: PropertyKey[]): string[] =>
-      issues.flatMap((i) =>
-        i.code === "invalid_union"
-          ? flat(i.errors[0]!, [...base, ...i.path])
-          : [`${[...base, ...i.path].join(".")} ${i.message}`],
-      );
-    return flat(parsed.error.issues, []);
-  };
   const turn = { invoke: { src: "coder", input: { prompt: "p" } }, on: { finished: "done" } };
   const events = { finished: { input: { type: "object" } } };
   const lured = {
@@ -1386,7 +1467,6 @@ test("a narrowed grammar passes a state `output` and an `onDone` on to the door,
     },
   };
   // The grammar passes the two keys on, and the door says both lines in one report.
-  assert.deepEqual(lines(lured), []);
   const doorLines = report(lured, undefined, agentOnly, {
     actors: { coder: agentSlot },
     guards: {},
@@ -1401,33 +1481,9 @@ test("a narrowed grammar passes a state `output` and an `onDone` on to the door,
     doorLines.some((l) => l.startsWith("states.done.output: a state has no `output`")),
     doorLines.join("\n"),
   );
-  // A passed key is still checked as what it is.
-  assert.deepEqual(
-    lines({ ...lured, states: { ...lured.states, done: { type: "final", output: "{{context.a + 1}}" } } }),
-    [
-      'states.done.output "context.a + 1" is not a reference: identifiers or integers joined by ".", with no operator or call',
-    ],
-  );
-  // `agents` under a body that mints none: the root's line says why.
-  assert.deepEqual(lines({ ...lured, agents: { linter: { model: "m", instructions: "i" } } }), [
-    " this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: coder",
-  ]);
-  // Every other key on these objects passes the argument check too; the grammar refuses it.
-  assert.deepEqual(
-    lines({
-      ...lured,
-      foo: 1,
-      states: { work: { ...turn, onDone: "done", invoke: { ...turn.invoke, bar: 1 } }, done: { type: "final" } },
-    }),
-    [
-      "states.work.invoke this key is not in the Chart grammar here",
-      "states.work this key is not in the Chart grammar here",
-      " this key is not in the Chart grammar here",
-    ],
-  );
 });
 
-test("a narrowed grammar and the door agree on an `onDone` where nothing settles: a Gate's and a `fail`'s are admitted (ADR-0070)", () => {
+test("a Gate's and a `fail`'s `onDone` are admitted where nothing settles (ADR-0070)", () => {
   const gated: OpenBodyDeclaration = {
     ...decl,
     lends: { agents: ["coder"], gate: true, fail: true },
@@ -1442,7 +1498,6 @@ test("a narrowed grammar and the door agree on an `onDone` where nothing settles
       states: { a: { invoke, on: { ok: "b" } }, b: { type: "final" } },
       events: { ok: { input: { type: "object" }, audience: "external" } },
     };
-    assert.equal(chartSchemaFor(gated).safeParse(chart).success, true, invoke.src);
     assert.deepEqual(
       report(chart, undefined, gated, { actors: { coder: agentSlot }, guards: {}, actions: {}, delays: {} }),
       [],
@@ -1451,33 +1506,165 @@ test("a narrowed grammar and the door agree on an `onDone` where nothing settles
   }
 });
 
-test("the Chart briefing is one rule a line, and states the mechanics the door refuses most (ADR-0070)", () => {
+test("the Chart briefing is one rule a line, and states the TOML patterns and the mechanics the door refuses most (ADR-0070)", () => {
   for (const text of [CHART_BRIEFING, chartBriefingOf(chartSchemaFor(agentOnly))!]) {
     const [head, ...rules] = text.split("\n");
-    assert.match(head!, /^A Chart is a workflow written as data: /);
+    assert.match(head!, /^A Chart is a workflow written in TOML: /);
     assert.ok(rules.length >= 9, text);
     for (const rule of rules) assert.match(rule, /^- \S/);
-    assert.match(text, /\n- Give the Chart as a JSON object, never as a string of JSON text\.\n/);
+    assert.match(text, /\n- Give the Chart as a TOML document \(a string\)\./);
+    assert.match(text, /Set top-level `initial = "<state>"` before any `\[table\]` header\./);
     assert.match(text, /An Agent's invoke never settles: its `onDone` never fires\./);
     assert.match(text, /Put each field of a pick that the Chart reads in that event's `required`/);
-    assert.match(text, /A `path` has no `context\.` prefix\./);
-    assert.match(text, /Its `output` is at the root of the Chart, beside `states`.*A state has no `output`\./);
-    // Each rule of the paragraph it replaced stays.
-    assert.match(
-      text,
-      /handle it|Handle each pick in the `on` of the invoking state or of a state above it, with a `target`/,
-    );
+    assert.match(text, /\(no `context\.` prefix\)/);
+    assert.match(text, /Its `\[output\]` table is at the root of the Chart \(never on a state\)/);
+    assert.match(text, /Handle each pick under `\[states\.<state>\.on\.<event>\]` with `target = "<next>"`/);
     assert.match(text, /a field not in `required` may be absent/);
-    assert.match(text, /`\{\{event\.<field>\}\}` on a transition for the pick it handles/);
+    assert.match(text, /`"\{\{event\.<field>\}\}"` on a transition for the pick it handles/);
     assert.match(text, /A cycle between states needs a guard on one of its edges\./);
+    // No whole Chart and no example: the briefing shows one table header or one key in a rule.
+    assert.doesNotMatch(text, /\n\[/);
   }
+  // The cut rule says the TOML form of its two edges.
+  assert.match(CHART_BRIEFING, /two `\[\[states\.<state>\.invoke\.onDone\]\]` entries: `guard = "jr2\.ready"`/);
+});
+
+/** A Chart built only from the patterns the briefing states: each line is a header or a key that
+ * a rule shows, filled with names of this test's own. */
+const fromBriefing = (agentLine: string[]): string =>
+  [
+    'initial = "work"',
+    "",
+    ...agentLine,
+    "",
+    "[events.finished.input]",
+    'type = "object"',
+    'required = ["summary"]',
+    "",
+    "[events.finished.input.properties.summary]",
+    'type = "string"',
+    "",
+    "[states.work.on.finished]",
+    'target = "done"',
+    "",
+    "[[states.work.on.finished.actions]]",
+    'type = "set"',
+    'path = "summary"',
+    'from = "{{event.summary}}"',
+    "",
+    "[states.done]",
+    'type = "final"',
+    "",
+    "[output]",
+    'summary = "{{context.summary}}"',
+    "",
+  ].join("\n");
+
+test("the briefing is true: a Chart made only from its patterns admits, for a body that lends one Agent (ADR-0070)", () => {
+  const briefing = chartBriefingOf(chartSchemaFor(agentOnly))!;
+  for (const pattern of [
+    'initial = "<state>"',
+    "[states.<state>.invoke]",
+    'src = "<name>"',
+    "[states.<state>.invoke.input]",
+    'prompt = \\"...\\"',
+    "[events.<event>.input]",
+    'type = "object"',
+    'required = ["<field>"]',
+    "[events.<event>.input.properties.<field>]",
+    'type = "string"',
+    "[states.<state>.on.<event>]",
+    'target = "<next>"',
+    "[[states.<state>.on.<event>.actions]]",
+    'type = "set"',
+    'path = "<path>"',
+    'from = "{{event.<field>}}"',
+    "[states.<final>]",
+    'type = "final"',
+    "[output]",
+    '"{{context.<path>}}"',
+  ]) {
+    assert.ok(briefing.includes(pattern.replace('\\"...\\"', '"..."')), pattern);
+  }
+  const text = fromBriefing([
+    "[states.work.invoke]",
+    'src = "coder"',
+    "",
+    "[states.work.invoke.input]",
+    'prompt = "Write the summary of {{input.task}}."',
+  ]);
+  assert.deepEqual(
+    report(text, { inputKeys: ["task"] }, agentOnly, {
+      actors: { coder: agentSlot },
+      guards: {},
+      actions: {},
+      delays: {},
+    }),
+    [],
+  );
+});
+
+test("the briefing is true: a Chart made only from its patterns admits, for a body that lends a cut Effect (ADR-0070)", () => {
+  const cutDecl: OpenBodyDeclaration = {
+    ...decl,
+    lends: { agents: ["coder"], effects: ["cut"] },
+    allows: { models: [], workspace: [] },
+  };
+  const cutLent: LentParts = {
+    actors: { coder: agentSlot, cut: worktree({ expect: "new" }) as unknown as UnknownActorLogic },
+    guards: {},
+    actions: {},
+    delays: {},
+  };
+  const briefing = chartBriefingOf(chartSchemaFor(cutDecl))!;
+  for (const pattern of [
+    'path = "/work/<slot>/<name>"',
+    'branch = "<branch>"',
+    "[[states.<state>.invoke.onDone]]",
+    'guard = "jr2.ready"',
+    "`cwd`",
+  ]) {
+    assert.ok(briefing.includes(pattern), pattern);
+  }
+  const text = [
+    'initial = "cutting"',
+    "",
+    "[states.cutting.invoke]",
+    'src = "cut"',
+    "",
+    "[states.cutting.invoke.input]",
+    'path = "/work/app/summary"',
+    'branch = "summary"',
+    "",
+    "[[states.cutting.invoke.onDone]]",
+    'guard = "jr2.ready"',
+    'target = "work"',
+    "",
+    "[[states.cutting.invoke.onDone]]",
+    'target = "refused"',
+    "",
+    "[states.refused]",
+    'type = "final"',
+    "",
+    fromBriefing([
+      "[states.work.invoke]",
+      'src = "coder"',
+      "",
+      "[states.work.invoke.input]",
+      'prompt = "Write the summary."',
+      'cwd = "/work/app/summary"',
+    ])
+      .split("\n")
+      .slice(1)
+      .join("\n"),
+  ].join("\n");
+  assert.deepEqual(report(text, { repoSlots: ["app"] }, cutDecl, cutLent), []);
 });
 
 test("the grammar's JSON Schema ids are jr2's own, so an author's id beside it never collides", () => {
-  const withOwn = z.object({ chart: chartSchema, other: z.object({}).meta({ id: "ChartState" }) });
-  const json = z.toJSONSchema(withOwn, { unrepresentable: "any" }) as { $defs: Record<string, unknown> };
-  assert.ok(json.$defs["jr2.ChartState"]);
-  assert.ok(json.$defs.ChartState);
+  const ids = Object.keys((narrowedChartSchema(decl) as { $defs: Record<string, unknown> }).$defs);
+  assert.ok(ids.length > 0);
+  for (const id of ids) assert.ok(id.startsWith("jr2."), id);
 });
 
 // --- The declaration half of open-body.ts --------------------------------------------------------
@@ -1514,7 +1701,7 @@ test("openBody validates its declaration and carries it as its brand", () => {
 });
 
 test("3. the kit's Gate is lent whole (`lends.gate: true`): unlent, it is not a `src`, in the grammar or at the door", () => {
-  const gated: ChartText = {
+  const gated: ParsedChart = {
     events: { go: { input: { type: "object" }, audience: "external" } },
     initial: "wait",
     states: { wait: { invoke: { src: "gate" }, on: { go: "over" } }, over: { type: "final" } },
@@ -1524,19 +1711,18 @@ test("3. the kit's Gate is lent whole (`lends.gate: true`): unlent, it is not a 
   assert.deepEqual(report(gated, undefined, unlent), [
     'states.wait.invoke.src: "gate" is the kit\'s Gate, which waits for an outside answer (a human, a webhook), and this Open body does not lend it (`lends.gate: true` would); lent: coder (Agent); kit: none; minted: none',
   ]);
-  const srcs = (narrowed: z.ZodType<ChartText>) =>
-    JSON.stringify(z.toJSONSchema(narrowed, { unrepresentable: "any" })).includes('"gate"');
-  assert.equal(srcs(chartSchemaFor(decl)), true, "lent: in the src enum and the briefing");
-  assert.equal(srcs(chartSchemaFor(unlent)), false, "unlent: no `gate` anywhere in the grammar");
-  assert.match(chartBriefingOf(chartSchemaFor(decl))!, /`src: "gate"` is the kit's Gate/);
+  const srcs = (d: OpenBodyDeclaration) => JSON.stringify(narrowedChartSchema(d)).includes('"gate"');
+  assert.equal(srcs(decl), true, "lent: in the src enum");
+  assert.equal(srcs(unlent), false, "unlent: no `gate` anywhere in the grammar");
+  assert.match(chartBriefingOf(chartSchemaFor(decl))!, /`src = "gate"` is the kit's Gate/);
   assert.doesNotMatch(chartBriefingOf(chartSchemaFor(unlent))!, /Gate/);
 });
 
 // --- `fail` and `jr2.failure` (ADR-0073) --------------------------------------------------------
 
 /** A Chart that fails the run from `stop` with `input`, and catches nothing. */
-const failing = (input: unknown): ChartText =>
-  ({ initial: "stop", states: { stop: { invoke: { src: "fail", input } } } }) as ChartText;
+const failing = (input: unknown): ParsedChart =>
+  ({ initial: "stop", states: { stop: { invoke: { src: "fail", input } } } }) as ParsedChart;
 
 test("3. the Part that fails the run is lent whole (`lends.fail: true`): unlent, it is not a `src`, in the grammar or at the door", () => {
   const lending = { ...decl, lends: { ...decl.lends, fail: true } };
@@ -1559,7 +1745,7 @@ test("3. the Part that fails the run is lent whole (`lends.fail: true`): unlent,
   assert.doesNotMatch(srcText(narrowedChartSchema(decl)), /fail/);
   assert.match(
     chartBriefingOf(chartSchemaFor(lending))!,
-    /`src: "fail"` with `input: \{ reason \}` ends the run as a Failure/,
+    /`src = "fail"` with `reason` in `\[states\.<state>\.invoke\.input\]` ends the run as a Failure/,
   );
   assert.doesNotMatch(chartBriefingOf(chartSchemaFor(decl))!, /Failure/);
   assert.doesNotMatch(CHART_BRIEFING, /Failure/, "the un-narrowed briefing lends nothing");
@@ -1582,7 +1768,7 @@ test("8. `fail` takes { reason, detail? }: reason is a text that is not empty, o
 });
 
 test("3. `jr2.failure` is a guard every Chart has, with no params, and no Open body lends a part named `fail`", () => {
-  const caught = (guard: unknown): ChartText =>
+  const caught = (guard: unknown): ParsedChart =>
     ({
       initial: "try",
       states: {
@@ -1598,7 +1784,7 @@ test("3. `jr2.failure` is a guard every Chart has, with no params, and no Open b
         failed: { type: "final" },
         broken: { type: "final" },
       },
-    }) as ChartText;
+    }) as ParsedChart;
   const unlent = { ...decl, lends: { effects: ["tests"] } };
   assert.deepEqual(report(caught("jr2.failure"), undefined, unlent), [], "lent by nobody: every Chart has it");
   assert.deepEqual(report(caught({ type: "jr2.failure" }), undefined, unlent), []);
@@ -1627,7 +1813,7 @@ test("3. `jr2.failure` is a guard every Chart has, with no params, and no Open b
 });
 
 test("6. the door admits a Chart state that invokes an Agent with no agent.fault route: in a Chart it is optional (ADR-0070)", () => {
-  const work = (on: Record<string, unknown>, parentOn?: Record<string, unknown>): ChartText =>
+  const work = (on: Record<string, unknown>, parentOn?: Record<string, unknown>): ParsedChart =>
     ({
       events: DONE,
       initial: "outer",
@@ -1640,7 +1826,7 @@ test("6. the door admits a Chart state that invokes an Agent with no agent.fault
         b: { type: "final" },
       },
       id: "c",
-    }) as ChartText;
+    }) as ParsedChart;
   // No route: the door admits it (the trial compile does too: open-body.test.ts).
   admits(work({}));
   // A route is still a route, on the state, above it, or with actions only.
