@@ -717,9 +717,9 @@ type BodyAcceptsSlots<TBody extends AnyStateMachine, TSlots extends string> =
 export type SandboxOptions<TSlots extends string, TInput = unknown> = {
   /** The Sandbox Image: the image of the container where the Agent's Working tools and
    * `command` Effects run. A `file:` URL to a docker context that your module ships
-   * (`import.meta.resolve("./image")`), which `jr2 up` builds, or a registry ref. Its floor is
-   * glibc and git; jr2 adds its own runtime at `/opt/jr2`. Default: the Instance's
-   * `images/default`, then jr2's Harness image. */
+   * (`import.meta.resolve("./image")`), which `jr2 up` builds, or a registry ref. Its floor is a
+   * POSIX shell, git and a `HOME` that its user can write; jr2 adds its own runtime at `/opt/jr2`.
+   * Default: the Instance's `images/default`, then jr2's stock Sandbox Image. */
   image?: string;
   // A gid is a fact of the images, so it is static.
   /** The group id that owns the files in `/work`. Default: 2000. A non-negative integer. */

@@ -404,10 +404,10 @@ export const body = jr2Setup({
  *
  * `jr2 up` refuses a Workflow that leaves either part Open, and prints the `customize()` line
  * that binds it. You can also give `task` an `image`, a `user` or a Size (`resources`). Without an
- * image, it uses the Instance's `images/default`, or jr2's Harness image when there is none.
+ * image, it uses the Instance's `images/default`, or jr2's stock Sandbox Image when there is none.
  * Without a Size, it uses the Instance's `sandbox.resources`, or the kit's Size when it has none.
- * Inside another Machine, `task` needs `branch` in its input, or it refuses:
- * ``task: no `branch` on the door and no Instance ID to derive one from``.
+ * Inside another Machine, `task` needs `branch` in its input, or it fails with `fail()`, and the
+ * Failure's reason is ``task: no `branch` on the door and no Instance ID to derive one from``.
  *
  * @example
  * ```ts

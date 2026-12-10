@@ -70,8 +70,9 @@ A caller finds the open Gates of all the live runs that it can answer with
 [`GET /runs/:runId`](../reference/http-api.md#get-runs-runid). Each Gate gives its id, its events with their input
 schemas, `acceptsNow` and `meta` (see [`GateView`](../reference/http-api.md#type-gateview)). Then the caller sends one
 event, with its input. These callers use the same route,
-[`POST /runs/:runId/gates/:gate/events`](../reference/http-api.md#post-runs-runid-gates-gate-events), with the
-[Instance](../reference/glossary.md#instance) token:
+[`POST /runs/:runId/gates/:gate/events`](../reference/http-api.md#post-runs-runid-gates-gate-events), with a credential
+that has the `answer` scope for the Workflow of the run ([Scopes](callers-and-hooks.md#scopes)). The
+[Instance](../reference/glossary.md#instance) token has each scope:
 
 - **The [jr2 CLI](../reference/glossary.md#jr2-cli).** [`jr2 gates`](../reference/cli.md#gates) prints the open Gates of
   all the live runs that you can answer, the oldest first, each with the time when it opened.

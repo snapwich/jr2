@@ -250,7 +250,7 @@ export type AgentRunInput = {
   endpoint?: string;
   /**
    * The Sandbox to scope delivery to (ADR-0013), EXPLICIT — normally ambient (above). An
-   * explicit workspace-less run has none: no Sandbox token can claim its surface.
+   * explicit workspace-less run has none: no Harness's control credential can claim its surface.
    */
   sandbox?: string;
   prompt?: string;

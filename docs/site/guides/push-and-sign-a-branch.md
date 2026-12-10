@@ -210,7 +210,7 @@ Effector uploads their objects to the LFS server before it updates the branch:
    upload and no local copy.
 2. It reads each object that the server does not hold from the Agent's clone, else from the Repo cache. It checks each
    object against its oid.
-3. It uploads those objects with its own git-lfs.
+3. It uploads those objects with its own client of the batch API. No git-lfs program runs in a push.
 4. It asks the batch API again, in the same way. The server must hold each object that it uploaded. Only then does it
    push the branch.
 
@@ -222,8 +222,8 @@ The LFS server is the first of `lfs.pushurl`, `lfs.url`, `remote.origin.lfspushu
 server. The server is an `https://` or `http://` server, or an ssh server on the host of an ssh push URL.
 
 An ssh LFS server can speak the pure SSH protocol of Git LFS (`git-lfs-transfer`), or give an https server through
-`git-lfs-authenticate`. The Effector and its git-lfs try `git-lfs-transfer` first, as git-lfs does by default. When the
-server does not speak it, they use `git-lfs-authenticate`. Thus a server that speaks only one of the two takes the push.
+`git-lfs-authenticate`. The Effector tries `git-lfs-transfer` first, as git-lfs does by default. When the server does
+not speak it, the Effector uses `git-lfs-authenticate`. Thus a server that speaks only one of the two takes the push.
 
 The upload uses the push credential. The token goes only to the origin of the push URL: its scheme, its host and its
 port. A URL on a different origin in the batch answer, such as the object store of GitHub, gets only the batch answer's
@@ -311,42 +311,46 @@ A push settles `rejected`, with `stage` `upload`, for each of these. Its `reason
 is the path of the file and the start of its oid, as `<path> (oid <oid>)`. `<files>` names the first three files and
 ends `and <n> more` when there are more:
 
+- the commits hold more LFS objects than one push uploads:
+  `the commits to publish hold <n> LFS objects, more than the 10000 that one push uploads; push the commits in smaller parts`
+- the objects that the server does not hold are larger than one push reads from the Sandbox. `<max>` is 1073741824:
+  `the LFS object of <file> is <n> bytes, more than the <max> bytes that a push reads from the Sandbox (ADR-0080)`, or
+  `the LFS objects that the server lacks are more than the <max> bytes that a push reads from the Sandbox (ADR-0080), at <file>`
 - the server does not hold an object, and neither the Agent's clone nor the Repo cache holds it:
-  `the LFS object of <file> is in neither the Agent's repository nor the node cache, and the server lacks it, so it cannot be uploaded`
+  `the LFS object of <file> is not in the Agent's repository or the Instance's Repo cache, and the server lacks it, so it cannot be uploaded`
 - the bytes of an object do not agree with its pointer:
-  `the LFS object of <file> does not match its oid: <why>, and the server lacks it`
+  `the LFS object of <file> does not match its oid: <why>, and the server lacks it`, or, for the copy in the Repo cache,
+  `the LFS object of <file> in the Instance's Repo cache does not match its oid: <why>, and the server lacks it`
 - an object file that jr2 cannot read:
-  `the LFS object of <file> could not be read (<cause>), and the server lacks it, so it cannot be uploaded`
-- jr2 cannot copy an object for git-lfs: `the LFS object of <file> could not be staged: <error>`
+  `the LFS object of <file> could not be read (the Agent's file: <cause>), and the server lacks it, so it cannot be uploaded`
+- jr2 cannot copy an object into its scratch repository: `the LFS object of <file> could not be staged: <error>`
 - the batch answer leaves out an object:
   `the LFS object of <file> could not be uploaded: the server's batch answer left it out`
 - jr2 cannot ask the batch API which objects the server holds:
   `the LFS objects of <files> could not be uploaded: <why>`. `<why>` is one of the texts below.
-- the check after git-lfs exits cannot ask the batch API:
+- the check after the upload cannot ask the batch API:
   `the upload of the LFS objects of <files> could not be confirmed: <why>`. `<why>` is one of the texts below.
-- the server does not hold each object after git-lfs exits:
-  `the LFS server does not hold the objects of <files> after the upload[ (<error>)][; git-lfs: <line>]`. `<error>` is
+- the server does not hold each object after the upload:
+  `the LFS server does not hold the objects of <files> after the upload[ (<error>)]`. `<error>` is
   `the server answered <code>[ (<message>)]`, the server's error for the first of those objects.
-- jr2 cannot write the LFS settings of its scratch repository: `the LFS upload could not be configured`
 - the base of the Binding is not in the Repo cache:
   `the LFS server could not be read: the push could not fetch the Binding's base "<base>" from the Instance's Repo cache or from the remote`
 - jr2 cannot list the LFS pointers of the commits:
   `the LFS pointers of the commits to publish could not be listed: <why>`
 - `.lfsconfig` names a server that jr2 does not upload to:
   `.lfsconfig at the Binding's base names <key> "<url>": jr2 uploads LFS objects only to an https or http server, or to an ssh server on the host of an ssh push url`
-- git-lfs fails: `the LFS objects of <files> could not be uploaded[: <why>][; git-lfs: <line>]`. `<line>` is the last
-  line in which git-lfs tells of the failure. `<why>` is one of these:
-  - `the timeout passed`
-  - `this Effector holds no git-lfs at <program>`
-  - `the remote refused the credential`
-  - `the remote's TLS certificate is not trusted`
-  - `a url on another origin asked for a credential, and jr2 sends the push token only to the push url's origin (scheme, host, port)`
+- an upload request fails: `the LFS objects of <files> could not be uploaded: <why>`. `<why>` is one of the texts below,
+  or one of these:
+  - `the <method> to <url> did not finish: the timeout passed`
+  - `the <method> to <url> answered <status>[: <rule>][ (<message>)]`. `<rule>` is `the server refused the credential`,
+    or
+    `a url on another origin asked for a credential, and jr2 sends the push token only to the push url's origin (scheme, host, port)`.
 
 When jr2 cannot ask the batch API, `<why>` tells the cause:
 
 - The server refuses the batch request: `the LFS server answered the batch request <status>[: <rule>][ (<message>)]`.
   For example, the push credential cannot read LFS objects. A credential that can read and cannot write passes this
-  request, because the request asks only which objects the server holds. Then git-lfs fails. `<rule>` is
+  request, because the request asks only which objects the server holds. Then the upload fails. `<rule>` is
   `the server refused the credential` or, for an https push,
   `jr2 sends the push token only to the push url's origin (scheme, host, port), and the LFS server is on another origin`.
 - The batch request gets no answer: `the LFS server's batch request failed: <error>` or

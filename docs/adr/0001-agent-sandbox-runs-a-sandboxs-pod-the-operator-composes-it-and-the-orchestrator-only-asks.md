@@ -51,19 +51,20 @@ matches none.
 ## The operator composes the pair
 
 The **operator** is jr2's controller of Workspace objects and Command objects. It runs once for the cluster, and it runs
-jr2's code only. From one Workspace object it makes four objects, in three steps:
+jr2's code only. From one Workspace object it makes these objects, in three steps:
 
-1. the pair's NetworkPolicy and the Custodian's Service
-   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), so that no pod of the pair is on the network
-   before its policy;
-2. the Custodian pod: the Harness, the Effector and `proxy`, each with only the Secrets that the ConfigMap names for it
-   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md), ADR-0068), the Orchestrator's public
-   key, for the Harness and for the Effector each the value of its own guest listener, which the operator derives from
-   the Workspace object's random value (ADR-0084), and for the Harness the Sandbox's CPUs and Size, which it tells each
-   Agent ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md));
+1. the pair's three NetworkPolicies, one for the Sandbox, one for the pair's Command pods and one for the Custodian, and
+   the Custodian's Service ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), so that no pod of the
+   pair is on the network before its policy;
+2. the ConfigMap of `proxy`, then the Custodian pod: the Harness, the Effector and `proxy`, each with only the Secrets
+   that the ConfigMap names for it ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md),
+   ADR-0068), the Orchestrator's public key, for the Harness and for the Effector each the value of its own guest
+   listener, which the operator derives from the Workspace object's random value (ADR-0084), and for the Harness the
+   Sandbox's CPUs and Size, which it tells each Agent
+   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md));
 3. the `Sandbox` CR of agent-sandbox, after the Custodian pod is Ready and the operator has read the public keys of its
    Harness and Effector (ADR-0058) and the certificate of the Sandbox's CA (ADR-0059), because the template holds them.
-   So the Custodian, its Service and the policy serve before the Sandbox sends its first packet.
+   So the Custodian, its Service and the policies serve before the Sandbox sends its first packet.
 
 **The operator makes each pod of a pair one time.** When it makes the Custodian pod and the Sandbox CR, it records the
 UID of each in the status of the Workspace object. It never makes a second one for that object: a Custodian pod or a
@@ -79,8 +80,8 @@ The template of the Sandbox CR holds:
   `RuntimeDefault`) on each container that jr2 owns (ADR-0005), but the Docker daemon's container, which is privileged
   in the guest and states its own
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md));
-- the pod's place behind the Fence: the labels that the pair's NetworkPolicy selects, and the address of the Custodian's
-  Service as its only DNS server (`dnsPolicy: None`) (ADR-0084);
+- the pod's place behind the Fence: the labels that the Sandbox's NetworkPolicy selects, and the address of the
+  Custodian's Service as its only DNS server (`dnsPolicy: None`) (ADR-0084);
 - in the VM case, the RuntimeClass of that case (ADR-0085);
 - the Size as resources and the priority class `jr2-sandbox`
   ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), the placement from `sandbox.*`, and a
@@ -90,14 +91,15 @@ The template of the Sandbox CR holds:
   listener of the Custodian (ADR-0084), and the certificate of the Sandbox's CA (ADR-0059).
 
 The operator gives each object labels of its own, with a random id for the pair, and it copies no label and no
-annotation from the Workspace object. The Workspace object owns each of the four from its creation, so the garbage
-collector deletes them with it.
+annotation from the Workspace object. The Workspace object owns each of them from its creation, so the garbage collector
+deletes them with it.
 
 On the Sandbox CR the operator writes `service: false`, so agent-sandbox makes no Service: nothing on the cluster's
 network but its own Custodian reaches a Sandbox (ADR-0084). It writes `shutdownPolicy: Delete` and the Workspace
-object's `shutdownTime`. It writes each of these values explicitly, because agent-sandbox's defaults differ (it keeps a
-CR whose time has passed, and it keeps a Service that another controller owns under the CR's name and then reports an
-error).
+object's `shutdownTime`, `failedPodPolicy: Retain`, so that a failed pod stays and is never made again (ADR-0021), and
+`operatingMode: Running`. It writes each of these values explicitly, because agent-sandbox's defaults differ or can
+change (it keeps a CR whose time has passed, and it keeps a Service that another controller owns under the CR's name and
+then reports an error).
 
 agent-sandbox adds a label (`agents.x-k8s.io/sandbox-name-hash`), two annotations and its controller owner reference to
 the pod. It drops a template label or annotation under its own prefixes (`agents.x-k8s.io/`,
@@ -153,8 +155,8 @@ added to a live pod, so all that a Sandbox will run must be in the template when
 The Orchestrator writes `shutdownTime` on the Workspace object, and the operator copies it to the Sandbox CR.
 agent-sandbox deletes the CR at that time, because its `shutdownPolicy` is `Delete`. The operator deletes a Workspace
 object whose recorded Sandbox CR is gone and whose time has passed, and the garbage collector then deletes each object
-that the Workspace object owns: the Custodian pod, its Service and the pair's NetworkPolicy. This is the backstop, for a
-Sandbox whose Orchestrator is gone, behind the Orchestrator's own teardown
+that the Workspace object owns: the Custodian pod, its Service, the ConfigMap of `proxy` and the pair's NetworkPolicies.
+This is the backstop, for a Sandbox whose Orchestrator is gone, behind the Orchestrator's own teardown
 ([ADR-0012](0012-workspace-wrapper-machine.md)). That teardown and `jr2 workspace rm`
 ([ADR-0009](0009-cli-and-instance-interface.md)) delete the Workspace object itself, so both pods go at once.
 

@@ -100,7 +100,7 @@ test("the announce line names the runs the boot did not resume and the Assemblie
 
 test("JR2_SIGNING_KEY from env keeps the key out of the pod filesystem", async () => {
   // A dir with no `.jr2/secret`: with the env key supplied, none may be minted onto disk — the key
-  // must live in the Secret so Sandbox tokens survive a pod restart (ADR-0013/0019).
+  // must live in the Secret so the control credentials and placement keys survive a pod restart (ADR-0013/0019).
   const dir = await mkdtemp(join(tmpdir(), "jr2-server-"));
   const inst = await serverMain({
     dir,

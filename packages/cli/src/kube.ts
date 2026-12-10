@@ -240,6 +240,9 @@ export type PodEnd = {
   stuck?: string;
   output: string;
   reasons: string[];
+  /** For a pod that is stuck because a container crashes at its start: that container's last log line before its
+   * last exit, which says why (`proxy` names the config field that it refuses). */
+  crashed?: { container: string; line: string };
 };
 
 /** A container's status as the kubelet reports it: the part `podProgress` reads. */
@@ -420,12 +423,28 @@ export async function waitPodEnd(
     await ports.sleep(1000);
     output = await ports.logs(opts.container, { tailLines: -1 });
   }
+  // A container that crashes at its start says why in its last line before it exits: the log of its last run.
+  const crashing = /^([^:\s]+): CrashLoopBackOff\b/.exec(seen.stuck ?? "")?.[1];
+  let crashed: PodEnd["crashed"];
+  if (crashing !== undefined) {
+    const line = await ports.logs(crashing, { tailLines: 5, previous: true }).then(
+      (log) =>
+        log
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .pop() ?? "",
+      () => "",
+    );
+    if (line) crashed = { container: crashing, line };
+  }
   return {
     phase: end,
     started: runBy !== undefined,
     ...(seen.stuck ? { stuck: seen.stuck } : {}),
     output,
     reasons: seen.reasons,
+    ...(crashed ? { crashed } : {}),
   };
 }
 
@@ -1225,10 +1244,10 @@ function execStdinOut(cmd: string[], stdin: string): Promise<string> {
 
 /**
  * The pod ADR-0060's check dry-runs: one that states pod-level resources (KEP-2837). A server
- * whose PodLevelResources gate is off drops `spec.resources` at admission without a word, and
- * every Sandbox then runs Burstable — a User Container with no split unbounded, against "jr2
- * reserves the whole Size". On by default from 1.34, above KUBE_FLOOR, so a server from 1.30 to 1.33,
- * or one whose owner turned it off, trips this. Shaped for the `restricted` Pod Security level, so a namespace that enforces
+ * whose PodLevelResources gate is off drops `spec.resources` at admission without a word, and a
+ * Sandbox pod whose User Container or Docker daemon has no split then runs Burstable — that
+ * container unbounded, against "jr2 reserves the whole Size". On by default from 1.34, above
+ * KUBE_FLOOR, so a server from 1.30 to 1.33, or one whose owner turned it off, trips this. Shaped for the `restricted` Pod Security level, so a namespace that enforces
  * it does not refuse the probe for another reason. Never scheduled, never pulled.
  */
 export function podResourcesProbe(namespace: string): object {

@@ -143,7 +143,7 @@ kubectl -n <namespace> create secret generic <name> --from-file=identity=<privat
 ```
 
 With `known_hosts`, the Repo cache accepts only the host keys in that file. With no `known_hosts`, it accepts the host
-key on the first connection, and keeps it while the Repo cache runs.
+key on the first connection, and keeps it on its volume, also after a restart.
 
 ## Narrow the match
 

@@ -27,14 +27,14 @@ below explains one field. Set only the fields that your cluster needs.
 
 `jr2 up` checks the cluster before it applies the Instance. The cluster must have these properties:
 
-- Kubernetes 1.30 or later, where ValidatingAdmissionPolicy is stable. A Workspace and the
-  [Instance Custodian](../reference/glossary.md#instance-custodian) need Kubernetes 1.33 or later, where the ServiceCIDR
-  object gives the Service range of the cluster.
-- Pod-level resources. A [Workspace](../reference/glossary.md#workspace) reserves its whole
-  [Size](../reference/glossary.md#size) as one pod-level limit. The `PodLevelResources` feature gate must be on in the
-  API server and in the kubelets.
-- A container runtime that mounts image volumes, such as containerd 2.1 or later, or CRI-O 1.31 or later. `jr2 up` does
-  not check the runtime. With an older runtime, the first Sandbox fails, and its pod events give the cause.
+- Kubernetes 1.30 or later. An Instance with a Workspace, or with an
+  [Instance Custodian](../reference/glossary.md#instance-custodian), needs Kubernetes 1.33 or later. There the
+  ServiceCIDR object states the Service range of the cluster, and the dial guard of each Custodian refuses that range.
+- Pod-level resources, for a [Workspace](../reference/glossary.md#workspace) whose User Container or Docker daemon has
+  no split of its [Size](../reference/glossary.md#size). That container shares the Size with the `sandbox` container,
+  and the Sandbox pod states the whole Size as one pod-level limit. The `PodLevelResources` feature gate must be on in
+  the API server and in the kubelets. It is on by default from Kubernetes 1.34. A Workspace that gives each such
+  container a split of `memory` and `cpu`, or that has no such container, does not need it.
 - KVM on the nodes, so that each Sandbox runs on a kernel of its own: metal nodes, or nodes with nested virtualization.
   [`jr2 cluster init`](../reference/cli.md#cluster-init) installs Kata on each node that has KVM, after it asks;
   `jr2 up` installs no Kata. See [Kata on the Sandbox nodes](#kata-on-the-sandbox-nodes). With no KVM on any Sandbox
@@ -45,20 +45,21 @@ below explains one field. Set only the fields that your cluster needs.
 - No node credential that a pod can get. At a cloud metadata address, the metadata service of a node can give the node's
   cloud credential to a pod. A Sandbox cannot dial such an address. A Sandbox reaches only its
   [Custodian](../reference/glossary.md#custodian). For Workspace code, the Custodian connects only to a name that is an
-  entry of the [Egress list](../reference/glossary.md#egress-list), never to an address. Its dial guard refuses a
-  permitted name that resolves to a link-local address. The guard does not refuse Alibaba Cloud's `100.100.100.200`,
-  because it is not link-local. The egress of a Custodian, of the Repo cache and of the other pods of the Instance, such
-  as the [Orchestrator](../reference/glossary.md#orchestrator), is open on the network of the cluster. `jr2 up` does not
-  check these. Do these checks:
-  - Find the metadata address of your cloud provider. When the dial guard does not refuse it, put no name that resolves
-    to it on an Egress list.
+  entry of the [Egress list](../reference/glossary.md#egress-list), never to an address. Its dial guard always refuses a
+  link-local address, such as `169.254.169.254`. It refuses a private address, such as Alibaba Cloud's
+  `100.100.100.200`, unless an entry names the host exactly. The egress of a Custodian, of the Repo cache and of the
+  other pods of the Instance, such as the [Orchestrator](../reference/glossary.md#orchestrator), is open on the network
+  of the cluster. `jr2 up` does not check these. Do these checks:
+  - Find the metadata address of your cloud provider. When it is not link-local, put no exact name that resolves to it
+    on an Egress list.
   - Give pods no node credential. On GKE, use Workload Identity. On AWS, use IMDSv2 with a hop limit of 1. Then a pod
     gets no node credential from the metadata service, also a pod that is not behind a Fence.
 - Your kubectl user can apply objects outside the namespace of the Instance. `jr2 up` applies the operator in the
-  `jr2-system` namespace, with its CustomResourceDefinition, ClusterRoles and ClusterRoleBindings. It also applies two
-  PriorityClasses, unless you name your own. When a [Machine](../reference/glossary.md#machine) has a Sandbox, it also
-  applies agent-sandbox and the admission policy `jr2-sandbox-created-once`, with its binding. See
-  [agent-sandbox](#agent-sandbox).
+  `jr2-system` namespace, with its CustomResourceDefinitions, ClusterRoles and ClusterRoleBindings, and the admission
+  policy `jr2-operator-boundary` with its binding. The policy keeps the writes of the operator in the namespaces of the
+  Instances. It also applies two PriorityClasses, unless you name your own. When a
+  [Machine](../reference/glossary.md#machine) has a Sandbox, it also applies agent-sandbox and the admission policy
+  `jr2-sandbox-created-once`, with its binding. See [agent-sandbox](#agent-sandbox).
 
 All the Instances on a cluster share one operator. `jr2 up` does not downgrade it. See
 [Converge](../concepts/converge.md#kit-version-and-forward).
@@ -204,10 +205,10 @@ RuntimeClass and the other objects of the install stay, and a later `jr2 cluster
 
 ### agent-sandbox
 
-agent-sandbox is the lifecycle controller of each Sandbox: it makes the pod that the Orchestrator composes, and it
-deletes the Sandbox when its [Lease](../reference/glossary.md#lease) lapses. When a Machine of the Instance has a
-Sandbox and the cluster has no agent-sandbox, `jr2 up` installs the core release v1.0.12 from the manifest that the CLI
-ships, after it asks. The release is the namespace `agent-sandbox-system` with the controller, the ClusterRole and the
+agent-sandbox is the lifecycle controller of each Sandbox: it makes the pod that the operator composes, and it deletes
+the Sandbox when its [Lease](../reference/glossary.md#lease) lapses. When a Machine of the Instance has a Sandbox and
+the cluster has no agent-sandbox, `jr2 up` installs the core release v1.0.12 from the manifest that the CLI ships, after
+it asks. The release is the namespace `agent-sandbox-system` with the controller, the ClusterRole and the
 ClusterRoleBinding `agent-sandbox-controller`, and the CustomResourceDefinition `sandboxes.agents.x-k8s.io`. The list of
 the question says that the controller can make pods in each namespace of the cluster. jr2 installs none of the
 extensions of agent-sandbox.
@@ -215,9 +216,9 @@ extensions of agent-sandbox.
 When the cluster has an agent-sandbox of another owner, `jr2 up` uses it as it is, and never changes it. It is another
 owner's when its CustomResourceDefinition has no annotation `jr2.dev/agent-sandbox`. `jr2 up` refuses it when it does
 not serve `agents.x-k8s.io/v1beta1` with each field of the spec that jr2 writes on a Sandbox. These fields are
-`podTemplate`, `service`, `shutdownPolicy` and `shutdownTime`. `jr2 up` cannot read the version of the controller of
-another owner. At each converge, it prints that jr2 needs v1.0.12 or later. An older controller can ignore a field that
-jr2 writes:
+`podTemplate`, `service`, `shutdownPolicy`, `shutdownTime`, `failedPodPolicy` and `operatingMode`. `jr2 up` cannot read
+the version of the controller of another owner. At each converge, it prints that jr2 needs v1.0.12 or later. An older
+controller can ignore a field that jr2 writes:
 
 - It can make a Service for a Sandbox. Nothing on the network of the cluster reaches the address of a Sandbox, so the
   Service reaches nothing.
@@ -238,15 +239,16 @@ A Workspace with [Docker access](../reference/glossary.md#docker-access) has a p
 Sandbox pod. It is privileged in the VM of the Sandbox, not on the node, so it needs a Sandbox node with Kata. Such an
 Instance needs these parts of the cluster:
 
-- The Pod Security level `privileged` in the namespace of the Instance. The init container of the Repo cache needs this
-  level too. Before it applies the Custodian, `jr2 up` makes a server-side dry run of a privileged pod on `kata-jr2` in
-  the namespace. When the cluster refuses it, `jr2 up` refuses to converge, and prints the label to set.
-- The ValidatingAdmissionPolicy `jr2-sandbox-privileged` and its binding. They refuse a pod with the label of a Sandbox
-  pod and a privileged container that does not name the RuntimeClass `kata-jr2`, in the namespace of each Instance. The
-  first `jr2 up` of an Instance with Docker access lists them in its question, as cluster-wide objects. `jr2 up` applies
-  them at each converge, and a second dry run must find that the policy denies such a pod. The user of your context
-  needs the right to create and change ValidatingAdmissionPolicies and their bindings, or the owner of the cluster runs
-  `jr2 up` once. `jr2 down --all` removes them.
+- The Pod Security level `privileged` in the namespace of the Instance. `jr2 up` sets it. Without Docker access, it sets
+  the level `restricted`. Before it applies the Custodian, `jr2 up` makes a server-side dry run of a privileged pod on
+  `kata-jr2` in the namespace. When something else refuses it, such as a policy of the owner of the cluster, `jr2 up`
+  refuses to converge, and tells you to ask the owner of the cluster.
+- The ValidatingAdmissionPolicy `jr2-sandbox-privileged` and its binding. In the namespace of each Instance, they refuse
+  each pod that does not meet `restricted`, but for the `dockerd` container of a Sandbox's pod on the RuntimeClass
+  `kata-jr2`. The first `jr2 up` of an Instance with Docker access lists them in its question, as cluster-wide objects.
+  `jr2 up` applies them at each converge, and a second dry run must find that the policy denies such a pod. The user of
+  your context needs the right to create and change ValidatingAdmissionPolicies and their bindings, or the owner of the
+  cluster runs `jr2 up` once. `jr2 down --all` removes them.
 
 When no Sandbox node has KVM, `jr2 up` refuses each Machine with Docker access.
 [Give a Workspace Docker access](give-a-workspace-docker-access.md#the-cluster) tells more.
@@ -255,8 +257,9 @@ When no Sandbox node has KVM, `jr2 up` refuses each Machine with Docker access.
 
 On kind, `jr2 up` loads each image that it builds into the nodes with `kind load`. A shared cluster is not kind, so
 `jr2 up` pushes each image to [`registry`](../reference/config.md#registry), and the nodes pull it from there. These are
-the [Sandbox Images](../reference/glossary.md#sandbox-image) that `jr2 up` builds: `images/default` and each `file:`
-URL. When no registered Machine makes a Sandbox, `jr2 up` builds no image, and the Instance needs no `registry`.
+the images that `jr2 up` builds: the [Sandbox Images](../reference/glossary.md#sandbox-image) (`images/default` and each
+`file:` URL of an `image`), and each `file:` URL of a `user` or an `effector`. When no registered Machine makes a
+Sandbox, `jr2 up` builds no image, and the Instance needs no `registry`.
 
 The example reads `registry` from `JR2_REGISTRY`. Put this line in `.env`:
 
@@ -356,8 +359,8 @@ again in the cluster, where your shell and `.env` are not available.
 ## Use the priority classes of the cluster
 
 `jr2 up` creates two PriorityClasses by default. `jr2-control` is for the Orchestrator, the operator, the Repo cache and
-the [Instance Custodian](../reference/glossary.md#instance-custodian). `jr2-sandbox` is for each Sandbox, its Custodian
-and its Command pods. An ordinary pod cannot preempt a Sandbox, and a Sandbox that waits for a node preempts no pod.
+the Instance Custodian. `jr2-sandbox` is for each Sandbox, its Custodian and its Command pods. An ordinary pod cannot
+preempt a Sandbox, and a Sandbox that waits for a node preempts no pod.
 
 When the cluster has its own priority scheme, set [`priorityClasses`](../reference/config.md#priorityclasses) to the
 names of its classes. `jr2 up` creates no class for a key that you set, and tells you which classes it uses:
@@ -460,8 +463,14 @@ These things also change in a shared cluster:
   ``error: context <context> is not a kind cluster and no `registry` is configured — set `registry` in jr2.config.ts (from env) so the image can be pushed (ADR-0019)``
 - `jr2 up` refuses a cluster earlier than Kubernetes 1.30:
   `refusing: <context> runs Kubernetes <kubernetes version>; jr2 needs Kubernetes 1.30 or newer, where ValidatingAdmissionPolicy is stable (ADR-0037, ADR-0085). Nothing was applied.`
-- `jr2 up` refuses a cluster that does not keep pod-level resources:
-  `refusing: <context> (Kubernetes <kubernetes version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
+- `jr2 up` refuses an Instance with a Workspace or a Menu-only Agent on a cluster earlier than Kubernetes 1.33:
+  `refusing: <context> runs Kubernetes <kubernetes version>; a Workspace or the Instance Custodian needs Kubernetes 1.33 or newer, where the ServiceCIDR object states the cluster's Service range, which the dial guards of each Custodian and of the Repo cache refuse (ADR-0084, ADR-0037). Run this Instance on a newer cluster, or with no workspace() and no Effect or Agent that the Instance Custodian serves. Nothing was applied.`
+- `jr2 up` refuses a Workspace whose User Container or Docker daemon has no split of the Size, on a cluster that does
+  not keep pod-level resources:
+  `refusing: <context> (Kubernetes <kubernetes version>) drops pod-level resources (the PodLevelResources feature gate is off), and these containers have no split of the Size, so only pod-level resources hold their Workspace's budget (ADR-0060): workflow "<workflow>": <containers>. State a split for each (its resources.limits.memory and resources.limits.cpu), or use a server that has the gate (on the API server and the kubelets; on by default from Kubernetes 1.34). The namespace was created; nothing else was applied.`
+  `<containers>` is `the User Container`, `the Docker daemon`, or `the User Container and the Docker daemon`. The text
+  has one `workflow "<workflow>": <containers>` part for each such Workspace, with `; ` between the parts. For a child
+  Machine, `(on the Machine composed as "<slot>")` comes after the name of the Workflow.
 - `jr2 up` refuses the namespace of the operator, because it holds the operator's own objects:
   `error: the namespace jr2-system is the operator's, and no Instance converges there — give the Instance another name, or pass -n <namespace>`
 - `jr2 up` refuses a namespace that a different Instance owns:
@@ -496,7 +505,7 @@ These things also change in a shared cluster:
 - [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): one command against the
   current context.
 - [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md):
-  agent-sandbox, and the pod that the Orchestrator composes.
+  agent-sandbox, and the pod that the operator composes.
 - [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): the Repo
   cache and the limit of its right on the status of a pod.
 - [ADR-0045](../reference/decisions/0045-the-platform-joins-the-image-address-and-the-cluster-chooses-it.md): the

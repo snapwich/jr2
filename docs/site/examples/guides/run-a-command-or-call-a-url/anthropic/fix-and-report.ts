@@ -81,7 +81,7 @@ const body = jr2Setup({
       },
       on: {
         finished: "reporting",
-        // A Turn of the coder failed with no pick. Without this route, the run stays in `coding`.
+        // A Turn of the coder failed with no pick. Each state that invokes an Agent has a route for it.
         "agent.fault": "failed",
       },
       initial: "ready",

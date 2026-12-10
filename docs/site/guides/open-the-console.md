@@ -48,8 +48,8 @@ directly. Replace `<workflow>` with its name, such as `ping`.
 
 ## Get the Instance token
 
-`jr2 up` makes the [Instance token](../concepts/secrets-and-trust.md#the-tokens) when it first converges the Instance,
-and keeps it after that. It is in the Kubernetes Secret `jr2-instance`:
+`jr2 up` makes the [Instance token](../concepts/secrets-and-trust.md#the-keys-and-the-tokens) when it first converges
+the Instance, and keeps it after that. It is in the Kubernetes Secret `jr2-instance`:
 
 ```sh
 kubectl -n <namespace> get secret jr2-instance -o jsonpath='{.data.JR2_INSTANCE_TOKEN}' | base64 -d
@@ -122,7 +122,8 @@ The login needs the Console on `https`, or on `localhost`, because the browser m
   login and a rotated token do this.
 - A login whose groups give no scope reads `live` and shows no control. The nav shows who you are, so that you can see
   why.
-- A [Sandbox](../reference/glossary.md#sandbox) token is not a Caller. It reads `invalid`.
+- The [control credential](../reference/glossary.md#control-credential) of a Harness is not the credential of a Caller.
+  It reads `invalid`.
 - The Console hides a control that the scopes do not open, so that you do not get a 403. The Orchestrator still checks
   each request.
 - The port forward stops when you stop its command, or when the Orchestrator pod restarts. Then run the command again.

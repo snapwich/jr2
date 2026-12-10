@@ -82,6 +82,11 @@ export const ORCHESTRATOR_ROLE_RULES = [
 /** The label whose value says what a pod of an Instance is (ADR-0001, ADR-0084): `custodian`, `sandbox`, `command` or
  * `repo-cache`. The operator writes it on each pod that it composes. */
 export const LABEL_ROLE = "jr2.dev/role";
+/** The label whose value is the random id of a pair (ADR-0001): the operator writes it on each object of a
+ * Workspace's pair, its Sandbox CR and its Custodian pod among them. */
+export const LABEL_PAIR = "jr2.dev/pair";
+/** The selector of each Custodian pod of a pair: the Instance Custodian has the role and no pair. */
+export const CUSTODIAN_POD_SELECTOR = `${LABEL_ROLE}=custodian,${LABEL_PAIR}`;
 
 /** The NetworkPolicy that denies all traffic of each pod that runs Workspace code: a Sandbox or a Command pod
  * (ADR-0084). */

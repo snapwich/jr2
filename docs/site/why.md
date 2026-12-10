@@ -26,16 +26,20 @@ the parts of jr2, from you to the world outside your cluster.
     - **Harness**: runs each Turn
       - **coder** (Agent): edits and commits
       - **reviewer** (Agent): its Menu: `approved` `changes`
-    - **Effector**: keys that only your Effects use, such as a git credential
-    - **Held secrets**: keys that the Agents can use but not read, such as the model key
-    - **Egress list**: the names that the Sandbox can reach
-  - ↓ Harness → Sandbox: runs each program of an Agent · ↑ Sandbox → Egress list: all traffic, through the Fence
-  - **Sandbox**: one pod for each Workspace
-    - **Worktree**: your code
-    - **shell**: the tools of your image
-- ↓ Held secrets → Outside · Egress list → Outside
+    - **Effector**: runs your Effects, with keys that only they use
+    - **proxy**: the one way out of the Sandbox: it permits the names of the Egress list, and puts in the Held secrets
+  - ↓ Harness → guest agent: each Working tool, and each stdio MCP server · ↑ Sandbox → proxy: all traffic of your
+    programs
+  - **Sandbox**: one pod for each Workspace, from your Sandbox Image: the programs that an Agent runs
+    - **Fence** (boundary): the Sandbox can send only to its Custodian
+    - **guest agent**: jr2's one program here, copied in at the start: it starts each program that the Harness asks for
+    - **stdio MCP server**: a program of your image that gives an Agent MCP tools
+    - **Worktree**: your branch, which your Machine cuts in /work
+- ↓ proxy → model provider: each model call, with its key · proxy → MCP servers: a remote MCP server, with its token ·
+  proxy → your APIs: only the Egress list · Effector → git host: your Effects
 - **Outside**: what the work uses
   - model provider
+  - MCP servers
   - your APIs
   - git host
 
@@ -115,26 +119,37 @@ runs after the work stops.
 
 The Sandbox band of the diagram is one pod. An Agent that works on a [Repo](reference/glossary.md#repo) works in a
 [Sandbox](reference/glossary.md#sandbox): a pod with its own filesystem, network and processes. There is one Sandbox for
-each Workspace, and the Agents of one Workspace share it. Each program of an Agent, such as a shell command or a test,
-runs in the Sandbox. An Agent that needs only its Menu has no Sandbox. Its Turns run on the
-[Instance Harness](reference/glossary.md#instance-harness).
+each Workspace, and the Agents of one Workspace share it. It runs your
+[Sandbox Image](reference/glossary.md#sandbox-image): the programs of the image, such as git and your tests, are what an
+Agent runs. Your Machine cuts each [Worktree](reference/glossary.md#worktree) in `/work`. An Agent that needs only its
+Menu has no Sandbox. Its Turns run on the [Instance Harness](reference/glossary.md#instance-harness).
 
 The Custodian band is one pod too, beside each Sandbox and outside it. The [Harness](reference/glossary.md#harness) in
-it runs each Turn: it talks to the model, and it runs each program of the Agent in the Sandbox. jr2 keeps no program and
-no key of its own in the Sandbox. Thus code in the Sandbox can be root there, and still get nothing of jr2's.
+it runs each Turn: it talks to the model through `proxy`, and it runs each program of the Agent in the Sandbox. jr2
+keeps no Harness and no key of its own in the Sandbox. Its one program there, the
+[guest agent](reference/glossary.md#guest-agent), which jr2 copies in at the start of the pod, starts the programs that
+the Harness asks for, and it holds no key. The line from the Harness to the guest agent shows this path. Thus code in
+the Sandbox can be root there, and still get nothing of jr2's.
 
-A Sandbox has one network, its [Fence](reference/glossary.md#fence). The Sandbox can send to its
-[Custodian](reference/glossary.md#custodian) and to nothing else. The Custodian carries a connection only to a name that
-the [Egress list](reference/glossary.md#egress-list) of the Workspace permits. It refuses all else, with a reason. The
-Sandbox cannot reach another Sandbox, a node or the cluster. Where a node has KVM, each Sandbox also runs on a kernel of
-its own, in a Kata Containers VM. Thus code in a Sandbox that finds a bug in a kernel gets that VM, not the node.
+The [MCP tools](reference/glossary.md#mcp-tools) of an Agent come from two kinds of server. A stdio MCP server is a
+program of the Sandbox Image, so the Harness starts it through the guest agent, as each other program. The Harness calls
+a remote MCP server through `proxy`, which puts in its token. The Sandbox is not on that path.
+
+A Sandbox has one network, its [Fence](reference/glossary.md#fence): the label on the edge of the Sandbox band, which
+the two lines from the Custodian go through. The Sandbox can send to its [Custodian](reference/glossary.md#custodian)
+and to nothing else. All traffic of its programs goes to `proxy`, which carries a connection only to a name that the
+[Egress list](reference/glossary.md#egress-list) of the Workspace permits. It refuses all else, with a reason. The
+Sandbox cannot reach another Sandbox, a node or the cluster.
+[Workspaces](concepts/workspaces.md#the-network-of-a-sandbox) shows each way out of a Sandbox. Where a node has KVM and
+jr2's Kata, each Sandbox also runs on a kernel of its own, in a Kata Containers VM. Thus code in a Sandbox that finds a
+bug in a kernel gets that VM, not the node.
 
 jr2 keeps each credential out of the Sandbox, where the code of the Agents runs:
 
-- The Custodian holds each [Held secret](reference/glossary.md#held-secret): a key that the Agents can use, but cannot
-  read. The Harness holds only a [Stand-in](reference/glossary.md#stand-in) for it. The Custodian puts the real key in
-  place of the Stand-in, in each request to the host of that key. A Stand-in has no value to a different host. The model
-  key is a Held secret. A token for an API that the Agents call can be one too.
+- `proxy` holds each [Held secret](reference/glossary.md#held-secret): a key that the Agents can use, but cannot read.
+  The Harness holds only a [Stand-in](reference/glossary.md#stand-in) for it. `proxy` puts the real key in place of the
+  Stand-in, in each request to the host of that key. A Stand-in has no value to a different host. The model key is a
+  Held secret. The token of a remote MCP server, or of an API that the Agents call, can be one too.
 - An [Effector](reference/glossary.md#effector) holds each [Effect secret](reference/glossary.md#effect-secret): a key
   that only an [Effect](reference/glossary.md#effect) of your Machine uses, such as a push or a call to an API. The
   Agents cannot use it. A command of your Machine that names an Effect secret runs in a pod of its own, which holds only
@@ -155,11 +170,11 @@ Read [Workspaces](concepts/workspaces.md) and [Secrets and trust](concepts/secre
 
 A workflow must not depend on one model or one provider. You can change the model of one Agent, and keep the Machine.
 
-In the diagram, the line from the Held secrets of the Custodian goes to a model provider outside your cluster. jr2 has
-one Harness, and it is jr2's own. An Agent is a model and its instructions. The model is a name such as
-`<provider>/<model>`. The provider is one from the model catalog of the Harness, or an endpoint that you run and set in
-[`harness.provider`](reference/config.md#harness-provider). The same Harness runs the Turns of each Agent, with each
-provider. A state can set the model of one Turn.
+In the diagram, a line goes from `proxy` to a model provider outside your cluster: `proxy` carries each model call of
+the Harness, with its key. jr2 has one Harness, and it is jr2's own. An Agent is a model and its instructions. The model
+is a name such as `<provider>/<model>`. The provider is one from the model catalog of the Harness, or an endpoint that
+you run and set in [`harness.provider`](reference/config.md#harness-provider). The same Harness runs the Turns of each
+Agent, with each provider. A state can set the model of one Turn.
 
 Read [Agents and Turns](concepts/agents-and-turns.md).
 
@@ -212,9 +227,8 @@ These steps follow one run of the example Machine in the diagram. You write a Ma
 1. **You start a run.** You run `jr2 run feature`, with the ticket as the input of the run. The Machine starts in its
    first state, `code`.
 2. **The coder works in a Sandbox.** The state `code` is in a Workspace, so jr2 makes a Sandbox for it. The Sandbox
-   holds a clone of your Repo, and the Machine cuts a [Worktree](reference/glossary.md#worktree) on the branch of the
-   run. The coder edits the files, runs the tests and commits. Then it picks `finish`, and the Machine moves to
-   `review`.
+   holds a clone of your Repo, and the Machine cuts a Worktree on the branch of the run. The coder edits the files, runs
+   the tests and commits. Then it picks `finish`, and the Machine moves to `review`.
 3. **The reviewer gets a Turn.** The state `review` gives the reviewer a prompt and its Menu: `approved` and `changes`.
    The reviewer reads the change in the same Sandbox.
 4. **The reviewer picks.** If it picks `approved`, the Machine moves to `approval`. If it picks `changes`, the Machine

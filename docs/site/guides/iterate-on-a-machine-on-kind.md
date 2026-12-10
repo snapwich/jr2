@@ -141,8 +141,9 @@ assembly: 3a3fa3c403f9 (kit v<version>), 1 live run holds it
 data plane: yes
 ```
 
-The Orchestrator removes the old Assembly when the last run that holds it ends. `data plane: yes` tells that the
-Orchestrator runs in a cluster, so it can make Sandboxes.
+The Orchestrator removes the old Assembly when the last run that holds it ends. After the Assembly lines, `jr2 status`
+gives what the cluster has: the [Isolation case](../reference/glossary.md#isolation-case), the operator, the
+[Instance Custodian](../reference/glossary.md#instance-custodian) and the Repo cache.
 
 A live run cannot continue when the Orchestrator cannot read its Assembly: the volume lost it, or it is for a different
 Kit version. Then the Orchestrator keeps the run with the status `drifted`, and `jr2 status <run id>` gives the reason.

@@ -164,7 +164,10 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): Fake {
       if (o.kind === "namespace") return (listing.namespaces ?? []).map((name) => ({ metadata: { name } })) as T[];
       if (o.kind === "configmap" && o.selector === "jr2.dev/converged") {
         const nss = o.namespace !== undefined ? [o.namespace] : (listing.namespaces ?? []);
-        return nss.flatMap((ns) => convergedMaps(ns)) as T[];
+        // A deleted ConfigMap is gone from each later list, as on the API server.
+        return nss
+          .flatMap((ns) => convergedMaps(ns))
+          .filter((m) => !kube.deleted.includes(`${m.metadata.namespace}/${m.metadata.name}`)) as T[];
       }
       if (o.kind === "configmap") {
         return Object.entries(listing.maps ?? {}).map(([namespace, map]) => ({
@@ -562,6 +565,45 @@ test("an image that a converged ConfigMap names is a live root: a held Assembly'
   });
   assert.equal(await gc([], mkIo(kube, build).io), 0);
   assert.deepEqual(build.removed, []);
+});
+
+test("--dry-run names the images that the real run after it sweeps: its roots leave out the converged ConfigMaps it would remove", async () => {
+  // The converged ConfigMap of an Assembly that nothing holds names the image `jr2-sandbox:old`; the real run removes
+  // the ConfigMap first, and its image sweep then takes that image. The dry run removes nothing, so it must read the
+  // roots as they are after the removal it names, or it reports fewer images than the real run takes.
+  const instances = (): Record<string, InstanceListing> => ({
+    a: {
+      serverNow: NOW,
+      held: ["111111111111"],
+      converged: [
+        { assembly: "111111111111", images: ["jr2-sandbox:held"] },
+        { assembly: "444444444444", images: ["jr2-sandbox:old"] },
+      ],
+    },
+  });
+  const images = () => ({
+    host: [
+      image({ id: "sha256:h", tags: ["jr2-sandbox:held"], bytes: 10 }),
+      image({ id: "sha256:o", tags: ["jr2-sandbox:old"], bytes: 1_800_000_000 }),
+    ],
+  });
+
+  const dryKube = mkKube({ namespaces: ["a"], instances: instances() });
+  const dryBuild = mkBuild(images());
+  const dry = mkIo(dryKube, dryBuild);
+  assert.equal(await gc(["--dry-run"], dry.io), 0);
+  assert.deepEqual(dryKube.deleted, [], "a dry run removes nothing");
+  assert.deepEqual(dryBuild.removed, []);
+  assert.match(dry.err(), /would remove 1 converged ConfigMap\(s\)/);
+  assert.match(dry.err(), /would sweep 1 image\(s\) \(1\.8 GB\)\n.*  jr2-sandbox:old/);
+
+  const realKube = mkKube({ namespaces: ["a"], instances: instances() });
+  const realBuild = mkBuild(images());
+  const real = mkIo(realKube, realBuild);
+  assert.equal(await gc([], real.io), 0);
+  assert.deepEqual(realKube.deleted, ["a/jr2-converged-444444444444"]);
+  assert.deepEqual(realBuild.removed, ["host jr2-sandbox:old"], "the image that the dry run named, and no other");
+  assert.match(real.err(), /swept 1 image\(s\) \(1\.8 GB\)/);
 });
 
 test("`jr2 gc` is a dispatched verb", async () => {

@@ -30,7 +30,7 @@ tells `jr2 up` where the nodes pull them from:
 - Docker with Buildx on your computer. `jr2 kit push` uses `docker buildx imagetools`.
 - A registry that you can push to, and that the nodes can pull from. Log in to it with `docker login`. In the commands
   on this page, `<registry>` is the registry and its path, such as `registry.example.com/jr2`.
-- Your computer can pull from `ghcr.io`, `docker.io`, `quay.io` and `registry.k8s.io`.
+- Your computer can pull from `ghcr.io`, `quay.io` and `registry.k8s.io`.
 
 ## Copy the images
 

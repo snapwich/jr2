@@ -13,6 +13,8 @@
 //   heldSecretsOf(...)   `jr2 up`'s normalization of the claimed entries: every refusal (R1–R13),
 //                        every warning, and the engine-neutral bindings that the converged facts
 //                        of each Custodian take their own from
+//   heldHostRefusal(...) the hosts of the claimed entries alone (R5, R7–R9), with no cluster: the
+//                        check that `jr2 up` and `jr2 check` run before anything is built or applied
 //
 // It runs HOST-SIDE, in `jr2 up`, because only there does the config carry values: in-cluster,
 // `process.env` has no `.env`, so a `value` reads `undefined` and a `hosts` entry built from `.env`
@@ -27,6 +29,7 @@ import {
   type HarnessEnvVar,
   type SandboxEnvVar,
 } from "./config.ts";
+import { isAddressLike } from "./egress.ts";
 import { MODEL_KEYS, MODEL_KEY_PROVIDERS, SIGNING_CREDENTIALS } from "./model-keys.ts";
 import type { PlacementRoute } from "./parts.ts";
 
@@ -376,46 +379,7 @@ export function heldSecretsOf(
   const env = harness.env ?? [];
 
   // R7 and R8 first: the catalog and the provider decide the effective hosts every default reads.
-  const catalogHosts = new Map<string, string>();
-  for (const [id, reach] of Object.entries(harness.catalog ?? {})) {
-    if (!MODEL_KEY_PROVIDERS.has(id)) {
-      throw new Error(
-        `harness.catalog.${id}: "${id}" is not a pi catalog provider jr2 knows a key for — the catalog ids are ` +
-          `${[...MODEL_KEY_PROVIDERS].sort().join(", ")} (ADR-0059)`,
-      );
-    }
-    if (harness.provider && harness.provider.id === id) {
-      throw new Error(
-        `harness.catalog.${id}: "${id}" is also harness.provider.id — a custom provider owns its own baseUrl; ` +
-          "rename the custom provider or drop the catalog entry (ADR-0059)",
-      );
-    }
-    const target = httpsTarget(reach.baseUrl);
-    if (!target) {
-      throw new Error(
-        `harness.catalog.${id}.baseUrl must be an https:// URL — the Custodian carries TLS only (ADR-0059). ` +
-          'Read it from .env: catalog: { anthropic: { baseUrl: process.env.LITELLM_URL ?? "" } }',
-      );
-    }
-    catalogHosts.set(id, target.port === 443 ? target.host : `${target.host}:${target.port}`);
-  }
-
-  // R7 for an MCP server (ADR-0079): one with a `secret` needs an https url, because the Custodian
-  // carries TLS only. Its url's host is the default binding of the secret it names (`hostsOf`).
-  const serverHosts = new Map<string, Array<{ server: string; host: string; port: number; path: string }>>();
-  for (const [server, declared] of Object.entries(config.mcp ?? {})) {
-    if (isStdioServer(declared) || declared.secret === undefined || !claimed.has(declared.secret)) continue;
-    const target = httpsTarget(declared.url);
-    if (!target) {
-      throw new Error(
-        `mcp.${server}.url must be an https:// URL — the server has a secret, ${declared.secret}, and the Custodian ` +
-          "carries TLS only (ADR-0059, ADR-0079). Read it from .env: " +
-          `mcp: { "${server}": { url: process.env.${server.toUpperCase().replace(/-/g, "_")}_URL ?? "", secret: "${declared.secret}" } }`,
-      );
-    }
-    const path = new URL(declared.url).pathname || "/";
-    serverHosts.set(declared.secret, [...(serverHosts.get(declared.secret) ?? []), { server, ...target, path }]);
-  }
+  const { catalogHosts, serverHosts } = hostSourcesOf(config, claimed);
 
   // The shape of each tier's entries (ADR-0059, ADR-0076), which the operator checks again at converge:
   // a literal `value` goes into the tier's Secret by the entry's name, so an entry with no value would
@@ -543,19 +507,7 @@ export function heldSecretsOf(
     }
   }
 
-  type Entry = {
-    at: string;
-    name: string;
-    value?: string;
-    valueFrom?: { secretKeyRef: { name: string; key: string } };
-    hosts?: readonly string[];
-    headers?: readonly string[];
-    paths?: readonly string[];
-    scheme?: string;
-  };
-  const entries: Entry[] = (config.secrets ?? []).flatMap((s, i) =>
-    claimed.has(s.name) ? [{ at: `secrets[${i}]`, ...s }] : [],
-  );
+  const entries: Entry[] = claimedEntriesOf(config, claimed);
 
   // R2, for the user's own entries — before the implicit one joins them.
   for (const e of entries) {
@@ -572,24 +524,8 @@ export function heldSecretsOf(
   }
 
   // The custom provider's key: held since ADR-0059, bound to its own endpoint.
-  const provider = harness.provider;
-  if (provider?.apiKey && claimed.has(PROVIDER_KEY_NAME)) {
-    const target = httpsTarget(provider.baseUrl);
-    if (!target) {
-      throw new Error(
-        "harness.provider.apiKey is set, and harness.provider.baseUrl is not https:// — the key is a held secret " +
-          "and the Custodian carries TLS only (ADR-0059). Serve the endpoint over TLS (and name its CA in " +
-          "harness.caBundle), or drop apiKey for an endpoint that needs none.",
-      );
-    }
-    entries.push({
-      at: "harness.provider.apiKey",
-      name: PROVIDER_KEY_NAME,
-      value: provider.apiKey,
-      hosts: [provider.baseUrl],
-      headers: DEFAULT_CREDENTIAL_HEADERS,
-    });
-  }
+  const provider = providerEntryOf(config, claimed);
+  if (provider) entries.push(provider);
 
   // R11: the trust, proxy and loader variables and HOME are jr2's: the Harness process takes no CA, no
   // proxy, no code from a path and no HOME from the user (ADR-0059, ADR-0076).
@@ -710,7 +646,7 @@ export function heldSecretsOf(
     }
 
     // R5 (+ the §3.4 default and R9)
-    const hosts = hostsOf(e, catalogHosts, lookups.models ?? [], serverHosts.get(e.name) ?? []);
+    const hosts = boundHostsOf(e, catalogHosts, lookups.models ?? [], serverHosts.get(e.name) ?? []);
     secrets.push({
       name: e.name,
       source,
@@ -836,6 +772,183 @@ export function heldSecretsOf(
   }
 
   return { manifest: { version: 1, secrets }, values, warnings };
+}
+
+/** One claimed entry of the `secrets` list, by its config path, or the custom provider's key. */
+type Entry = {
+  at: string;
+  name: string;
+  value?: string;
+  valueFrom?: { secretKeyRef: { name: string; key: string } };
+  hosts?: readonly string[];
+  headers?: readonly string[];
+  paths?: readonly string[];
+  scheme?: string;
+};
+
+/** The host of each MCP server whose secret a pod claims, by that secret's name. */
+type ServerHosts = Map<string, Array<{ server: string; host: string; port: number; path: string }>>;
+
+/** The entries of the `secrets` list that some pod claims, by their config path. */
+function claimedEntriesOf(config: JR2Config, claimed: ReadonlySet<string>): Entry[] {
+  return (config.secrets ?? []).flatMap((s, i) => (claimed.has(s.name) ? [{ at: `secrets[${i}]`, ...s }] : []));
+}
+
+/** R7 and R8: the host of each catalog provider's `baseUrl`, and of the url of each MCP server whose secret a pod
+ * claims. Each default host of a Held secret is read from these. */
+function hostSourcesOf(
+  config: JR2Config,
+  claimed: ReadonlySet<string>,
+): { catalogHosts: Map<string, string>; serverHosts: ServerHosts } {
+  const harness = config.harness ?? {};
+  const catalogHosts = new Map<string, string>();
+  for (const [id, reach] of Object.entries(harness.catalog ?? {})) {
+    if (!MODEL_KEY_PROVIDERS.has(id)) {
+      throw new Error(
+        `harness.catalog.${id}: "${id}" is not a pi catalog provider jr2 knows a key for — the catalog ids are ` +
+          `${[...MODEL_KEY_PROVIDERS].sort().join(", ")} (ADR-0059)`,
+      );
+    }
+    if (harness.provider && harness.provider.id === id) {
+      throw new Error(
+        `harness.catalog.${id}: "${id}" is also harness.provider.id — a custom provider owns its own baseUrl; ` +
+          "rename the custom provider or drop the catalog entry (ADR-0059)",
+      );
+    }
+    const target = httpsTarget(reach.baseUrl);
+    if (!target) {
+      throw new Error(
+        `harness.catalog.${id}.baseUrl must be an https:// URL — the Custodian carries TLS only (ADR-0059). ` +
+          'Read it from .env: catalog: { anthropic: { baseUrl: process.env.LITELLM_URL ?? "" } }',
+      );
+    }
+    // An IPv6 host in brackets, so that `parseTarget` reads its port as a port.
+    const host = target.host.includes(":") ? `[${target.host}]` : target.host;
+    catalogHosts.set(id, target.port === 443 ? host : `${host}:${target.port}`);
+  }
+
+  // R7 for an MCP server (ADR-0079): one with a `secret` needs an https url, because the Custodian
+  // carries TLS only. Its url's host is the default binding of the secret it names (`hostsOf`).
+  const serverHosts: ServerHosts = new Map();
+  for (const [server, declared] of Object.entries(config.mcp ?? {})) {
+    if (isStdioServer(declared) || declared.secret === undefined || !claimed.has(declared.secret)) continue;
+    const target = httpsTarget(declared.url);
+    if (!target) {
+      throw new Error(
+        `mcp.${server}.url must be an https:// URL — the server has a secret, ${declared.secret}, and the Custodian ` +
+          "carries TLS only (ADR-0059, ADR-0079). Read it from .env: " +
+          `mcp: { "${server}": { url: process.env.${server.toUpperCase().replace(/-/g, "_")}_URL ?? "", secret: "${declared.secret}" } }`,
+      );
+    }
+    const path = new URL(declared.url).pathname || "/";
+    serverHosts.set(declared.secret, [...(serverHosts.get(declared.secret) ?? []), { server, ...target, path }]);
+  }
+  return { catalogHosts, serverHosts };
+}
+
+/** The custom provider's key, as an entry, when a pod claims it: held since ADR-0059, bound to its own endpoint. R7:
+ * its `baseUrl` is `https://`. */
+function providerEntryOf(config: JR2Config, claimed: ReadonlySet<string>): Entry | undefined {
+  const provider = config.harness?.provider;
+  if (!provider?.apiKey || !claimed.has(PROVIDER_KEY_NAME)) return undefined;
+  if (!httpsTarget(provider.baseUrl)) {
+    throw new Error(
+      "harness.provider.apiKey is set, and harness.provider.baseUrl is not https:// — the key is a held secret " +
+        "and the Custodian carries TLS only (ADR-0059). Serve the endpoint over TLS (and name its CA in " +
+        "harness.caBundle), or drop apiKey for an endpoint that needs none.",
+    );
+  }
+  return {
+    at: "harness.provider.apiKey",
+    name: PROVIDER_KEY_NAME,
+    value: provider.apiKey,
+    hosts: [provider.baseUrl],
+    headers: DEFAULT_CREDENTIAL_HEADERS,
+  };
+}
+
+/**
+ * The hosts of each claimed Held secret, checked with no cluster (ADR-0059): R5 (each `hosts` entry, and a default
+ * host where one is needed), R7 and R8 (the URLs that a default host is read from), and the one rule of the host of a
+ * Held secret (`heldHostFault`), for each way that a secret gets a host: a `hosts` entry, the custom provider's
+ * `baseUrl`, a catalog provider's `baseUrl`, and the url of an MCP server. Throws the first refusal. `jr2 up` and
+ * `jr2 check` run it before anything is built or applied; `heldSecretsOf` makes the same refusals, with R9 also,
+ * because it knows the models that the Agents name.
+ */
+export function heldHostRefusal(config: JR2Config, claimed: ReadonlySet<string>): void {
+  const { catalogHosts, serverHosts } = hostSourcesOf(config, claimed);
+  const entries = claimedEntriesOf(config, claimed);
+  const provider = providerEntryOf(config, claimed);
+  if (provider) entries.push(provider);
+  for (const e of entries) boundHostsOf(e, catalogHosts, [], serverHosts.get(e.name) ?? []);
+}
+
+/**
+ * Why `proxy` refuses `host` (lowercase, no trailing dot, no IPv6 brackets) as a host of a Held secret, or undefined.
+ * It is the rule that `proxy` applies at its load (`addSecret` in `effector/internal/proxy/config.go`): a name of
+ * labels of letters, digits, `-` and `_`, each of 1 to 63 characters, at most 253 in all, that is not an address in
+ * any spelling (`isAddressLike`, ADR-0084). The Custodian checks the host's certificate against that name, and the
+ * Sandbox's CA can name no address.
+ */
+export function heldHostFault(host: string): "address" | "name" | undefined {
+  if (isAddressLike(host)) return "address";
+  if (host.length > 253 || !/^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$/.test(host)) return "name";
+  return undefined;
+}
+
+/** R5, R9 and the rule of `heldHostFault`: where one claimed secret may go, each host checked. The refusal names the
+ * config path where the host is written, the secret, the host and what to write. */
+function boundHostsOf(
+  e: Entry,
+  catalogHosts: ReadonlyMap<string, string>,
+  models: readonly string[],
+  servers: ReadonlyArray<{ server: string; host: string; port: number }>,
+): Array<{ host: string; port: number }> {
+  const hosts = hostsOf(e, catalogHosts, models, servers);
+  for (const t of hosts) {
+    const fault = heldHostFault(t.host);
+    if (fault === undefined) continue;
+    const at = hostOrigin(e, t, catalogHosts, servers);
+    const where = t.port === 443 ? t.host : t.host.includes(":") ? `[${t.host}]:${t.port}` : `${t.host}:${t.port}`;
+    const why =
+      fault === "address"
+        ? "which is an address. The Custodian binds a Held secret to a DNS name only, and checks that name " +
+          "against the certificate of the host"
+        : "which is not a DNS name that the Custodian can bind: labels of letters, digits, - and _, each of 1 to " +
+          "63 characters, at most 253 in all";
+    throw new Error(`${at.path}: the Held secret ${e.name} would go to ${where}, ${why}. ${at.fix} (ADR-0059)`);
+  }
+  return hosts;
+}
+
+/** Where a bound host is written in the config, and what to write there in its place. */
+function hostOrigin(
+  e: Entry,
+  t: { host: string; port: number },
+  catalogHosts: ReadonlyMap<string, string>,
+  servers: ReadonlyArray<{ server: string; host: string; port: number }>,
+): { path: string; fix: string } {
+  const named = "a DNS name that its certificate names";
+  if (e.at === "harness.provider.apiKey") {
+    return {
+      path: "harness.provider.baseUrl",
+      fix: `Serve the endpoint at ${named}, or remove harness.provider.apiKey: an endpoint with no key can be an address`,
+    };
+  }
+  if (e.hosts !== undefined) return { path: `${e.at}.hosts`, fix: `Write the host as ${named}` };
+  const server = servers.find((s) => s.host === t.host && s.port === t.port);
+  if (server !== undefined) {
+    return {
+      path: `mcp.${server.server}.url`,
+      fix: `Serve the server at ${named}, or remove its secret: a server with no secret can be an address`,
+    };
+  }
+  for (const provider of MODEL_KEYS[e.name]?.providers ?? []) {
+    const host = catalogHosts.get(provider);
+    if (host === undefined) continue;
+    return { path: `harness.catalog.${provider}.baseUrl`, fix: `Serve the gateway at ${named}` };
+  }
+  return { path: `${e.at}.hosts`, fix: `Write the host as ${named}` };
 }
 
 /** R4 and R10: exactly one source, and a literal that can ride a header. */
@@ -994,8 +1107,9 @@ function portOf(refuse: (why: string) => never, raw: string | undefined): number
 function checkedTarget(refuse: (why: string) => never, rawHost: string, port: number): { host: string; port: number } {
   if (!Number.isInteger(port) || port < 1 || port > 65535) refuse("has a port outside 1–65535");
   const host = normalHost(rawHost);
+  // An address passes here, and `boundHostsOf` refuses it with the rule of each host of a Held secret.
   if (isIP(host) === 0 && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(host)) {
-    refuse("is not a DNS name or an IP literal");
+    refuse("is not a DNS name");
   }
   return { host, port };
 }

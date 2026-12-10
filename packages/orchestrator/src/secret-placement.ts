@@ -210,6 +210,13 @@ export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk): voi
   }
 }
 
+/** Every name that some Custodian holds (ADR-0059), read off the walk and the config alone: what `heldHostRefusal`
+ * checks before `jr2 up` reads the cluster. The same set as `secretPlacementsOf`'s `claimed`. */
+export function claimedNamesOf(config: JR2Config, walk: PlacementWalk): Set<string> {
+  const listed = new Set((config.secrets ?? []).map((e) => e.name));
+  return new Set(heldPodsOf(config, walk, listed, false).pods.flatMap((p) => p.names));
+}
+
 /**
  * A Workspace with no Repo Slot (ADR-0051) has no branch and no commit, so the two kinds of the Workspace's Effector that
  * run on a commit of a slot's branch have none: a `push`, and a `command` with an Effect secret

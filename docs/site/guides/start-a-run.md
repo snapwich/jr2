@@ -83,8 +83,9 @@ While the run continues, the number beside the name of the Workflow counts it. T
 Workflow, or click `▸` beside it. When the Orchestrator refuses the input, the form shows the refusal text below the
 `start run` button, and no run starts.
 
-The form makes a text field for a property that is an object or an array. Thus the Orchestrator refuses the text,
-because it is a string. For such an input, start the run from the CLI or with the HTTP API.
+For a property that is an object or an array, the form has a box for JSON of that type. For a
+[`chartSchema`](../reference/authoring-surface/chartschema.md) field, the form has a box for the TOML text of a Chart,
+and it sends the text as you write it.
 
 The `start` button shows only while the badge shows `live`. Without the token, the Console shows the runs, but you
 cannot start one.
@@ -166,7 +167,7 @@ JR2_URL=http://localhost:4000 JR2_TOKEN=$TOKEN jr2 run ping --input '{"message":
 ## Rules
 
 - `jr2 run` with no Workflow name starts no run. It prints its usage and exits with `2`:
-  `usage: jr2 run <workflow> [--input <json>] [--detach] [--url <u>] [-n <ns>] [--context <ctx>]`
+  `usage: jr2 run <workflow> [--input <json>] [--detach] [--drop-held] [--url <u>] [-n <ns>] [--context <ctx>]`
 - The Orchestrator refuses a name that no file in `workflows/` registers, with the status code `404`:
   `no workflow registered as "<workflow>"`. `jr2 run` prints `error: no workflow registered as "<workflow>"` and exits
   with `1`. It also prints the version of the Instance in one more line:
@@ -176,7 +177,8 @@ JR2_URL=http://localhost:4000 JR2_TOKEN=$TOKEN jr2 run ping --input '{"message":
   not agree, with the status code `400`: `invalid input for workflow "<workflow>": <issues>`. `<issues>` is the list of
   the problems as JSON. The Console shows the same text below its form.
 - The Console form starts no run when its box holds text that is not a JSON object. It shows `not valid JSON` or
-  `the body must be a JSON object`.
+  `the body must be a JSON object`. For a property that is an object or an array, it shows `<property>: not valid JSON`
+  or `<property>: must be a JSON <type>`.
 - `jr2 run` starts no run when `--input` is not valid JSON. It prints `error: <message>`, where `<message>` is the
   message of the JSON parser, and exits with `1`.
 - The Orchestrator refuses a start with no valid credential, with the status code `401`: `unauthorized`.

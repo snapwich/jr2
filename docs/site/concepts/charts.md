@@ -52,8 +52,9 @@ limits:
 
 - States, transitions, `after` delays, and nested and parallel states. A Chart has 200 states at most, 8 levels deep.
 - Each `invoke.src` is a lent slot key or an Agent of the Chart. Each guard, action and delay is a lent name. Each Chart
-  also has the guard `jr2.failure`, which is true on an `onError` when the error is a Failure, and the guard
-  `jr2.ready`, which is true on an `onDone` when the cut is `ready`.
+  also has the guard `jr2.failure`, which is true on an `onError` when the error is a Failure, the guard `jr2.ready`,
+  which is true on an `onDone` when the cut is `ready`, and the guard `jr2.sentBy` with `params = { id }`, which is
+  [`sentBy`](../reference/authoring-surface/sentby.md) (see [The Sender](the-menu.md#the-sender)).
 - A state that invokes an Agent can route [`agent.fault`](../reference/mechanism-events.md#agent-fault) in its `on`, but
   it does not have to. When no transition of the Chart takes `agent.fault`, the Open body sends it, unchanged, to the
   Chart wrapper. The wrapper's own `agent.fault` route takes it, as for an Agent of the wrapper, so one route on the
@@ -87,7 +88,8 @@ gives the line and the column. Then it reads the whole Chart, and gives one line
 
 A refusal is the output of the Open body: `{ outcome: "refused", report }`. The Chart wrapper routes it. Usually it goes
 back to the planner as the answer to its pick, and the planner sends a corrected Chart. The other outputs are
-`{ outcome: "done", output }` when the Chart ends, and `{ outcome: "ceiling", ceiling }` when it gets to a ceiling.
+`{ outcome: "done", output }` when the Chart ends, and `{ outcome: "ceiling", ceiling, detail }` when it gets to a
+ceiling.
 
 The pick of a planner carries the text of the Chart as its parameter, a string. Its schema is
 [`chartSchemaFor(declaration)`](../reference/authoring-surface/chartschemafor.md): a string, with the Chart briefing of

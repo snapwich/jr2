@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import {
+  heldHostFault,
   heldSecretsOf,
   resolveSize,
   secretPlacementsOf,
@@ -357,6 +358,119 @@ test("`jr2 check` refuses a bad entry of the Instance's Egress list also when no
     refusals[0]!,
     /^jr2\.config\.ts at egress\[1\] "10\.1\.2\.3:443" is an address, and an address is never an entry/,
   );
+});
+
+test("`jr2 check` and `jr2 up` refuse a host of a Held secret that proxy would refuse, for each way a secret gets a host (ADR-0059)", () => {
+  // One Workspace that holds a granted secret, a catalog provider's key and an MCP server's secret.
+  const pod = (over: Partial<WorkspacePod> = {}): PlacementWalk => ({
+    effects: [],
+    workspaces: [
+      {
+        workflow: "ticket",
+        pod: { path: [], route: ["coder"], secrets: [], models: [], effects: [], bindings: {}, ...over },
+      },
+    ],
+  });
+  const refusal = (config: JR2Config, walk: PlacementWalk): string => {
+    const out = convergedConfigRefusals(config, walk);
+    assert.equal(out.length, 1, JSON.stringify(out));
+    // `heldSecretsOf`, which `jr2 up` runs with the cluster's facts, makes the same refusal.
+    const claimed = secretPlacementsOf(config, walk).claimed;
+    assert.throws(() => heldSecretsOf(config, claimed), { message: out[0] });
+    return out[0]!;
+  };
+  const DNS = "a DNS name that its certificate names";
+  const ADDRESS =
+    "which is an address. The Custodian binds a Held secret to a DNS name only, and checks that name against the " +
+    "certificate of the host.";
+  const granted = pod({ secrets: ["TOKEN"] });
+
+  // A `hosts` entry: each spelling of an address that proxy's `isAddressLike` reads, with a port and with none.
+  for (const [entry, shown] of [
+    ["10.1.2.3", "10.1.2.3"],
+    ["10.1.2.3:8443", "10.1.2.3:8443"],
+    ["https://10.1.2.3:8443/v1", "10.1.2.3:8443"],
+    ["[fd00::1]:8443", "[fd00::1]:8443"],
+    ["fd00::1", "fd00::1"],
+    ["127.1", "127.1"],
+    ["0x7f.1", "0x7f.1"],
+    ["svc.2130706433", "svc.2130706433"],
+    ["localhost:8443", "localhost:8443"],
+    ["api.localhost", "api.localhost"],
+  ] as const) {
+    const config = { secrets: [{ name: "TOKEN", value: "t-fixture-value", hosts: [entry] }] };
+    assert.equal(
+      refusal(config, granted),
+      `secrets[0].hosts: the Held secret TOKEN would go to ${shown}, ${ADDRESS} Write the host as ${DNS} (ADR-0059)`,
+      entry,
+    );
+  }
+
+  // An MCP server's url, when its secret is the binding's default host.
+  const mcp = { mcp: { notes: { url: "https://192.168.1.20:8443/mcp", secret: "NOTES_TOKEN" } } };
+  assert.equal(
+    refusal(
+      { secrets: [{ name: "NOTES_TOKEN", value: "t-fixture-value" }], ...mcp },
+      pod({ mcp: [{ slot: "coder", path: [], entry: { server: "notes", tools: "*" } }] }),
+    ),
+    `mcp.notes.url: the Held secret NOTES_TOKEN would go to 192.168.1.20:8443, ${ADDRESS} Serve the server at ${DNS}, ` +
+      "or remove its secret: a server with no secret can be an address (ADR-0059)",
+  );
+
+  // A catalog provider's gateway, which a known model key with no `hosts` is bound to.
+  assert.equal(
+    refusal(
+      {
+        secrets: [{ name: "ANTHROPIC_API_KEY", value: "sk-ant-fixture-value" }],
+        harness: { catalog: { anthropic: { baseUrl: "https://[fd00::7]:4000" } } },
+      },
+      pod({ models: ["anthropic/claude-sonnet-4-6"] }),
+    ),
+    `harness.catalog.anthropic.baseUrl: the Held secret ANTHROPIC_API_KEY would go to [fd00::7]:4000, ${ADDRESS} ` +
+      `Serve the gateway at ${DNS} (ADR-0059)`,
+  );
+
+  // Each name that proxy takes is taken; an entry that no pod claims is not a Held secret, and is not checked here.
+  for (const entry of ["gateway.corp.example", "gateway.corp.example:8443", "10-1-2-3.corp.example"]) {
+    const config = { secrets: [{ name: "TOKEN", value: "t-fixture-value", hosts: [entry] }] };
+    assert.deepEqual(convergedConfigRefusals(config, granted), [], entry);
+  }
+  assert.deepEqual(
+    convergedConfigRefusals({ secrets: [{ name: "TOKEN", value: "t-fixture-value", hosts: ["10.1.2.3"] }] }, pod()),
+    [],
+  );
+  // A server with no secret, and a provider with no key, hold no Held secret: an address is theirs to use.
+  assert.deepEqual(
+    convergedConfigRefusals(
+      {
+        mcp: { notes: { url: "http://192.168.1.20:8080/mcp" } },
+        harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "https://10.0.0.5:8000/v1" } },
+      } as JR2Config,
+      pod({ models: ["vllm/qwen"], mcp: [{ slot: "coder", path: [], entry: { server: "notes", tools: "*" } }] }),
+    ),
+    [],
+  );
+});
+
+test("heldHostFault is proxy's rule: an address in any spelling, and a name that is not labels of 1 to 63 characters (ADR-0059, ADR-0084)", () => {
+  for (const host of [
+    "10.0.0.5",
+    "fd00::1",
+    "::ffff:10.0.0.5",
+    "127.1",
+    "2130706433",
+    "x.0x7f",
+    "localhost",
+    "a.localhost",
+  ]) {
+    assert.equal(heldHostFault(host), "address", host);
+  }
+  for (const host of [`${"a".repeat(64)}.example`, `${"a.".repeat(127)}com`, "a..b", "a b"]) {
+    assert.equal(heldHostFault(host), "name", host);
+  }
+  for (const host of ["api.example.com", "my_host.lan", "x-1.example", `${"a".repeat(63)}.example`]) {
+    assert.equal(heldHostFault(host), undefined, host);
+  }
 });
 
 test("the Egress list's refusals (ADR-0084): an address, a port of the Custodian, two raw hosts on one port, a wildcard intercept", () => {

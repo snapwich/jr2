@@ -7,8 +7,8 @@
 // only `defineEvent` / `agent` / `gate`.
 //
 // The dialects are also the AUTHORIZATION boundary (ADR-0013), which is why an agent registration
-// records its `sandbox`: a Sandbox token may deliver to `kind: "agent"` registrations whose Sandbox
-// is its own, and to nothing else. Never a Gate — a compromised Agent must not be able to approve
+// records its `sandbox`: the control credential of a Sandbox's Harness may deliver to `kind: "agent"`
+// registrations whose Sandbox is its own, and to nothing else. Never a Gate — a compromised Agent must not be able to approve
 // its own review — and never another Sandbox: `coding.ts`'s iids are derivable, so a run-scoped
 // credential would let one feature's coder inject a verdict into another feature's reviewer.
 //
@@ -80,7 +80,7 @@ export type Registration = {
    */
   path?: string[];
   /**
-   * The Sandbox this agent runs in — the scope of the Sandbox token that may deliver here
+   * The Sandbox this agent runs in — the scope of the control credential that may deliver here
    * (ADR-0013). Absent on gates, and on a workspace-less Agent turn (the mechanics tier's stub
    * Harness runs on the host, in no Sandbox at all): those are the Instance token's business.
    */

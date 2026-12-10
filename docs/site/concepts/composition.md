@@ -101,23 +101,25 @@ show.
 
 [`Customize`](../reference/authoring-surface/type-customize.md) gives the parts that you can change:
 
-| Key         | What it changes                                                                       |
-| ----------- | ------------------------------------------------------------------------------------- |
-| `agents`    | The definition of an Agent, by slot, field by field. `{ model }` keeps the rest.      |
-| `effects`   | The Open url, argv, secret, MCP server or tool of an Effect, by slot.                 |
-| `actors`    | A Machine that this Machine composes, by slot. The value has the same keys, one down. |
-| `repos`     | The Repo Slots of the [`workspace()`](../reference/authoring-surface/workspace.md).   |
-| `image`     | The Sandbox Image of the `workspace()`.                                               |
-| `user`      | The [User Container](../reference/glossary.md#user-container) of the `workspace()`.   |
-| `resources` | The Size of the `workspace()`, field by field.                                        |
+| Key         | What it changes                                                                          |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| `agents`    | The definition of an Agent, by slot, field by field. `{ model }` keeps the rest.         |
+| `effects`   | The Open url, argv, secret, `dispatch` target, MCP server or tool of an Effect, by slot. |
+| `gates`     | The look and the handlers of a Gate slot, by slot.                                       |
+| `actors`    | A Machine that this Machine composes, by slot. The value has the same keys, one down.    |
+| `repos`     | The Repo Slots of the [`workspace()`](../reference/authoring-surface/workspace.md).      |
+| `image`     | The Sandbox Image of the `workspace()`.                                                  |
+| `user`      | The [User Container](../reference/glossary.md#user-container) of the `workspace()`.      |
+| `docker`    | The [Docker access](../reference/glossary.md#docker-access) of the `workspace()`.        |
+| `resources` | The Size of the `workspace()`, field by field.                                           |
 
 The type comes from the Machine. It offers only the Agents, Effects, Machines and Repo Slots that the Machine declares.
 A slot that the Machine does not have does not compile.
 
 `workspace()` and [`pool()`](../reference/authoring-surface/pool.md) wrap a Machine. `customize()` goes through each
 wrapper to the Machine inside it. Thus `customize(task, { agents })` changes the Agents of the Machine in the
-`workspace()` of `task`, and you do not name the wrapper's own slot. `repos`, `image`, `user` and `resources` go down to
-the first `workspace()` on that path.
+`workspace()` of `task`, and you do not name the wrapper's own slot. `repos`, `image`, `user`, `docker` and `resources`
+go down to the first `workspace()` on that path.
 
 ## Open parts
 
@@ -126,6 +128,7 @@ A Machine marks a part Open with [`open`](../reference/authoring-surface/open.md
 - a Repo Slot with no url, or the whole Repo Slot map (`repos: open`)
 - the model of an Agent (`agent({ model: open, … })`)
 - the url of an `http` Effect, the argv of a `command`, or the name of the secret of an Effect (`secret(open)`)
+- the `target` of a `dispatch` (`target: open`)
 - the server or the tool of an `mcp` Effect (`mcp.call(open, open, { input })`)
 
 An Open part has no default. You bind it with `customize()`. Each Open part has two checks:
@@ -189,8 +192,8 @@ A package can ship a docker context for its Sandbox Image. The Machine names the
 - `customize()` changes only the parts that a Machine declares. You cannot add a part. A Machine that needs one more
   Agent is a new Machine.
 - For a part that the Machine does not declare, the compiler refuses the key, and `customize()` refuses it at run time.
-  `image`, `user` and `resources` compile on every Machine. `customize()` refuses them when the Machine composes no
-  `workspace()`.
+  `image`, `user`, `docker` and `resources` compile on every Machine. `customize()` refuses them when the Machine
+  composes no `workspace()`.
 - `jr2 up` refuses a registered Machine that leaves a part Open, and it names the Workflow and the part.
 - `jr2 up` also refuses an Open part on a Machine that a state writes in its `invoke.src`, because no `customize()` can
   get to it. Put that Machine under `actors`.

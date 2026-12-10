@@ -1,7 +1,7 @@
 // The route table is the app (ADR-0072). `HTTP_ROUTES` is the source of the HTTP API Reference, so
 // it must say exactly what `createApp` registers: a route the table does not list is a route the
 // Reference hides, and a row with no route is one it invents. Both directions fail here, and each
-// row's band (ADR-0014) is checked on the wire with a Sandbox token addressed to its own Sandbox:
+// row's band (ADR-0014) is checked on the wire with a control credential addressed to its own Sandbox:
 // a row cannot say `guarded` or `instanceOnly` above a route that token can reach, nor
 // `authenticated` above one that refuses it. A `guarded` row's scope is checked with two named
 // Caller tokens (ADR-0078): one with every scope, which the route takes, and one with none, which

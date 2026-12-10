@@ -38,8 +38,16 @@ export const AGENT_SANDBOX_CONTROLLER = "agent-sandbox-controller";
 export const AGENT_SANDBOX_CRD = "sandboxes.agents.x-k8s.io";
 /** The version of the API that jr2 writes. */
 export const AGENT_SANDBOX_API = "v1beta1";
-/** The fields of a Sandbox's spec that jr2 writes (ADR-0001). An install of another owner must have each. */
-export const AGENT_SANDBOX_FIELDS = ["podTemplate", "service", "shutdownPolicy", "shutdownTime"] as const;
+/** The fields of a Sandbox's spec that jr2 writes (ADR-0001, `SandboxCR` in operator/internal/workspace/compose.go).
+ * An install of another owner must have each: the API server drops a field that the CRD's schema does not have. */
+export const AGENT_SANDBOX_FIELDS = [
+  "podTemplate",
+  "service",
+  "shutdownPolicy",
+  "shutdownTime",
+  "failedPodPolicy",
+  "operatingMode",
+] as const;
 /** How long the controller's rollout may take: its image can be pulled first. */
 const ROLLOUT_S = 300;
 
@@ -102,7 +110,7 @@ export type AgentSandboxPlan = {
   deployed?: string;
   /** The version that this Kit pins. */
   pinned: string;
-  /** `install`: a policy or a binding of jr2's is missing. `present`: all four are there. */
+  /** `install`: jr2's policy or its binding is missing. `present`: both are there. */
   policies: "install" | "present";
 };
 

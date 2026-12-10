@@ -219,6 +219,8 @@ import {
   POLICY_DENY_CUSTODIAN,
   POLICY_DENY_WORKSPACE_CODE,
   POLICY_ORCHESTRATOR,
+  CUSTODIAN_POD_SELECTOR,
+  LABEL_PAIR,
 } from "../deploy.ts";
 import {
   agentSandboxManifest,
@@ -264,8 +266,8 @@ import {
 } from "../kube.ts";
 import { anyNodeHolds, buildNodes, sandboxNodes, withKataNodes, type NodeObject } from "../nodes.ts";
 import { activity, chooseOrBail, confirmOrBail, promptLine, readSecretInput, type Io } from "../output.ts";
-import { kindCluster, sweepImages } from "../sweep.ts";
-import { chartFilesIn, checkInstance, onMachine } from "../instance-check.ts";
+import { imagesIn, kindCluster, sweepImages } from "../sweep.ts";
+import { chartFilesIn, checkInstance, onMachine, type CheckedInstance } from "../instance-check.ts";
 import { standingLine } from "./status.ts";
 import { parseCommand } from "../command-table.ts";
 
@@ -542,21 +544,32 @@ export async function up(args: string[], io: Io): Promise<number> {
       ...ctx,
     });
   await setPodSecurity(podSecurityLevel(false));
-  // --- pod-level resources (ADR-0060): the whole Size is one pod-level ceiling (KEP-2837) ------
-  // A server with the PodLevelResources gate off drops `spec.resources` silently, and every
-  // Sandbox runs Burstable. A server-side dry-run shows it; it needs the namespace, so it runs here,
-  // before anything else is applied, as its refusal says.
-  try {
-    const admitted = await kube.dryRunCreate({ manifest: JSON.stringify(podResourcesProbe(namespace)), ...ctx });
-    if (admitted.spec?.resources === undefined) {
-      activity(
-        io,
-        `refusing: ${context} (Kubernetes ${serverVersion}) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`,
-      );
-      return 1;
+  // --- pod-level resources (ADR-0060): the ceiling of a Workspace whose container shares its Size ------
+  // A User Container or a Docker daemon with no split of the Size has no limit of its own, and the Sandbox pod states
+  // the whole Size as pod-level resources (KEP-2837), as the operator composes it. A server with the PodLevelResources
+  // gate off drops them silently. So for each Instance with such a Workspace a server-side dry-run of a pod that states
+  // them shows the gate, and a server that drops them refuses those Workspaces. It needs the namespace, so it runs
+  // here, before anything else is applied, as its refusal says. A Sandbox of one container, or of containers that
+  // each have a split, states no pod-level resources: no dry-run.
+  const sharing = sharedBudgetWorkspaces(sizes);
+  if (sharing.length > 0) {
+    try {
+      const admitted = await kube.dryRunCreate({ manifest: JSON.stringify(podResourcesProbe(namespace)), ...ctx });
+      if (admitted.spec?.resources === undefined) {
+        activity(
+          io,
+          `refusing: ${context} (Kubernetes ${serverVersion}) drops pod-level resources (the PodLevelResources ` +
+            `feature gate is off), and these containers have no split of the Size, so only pod-level resources hold ` +
+            `their Workspace's budget (ADR-0060): ${sharing.join("; ")}. State a split for each (its ` +
+            `resources.limits.memory and resources.limits.cpu), or use a server that has the gate (on the API ` +
+            `server and the kubelets; on by default from Kubernetes 1.34). The namespace was created; nothing else ` +
+            `was applied.`,
+        );
+        return 1;
+      }
+    } catch (e) {
+      activity(io, `warning: could not confirm pod-level resources on ${context}: ${(e as Error).message}`);
     }
-  } catch (e) {
-    activity(io, `warning: could not confirm pod-level resources on ${context}: ${(e as Error).message}`);
   }
 
   // The admission policy of Docker access (ADR-0085), before the first pod of the Instance: a privileged container of
@@ -1637,9 +1650,12 @@ export async function up(args: string[], io: Io): Promise<number> {
   // The Secrets first: the operator mounts each one that the ConfigMap names. The ConfigMap is immutable, and its name
   // is the Assembly's: a ConfigMap of this name with other facts (a change of jr2.config.ts with no change of a
   // Machine) is made again. A Secret that no kept ConfigMap names goes.
+  /** Each image that the current Assembly's facts name, for the report of older Workspaces. */
+  let assemblyImages: string[] = [];
   if (convergedInputOf !== undefined) {
     const pushByMatch = new Map(gitPush.manifest.entries.map((e) => [e.match, e.secret] as const));
     const { converged: facts, secrets: containerSecrets } = convergedOf(convergedInputOf(pushByMatch));
+    assemblyImages = imagesIn(facts);
     if (containerSecrets.length > 0) {
       await kube.apply({
         manifest: JSON.stringify({
@@ -1945,7 +1961,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   });
   if (!published) return 1;
 
-  await reportOlderWorkspaces(io, kube, namespace, ctx, converged);
+  await reportOlderWorkspaces(io, kube, namespace, ctx, converged, assemblyImages);
   await sweepAfterConverge(io, { build, kube, context, ctx, converged, previous });
   noteDeferred(io, carried.repos);
   activity(io, `converged — \`jr2 run <workflow>\` when ready`);
@@ -1984,6 +2000,26 @@ type ConvergedImages = ImageRefs & {
 /** The map the LAST converge recorded, off the Orchestrator Deployment's annotation. Anything
  * unreadable (absent, hand-edited, a foreign shape) reads as "no record", which costs a rebuild —
  * the safe direction, since the alternative is skipping a build the cluster needs. */
+/**
+ * Each Workspace whose User Container or Docker daemon shares the Size (ADR-0060), as the refusal of pod-level
+ * resources names it: `workflow "<name>"<route>: <containers>`. A container shares it unless its split states both
+ * `memory` and `cpu`, as the operator decides when it composes the Sandbox pod.
+ */
+function sharedBudgetWorkspaces(sizes: CheckedInstance["sizes"]): string[] {
+  const unsplit = (split: { limits: { memory?: unknown; cpu?: unknown } } | undefined) =>
+    split?.limits.memory === undefined || split.limits.cpu === undefined;
+  const named = new Set<string>();
+  for (const { workflow, carried } of sizes) {
+    const containers = [
+      ...(carried.userContainer && unsplit(carried.user) ? ["the User Container"] : []),
+      ...(carried.docker && unsplit(carried.dockerResources) ? ["the Docker daemon"] : []),
+    ];
+    if (containers.length > 0)
+      named.add(`workflow "${workflow}"${onMachine(carried.path)}: ${containers.join(" and ")}`);
+  }
+  return [...named];
+}
+
 function previousImages(orch?: KubeObject): Partial<ConvergedImages> | undefined {
   const raw = orch?.metadata.annotations?.[ANNOTATION_IMAGES];
   if (!raw) return undefined;
@@ -2306,14 +2342,27 @@ function undeliverable(context: string): Error {
   );
 }
 
+/** A container of a pod or a pod template, as the report of older Workspaces reads it. */
+type ImageContainer = { name: string; image?: string };
+/** A pod spec, as the report of older Workspaces reads it. */
+type ImagePodSpec = { containers?: ImageContainer[]; initContainers?: ImageContainer[] };
+/** An object of a pair (ADR-0001), as the report of older Workspaces reads it. */
+type PairObject = { metadata: { name: string; labels?: Record<string, string> } };
+
 /**
- * Report live workspaces still on an image this converge did not resolve — and NEVER re-image one
- * (ADR-0038). Provision is create-if-absent, so a running Sandbox keeps the image its CR was
- * created with; replacing the pod would take the worktrees and unpushed commits with it, which is
- * precisely the Continuity break ADR-0021 exists to report rather than cause. Informational, so a
- * failed look (no RBAC) degrades to a warning: this must never fail a converge that already
- * succeeded. A Sandbox kind that the cluster does not know counts as no Sandbox, with no line: jr2
- * installs agent-sandbox only for an Instance with a Workspace (ADR-0001), so each converge of an
+ * Report live Workspaces that keep an image this converge did not resolve — and NEVER re-image one
+ * (ADR-0038). The operator makes a Workspace's two pods from its run's Assembly, and makes each once:
+ * the Sandbox pod from the Sandbox CR's pod template (`jr2-install`, `preflight`, `sandbox`, `user`,
+ * `dockerd`) and the Custodian pod (`harness`, `proxy`, `effector`). Replacing the Sandbox pod would take
+ * the worktrees and unpushed commits with it, which is precisely the Continuity break ADR-0021 exists to
+ * report rather than cause. So the report reads every image of both: the Sandbox CRs' templates and the
+ * Custodian pods, which carry the pair's label (the Instance Custodian has none). An image is current
+ * when this converge resolved it (`mapRefs`) or the current Assembly's facts name it (`named`: a
+ * registry ref that a Machine names). It counts each pair once per older image.
+ *
+ * Informational, so a failed look (no RBAC) degrades to a warning: this must never fail a converge that
+ * already succeeded. A Sandbox kind that the cluster does not know counts as no Sandbox, with no line:
+ * jr2 installs agent-sandbox only for an Instance with a Workspace (ADR-0001), so each converge of an
  * Instance with none meets that cluster.
  */
 async function reportOlderWorkspaces(
@@ -2321,30 +2370,40 @@ async function reportOlderWorkspaces(
   kube: KubeAdmin,
   namespace: string,
   ctx: { context?: string },
-  converged: ConvergedImages,
+  converged: Partial<ConvergedImages>,
+  named: Iterable<string>,
 ): Promise<void> {
-  const current = new Set([converged.harness, ...Object.values(converged.sandbox)]);
+  const current = new Set([...mapRefs(converged), ...named]);
   try {
-    const sandboxes = await kube.listJson<{
-      metadata: { name: string };
-      spec?: { podTemplate?: { spec?: { containers?: Array<{ name: string; image?: string }> } } };
-    }>({
-      kind: "sandboxes.agents.x-k8s.io",
+    let sandboxes: Array<PairObject & { spec?: { podTemplate?: { spec?: ImagePodSpec } } }> = [];
+    try {
+      sandboxes = await kube.listJson({ kind: "sandboxes.agents.x-k8s.io", namespace, ...ctx });
+    } catch (err) {
+      if (!isMissingResourceType(err)) throw err;
+    }
+    const custodians = await kube.listJson<PairObject & { spec?: ImagePodSpec }>({
+      kind: "pod",
+      selector: CUSTODIAN_POD_SELECTOR,
       namespace,
       ...ctx,
     });
-    const imageOf = (s: (typeof sandboxes)[number]) =>
-      s.spec?.podTemplate?.spec?.containers?.find((c) => c.name === "harness")?.image;
-    const older = sandboxes.filter((s) => imageOf(s) && !current.has(imageOf(s)!));
-    if (older.length === 0) return;
-    const byImage = new Map<string, number>();
-    for (const s of older) byImage.set(imageOf(s)!, (byImage.get(imageOf(s)!) ?? 0) + 1);
-    for (const [image, count] of byImage) {
-      activity(io, `${count} running workspace(s) keep \`${image}\` — delete those runs to re-image them`);
+    const pairsByImage = new Map<string, Set<string>>();
+    const note = (o: PairObject, pod: ImagePodSpec | undefined) => {
+      const pair = o.metadata.labels?.[LABEL_PAIR] ?? o.metadata.name;
+      for (const c of [...(pod?.initContainers ?? []), ...(pod?.containers ?? [])]) {
+        if (c.image === undefined || current.has(c.image)) continue;
+        const pairs = pairsByImage.get(c.image) ?? new Set<string>();
+        pairsByImage.set(c.image, pairs.add(pair));
+      }
+    };
+    for (const s of sandboxes) note(s, s.spec?.podTemplate?.spec);
+    for (const p of custodians) note(p, p.spec);
+    if (pairsByImage.size === 0) return;
+    for (const [image, pairs] of pairsByImage) {
+      activity(io, `${pairs.size} running workspace(s) keep \`${image}\` — delete those runs to re-image them`);
     }
     activity(io, `  new workspaces use the refs this converge resolved`);
   } catch (err) {
-    if (isMissingResourceType(err)) return;
     activity(io, `workspaces: could not be listed (${err instanceof Error ? err.message : err}) — not re-imaged`);
   }
 }
@@ -3709,6 +3768,10 @@ export function podFault(end: PodEnd, pod: { object: string; images: { harness: 
       ? `the check did not end in time${said}`
       : `the check pod did not start in ${CHECK_START_SECONDS}s${said} — no node fits it (it lands where an ordinary ` +
           "pod of the Instance's namespace lands, ADR-0052), or its image pulls are slow";
+  }
+  if (end.crashed) {
+    // A container that crashes at its start: its own last line says why, where the check container wrote nothing.
+    return `the check pod ended ${end.phase}${said} — its container ${end.crashed.container} said: ${end.crashed.line}`;
   }
   if (!end.output.trim()) {
     return `the check pod ended ${end.phase}${said}, and jr2 up could not read its log — run \`jr2 up\` again`;

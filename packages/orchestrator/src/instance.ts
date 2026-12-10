@@ -183,9 +183,9 @@ export type InstanceOptions = {
    * Orchestrator deletes it when it has read the outcome. The sweep deletes each one whose run is
    * not live. Absent, a credentialed command faults pointedly. */
   commandPods?: CommandPods;
-  /** The key Sandbox tokens are signed with (ADR-0013). Default: `<dir>/.jr2/secret`, minted on
-   * first boot. Supply it when the instance folder must stay untouched (tests), or when the same
-   * key must reach a `kubeSandbox` built before this call (it mints the tokens). */
+  /** The key that each placement key and each Harness's control credential derive from (ADR-0013,
+   * ADR-0058). Default: `<dir>/.jr2/secret`, minted on first boot. Supply it when the instance
+   * folder must stay untouched (tests). */
   signingKey?: Buffer;
   /** The Instance token to authenticate with (ADR-0013/0019). Deployed, `jr2 up` materializes it in
    * the instance's Secret and the entrypoint passes it here, so a pod restart keeps the credential
@@ -221,7 +221,8 @@ export type RunningInstance = {
    * The Instance token this boot serves under (ADR-0013): the credential for gates and run
    * control. Deployed it is supplied from the instance's Secret (ADR-0019) so it survives pod
    * restarts; when minted per boot instead, only this handle knows it. The SIGNING KEY behind the
-   * Sandbox tokens must never rotate per boot either way (see `loadSigningKey`).
+   * placement keys and the control credentials must never rotate per boot either way (see
+   * `loadSigningKey`).
    */
   instanceToken: string;
   /** The publish token this boot accepts on `PUT /assembly` (ADR-0069). Fixtures read it here. */

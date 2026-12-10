@@ -81,6 +81,9 @@ the servers and the tools:
 - A stdio server is a program of the [Sandbox Image](../reference/glossary.md#sandbox-image). It runs as Workspace code,
   inside the confinement of the Sandbox, so it takes no list. A Menu-only Agent cannot name one.
 
+[The network of a Sandbox](workspaces.md#the-network-of-a-sandbox) shows the path of each kind: the Harness starts a
+stdio server through the guest agent, and it calls a remote server through `proxy`.
+
 A call of an MCP tool is not a pick. It changes nothing in the Machine, and the Turn goes on after it. The model reads
 the text of the result. The Harness reads the tools of each server at the first Turn of a conversation, and keeps the
 same tools until the conversation ends. The tools block has the Working tools first, then the MCP tools, then the Menu.
@@ -138,11 +141,14 @@ and only `fixing` sets a Dial. The checker's Turn has no `cwd`, because it has n
 
 - **Orchestrator**: the state that invokes the Agent
 - **Harness**: runs the Turn
+- **Sandbox**: runs the Working tools
 - **model provider**: the model of the Agent
 - Orchestrator → Harness: the definition, the Frame and the Dials
 - Harness → model provider: the instructions, the project context, the prompt and the Briefing
 - zero or more times
   - model provider → Harness: a Working tool call
+  - Harness → Sandbox: the call, to the guest agent
+  - Sandbox → Harness: its output
   - Harness → model provider: its result
 - model provider → Harness: a pick from the Menu
 - Harness → Orchestrator: the pick, as an event
@@ -152,7 +158,9 @@ and only `fixing` sets a Dial. The checker's Turn has no `cwd`, because it has n
 :::
 
 The [Briefing](../reference/glossary.md#briefing) is the text that jr2 itself adds. The loop can run zero times: a
-Menu-only Agent has no Working tools. The answer to the pick tells the model if its Turn is over.
+Menu-only Agent has no Working tools and no Sandbox. The Harness sends each model request through `proxy`, in the same
+[Custodian](../reference/glossary.md#custodian), which holds the key of the model provider. The answer to the pick tells
+the model if its Turn is over.
 
 ## How a Turn ends
 
@@ -222,11 +230,16 @@ itself. It tells nothing about the task: the prompt tells the task. It has two p
   the model again. When an Allowed pick carries a [Chart](../reference/glossary.md#chart), the Turn part also tells how
   a Chart runs (see [Charts](charts.md)).
 
-A notice tells a Turn what happened before it. For example: the conversation is new and the earlier context is gone, or
-the processes of the Sandbox stopped at its memory limit, or, in a Sandbox on a kernel of its own, the kernel stopped
-one process, at that limit or because the Sandbox had no memory left. A notice about a conversation goes to the next
-Turn of that conversation. A notice about the Workspace goes to each conversation that was in the Workspace when the
-processes stopped:
+A notice tells a Turn what happened before it. For example:
+
+- The conversation is new, and the earlier context is gone.
+- The processes of the Sandbox stopped at its memory limit.
+- In a Sandbox on a kernel of its own, the kernel stopped one or more processes, at that limit or because the Sandbox
+  had no memory left.
+- The container of the Sandbox restarted, and each of its processes ended.
+
+A notice about a conversation goes to the next Turn of that conversation. A notice about the Workspace goes to each
+conversation that was in the Workspace when the processes stopped:
 
 - A Turn that is open hears it before its next model request.
 - A continued conversation hears it at its next Turn.
@@ -250,7 +263,7 @@ with Working tools whose directory is `/work` or a directory in it gets it:
 - the skills in `.pi/skills/<name>/SKILL.md` of that directory: their names, their descriptions and where they are. The
   model reads a skill's file with `read` when its task agrees with the description;
 - the context file and the skills in `~/.pi/agent` of the user of the Sandbox Image, when the image has that directory.
-  They come first. The pod mounts that directory from the image, read-only (see below).
+  They come first.
 
 The `projectContext` option of [`workspace()`](../reference/authoring-surface/workspace.md) sets the limit:
 
@@ -285,7 +298,9 @@ for the system prompt of each later Agent of the Sandbox. jr2 accepts this, beca
 all its files. In that directory, jr2 reads no link. The prompt names each file there with its path in the Sandbox, so
 the model reads a skill's file there too.
 
-When jr2 cannot read the project context, the Turn runs without it, and the Harness's log tells why.
+The Harness reads the project context in the Sandbox, through the guest agent. It reads at most 256 KiB in all, in 20
+seconds at most. When jr2 cannot read the project context, or the read passes a limit, the Turn runs without it, and the
+Harness's log tells why.
 
 ## Steering messages
 

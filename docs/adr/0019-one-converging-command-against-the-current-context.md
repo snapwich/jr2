@@ -50,16 +50,16 @@ The layers of `up`:
   controller with `--cache-label-selectors=true`. A CRD `sandboxes.agents.x-k8s.io` without jr2's annotation is an
   agent-sandbox of another owner: `up` uses it as it is and never changes it, when the CRD serves
   `agents.x-k8s.io/v1beta1` with each field of the spec that the operator writes (`podTemplate`, `service`,
-  `shutdownPolicy` and `shutdownTime`). Otherwise it refuses, and names the version of agent-sandbox that the Kit pins
-  as the version that jr2 needs. `up` cannot read the version of another owner's controller, so it does not judge it,
-  and it says so at each converge that uses such an install: it prints that the agent-sandbox is another owner's and
-  that jr2 needs a controller of the pinned version or newer. A controller older than its CRD can, for example, ignore
-  `service: false` or `shutdownTime`. Then it can make a Service for a Sandbox, which the Sandbox's policy admits no
-  connection from (ADR-0084); and it can keep a Sandbox after its shutdown time, so a Sandbox whose Orchestrator is gone
-  holds its Size until a person deletes it. A later converge of a newer Kit changes jr2's install with no question, as
-  it does the operator, and never downgrades it. With it, in each case, `up` applies jr2's ValidatingAdmissionPolicy
-  `jr2-sandbox-created-once`, with a binding of the same name that binds it to the namespaces with the label
-  `jr2.dev/instance`: it refuses a second pod for a Sandbox
+  `shutdownPolicy`, `shutdownTime`, `failedPodPolicy` and `operatingMode`). Otherwise it refuses, and names the version
+  of agent-sandbox that the Kit pins as the version that jr2 needs. `up` cannot read the version of another owner's
+  controller, so it does not judge it, and it says so at each converge that uses such an install: it prints that the
+  agent-sandbox is another owner's and that jr2 needs a controller of the pinned version or newer. A controller older
+  than its CRD can, for example, ignore `service: false` or `shutdownTime`. Then it can make a Service for a Sandbox,
+  which the Sandbox's policy admits no connection from (ADR-0084); and it can keep a Sandbox after its shutdown time, so
+  a Sandbox whose Orchestrator is gone holds its Size until a person deletes it. A later converge of a newer Kit changes
+  jr2's install with no question, as it does the operator, and never downgrades it. With it, in each case, `up` applies
+  jr2's ValidatingAdmissionPolicy `jr2-sandbox-created-once`, with a binding of the same name that binds it to the
+  namespaces with the label `jr2.dev/instance`: it refuses a second pod for a Sandbox
   ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). `up` makes no proof of it: the verdict by the
   pod's UID does not depend on it, and a second pod is `Lost` whatever the policy did (ADR-0021).
 - **The first install of a cluster-wide part is under the first-contact confirmation**, which lists each part: the
@@ -126,10 +126,11 @@ The layers of `up`:
   Machine whose `workspace()` asks for it outside the VM case, sets the Pod Security level of the Instance's namespace,
   and applies and proves the admission policy `jr2-sandbox-privileged`, which is a cluster-wide object under the
   first-contact confirmation (ADR-0085).
-- **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, a Workspace or the Instance
-  Custodian below 1.33, where the ServiceCIDR object states the Service range, and an Agent with a guest harness below
-  1.35 (ADR-0037). It refuses a Workspace whose User Container or Docker daemon states no split of the Size on a server
-  that drops pod-level resources ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)).
+- **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, where ValidatingAdmissionPolicy is
+  stable, a Workspace or the Instance Custodian below 1.33, where the ServiceCIDR object states the Service range, and
+  an Agent with a guest harness below 1.35 (ADR-0037: the design of a guest harness, which v1 does not have). It refuses
+  a Workspace whose User Container or Docker daemon states no split of the Size's memory and cpu on a server that drops
+  pod-level resources ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)).
 - **Provider preflight**: `up` checks each provider that a carried model names, and the tool list of each remote MCP
   server that an Agent names (below). It checks from inside the cluster, with one trivial tool-call completion for a
   model. An endpoint that the pods cannot reach, a wrong or missing key, or a vLLM without `--enable-auto-tool-choice`

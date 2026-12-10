@@ -1083,9 +1083,9 @@ export function createExecPort(
  *   env }): "<name>" is not a variable the author sets — PATH, HOME and TMPDIR are the Effector's
  *   (ADR-0067)``
  * - `pin: true` with no Effect secret in `env`: ``command(argv, { pin: true }) names no secret in
- *   its env: `pin` chooses the commit a credentialed command runs against in the Sandbox
- *   Effector, and a command that names no secret runs in the live Worktree (ADR-0067) — name its
- *   secret, command(argv, { env: { NAME: secret("x") }, pin: true }), or drop `pin` ``
+ *   its env: `pin` chooses the commit a credentialed command runs against in a Command pod, and a
+ *   command that names no secret runs in the live Worktree (ADR-0067) — name its secret,
+ *   command(argv, { env: { NAME: secret("x") }, pin: true }), or drop `pin` ``
  *
  * And when it starts, with no Effect secret in `env`:
  * - outside a `workspace()`: `command "<slot>" runs in the Sandbox of a Workspace, and

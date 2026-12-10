@@ -666,6 +666,39 @@ test("waitPodEnd: a log read that answers nothing after the pod ended is read ag
   );
 });
 
+test("waitPodEnd: a container that crashes at its start is read for its last line before it exited", async () => {
+  // The check pod's `proxy` refuses its config at its load and exits: the check container never starts, so its own
+  // log is empty, and the cause is the last line of `proxy`'s last run.
+  const crashing = {
+    status: {
+      phase: "Pending",
+      initContainerStatuses: [
+        {
+          name: "proxy",
+          restartCount: 3,
+          state: { waiting: { reason: "CrashLoopBackOff" } },
+          lastState: { terminated: { reason: "Error", exitCode: 1 } },
+        },
+      ],
+      containerStatuses: [{ name: "check", state: { waiting: { reason: "PodInitializing" } } }],
+    },
+  };
+  const line = 'jr2-proxy: secrets[0] (JR2_PROVIDER_API_KEY): host "172.22.2.164:8000" is not an exact lowercase name';
+  const { ports, reads } = scripted([crashing], { "proxy previous": `${line}\n` });
+  const end = await waitPodEnd(ports, { container: "check", startSeconds: 300, runSeconds: 90 });
+  assert.equal(end.phase, "stuck");
+  assert.equal(end.stuck, "proxy: CrashLoopBackOff (last ended Error)");
+  assert.deepEqual(end.crashed, { container: "proxy", line });
+  assert.ok(reads.includes("proxy previous 5"), reads.join(", "));
+
+  // No line to read: nothing is said for it.
+  const quiet = scripted([crashing]);
+  assert.equal(
+    (await waitPodEnd(quiet.ports, { container: "check", startSeconds: 300, runSeconds: 90 })).crashed,
+    undefined,
+  );
+});
+
 test("waitPodEnd: while the check container runs, its log goes to `log` on each poll", async () => {
   const running = statusOf({ state: { running: {} } }, "Running");
   const { ports } = scripted([running, running, statusOf({}, "Succeeded")], { check: "jr2.preflight model=a/b ok" });
