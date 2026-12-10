@@ -32,9 +32,9 @@ The run input and the Machine:
 
 <<< @/examples/guides/run-a-chart-by-name/anthropic/notes.ts#machine
 
-This Chart is `workflows/notes/summary.chart.json`. Its Workflow name is `notes/summary`:
+This Chart is `workflows/notes/summary.chart.toml`. A Chart is a TOML document. Its Workflow name is `notes/summary`:
 
-<<< @/examples/guides/run-a-chart-by-name/summary.chart.json
+<<< @/examples/guides/run-a-chart-by-name/summary.chart.toml
 
 The Chart invokes the lent Agent `writer` with a prompt that reads `{{input.topic}}`. When `writer` picks `finished`,
 the Chart keeps the summary in its context, and ends with it as its output. When the Turn of `writer` cannot go on, jr2
@@ -45,7 +45,7 @@ own `failed` state, which invokes `fail` too.
 
 ## Keep a Chart in a file
 
-Put the Chart file in a folder that has the name of its wrapper: `workflows/<wrapper>/<name>.chart.json`. `<name>` has
+Put the Chart file in a folder that has the name of its wrapper: `workflows/<wrapper>/<name>.chart.toml`. `<name>` has
 lower-case letters, digits and `-`. Then run [`jr2 up`](../reference/cli.md#up). It checks each Chart file at the door
 before it changes the cluster, and publishes it in the [Assembly](../reference/glossary.md#assembly).
 
@@ -101,20 +101,22 @@ token in a variable:
 TOKEN=$(kubectl -n my-instance get secret jr2-instance -o jsonpath='{.data.JR2_INSTANCE_TOKEN}' | base64 -d)
 ```
 
-Then send the text of the Chart file under a second name, `brief`:
+Then send the text of the Chart file under a second name, `brief`. The body is the TOML text alone. Use `--data-binary`,
+because `--data` removes the line breaks, and a TOML document needs them:
 
 ```sh
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
-  --data @workflows/notes/summary.chart.json http://localhost:4000/workflows/notes/charts/brief
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "content-type: application/toml" \
+  --data-binary @workflows/notes/summary.chart.toml http://localhost:4000/workflows/notes/charts/brief
 ```
 
 ```text
-{"name":"notes/brief","origin":"runtime","hash":"4f2fb0e7474c"}
+{"name":"notes/brief","origin":"runtime","hash":"74204a61d173"}
 ```
 
-`hash` is the hash of the Chart text. The status code is `201` for a new name, and `200` when the Chart replaced a
-runtime Chart with the same name. `jr2 workflows` then lists `notes/brief (chart)`, and `jr2 run notes/brief` starts it.
-A run of the old text keeps its own text.
+`hash` is the hash of the Chart's data, after the parse. Thus a comment or a different layout of the text does not
+change it. The status code is `201` for a new name, and `200` when the Chart replaced a runtime Chart with the same
+name. `jr2 workflows` then lists `notes/brief (chart)`, and `jr2 run notes/brief` starts it. A run of the old text keeps
+its own text. The Orchestrator keeps the text as you sent it, with its comments.
 
 To remove the Chart:
 
@@ -127,39 +129,41 @@ uses, it stays, and `jr2 workflows` marks it `unrunnable` with the reason.
 
 ## Run a Chart one time
 
-To run a Chart with no name, put it in the `chart` field of the run input of the wrapper:
+To run a Chart with no name, put its text in the `chart` field of the run input of the wrapper. The field is a JSON
+string. This command uses `jq` to put the text of the file in the string:
 
 ```sh
-jr2 run notes --input "{\"topic\":\"the greet CLI\",\"chart\":$(cat workflows/notes/summary.chart.json)}"
+jr2 run notes --input "$(jq -n --arg topic 'the greet CLI' --rawfile chart workflows/notes/summary.chart.toml '{topic: $topic, chart: $chart}')"
 ```
 
-The run has the Workflow name `notes`. `GET /workflows/notes/chart-schema` gives the Chart grammar with the names that
-this wrapper lends. Give it to your editor as the JSON Schema of your Chart files, so that it checks them while you
-write.
+The run has the Workflow name `notes`.
+
+`GET /workflows/notes/chart-schema` gives the JSON Schema of the data of a Chart, after the parse, with the names that
+this wrapper lends. Its description is the Chart briefing: the rules for how to write a Chart in TOML.
 
 ## Rules
 
 - `jr2 up` refuses a Chart file that the door refuses, and changes nothing in the cluster. It prints one line for each
-  problem: `refusing: workflows/<wrapper>/<name>.chart.json: Chart refused: <problem>`. See
+  problem: `refusing: workflows/<wrapper>/<name>.chart.toml: Chart refused: <problem>`. See
   [Let an Agent write a Chart](let-an-agent-write-a-chart.md#rules) for the problems.
 - A Chart file is under a Chart wrapper that the Assembly has:
-  `refusing: workflows/<wrapper>/<name>.chart.json: no workflows/<wrapper>.ts registers the Chart wrapper "<wrapper>" this Chart file is under`
+  `refusing: workflows/<wrapper>/<name>.chart.toml: no workflows/<wrapper>.ts registers the Chart wrapper "<wrapper>" this Chart file is under`
 - A Chart name has lower-case letters, digits and `-`:
   `"<name>" is not a Chart name: lower-case letters, digits and "-", starting with a letter or a digit, at most 63 characters`
 - `jr2 up` ignores a Chart file in `workflows/`, and warns:
-  `warning: workflows/<file>: ignored — a Chart file sits in workflows/<wrapper>/<name>.chart.json, below the Chart wrapper it runs under (ADR-0070)`
+  `warning: workflows/<file>: ignored — a Chart file sits in workflows/<wrapper>/<name>.chart.toml, below the Chart wrapper it runs under (ADR-0070)`
 - The folder of a wrapper holds only Chart files. `jr2 up` warns about each other file:
-  `warning: workflows/<wrapper>/<file>: ignored — a wrapper's directory holds Chart files (<name>.chart.json) and nothing else jr2 reads (ADR-0070)`
+  `warning: workflows/<wrapper>/<file>: ignored — a wrapper's directory holds Chart files (<name>.chart.toml) and nothing else jr2 reads (ADR-0070)`
 - A Chart runs only under a Chart wrapper. The `PUT` refuses, with the status `409`:
   `workflow "<wrapper>" is no Chart wrapper: it declares no Open body (openBody() in its actors), so no Chart runs under it (ADR-0070)`
 - Only a wrapper with a `chartSchema` field keeps a Chart under a name. The `PUT` refuses, with the status `409`:
   `workflow "<wrapper>" has no Chart door: no field of its input is chartSchema, so its Open body binds only Charts its own states supply (ADR-0070)`
 - The `PUT` refuses a wrapper that the Assembly does not have, with the status `404`: `no workflow "<wrapper>"`
 - The `PUT` refuses the name of a Chart file, with the status `409`:
-  ``"<wrapper>/<name>" is a Chart file of the Assembly (workflows/<wrapper>/<name>.chart.json): change it there and `jr2 up` (ADR-0070)``
+  ``"<wrapper>/<name>" is a Chart file of the Assembly (workflows/<wrapper>/<name>.chart.toml): change it there and `jr2 up` (ADR-0070)``
 - The `PUT` refuses a Chart that the door refuses, with the status `422`: `{"error":"refused","report":[<problems>]}`
 - The `DELETE` refuses a Chart file, with the status `409`:
-  ``a Chart file is the Instance's own: remove workflows/<wrapper>/<name>.chart.json and `jr2 up` (ADR-0070)``
+  ``a Chart file is the Instance's own: remove workflows/<wrapper>/<name>.chart.toml and `jr2 up` (ADR-0070)``
 - `PUT` and `DELETE` need the Instance token. No scope opens them. Without a token, the status is `401`. With the token
   of a named Caller or a JWT, the status is `403`:
   `this route needs the Instance token: no scope opens it, so the Caller <via>/<name> cannot`

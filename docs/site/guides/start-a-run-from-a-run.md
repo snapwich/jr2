@@ -147,7 +147,7 @@ the token together:
   ``refusing: workflow "<workflow>" dispatches "<name>" with input its door does not take: <problem> — align the slot's `input` with the door (derive it from the door's schema, `door.pick({ ... })`) (ADR-0071)``
 - For a named Chart that `jr2 up` cannot see, it warns and continues. A runtime Chart is only on the volume of the
   Orchestrator, and the Orchestrator checks it when `jr2 up` publishes. The warning starts with
-  `warning: workflow "<workflow>" dispatches "<wrapper>/<name>": the Assembly has no Chart file workflows/<wrapper>/<name>.chart.json`.
+  `warning: workflow "<workflow>" dispatches "<wrapper>/<name>": the Assembly has no Chart file workflows/<wrapper>/<name>.chart.toml`.
 - For a target, each problem that `jr2 up` finds is a warning. For example, when the other Orchestrator does not answer:
   `warning: dispatch "<name>" at <url>: no answer from this host (<error>) — the other Instance may be down, or reached only from inside its cluster; while no door answers, the dispatch settles "unreachable" (ADR-0071)`
 - When the input does not agree with the `input` schema of the slot, the invoke ends with an error, and no run starts.
