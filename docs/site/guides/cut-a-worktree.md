@@ -138,7 +138,7 @@ a slot that has no Worktree, use `/work/<slot>/default`. A Workspace with no Rep
 
 A Turn of a Working Agent that names a path where no Worktree exists does not start. The
 [Harness](../reference/glossary.md#harness) refuses it, and the Machine gets `agent.fault` with
-``the Turn's `cwd` <path> does not exist: cut the Worktree first``.
+``agent "<agent>": the Turn's `cwd` <path> does not exist: cut the Worktree first (ADR-0057)``.
 
 A `push` has no branch in its input. jr2 finds the cut of that path, and reads the branch there. An Agent can move
 `HEAD`, and it cannot change that record:
@@ -190,7 +190,8 @@ These settle as `refused`, and nothing changes. Route them to your last arm:
 - a folder that no cut made: `<path> is a folder and no Worktree: a cut removes nothing it did not make`
 - a detached cut of a Worktree that no cut made:
   `<path> is a Worktree no cut made, and a detached cut forces only its own`
-- a commit that the clone does not hold, also after a fetch: `no commit "<sha>" in this clone`
+- a commit that the clone does not hold, also after a fetch: `no commit "<sha>" in this clone`. When the fetch failed,
+  the text continues `, and the fetch said: <warning>`.
 - a branch that `default/` or a different Worktree holds: `<path> holds <branch>: read it there, or cut another branch`
 - a name that the clone does not hold, after a fetch that failed:
   `<branch> is not in this clone, and the remote did not answer, so it may exist there: <warning>`

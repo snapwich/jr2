@@ -176,9 +176,9 @@ converged — `jr2 run <workflow>` when ready
 The warning is correct for now. No [Workflow](../reference/glossary.md#workflow) has an Agent that names an `anthropic/`
 model, so no pod gets the key.
 
-The next page adds a Workflow with an Agent that names the model. On the next page, `jr2 up` gives the key to the
-[Custodian](../reference/glossary.md#custodian). Then it asks the model for one tool call through the Custodian, before
-it converges. It is the first `jr2 up` that reaches the model.
+The next page adds a Workflow with an Agent that names the model. On the next page, `jr2 up` asks the model for one tool
+call from a check pod, before it converges. Then it gives the key to the
+[Custodian](../reference/glossary.md#custodian). It is the first `jr2 up` that reaches the model.
 
 == Local
 

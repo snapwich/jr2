@@ -33,8 +33,9 @@ Workspace must permit its host, such as `registry.npmjs.org`. A tool that is in 
 ## Add a tool to the default image
 
 `jr2 init` writes `images/default/Dockerfile`. Each Workspace that names no `image` in
-[`workspace()`](../reference/authoring-surface/workspace.md) uses it. This example adds pnpm to the file that `jr2 init`
-wrote:
+[`workspace()`](../reference/authoring-surface/workspace.md) uses it. When the Instance has no `images/default` folder,
+such a Workspace uses the stock Sandbox Image of the Kit, `jr2-sandbox`. It has Node 24, git and the CA store. This
+example adds pnpm to the file that `jr2 init` wrote:
 
 <<< @/examples/guides/add-tools-to-the-sandbox/images/default/Dockerfile{dockerfile}
 
@@ -134,9 +135,10 @@ each git author that the image sets is used in its place: in `/etc/gitconfig`, i
 `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`. When the image sets `GIT_CONFIG_SYSTEM` or `GIT_CONFIG_NOSYSTEM`, or its git
 reads another system file than `/etc/gitconfig`, jr2 does not set the default.
 
-Before the guest agent starts, a `preflight` step in the pod checks the image. When the check fails, the run faults.
-Read the log of the step with `kubectl -n <namespace> logs <sandbox> -c preflight`. `<namespace>` is the namespace of
-the Instance, such as `my-instance`. `<sandbox>` is the `NAME` that `jr2 workspace ls` prints (see
+Before the guest agent starts, a `preflight` step in the pod checks the image. When the check fails, the run faults, and
+the fault gives the last line of the step. Read the log of the step with
+`kubectl -n <namespace> logs <sandbox> -c preflight`. `<namespace>` is the namespace of the Instance, such as
+`my-instance`. `<sandbox>` is the `NAME` that `jr2 workspace ls` prints (see
 [Look inside a Sandbox](look-inside-a-sandbox.md)).
 
 ## Give one Workflow its own image
@@ -268,7 +270,7 @@ Workspace code can reach the files and processes of the User Container, and thus
 - `customize()` refuses `image` or `user` for a Machine that has no `workspace()`:
   ``customize(): `image`/`user` say what a SANDBOX is made of, how big it is and which Repos it attaches, and machine "<id>" composes none — only a workspace() wrapper carries those seats, that Size and those slots (ADR-0049, ADR-0037, ADR-0051, ADR-0060).``
 - `jr2 up` refuses a `file:` URL to a folder that does not exist. `<path>` is the folder:
-  ``the Sandbox Image context <path> cannot be read (<code>) — a `workspace()` names its image with `import.meta.resolve("./<dir>")`, so that directory must exist beside the Machine's own module (ADR-0037/0049).``
+  ``the Sandbox Image context <path> is not in the staged Assembly — a `workspace()` names its image with `import.meta.resolve("./<dir>")`, so that directory must exist beside the Machine's own module and travel with it: check that it exists, and that the package's `files:` list keeps it (ADR-0037/0049, ADR-0069)``
 - `jr2 up` refuses an `images/default` folder that has no `Dockerfile`:
   ``the Instance's `images/default` has no Dockerfile (<path>) — that directory IS a build context (ADR-0037), and it is the Sandbox Image every `workspace()` that names none falls back to.``
 - `jr2 up` refuses a User Container image that runs as root or as root's group, whose `USER` or group is a name, or
@@ -288,14 +290,16 @@ Workspace code can reach the files and processes of the User Container, and thus
 - A Sandbox Image from a registry that runs as root, or whose `USER` is a name, faults the run. `<why>` is
   ``its image runs as root: it states no USER, or USER root or 0; give it a numeric USER above 0, such as `USER 1000` ``
   or ``its image's USER is a name, which the kubelet cannot prove non-root; give its number, such as `USER 1000` ``:
-  `Workspace "<name>": the sandbox pod's container "<container>" cannot start: <why> (ADR-0005, ADR-0037)`
-- An image that does not have the floor stops the `preflight` step, and the run faults. Its log gives one of these:
+  `Workspace "<name>": the Sandbox pod's container "<container>" cannot start: <why> (ADR-0005, ADR-0037)`
+- An image that does not have the floor stops the `preflight` step, and the run faults. The fault starts with
+  `Workspace "<name>": the Sandbox pod's container "preflight" restarted <n> times before the pair was Ready`. The log
+  of the step gives one of these:
   - `jr2 preflight: no git on the PATH of the Sandbox Image: install git in it (ADR-0037)`
   - `jr2 preflight: 'git config --global' failed: give the image's user a HOME that it can write (ADR-0037)`
   - `jr2 preflight: jr2's rg in /opt/jr2/bin does not run in the Sandbox Image (ADR-0037)`
 - `jr2 up` warns, and continues, when the `ENV` of an image that it builds sets `GIT_CONFIG_COUNT`. `<n>` is the value:
   `warning: sandbox image "<image>" sets GIT_CONFIG_COUNT=<n> in its ENV: an Agent's git gets the image's entries 0 to <n-1> and then jr2's safe.bareRepository=explicit as entry <n>, which wins over an image entry of that key (ADR-0080)`.
-  When the value is not a number, the Harness replaces it, and the warning ends
+  When the value is not a number, jr2 replaces it, and the warning ends
   `which is not a count: the Harness replaces it, so an Agent's git gets none of the image's GIT_CONFIG_KEY_<n> entries, only jr2's safe.bareRepository=explicit (ADR-0080)`.
 - `jr2 up` warns, and continues, when the `GIT_CONFIG_PARAMETERS` in the `ENV` of an image that it builds names
   `safe.bareRepository`:

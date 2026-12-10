@@ -87,9 +87,10 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
    [Docker access](../reference/glossary.md#docker-access) and the cluster has no admission policy
    `jr2-sandbox-privileged`, it lists that policy. Before it uses a namespace for the first time, or installs
    agent-sandbox or the policy of Docker access, it asks you one question.
-7. It applies the namespace, with the Pod Security level `restricted`. Then it checks that the cluster keeps pod-level
-   resources. When a Machine has a Workspace with Docker access, it applies the policy `jr2-sandbox-privileged`, which
-   refuses a Sandbox pod with a privileged container that does not run on jr2's Kata.
+7. It applies the namespace, with the Pod Security level `restricted`. When a Workspace has a User Container or a Docker
+   daemon with no split of the Size, it then checks that the cluster keeps pod-level resources. When a Machine has a
+   Workspace with Docker access, it applies the policy `jr2-sandbox-privileged`, which refuses a Sandbox pod with a
+   privileged container that does not run on jr2's Kata.
 8. It finds the platforms of the nodes, and it decides the address of each image.
 9. When a Machine has a Sandbox, it finds the [Isolation case](../reference/glossary.md#isolation-case). A short pod
    with no privilege reads each Sandbox node: whether it has KVM, the size of its `/dev/shm`, and the vsock listeners of
@@ -114,13 +115,14 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
     on jr2's RuntimeClass when the Sandboxes run on Kata, dials the metadata address, the API server, the DNS of the
     cluster, and public IPv4 and IPv6 addresses over TCP and UDP. It dials from its first instant and for 5 seconds.
     When one target answers, `jr2 up` refuses to converge and names the CNI as the likely cause. It installs no CNI.
-13. It checks each model that an Agent uses: a check pod, made as a [Custodian](../reference/glossary.md#custodian) is
-    made, asks the provider for one tool call for each model, as a Turn calls it. Until each check passes, `jr2 up`
-    writes nothing else that the Instance or the operator reads. The pod has up to 5 minutes to start, and each model
-    has up to 6 minutes. `jr2 up` writes each model's result as it comes. With `--skip-provider-preflight`, no pod
-    checks the models, and `jr2 up` writes a warning that names each model that it did not check. The same pod asks each
-    remote MCP server that an Agent names for its tools. `jr2 up` refuses an allowlisted tool that the server does not
-    list, and a server that refuses the token. The flag skips this check too.
+13. It checks each model that an Agent uses: a [check pod](../reference/glossary.md#check-pod), made as a
+    [Custodian](../reference/glossary.md#custodian) is made, asks the provider for one tool call for each model, as a
+    Turn calls it. Until each check passes, `jr2 up` writes nothing else that the Instance or the operator reads. The
+    pod has up to 5 minutes to start, and each model has up to 6 minutes. `jr2 up` writes each model's result as it
+    comes. With `--skip-provider-preflight`, no pod checks the models, and `jr2 up` writes a warning that names each
+    model that it did not check. The same pod asks each remote MCP server that an Agent names for its tools. `jr2 up`
+    refuses an allowlisted tool that the server does not list, and a server that refuses the token. The flag skips this
+    check too.
 14. It applies the operator. When a Machine has a Sandbox, it then installs agent-sandbox, or uses the agent-sandbox of
     another owner, and applies `jr2-sandbox-created-once`. For a Repo with an ssh url, it asks where the deploy key
     comes from.
@@ -231,10 +233,9 @@ installed.
 
 ## The lifecycle controller
 
-agent-sandbox is the lifecycle controller of each Sandbox. It makes the pod that the Orchestrator composes, and it
-deletes the Sandbox when its [Lease](../reference/glossary.md#lease) lapses
-([Architecture](architecture.md#agent-sandbox)). `jr2 up` converges it when a Machine of the Instance has a Sandbox, and
-at no other converge.
+agent-sandbox is the lifecycle controller of each Sandbox. It makes the pod that the operator composes, and it deletes
+the Sandbox when its [Lease](../reference/glossary.md#lease) lapses ([Architecture](architecture.md#agent-sandbox)).
+`jr2 up` converges it when a Machine of the Instance has a Sandbox, and at no other converge.
 
 - **No agent-sandbox on the cluster.** `jr2 up` installs the core release that the Kit pins, v1.0.12, from the manifest
   that the CLI ships. The release is the namespace `agent-sandbox-system` with the controller, its ClusterRole and its
@@ -282,7 +283,9 @@ keeps and why.
   that is not bound. Examples are a [Repo Slot](../reference/glossary.md#repo-slot) with no url and an Agent with no
   model.
 - `jr2 up` refuses a cluster that runs a Kubernetes version earlier than 1.30, and an Instance with a Workspace or an
-  Instance Custodian on a version earlier than 1.33. It also refuses a cluster that does not keep pod-level resources.
+  Instance Custodian on a version earlier than 1.33. It also refuses a Workspace whose User Container or Docker daemon
+  has no split of the Size, on a cluster that does not keep pod-level resources. A Sandbox with no such container runs
+  on a cluster that does not keep them.
 - `jr2 up` refuses a namespace that belongs to a different Instance. It asks you before it uses a namespace for the
   first time. `--yes` gives the answer for CI.
 - `jr2 up` writes NetworkPolicies in the namespace of the Instance, and installs no CNI. When a Machine has a Sandbox,

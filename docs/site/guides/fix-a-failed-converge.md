@@ -92,6 +92,36 @@ the cause, it adds a `diagnosis:` line. The diagnosis explains only the evidence
 A [Kit image](../reference/glossary.md#kit-image) that the cluster cannot pull is at `ghcr.io/snapwich`, or at the
 [`kitRegistry`](../reference/config.md#kitregistry) mirror. See [Mirror the Kit images](mirror-the-kit-images.md).
 
+## Fix a failed jr2 cluster init
+
+[`jr2 cluster init`](../reference/cli.md#cluster-init) installs Kata on each node with KVM, with the Jobs of kata-deploy
+in `kube-system`. It waits for the dispatcher Job `kata-deploy-install-dispatcher`, which runs one Job on each node.
+When the install does not complete, the command stops with the code 1. The install keeps its objects, and what it wrote
+on each node.
+
+The first three errors end with this line:
+``The install leaves its objects and what it wrote on each node. Fix the cause, then run `jr2 cluster init` again: it asks, and applies the install again. `jr2 cluster remove` removes it.``
+
+- A Job on a node failed: `error: kata: the install of Kata failed (ADR-0085):`. One line follows for each Job that
+  failed: `<node>: the Job <job> failed in its step <step>: <the end of its log>`. The words `in its step <step>` are
+  there only when a step of the Job failed. When the command finds no Job that failed, the next line is
+  ``see `kubectl -n kube-system logs job/kata-deploy-install-dispatcher` ``. Fix the node from the log. Then run
+  `jr2 cluster init` again.
+- The dispatcher Job went before it ended:
+  `error: kata: the dispatcher Job kube-system/kata-deploy-install-dispatcher of the install went before it ended: a person or a tool deleted it (ADR-0085):`.
+  The next line is ``see the Jobs in kube-system: `kubectl -n kube-system get jobs` ``. Find what deleted the Job. Then
+  run `jr2 cluster init` again.
+- The install did not end in time: `error: kata: the install of Kata did not end in 900 s (ADR-0085):`. The next line is
+  ``see `kubectl -n kube-system logs job/kata-deploy-install-dispatcher` ``. Read the log for the cause. Then run
+  `jr2 cluster init` again.
+- The install ended, and a node with KVM has no Kata:
+  `error: kata: a Sandbox node has KVM and no Kata with jr2's handler after the install, and the node's-kernel case is only for a node with no KVM (ADR-0085):`.
+  For more than one node, the line starts with `kata: <n> Sandbox nodes have KVM`. One line follows for each node:
+  `<node>: the install of this converge ended, and the node has no label katacontainers.io/kata-runtime`, or
+  `<node>: the node had the label katacontainers.io/kata-runtime when this converge read it, and has none now`. The last
+  line gives the fix:
+  ``kata-deploy puts the label katacontainers.io/kata-runtime on each node where its install passed. See its Jobs in kube-system (kubectl -n kube-system get jobs; kata-deploy deletes each one 10 minutes after it ends) and their logs. Fix the cause, then run `jr2 cluster init` again: it asks, and installs Kata on the node again. Or keep the node out of the Sandbox nodes with sandbox.nodeSelector or a taint (ADR-0052).``
+
 ## Rules
 
 The list gives the refusals and the errors in the order that `jr2 up` meets them. Each `refusing:` line and each
@@ -163,8 +193,18 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
     `customize()` line sets the memory of the Size through `actors`:
     `customize(<import>, { actors: { <slot>: { resources: { limits: { memory: "<memory>" } } } } })`. At each deeper
     level, the parenthetical adds ` → "<slot>"`, and the `customize()` line adds one more `actors`.
-- `jr2 up` makes the [Assembly](../reference/glossary.md#assembly) before it reads the cluster. The Assembly must not
-  hold a second copy of a Kit package, such as `@jr2/orchestrator`, `xstate` or `zod`:
+- `jr2 up` makes the [Assembly](../reference/glossary.md#assembly) before it reads the cluster. It installs the
+  dependencies of the Instance with the package manager of its lockfile. The Instance folder must hold the lockfile of
+  one package manager. `<folder>` is the path of the Instance folder:
+  - Lockfiles of two managers:
+    `error: <folder> holds lockfiles from more than one package manager (<manager>: <lockfile>; <manager>: <lockfile>) — delete the stale one, so the bundle installs the dependency graph the instance really uses`.
+    Delete the lockfile of the manager that you do not use.
+  - A `yarn.lock`: `error: <folder> has a yarn.lock, and yarn is not supported — use npm, pnpm, or bun`. Install with
+    npm, pnpm or bun, and delete `yarn.lock`.
+  - No lockfile:
+    `error: <folder> has no lockfile — jr2 installs the instance's dependencies from npm (package-lock.json), pnpm (pnpm-lock.yaml), bun (bun.lock or bun.lockb); run your package manager's install and commit the lockfile it writes`.
+    Run `npm install`, and commit `package-lock.json`.
+- The Assembly must not hold a second copy of a Kit package, such as `@jr2/orchestrator`, `xstate` or `zod`:
   `error: cannot stage the Assembly: it would carry a second copy of a Kit package (ADR-0069)`. Each line after it names
   one copy:
   `<path> is a second copy of <package>, nested by <package>: the Orchestrator's image ships <package> for @jr2/orchestrator <version>, and an Assembly that carries its own copy loads Machines whose Menus are empty (ADR-0054) — align that dependency with the <package> @jr2/orchestrator uses, or remove it, and reinstall`.
@@ -177,6 +217,10 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
 - A file in the Assembly must not hold the path where `jr2 up` makes the Assembly. The refusal starts with
   `error: cannot seal the Assembly: <file> holds the staging path (<path>)`. A `postinstall` step of a dependency is the
   usual cause.
+- The folder of each [Sandbox Image](../reference/glossary.md#sandbox-image) that a
+  [`workspace()`](../reference/authoring-surface/workspace.md) names must be in the Assembly:
+  ``error: the Sandbox Image context <folder> is not in the staged Assembly — a `workspace()` names its image with `import.meta.resolve("./<dir>")`, so that directory must exist beside the Machine's own module and travel with it: check that it exists, and that the package's `files:` list keeps it (ADR-0037/0049, ADR-0069)``
+  See [Add tools to the Sandbox](add-tools-to-the-sandbox.md).
 - The Assembly must hold each Workflow of the folder. The refusal starts with
   `refusing: the staged Assembly does not hold the Workflows this folder holds (ADR-0069)`, and names each file. It ends
   with ``— the Assembly holds what the Instance's install keeps; check the `files:` list in package.json``.
@@ -184,75 +228,104 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
   `refusing: cannot reach the API server of <context> (<error>). Nothing was applied.` For example, with
   `--context nope`, the error is `error: context "nope" does not exist`. Check the context with
   `kubectl config current-context`. Check that the cluster runs.
-- The cluster must run Kubernetes 1.35 or later:
-  `refusing: <context> runs Kubernetes <version>; jr2 needs Kubernetes 1.35 or newer (every Sandbox mounts jr2's runtime as an image volume, ADR-0037). Nothing was applied.`
+- The cluster must run Kubernetes 1.30 or later:
+  `refusing: <context> runs Kubernetes <version>; jr2 needs Kubernetes 1.30 or newer, where ValidatingAdmissionPolicy is stable (ADR-0037, ADR-0085). Nothing was applied.`
   For kind, install a newer kind release. Then make the cluster again.
+- A [Workspace](../reference/glossary.md#workspace) and the
+  [Instance Custodian](../reference/glossary.md#instance-custodian) need Kubernetes 1.33 or later. An Instance has the
+  Instance Custodian when an Agent has `workspace: "none"`, or when an Effect or a Hook needs the Instance Effector:
+  `refusing: <context> runs Kubernetes <version>; a Workspace or the Instance Custodian needs Kubernetes 1.33 or newer, where the ServiceCIDR object states the cluster's Service range, which the dial guards of each Custodian and of the Repo cache refuse (ADR-0084, ADR-0037). Run this Instance on a newer cluster, or with no workspace() and no Effect or Agent that the Instance Custodian serves. Nothing was applied.`
+  When only an Effect or a Hook needs the Instance Custodian, the refusal comes after the secrets are read, and it ends
+  with `No object of the Instance was applied.`
 - The namespace must not belong to a different Instance:
   `refusing: namespace "<namespace>" on <context> belongs to another instance ("<owner>")`, then
   `  pick a different namespace (-n) or context (--context)`. Set [`name`](../reference/config.md#name) in
   `jr2.config.ts`, or add `-n <namespace>`.
 - Before `jr2 up` uses a namespace for the first time, it asks:
   `first contact: deploy instance "<instance>" to context <context> (create namespace "<namespace>")? [y/N]`. For a
-  namespace that exists but holds no Instance, it asks to `adopt existing namespace "<namespace>"`. When you do not type
-  `y`, it prints `aborted — nothing was changed`. When no terminal is attached, it prints
+  namespace that exists but holds no Instance, it asks to `adopt existing namespace "<namespace>"`. When a Machine has a
+  Sandbox and the cluster has no agent-sandbox, `jr2 up` first lists the parts of agent-sandbox, and the question also
+  asks to `install agent-sandbox and its admission policies in the list above`. When a Workspace has Docker access and
+  the cluster has no admission policy of it, the question asks to `apply the admission policy of Docker access above`.
+  When the namespace is the Instance's, that question alone is `setup on context <context>: <what>? [y/N]`. When you do
+  not type `y`, it prints `aborted — nothing was changed`. When no terminal is attached, it prints
   `<question> — not a tty; pass --yes to proceed non-interactively` first. In CI, add `--yes`.
-- `jr2 up` applies the NetworkPolicies of the namespace at each converge. When a Machine has a Sandbox, it then checks
-  the [Fence](../reference/glossary.md#fence) with a short pod of the role of a Sandbox. When a target answers that pod,
-  `jr2 up` refuses to converge. The refusal names what the pod reached and when, and the CNI of the cluster:
-  `refusing: the Fence does not hold: a pod of the role sandbox, with no policy but the namespace's default deny, reached <targets>. …`.
-  Run jr2 on a cluster whose CNI enforces NetworkPolicy from the first packet of a pod, such as Cilium. See
-  [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#prerequisites-of-the-fence).
-- When the check pod of the Fence does not run to its end, `jr2 up` refuses to converge:
-  `refusing: the check of the Fence did not run to its end: <why>. jr2 does not converge a Sandbox while the Fence is not shown to hold (ADR-0084).`
-  `<why>` is one of these:
-  - `the check pod <name> cannot start: <reason> <message>`: the node cannot pull the Harness image, or the pod names an
-    object that the namespace does not have.
-  - `the check pod <name> did not end in time`: for example, a quota or a node taint keeps the pod from a node.
-  - `the check pod <name> ended <phase> and gave no line of the check`.
-  - `the Service default/kubernetes gives no address`.
-
-  Read the pod with `kubectl -n <namespace> describe pod <name>` while `jr2 up` waits. `jr2 up` deletes the pod at the
-  end of the check.
-
-- The cluster must keep pod-level resources. `jr2 up` makes the namespace, and then it stops:
-  `refusing: <context> (Kubernetes <version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
-- When `jr2 up` cannot confirm pod-level resources, it warns and continues:
+- A Workspace whose User Container or Docker daemon has no split of the Size needs a cluster that keeps pod-level
+  resources. A split gives both `memory` and `cpu`. On a cluster that does not keep them, `jr2 up` makes the namespace,
+  and then it stops:
+  `refusing: <context> (Kubernetes <version>) drops pod-level resources (the PodLevelResources feature gate is off), and these containers have no split of the Size, so only pod-level resources hold their Workspace's budget (ADR-0060): workflow "<workflow>": <containers>. State a split for each (its resources.limits.memory and resources.limits.cpu), or use a server that has the gate (on the API server and the kubelets; on by default from Kubernetes 1.34). The namespace was created; nothing else was applied.`
+  `<containers>` is `the User Container`, `the Docker daemon`, or `the User Container and the Docker daemon`. The text
+  has one `workflow "<workflow>": <containers>` part for each such Workspace, with `; ` between the parts. For a child
+  Machine, `(on the Machine composed as "<slot>")` comes after the name of the Workflow. To fix it, give each container
+  that the text names a split (see [Size a Workspace](size-a-workspace.md#how-jr2-divides-the-size-in-the-pod)), or use
+  a cluster that keeps pod-level resources.
+- When `jr2 up` cannot confirm pod-level resources for such a Workspace, it warns and continues:
   `warning: could not confirm pod-level resources on <context>: <error>`
 - jr2 builds only for the platforms that the Kit releases images for:
   ``error: <what> — the kit releases images for <kit platforms> and nothing else, so an image built for anything else could not be joined by a Kit image in the same pod. Set `platforms` in jr2.config.ts (docker platform strings, e.g. "linux/arm64") to name the set to build for.``
   `<what>` is `` `platforms` names <platforms> ``, or `this cluster's schedulable nodes report <architectures>`. Set
   [`platforms`](../reference/config.md#platforms) to platforms from the list after `the kit releases images for`.
+- Images for two or more platforms need a `registry`:
+  `` error: this cluster needs a <platforms> build, which docker buildx delivers by PUSHING a manifest list (kind load cannot carry one) — set `registry` in jr2.config.ts, or name a single platform with `platforms` ``
+- When a Machine has a Sandbox, `jr2 up` finds the [Isolation case](../reference/glossary.md#isolation-case) of the
+  Instance. A short pod in `jr2-system` reads each [Sandbox node](../reference/glossary.md#sandbox-node), and a trial
+  pod on jr2's RuntimeClass `kata-jr2` tries each node that has Kata. The two pods run the image of the operator.
+  `jr2 up` installs no Kata: [`jr2 cluster init`](../reference/cli.md#cluster-init) installs it on each node with KVM.
+  When no Sandbox node has Kata, `jr2 up` does not refuse. It prints this warning at each converge, then one line for
+  each node with the reason:
+  ``warning: isolation: the node's kernel — no Sandbox node has Kata with jr2's handler, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds. `jr2 cluster init` gives each Sandbox a kernel of its own on a node with KVM (ADR-0085):``
+  The line of a node that has KVM and no Kata ends with
+  ``KVM and no Kata with jr2's handler: `jr2 cluster init` installs it``. Run `jr2 cluster init`, then run `jr2 up`
+  again. See [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#kata-on-the-sandbox-nodes).
+
+  `jr2 up` refuses to converge in these cases. Each refusal names each node and why, and then gives the fix:
+  - The trial pod cannot start on the node, or it runs on the kernel of the node:
+    `error: kata: a Sandbox node has KVM, and jr2's Kata cannot run a pod there (ADR-0085):`. When the pod cannot start,
+    the line of the node gives the event of the runtime. The kubelet tries again after a failure, so `jr2 up` refuses
+    only when the runtime failed the pod two times. When the node cannot pull the image of the operator, the line gives
+    `ImagePullBackOff`. On kind, make the cluster with the file `kind-jr2.yaml` of [Install](../get-started/install.md).
+  - The trial pod runs in a VM, but the VM has a seccomp mode other than 2, or has an emptyDir that is not a disk of the
+    VM: `error: kata: a Sandbox node runs jr2's Kata, and its guest lacks what a Sandbox needs (ADR-0085, ADR-0077):`.
+    The settings of the node do not cause this, also on kind. The kernel of the VM and the configuration of the handler
+    `kata-jr2` cause it. For a Kata of another owner, its owner sets `disable_guest_seccomp = false` under `[runtime]`
+    and `emptydir_mode = "block-plain"` in that handler. For the Kata that jr2 installed, remove the label
+    `katacontainers.io/kata-runtime` from the node, and `jr2 cluster init` asks to install there again. Or keep the node
+    out of the Sandbox nodes with `sandbox.nodeSelector` or a taint.
+  - The `/dev/shm` of a node with KVM is smaller than the VM of one Sandbox of the largest Size of the Instance. The VM
+    keeps its memory in a file there:
+    `error: kata: a Sandbox node has KVM, and a /dev/shm too small for the memory of one Sandbox's VM: jr2's Kata keeps the memory of each VM in a file there (ADR-0085):`.
+    The line of the node gives the two sizes. On kind, the file `kind-jr2.yaml` gives the node the `/dev/shm` of your
+    computer.
+  - A node has the label of a Kata of another owner, but has no KVM:
+    `error: kata: a Sandbox node has Kata and no KVM, so the RuntimeClass kata-jr2 places Sandboxes where they cannot start (ADR-0085):`.
+    Or its containerd has no runtime handler `kata-jr2`:
+    `error: kata: a Sandbox node has the label katacontainers.io/kata-runtime of a Kata that jr2 did not install, and its containerd lists no runtime handler kata-jr2 (ADR-0085):`.
+    jr2 does not change that Kata. Its owner removes Kata from the node or installs it again there, or you keep the node
+    out of the Sandbox nodes.
+  - The short pod that reads a node did not answer:
+    `error: kata: jr2 cannot read whether a Sandbox node has KVM, and it never takes a node that it cannot read for a node with no KVM (ADR-0085):`.
+    A Pod Security level or a policy that refuses that pod in `jr2-system` causes this, or a node that cannot pull the
+    image of the operator.
+  - Before `jr2 up` asks or applies anything, a Kata of another owner with no RuntimeClass `kata-jr2`:
+    `error: kata: the cluster has a Kata Containers that jr2 did not install (<what>), and no RuntimeClass kata-jr2. …`.
+    The refusal prints the `customRuntimes` values that the owner of that Kata adds.
+
 - When no node can hold a [Sandbox](../reference/glossary.md#sandbox), `jr2 up` warns and continues:
   `warning: no Sandbox node right now — a Sandbox stays Pending until one appears:`. Each line after it gives a node,
-  and why a Sandbox cannot use it. A [Sandbox node](../reference/glossary.md#sandbox-node) can appear later. To admit a
-  node with a taint or a label, set [`sandbox`](../reference/config.md#sandbox) in `jr2.config.ts`.
+  and why a Sandbox cannot use it. A Sandbox node can appear later. To admit a node with a taint or a label, set
+  [`sandbox`](../reference/config.md#sandbox) in `jr2.config.ts`.
 - When no Sandbox node has the memory and cpu for a Size, `jr2 up` warns and continues:
   `warning: no Sandbox node right now has the allocatable for a Size of <size> (workflow "<workflow>") — its Sandbox stays Pending until one does`.
   When each Sandbox runs in a VM, `<size>` ends with `, and the VM's memory <m> and cpu <c> on top`: the node holds the
   VM's overhead as well as the Size.
-- Images for two or more platforms need a `registry`:
-  `` error: this cluster needs a <platforms> build, which docker buildx delivers by PUSHING a manifest list (kind load cannot carry one) — set `registry` in jr2.config.ts, or name a single platform with `platforms` ``
 - A cluster that is not kind needs a [`registry`](../reference/config.md#registry) when `jr2 up` builds an image:
   ``error: context <context> is not a kind cluster and no `registry` is configured — set `registry` in jr2.config.ts (from env) so the image can be pushed (ADR-0019)``.
   jr2 knows a kind cluster by its context name, which starts with `kind-`. See
   [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md).
-- The Instance folder must hold the lockfile of one package manager. `<folder>` is the path of the Instance folder:
-  - Lockfiles of two managers:
-    `error: <folder> holds lockfiles from more than one package manager (<manager>: <lockfile>; <manager>: <lockfile>) — delete the stale one, so the bundle installs the dependency graph the instance really uses`.
-    Delete the lockfile of the manager that you do not use.
-  - A `yarn.lock`: `error: <folder> has a yarn.lock, and yarn is not supported — use npm, pnpm, or bun`. Install with
-    npm, pnpm or bun, and delete `yarn.lock`.
-  - No lockfile:
-    `error: <folder> has no lockfile — jr2 installs the instance's dependencies from npm (package-lock.json), pnpm (pnpm-lock.yaml), bun (bun.lock or bun.lockb); run your package manager's install and commit the lockfile it writes`.
-    Run `npm install`, and commit `package-lock.json`.
 - To build for a different CPU architecture, docker needs qemu emulation. The refusal gives the command that installs
   it:
   `error: this host cannot build for <missing platforms>: a foreign architecture's RUN steps need qemu binfmt emulation, and none is registered (this builder targets <builder platforms>). Install it, then re-run:`,
   then `  docker run --privileged --rm tonistiigi/binfmt --install <arch>`
-- The folder of each [Sandbox Image](../reference/glossary.md#sandbox-image) that a
-  [`workspace()`](../reference/authoring-surface/workspace.md) names must exist:
-  ``error: the Sandbox Image context <folder> cannot be read (<code>) — a `workspace()` names its image with `import.meta.resolve("./<dir>")`, so that directory must exist beside the Machine's own module (ADR-0037/0049).``
-  See [Add tools to the Sandbox](add-tools-to-the-sandbox.md).
 - Each Secret and each ConfigMap that [`harness.envFrom`](../reference/config.md#harness-envfrom) or
   [`sandbox.envFrom`](../reference/config.md#sandbox-envfrom) names must exist. `<tier>` is `harness` or `sandbox`:
   `error: <tier>.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`,
@@ -269,6 +342,27 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
 - The Secret that a `valueFrom` names must exist, with its key:
   `error: secrets[<i>].valueFrom names Secret "<name>", which does not exist in the instance's namespace — create it first: kubectl create secret generic <name> --from-literal=<key>=... (ADR-0019, ADR-0059)`,
   and `error: secrets[<i>].valueFrom names key "<key>" of Secret "<name>", which has no such key (ADR-0059)`
+- `jr2 up` applies the NetworkPolicies of the namespace at each converge. When a Machine has a Sandbox, it then checks
+  the [Fence](../reference/glossary.md#fence) with a short pod of the role of a Sandbox. When a target answers that pod,
+  `jr2 up` refuses to converge. The refusal names what the pod reached and when, and the CNI of the cluster:
+  `refusing: the Fence does not hold: a pod of the role sandbox, with no policy but the namespace's default deny, reached <targets>. …`.
+  Run jr2 on a cluster whose CNI enforces NetworkPolicy from the first packet of a pod, such as Cilium. See
+  [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#prerequisites-of-the-fence).
+  - On kind with its own network, kindnet, the refusal ends with
+    `kindnet does not hold the Fence: make the kind cluster again from the kind config file that jr2 ships, which turns kindnet off, and install a CNI that enforces a pod's policy from its first packet, such as Cilium.`
+    Delete the cluster. Then make it again, and install Cilium, as [Install](../get-started/install.md) tells.
+- When the check pod of the Fence does not run to its end, `jr2 up` refuses to converge:
+  `refusing: the check of the Fence did not run to its end: <why>. jr2 does not converge a Sandbox while the Fence is not shown to hold (ADR-0084).`
+  `<why>` is one of these:
+  - `the check pod <name> cannot start: <reason> <message>`: the node cannot pull the Harness image, or the pod names an
+    object that the namespace does not have.
+  - `the check pod <name> did not end in time`: for example, a quota or a node taint keeps the pod from a node.
+  - `the check pod <name> ended <phase> and gave no line of the check`.
+  - `the Service default/kubernetes gives no address`.
+
+  Read the pod with `kubectl -n <namespace> describe pod <name>` while `jr2 up` waits. `jr2 up` deletes the pod at the
+  end of the check.
+
 - When [`harness.provider`](../reference/config.md#harness-provider) is set and an
   [Agent](../reference/glossary.md#agent) uses its models, a pod in the cluster asks the provider for one tool call for
   each model. When a call fails:
@@ -352,49 +446,14 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
   A server that does not answer is a warning. [Give an Agent MCP tools](give-an-agent-mcp-tools.md#rules) gives each
   text.
 
-- When a Machine has a Sandbox and a Sandbox node has KVM, a [Sandbox](../reference/glossary.md#sandbox) runs on a
-  kernel of its own, and [`jr2 cluster init`](../reference/cli.md#cluster-init) installs Kata on that node. `jr2 up`
-  installs no Kata: a node with KVM and no Kata is left out, and the line names `jr2 cluster init`. `jr2 up` refuses to
-  converge, and names the node, the cause and the fix, in these cases:
-  - A node has KVM, but Kata cannot run there: a short pod on jr2's RuntimeClass cannot start on the node, or runs on
-    the kernel of the node. When the pod cannot start, the error gives the event of the runtime. The kubelet tries again
-    after a failure, so `jr2 up` refuses only when the runtime failed the pod two times. On kind, make the cluster with
-    the file `kind-jr2.yaml` of [Install](../get-started/install.md).
-  - The short pod on jr2's RuntimeClass runs in a VM, but the VM has a seccomp mode other than 2, or has an emptyDir
-    that is not a disk of the VM. The settings of the node do not cause this, also on kind. The kernel of the VM and the
-    configuration of the handler `kata-jr2` cause it. For a Kata of another owner, its owner sets
-    `disable_guest_seccomp = false` under `[runtime]` and `emptydir_mode = "block-plain"` in that handler. For the Kata
-    that jr2 installed, remove the label `katacontainers.io/kata-runtime` from the node, and `jr2 cluster init` asks to
-    install there again. Or keep the node out of the Sandbox nodes with `sandbox.nodeSelector` or a taint.
-  - A node has KVM, but its `/dev/shm` is smaller than the VM of one Sandbox of the largest Size of the Instance. The VM
-    keeps its memory in a file there. The error gives the two sizes. On kind, the file `kind-jr2.yaml` gives the node
-    the `/dev/shm` of your computer.
-  - A node has the label of a Kata of another owner, but has no KVM, or its containerd has no runtime handler
-    `kata-jr2`. jr2 does not change that Kata. Its owner removes Kata from the node or installs it again there, or you
-    keep the node out of the Sandbox nodes.
-  - A node has KVM, but no Sandbox node has the Kata of another owner. The owner of that Kata installs it on the node,
-    or you keep the node out of the Sandbox nodes. While another Sandbox node has that Kata, `jr2 up` leaves the node
-    out and names it.
-  - A node has KVM, but it has no label `katacontainers.io/kata-runtime` after the install of jr2's Kata. The Jobs of
-    kata-deploy in `kube-system` and their logs give the cause. Fix it, and run `jr2 cluster init` again: it asks to
-    install there again.
-  - `jr2 up` cannot read whether a node has KVM: the short pod that reads the node did not answer. A Pod Security level
-    or a policy that refuses that pod in `jr2-system` causes this.
-  - The cluster has a Kata of another owner and no RuntimeClass `kata-jr2`. The error prints the `customRuntimes` values
-    that the owner of that Kata adds.
-
-  When no Sandbox node has KVM, `jr2 up` does not refuse. It prints a warning at each converge: each Sandbox shares the
-  kernel of its node. See
-  [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#kata-on-the-sandbox-nodes).
-
 - When a Machine has a Sandbox, `jr2 up` installs agent-sandbox, the lifecycle controller of each Sandbox, with jr2's
   admission policy `jr2-sandbox-created-once`, or uses an agent-sandbox of another owner (see
   [Converge](../concepts/converge.md#the-lifecycle-controller)). It refuses in these cases:
   - Before it applies anything, an agent-sandbox of another owner that does not serve what jr2 writes on each Sandbox:
-    ``agent-sandbox: the cluster has the CRD sandboxes.agents.x-k8s.io of another owner (it has no annotation jr2.dev/agent-sandbox), and <reason>, which jr2 writes on each Sandbox (ADR-0001, ADR-0019). jr2 needs agent-sandbox <version> or newer. Ask the owner of the cluster to upgrade it, or remove it so that jr2 installs <version>; then run `jr2 up` again. Nothing was applied.``
+    ``error: agent-sandbox: the cluster has the CRD sandboxes.agents.x-k8s.io of another owner (it has no annotation jr2.dev/agent-sandbox), and <reason>, which jr2 writes on each Sandbox (ADR-0001, ADR-0019). jr2 needs agent-sandbox <version> or newer. Ask the owner of the cluster to upgrade it, or remove it so that jr2 installs <version>; then run `jr2 up` again. Nothing was applied.``
     `<reason>` is `it does not serve agents.x-k8s.io/v1beta1`, or `its v1beta1 spec has no field <fields>`.
   - After every check of the converge, when the cluster refuses the policy. The error starts with
-    `agent-sandbox: jr2 cannot apply its admission policies jr2-sandbox-created-once with their bindings (<reason>). They refuse a second pod for a Sandbox (ADR-0021).`
+    `error: agent-sandbox: jr2 cannot apply its admission policies jr2-sandbox-created-once with their bindings (<reason>). They refuse a second pod for a Sandbox (ADR-0021).`
     Give the user of your kubectl context the right to create and update ValidatingAdmissionPolicies and
     ValidatingAdmissionPolicyBindings, or ask the owner of the cluster to run `jr2 up` once. Then run `jr2 up` again.
 - The rollouts of the operator (`jr2-controller-manager`) and of the Orchestrator must complete. The error starts with

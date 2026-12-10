@@ -23,7 +23,9 @@ registry. [Converge](../concepts/converge.md#clean-up) explains the live roots.
 ## See what jr2 gc removes
 
 Run `jr2 gc` with `--dry-run` first. It removes nothing. It gives one line for each Instance on the cluster, with each
-object that it would remove, and then each image that it would remove:
+object that it would remove, and then each image that it would remove. It finds the images as `jr2 gc` finds them after
+it removes those objects. Thus `jr2 gc` then removes the same images, if nothing on the cluster changes between the two
+commands:
 
 ```sh
 jr2 gc --dry-run
@@ -64,8 +66,9 @@ swept 1 image(s) (336.5 MB)
 - Each Workspace object whose shutdown time is in the past.
 - Each Command object whose Workspace object is gone, released or past its shutdown time.
 - The converged facts (a ConfigMap) of each [Assembly](../reference/glossary.md#assembly) that nothing holds: not the
-  current Assembly, not one that a live run holds, and not one that a Workspace object that stays names. When the
-  [Orchestrator](../reference/glossary.md#orchestrator) does not answer, `jr2 gc` keeps each of them, and says why.
+  current Assembly, not one that a live run holds, not one that a Workspace object that stays names, and not one that
+  `jr2 up` made in the last hour. When the [Orchestrator](../reference/glossary.md#orchestrator) does not answer,
+  `jr2 gc` keeps each of them, and says why.
 - Each [Repo](../reference/glossary.md#repo) of the Repo cache that no held Assembly binds and that no
   [Custodian](../reference/glossary.md#custodian) asked for in the last 7 days.
 

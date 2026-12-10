@@ -145,8 +145,7 @@ provider: anthropic/claude-haiku-5-5 reachable, and it completed a tool call
 …
 ```
 
-`<gateway>` is the host of `GATEWAY_URL`. The line of the Egress list always gives the port. When the port is not 443,
-the other lines also give it, such as `<gateway>:8443`.
+`<gateway>` is the host of `GATEWAY_URL`. When the port is not 443, the lines also give it, such as `<gateway>:8443`.
 
 A gateway that serves its own model names, or only `/v1/chat/completions`, is not a catalog provider. Declare it as a
 custom provider, with `harness.provider` and `apiKey`. The guide
@@ -174,6 +173,12 @@ custom provider, with `harness.provider` and `apiKey`. The guide
   `harness.catalog.<id>: "<id>" is not a pi catalog provider jr2 knows a key for — the catalog ids are <ids> (ADR-0059)`.
 - `jr2 up` refuses a gateway address that is not `https://`:
   `harness.catalog.<id>.baseUrl must be an https:// URL — the Custodian carries TLS only (ADR-0059). Read it from .env: catalog: { anthropic: { baseUrl: process.env.LITELLM_URL ?? "" } }`.
+- `jr2 up` refuses a host of a key that is an address, before it builds or applies anything. The host comes from
+  `hosts`, or, for a key with no `hosts`, from the `baseUrl` of the gateway. `<path>` is the config path of the host:
+  `secrets[<i>].hosts` or `harness.catalog.<id>.baseUrl`. `<fix>` is
+  `Write the host as a DNS name that its certificate names` or
+  `Serve the gateway at a DNS name that its certificate names`:
+  `refusing: <path>: the Held secret <NAME> would go to <host>, which is an address. The Custodian binds a Held secret to a DNS name only, and checks that name against the certificate of the host. <fix> (ADR-0059)`.
 - `jr2 up` warns about a key that no pod gets:
   `warning: secrets[<i>] (<NAME>) is named by nothing; goes nowhere — no workspace() lists it, no Agent's provider reads it, and no Effect or Hook names it (ADR-0059, ADR-0068)`.
 - A credential that signs each request, such as `AWS_ACCESS_KEY_ID`, cannot be a Held secret. `jr2 up` warns when

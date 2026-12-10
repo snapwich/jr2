@@ -236,6 +236,42 @@ its own Custodian and to nothing else. The CNI of the cluster enforces it, outsi
 process runs as root in the Sandbox. Thus a Sandbox reaches no other Sandbox, no other Custodian, no node, no pod, no
 Service and no DNS server of the cluster. No tool needs a proxy setting.
 
+::: diagram layers What a Sandbox can reach, and through what
+
+- **Sandbox**: one pod for each Workspace, from your Sandbox Image: the programs that an Agent runs
+  - **Fence** (boundary): the Sandbox can send only to its Custodian
+  - **guest agent**: jr2's one program here, copied in at the start: it runs what its Custodian asks for, and serves no
+    other caller
+  - **stdio MCP server**: a program of your image that gives an Agent MCP tools
+- ↑ Harness → guest agent: each Working tool, and each stdio MCP server · ↓ Sandbox → proxy: each name and each
+  connection of your programs
+- **Custodian**: jr2's programs for one Sandbox, outside it
+  - **Harness**: runs each Turn, and calls each remote MCP server through proxy
+  - **proxy**: the DNS of the Sandbox, and its one way out: the Egress list decides
+  - **Effector**: runs a push Effect, and reads the Sandbox only as data
+- ↓ Effector → git host: a push Effect · proxy → Beyond the Custodian: each permitted name, and each call of the Harness
+- **Beyond the Custodian**: what it dials
+  - **git host**: a git push from the Sandbox gets 403
+  - **Intercepted host**: proxy reads each request, and puts the Held secret in place of its Stand-in
+  - **Tunneled host**: proxy checks the name, and carries the bytes as they are
+  - **MCP servers**: the Harness calls a remote one, with its token
+  - **Repo cache**: each git fetch of the Sandbox
+
+:::
+
+The Sandbox runs your [Sandbox Image](../reference/glossary.md#sandbox-image): its programs, such as git, your tests and
+a stdio MCP server, are what an Agent runs. jr2 adds only the [guest agent](../reference/glossary.md#guest-agent), which
+it copies in at the start of the pod ([The Sandbox Image](#the-sandbox-image)). The Fence lets the Sandbox send only to
+its Custodian, so the two lines go through it. The programs of the Sandbox send each name and each connection to
+`proxy`, which the next paragraphs explain. The Harness and the Effector send nothing into the Sandbox. The guest agent
+connects out to each of them, and they send their calls on that connection. The Harness runs each Working tool there,
+each stdio MCP server, and each `command` that names no secret. The Effector only reads a ref, a commit or a file.
+
+The [MCP tools](../reference/glossary.md#mcp-tools) of an Agent come from two kinds of server. A stdio server is a
+program of your image, so it runs behind the Fence, as each other program of the Agent does. A remote server is a call
+of the Harness, in the Custodian. `proxy` puts in its token, and the Sandbox is not on that path. A `git fetch` goes to
+the Repo cache, as [Repos and Repo Slots](#repos-and-repo-slots) tells.
+
 The DNS server of the Sandbox is `proxy`, in its Custodian. `proxy` answers each name that the Egress list of the
 Sandbox permits with the address of the Custodian, and it asks no server. It refuses each other name. Each connection to
 a permitted name thus arrives at `proxy`. `proxy` reads the name from the connection, the TLS name or the `Host` header,
@@ -311,22 +347,23 @@ the Sandbox pod ([Architecture](architecture.md)). The Custodian pod holds jr2's
 `proxy` ([Architecture](architecture.md#the-custodian)). The Sandbox pod has the container `sandbox`, and up to two more
 when the Machine needs them:
 
-| Container                                                     | What runs in it                                                                                                                                                                        |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sandbox`                                                     | The Sandbox Image, with the [guest agent](../reference/glossary.md#guest-agent) as its first process. Each program of the Agents' Working tools, and a `command` that names no secret. |
-| The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                                                                                   |
-| The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                                                                                         |
+| Container                                                     | What runs in it                                                                                                                                |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox`                                                     | The Sandbox Image, with the guest agent as its first process. Each program of the Agents' Working tools, and a `command` that names no secret. |
+| The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                                           |
+| The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                                                 |
 
 No Harness, no Effector and no secret of jr2's is in the Sandbox pod. A `command` that names an Effect secret runs in a
 Command pod of its own, behind the Fence of the Sandbox (see [Effects](effects.md#where-an-effect-runs)).
 
 ### The kernel of a Sandbox
 
-Where a Sandbox node has KVM and jr2's Kata, each Sandbox pod is one Kata Containers VM, with a kernel of its own. Its
-containers run in that VM. A bug in a kernel then gives code in the Sandbox the VM, not the node. Elsewhere, each
-Sandbox is a pod of regular containers that share the kernel of the node. The
-[Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which, and `jr2 up` prints it at each
-converge. When the Sandboxes use the kernel of the node, that line is a warning.
+Where a [Sandbox node](../reference/glossary.md#sandbox-node) has KVM and jr2's Kata, each Sandbox pod is one Kata
+Containers VM, with a kernel of its own. Its containers run in that VM. A bug in a kernel then gives code in the Sandbox
+the VM, not the node. Elsewhere, each Sandbox is a pod of regular containers that share the kernel of the node. The
+[Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which: the VM case or the node's-kernel
+case. It is a fact of the Instance, not of one Sandbox, and the Instance has the VM case where its Sandbox nodes can
+give it. `jr2 up` prints it at each converge. When the Sandboxes use the kernel of the node, that line is a warning.
 
 In a VM, `/work` is a disk of the VM, so a checkout in it is about as fast as in a regular container. The VM costs
 memory on the node on top of the Size (see [Size](#size)). A program in the VM can connect to a vsock listener on the
@@ -335,12 +372,13 @@ that it cannot see the listeners in the network of each pod and container.
 
 ### The Sandbox Image
 
-The [Sandbox Image](../reference/glossary.md#sandbox-image) is the image of the `sandbox` container. It holds the tools
-that an Agent's Working tools can use, and the shell that you get with `jr2 workspace shell`. The image is yours. Its
-floor is glibc, git and a writable `HOME`. [Add tools to the Sandbox](../guides/add-tools-to-the-sandbox.md) gives the
-full list. jr2 adds nothing to the image. An init container copies the guest agent into the pod at `/opt/jr2`, and the
-guest agent is the first process of the container. Thus the `ENTRYPOINT` and the `CMD` of the image do not run. The
-Harness is not in the image: it is in the Custodian.
+The Sandbox Image is the image of the `sandbox` container. It holds the tools that an Agent's Working tools can use, and
+the shell that you get with `jr2 workspace shell`. The image is yours. Its floor is a POSIX shell, `git` on the `PATH`
+and a `HOME` that the image's user can write. Each program of jr2 is static, so an image on musl, such as Alpine, is
+correct. [Add tools to the Sandbox](../guides/add-tools-to-the-sandbox.md) gives the full list. jr2 adds nothing to the
+image. The init container `jr2-install` copies the guest agent into the pod at `/opt/jr2`. Then the init container
+`preflight` checks the floor in your image. The guest agent is the first process of the container. Thus the `ENTRYPOINT`
+and the `CMD` of the image do not run. The Harness is not in the image: it is in the Custodian.
 
 `image` names it in one of two forms:
 
@@ -421,10 +459,11 @@ The wait shows in the [Console](../reference/glossary.md#console) and in the CLI
 marks a run that has a Workspace in `placing`. `jr2 status <run id>` gives the reason, in the words of the scheduler or
 the quota. `<run id>` is the id that `jr2 run` printed, or a prefix of it. The body gets no event.
 
-A Sandbox lands where an ordinary pod lands. When it runs on a kernel of its own, it lands only on such a node that has
-Kata, which [`jr2 cluster init`](../reference/cli.md#cluster-init) installs on each node that has KVM. `jr2 up` installs
-no Kata. A node that joins the cluster after the last `jr2 cluster init` gets no Sandbox until `jr2 cluster init` runs
-again and installs Kata there. To limit the nodes, set
+A Sandbox lands where an ordinary pod lands. These nodes are the Sandbox nodes of the Instance. You label no node for
+them, and the set changes when nodes join or leave the cluster. When a Sandbox runs on a kernel of its own, it lands
+only on such a node that has Kata, which [`jr2 cluster init`](../reference/cli.md#cluster-init) installs on each node
+that has KVM. `jr2 up` installs no Kata. A node that joins the cluster after the last `jr2 cluster init` gets no Sandbox
+until `jr2 cluster init` runs again and installs Kata there. To limit the nodes, set
 [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`. After Placing, the pod has 120
 seconds to become ready.
@@ -433,7 +472,7 @@ seconds to become ready.
 
 A Workspace goes through these states:
 
-1. `placing`: jr2 writes the Sandbox, and waits for a node.
+1. `placing`: the Orchestrator asks for the Sandbox, and waits for a node.
 2. `provisioning`: the pod starts.
 3. `attaching`: the Harness clones each Repo Slot, through the guest agent, and gets the large files of its base. With
    no Repo Slot, this state has nothing to do.

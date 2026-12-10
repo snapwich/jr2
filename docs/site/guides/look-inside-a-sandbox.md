@@ -165,30 +165,27 @@ jr2 workspace shell <workspace> -- git -C /work/<Repo Slot>/<worktree> log --one
 
 ## Push the branch
 
-The Agent has no credential to push with. To keep its commits after the Sandbox goes, push the branch from the Worktree.
-Replace `<branch>` with the name of the branch:
+`git push origin` does not work in the Sandbox. `origin` fetches through the
+[Repo cache](../concepts/architecture.md#the-repo-cache) of the Instance. All that the Sandbox sends goes to its
+[Custodian](../reference/glossary.md#custodian), and the Custodian refuses a `git push` to the Repo with HTTP 403. It
+also refuses a Git LFS upload. See [Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox).
+
+To keep the commits after the Sandbox goes, the [Machine](../reference/glossary.md#machine) pushes the branch with a
+`push` [Effect](../reference/glossary.md#effect). The Effect runs in the Custodian, with a credential that the Sandbox
+does not hold. See [Push and sign a branch](push-and-sign-a-branch.md).
+
+To push by hand, use the [User Container](../reference/glossary.md#user-container), with a forwarded ssh agent, and name
+the ssh url of the remote. The ssh port of that host must be on the [Egress list](../reference/glossary.md#egress-list)
+of the Workspace. Replace `<ssh url>` with the ssh url of the Repo and `<branch>` with the name of the branch:
 
 ```sh
-git push origin <branch>
+git push <ssh url> <branch>
 ```
-
-`origin` fetches through the [Repo cache](../concepts/architecture.md#the-repo-cache) of the Instance, and pushes to the
-Repo. The push goes out through the [Custodian](../reference/glossary.md#custodian). It works only when the
-[Egress list](../reference/glossary.md#egress-list) of the Workspace permits the host of the Repo, such as `github.com`.
-The same applies to the LFS server. See [Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox). When the Repo
-url starts with `https://`, `git push` asks for a user name and a password. Give your user name. Give a token that can
-push to the Repo as the password.
-
-When the Repo keeps its large files with Git LFS, `git push` also uploads the large files of the branch to the LFS
-server. The upload uses your credential, not a credential of jr2. git-lfs can ask for your user name and token again.
-
-A [Machine](../reference/glossary.md#machine) can also push the branch with an
-[Effect](../reference/glossary.md#effect). See [Push and sign a branch](push-and-sign-a-branch.md).
 
 ::: warning
 
 The Agent works in the same files as your shell, so it sees each change that you make there. When the Sandbox goes, a
-commit that you did not push goes with it.
+commit that nothing pushed goes with it.
 
 :::
 
@@ -241,6 +238,10 @@ of a live run, cancel the run. See [Cancel a run](cancel-a-run.md).
   ``Workspace <handle> (<sandbox>) is not removed: it changed after it was read, so a run may hold it again — run `jr2 workspace ls` and try again``
 - `jr2 workspace shell --user` refuses a Workspace with no User Container, and exits with `1`:
   ``Workspace <handle> has no User Container: its workspace() names no `user` image``
+- The Custodian refuses a `git push` from the Sandbox to a Repo of the Workspace with HTTP 403, and this text:
+  `jr2 custodian: a push from the Sandbox is refused: a Machine's push() publishes a branch (ADR-0067)`
+- The Custodian refuses a Git LFS upload from the Sandbox:
+  `jr2 custodian: the cache serves Git LFS downloads only: a Machine's push() uploads (ADR-0053)`
 - A refusal of the guest agent starts with `jr2-guest shell: `.
 - `jr2 workspace shell` with no command needs `sh` on the `PATH` of the Sandbox Image, when `SHELL` names no program.
   When it has none, the command says: `jr2-guest shell: sh: not found on PATH`

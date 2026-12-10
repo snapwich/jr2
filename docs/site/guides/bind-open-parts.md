@@ -181,8 +181,9 @@ still answer the Gate with `jr2 send`. [Answer a Gate from a forge](answer-a-gat
 - An Agent does not start a [Turn](../reference/glossary.md#turn) while its model is Open:
   ``agent "<slot>" has an Open model — nobody bound it; bind it where the Machine is registered (`customize(<machine>, { agents: { <slot>: { model: "<provider>/<model>" } } })`), because a packaged Machine cannot pick a model on your behalf (ADR-0054)``.
   `jr2 up` refuses this case first.
-- `task` inside a different Machine refuses to start without `branch` in its input:
-  ``task: no `branch` on the door and no Instance ID to derive one from — `jr2/task-<instance id>` needs the id the host injects beside the door of the ROOT machine (ADR-0033), and this run of `task` was started by a parent Machine instead. Pass `branch` in the run input.``
+- `task` inside a different Machine fails without `branch` in its input. Its [Failure](../reference/glossary.md#failure)
+  goes up to the parent Machine, with the reason
+  ``task: no `branch` on the door and no Instance ID to derive one from``.
 
 ## Read next
 

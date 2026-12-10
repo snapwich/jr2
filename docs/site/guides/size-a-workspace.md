@@ -101,6 +101,12 @@ object: `docker: { enabled: true, resources: { limits: { memory: "1Gi" } } }`. T
 `sandbox` container. With no part, the containers that Docker starts can use the whole Size, as a User Container with no
 part can. [Give a Workspace Docker access](give-a-workspace-docker-access.md#memory) tells more.
 
+A container with no part shares the Size with the `sandbox` container. A part that gives only `memory`, or only `cpu`,
+shares the other one. For such a Sandbox, the pod states the whole Size as pod-level resources, and the cluster must
+keep them: the `PodLevelResources` feature gate must be on. It is on by default from Kubernetes 1.34. On a cluster that
+does not keep them, `jr2 up` refuses the Workspace (see [Rules](#rules)). A Sandbox where each container has a part of
+`memory` and of `cpu`, or that has only the `sandbox` container, does not need pod-level resources.
+
 The Size holds only memory and cpu. jr2 also sets these, and you cannot change them:
 
 - `/dev/shm` in the `sandbox` container is 25% of the container's memory, and not less than `64Mi`. It counts in that
@@ -207,8 +213,12 @@ exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
   `or shrink the split of the User Container or the Docker daemon (ADR-0060)`. The text can also name the Machine that
   states the Size, and it can end with the `customize()` line that changes the Size. For cpu, the text holds
   `the Size leaves the sandbox container no cpu:`.
-- `jr2 up` refuses a cluster that drops pod-level resources:
-  `refusing: <context> (Kubernetes <version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
+- `jr2 up` refuses a Workspace whose User Container or Docker daemon has no split of the Size, on a cluster that drops
+  pod-level resources:
+  `refusing: <context> (Kubernetes <version>) drops pod-level resources (the PodLevelResources feature gate is off), and these containers have no split of the Size, so only pod-level resources hold their Workspace's budget (ADR-0060): workflow "<workflow>": <containers>. State a split for each (its resources.limits.memory and resources.limits.cpu), or use a server that has the gate (on the API server and the kubelets; on by default from Kubernetes 1.34). The namespace was created; nothing else was applied.`
+  `<containers>` is `the User Container`, `the Docker daemon`, or `the User Container and the Docker daemon`. The text
+  has one `workflow "<workflow>": <containers>` part for each such Workspace, with `; ` between the parts. For a child
+  Machine, `(on the Machine composed as "<slot>")` comes after the name of the Workflow.
 
 ## Read next
 

@@ -146,8 +146,9 @@ converged — `jr2 run <workflow>` when ready
 ```
 
 The line of Connect a model, `provider: <url> configured, but no carried Agent names a "local/…" model — skipped`, is
-gone. `triager` names a `local/…` model, so `jr2 up` checks that the endpoint completes a tool call. If the check fails,
-`jr2 up` stops and prints what to examine.
+gone. `triager` names a `local/…` model, so `jr2 up` checks that the endpoint completes a tool call. It checks from a
+check pod, which calls the model through its `proxy` as a Turn does, with no key. If the check fails, `jr2 up` stops and
+prints what to examine.
 
 :::
 

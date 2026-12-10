@@ -98,7 +98,7 @@ The status is a [`RunStatus`](../reference/http-api.md#type-runstatus), with the
 
 | Field       | What it holds                                                                                                                                                 |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`    | `active` while the run continues. `done`, `failed`, `error` or `cancelled` when it ended. `drifted` when jr2 did not continue it.                             |
+| `status`    | `active` while the run continues. `done`, `failed`, `error` or `cancelled` when it ended. `lost` or `drifted` when jr2 did not continue it.                   |
 | `value`     | The state of the root Machine.                                                                                                                                |
 | `context`   | The context of the root Machine.                                                                                                                              |
 | `children`  | The Machines that the run invokes now, such as its Workspaces, each with its state.                                                                           |
@@ -176,6 +176,8 @@ stdout, and the other activity of the run on stderr, one line for each item of a
 | `placed <child> after <n>s`                                               | The Sandbox got its node after `<n>` seconds.                                                                                                                                                                                                                                                                 |
 | ``child-error: `<child>` failed below <agent>'s pick `<pick>` — <error>`` | A child that an Agent's pick started failed. The Agent does not get this error.                                                                                                                                                                                                                               |
 | `looked: gate <gate> read its fact, and the run took "<event>"`           | The look of a Gate slot read the fact that the Gate waits for, and the run took the event of its `until`. No Caller answered.                                                                                                                                                                                 |
+| `hook-refused: hook <hook> delivery <delivery> at gate <gate> — <reason>` | A delivery of a [Hook](../reference/glossary.md#hook) arrived at a Gate, and the Gate did not take it. When the delivery named an event, `("<event>")` comes before `—`. The run continues.                                                                                                                   |
+| `pool <pool>: started <key> run <run id>`                                 | A [Pool](../reference/glossary.md#pool) of runs started a run for an item. The Pool also prints `skipped`, `carry-refused` and `settled` lines for its items.                                                                                                                                                 |
 
 A line about the root Workspace of the run has no `<child>`. `jr2 run` prints the same lines, with two spaces before
 each line. It prints each change of status as `→ <status> <state>`.

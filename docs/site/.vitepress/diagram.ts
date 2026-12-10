@@ -9,6 +9,11 @@
 //           An item that holds bands and the links between them is a bracket around those bands. A part whose
 //           text has ` → ` is a Machine: its states in a row, and its transitions as its items.
 //           A band or a part that is `one <noun> for each …` is a stack: there are many of it.
+//           A band whose first part is a group, then one or two parts, has the group on the left,
+//           with its parts in a column, and the other parts in a column on its right.
+//           A part of a band whose kind is `boundary`, `**Fence** (boundary): …`, is the border of
+//           the band: its name and its role sit on the edge that the lines of a link cross. In a
+//           group, it is the border of the group, with its label on the upper edge.
 //   sequence  a bullet list. An item `**Name**: what it does` is a part, and the parts are the heads
 //           of the columns, in order. An item `From → To: what goes` is a message, an arrow from the
 //           one column to the other. An item with messages in it is a loop around them.
@@ -110,15 +115,23 @@ const plain = (children: Token[]) =>
     .join("")
     .trim();
 
-/** The parts of jr2 that more than one diagram shows: each has the same colour in each diagram. A
- * band or a part of a sequence with another name has the colour of its place, and the last is grey. */
+/** The parts of jr2 that more than one diagram shows: each has the same colour in each diagram, as a
+ * band, as a part of a band and as a part of a sequence. A Custodian holds the Harness, the Effector
+ * and `proxy`, so they have its colour, and the Sandbox has another. A band or a part of a sequence
+ * with another name has the colour of its place, and the last is grey. Tone 6 is never a place's. */
 const TONES: Record<string, string> = {
   You: "1",
   Orchestrator: "2",
   Instance: "2",
-  Harness: "3",
   Sandbox: "3",
   "jr2-system": "4",
+  Custodian: "6",
+  "Instance Custodian": "6",
+  Harness: "6",
+  "Instance Harness": "6",
+  Effector: "6",
+  "Instance Effector": "6",
+  proxy: "6",
   Outside: "last",
   "model provider": "last",
 };
@@ -155,9 +168,18 @@ function draw(layout: string, title: string, inner: Token[], Tok: TokenOf): Toke
     }
     return parts.filter((p) => p.some((t) => t.type !== "text" || t.content.trim() !== ""));
   };
-  // markdown-it starts an inline that opens with a tag with an empty text token.
+  // markdown-it starts an inline that opens with a tag with an empty text token. A long item wraps
+  // (the formatter wraps it), so a line break is a space, and the texts on each side of it are one
+  // text, so that ` · ` and ` → ` at the end of a line still cut it.
   const tokensOf = (item: Item) =>
-    (item.inline?.children ?? []).filter((t) => !(t.type === "text" && t.content === ""));
+    (item.inline?.children ?? []).reduce<Token[]>((out, t) => {
+      const c = t.type === "softbreak" ? text(" ") : t;
+      if (c.type === "text" && c.content === "") return out;
+      const last = out.at(-1);
+      if (c.type === "text" && last?.type === "text") out[out.length - 1] = text(last.content + c.content);
+      else out.push(c);
+      return out;
+    }, []);
   /** `tokens` with `lead` taken off the start of its first text. */
   const strip = (tokens: Token[], lead: RegExp) =>
     tokens[0]?.type === "text" ? [text(tokens[0].content.replace(lead, "")), ...tokens.slice(1)] : tokens;
@@ -173,6 +195,16 @@ function draw(layout: string, title: string, inner: Token[], Tok: TokenOf): Toke
     const lead = c[0]?.type === "strong_open" ? c.findIndex((t) => t.type === "strong_close") : -1;
     return lead >= 0 && MANY.test(plain(c.slice(lead + 1)).replace(/^(?:\([^)]+\))?:?\s*/, ""));
   };
+  /** The kind of an item, in brackets after its bold name: `**coder** (Agent): …` is `Agent`. */
+  const kindOf = (item: Item) => {
+    const c = tokensOf(item);
+    const lead = c[0]?.type === "strong_open" ? c.findIndex((t) => t.type === "strong_close") : -1;
+    const after = lead < 0 ? undefined : c[lead + 1];
+    return after?.type === "text" ? /^\s*\(([^)]+)\)/.exec(after.content)?.[1] : undefined;
+  };
+  /** A boundary: a part of a band whose kind is `boundary`, such as `**Fence** (boundary): …`. The
+   * site draws it as the border of its band, with its name and its role on that border. */
+  const isBoundary = (item: Item) => kindOf(item) === "boundary";
   const bold = (tokens: Token[]) =>
     tokens[0]?.type === "strong_open" && tokens.at(-1)?.type === "strong_close" ? tokens.slice(1, -1) : undefined;
 
@@ -242,11 +274,14 @@ function draw(layout: string, title: string, inner: Token[], Tok: TokenOf): Toke
     const kind = after[0]?.type === "text" ? /^\s*\(([^)]+)\)/.exec(after[0].content)?.[1] : undefined;
     const role = strip(after, /^\s*(?:\([^)]+\))?:?\s*/);
     const group = cls === "dg-part" && item.children.length > 0;
+    const boundary = group ? item.children.find(isBoundary) : undefined;
     const classes = [
       cls,
       group && "dg-group",
+      boundary && "dg-fenced",
       cls === "dg-part" && many(item) && "dg-stack",
       kind && `dg-kind-${kind.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+      cls === "dg-part" && TONES[plain(name)] && `dg-tone-${TONES[plain(name)]}`,
     ];
     html(`<div class="${classes.filter(Boolean).join(" ")}" data-name="${escape(plain(name))}">`);
     html('<span class="dg-name">');
@@ -260,10 +295,22 @@ function draw(layout: string, title: string, inner: Token[], Tok: TokenOf): Toke
     }
     if (group) {
       html('<div class="dg-parts">');
-      for (const child of item.children) part(child, "dg-part");
+      for (const child of item.children) if (!isBoundary(child)) part(child, "dg-part");
       html("</div>");
     }
+    if (boundary) label(boundary);
     html("</div>");
+  };
+
+  /** A boundary, as a label on the border of its band or its group: its name and its role. */
+  const label = (boundary: Item) => {
+    const c = tokensOf(boundary);
+    const lead = c.findIndex((t) => t.type === "strong_close");
+    html(`<span class="dg-boundary" data-name="${escape(nameOf(boundary))}"><span class="dg-name">`);
+    inline(c.slice(1, lead));
+    html('</span><span class="dg-role">');
+    inline(strip(c.slice(lead + 1), /^\s*\([^)]+\):?\s*/));
+    html("</span></span>");
   };
 
   /** A sequence: the parts in columns, each with its line down, and each message an arrow from
@@ -333,8 +380,8 @@ function draw(layout: string, title: string, inner: Token[], Tok: TokenOf): Toke
     const total = count(items);
     let n = 0;
     const layer = (list: Item[]) => {
-      for (const band of list) {
-        const c = band.inline?.children ?? [];
+      list.forEach((band, at) => {
+        const c = tokensOf(band);
         if (isLink(band)) {
           const labels = cut(c, " · ");
           // `↓ From → To`: a label that names two parts is a line between them (theme/wires.ts), and
@@ -348,7 +395,10 @@ function draw(layout: string, title: string, inner: Token[], Tok: TokenOf): Toke
                 const [name, ...label] = to!.split(": ");
                 return label.length ? { from: from!, to: name!, label: label.join(": ") } : { from: from!, to: to! };
               });
-            html(`<div class="dg-link dg-wires"><DiagramWires wires="${encodeURIComponent(JSON.stringify(list))}" />`);
+            html(
+              `<div class="dg-link dg-wires" style="--dg-wires: ${list.length}">` +
+                `<DiagramWires wires="${encodeURIComponent(JSON.stringify(list))}" />`,
+            );
           } else html('<div class="dg-link">');
           labels.forEach((label, k) => {
             if (pairs[k]!.length === 2) return;
@@ -362,7 +412,7 @@ function draw(layout: string, title: string, inner: Token[], Tok: TokenOf): Toke
             html("</span>");
           }
           html("</div>");
-          continue;
+          return;
         }
         if (isBracket(band)) {
           html('<div class="dg-bracket">');
@@ -370,20 +420,45 @@ function draw(layout: string, title: string, inner: Token[], Tok: TokenOf): Toke
           html('<div class="dg-bracket-body">');
           layer(band.children);
           html("</div></div>");
-          continue;
+          return;
         }
         // Each band has a colour of its own, in the order of the bands, and the last band is grey.
         n++;
         const tone = TONES[nameOf(band)] ?? (n === total ? "last" : ((n - 1) % 5) + 1);
-        html(`<section class="dg-band dg-tone-${tone}${many(band) ? " dg-stack" : ""}">`);
+        const boundary = band.children.find(isBoundary);
+        const parts = band.children.filter((c) => !isBoundary(c));
+        // The name of the boundary sits on the edge that the lines of a link cross: the upper edge
+        // after a link, else the lower edge.
+        const bottom = boundary && !(at > 0 && isLink(list[at - 1]!));
+        const classes = [
+          "dg-band",
+          `dg-tone-${tone}`,
+          many(band) && "dg-stack",
+          boundary && "dg-fenced",
+          bottom && "dg-fenced-bottom",
+        ];
+        html(`<section class="${classes.filter(Boolean).join(" ")}">`);
         part(band, "dg-head");
-        if (band.children.length) {
-          html('<div class="dg-parts">');
-          for (const child of band.children) part(child, "dg-part");
+        // One group and one or two parts: the group on the left, with its parts in a column, and the
+        // other parts in a column on its right, so that each part has room beside the group.
+        const [first, ...rest] = parts;
+        const beside =
+          first !== undefined &&
+          first.children.length > 0 &&
+          cut(tokensOf(first), " → ").length < 2 &&
+          rest.length >= 1 &&
+          rest.length <= 2 &&
+          rest.every((p) => p.children.length === 0);
+        if (parts.length) {
+          html(
+            beside ? `<div class="dg-parts dg-beside" style="--dg-rows: ${rest.length}">` : '<div class="dg-parts">',
+          );
+          for (const child of parts) part(child, "dg-part");
           html("</div>");
         }
+        if (boundary) label(boundary);
         html("</section>");
-      }
+      });
     };
     layer(items);
   }

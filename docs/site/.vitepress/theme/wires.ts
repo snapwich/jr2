@@ -1,13 +1,14 @@
 // The lines of a diagram from a part to a part, or to a band (../diagram.ts, `↓ From → To`). Only
 // the browser knows where a part is, so this component measures them and draws a line from the
 // one to the other, down or up, through the link row that holds it: an elbow from a part to a
-// part, and a straight line between a part and a band. It draws again when the figure changes size. With no
-// script, the link row shows its text instead.
+// part, and a straight line between a part and a band. A line from a part to a part that would cross
+// a band between them goes round it, on the right of the bands. It draws again when the figure
+// changes size. With no script, the link row shows its text instead.
 
 import { defineComponent, h, onBeforeUnmount, onMounted, ref, type VNode } from "vue";
 import type { Wire } from "../diagram.ts";
 
-type Line = { d: string; label?: string; x: number; y: number; side: "left" | "right" };
+type Line = { d: string; label?: string; x: number; y: number; side: "left" | "right"; above?: boolean };
 // The few DOM members this component uses: the site's tsconfig has no DOM library, since the rest
 // of docs/site runs in Node.
 type Rect = { left: number; top: number; bottom: number; width: number; height: number };
@@ -42,6 +43,13 @@ export const DiagramWires = defineComponent({
         Array.from(figure.querySelectorAll("[data-name]")).find((e) => e.dataset.name === name);
       const gap = row.getBoundingClientRect();
       const drawn: Line[] = [];
+      const bands = Array.from(figure.querySelectorAll(".dg-band"));
+      const bandOf = (e: El | undefined) => e?.closest(".dg-band") ?? undefined;
+      // A line from a part to a part that would cross a band between them goes round it, on the
+      // right of the bands, so that it does not seem to pass through that band.
+      const right = Math.max(...bands.map((b) => b.getBoundingClientRect().left + b.getBoundingClientRect().width));
+      type Detour = { k: number; w: Wire; from: El; to: El; up: boolean };
+      const detours: Detour[] = [];
       // The head of a band or a bracket names it: a line between a part and a band is straight, at the part.
       const end = (name: string) => {
         const e = named(name);
@@ -54,13 +62,21 @@ export const DiagramWires = defineComponent({
         const from = end(w.from);
         const to = end(w.to);
         if (!from || !to || (from.band && to.band)) return;
+        const up = from.at.top >= to.at.bottom;
+        if (!from.band && !to.band) {
+          const [lo, hi] = up ? [to.at.bottom, from.at.top] : [from.at.bottom, to.at.top];
+          const between = bands.some((b) => {
+            const r = b.getBoundingClientRect();
+            return r.top >= lo && r.top + r.height <= hi;
+          });
+          if (between) return void detours.push({ k, w, from: named(w.from)!, to: named(w.to)!, up });
+        }
         // A line and the line back between the same two ends run side by side.
         const back = wires.findIndex((v) => v.from === w.to && v.to === w.from);
         const shift = back < 0 ? 0 : back > k ? -5 : 5;
         const x1 = (from.band ? to.x : from.x) + shift;
         const x2 = (to.band ? from.x : to.x) + shift;
         // A line goes up when its start is under its end.
-        const up = from.at.top >= to.at.bottom;
         const y1 = (up ? from.at.top : from.at.bottom) - origin.top;
         const y2 = (up ? to.at.bottom + 2 : to.at.top - 2) - origin.top;
         // Each line turns at its own height in the gap, so that two lines do not run as one.
@@ -82,9 +98,71 @@ export const DiagramWires = defineComponent({
         const first = drawn.reduce((a, l) => (l.x < a.x ? l : a));
         first.side = "left";
       }
+      // The lines that go round. Each leaves its upper part on its right side, when no part of its
+      // band is on its right there, or else at its bottom, a little right of the middle, and turns
+      // right in the band's padding. The lines of one part run as one line to the right of the
+      // bands, and then down (or up) to the gap of their link row, where each turns to its own part.
+      // The part that leaves highest goes furthest out, and the part furthest left in the gap turns
+      // highest there, so that no two lines cross when the parts that go furthest out go furthest
+      // right. Each label is above its line in the gap, beside the part that it goes to.
+      const upper = (d: Detour) => (d.up ? d.to : d.from);
+      const lower = (d: Detour) => (d.up ? d.from : d.to);
+      const mid = (e: El) => e.getBoundingClientRect().left + e.getBoundingClientRect().width / 2;
+      const exits = new Map<El, { x: number; y: number; side: boolean }>();
+      const bottoms = [...new Set(detours.map(upper))].sort((a, b) => mid(b) - mid(a));
+      for (const e of bottoms) {
+        const u = e.getBoundingClientRect();
+        const band = bandOf(e);
+        const blocked = Array.from(band?.querySelectorAll(".dg-part") ?? []).some((p) => {
+          const r = p.getBoundingClientRect();
+          return r.left >= u.left + u.width && r.top < u.top + u.height && r.top + r.height > u.top;
+        });
+        exits.set(
+          e,
+          blocked
+            ? {
+                x: u.left + u.width / 2 + Math.min(12, u.width / 4),
+                y: u.top + u.height + 5 + 6 * exits.size,
+                side: false,
+              }
+            : { x: u.left + u.width, y: u.top + u.height / 2, side: true },
+        );
+      }
+      const starts = [...exits.keys()].sort((a, b) => exits.get(a)!.y - exits.get(b)!.y);
+      const byTarget = [...detours].sort((a, b) => mid(lower(a)) - mid(lower(b)));
+      for (const d of detours) {
+        const u = upper(d).getBoundingClientRect();
+        const l = lower(d).getBoundingClientRect();
+        const exit = exits.get(upper(d))!;
+        const sx = exit.x - origin.left;
+        const h1 = exit.y - origin.top;
+        const x = right - origin.left + 16 + 6 * (starts.length - 1 - starts.indexOf(upper(d)));
+        const h2 = gap.top - origin.top + (gap.height * (byTarget.indexOf(d) + 1)) / (detours.length + 1);
+        const tx = l.left + l.width / 2 - origin.left;
+        const points: [number, number][] = [
+          ...(exit.side ? [] : ([[sx, u.top + u.height - origin.top + (d.up ? 2 : 0)]] as [number, number][])),
+          [sx + (exit.side && d.up ? 2 : 0), h1],
+          [x, h1],
+          [x, h2],
+          [tx, h2],
+          [tx, l.top - origin.top - (d.up ? 0 : 2)],
+        ];
+        if (d.up) points.reverse();
+        drawn.push({
+          d: points.map(([px, py], i) => `${i ? "L" : "M"} ${px} ${py}`).join(" "),
+          label: d.w.label,
+          x: tx,
+          y: h2 - 2,
+          // The lines that go round run on the right of the part furthest right, so its label is on
+          // its left.
+          side: d === byTarget.at(-1) && detours.length > 1 ? "left" : "right",
+          above: true,
+        });
+      }
       box.value = { width: origin.width, height: origin.height };
       lines.value = drawn;
       row.classList.toggle("dg-wired", drawn.length === wires.length);
+      row.classList.toggle("dg-detours", detours.length > 0);
     };
 
     onMounted(() => {
@@ -126,7 +204,10 @@ export const DiagramWires = defineComponent({
             .map((l) =>
               h(
                 "span",
-                { class: `dg-wire-label dg-wire-label-${l.side}`, style: { left: `${l.x}px`, top: `${l.y}px` } },
+                {
+                  class: `dg-wire-label dg-wire-label-${l.side}${l.above ? " dg-wire-label-above" : ""}`,
+                  style: { left: `${l.x}px`, top: `${l.y}px` },
+                },
                 l.label,
               ),
             )

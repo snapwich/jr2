@@ -58,8 +58,9 @@ The Machine:
 ## Run it
 
 Run [`jr2 up`](../reference/cli.md#up). The planner and `writer` are Menu-only Agents, so `jr2 up` converges the
-[Instance Harness](../reference/glossary.md#instance-harness). It also puts the key of each model in `allows.models` on
-the Instance Harness, because a Chart can add an Agent with that model. Then start a run:
+[Instance Custodian](../reference/glossary.md#instance-custodian), and their Turns run on its
+[Instance Harness](../reference/glossary.md#instance-harness). The Instance Custodian also holds the key of each model
+in `allows.models`, because a Chart can add an Agent with that model. Then start a run:
 
 ```sh
 jr2 run plan --input '{"task":"Write the release notes for the greet CLI, and ask a person to approve them."}'
@@ -108,7 +109,8 @@ it. Then the Chart ends, and the run ends with the status `done`.
 - `createMachine` refuses a lent name that the Machine does not have. The refusal starts with
   `machine "<id>": Open body "<slot>": `, then each problem:
   - `lends.<kind>: "<name>" is no actor slot of this Machine; its actors: <slots>`
-  - `lends.<kind>: "<name>" is not an Agent slot (agent(...))`, or `is not an Effect slot`, or `is not a Machine`
+  - `lends.<kind>: "<name>" is not an Agent slot (agent(...))`, or `is not an Effect slot`, or `is not a Machine`, or
+    `is not a Gate slot (gate({ … }))`
   - `lends.<kind>: "<name>" is no <guard, action or delay> of this Machine; its <kind>: <names>`
   - `lends.<kind>: "<name>" is the Open body itself`
 - The door first reads the text. It refuses the Chart with one line when the text is not a TOML document:

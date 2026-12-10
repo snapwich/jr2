@@ -293,6 +293,8 @@ When you call `secret()`, `bearer()` or `text`, they refuse:
 
 `createMachine` refuses:
 
+- an `onDone` of an Effect whose last arm has a guard. Give the last arm no guard, as the example does:
+  `machine "<id>": state "<state>" (Effect "<slot>") has an onDone with no unguarded last arm — an Effect's outcomes are open, and an output that no arm matches holds the run in that state with no fault: add a last arm with no guard, as onDone: [..., { target: "<the state that handles the rest>" }] (ADR-0075)`
 - an Effect that you write directly in an `invoke`:
   `machine "<id>": state "<state>" invokes an Effect inline — a Part is a key of actors, so it has a name that the ledger, the report and customize() share: actors: { <name>: <kind>(...) }, then invoke: { src: "<name>" }`
 - a param of a pick that reaches no key of the Effect's input, and that nothing else reads:

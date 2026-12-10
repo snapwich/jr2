@@ -26,8 +26,8 @@ A Sandbox runs on a kernel of its own when the kind node has KVM. The kind node 
 computer on Linux, or on macOS and Windows, the virtual machine of Docker. On a Linux computer, KVM is the file
 `/dev/kvm`. Run `ls -l /dev/kvm` to check for it.
 
-Without KVM, jr2 still runs. Each Sandbox then uses the kernel of the kind node, with no kernel boundary, and `jr2 up`
-prints a warning about it at each converge.
+Without KVM, jr2 still runs. Each Sandbox then uses the kernel of the kind node, with no kernel boundary. `jr2 up`
+prints a warning about it at each converge of an Instance with a Sandbox.
 
 ## Check Node.js
 
@@ -154,6 +154,8 @@ is `Ready`.
 
 Cilium 1.18 enforces the NetworkPolicy of a new pod from its first packet. That is the condition of the Fence. At each
 converge of an Instance with a Sandbox, `jr2 up` checks that the Fence holds, and refuses to converge when it does not.
+A cluster that you made without `kind-jr2.yaml` runs kindnet, which does not hold the Fence. Delete it with
+`kind delete cluster --name jr2`, and make it again from `kind-jr2.yaml`.
 
 ## Install Kata Containers
 
@@ -191,8 +193,8 @@ version that runs is the version that the Instance pins. The glossary calls this
 [Forward](../reference/glossary.md#forward).
 
 You also made a kind cluster with Cilium as its network, and with Kata Containers on the node when the node has KVM. It
-runs Kubernetes 1.33 or later, which jr2 needs. `jr2 cluster init` is the only command of jr2 that changes a node.
-`jr2 up` changes no node: all that it writes is an object of the Kubernetes API.
+runs Kubernetes 1.33 or later, which jr2 needs. `jr2 cluster init` installs Kata on a node, and `jr2 cluster remove`
+removes it. `jr2 up` changes no node: all that it writes is an object of the Kubernetes API.
 
 `jr2 up` puts in the cluster the parts that an Instance needs, such as the
 [Orchestrator](../reference/glossary.md#orchestrator) and the [Custodian](../reference/glossary.md#custodian). It also

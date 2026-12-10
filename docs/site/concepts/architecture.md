@@ -59,9 +59,13 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
       - **effector**: holds the Effect secrets, and runs the Effects that use them
       - **proxy**: holds the Held secrets, and decides all traffic out of the Sandbox
     - **Sandbox**: where the Agents work
-      - **sandbox**: the Sandbox Image, with the guest agent
+      - **Fence** (boundary): the Sandbox can send only to its Custodian
+      - **sandbox**: the Sandbox Image, started by the guest agent
+        - **guest agent**: jr2's one program here, copied in at the start: it starts each program that the Harness asks
+          for
       - **User Container**: when the Workspace names one
       - **Docker daemon**: when the Workspace has Docker access
+    - **Command pod**: runs a command that names an Effect secret
   - ↑ the operator composes each pair · ↑ agent-sandbox makes the pod of each Sandbox
   - **jr2-system**: one for each cluster
     - **operator**: composes the Custodian and the Sandbox of each Workspace
@@ -76,7 +80,9 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
 
 The [Instance Custodian](../reference/glossary.md#instance-custodian) and the Repo cache exist only when a Machine of
 the Instance needs them. The sections below tell when. No Service routes to a Sandbox, and a Sandbox admits no
-connection. Its guest agent connects out to the Harness and the Effector of its own Custodian.
+connection. Its guest agent, the first process of the `sandbox` container, connects out to the Harness and the Effector
+of its own Custodian. The Fence lets the Sandbox send only to that Custodian.
+[The network of a Sandbox](workspaces.md#the-network-of-a-sandbox) shows each way in and out of it.
 
 A Sandbox pod can also have a [User Container](../reference/glossary.md#user-container), when its `workspace()` names
 one. It runs its own image, and it mounts `/work`, with each [Worktree](../reference/glossary.md#worktree), read-write.
@@ -142,11 +148,11 @@ To isolate two sets of Workflows, use two Instances. Each Instance has its own n
 Each Workspace has its own Custodian: one pod, outside the Sandbox, that serves that one Sandbox. No Workspace code runs
 in it. It has three containers, from Kit images, and each holds only what it needs:
 
-| Container  | What it does                                                                                                 | What it holds                                                                                                                  |
-| ---------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `harness`  | The Harness: runs each Turn of the Agents of the Workspace.                                                  | Its own key, and the Stand-ins of the model keys and of the MCP servers' secrets. No secret.                                   |
-| `effector` | The Effector: runs a `push` and an `http` Effect whose body is a Worktree file, and drives each Command pod. | Its own key, the Effect secrets of the Effects that it runs or drives, and the push credential of each Repo. No Held secret.   |
-| `proxy`    | Receives all traffic of the Sandbox, answers its DNS, and calls each host for the Harness and the Sandbox.   | The Held secrets of the Workspace, and the leaves of the Sandbox's CA, with their keys. No key of a wire and no Effect secret. |
+| Container  | What it does                                                                                                                                                                                         | What it holds                                                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `harness`  | The Harness: runs each Turn of the Agents of the Workspace.                                                                                                                                          | Its own key, and the Stand-ins of the model keys and of the MCP servers' secrets. No secret.                                   |
+| `effector` | The Effector: runs a `push` and an `http` Effect whose body is a Worktree file, and drives each Command pod.                                                                                         | Its own key, the Effect secrets of the Effects that it runs or drives, and the push credential of each Repo. No Held secret.   |
+| `proxy`    | Receives all traffic of the programs in the Sandbox, answers its DNS, and calls each host for the Harness and the Sandbox. The guest agent connects to the Harness and the Effector, not to `proxy`. | The Held secrets of the Workspace, and the leaves of the Sandbox's CA, with their keys. No key of a wire and no Effect secret. |
 
 The containers share the pod's network, and they share no volume. No container of the Custodian mounts `/work`. The
 Harness and the Effector reach the Sandbox only through the guest agent, which connects out to them. A Sandbox and its
@@ -185,8 +191,8 @@ The Instance Custodian is the Custodian that serves no Sandbox. It is one Statef
   signature, and it sends the follow-up of a kind that posts one, such as the reply to a Slack click. `jr2 up` adds it
   when a Machine puts an Effect there or a Hook needs it.
 
-The Instance Custodian runs no Workspace code, so it is behind no Fence. Its own NetworkPolicy admits only the
-Orchestrator.
+The Instance Custodian runs no Workspace code, so it is behind no Fence. The NetworkPolicies of the namespace admit only
+the Orchestrator to it.
 
 ### The Effector
 
@@ -236,11 +242,11 @@ The operator is jr2's Kubernetes operator. One copy serves the whole cluster: it
 each Instance on the cluster shares it. By default, `jr2 up` converges it. With `operator.manage: false`, you run it
 yourself.
 
-From each Workspace object, the operator makes four objects, in this order: the NetworkPolicy of the pair and the
-Service of the Custodian; the Custodian pod; and, after the Custodian is Ready, the Sandbox resource of agent-sandbox.
-It reads the image, the Size, the secrets and the Egress list of the Workspace from the converged facts of the Assembly,
-which `jr2 up` writes, and never from the object. From each Command object, it makes one Command pod. It makes each pod
-one time: a pod that is gone stays gone.
+From each Workspace object, the operator makes these objects, in this order: the NetworkPolicies of the pair and the
+Service of the Custodian; the ConfigMap of `proxy`; the Custodian pod; and, after the Custodian is Ready, the Sandbox
+resource of agent-sandbox. It reads the image, the Size, the secrets and the Egress list of the Workspace from the
+converged facts of the Assembly, which `jr2 up` writes, and never from the object. From each Command object, it makes
+one Command pod. It makes each pod one time: a pod that is gone stays gone.
 
 The operator watches the pods of each pair and writes their state into the status of the Workspace object: the phase,
 the scheduler's words for a pod that waits, each container's restarts and last end, and whether a pod is lost. The

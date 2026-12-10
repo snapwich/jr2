@@ -100,7 +100,7 @@ test("a table whose first header is Flag has the flag-table class; another table
 test("a layers diagram draws each item as a band, a part in it as a part, and an arrow item as a link", async () => {
   const html = await render(
     "::: diagram layers The parts\n\n- **You**: start runs\n  - jr2 CLI\n  - **Console**: in a browser\n" +
-      "- ↓ a run starts · ↑ a Gate asks\n- **Sandbox**\n  - **Harness**: runs each Turn\n    - coder\n\n:::\n",
+      "- ↓ a run starts · ↑ a Gate asks\n- **Custodian**\n  - **Harness**: runs each Turn\n    - coder\n\n:::\n",
   );
   assert.equal(
     html,
@@ -113,12 +113,24 @@ test("a layers diagram draws each item as a band, a part in it as a part, and an
       "</div></section>" +
       '<div class="dg-link"><span class="dg-link-label">↓ a run starts</span>' +
       '<span class="dg-link-label">↑ a Gate asks</span></div>' +
-      '<section class="dg-band dg-tone-3"><div class="dg-head" data-name="Sandbox"><span class="dg-name">Sandbox</span></div>' +
-      '<div class="dg-parts"><div class="dg-part dg-group" data-name="Harness"><span class="dg-name">Harness</span>' +
+      '<section class="dg-band dg-tone-6"><div class="dg-head" data-name="Custodian"><span class="dg-name">Custodian</span></div>' +
+      '<div class="dg-parts"><div class="dg-part dg-group dg-tone-6" data-name="Harness"><span class="dg-name">Harness</span>' +
       '<span class="dg-role">runs each Turn</span><div class="dg-parts">' +
       '<div class="dg-part" data-name="coder"><span class="dg-name">coder</span></div></div></div></div></section>' +
       "<figcaption>The parts</figcaption></figure>",
   );
+});
+
+test("a part of jr2 has its colour in each band: the Custodian's, not the Sandbox's, for the parts in a Custodian", async () => {
+  const html = await render(
+    "::: diagram layers\n\n- **Instance**\n  - **Orchestrator**\n  - **Instance Custodian**: no Sandbox\n" +
+      "- **Workspace**\n  - **Custodian**\n    - harness\n  - **Sandbox**\n    - sandbox\n\n:::\n",
+  );
+  assert.match(html, /<div class="dg-part dg-tone-2" data-name="Orchestrator">/);
+  assert.match(html, /<div class="dg-part dg-tone-6" data-name="Instance Custodian">/);
+  assert.match(html, /<div class="dg-part dg-group dg-tone-6" data-name="Custodian">/);
+  assert.match(html, /<div class="dg-part dg-group dg-tone-3" data-name="Sandbox">/);
+  assert.match(html, /<div class="dg-part" data-name="harness">/);
 });
 
 test("a part's kind, in brackets after its name, is a badge and a class", async () => {
@@ -173,7 +185,7 @@ test("a link whose labels each name two parts is drawn as lines, with its text f
   ];
   assert.ok(
     html.includes(
-      `<div class="dg-link dg-wires"><DiagramWires wires="${encodeURIComponent(JSON.stringify(wires))}" />` +
+      `<div class="dg-link dg-wires" style="--dg-wires: 2"><DiagramWires wires="${encodeURIComponent(JSON.stringify(wires))}" />` +
         '<span class="dg-wires-text">↓ Custodian → model provider · Custodian → git host</span></div>',
     ),
     html,
@@ -191,7 +203,7 @@ test("a link can hold text and lines: the text stays, a line can have a label, a
   ];
   assert.ok(
     html.includes(
-      `<div class="dg-link dg-wires"><DiagramWires wires="${encodeURIComponent(JSON.stringify(wires))}" />` +
+      `<div class="dg-link dg-wires" style="--dg-wires: 2"><DiagramWires wires="${encodeURIComponent(JSON.stringify(wires))}" />` +
         '<span class="dg-link-label">↓ you start a run</span>' +
         '<span class="dg-wires-text">↑ approval → You: a Gate asks you · ↓ You → approval</span></div>',
     ),
@@ -216,6 +228,73 @@ test("an item that holds bands and a link is a bracket, and each band has its co
   assert.match(html, /<\/div><\/div><section class="dg-band dg-tone-last"><div class="dg-head" data-name="Outside">/);
 });
 
+test("a boundary part is a label on the border of its band, on the edge that a link crosses, not a part", async () => {
+  const html = await render(
+    "::: diagram layers\n\n- **Sandbox**: one pod for each Workspace\n" +
+      "  - **Fence** (boundary): sends only to its Custodian\n  - **guest agent**\n\n:::\n",
+  );
+  assert.ok(
+    html.includes(
+      '<section class="dg-band dg-tone-3 dg-stack dg-fenced dg-fenced-bottom">' +
+        '<div class="dg-head" data-name="Sandbox">',
+    ),
+    html,
+  );
+  assert.ok(
+    html.includes(
+      '<div class="dg-parts"><div class="dg-part" data-name="guest agent"><span class="dg-name">guest agent</span></div></div>' +
+        '<span class="dg-boundary" data-name="Fence"><span class="dg-name">Fence</span>' +
+        '<span class="dg-role">sends only to its Custodian</span></span></section>',
+    ),
+    html,
+  );
+  assert.doesNotMatch(html, /class="dg-part[^"]*" data-name="Fence"/);
+  // After a link, the name of the boundary sits on the upper edge, which the lines of that link cross.
+  const below = await render(
+    "::: diagram layers\n\n- **You**\n- ↓ a run\n- **Sandbox**\n  - **Fence** (boundary): x\n\n:::\n",
+  );
+  assert.match(below, /<section class="dg-band dg-tone-3 dg-fenced">/);
+  assert.doesNotMatch(below, /dg-fenced-bottom/);
+});
+
+test("a boundary part of a group is a label on the group's border, not a part", async () => {
+  const html = await render(
+    "::: diagram layers\n\n- **Workspace**\n  - **Sandbox**: where the Agents work\n" +
+      "    - **Fence** (boundary): sends only to its Custodian\n    - **sandbox**\n\n:::\n",
+  );
+  assert.ok(
+    html.includes(
+      '<div class="dg-part dg-group dg-fenced dg-tone-3" data-name="Sandbox">' +
+        '<span class="dg-name">Sandbox</span><span class="dg-role">where the Agents work</span>' +
+        '<div class="dg-parts"><div class="dg-part" data-name="sandbox"><span class="dg-name">sandbox</span></div></div>' +
+        '<span class="dg-boundary" data-name="Fence"><span class="dg-name">Fence</span>' +
+        '<span class="dg-role">sends only to its Custodian</span></span></div>',
+    ),
+    html,
+  );
+});
+
+test("a band of one group and one or two parts puts the parts in a column beside the group", async () => {
+  const html = await render(
+    "::: diagram layers\n\n- **Custodian**\n  - **Harness**\n    - coder\n  - **Effector**\n  - **proxy**\n" +
+      "- **Instance**\n  - **Orchestrator**\n    - Assembly\n  - a\n  - b\n  - c\n\n:::\n",
+  );
+  assert.match(html, /<div class="dg-parts dg-beside" style="--dg-rows: 2"><div class="dg-part dg-group dg-tone-6"/);
+  assert.equal(html.match(/dg-beside/g)?.length, 1, "a group and three parts wrap as parts do");
+});
+
+test("a link that wraps over two lines is cut as one line", async () => {
+  const html = await render(
+    "::: diagram layers\n\n- **Custodian**\n  - proxy\n- ↓ proxy → model provider: each model call ·\n" +
+      "  proxy → git host: a\n  push\n- **Outside**\n  - model provider\n  - git host\n\n:::\n",
+  );
+  const wires = [
+    { from: "proxy", to: "model provider", label: "each model call" },
+    { from: "proxy", to: "git host", label: "a push" },
+  ];
+  assert.ok(html.includes(`<DiagramWires wires="${encodeURIComponent(JSON.stringify(wires))}" />`), html);
+});
+
 test("a sequence diagram draws its parts as columns, each message as an arrow, and a loop as a frame", async () => {
   const html = await render(
     "::: diagram sequence\n\n- **Orchestrator**: the state\n- **Harness**\n- **model provider**\n" +
@@ -224,7 +303,7 @@ test("a sequence diagram draws its parts as columns, each message as an arrow, a
   assert.ok(html.startsWith('<figure class="dg dg-sequence"><div class="dg-seq" style="--dg-n: 3">'), html);
   // Each part of jr2 has the colour that it has in each diagram, by its name.
   assert.match(html, /<div class="dg-seq-head dg-tone-2" data-name="Orchestrator">/);
-  assert.match(html, /<div class="dg-seq-head dg-tone-3" data-name="Harness">/);
+  assert.match(html, /<div class="dg-seq-head dg-tone-6" data-name="Harness">/);
   assert.match(html, /<span class="dg-life dg-tone-last" style="left: 83\.33%"><\/span>/);
   assert.ok(
     html.includes(

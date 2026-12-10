@@ -105,8 +105,10 @@ provider: http://<address>:8000/v1 configured, but no carried Agent names a "loc
 
 The server listens on `0.0.0.0`, so each device on your network can use it. A key stops this. The key is a Held secret.
 The `harness` container of the Custodian holds only its [Stand-in](../reference/glossary.md#stand-in). The `proxy`
-container of the Custodian holds the key, and puts it into the requests. The Custodian sends a key over TLS only. Thus a
-key needs an `https://` endpoint, and the cluster must trust its certificate.
+container of the Custodian holds the key, and puts it into the requests. The Custodian sends a key over TLS only, and
+only to a DNS name: it checks the certificate of the endpoint against that name. Thus a key needs an `https://` endpoint
+at a DNS name, and the cluster must trust its certificate. An endpoint with no key can be an address, with `http://` or
+with `https://`.
 
 ### Make a key
 
@@ -116,26 +118,29 @@ Make a random key:
 openssl rand -hex 32
 ```
 
-Put the key in `.env`. Change the address to `https://`:
+Put the key in `.env`. Change the URL to `https://`, and write the DNS name of the computer that runs the server in
+place of `<name>`. A pod must resolve the name, so use a name from the DNS server of your network, not a line in
+`/etc/hosts`:
 
 ```sh
-LOCAL_MODEL_URL=https://<address>:8000/v1
+LOCAL_MODEL_URL=https://<name>:8000/v1
 LOCAL_MODEL_API_KEY=<key>
 ```
 
 ### Make a CA and a certificate
 
-`jr2 up` puts each file of the Instance folder into the image of the
-[Orchestrator](../reference/glossary.md#orchestrator). It leaves out only `node_modules`, `.git`, `.jr2`, `.npmrc`,
-`.env` and `.env.*`. Thus, do not put a private key in the Instance folder. These commands put the keys in
-`~/local-model-certs`, and copy only the CA certificate into the Instance folder.
+`jr2 up` puts each file of the Instance folder into the [Assembly](../reference/glossary.md#assembly), which it
+publishes to the [Orchestrator](../reference/glossary.md#orchestrator). It leaves out only `node_modules`, `.git`,
+`.jr2`, `.npmrc`, `.env` and `.env.*`. Thus, do not put a private key in the Instance folder. These commands put the
+keys in `~/local-model-certs`, and copy only the CA certificate into the Instance folder.
 
-Run these commands in the Instance folder. Write the IP address of `LOCAL_MODEL_URL` in place of each `<address>`:
+Run these commands in the Instance folder. Write the DNS name of `LOCAL_MODEL_URL` in place of each `<name>`:
 
 <<< @/examples/guides/use-a-local-model/certs.sh
 
-The commands make a CA (`ca.crt`) and a certificate for the server (`server.crt`), which the CA signs. For a DNS name in
-`LOCAL_MODEL_URL`, write `DNS:<name>` in place of `IP:<address>`.
+The commands make a CA (`ca.crt`) and a certificate for the server (`server.crt`), which the CA signs. The certificate
+names the DNS name (`DNS:<name>`). A certificate for an address (`IP:<address>`) is correct only for an endpoint with no
+key.
 
 Commit `certs/ca.crt`, because a CA certificate is public. Keep `ca.key` and `server.key` in `~/local-model-certs`. If
 the server runs on a different computer, copy `server.key` and `server.crt` to `~/local-model-certs` on that computer.
@@ -168,7 +173,7 @@ Add `apiKey` to `harness.provider`. Add `caBundle` to `harness`:
 
 [`harness.provider.apiKey`](../reference/config.md#harness-provider-apikey) becomes the Held secret
 `JR2_PROVIDER_API_KEY`. `jr2 up` binds it to the host and port of `baseUrl`, and the Custodian sends it to no other
-host.
+host. The host is a DNS name: `jr2 up` refuses an address (see [Rules](#rules)).
 
 [`harness.caBundle`](../reference/config.md#harness-cabundle) is a path to a PEM file, relative to the Instance folder.
 `jr2 up` puts the file in the `jr2-ca` ConfigMap. The check of the endpoint and each Custodian trust it. An `https://`
@@ -215,6 +220,9 @@ To change the key, edit `.env`. Then start the server again. Then run `jr2 up` a
 
 - When an Agent names a model of the provider, `jr2 up` refuses a key with an endpoint that is not `https://`:
   `harness.provider.apiKey is set, and harness.provider.baseUrl is not https:// — the key is a held secret and the Custodian carries TLS only (ADR-0059). Serve the endpoint over TLS (and name its CA in harness.caBundle), or drop apiKey for an endpoint that needs none.`
+- When an Agent names a model of the provider, `jr2 up` refuses a key with an endpoint at an address, before it builds
+  or applies anything. Write the DNS name that the certificate of the endpoint names, or remove `apiKey`:
+  `refusing: harness.provider.baseUrl: the Held secret JR2_PROVIDER_API_KEY would go to <host>, which is an address. The Custodian binds a Held secret to a DNS name only, and checks that name against the certificate of the host. Serve the endpoint at a DNS name that its certificate names, or remove harness.provider.apiKey: an endpoint with no key can be an address (ADR-0059)`
 - `jr2 up` refuses a `caBundle` that it cannot read:
   `harness.caBundle names "<path>" but <file> is not readable — the path is relative to the instance folder; commit the PEM bundle there (CA certs are public)`.
 - `jr2 up` refuses a trust variable in `harness.env`, such as `NODE_EXTRA_CA_CERTS`. Put the CA in `caBundle`:

@@ -31,13 +31,14 @@ Write your GitHub user name in place of `<you>`. Each Agent uses the model of th
 The `workspace` field selects the [Working tools](../reference/glossary.md#working-tools) of the Agent. It also selects
 where its Turns run. The default is `"write"`.
 
-| `workspace`         | The Working tools                            | Where the Turn runs                                                                |
-| ------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `"write"` (default) | read, write, edit, bash, grep and find       | The [Sandbox](../reference/glossary.md#sandbox) of the Workspace                   |
-| `"read"`            | read, bash, grep and find: no write, no edit | The Sandbox of the Workspace                                                       |
-| `"none"`            | none                                         | The [Instance Harness](../reference/glossary.md#instance-harness), with no Sandbox |
+| `workspace`         | The Working tools                            | Where the Turn runs                                                                                                     |
+| ------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `"write"` (default) | read, write, edit, bash, grep and find       | The [Harness](../reference/glossary.md#harness) of the [Custodian](../reference/glossary.md#custodian) of the Workspace |
+| `"read"`            | read, bash, grep and find: no write, no edit | The Harness of the Custodian of the Workspace                                                                           |
+| `"none"`            | none                                         | The [Instance Harness](../reference/glossary.md#instance-harness), with no Sandbox                                      |
 
-An Agent with `"write"` or `"read"` works in a Sandbox. Thus invoke it in the body of a
+The Harness is outside the [Sandbox](../reference/glossary.md#sandbox). It runs each Working tool in the Sandbox of the
+Workspace. An Agent with `"write"` or `"read"` works in a Sandbox. Thus invoke it in the body of a
 [`workspace()`](../reference/authoring-surface/workspace.md). An Agent with `"none"` is a Menu-only Agent. It reads its
 prompt and picks from its [Menu](../reference/glossary.md#menu). You can invoke it in the body of a `workspace()`, as
 the example does, or in a [Machine](../reference/glossary.md#machine) with no Workspace.
@@ -68,9 +69,8 @@ it uses the value of the definition.
 
 - `thinkingLevel` is one of `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"` and `"xhigh"`. In the example, the
   definition of `checker` sets `"low"`, and the `reviewing` state sets `"high"` for the reviewer's Turn. A definition
-  with no `thinkingLevel` uses `"off"`. A model can lack a level. Then the [Harness](../reference/glossary.md#harness)
-  runs the Turn at a different level, and the printed conversation names it in a `[thinking level]` line. See
-  [Watch a run](watch-a-run.md).
+  with no `thinkingLevel` uses `"off"`. A model can lack a level. Then the Harness runs the Turn at a different level,
+  and the printed conversation names it in a `[thinking level]` line. See [Watch a run](watch-a-run.md).
 - `model` is `<provider>/<model id>`, as in the definition. In the example, the `fixing` state gives the coder the
   `model` of the run input. When the run input has no `model`, the value is `undefined`, and the Turn uses the model of
   the definition.
@@ -106,11 +106,12 @@ Dial. Thus:
 
 - The Harness checks a Dial model only when it admits the Turn. A model that it cannot find gives
   [`agent.fault`](../reference/mechanism-events.md#agent-fault).
-- `jr2 up` gives each pod the model key of the providers that the definitions of its Agents name. For an Agent in a
-  Sandbox, use a Dial model of a provider that a definition in that Sandbox names. For a Menu-only Agent, use a provider
-  that a Menu-only definition of the Instance names.
-- In the same way, `jr2 up` gives each pod the secret of each MCP server that the definitions of its Agents name. The
-  [MCP tools](../reference/glossary.md#mcp-tools) of an Agent come from its definition only. A Turn cannot change them.
+- `jr2 up` gives each Custodian the model key of the providers that the definitions of its Agents name. For an Agent in
+  a Sandbox, use a Dial model of a provider that a definition in that Workspace names. For a Menu-only Agent, use a
+  provider that a Menu-only definition of the Instance names.
+- In the same way, `jr2 up` gives each Custodian the secret of each MCP server that the definitions of its Agents name.
+  The [MCP tools](../reference/glossary.md#mcp-tools) of an Agent come from its definition only. A Turn cannot change
+  them.
 
 ## Continue a conversation
 

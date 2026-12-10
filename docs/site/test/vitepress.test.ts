@@ -100,7 +100,8 @@ test("a code group is a bold label line, then the fence without its title, for e
 
 test("a diagram is its bold title, then the list that it holds, as it is", () => {
   const list =
-    "- **You**: start runs\n  - jr2 CLI\n- ↓ a run starts · ↑ a Gate asks\n- **Orchestrator**\n  - plan → code";
+    "- **You**: start runs\n  - jr2 CLI\n- ↓ a run starts · ↑ a Gate asks\n- **Orchestrator**\n  - plan → code\n" +
+    "- **Sandbox**\n  - **Fence** (boundary): sends only to its Custodian";
   assert.equal(
     ok(`Before.\n\n::: diagram layers The parts\n\n${list}\n\n:::\n\nAfter.`),
     `Before.\n\n**The parts**\n\n${list}\n\nAfter.`,

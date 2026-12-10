@@ -127,14 +127,20 @@ solves, so that a reader sees what jr2 does for them before they read a Concept.
    or a Gate waits for an answer, and the Machine decides which state comes next. Keep it short, so that the diagram
    starts above the fold.
 2. The parts: a `layers` diagram, from the reader to the world outside the cluster. The bands are You, the Orchestrator,
-   the Sandbox, and the world outside. A bracket labelled `jr2 up` holds the Orchestrator and the Sandbox: it is the
-   cluster, and `jr2 up` sets it up. The Orchestrator band holds the example Machine, in the state `review`. The Menu of
-   the reviewer shows the events out of `review`, so that the reader sees where a Menu comes from. Two lines join
-   `approval` and You: a Gate asks you, and you answer. The Sandbox holds the Worktree and the programs that the Agents
-   run. The Custodian is a band of its own in the bracket, under the Sandbox, because it is outside every Sandbox. It
-   holds the Harness, where the Agents are, the Effector and `proxy`. The line out of the Sandbox goes to the Custodian:
-   the Fence. The lines to the world outside start at the Held secrets and the Egress list of the Custodian, and at the
-   Effector. The Custodian holds any key: the model key and a git credential are examples only.
+   the Custodian, the Sandbox, and the world outside. A bracket labelled `jr2 up` holds the Orchestrator, the Custodian
+   and the Sandbox: it is the cluster, and `jr2 up` sets it up. The Orchestrator band holds the example Machine, in the
+   state `review`. The Menu of the reviewer shows the events out of `review`, so that the reader sees where a Menu comes
+   from. Two lines join `approval` and You: a Gate asks you, and you answer. The Custodian is a band of its own in the
+   bracket, between the Orchestrator and the Sandbox, because it is outside every Sandbox and the Orchestrator gives it
+   each Turn. It holds the Harness, where the Agents are, and two actors beside it: the Effector, and `proxy`, whose
+   role names the Egress list and the Held secrets. A diagram draws no line from data. The text of the Sandbox says that
+   it runs your Sandbox Image, whose programs are what an Agent runs: the image is what the Sandbox is made from, not a
+   part of it. The Sandbox has the Fence as its boundary, and holds the guest agent, a stdio MCP server and the
+   Worktree. Two lines join the bands: the Harness to the guest agent (each Working tool, and each stdio MCP server),
+   and the Sandbox to `proxy` (all traffic of your programs). Both go through the label of the Fence. Four lines go to
+   the world outside, round the Sandbox: `proxy` to the model provider (with its key), to the MCP servers (a remote
+   server, with its token) and to your APIs (only the Egress list), and the Effector to the git host. The Custodian
+   holds any key: the model key is an example only.
 3. One section for each problem, in the order of the diagram from top to bottom. A section states the problem, then says
    how jr2 answers it, then links to the Concept. The answer starts with the part of the diagram that solves the
    problem. The problems are:
@@ -149,13 +155,15 @@ solves, so that a reader sees what jr2 does for them before they read a Concept.
       Turn, so that an Agent does one thing at a time.
    4. **Isolation.** The Sandbox band. A filesystem sandbox is not isolation. An Agent that works on a Repo works in a
       Sandbox: a pod with its own filesystem, network and processes, one for each Workspace. A Menu-only Agent has no
-      Sandbox. jr2 keeps no Harness and no secret of its own in a Sandbox. Then the Fence: all that a Sandbox sends
+      Sandbox. jr2 keeps no Harness and no secret of its own in a Sandbox, and the Harness acts there through the guest
+      agent. Then the two kinds of MCP server: a stdio server is a program of the Sandbox, and the Harness calls a
+      remote server through `proxy`. Then the Fence, the label on the edge of the Sandbox band: all that a Sandbox sends
       arrives at the Custodian, which carries only what the Egress list permits. Then the keys: `proxy`, in the
       Custodian, holds the Held secrets, and the Effector, in the Custodian too, holds the Effect secrets. Tell when a
       key is a Held secret, when it is an Effect secret, and that one key can be both. When a Lease lapses,
       agent-sandbox removes what the Agents left behind.
-   5. **Model agnostic.** The line from the Held secrets of the Custodian to the model provider. One Harness, jr2's own,
-      speaks to each provider. An Agent is a model and its instructions.
+   5. **Model agnostic.** The line from `proxy` to the model provider. One Harness, jr2's own, speaks to each provider.
+      An Agent is a model and its instructions.
    6. **Distribution.** The bracket: the compute is in your cluster. The Orchestrator holds only the Actor, and the
       Harness runs where the cluster puts it.
    7. **One converging command.** The label of the bracket. `jr2 up` converges the same Instance folder into kind on a
@@ -209,22 +217,22 @@ shows its idea better than the text. See [When to draw a diagram](#when-to-draw-
 Each term has one Concept page that explains it. The table gives the terms that each page owns (from grill Q7). Another
 page that uses a term links to the page that owns it, and does not explain the term again.
 
-| Concept                           | The terms that it owns                                                                                                                                          |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `concepts/machines-and-workflows` | Machine, Workflow, the door (the run input), Vocabulary, Emit                                                                                                   |
-| `concepts/agents-and-turns`       | Agent, Dials, Frame, Turn, Conversation, `continue`, Briefing, Working tools, MCP tools, Runaway, Compaction, Steering message                                  |
-| `concepts/the-menu`               | Menu, Allowed picks, mode, Rest, outstanding, Sender, `answer`                                                                                                  |
-| `concepts/gates`                  | Gate: an external input from a human, the CLI, the Console or a Hook; Gate slot, look, `reply`                                                                  |
-| `concepts/effects`                | Effect: `command`, `http`, `push`, `dispatch`, `mcp`, dispatched by, at-most-once, `fromPick`                                                                   |
-| `concepts/workspaces`             | Workspace, Sandbox, Fence, Egress list, Repo, Repo Slot, Worktree, cut, Handoff, Size, Placing, Lease, Continuity, Sandbox Image, User Container, Docker access |
-| `concepts/composition`            | nesting by invoke, `customize`, Open parts, `@jr2/machines`, a Machine as an npm package                                                                        |
-| `concepts/charts`                 | Chart, Chart wrapper, Open body, Reference, the Chart door, ceilings, Chart file, runtime Chart                                                                 |
-| `concepts/pools-and-sources`      | Pool, Source, Work Source, Ready-set, push Source, Pool of runs, standing Pool                                                                                  |
-| `concepts/architecture`           | Orchestrator, Harness, Instance Harness, Custodian, Effector, agent-sandbox, the operator, the Repo cache                                                       |
-| `concepts/secrets-and-trust`      | Held secret, Stand-in, Intercepted host, Tunneled host, Effect secret, the tokens, open observation and guarded control                                         |
-| `concepts/callers-and-hooks`      | Caller, scope, on behalf of, JWT issuer, the record of each act, Hook, Hook kind, the door of a Hook, hook log                                                  |
-| `concepts/converge`               | `jr2 up`, Assembly, Kit version, Forward, Kit image, Pinned image, Sandbox Image as an image to build, `gc`                                                     |
-| `concepts/durable-runs`           | snapshots, restart and re-attach, Machine shape and drift, `CANCEL` and stop, `runs.retain`, the space guard                                                    |
+| Concept                           | The terms that it owns                                                                                                                                                                        |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concepts/machines-and-workflows` | Machine, Workflow, the door (the run input), Vocabulary, Emit                                                                                                                                 |
+| `concepts/agents-and-turns`       | Agent, Dials, Frame, Turn, Conversation, `continue`, Briefing, Working tools, MCP tools, Runaway, Compaction, Steering message                                                                |
+| `concepts/the-menu`               | Menu, Allowed picks, mode, Rest, outstanding, Sender, `answer`                                                                                                                                |
+| `concepts/gates`                  | Gate: an external input from a human, the CLI, the Console or a Hook; Gate slot, look, `reply`                                                                                                |
+| `concepts/effects`                | Effect: `command`, `http`, `push`, `dispatch`, `mcp`, dispatched by, at-most-once, `fromPick`                                                                                                 |
+| `concepts/workspaces`             | Workspace, Sandbox, Fence, Egress list, Repo, Repo Slot, Worktree, cut, Handoff, Size, Placing, Lease, Continuity, Sandbox Image, User Container, Docker access, Isolation case, Sandbox node |
+| `concepts/composition`            | nesting by invoke, `customize`, Open parts, `@jr2/machines`, a Machine as an npm package                                                                                                      |
+| `concepts/charts`                 | Chart, Chart wrapper, Open body, Reference, the Chart door, ceilings, Chart file, runtime Chart                                                                                               |
+| `concepts/pools-and-sources`      | Pool, Source, Work Source, Ready-set, push Source, Pool of runs, standing Pool                                                                                                                |
+| `concepts/architecture`           | Orchestrator, Harness, Instance Harness, Custodian, Instance Custodian, Effector, guest agent, Command pod, agent-sandbox, the operator, the Repo cache                                       |
+| `concepts/secrets-and-trust`      | Held secret, Stand-in, Intercepted host, Tunneled host, Effect secret, the tokens, control credential, open observation and guarded control                                                   |
+| `concepts/callers-and-hooks`      | Caller, scope, on behalf of, JWT issuer, the record of each act, Hook, Hook kind, the door of a Hook, hook log                                                                                |
+| `concepts/converge`               | `jr2 up`, Assembly, Kit version, Forward, Kit image, Pinned image, Sandbox Image as an image to build, `gc`, check pod                                                                        |
+| `concepts/durable-runs`           | snapshots, restart and re-attach, Machine shape and drift, `CANCEL` and stop, `runs.retain`, the space guard                                                                                  |
 
 Workspaces owns the Sandbox Image as a part of the Sandbox. Converge owns only how `jr2 up` builds and loads it.
 
@@ -391,15 +399,16 @@ the docs need, and no more.
 
 These diagrams exist:
 
-| Diagram                | Page                         | The question                                                              |
-| ---------------------- | ---------------------------- | ------------------------------------------------------------------------- |
-| The parts              | `why`                        | What are the parts of jr2, and what does each part do for you?            |
-| One run                | `why`                        | What happens in one run, from its start to its end?                       |
-| One Turn               | `concepts/agents-and-turns`  | What happens in one Turn, from the Frame to the Agent's pick?             |
-| Composing a Workflow   | `concepts/composition`       | How do a Workflow, the Machines in it and their bound parts fit together? |
-| What runs where        | `concepts/architecture`      | What runs on your computer, in the cluster, and in a Sandbox?             |
-| Setup and usage        | `concepts/converge`          | What does `jr2 up` make, and what do `jr2 run` and `jr2 send` use?        |
-| One delivery at a Hook | `concepts/callers-and-hooks` | What does the door of a Hook do with one delivery, and who checks it?     |
+| Diagram                  | Page                         | The question                                                              |
+| ------------------------ | ---------------------------- | ------------------------------------------------------------------------- |
+| The parts                | `why`                        | What are the parts of jr2, and what does each part do for you?            |
+| One run                  | `why`                        | What happens in one run, from its start to its end?                       |
+| The network of a Sandbox | `concepts/workspaces`        | What can a Sandbox reach, and through what?                               |
+| One Turn                 | `concepts/agents-and-turns`  | What happens in one Turn, from the Frame to the Agent's pick?             |
+| Composing a Workflow     | `concepts/composition`       | How do a Workflow, the Machines in it and their bound parts fit together? |
+| What runs where          | `concepts/architecture`      | What runs on your computer, in the cluster, and in a Sandbox?             |
+| Setup and usage          | `concepts/converge`          | What does `jr2 up` make, and what do `jr2 run` and `jr2 send` use?        |
+| One delivery at a Hook   | `concepts/callers-and-hooks` | What does the door of a Hook do with one delivery, and who checks it?     |
 
 ## The source format
 
@@ -552,12 +561,25 @@ one tight list of the kind of its layout.
 - An item that holds bands and a link between them is a bracket, such as `**your cluster**: \`jr2 up\` sets it up`. The
   site draws a line on the left of those bands, with the name of the bracket on its side. On a phone it is an outline
   around them, with its name at the top. A code span in the name of a bracket is a command, not an event.
+- A part of a band whose kind is `boundary`, such as `**Fence** (boundary): the Sandbox can send only to its Custodian`,
+  is not a part: the site draws its name and its role as a label on the border of its band, across the column of the
+  parts. The label is on the edge that the lines of a link cross: the upper edge when a link comes before the band, and
+  else the lower edge. In a group, such as the Sandbox in a band of the Workspace, it is a label on the upper edge of
+  the group. Each line goes behind the label, so that the reader sees it go through the boundary and the line covers no
+  word. On a phone, where no line is drawn, the label is the last row of the band.
+- A band whose first part is a group, then one or two parts with no items, draws the group on the left, with its parts
+  in a column, and the other parts in a column on its right. On a phone the parts stack, as in each band.
+- A line from a part to a part that would cross a band between them goes round that band, on the right of the bands. The
+  lines from one part run as one line there. The label of such a line is above it, beside the part that it goes to. Thus
+  a part that sends a line round is the last in its column, or has no part on its right.
 - A band or a part whose text after the name starts `one <noun> for each`, such as
   `**Sandbox**: one pod for each Workspace`, is a stack: the site draws two outlines behind it, because a run has many
   of it. To show a stack, write that text; the text and the picture then say the same thing.
 - Each band has a colour of its own, in the order of the bands, in a bracket or not, and the last band is grey. The
-  parts of jr2 that more than one diagram shows have one colour in every diagram: You, Orchestrator (and Instance),
-  Sandbox (and Harness), jr2-system, and Outside (and model provider). `TONES` in `.vitepress/diagram.ts` lists them.
+  parts of jr2 that more than one diagram shows have one colour in every diagram, as a band, as a part in a band, and as
+  a part of a sequence: You, Orchestrator (and Instance), Sandbox, Custodian (and Instance Custodian, and the Harness,
+  the Effector and `proxy`, which are in a Custodian), jr2-system, and Outside (and model provider). Write the name of
+  the part as `TONES` in `.vitepress/diagram.ts` lists it, so that it gets its colour.
 - A part that has `→` in its text is a Machine: `● → code → **review** → ◉ done`. `●` marks the initial state, `◉` marks
   a final state, and the bold state is the state that the run is in. Each item in it is a transition, such as
   `` review → code: `changes` ``. A transition to the next state labels its arrow. Each other transition is a loop under
@@ -578,14 +600,15 @@ one tight list of the kind of its layout.
     - review → done: `approved`
     - review → code: `changes`
 - ↓ `review` gives the reviewer a Turn and its Menu · ↑ the reviewer picks `approved`
-- **Sandbox**: one pod for each Workspace
-  - **programs**: what the reviewer runs
-- ↓ programs → Custodian: the Fence
 - **Custodian**: one pod for each Sandbox
   - **Harness**: runs each Turn
     - **reviewer**: its Menu: `approved` `changes`
   - **proxy**: holds the model key
-- ↓ proxy → Outside
+- ↓ Harness → guest agent: each Working tool · ↑ Sandbox → proxy: all traffic
+- **Sandbox**: one pod for each Workspace
+  - **Fence** (boundary): the Sandbox can send only to its Custodian
+  - **guest agent**: starts each program
+- ↓ proxy → model provider: each model call
 - **Outside**
   - model provider
 
@@ -801,18 +824,18 @@ The user must decide these items. Until then, obey the rule for each item.
 
 ### The tools and the cluster
 
-| Fact                 | Value                                                                                                                                                                                                                                         |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The tools (page 1)   | Node.js 24 or later, Docker, kind, kubectl and the cilium CLI.                                                                                                                                                                                |
-| The kernel (page 1)  | KVM on Docker's host (`/dev/kvm`), so that a Sandbox runs on a kernel of its own. Without KVM, a Sandbox uses the node's kernel, with no kernel boundary, and `jr2 up` gives a warning at each converge.                                      |
-| The network (page 1) | `kind-jr2.yaml` turns kindnet off (`networking.disableDefaultCNI`). Page 1 installs Cilium 1.18.0 with `cilium install --version 1.18.0`, then waits with `cilium status --wait`.                                                             |
-| The Fence on kind    | `jr2 up` writes the NetworkPolicies of the namespace at each converge (page 2). The first `jr2 up` of an Instance with a Sandbox (page 5) checks the Fence with a short pod, and refuses kindnet. The tutorial has no step for it.            |
-| Kata on kind         | `jr2 cluster init` (page 1) installs Kata Containers with jr2's handler on the node, after a question, when the node has KVM. It restarts the node's container runtime once. `jr2 up` installs no Kata.                                       |
-| agent-sandbox        | The first `jr2 up` of an Instance with a Sandbox (page 5) installs agent-sandbox v1.0.12, the lifecycle controller of each Sandbox, and jr2's admission policy `jr2-sandbox-created-once`, after a question. The tutorial has no step for it. |
-| The jr2 CLI          | `npm i -g @jr2/cli`                                                                                                                                                                                                                           |
-| The kind cluster     | `kind create cluster --name jr2 --config kind-jr2.yaml`, with the file `kind-jr2.yaml` that page 1 gives. Its kubectl context is `kind-jr2`.                                                                                                  |
-| The package manager  | npm.                                                                                                                                                                                                                                          |
-| The Sandbox Image    | The `images/default/Dockerfile` that `jr2 init` writes. The tutorial does not change it.                                                                                                                                                      |
+| Fact                 | Value                                                                                                                                                                                                                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The tools (page 1)   | Node.js 24 or later, Docker, kind, kubectl and the cilium CLI.                                                                                                                                                                                                                          |
+| The kernel (page 1)  | KVM on Docker's host (`/dev/kvm`), so that a Sandbox runs on a kernel of its own. Without KVM, a Sandbox uses the node's kernel, with no kernel boundary, and `jr2 up` gives a warning at each converge.                                                                                |
+| The network (page 1) | `kind-jr2.yaml` turns kindnet off (`networking.disableDefaultCNI`). Page 1 installs Cilium 1.18.0 with `cilium install --version 1.18.0`, then waits with `cilium status --wait`. A cluster made without the file runs kindnet: page 1 tells the reader to delete it and make it again. |
+| The Fence on kind    | `jr2 up` writes the NetworkPolicies of the namespace at each converge (page 2). Each `jr2 up` of an Instance with a Sandbox (page 5) checks the Fence with a short pod, and refuses kindnet. The tutorial has no step for it.                                                           |
+| Kata on kind         | `jr2 cluster init` (page 1) installs Kata Containers with jr2's handler on the node, after a question, when the node has KVM. It restarts the node's container runtime once. `jr2 up` installs no Kata.                                                                                 |
+| agent-sandbox        | The first `jr2 up` of an Instance with a Sandbox (page 5) installs agent-sandbox v1.0.12, the lifecycle controller of each Sandbox, and jr2's admission policy `jr2-sandbox-created-once`, after a question. The tutorial has no step for it.                                           |
+| The jr2 CLI          | `npm i -g @jr2/cli`                                                                                                                                                                                                                                                                     |
+| The kind cluster     | `kind create cluster --name jr2 --config kind-jr2.yaml`, with the file `kind-jr2.yaml` that page 1 gives. Its kubectl context is `kind-jr2`.                                                                                                                                            |
+| The package manager  | npm.                                                                                                                                                                                                                                                                                    |
+| The Sandbox Image    | The `images/default/Dockerfile` that `jr2 init` writes. The tutorial does not change it.                                                                                                                                                                                                |
 
 `jr2 up` converges into the current kubectl context. `kind create cluster` makes `kind-jr2` the current context.
 
@@ -873,7 +896,8 @@ terminal. The pages do not use `--detach`.
   that page 4 uses the model. In each tab, page 4's `jr2 up` is the first `jr2 up` that reaches the model:
   - Anthropic: page 4's `jr2 up` asks the model for one tool call from a check pod, whose `proxy` holds the key, before
     it converges. Then it gives the key to the Instance Custodian. It is the first `jr2 up` that reaches the model.
-  - Local: page 4's `jr2 up` checks the endpoint before it converges. It is the first `jr2 up` that reaches the model.
+  - Local: page 4's `jr2 up` asks the model for one tool call from a check pod, through its `proxy`, with no held key,
+    before it converges. It is the first `jr2 up` that reaches the model.
 - Page 3's `jr2 up` publishes `jr2.config.ts` in the Assembly, and the Orchestrator loads it with no restart. Thus the
   port forward stays open. Each page whose `jr2 up` changes only the Instance folder says the same.
 

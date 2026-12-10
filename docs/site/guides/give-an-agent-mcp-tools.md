@@ -136,13 +136,15 @@ fails, and the next call starts the program again.
 The program is Workspace code. The Harness starts it in the Sandbox through the
 [guest agent](../reference/glossary.md#guest-agent), in the directory of the Turn, with the env of each program there.
 Its env has only the Stand-ins that the `workspace()` grants, so a stdio server has no `secret` of its own. The Instance
-Custodian has no Sandbox, so a Menu-only Agent gets only remote servers.
+Custodian has no Sandbox, so a Menu-only Agent gets only remote servers. The diagram in
+[The network of a Sandbox](../concepts/workspaces.md#the-network-of-a-sandbox) shows the path of each kind of server.
 [Write a tool as an MCP server](write-a-tool-as-an-mcp-server.md) adds a stdio server to the Sandbox Image.
 
 ## The tools of a conversation
 
-`jr2 up` asks each remote server for its tools before it converges, from the check pod and through the Custodian. Each
-name in an allowlist must be a tool of the server:
+`jr2 up` asks each remote server for its tools before it converges, from the
+[check pod](../reference/glossary.md#check-pod), through the `proxy` of the check pod. Each name in an allowlist must be
+a tool of the server:
 
 ```text
 …
@@ -155,11 +157,11 @@ mcp: "slack-partner" lists 2 tool(s); every allowlisted name is there
 …
 ```
 
-`<your MCP URL>` is the URL of your server. The check pod has the placement of the pods that run the Agent: here, the
-Instance Harness. The number in `lists 2 tool(s)` is the number of tools of the server, and yours can be different.
-`jr2 up` stops when a name is not there, and when the server refuses the token. It only warns when the server does not
-answer. `--skip-provider-preflight` skips the check of the tools and the check of the models. `jr2 up` does not check a
-stdio server.
+`<your MCP URL>` is the URL of your server. The check pod holds the secrets of the Custodian that runs the Agent: here,
+the [Instance Custodian](../reference/glossary.md#instance-custodian). The number in `lists 2 tool(s)` is the number of
+tools of the server, and yours can be different. `jr2 up` stops when a name is not there, and when the server refuses
+the token. It only warns when the server does not answer. `--skip-provider-preflight` skips the check of the tools and
+the check of the models. `jr2 up` does not check a stdio server.
 
 The Harness reads the tools of each server at the first Turn of a conversation. It keeps the allowed tools, sorted by
 name, and it records them with the conversation. Each later Turn of the conversation gets the same tools, also after a
@@ -232,6 +234,8 @@ When the config loads, it refuses:
   `refusing: mcp.<name>.url carries userinfo — put the credential in secret, never in the url (ADR-0079)`
 - with `http://`, for a server with a `secret`:
   `refusing: mcp.<name>.url must be an https:// URL — the server has a secret, <NAME>, and the Custodian carries TLS only (ADR-0059, ADR-0079)`
+- at an address, for a server with a `secret`. A server with no secret can be at an address:
+  `refusing: mcp.<name>.url: the Held secret <NAME> would go to <host>, which is an address. The Custodian binds a Held secret to a DNS name only, and checks that name against the certificate of the host. Serve the server at a DNS name that its certificate names, or remove its secret: a server with no secret can be an address (ADR-0059)`
 
 `jr2 up` refuses a binding of a server's secret that does not let its Stand-in through to the URL. `<i>` is the place of
 the entry in the `secrets` list:

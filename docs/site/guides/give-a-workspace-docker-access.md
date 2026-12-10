@@ -166,6 +166,10 @@ Then a container that passes the limit stops at the limit of the daemon, not at 
 refuses a part that leaves the `sandbox` container below its floor of memory, or with no cpu. A `customize()` that sets
 `docker` replaces the whole value, with its part.
 
+A daemon with no part, or with a part of only `memory` or only `cpu`, shares the Size, and the Sandbox pod then needs a
+cluster that keeps pod-level resources. On a cluster that does not keep them, `jr2 up` refuses the Workspace.
+[Size a Workspace](size-a-workspace.md#rules) gives the text. A part of `memory` and of `cpu` removes this need.
+
 ## The cluster
 
 - **A kernel of its own.** Docker access needs a Sandbox in a virtual machine. In the node's-kernel case, `jr2 up`

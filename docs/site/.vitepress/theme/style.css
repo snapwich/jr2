@@ -155,6 +155,17 @@
   --dg-soft: var(--vp-c-yellow-soft);
 }
 
+/* The Custodian, and the Harness, the Effector and `proxy` in it (TONES in ../diagram.ts). */
+.vp-doc .dg-tone-6 {
+  --dg-c: #0e7490;
+  --dg-soft: rgba(14, 116, 144, 0.14);
+}
+
+.dark .vp-doc .dg-tone-6 {
+  --dg-c: #22d3ee;
+  --dg-soft: rgba(34, 211, 238, 0.16);
+}
+
 .vp-doc .dg-tone-5,
 .vp-doc .dg-tone-last {
   --dg-c: var(--vp-c-text-2);
@@ -193,6 +204,137 @@
     var(--dg-step) var(--dg-step) 0 0 var(--dg-c),
     calc(2 * var(--dg-step)) calc(2 * var(--dg-step)) 0 -1px var(--vp-c-bg),
     calc(2 * var(--dg-step)) calc(2 * var(--dg-step)) 0 0 var(--dg-c);
+}
+
+/* A band with a boundary (`**Fence** (boundary)`): the band keeps its border, and the name and the
+   role of the boundary sit on the edge that the lines of the next link row cross: the upper edge,
+   or the lower edge when no link comes before the band. The label spans the parts' column, and it
+   is above the lines (theme/wires.ts), so that each line goes through it and covers no word. */
+.vp-doc .dg-band.dg-fenced {
+  position: relative;
+}
+
+/* Room between the label and the parts, so that the head of an arrow that comes in shows there. */
+@media (min-width: 641px) {
+  .vp-doc .dg-band.dg-fenced:not(.dg-fenced-bottom) {
+    padding-top: 28px;
+  }
+
+  .vp-doc .dg-band.dg-fenced-bottom {
+    padding-bottom: 28px;
+  }
+}
+
+/* Two parts sit side by side. */
+.vp-doc .dg-fenced .dg-part:not(.dg-group, .dg-machine) {
+  max-width: 176px;
+}
+
+.vp-doc .dg-boundary {
+  position: absolute;
+  z-index: 1;
+  top: -12px;
+  left: 166px;
+  right: 20px;
+  padding: 1px 8px;
+  border: 1px solid var(--dg-c);
+  border-radius: 10px;
+  background-color: var(--vp-c-bg);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc .dg-fenced-bottom > .dg-boundary {
+  top: auto;
+  bottom: -12px;
+}
+
+/* Inline, also in a group, where a part's name and role are each a line. */
+.vp-doc .dg-boundary .dg-name,
+.vp-doc .dg-boundary .dg-role,
+.vp-doc .dg-part .dg-boundary .dg-name,
+.vp-doc .dg-part .dg-boundary .dg-role {
+  display: inline;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.vp-doc .dg-boundary .dg-name {
+  font-weight: 600;
+  color: var(--dg-c);
+}
+
+.vp-doc .dg-boundary .dg-name::after {
+  content: ": ";
+}
+
+/* A group with a boundary: the label is on its upper edge, across the group. */
+.vp-doc .dg-part.dg-group.dg-fenced {
+  position: relative;
+  padding-top: 18px;
+}
+
+.vp-doc .dg-group.dg-fenced > .dg-boundary {
+  top: -11px;
+  left: 10px;
+  right: 10px;
+}
+
+/* On a phone the head and the parts stack, and no line is drawn: the name of the boundary is the
+   last row of the band, or of the group. */
+@media (max-width: 640px) {
+  .vp-doc .dg-boundary {
+    position: static;
+    justify-self: start;
+    text-align: left;
+  }
+
+  .vp-doc .dg-group.dg-fenced > .dg-boundary {
+    display: block;
+    margin-top: 8px;
+  }
+
+  .vp-doc .dg-part.dg-group.dg-fenced {
+    padding-top: 8px;
+  }
+}
+
+/* One group and one or two parts (../diagram.ts): the group on the left, its parts in a column,
+   and the other parts in a column on its right. */
+.vp-doc .dg-parts.dg-beside {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+}
+
+.vp-doc .dg-beside > .dg-group {
+  grid-row: 1 / span var(--dg-rows);
+}
+
+.vp-doc .dg-beside > .dg-part:not(.dg-group) {
+  grid-column: 2;
+  max-width: none;
+}
+
+.vp-doc .dg-beside > .dg-group > .dg-parts {
+  flex-direction: column;
+}
+
+@media (max-width: 640px) {
+  .vp-doc .dg-parts.dg-beside {
+    display: flex;
+  }
+
+  .vp-doc .dg-beside > .dg-group > .dg-parts {
+    flex-direction: row;
+  }
+}
+
+/* A line that goes round a band runs on the right of the bands: the figure keeps room for it. */
+.vp-doc figure.dg-layers:has(.dg-detours) {
+  padding-right: 30px;
 }
 
 /* Two bands with no link between them still have space between them. */
@@ -553,6 +695,29 @@
   background-color: var(--dg-soft);
 }
 
+/* A part of jr2 that has a colour of its own (TONES in ../diagram.ts) has it in each band. */
+.vp-doc .dg-part[class*="dg-tone-"]:not(.dg-group, .dg-machine) {
+  border-color: var(--dg-c);
+  background-color: var(--dg-soft);
+}
+
+/* In a group, each part has the fill of the group, so a part with a colour of its own has the
+   border of the other parts there. */
+.vp-doc .dg-group .dg-part[class*="dg-tone-"]:not(.dg-group) {
+  border-color: var(--vp-c-divider);
+}
+
+/* A part in a band of its own colour looks as the other parts of that band do. */
+.vp-doc .dg-band.dg-tone-1 > .dg-parts > .dg-part.dg-tone-1:not(.dg-group, .dg-machine),
+.vp-doc .dg-band.dg-tone-2 > .dg-parts > .dg-part.dg-tone-2:not(.dg-group, .dg-machine),
+.vp-doc .dg-band.dg-tone-3 > .dg-parts > .dg-part.dg-tone-3:not(.dg-group, .dg-machine),
+.vp-doc .dg-band.dg-tone-4 > .dg-parts > .dg-part.dg-tone-4:not(.dg-group, .dg-machine),
+.vp-doc .dg-band.dg-tone-5 > .dg-parts > .dg-part.dg-tone-5:not(.dg-group, .dg-machine),
+.vp-doc .dg-band.dg-tone-6 > .dg-parts > .dg-part.dg-tone-6:not(.dg-group, .dg-machine) {
+  border-color: var(--vp-c-divider);
+  background-color: var(--vp-c-bg);
+}
+
 /* The kind of a part (`**coder** (Agent)`): a badge after its name. An Agent has a colour of its
    own, so that the reader sees which parts are Agents. */
 .vp-doc .dg-kind {
@@ -725,10 +890,11 @@
 /* The label of a line: beside it, at the height where it crosses the gap. */
 .vp-doc .dg-wire-label {
   position: absolute;
+  width: max-content;
+  max-width: 140px;
   transform: translateY(-50%);
   font-size: 13px;
-  line-height: 20px;
-  white-space: nowrap;
+  line-height: 18px;
   color: var(--vp-c-text-2);
   pointer-events: none;
 }
@@ -739,6 +905,23 @@
 
 .vp-doc .dg-wire-label-right {
   margin-left: 10px;
+}
+
+/* The label of a line that goes round: on one line, just above the line in the gap. */
+.vp-doc .dg-wire-label-above {
+  max-width: none;
+  white-space: nowrap;
+  font-size: 12px;
+  transform: translateY(-100%);
+}
+
+.vp-doc .dg-wire-label-above.dg-wire-label-left {
+  transform: translate(calc(-100% - 10px), -100%);
+}
+
+/* A row of lines that go round has room for a label above each line. */
+.vp-doc .dg-link.dg-detours {
+  min-height: calc(var(--dg-wires) * 22px + 22px);
 }
 
 /* The parts of a band stack on a phone, so a line from a part would cross the parts below it:

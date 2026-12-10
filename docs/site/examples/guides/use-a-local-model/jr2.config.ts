@@ -10,7 +10,7 @@ export default defineConfig({
     provider: {
       id: "local",
       api: "openai-completions",
-      // An https:// address that a pod can reach, from .env. A key needs https://.
+      // An https:// URL at a DNS name that a pod can resolve and reach, from .env. A key needs both.
       baseUrl: process.env.LOCAL_MODEL_URL ?? "",
       // The key that the server asks for, from .env. Only the Custodian gets its value.
       apiKey: process.env.LOCAL_MODEL_API_KEY,

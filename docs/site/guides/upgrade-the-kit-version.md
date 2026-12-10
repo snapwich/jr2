@@ -191,9 +191,9 @@ your hash is different. The new Orchestrator does not load the Assembly of the o
   operator. When a different Instance upgraded the operator to a later version, `jr2 up` keeps it:
   `operator: leaving v<deployed version> (newer than this kit's v<version> — never downgraded)`.
 - **agent-sandbox.** When a Machine has a Sandbox, `jr2 up` does the same with the agent-sandbox that jr2 installed, at
-  the version that the new Kit pins, and with jr2's two admission policies of it. It does not ask. It never changes an
-  agent-sandbox of another owner. When a different Instance installed a later version, `jr2 up` keeps it:
-  `agent-sandbox: leaving <deployed version> (newer than this kit's <pinned version> — never downgraded)`.
+  the version that the new Kit pins, and with jr2's admission policy of it, `jr2-sandbox-created-once`. It does not ask.
+  It never changes an agent-sandbox of another owner. When a different Instance installed a later version, `jr2 up`
+  keeps it: `agent-sandbox: leaving <deployed version> (newer than this kit's <pinned version> — never downgraded)`.
 
 ## What happens to the runs
 
@@ -205,9 +205,11 @@ versions:
 keep the result of a run, let it end before you converge, or cancel it. See
 [Machine shape and drift](../concepts/durable-runs.md#machine-shape-and-drift).
 
-A [Sandbox](../reference/glossary.md#sandbox) that runs keeps its pod, with the
-[Harness](../reference/glossary.md#harness) of the old version. `jr2 up` does not replace the pod, because the new pod
-would lose the commits that nobody pushed. A Sandbox that starts after the converge uses the new version.
+A [Workspace](../reference/glossary.md#workspace) that runs keeps its two pods, with the Kit images of the old version:
+the [Sandbox](../reference/glossary.md#sandbox), with its [guest agent](../reference/glossary.md#guest-agent), and the
+[Custodian](../reference/glossary.md#custodian), with its [Harness](../reference/glossary.md#harness). The operator
+makes them from the Assembly of the run. `jr2 up` does not replace the Sandbox pod, because the new pod would lose the
+commits that nobody pushed. A Workspace that starts after the converge uses the new version.
 
 ## Rules
 

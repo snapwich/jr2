@@ -172,8 +172,8 @@ Your env has two tiers, and no value of one reaches the other:
 - [`sandbox.env`](../reference/config.md#sandbox-env) and `sandbox.envFrom` are the env of the `sandbox` container of
   each Sandbox: what the Agent's tools and builds need. Workspace code can read each value.
 - [`harness.env`](../reference/config.md#harness-env) and `harness.envFrom` are the env of the `harness` container of
-  each Custodian, and of the check pod of `jr2 up`: what the Harness process needs, such as the region of a provider. No
-  program of the Sandbox gets them.
+  each Custodian, and of the [check pod](../reference/glossary.md#check-pod) of `jr2 up`: what the Harness process
+  needs, such as the region of a provider. No program of the Sandbox gets them.
 
 A program in the Sandbox starts with the env of the `sandbox` container: the `ENV` of the image, `sandbox.env`,
 `sandbox.envFrom`, the trust variables, and the Stand-in of each Held secret that the `workspace()` lists, under the
@@ -181,7 +181,7 @@ name of that secret. jr2 adds to `PATH`, and adds `safe.bareRepository=explicit`
 `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, after the image's own entries (see
 [What the image must have](../guides/add-tools-to-the-sandbox.md#what-the-image-must-have)). jr2 removes the proxy
 variables, such as `HTTPS_PROXY` and `NO_PROXY`, because each connection goes through the Fence to the Custodian, and
-the guest agent logs one line that names them.
+the Harness logs one line that names them.
 
 The Harness reads the [project context](agents-and-turns.md#the-project-context) of an Agent (`AGENTS.md`, `CLAUDE.md`
 and the skills) from the Sandbox, as data, through the guest agent.
@@ -274,8 +274,9 @@ time, and keeps them in the `jr2-instance` Secret.
   kubelet updates the mount in about one minute, and `jr2 caller rotate` waits for it. When it returns, the old value no
   longer works. No pod restarts.
 - When `callers.tokens` no longer declares a name, the next `jr2 up` deletes its Secret, and its value stops working.
-- A Harness key cannot answer a Gate, and cannot speak for a different Workspace. Thus an Agent cannot approve its own
-  work, and a Sandbox cannot send a pick for an Agent in a different Sandbox. A Harness key is not a Caller.
+- A Harness key is the [control credential](../reference/glossary.md#control-credential) of its Harness. It cannot
+  answer a Gate, and cannot speak for a different Workspace. Thus an Agent cannot approve its own work, and a Sandbox
+  cannot send a pick for an Agent in a different Sandbox. A Harness key is not a Caller.
 
 [Callers and Hooks](callers-and-hooks.md) tells how jr2 knows a Caller, and what each scope opens.
 [Give a Caller a scope](../guides/give-a-caller-a-scope.md) declares a named Caller token and uses it.
@@ -321,9 +322,14 @@ kept copy with `GET /runs/:runId/conversations`.
   Secret or a ConfigMap that `harness.envFrom` or `sandbox.envFrom` names.
 - A Held secret goes only over `https://`. `jr2 up` refuses `harness.provider.apiKey` when `harness.provider.baseUrl` is
   not `https://`. A local model over plain `http://` has no key.
+- A Held secret goes only to a DNS name, never to an address: the Custodian checks the certificate of the host against
+  the name. `jr2 up` and `jr2 check` refuse an address in each place that gives a Held secret its host: `hosts`,
+  `harness.provider.baseUrl` with `apiKey`, `harness.catalog.<id>.baseUrl`, and the `url` of an MCP server with a
+  `secret`. An address in any spelling is refused, such as `10.0.0.5`, `[fd00::5]:8443`, `127.1` or `localhost`. A model
+  endpoint or an MCP server with no Held secret can be an address.
 - `sandbox.env` and `sandbox.envFrom` put each value into the `sandbox` container, and Workspace code can read it.
-  `harness.env` and `harness.envFrom` put each value into the `harness` container, beside the engine. Put a credential
-  in the `secrets` list.
+  `harness.env` and `harness.envFrom` put each value into the `harness` container, beside the
+  [engine](../reference/glossary.md#engine). Put a credential in the `secrets` list.
 - `jr2 up` refuses a held value that also reaches the Harness or the Sandbox through `harness.env`, `harness.envFrom`,
   `sandbox.env` or `sandbox.envFrom`.
 - A Held secret must name its `hosts`, unless it is a known model key with one default host, or the `secret` of an MCP
