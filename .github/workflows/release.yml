@@ -96,6 +96,9 @@ jobs:
       - name: Format
         run: pnpm format:check
 
+      # The apart tests of `@jr2/harness` need unprivileged user namespaces (the action says why).
+      - uses: ./.github/actions/user-namespaces
+
       - name: Unit + conformance
         run: pnpm -r --if-present test
 

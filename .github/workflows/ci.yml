@@ -44,6 +44,9 @@ jobs:
       - name: Format
         run: pnpm format:check
 
+      # The apart tests of `@jr2/harness` need unprivileged user namespaces (the action says why).
+      - uses: ./.github/actions/user-namespaces
+
       # `pnpm -r test` includes the harness conformance suite (ADR-0027): pi at its pin, the Menu
       # over a real socket, a scripted provider — no infra.
       - name: Unit + conformance

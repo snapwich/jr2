@@ -1,0 +1,30 @@
+# Unprivileged user namespaces on the runner, for each job that runs `pnpm -r test`. The apart
+# tests of `@jr2/harness` start the guest agent under `unshare -Urmpf --mount-proc` and mount a
+# tmpfs in its mount namespace (packages/harness/test/support/children.ts), so that its files and
+# pids are not the test's (ADR-0084). An ubuntu-latest runner (Ubuntu 24.04) refuses an
+# unprivileged user namespace by AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`):
+# there `unshare -Urmpf` failed with `write failed /proc/self/uid_map: Operation not permitted`.
+# The tests do not skip on such a host, because a skip would pass a gate whose tests did not run;
+# so this step permits the namespaces, then proves that `unshare` works, and stops the job with
+# the reason when it does not.
+name: unprivileged user namespaces
+description: permit unprivileged user, mount and pid namespaces on the runner, and check them
+
+runs:
+  using: composite
+  steps:
+    - name: Permit unprivileged user namespaces
+      shell: bash
+      run: |
+        if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+        if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+          sudo sysctl -w kernel.unprivileged_userns_clone=1
+        fi
+        if ! said="$(unshare -Urmpf --mount-proc sh -c 'mount -t tmpfs tmpfs "$1"' sh "$(mktemp -d)" 2>&1)"; then
+          echo "::error::the apart tests of @jr2/harness need unprivileged user, mount and pid namespaces, and this runner still refuses \`unshare -Urmpf --mount-proc\` with a tmpfs mount: ${said:-no word}"
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone user.max_user_namespaces 2>&1 || true
+          exit 1
+        fi
+        echo "unshare -Urmpf --mount-proc and a tmpfs mount: permitted"

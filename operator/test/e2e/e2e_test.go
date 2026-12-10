@@ -10,7 +10,12 @@ SPDX-License-Identifier: MIT
 package e2e
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,6 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/snapwich/jr2/operator/internal/workspace"
 	"github.com/snapwich/jr2/operator/test/utils"
 )
 
@@ -39,6 +45,29 @@ const metricsRoleBindingName = "jr2-metrics-binding"
 // controlPriorityClass is the PriorityClass the manager names (ADR-0060). `jr2 up` creates it
 // beside the CRDs; `make deploy` does not, so this suite stands in for `jr2 up` here.
 const controlPriorityClass = "jr2-control"
+
+// capabilityKeySecret is the Secret `jr2-capability-key` with a new Ed25519 key, as `jr2 up` makes
+// it before it applies the manager (ADR-0051): `private.pem` (PKCS #8) and `public` (the base64 of
+// its 32 bytes). The manager's Deployment mounts it, so with no Secret its pod never starts; `make
+// deploy` does not make it, so this suite stands in for `jr2 up` here.
+func capabilityKeySecret() string {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	Expect(err).NotTo(HaveOccurred())
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	Expect(err).NotTo(HaveOccurred())
+	pemKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	return fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: %s
+  namespace: %s
+type: Opaque
+data:
+  private.pem: %s
+  public: %s
+`, workspace.CapabilityKeySecret, namespace, base64.StdEncoding.EncodeToString(pemKey),
+		base64.StdEncoding.EncodeToString([]byte(base64.StdEncoding.EncodeToString(pub))))
+}
 
 var _ = Describe("Manager", Ordered, func() {
 	var controllerPodName string
@@ -75,6 +104,12 @@ globalDefault: false
 `, controlPriorityClass))
 		_, err = utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred(), "Failed to create the control PriorityClass")
+
+		By("creating the capability key Secret the manager mounts")
+		cmd = exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(capabilityKeySecret())
+		_, err = utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred(), "Failed to create the capability key Secret")
 
 		By("deploying the controller-manager")
 		cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", managerImage))
