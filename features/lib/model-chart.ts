@@ -3,11 +3,14 @@
 //
 // The claim measures the `run_chart` pick that comes after the door refused the planner's Chart.
 // Its setup is that refusal: a trial whose first Chart that reached the door admitted, or whose
-// Charts never reached the door at all, never saw one, and is void. A pick the Menu refused on the
-// grammar (its answer is an error) never reached the door, so it is not the setup; one that comes
-// after the door's refusal is the measured pick, and it is a miss. The Machine's `outcomes` say
-// each door verdict in order: `refused`, `admitted`, or `errored` (the door admitted the Chart, and
-// then its body failed or an Agent faulted, which is still an admission).
+// Charts never reached the door at all, never saw one, and is void. A Chart is its TOML text, a
+// string, so the Menu passes each Chart, and the door refuses a text that does not parse as it
+// refuses a Chart that names what is not lent: either is the setup. A pick the Menu refused on its
+// arguments (its answer is an error: no `chart`, a `chart` that is no string, a key the pick does
+// not take) never reached the door, so it is not the setup; one that comes after the door's
+// refusal is the measured pick, and it is a miss. The Machine's `outcomes` say each door verdict in
+// order: `refused`, `admitted`, or `errored` (the door admitted the Chart, and then its body failed
+// or an Agent faulted, which is still an admission).
 //
 // Two Harness answers say a call is not a door verdict (ADR-0002, ADR-0024). A second pick of one
 // model answer did not run (`STALE`): it is no call the model made of the door, so it is skipped.

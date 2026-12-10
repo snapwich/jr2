@@ -26,6 +26,7 @@
     "@jr2/orchestrator": "workspace:*",
     "@types/node": "^26.0.1",
     "playwright": "^1.62.1",
+    "smol-toml": "^1.9.1",
     "xstate": "^5.18.0",
     "zod": "^4.4.3"
   }

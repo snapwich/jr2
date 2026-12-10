@@ -2,8 +2,9 @@ Feature: a Machine lends its parts to a Chart
   ADR-0070. A Chart is a Machine written as data alone, and it runs only under a Chart wrapper:
   the Machine that declares an Open body, lends it parts by slot name, allows the models and the
   Workspace access of a Chart's own Agents, and sets the ceilings. A Chart mints its states, its
-  events and its Agents, and borrows the rest. The door admits a Chart before anything runs, and a
-  Chart it refuses is the Open body's OUTPUT, never its error (D-A).
+  events and its Agents, and borrows the rest. Its text is a TOML document, a string at each door.
+  The door admits a Chart before anything runs, a text that is not TOML too, and a Chart it refuses
+  is the Open body's OUTPUT, never its error (D-A).
 
   No cluster here: the `charted` and `planner` fixtures lend a stub Agent, and every Turn, lent or
   minted, admits against the stub Harness. A Chart names no url: the wrapper's door takes the
@@ -46,13 +47,14 @@ Feature: a Machine lends its parts to a Chart
       And the instance also has the "charted" workflow
       And the orchestrator is serving
 
-    Scenario Outline: a Chart that names what is not lent, loops unguarded, or reads what nothing supplies
+    Scenario Outline: a Chart that is not TOML, names what is not lent, loops unguarded, or reads what nothing supplies
       When I start "charted" by HTTP with the "<chart>" Chart
       Then the start is refused with 422 and a report naming "<path>"
       And the start is refused with 422 and a report naming "<fault>"
 
       Examples:
         | chart     | path                      | fault                                                              |
+        | not-toml  | (chart)                   | the text is not TOML, line 7 column 13                             |
         | bad-src   | states.lint.invoke.src    | is not a lent actor or an Agent of this Chart; lent: coder (Agent) |
         | unguarded | states.ping.always        | cycle (ping -> pong -> ping) has an unguarded edge                 |
         | dangling  | states.draft.invoke.input | context.notes is supplied by nothing                               |
@@ -78,6 +80,20 @@ Feature: a Machine lends its parts to a Chart
       When the Chart's "coder" picks "submit"
       And the Chart's "reviewer" picks "approve"
       Then the run's status shows "done"
+
+    Scenario: a Chart text that is not TOML reaches the door, which answers the planner
+      The pick's `chart` is a string, so the Menu passes each text, and the door refuses the one
+      that does not parse with one line that names the line and the column.
+
+      Given a fresh instance
+      And the instance also has the "planner" workflow
+      And the orchestrator is serving
+      When I start "planner" against the stub harness with a task
+      And the planner picks "run_chart" with the "not-toml" Chart
+      Then the pick's answer is the door's line "(chart): the text is not TOML, line 7 column 13"
+      And the run is back in "ready"
+      When the planner picks "run_chart" with the "review-loop" Chart
+      Then the run's body is in state "draft"
 
   Rule: a named Chart is a Workflow under its wrapper
     A runtime Chart is `PUT /workflows/<wrapper>/charts/<name>`, kept on the Orchestrator's volume,
@@ -129,7 +145,7 @@ Feature: a Machine lends its parts to a Chart
       When I start "charted/sample" against the stub harness with a task
       Then the run's body is in state "draft"
       When I publish "charted" lending no "coder"
-      Then the publish is refused naming "charted/sample.chart.json"
+      Then the publish is refused naming "charted/sample.chart.toml"
       When I remove the Chart file "charted/sample"
       And I put the "review-loop" Chart as "charted/loop"
       And I publish "charted" lending no "coder"
