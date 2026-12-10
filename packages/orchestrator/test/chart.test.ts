@@ -40,6 +40,7 @@ import {
   declarationFaults,
   isOpenBody,
   lentOf,
+  MAX_CHART_SIZE,
   openBody,
   openBodyDeclarationOf,
   type LentParts,
@@ -1195,6 +1196,20 @@ test("the hash is the parsed data's: comments, layout, quotes and key order in t
   assert.notEqual(chartTextHash(plain.replace("x = 1", "x = 2")), one.hash);
 });
 
+test("chartTextHash parses no text larger than the most that an Open body may allow", () => {
+  const head = 'initial = "a"\n[states.a]\ntype = "final"\n# ';
+  const at = head + "x".repeat(MAX_CHART_SIZE - Buffer.byteLength(head));
+  assert.equal(Buffer.byteLength(at), MAX_CHART_SIZE);
+  assert.match(chartTextHash(at), /^[0-9a-f]{12}$/);
+  assert.throws(
+    () => chartTextHash(`${at}x`),
+    (err: unknown) =>
+      err instanceof ChartRefusal &&
+      err.report.join() ===
+        `(chart): the text is ${MAX_CHART_SIZE + 1} bytes; the most that an Open body may allow is ${MAX_CHART_SIZE}`,
+  );
+});
+
 // --- 1. The text: a TOML document, given as a string --------------------------------------------
 
 test("1. a value that is not a string is refused with one line that names what it is", () => {
@@ -1260,18 +1275,74 @@ test("1. inf and nan are refused with their path; an integer that a number canno
   const text = (value: string) =>
     ['initial = "a"', "[context]", `n = ${value}`, "[states.a]", 'type = "final"', ""].join("\n");
   assert.deepEqual(report(text("inf")), [
-    "context.n: Infinity is not a Chart value; a Chart number is finite (not inf or nan)",
+    "context.n: inf is not a Chart value; a Chart number is finite (not inf or nan)",
   ]);
   assert.deepEqual(report(text("-inf")), [
-    "context.n: -Infinity is not a Chart value; a Chart number is finite (not inf or nan)",
+    "context.n: -inf is not a Chart value; a Chart number is finite (not inf or nan)",
   ]);
   assert.deepEqual(report(text("nan")), [
-    "context.n: NaN is not a Chart value; a Chart number is finite (not inf or nan)",
+    "context.n: nan is not a Chart value; a Chart number is finite (not inf or nan)",
   ]);
   assert.deepEqual(report(text("9007199254740993")), [
     "(chart): the text is not TOML, line 3 column 5: integer value cannot be represented losslessly: n = 9007199254740993",
   ]);
   assert.deepEqual(report(text("9007199254740991")), []);
+  // TOML's other spellings of the same values print as TOML writes them.
+  assert.deepEqual(report(text("+inf")), [
+    "context.n: inf is not a Chart value; a Chart number is finite (not inf or nan)",
+  ]);
+  assert.deepEqual(report(text("-nan")), [
+    "context.n: nan is not a Chart value; a Chart number is finite (not inf or nan)",
+  ]);
+});
+
+test("1. a parse error's line: lone CR line ends count as the parser counts them, and a control character is a space", () => {
+  // `smol-toml` ends a line at each LF only, so a lone CR is inside the line it reports.
+  const text = ['initial = "a"', "[states.a]", 'type = "final"', "x = = 1"].join("\r");
+  const lines = report(text);
+  assert.equal(lines.length, 1);
+  assert.doesNotMatch(lines[0]!, /[\x00-\x1f\x7f\u2028\u2029]/, "one line, no control character");
+  assert.match(
+    lines[0]!,
+    /^\(chart\): the text is not TOML, line 1 column \d+: .*: initial = "a" \[states\.a\] type = "final" x = = 1$/,
+  );
+  // A tab, a NUL and a line separator in the source line are spaces too.
+  const ctl = report('initial = "a"\nx = \t1 \u2028 = =\n');
+  assert.equal(ctl.length, 1);
+  assert.doesNotMatch(ctl[0]!, /[\x00-\x1f\x7f\u2028\u2029]/);
+  assert.match(ctl[0]!, /: x = {2}1 {3}= =$/);
+});
+
+test("1. a parse error's line cuts its source line by code points: no half of a surrogate pair", () => {
+  // The source line has 119 characters, then an emoji (two UTF-16 units) at the 120th place.
+  const line = `x = "${"a".repeat(114)}\u{1F600}b" = 1`;
+  const lines = report(`initial = "a"\n${line}\n`);
+  assert.equal(lines.length, 1);
+  const source = lines[0]!.slice(lines[0]!.lastIndexOf(": x = ") + 2);
+  assert.equal([...source].length, 120);
+  assert.ok(source.endsWith("\u{1F600}"), "the emoji is whole at the cut");
+  assert.doesNotMatch(
+    source,
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    "no lone surrogate",
+  );
+});
+
+test("1. a text near 1 MiB with a long list or a table of many keys is admitted, or refused with a line, never a throw", () => {
+  const mib = { ...decl, ceilings: { ...decl.ceilings, size: 1024 * 1024 } };
+  const list = ['initial = "a"', "[context]", `d = [${"1,".repeat(400_000)}1]`, "[states.a]", 'type = "final"', ""];
+  const listText = list.join("\n");
+  assert.ok(Buffer.byteLength(listText) > 750_000);
+  assert.equal((admitChart(listText, mib, lent).chart.context!.d as unknown[]).length, 400_001);
+  const keys = Array.from({ length: 150_000 }, (_, i) => `${i.toString(36)}=1`);
+  const tableText = ['initial = "a"', "[context.d]", ...keys, "[states.a]", 'type = "final"', ""].join("\n");
+  assert.ok(Buffer.byteLength(tableText) > 750_000);
+  assert.equal(Object.keys(admitChart(tableText, mib, lent).chart.context!.d as object).length, 150_000);
+  // A list that the grammar refuses value by value: one line, not a RangeError.
+  const wrong = ['initial = "a"', "[states.a]", 'type = "final"', `entry = [${"1,".repeat(400_000)}1]`, ""].join("\n");
+  assert.deepEqual(report(wrong, undefined, mib), [
+    "(chart): the text has more values that are not in the Chart grammar than one report can name; a list or a table holds too many",
+  ]);
 });
 
 test("1. the parsed data is plain: each table has the prototype of a plain object", () => {
@@ -1279,6 +1350,32 @@ test("1. the parsed data is plain: each table has the prototype of a plain objec
   assert.equal(Object.getPrototypeOf(admitted.chart), Object.prototype);
   assert.equal(Object.getPrototypeOf(admitted.chart.context), Object.prototype);
   assert.equal(Object.getPrototypeOf(admitted.chart.states.draft!.invoke), Object.prototype);
+  // The places the grammar passes through as they are, with no new object of zod's.
+  const nested = [
+    'initial = "a"',
+    "[context.table]",
+    "x = 1",
+    "[output.result]",
+    "y = 2",
+    "[states.a]",
+    'type = "final"',
+    "[states.a.meta.info]",
+    "z = 3",
+    "",
+  ].join("\n");
+  const chart = admitChart(nested, decl, lent).chart as unknown as {
+    context: { table: object };
+    output: { result: object };
+    states: { a: { meta: { info: object } } };
+  };
+  assert.equal(Object.getPrototypeOf(chart.context.table), Object.prototype);
+  assert.equal(Object.getPrototypeOf(chart.output.result), Object.prototype);
+  assert.equal(Object.getPrototypeOf(chart.states.a.meta), Object.prototype);
+  assert.equal(Object.getPrototypeOf(chart.states.a.meta.info), Object.prototype);
+  assert.equal(
+    Object.getPrototypeOf((admitted.chart.states.draft!.invoke as { input: object }).input),
+    Object.prototype,
+  );
 });
 
 // --- A Chart field and the narrowed grammar ------------------------------------------------------
@@ -1378,6 +1475,66 @@ test("5. `agents` under a body that allows no model is one line of the door, whi
     /^agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: none$/,
     undefined,
     { ...mintless, lends: { gate: true } },
+  );
+});
+
+test("5. under a body that allows no model the grammar does not read `agents`: its line stands beside the grammar's lines or the door's (ADR-0070)", () => {
+  const mintless = { ...decl, allows: { models: [], workspace: [] } };
+  const line =
+    "agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: coder";
+  const chart = (agent: string[], rest: string[] = []) =>
+    [
+      'initial = "w"',
+      ...rest,
+      ...agent,
+      "[events.ok.input]",
+      'type = "object"',
+      "[states.w.invoke]",
+      'src = "coder"',
+      "[states.w.invoke.input]",
+      'prompt = "p"',
+      "[states.w.on.ok]",
+      'target = "done"',
+      "[states.done]",
+      'type = "final"',
+      "",
+    ].join("\n");
+  // A bad entry alone: no `instructions`, a key the grammar has not, a wrong `thinkingLevel`.
+  for (const entry of [
+    ["[agents.x]", 'model = "m"'],
+    ["[agents.x]", 'model = "m"', 'instructions = "i"', 'tools = ["bash"]'],
+    ["[agents.x]", 'model = "m"', 'instructions = "i"', 'thinkingLevel = "max"'],
+    ["agents = 5"],
+  ]) {
+    assert.deepEqual(report(chart(entry), undefined, mintless), [line], entry.join(" "));
+  }
+  // A bad entry beside another fault of the grammar: the line, then the grammar's lines, none of `agents`.
+  assert.deepEqual(report(chart(["[agents.x]", 'model = "m"'], ["flavour = 1"]), undefined, mintless), [
+    line,
+    "flavour: this key is not in the Chart grammar here",
+  ]);
+  // A valid entry beside a fault of the door: the line, among the door's lines.
+  const door = report(
+    chart(["[agents.x]", 'model = "m"', 'instructions = "i"'], ["[events.extra.input]", 'type = "object"']),
+    undefined,
+    mintless,
+  );
+  assert.ok(door.includes(line), door.join("\n"));
+  assert.equal(door.length, 2, door.join("\n"));
+  assert.match(door.find((l) => l !== line) ?? "", /^events\.extra: no state handles "extra"/);
+});
+
+test("5. the `agents` line under a body that allows no model names the Agents lent now, not each one the body declares", () => {
+  const twoDeclared = {
+    ...decl,
+    lends: { ...decl.lends, agents: ["coder", "writer"] },
+    allows: { models: [], workspace: [] },
+  };
+  refusedOnce(
+    { ...base(), agents: {} },
+    /^agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: coder$/,
+    undefined,
+    twoDeclared,
   );
 });
 

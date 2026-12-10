@@ -80,8 +80,9 @@ export type { DockerDaemon } from "./docker.ts";
 export { carry, pool, reread, skip, source } from "./pool.ts";
 export type { PoolNextInput, SourceReply, SourceVerdict } from "./pool.ts";
 
-// Charts: the Open body a Chart wrapper places in `actors`, and the grammar a planner's pick
-// declares, whole or narrowed to one wrapper (ADR-0070).
+// Charts: the Open body a Chart wrapper places in `actors`, and the Chart field that a door field
+// or a planner's pick declares: a string, the Chart's TOML text, whose description is the Chart
+// briefing, whole or narrowed to one wrapper (ADR-0070).
 export { openBody } from "./open-body.ts";
 export type { OpenBodyDeclaration, OpenBodyOutput } from "./open-body.ts";
 export { chartSchema, chartSchemaFor } from "./chart.ts";

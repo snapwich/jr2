@@ -29,6 +29,7 @@ import {
   COMPILE_MEMO_SIZE,
   compiledCount,
   jsonOver,
+  MAX_CHART_SIZE,
   WALL_CLOCK_EVENT,
   type Ceilings,
   type OpenBodyLogic,
@@ -1099,6 +1100,45 @@ test("restore: a Chart text edited on the volume is drift (its hash no longer ma
     (await second.read(runId))!.reason!,
     /chart "body" under body "body": its hash .* does not match its text/,
   );
+});
+
+test("restore: a stored Chart text that does not parse, or is larger than any body may allow, is drift with the door's line", async () => {
+  for (const [text, reason] of [
+    [
+      "initial = = 1\n",
+      /^chart "body" under body "body": \(chart\): the text is not TOML, line 1 column \d+: .*: initial = = 1$/,
+    ],
+    [
+      `# ${"x".repeat(MAX_CHART_SIZE)}\n`,
+      new RegExp(
+        `^chart "body" under body "body": \\(chart\\): the text is ${MAX_CHART_SIZE + 3} bytes; the most that an Open body may allow is ${MAX_CHART_SIZE}$`,
+      ),
+    ],
+  ] as const) {
+    const store = await mkStore();
+    const { ports, def } = rig();
+    const { runId } = await parkedAtReview(store, def(), ports);
+    const row = await store.load(runId);
+    const blob = row!.snapshot as { snapshot: { children: Record<string, { snapshot: { chart: string } }> } };
+    blob.snapshot.children.body!.snapshot.chart = text;
+    await store.save(runId, blob, "live");
+
+    const second = newHost({ store });
+    second.register(def());
+    assert.deepEqual((await second.restore()).drifted, [runId]);
+    assert.match((await second.read(runId))!.reason!, reason);
+  }
+});
+
+test("restore: the body itself refuses a stored text that does not parse, or is larger than any body may allow, as a hash that does not match", () => {
+  const { def } = rig();
+  const logic = bodyLogic(def().machine);
+  for (const chart of ["initial = = 1\n", `# ${"x".repeat(MAX_CHART_SIZE)}\n`]) {
+    assert.throws(
+      () => logic.restoreSnapshot!({ status: "active", chart, chartHash: "0123456789ab" } as never, {} as never),
+      /^Error: Open body: the Chart's hash 0123456789ab does not match its text \(undefined\)$/,
+    );
+  }
 });
 
 // --- The run's Machine, and the scope its Agents resolve in --------------------------------------

@@ -32,7 +32,7 @@ import type { AgentDefinition, ThinkingLevel, WorkspaceAccess } from "./agent.ts
 import { inputKeysOf, inputShapeOf, isEffect, oneOfHolds, type InputShape } from "./effect.ts";
 import { FAILURE_GUARD } from "./fail.ts";
 import { isGateSlot } from "./gate.ts";
-import { compileChart, durationMs, type LentParts, type OpenBodyDeclaration } from "./open-body.ts";
+import { compileChart, durationMs, MAX_CHART_SIZE, type LentParts, type OpenBodyDeclaration } from "./open-body.ts";
 import { SENT_BY } from "./party.ts";
 import { loadWarningsOf } from "./vocabulary.ts";
 
@@ -204,7 +204,7 @@ export function chartBriefing(narrow?: Narrow): string {
     : `A state runs an Agent with \`[states.<state>.invoke]\` setting \`src = "<name>"\` and ` +
       '`[states.<state>.invoke.input]` setting `prompt = "..."`: ' +
       `\`src\` is a lent Agent's name${lent} or the \`<slot>\` of an \`[agents.<slot>]\` table; a lent Agent needs no entry in \`[agents]\`, which mints new ones.`;
-  // One rule a line: each is a fault a measured planner made without it (ADR-0070).
+  // One rule a line (ADR-0070).
   const rules = [
     "Give the Chart as a TOML document (a string). Always use `[dotted.tables]` and `[[arrays.of.tables]]` rather than mixing inline tables `{ ... }` with dotted headers, and never redefine a table.",
     'Set top-level `initial = "<state>"` before any `[table]` header.',
@@ -313,15 +313,16 @@ function jsonValueFault(value: unknown): string | undefined {
       if (!Number.isFinite(v)) return `${v} is not a JSON number`;
       continue;
     }
+    // A loop, not a spread: a spread of a long list exceeds the call's argument limit.
     if (Array.isArray(v)) {
-      stack.push(...v);
+      for (const x of v) stack.push(x);
       continue;
     }
     if (typeof v === "object") {
       const proto = Object.getPrototypeOf(v);
       if (proto !== Object.prototype && proto !== null)
         return "expected a JSON value: an object here is not plain data";
-      stack.push(...Object.values(v));
+      for (const x of Object.values(v)) stack.push(x);
       continue;
     }
     return `expected a JSON value, received ${typeof v}`;
@@ -898,9 +899,10 @@ export function chartDigest(chart: ParsedChart): string {
 }
 
 /** The hash of a Chart's text: {@link chartHash} of its parsed data. Throws {@link ChartRefusal}
- * when the text is not a TOML document of plain data. */
+ * when the text is not a TOML document of plain data, or is larger than the most that an Open body
+ * may allow ({@link MAX_CHART_SIZE}): no text is parsed with no bound. */
 export function chartTextHash(text: unknown): string {
-  return chartHash(parseChart(text) as ParsedChart);
+  return chartHash(parseChart(text, MAX_CHART_SIZE, "the most that an Open body may allow is") as ParsedChart);
 }
 
 // --- References -----------------------------------------------------------------------------------
@@ -1151,12 +1153,21 @@ const names = (xs: readonly string[]): string => (xs.length ? xs.join(", ") : "n
 /** The longest part of a source line that a parse error's line shows. */
 const SOURCE_LINE_MAX = 120;
 
-/** A parse error's one line: its line, its column, the parser's message and the source line. */
+/** A control character, or a line or paragraph separator: a space in the excerpt of a source line. */
+const CONTROL = /[\x00-\x1f\x7f\u2028\u2029]/g;
+
+/**
+ * A parse error's one line: its line, its column, the parser's message and the source line. The
+ * source line is found as `smol-toml` counts lines (a line ends at each `\n`); each control
+ * character in it is a space, so the report stays one line, and it is cut by code points, so the
+ * cut never splits a surrogate pair.
+ */
 function parseErrorLine(text: string, err: unknown): string {
   const e = err as { line?: unknown; column?: unknown; message?: unknown };
   const first = (String(e.message ?? err).split("\n")[0] ?? "").replace(/^Invalid TOML document: /, "");
   if (typeof e.line !== "number" || typeof e.column !== "number") return `(chart): the text is not TOML: ${first}`;
-  const source = (text.split(/\r?\n/)[e.line - 1] ?? "").trim().slice(0, SOURCE_LINE_MAX);
+  const line = (text.split("\n")[e.line - 1] ?? "").replace(CONTROL, " ").trim();
+  const source = Array.from(line).slice(0, SOURCE_LINE_MAX).join("");
   return `(chart): the text is not TOML, line ${e.line} column ${e.column}: ${first}${source ? `: ${source}` : ""}`;
 }
 
@@ -1182,7 +1193,8 @@ function tomlValueFaults(value: unknown): string[] {
       continue;
     }
     if (typeof v === "number" && !Number.isFinite(v)) {
-      out.push(`${pathText(path)}: ${v} is not a Chart value; a Chart number is finite (not inf or nan)`);
+      const toml = Number.isNaN(v) ? "nan" : v > 0 ? "inf" : "-inf";
+      out.push(`${pathText(path)}: ${toml} is not a Chart value; a Chart number is finite (not inf or nan)`);
       continue;
     }
     if (typeof v !== "object" || v === null || path.length >= MAX_JSON_DEPTH) continue;
@@ -1209,13 +1221,13 @@ function plainCopy(value: unknown): unknown {
  * number cannot hold is a parse error of `smol-toml`. Throws {@link ChartRefusal}. TOML has no
  * `null`, so the data holds none.
  */
-function parseChart(text: unknown, maxBytes?: number): unknown {
+function parseChart(text: unknown, maxBytes: number, ceiling = "this Open body's ceiling is"): unknown {
   if (typeof text !== "string") {
     throw new ChartRefusal([`(chart): a Chart is a TOML document, given as a string; got ${valueKind(text)}`]);
   }
   const bytes = Buffer.byteLength(text, "utf8");
-  if (maxBytes !== undefined && bytes > maxBytes) {
-    throw new ChartRefusal([`(chart): the text is ${bytes} bytes; this Open body's ceiling is ${maxBytes}`]);
+  if (bytes > maxBytes) {
+    throw new ChartRefusal([`(chart): the text is ${bytes} bytes; ${ceiling} ${maxBytes}`]);
   }
   let data: unknown;
   try {
@@ -1250,12 +1262,54 @@ export function admitChart(
   if (depth > MAX_NESTING) sized.push(`states: the Chart nests states ${depth} deep; at most ${MAX_NESTING}`);
   if (sized.length) throw new ChartRefusal(sized);
 
-  // 2. Grammar.
-  const parsed = BROAD_GRAMMAR.safeParse(data);
-  if (!parsed.success) {
-    throw new ChartRefusal(issueLines(parsed.error.issues).map((l) => `${pathText(l.path)}: ${l.message}`));
+  // 2. Grammar. Under a body that allows no model, `agents` is one line of its own, and the grammar
+  // does not read it: a planner removes the table, so a line about one of its entries misleads.
+  const root = data as Record<string, unknown>;
+  const mintless = decl.allows.models.length === 0 && Object.hasOwn(root, "agents");
+  const agentsLine = mintless ? noModelAgentsLine(lentActorsOf(lendsOf(decl), lent)) : undefined;
+  const { agents, ...rest } = root;
+  const checked = mintless ? rest : data;
+  let parsed: ReturnType<typeof BROAD_GRAMMAR.safeParse>;
+  try {
+    parsed = BROAD_GRAMMAR.safeParse(checked);
+  } catch (err) {
+    // The depth is bounded above, so the stack overflows only where zod spreads a list of issues
+    // into one call: a list or a table with more wrong values than a call takes.
+    if (!(err instanceof RangeError)) throw err;
+    throw new ChartRefusal([...(agentsLine ? [agentsLine] : []), TOO_MANY_FAULTS]);
   }
-  return new Door(parsed.data, text as string, decl, lent, options).admit(size);
+  if (!parsed.success) {
+    const lines = issueLines(parsed.error.issues).map((l) => `${pathText(l.path)}: ${l.message}`);
+    throw new ChartRefusal(agentsLine ? [agentsLine, ...lines] : lines);
+  }
+  // The door reads the names of the Chart's `agents` (a `src` that names one is not a lent name's
+  // fault), never their fields: it refuses the table with `agentsLine` alone.
+  const table = typeof agents === "object" && agents !== null && !Array.isArray(agents);
+  const chart = mintless ? ({ ...parsed.data, ...(table ? { agents } : {}) } as ParsedChart) : parsed.data;
+  return new Door(chart, text as string, decl, lent, options, agentsLine).admit(size);
+}
+
+/** The line of a grammar that overflows the stack: a list or a table with too many wrong values. */
+const TOO_MANY_FAULTS =
+  "(chart): the text has more values that are not in the Chart grammar than one report can name; a list or a table holds too many";
+
+/** The one line for `agents` under a body that allows no model: it names the Agents lent now. */
+function noModelAgentsLine(lentNow: ReadonlyArray<{ name: string; kind: string }>): string {
+  const agents = lentNow.filter((a) => a.kind === "Agent").map((a) => a.name);
+  return `agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: ${names(agents)}`;
+}
+
+/** The lent actors by kind, as the lent set has them now: a declared name with no actor slot is not lent. */
+function lentActorsOf(
+  lends: ReturnType<typeof lendsOf>,
+  lent: LentParts,
+): Array<{ name: string; kind: "Agent" | "Effect" | "Machine" | "Gate slot" }> {
+  const out: Array<{ name: string; kind: "Agent" | "Effect" | "Machine" | "Gate slot" }> = [];
+  for (const name of lends.agents) if (name in lent.actors) out.push({ name, kind: "Agent" });
+  for (const name of lends.effects) if (name in lent.actors) out.push({ name, kind: "Effect" });
+  for (const name of lends.machines) if (name in lent.actors) out.push({ name, kind: "Machine" });
+  for (const name of lends.gates) if (name in lent.actors) out.push({ name, kind: "Gate slot" });
+  return out;
 }
 
 /** What an Effect's input takes, for a line of the door. */
@@ -1310,9 +1364,19 @@ class Door {
   private readonly decl: OpenBodyDeclaration;
   private readonly lent: LentParts;
   private readonly options: AdmitOptions;
+  /** The line for `agents` under a body that allows no model, when the Chart has `agents`. */
+  private readonly agentsLine: string | undefined;
 
-  constructor(chart: ParsedChart, text: string, decl: OpenBodyDeclaration, lent: LentParts, options: AdmitOptions) {
+  constructor(
+    chart: ParsedChart,
+    text: string,
+    decl: OpenBodyDeclaration,
+    lent: LentParts,
+    options: AdmitOptions,
+    agentsLine?: string,
+  ) {
     this.chart = chart;
+    this.agentsLine = agentsLine;
     this.text = text;
     this.decl = decl;
     this.lent = lent;
@@ -1403,12 +1467,7 @@ class Door {
 
   /** The lent actors by kind, as the lent set has them now. */
   private lentActors(): Array<{ name: string; kind: "Agent" | "Effect" | "Machine" | "Gate slot" }> {
-    const out: Array<{ name: string; kind: "Agent" | "Effect" | "Machine" | "Gate slot" }> = [];
-    for (const name of this.lends.agents) if (name in this.lent.actors) out.push({ name, kind: "Agent" });
-    for (const name of this.lends.effects) if (name in this.lent.actors) out.push({ name, kind: "Effect" });
-    for (const name of this.lends.machines) if (name in this.lent.actors) out.push({ name, kind: "Machine" });
-    for (const name of this.lends.gates) if (name in this.lent.actors) out.push({ name, kind: "Gate slot" });
-    return out;
+    return lentActorsOf(this.lends, this.lent);
   }
 
   private lentText(): string {
@@ -1644,11 +1703,8 @@ class Door {
   private checkAgents(): void {
     // A body that allows no model: a Chart under it mints no Agent, so `agents` is one line, which
     // names the Agents the Chart can run (ADR-0070).
-    if (this.decl.allows.models.length === 0 && this.chart.agents !== undefined) {
-      this.fail(
-        5,
-        `agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: ${names(this.lends.agents)}`,
-      );
+    if (this.agentsLine !== undefined) {
+      this.fail(5, this.agentsLine);
       return;
     }
     const lentNames = new Set([

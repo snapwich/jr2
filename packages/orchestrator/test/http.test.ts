@@ -603,6 +603,24 @@ test("the one-shot door: a Chart field the door refuses is 422 with the report, 
   assert.equal(host.list().length, before, "nothing started");
 });
 
+test("the one-shot door: a Chart field that is an object is 400, the door's own answer, before any run", async () => {
+  const { host, app } = await mkChartApp();
+  const before = host.list().length;
+  const res = await app.request(
+    "/workflows/charted/runs",
+    jsonPost({ endpoint: NO_HARNESS, task: "t", chart: await reviewLoopData() }),
+  );
+  assert.equal(res.status, 400);
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /^invalid input for workflow "charted": /);
+  const issues = JSON.parse(body.error.slice(body.error.indexOf("["))) as Array<Record<string, unknown>>;
+  assert.deepEqual(
+    issues.map((i) => [i.path, i.message]),
+    [[["chart"], "Invalid input: expected string, received object"]],
+  );
+  assert.equal(host.list().length, before, "nothing started");
+});
+
 /** The review loop with each `agent.fault` route taken in place (ADR-0074: a route with no target
  * is still a route), so the run stays live on {@link NO_HARNESS}'s fault for a read of it. */
 const stayingOnFault = (chart: string): string => chart.replaceAll('"agent.fault" = "faulted"', '"agent.fault" = {}');
