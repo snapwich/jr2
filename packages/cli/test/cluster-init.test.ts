@@ -20,6 +20,13 @@ import {
   kataManifest,
 } from "../src/kata-install.ts";
 import type { KubeAdmin } from "../src/kube.ts";
+import { kitImageRefs, publishedKitRefs, type BuildPort } from "../src/build.ts";
+import { cluster } from "../src/commands/cluster.ts";
+import type { Io } from "../src/output.ts";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { NodeObject } from "../src/nodes.ts";
 import { COMMANDS, commandNamed } from "../src/command-table.ts";
 
@@ -97,6 +104,9 @@ test("the VM case after the install names its nodes and the command that removes
   );
 });
 
+/** The operator image of an installed kit: the published tag. */
+const published = async () => publishedKitRefs().operator;
+
 /** A cluster that the API alone describes: nodes, RuntimeClasses, and no record of jr2's. Each write throws. */
 function fakeKube(nodes: NodeObject[], classes: Array<Record<string, any>>) {
   const writes: string[] = [];
@@ -128,6 +138,8 @@ function readingKube(
   opts: { record?: Record<string, string>; answer?: Record<string, unknown> } = {},
 ) {
   const writes: string[] = [];
+  /** The image of each container of each pod that the run made. */
+  const images: string[] = [];
   const pods = new Map<string, unknown>();
   let record = opts.record;
   const answer = opts.answer ?? { kvm: "yes", vsockOk: true, shmBytes: 2 ** 30 };
@@ -152,6 +164,7 @@ function readingKube(
       for (const o of doc.kind === "List" ? doc.items! : [doc]) {
         writes.push(`${o.kind} ${o.metadata.namespace}/${o.metadata.labels?.app ?? o.metadata.name}`);
         if (o.kind === "Pod") {
+          images.push(...(o.spec?.containers ?? []).map((c: { image: string }) => c.image));
           pods.set(o.metadata.name, {
             status: {
               phase: "Succeeded",
@@ -188,7 +201,7 @@ function readingKube(
     },
     logs: async () => "",
   } as unknown as KubeAdmin;
-  return { kube, writes };
+  return { kube, writes, images };
 }
 
 test("jr2 cluster init on a cluster where it has nothing to install asks nothing, changes no node, and reads each node into the record (ADR-0085)", async () => {
@@ -204,6 +217,7 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
   const asked: string[] = [];
   const code = await clusterInit(kube, {
     manifest: m,
+    operatorImage: published,
     confirm: async (q) => {
       asked.push(q);
       return true;
@@ -244,6 +258,7 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
     const asked: Array<readonly string[]> = [];
     const code = await clusterInit(kube, {
       manifest: m,
+      operatorImage: published,
       confirm: async (_q, l) => {
         asked.push(l);
         return false;
@@ -272,6 +287,7 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
     const lines: string[] = [];
     const code = await clusterInit(kube, {
       manifest: m,
+      operatorImage: published,
       confirm: async () => assert.fail("a refusal asks nothing"),
       log: (l) => lines.push(l),
       pollMs: 0,
@@ -295,6 +311,7 @@ test("jr2 cluster init reads a tainted node, because an Instance may put its San
   const asked: Array<readonly string[]> = [];
   const code = await clusterInit(kube, {
     manifest: m,
+    operatorImage: published,
     confirm: async (_q, l) => {
       asked.push(l);
       return false;
@@ -327,6 +344,7 @@ test("jr2 cluster init asks before it writes, and a no writes nothing", async ()
   const asked: Array<{ q: string; lines: readonly string[] }> = [];
   const code = await clusterInit(kube, {
     manifest: m,
+    operatorImage: published,
     confirm: async (q, l) => {
       asked.push({ q, lines: l });
       return false;
@@ -366,4 +384,92 @@ test("the bring-up of the @kind tier runs jr2 cluster init after it makes the cl
   const init = lines.findIndex((l) => /packages\/cli\/bin\/jr2\.js cluster init --yes --context kind-/.test(l));
   assert.ok(create >= 0, "the recipe makes the cluster");
   assert.ok(init > create, "the recipe runs jr2 cluster init after it makes the cluster");
+});
+
+/** The run of `jr2 cluster init` as the bin runs it, on a kind node with KVM and jr2's Kata (nothing to install), with
+ * `kitDir` as the place where the checkout detection starts. Each docker step is recorded. `held` is the tags of the
+ * jr2-labeled images that the host daemon holds. */
+async function initFrom(kitDir: string, opts: { context?: string; held?: string[] } = {}) {
+  const m = await kataManifest();
+  const { kube, writes, images } = readingKube(
+    [
+      {
+        metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } },
+        status: { nodeInfo: { architecture: "amd64" } },
+      },
+    ] as unknown as NodeObject[],
+    [{ metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } }, handler: "kata-jr2" }],
+  );
+  const docker: string[] = [];
+  const build = {
+    build: async (req: { tag: string; platforms: readonly string[]; dockerfile?: string }) =>
+      void docker.push(`build ${req.tag} ${req.platforms.join(",")} -f ${req.dockerfile}`),
+    kindLoad: async (tag: string, cluster: string) => void docker.push(`kind-load ${tag} → ${cluster}`),
+    push: async (tag: string) => void docker.push(`push ${tag}`),
+    hostImages: async () =>
+      (opts.held ?? []).map((tag) => ({ id: `sha256:${tag}`, tags: [tag], bytes: 1, labels: {} })),
+    buildablePlatforms: async () => ["linux/amd64"],
+  } as unknown as BuildPort;
+  let err = "";
+  const io: Io = {
+    stdout: () => {},
+    stderr: (s) => void (err += s),
+    env: {},
+    cwd: tmpdir(),
+    kubeAdmin: kube,
+    build,
+    kitDir,
+  };
+  const run = cluster(["init", "--yes", "--context", opts.context ?? "kind-test"], io);
+  return { run, writes, images, docker, err: () => err };
+}
+
+const CHECKOUT = fileURLToPath(new URL("../../..", import.meta.url));
+const checkoutOperator = async () => (await kitImageRefs(CHECKOUT, { platforms: ["linux/amd64"] })).operator;
+
+test("jr2 cluster init in a kit checkout runs its node read on the operator image of the checkout, built and loaded into the kind cluster as jr2 up builds and loads it, never on the published tag (ADR-0038)", async () => {
+  const ref = await checkoutOperator();
+  const { run, images, docker, err } = await initFrom(CHECKOUT);
+  assert.equal(await run, 0, err());
+  assert.deepEqual(docker, [
+    `build ${ref} linux/amd64 -f ${join(CHECKOUT, "operator", "Dockerfile")}`,
+    `kind-load ${ref} → test`,
+  ]);
+  assert.deepEqual(images, [ref], "the node read runs the image of the checkout");
+  assert.ok(err().includes(`images: kit checkout at ${CHECKOUT.replace(/\/$/, "")} — building the Kit image operator`));
+  assert.ok(err().includes(`operator image: building ${ref}\n`), err());
+});
+
+test("jr2 cluster init in a kit checkout loads the operator image that the host holds at its tag, and builds nothing", async () => {
+  const ref = await checkoutOperator();
+  const { run, images, docker, err } = await initFrom(CHECKOUT, { held: [ref] });
+  assert.equal(await run, 0, err());
+  assert.deepEqual(docker, [`kind-load ${ref} → test`]);
+  assert.deepEqual(images, [ref]);
+  // The command has no --force, so the line names none.
+  assert.ok(err().includes(`operator image: ${ref} (host-built — build skipped, delivering)\n`), err());
+});
+
+test("jr2 cluster init installed from npm runs its node read on the published operator image, and builds nothing", async () => {
+  const installed = await mkdtemp(join(tmpdir(), "jr2-installed-"));
+  const { run, images, docker, err } = await initFrom(installed);
+  assert.equal(await run, 0, err());
+  assert.deepEqual(docker, []);
+  assert.deepEqual(images, [publishedKitRefs().operator]);
+});
+
+test("jr2 cluster init in a kit checkout refuses a context that is not a kind cluster, before it builds or writes anything", async () => {
+  const { run, writes, docker } = await initFrom(CHECKOUT, { context: "prod" });
+  await assert.rejects(run, (e: Error) => {
+    assert.equal(
+      e.message,
+      "context prod is not a kind cluster — in a kit checkout, jr2 cluster init builds the operator image of its node " +
+        "read and its trial pods, and delivers it by kind load only: it reads no jr2.config.ts, so it has no " +
+        "`registry` to push to. Run it against a kind cluster, or run the jr2 CLI installed from npm, which uses the " +
+        "published image (ADR-0038)",
+    );
+    return true;
+  });
+  assert.deepEqual(docker, []);
+  assert.deepEqual(writes, []);
 });

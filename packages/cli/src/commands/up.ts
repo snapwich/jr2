@@ -171,15 +171,12 @@ import {
 } from "../converged.ts";
 import { awaitMounts, digestSecretsOf, mountedDigests, staleLine } from "../mount-wait.ts";
 import {
-  assertEmulation,
   buildSandboxImage,
   choosePlatforms,
   detectKitCheckout,
   gitConfigWarnings,
-  isMissingHostImage,
-  kitImageBuild,
+  imageDelivery,
   kitImageRefs,
-  normalizeRef,
   pnpmDockerBuild,
   publishedKitRefs,
   sandboxImageTag,
@@ -270,11 +267,6 @@ import { imagesIn, kindCluster, sweepImages } from "../sweep.ts";
 import { chartFilesIn, checkInstance, onMachine, type CheckedInstance } from "../instance-check.ts";
 import { standingLine } from "./status.ts";
 import { parseCommand } from "../command-table.ts";
-
-/** How many times one converge rebuilds a host image a sweep took before it uses it (ADR-0039).
- * A bound, because a tag that is gone again after two rebuilds is not a race to wait out: something
- * on the host removes it as fast as it is built, and docker's own error is the honest report. */
-const HOST_REBUILDS = 2;
 
 export async function up(args: string[], io: Io): Promise<number> {
   const { values } = parseCommand("up", args);
@@ -685,84 +677,15 @@ export async function up(args: string[], io: Io): Promise<number> {
     kit: {},
   };
 
-  // ONE transport branch for every image (ADR-0038), so Kit images and Sandbox Images cannot
-  // drift into two delivery stories.
-  const deliver = async (tag: string): Promise<void> => {
-    // A multi-platform build already pushed (ADR-0045): `docker buildx build --push` IS the
-    // delivery, and pushing again would push a tag the daemon never held. Sound at every call site
-    // because the only other way here is the host-held skip, and a manifest list never lands in the
-    // daemon to be held.
-    if (platforms.length > 1) {
-      activity(io, `  pushed by buildx → ${registry}`);
-      return;
-    }
-    if (registry) {
-      activity(io, `  push → ${registry}`);
-      await build.push(tag);
-    } else if (cluster) {
-      activity(io, `  kind load → cluster "${cluster}"`);
-      await build.kindLoad(tag, cluster);
-    } else {
-      throw undeliverable(context);
-    }
-  };
-  // Checked BEFORE the first build rather than after it: a converge that cannot deliver anything
-  // must not spend minutes of docker discovering that.
-  const assertDeliverable = (): void => {
-    if (!registry && !cluster) throw undeliverable(context);
-  };
-
-  // The host daemon's answer to the BUILD question, for when the cluster's record is silent
-  // (ADR-0041): a labeled image whose tag equals the resolved ref IS the build — the tag is a
-  // content address of the same inputs, so on the host that built it, present implies current
-  // (ADR-0038's seal is what made that true). Read lazily and at most once per converge, so a
-  // steady-state converge still spends no docker at all; label-filtered, so a hand-built image
-  // wearing the right name is invisible and the build proceeds — what jr2 did not stamp, jr2 does
-  // not trust. The disk never answers the DELIVERY question: a disk-skip still delivers (`kind
-  // load` skips a node already holding the id; a push is idempotent), and a record hit still
-  // skips both.
-  // A listing that FAILS reads as "holds nothing": this check may only ever save a build, never
-  // add a failure mode — a truly dead daemon fails at the build that follows, with docker's own
-  // error naming it (the sweep makes the same read later and degrades to its own warning).
-  //
-  // A MULTI-platform ref is invisible here by construction (ADR-0045): buildx pushes it straight to
-  // the registry, so the daemon never holds it, the tag-equality question has no answer, and the
-  // skip simply misses — a record-silent mixed-arch converge rebuilds. The accepted cost;
-  // ADR-0041's rejection of registry-truth HEAD checks stands.
-  let hostHeldOnce: Promise<Set<string>> | undefined;
-  const hostHeld = (): Promise<Set<string>> =>
-    (hostHeldOnce ??= build
-      .hostImages()
-      .then((images) => new Set(images.flatMap((i) => i.tags.map(normalizeRef))))
-      .catch(() => new Set<string>()));
-  const hostBuilt = async (ref: string): Promise<boolean> =>
-    values.force !== true && (await hostHeld()).has(normalizeRef(ref));
-
-  // What this converge counts on finding on the host — its own build, or the host-held skip above —
-  // can be gone by the time it is used: another converge's sweep keeps only the roots of ITS context
-  // (ADR-0039), and a ref whose map is not written yet is in none of them. The tag is a content
-  // address and BuildKit's cache is a store no sweep touches, so a ref found missing at its use is
-  // built again (seconds) and the use retried, at most HOST_REBUILDS times. Only a singleton build
-  // lives on the daemon: a multi-platform one is in the registry (ADR-0045), where no sweep reaches.
-  const builders = new Map<string, () => Promise<void>>();
-  const onHost = async <T>(ref: string, use: () => Promise<T>): Promise<T> => {
-    for (let rebuilt = 0; ; rebuilt++) {
-      try {
-        return await use();
-      } catch (err) {
-        const rebuild = builders.get(ref);
-        if (!rebuild || platforms.length > 1 || rebuilt >= HOST_REBUILDS || !isMissingHostImage(err)) throw err;
-        activity(io, `  ${ref}: gone from the host daemon (another converge's sweep took it) — rebuilding`);
-        await rebuild();
-      }
-    }
-  };
-
-  // The binfmt preflight (ADR-0045), paid at most once and only when a build is really about to be
-  // spent: a steady-state converge must still spend no docker at all, and a foreign-arch build must
-  // fail BEFORE minutes of docker rather than mid-`RUN` with `exec format error`.
-  let emulationOnce: Promise<void> | undefined;
-  const ensureEmulation = (): Promise<void> => (emulationOnce ??= assertEmulation(build, platforms));
+  // ONE build-and-deliver path for every image (ADR-0038), shared with `jr2 cluster init` in a checkout.
+  const { assertDeliverable, deliver, hostBuilt, onHost, ensureEmulation, builders, kitImage } = imageDelivery(build, {
+    platforms,
+    ...(registry ? { registry } : {}),
+    ...(cluster ? { cluster } : {}),
+    force: values.force === true,
+    undeliverable: () => undeliverable(context),
+    log: (line) => activity(io, line),
+  });
 
   /** Build + deliver one kit image, unless the cluster's record already names this exact ref.
    * Installed from npm there is nothing to build: the published tag is the answer. */
@@ -779,20 +702,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       activity(io, `${which} image: ${ref} (fresh — build skipped; --force to rebuild anyway)`);
       return ref;
     }
-    assertDeliverable();
-    const buildRef = async (): Promise<void> => {
-      await ensureEmulation();
-      await build.build(kitImageBuild(kitRoot, which, ref, platforms));
-    };
-    builders.set(ref, buildRef);
-    if (await hostBuilt(ref)) {
-      activity(io, `${which} image: ${ref} (host-built — build skipped, delivering; --force to rebuild)`);
-      await onHost(ref, () => deliver(ref));
-      return ref;
-    }
-    activity(io, `${which} image: building ${ref}${values.force === true ? " (--force)" : ""}`);
-    await buildRef();
-    await onHost(ref, () => deliver(ref));
+    await kitImage(kitRoot, which, ref);
     return ref;
   };
 

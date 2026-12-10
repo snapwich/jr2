@@ -27,7 +27,14 @@
 // cluster. The run reads the cluster through the same steps that `jr2 up` reads it with (`planKata`,
 // `convergeKata` with `install`).
 
-import { publishedKitRefs } from "./build.ts";
+import {
+  choosePlatforms,
+  detectKitCheckout,
+  imageDelivery,
+  kitImageRefs,
+  publishedKitRefs,
+  type BuildPort,
+} from "./build.ts";
 import { OPERATOR_NAMESPACE } from "./deploy.ts";
 import {
   convergeKata,
@@ -43,6 +50,7 @@ import {
 } from "./kata-install.ts";
 import { ensureNamespace, type KubeAdmin } from "./kube.ts";
 import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./nodes.ts";
+import { kindCluster } from "./sweep.ts";
 
 /** What the command does before it reads a node, from the API's facts alone. */
 export type ClusterInitPlan =
@@ -146,7 +154,11 @@ export function clusterInitOutcome(found: IsolationCase): { code: 0 | 1; lines: 
 /** The seams of the run. */
 export type ClusterInitOpts = {
   context?: string;
+  /** The registry of kata-deploy's images (ADR-0044). */
   kitRegistry?: string;
+  /** The operator image of the node read and of the trial pods, for the nodes of the list
+   * ({@link operatorImageSource}). Called only before a pod that runs it. */
+  operatorImage: (nodes: readonly NodeObject[]) => Promise<string>;
   /** Ask the question; true is yes. */
   confirm: (question: string, lines: readonly string[]) => Promise<boolean>;
   log: (line: string) => void;
@@ -163,6 +175,60 @@ export const NODE_READ_NOTICE =
   "vsock, the read loads the kernel module vsock_diag where it is not loaded, as `ss -A vsock` does; the module " +
   "stays until the node restarts. The read changes nothing else on a node (ADR-0085).";
 
+/**
+ * Where the operator image of the command's short pods comes from: the node read and the trial pods run it (ADR-0085).
+ * It is the rule of `jr2 up` (ADR-0038). Installed from npm, it is the published tag of the Kit version, re-homed by
+ * `kitRegistry` (ADR-0044). In a kit checkout, that tag is not published until its release, and a published tag of the
+ * same version is not the checkout's code. So the image is built from the checkout, at the address of its sources and
+ * of the nodes' platform, and delivered by the path that `jr2 up` delivers it by ({@link imageDelivery}). The command
+ * reads no `jr2.config.ts`, so it has no `registry`: in a checkout it delivers to a kind cluster only, and refuses
+ * another context before it changes anything. The build happens once, at the first pod that runs the image.
+ */
+export async function operatorImageSource(opts: {
+  build: BuildPort;
+  /** Where the checkout detection starts (`Io.kitDir`). */
+  kitDir?: string;
+  /** The name of the kube context. */
+  context: string;
+  kitRegistry?: string;
+  log: (line: string) => void;
+}): Promise<(nodes: readonly NodeObject[]) => Promise<string>> {
+  const kitRoot = await detectKitCheckout(opts.kitDir);
+  if (!kitRoot) {
+    const ref = publishedKitRefs(opts.kitRegistry).operator;
+    return async () => ref;
+  }
+  const cluster = kindCluster(opts.context);
+  if (!cluster) throw checkoutNotKind(opts.context);
+  let built: Promise<string> | undefined;
+  return (nodes) =>
+    (built ??= (async () => {
+      const { platforms } = choosePlatforms({
+        nodeArches: nodes.map((n) => n.status?.nodeInfo?.architecture ?? "").filter(Boolean),
+      });
+      const ref = (await kitImageRefs(kitRoot, { platforms })).operator;
+      opts.log(`images: kit checkout at ${kitRoot} — building the Kit image operator from source`);
+      const delivery = imageDelivery(opts.build, {
+        platforms,
+        cluster,
+        undeliverable: () => checkoutNotKind(opts.context),
+        log: opts.log,
+      });
+      await delivery.kitImage(kitRoot, "operator", ref);
+      return ref;
+    })());
+}
+
+/** The refusal of `jr2 cluster init` in a kit checkout against a context that is not a kind cluster. */
+function checkoutNotKind(context: string): Error {
+  return new Error(
+    `context ${context} is not a kind cluster — in a kit checkout, jr2 cluster init builds the operator image of its ` +
+      "node read and its trial pods, and delivers it by kind load only: it reads no jr2.config.ts, so it has no " +
+      "`registry` to push to. Run it against a kind cluster, or run the jr2 CLI installed from npm, which uses the " +
+      "published image (ADR-0038)",
+  );
+}
+
 /** Run `jr2 cluster init`. Returns the exit code. */
 export async function clusterInit(
   kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs">,
@@ -176,7 +242,6 @@ export async function clusterInit(
     ...(opts.pollMs !== undefined ? { pollMs: opts.pollMs } : {}),
     ...(opts.now !== undefined ? { now: opts.now } : {}),
   };
-  const image = publishedKitRefs(opts.kitRegistry).operator;
   // A Kata of another owner with no RuntimeClass kata-jr2 throws its refusal here, before anything is applied.
   let kata = await planKata(kube, { nodes, manifest, install: true, ...ctx });
   // A node that the record names with no KVM is not asked for, and with no node of Kata it makes the refusal. The
@@ -185,6 +250,7 @@ export async function clusterInit(
   // and plans from that read.
   let recorded = false;
   if (kata.owner !== "foreign" && kata.noKvm.length > 0) {
+    const image = await opts.operatorImage(nodes);
     opts.log(NODE_READ_NOTICE);
     await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     recorded = true;
@@ -200,6 +266,7 @@ export async function clusterInit(
     // Nothing to install, and still a read of each node, which changes no node, so it asks nothing: the record of
     // each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone (ADR-0085).
     if (!recorded) {
+      const image = await opts.operatorImage(nodes);
       opts.log(NODE_READ_NOTICE);
       await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     }
@@ -217,6 +284,7 @@ export async function clusterInit(
     );
     return 1;
   }
+  const image = await opts.operatorImage(nodes);
   // The trial pods are short pods in jr2's namespace; the node read makes it too (`readNodes`).
   await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
   const found = await convergeKata(kube, kata, {

@@ -106,7 +106,10 @@ orchestrator-image:
 # (ADR-0084). The CNI is Cilium at `cilium_version`, which this recipe installs (`_cilium`) before anything else runs
 # there: deploy/kind.yaml turns kindnet off, which does not hold the Fence. `jr2 up` installs no Kata (ADR-0085): this
 # recipe runs `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on the node, which
-# has KVM, so the tier runs in the VM case (ADR-0010). A second run finds Cilium and the Kata and changes nothing.
+# has KVM, so the tier runs in the VM case (ADR-0010). Its node read and its trial pod run the operator image: from
+# this checkout, `jr2 cluster init` builds that image and `kind load`s it as `jr2 up` does, and never pulls the
+# published tag of the checkout's version, which is not the checkout's code (ADR-0038). A second run finds Cilium and
+# the Kata and changes nothing.
 # deploy/kind.yaml holds the two node settings that Kata needs on a kind node. An existing cluster of this name is
 # kept, and one that runs kindnet stops the recipe before it changes anything. Nothing is instance-bound to the
 # cluster (ADR-0019): each @kind scenario `jr2 up`s into a fresh namespace, operator included.

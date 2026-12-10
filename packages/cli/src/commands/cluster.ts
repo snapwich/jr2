@@ -3,7 +3,8 @@
 // (`cluster-init.ts`). `remove` removes what `init` installed, with kata-deploy's cleanup. `jr2 up` changes no node,
 // and `jr2 down` removes nothing from a node.
 
-import { clusterInit } from "../cluster-init.ts";
+import { pnpmDockerBuild } from "../build.ts";
+import { clusterInit, operatorImageSource } from "../cluster-init.ts";
 import { KATA_DIRECT_VOLUME_FOLDERS, KATA_DIRECT_VOLUMES, uninstallKata } from "../kata-install.ts";
 import { kubectlAdmin } from "../kube.ts";
 import { activity, confirmOrBail, type Io } from "../output.ts";
@@ -35,15 +36,26 @@ async function init(args: string[], io: Io): Promise<number> {
   }
   const { kube, context, ctx } = await target(io, values);
   activity(io, `jr2 cluster init — context ${context}`);
-  const kitRegistry = values["kit-registry"] as string | undefined;
+  const kitRegistry = (values["kit-registry"] as string | undefined)?.replace(/\/+$/, "");
+  const log = (line: string) => activity(io, line);
+  // The operator image of the node read and the trial pods: built from a kit checkout as `jr2 up` builds it, else
+  // the published one (ADR-0038). A checkout against a context that is not kind is refused here, before any change.
+  const operatorImage = await operatorImageSource({
+    build: io.build ?? pnpmDockerBuild,
+    ...(io.kitDir ? { kitDir: io.kitDir } : {}),
+    context,
+    ...(kitRegistry ? { kitRegistry } : {}),
+    log,
+  });
   return await clusterInit(kube, {
     ...ctx,
-    ...(kitRegistry ? { kitRegistry: kitRegistry.replace(/\/+$/, "") } : {}),
+    ...(kitRegistry ? { kitRegistry } : {}),
+    operatorImage,
     confirm: async (question, lines) => {
       for (const line of lines) activity(io, line);
       return values.yes === true || (await confirmOrBail(io, `${question} (context ${context})`));
     },
-    log: (line) => activity(io, line),
+    log,
   });
 }
 

@@ -22,12 +22,15 @@ build-it-yourself-first image on top of that.
   ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)) and `dockerd`
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); installed from npm
   those paths do not resolve, so a real instance takes the published-`<kitversion>` path and never needs docker for kit
-  images. **The checkout is the signal** — no flag, no config key, no env. A CLI loaded from under `node_modules` is
-  never a checkout, even when a checkout contains it: an instance inside the repository that installs `@jr2/*` from npm
-  takes its pinned version's published images, never a build of HEAD beside an Orchestrator at the pin. The `just`
-  recipes survive as shortcuts for building one image without a converge, never as prerequisites. A registry-ref Sandbox
-  Image (ADR-0037) is the one deployed image whose source is nobody's here: never built, labeled, or delivered by jr2 —
-  the cluster pulls it, and its tag discipline is its owner's.
+  images. `jr2 cluster init` has no Instance, and it follows the same rule for the one Kit image that it runs: the
+  `operator` image of its node read and its trial pods. In a checkout it builds that image by the same path as `jr2 up`
+  and loads it into the kind cluster. It reads no `registry`, so in a checkout it refuses a context that is not kind.
+  Installed from npm, it runs the published tag. **The checkout is the signal** — no flag, no config key, no env. A CLI
+  loaded from under `node_modules` is never a checkout, even when a checkout contains it: an instance inside the
+  repository that installs `@jr2/*` from npm takes its pinned version's published images, never a build of HEAD beside
+  an Orchestrator at the pin. The `just` recipes survive as shortcuts for building one image without a converge, never
+  as prerequisites. A registry-ref Sandbox Image (ADR-0037) is the one deployed image whose source is nobody's here:
+  never built, labeled, or delivered by jr2 — the cluster pulls it, and its tag discipline is its owner's.
 - **A Pinned image is deployed and never built.** agent-sandbox's controller is upstream's
   ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)): jr2
   writes none of its code, so there is no source to build from. The kit names it by tag AND digest in the manifest that
