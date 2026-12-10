@@ -14,13 +14,14 @@ import { DISPATCHED_BY_HEADER, KEY_ONLY_HEADER } from "../src/registration.ts";
 import { createApp } from "../src/http.ts";
 import { KIT_VERSION } from "../src/config.ts";
 import { admittedIid, codingDef, gatedDef, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chartHash, type ChartText } from "../src/chart.ts";
+import { chartTextHash } from "../src/chart.ts";
 import { NamedCharts } from "../src/charts.ts";
-import { chartedSrc, machineOf, reviewLoop } from "./_assembly.ts";
+import { chartedSrc, machineOf, reviewLoop, reviewLoopData } from "./_assembly.ts";
+import { toml } from "./_toml.ts";
 
 /** A host + app pair with the `coding` workflow registered. */
 async function mkApp() {
@@ -399,10 +400,11 @@ async function mkChartApp() {
   return { host, app: createApp(host, undefined, { charts }), charts, dir, workflows };
 }
 
-const jsonPut = (body: unknown): RequestInit => ({
+/** A PUT of a Chart: the body is its TOML text alone, as `text/plain` by default. */
+const chartPut = (text: string, type: string | undefined = "text/plain"): RequestInit => ({
   method: "PUT",
-  headers: { "content-type": "application/json" },
-  body: typeof body === "string" ? body : JSON.stringify(body),
+  ...(type === undefined ? {} : { headers: { "content-type": type } }),
+  body: text,
 });
 
 /** A closed loopback port: an Agent the Chart invokes faults at once, which no assertion reads. */
@@ -438,43 +440,53 @@ test("GET /workflows/:wrapper/chart-schema is the grammar narrowed to the Open b
 test("PUT /workflows/:wrapper/charts/:name: 201, then 200 replacing; 400, 404, 409 and 422 by cause", async () => {
   const { app, dir } = await mkChartApp();
   const text = await reviewLoop();
-  const created = await app.request("/workflows/charted/charts/loop", jsonPut(text));
+  const created = await app.request("/workflows/charted/charts/loop", chartPut(text));
   assert.equal(created.status, 201);
   assert.deepEqual(await created.json(), {
     name: "charted/loop",
     origin: "runtime",
-    hash: chartHash(text as ChartText),
+    hash: chartTextHash(text),
   });
-  assert.ok(existsSync(join(dir, ".jr2", "charts", "charted", "loop.chart.json")), "kept on the volume");
-  assert.equal((await app.request("/workflows/charted/charts/loop", jsonPut(text))).status, 200);
+  const kept = join(dir, ".jr2", "charts", "charted", "loop.chart.toml");
+  assert.equal(readFileSync(kept, "utf8"), text, "kept on the volume, as given");
+  assert.equal((await app.request("/workflows/charted/charts/loop", chartPut(text))).status, 200);
 
-  assert.equal((await app.request("/workflows/charted/charts/Bad_Name", jsonPut(text))).status, 400);
+  assert.equal((await app.request("/workflows/charted/charts/Bad_Name", chartPut(text))).status, 400);
   // A name too long for a file name is a bad name, never the volume's 500.
-  assert.equal((await app.request(`/workflows/charted/charts/${"a".repeat(300)}`, jsonPut(text))).status, 400);
-  assert.equal((await app.request(`/workflows/charted/charts/${"a".repeat(64)}`, jsonPut(text))).status, 400);
-  assert.equal((await app.request(`/workflows/charted/charts/${"a".repeat(63)}`, jsonPut(text))).status, 201);
-  assert.equal((await app.request("/workflows/nope/charts/loop", jsonPut(text))).status, 404);
-  const noDoor = await app.request("/workflows/inner/charts/loop", jsonPut(text));
+  assert.equal((await app.request(`/workflows/charted/charts/${"a".repeat(300)}`, chartPut(text))).status, 400);
+  assert.equal((await app.request(`/workflows/charted/charts/${"a".repeat(64)}`, chartPut(text))).status, 400);
+  assert.equal((await app.request(`/workflows/charted/charts/${"a".repeat(63)}`, chartPut(text))).status, 201);
+  assert.equal((await app.request("/workflows/nope/charts/loop", chartPut(text))).status, 404);
+  const noDoor = await app.request("/workflows/inner/charts/loop", chartPut(text));
   assert.equal(noDoor.status, 409);
   assert.match(((await noDoor.json()) as { error: string }).error, /no Chart door/);
-  const noWrapper = await app.request("/workflows/coding/charts/loop", jsonPut(text));
+  const noWrapper = await app.request("/workflows/coding/charts/loop", chartPut(text));
   assert.equal(noWrapper.status, 409);
   assert.match(((await noWrapper.json()) as { error: string }).error, /no Chart wrapper/);
 
-  const refused = await app.request("/workflows/charted/charts/bad", jsonPut({ ...text, initial: "nowhere" }));
+  const refused = await app.request(
+    "/workflows/charted/charts/bad",
+    chartPut(toml({ ...(await reviewLoopData()), initial: "nowhere" })),
+  );
   assert.equal(refused.status, 422);
   const body = (await refused.json()) as { error: string; report: string[] };
   assert.equal(body.error, "refused");
   assert.ok(body.report.length > 0);
-  const notJson = await app.request("/workflows/charted/charts/bad", jsonPut("{ nope"));
-  assert.equal(notJson.status, 422);
-  assert.match(((await notJson.json()) as { report: string[] }).report[0]!, /not JSON/);
+  const notToml = await app.request("/workflows/charted/charts/bad", chartPut("initial = { nope"));
+  assert.equal(notToml.status, 422);
+  assert.match(
+    ((await notToml.json()) as { report: string[] }).report[0]!,
+    /^\(chart\): the text is not TOML, line 1 column \d+: /,
+  );
+  // The body is read as text whatever its content type: `application/toml`, or none.
+  assert.equal((await app.request("/workflows/charted/charts/toml", chartPut(text, "application/toml"))).status, 201);
+  assert.equal((await app.request("/workflows/charted/charts/bare", chartPut(text, undefined))).status, 201);
 });
 
 test("DELETE /workflows/:wrapper/charts/:name: 204, then 404; a Chart file is 409", async () => {
   const { app, charts, workflows } = await mkChartApp();
   const text = await reviewLoop();
-  await app.request("/workflows/charted/charts/loop", jsonPut(text));
+  await app.request("/workflows/charted/charts/loop", chartPut(text));
   assert.equal((await app.request("/workflows/charted/charts/loop", { method: "DELETE" })).status, 204);
   assert.equal((await app.request("/workflows/charted/charts/loop", { method: "DELETE" })).status, 404);
   // A name or a wrapper no file can have is "no such Chart", never the volume's 500.
@@ -484,7 +496,7 @@ test("DELETE /workflows/:wrapper/charts/:name: 204, then 404; a Chart file is 40
   assert.equal(await del(`/workflows/${"w".repeat(300)}/charts/x`), 404);
   charts.bind({
     workflows,
-    files: [{ wrapper: "charted", name: "sample", path: "workflows/charted/sample.chart.json", text }],
+    files: [{ wrapper: "charted", name: "sample", path: "workflows/charted/sample.chart.toml", text }],
   });
   const file = await app.request("/workflows/charted/charts/sample", { method: "DELETE" });
   assert.equal(file.status, 409);
@@ -494,10 +506,10 @@ test("DELETE /workflows/:wrapper/charts/:name: 204, then 404; a Chart file is 40
 test("GET /workflows lists each wrapper with its Charts inside its entry, with origins", async () => {
   const { app, charts, workflows } = await mkChartApp();
   const text = await reviewLoop();
-  await app.request("/workflows/charted/charts/loop", jsonPut(text));
+  await app.request("/workflows/charted/charts/loop", chartPut(text));
   charts.bind({
     workflows,
-    files: [{ wrapper: "charted", name: "sample", path: "workflows/charted/sample.chart.json", text }],
+    files: [{ wrapper: "charted", name: "sample", path: "workflows/charted/sample.chart.toml", text }],
   });
   const listing = (await (await app.request("/workflows")).json()) as Array<{
     name: string;
@@ -525,7 +537,7 @@ test("GET /workflows lists each wrapper with its Charts inside its entry, with o
 
 test("a named Chart starts by its documented route and by its encoded name, with the rest of the door", async () => {
   const { host, app } = await mkChartApp();
-  await app.request("/workflows/charted/charts/loop", jsonPut(await reviewLoop()));
+  await app.request("/workflows/charted/charts/loop", chartPut(await reviewLoop()));
   const detail = await app.request("/workflows/charted%2Floop");
   assert.equal(detail.status, 200);
   const doc = (await detail.json()) as {
@@ -549,7 +561,7 @@ test("a named Chart starts by its documented route and by its encoded name, with
 
 test("a named Chart that cannot run now is listed with why, and its start is 409", async () => {
   const { host, app, charts } = await mkChartApp();
-  await app.request("/workflows/charted/charts/loop", jsonPut(await reviewLoop()));
+  await app.request("/workflows/charted/charts/loop", chartPut(await reviewLoop()));
   const dropped = await machineOf(chartedSrc({ lendCoder: false }));
   host.register({ name: "charted", machine: dropped, provide: () => ({}) });
   charts.bind({ workflows: [{ name: "charted", machine: dropped }], files: [] });
@@ -575,13 +587,13 @@ test("a named Chart that cannot run now is listed with why, and its start is 409
 test("the one-shot door: a Chart field the door refuses is 422 with the report, before any run", async () => {
   const { host, app } = await mkChartApp();
   const before = host.list().length;
-  const text = await reviewLoop();
+  const text = await reviewLoopData();
   const res = await app.request(
     "/workflows/charted/runs",
     jsonPost({
       endpoint: NO_HARNESS,
       task: "t",
-      chart: { ...text, states: { ...(text.states as object), draft: { invoke: { src: "linter" } } } },
+      chart: toml({ ...text, states: { ...(text.states as object), draft: { invoke: { src: "linter" } } } }),
     }),
   );
   assert.equal(res.status, 422);
@@ -593,8 +605,7 @@ test("the one-shot door: a Chart field the door refuses is 422 with the report, 
 
 /** The review loop with each `agent.fault` route taken in place (ADR-0074: a route with no target
  * is still a route), so the run stays live on {@link NO_HARNESS}'s fault for a read of it. */
-const stayingOnFault = (chart: unknown): unknown =>
-  JSON.parse(JSON.stringify(chart).replaceAll('"agent.fault":"faulted"', '"agent.fault":{}'));
+const stayingOnFault = (chart: string): string => chart.replaceAll('"agent.fault" = "faulted"', '"agent.fault" = {}');
 
 test("GET /workflows/:name/runs/:runId/machine: the run's bound Machine; 404 for an unknown run", async () => {
   const { app } = await mkChartApp();
@@ -642,7 +653,7 @@ test("a start with jr2-dispatched-by is 201, and its repeat 200 `existing` with 
   assert.equal((await app.request("/workflows/gated/runs", jsonPost({}))).status, 201);
   assert.equal(host.list().filter((s) => s.workflow === "gated").length, 3);
 
-  await app.request("/workflows/charted/charts/loop", jsonPut(await reviewLoop()));
+  await app.request("/workflows/charted/charts/loop", chartPut(await reviewLoop()));
   const body = { endpoint: NO_HARNESS, task: "add a test" };
   const chart = await app.request("/workflows/charted/charts/loop/runs", dispatchPost(body, dispatchedBy("k-c")));
   assert.equal(chart.status, 201);
