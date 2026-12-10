@@ -316,7 +316,9 @@ export async function sweepInstance(opts: {
   return out;
 }
 
-/** Every Instance namespace's sweep, narrated. Returns false when a namespace's sweep failed. */
+/** Every Instance namespace's sweep, narrated. `ok` is false when a namespace's sweep failed. `converged` is each
+ * converged ConfigMap that the sweep removed, or, dry, would remove, as `<namespace>/<name>`: the image sweep reads
+ * the roots without them, so that a dry run names the images that the real run takes. */
 export async function sweepInstances(opts: {
   io: Io;
   kube: KubeAdmin;
@@ -326,8 +328,9 @@ export async function sweepInstances(opts: {
   ctx: { context?: string };
   ttl: string;
   dryRun?: boolean;
-}): Promise<boolean> {
+}): Promise<{ ok: boolean; converged: string[] }> {
   const { io, kube, ctx, dryRun } = opts;
+  const converged: string[] = [];
   const ttlMs = parseRepoTtl(opts.ttl);
   const namespaces = (await kube.listJson({ kind: "namespace", selector: LABEL_INSTANCE, ...ctx })).map(
     (n) => n.metadata.name,
@@ -343,6 +346,7 @@ export async function sweepInstances(opts: {
       activity(io, `error: ${namespace}: not swept (${err instanceof Error ? err.message : err})`);
       continue;
     }
+    for (const n of s.converged) converged.push(`${namespace}/${n}`);
     const parts = [
       [s.workspaces.length, "Workspace object(s) past their shutdown time"],
       [s.commands.length, "Command object(s) whose Workspace no run holds"],
@@ -359,5 +363,5 @@ export async function sweepInstances(opts: {
     }
     for (const line of s.kept) activity(io, `  ${line}`);
   }
-  return ok;
+  return { ok, converged };
 }

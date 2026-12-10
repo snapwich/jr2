@@ -204,7 +204,7 @@ export const coderDefinition: AgentDefinition = {
  * over a MockFlueClient via `provide` — the same slot key, a different port.
  *
  * `sandbox` rides the run input into the `coder` invocation, so a test can register an agent
- * surface that BELONGS to a Sandbox (what a Sandbox token is scoped against — ADR-0013) or, by
+ * surface that BELONGS to a Sandbox (what a control credential is scoped against — ADR-0013) or, by
  * omitting it, one that belongs to no pod at all (a workspace-less run against the stub Harness).
  */
 export const codingTemplate = jr2Setup({

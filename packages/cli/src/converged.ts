@@ -20,6 +20,8 @@
 import { isIP } from "node:net";
 import {
   assemblyWorkspaceId,
+  claimedNamesOf,
+  heldHostRefusal,
   HARNESS_ENV_SECRET,
   SANDBOX_ENV_SECRET,
   containerEnvOf,
@@ -304,8 +306,9 @@ export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: stri
 
 /**
  * The refusals of the converged facts that need no fact of the cluster (ADR-0068, ADR-0084): an Egress entry that
- * the list refuses (`egressFactsOf`; the Instance's list and each `workspace()`'s own list), two Workspaces of one id, and a credentialed command that names a secret that
- * the `secrets` list does not hold. The Instance check runs them, so `jr2 up` refuses before it builds or applies
+ * the list refuses (`egressFactsOf`; the Instance's list and each `workspace()`'s own list), a host of a Held secret
+ * that `proxy` would refuse (`heldHostRefusal`: an address, for example), two Workspaces of one id, and a credentialed
+ * command that names a secret that the `secrets` list does not hold. The Instance check runs them, so `jr2 up` refuses before it builds or applies
  * anything, and `jr2 check` gives the same answer. `convergedOf` runs them again, with the cluster's facts.
  */
 export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk): string[] {
@@ -322,6 +325,13 @@ export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk):
   };
   // The Instance's list, one time: `jr2 up` reads it for each Custodian, also when no Workspace reads it.
   refused(() => egressFactsOf(config.egress ?? [], "jr2.config.ts"));
+  // The hosts of the Held secrets (ADR-0059): `proxy` refuses an address at its load, so `jr2 up` refuses it here,
+  // before anything is built or applied.
+  try {
+    heldHostRefusal(config, claimedNamesOf(config, walk));
+  } catch (err) {
+    out.push((err as Error).message);
+  }
   for (const ws of walk.workspaces) {
     const id = assemblyWorkspaceId({ workflow: ws.workflow, route: ws.pod.route });
     const where = `workflow "${ws.workflow}"`;

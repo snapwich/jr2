@@ -40,6 +40,7 @@ import { fenceRefusal, fenceSeenOf } from "../src/fence-check.ts";
 import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
+type PodContainer = { name: string; image?: string };
 type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
 type McpPreflightVerdict = { kind: "listed"; tools: string[] } | { kind: "refused" | "warn" | "fault"; reason: string };
 const harnessLines = (await import(new URL("../../harness/src/preflight-line.ts", import.meta.url).href)) as {
@@ -105,7 +106,7 @@ class FakeCluster implements KubeAdmin {
    * (`foreign`) with the spec fields that `fields` names. */
   setAgentSandbox(
     version: string | "foreign",
-    fields = ["podTemplate", "service", "shutdownPolicy", "shutdownTime"],
+    fields = ["podTemplate", "service", "shutdownPolicy", "shutdownTime", "failedPodPolicy", "operatingMode"],
   ): void {
     const properties = Object.fromEntries(fields.map((f) => [f, {}]));
     this.set("", "customresourcedefinition", "sandboxes.agents.x-k8s.io", {
@@ -379,9 +380,16 @@ class FakeCluster implements KubeAdmin {
   /** Drift injection, per selector: the image that layer's pod carries when it must differ from
    * the applied one. Unset → an HONEST cluster, reporting a pod running whatever was last applied. */
   podImages: Record<string, string> = {};
-  /** Live Sandbox CRs, as `jr2 up`'s closing report reads them (ADR-0038: report, never re-image). */
-  sandboxes: Array<{ metadata: { name: string; namespace?: string }; spec?: { image?: string; network?: unknown } }> =
-    [];
+  /** Live Sandbox CRs of agent-sandbox, as `jr2 up`'s closing report reads them (ADR-0038: report, never re-image). */
+  sandboxes: Array<{
+    metadata: { name: string; namespace?: string; labels?: Record<string, string> };
+    spec?: { podTemplate?: { spec?: { containers?: PodContainer[]; initContainers?: PodContainer[] } } };
+  }> = [];
+  /** Live Custodian pods of pairs, as the same report reads them by `jr2.dev/role=custodian,jr2.dev/pair`. */
+  custodianPods: Array<{
+    metadata: { name: string; labels?: Record<string, string> };
+    spec?: { containers?: PodContainer[] };
+  }> = [];
   /** A text → listing Sandboxes throws it, as kubectl does when the CRD is absent or RBAC forbids the read. */
   sandboxListFails: string | undefined = undefined;
   /** The objects of jr2's Sandbox kind of before agent-sandbox, served while the store has its CRD. */
@@ -432,13 +440,6 @@ class FakeCluster implements KubeAdmin {
     }
     if (opts.kind.startsWith("sandboxes")) {
       if (this.sandboxListFails !== undefined) throw new Error(this.sandboxListFails);
-      // agent-sandbox's CR carries the Sandbox Image as the Harness container of its pod template.
-      if (opts.kind === "sandboxes.agents.x-k8s.io") {
-        return this.sandboxes.map(({ metadata, spec }) => ({
-          metadata,
-          spec: { podTemplate: { spec: { containers: [{ name: "harness", image: spec?.image }] } } },
-        })) as T[];
-      }
       return this.sandboxes as T[];
     }
     if (opts.selector?.startsWith("jr2.dev/provider-preflight")) {
@@ -455,6 +456,8 @@ class FakeCluster implements KubeAdmin {
     }
     if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
     if (opts.kind === "pod" && opts.selector === "jr2.dev/role=sandbox,jr2.dev/pair") return this.sandboxPods as T[];
+    if (opts.kind === "pod" && opts.selector === "jr2.dev/role=custodian,jr2.dev/pair")
+      return this.custodianPods as T[];
     if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
       const crd = this.objects.get("/customresourcedefinition/sandboxes.agents.x-k8s.io");
       return (crd ? [crd] : []) as T[];
@@ -1116,42 +1119,106 @@ test("the typecheck gate: a folder that does not compile converges nothing (ADR-
   assert.match(ok.err.join("\n"), /typecheck: tsc --noEmit/, "the layer narrates itself either way");
 });
 
-test("up refuses a cluster that drops pod-level resources, naming the version (ADR-0060)", async () => {
-  // A Workspace's whole Size is one pod-level ceiling (KEP-2837). A server whose PodLevelResources
-  // gate is off drops `spec.resources` at admission and says nothing: every Sandbox would run
-  // Burstable, a User Container with no split unbounded. A server-side dry-run of a pod that states
-  // them is the one read that shows it.
-  const root = await mkInstance(`export default { name: "myinst" };\n`);
+test("up refuses a Workspace whose User Container or Docker daemon has no split on a server that drops pod-level resources, naming each and both fixes (ADR-0060)", async () => {
+  // A container with no split of the Size has no limit of its own, and the Sandbox pod states the whole Size as
+  // pod-level resources (KEP-2837). A server whose PodLevelResources gate is off drops them at admission and says
+  // nothing: a server-side dry-run of a pod that states them is the one read that shows it.
+  const root = await withSized(
+    await mkInstance(`export default { name: "myinst" };\n`),
+    `{ limits: { memory: "2Gi", cpu: "1" } }`,
+    `"ghcr.io/acme/sshd:1"`,
+  );
   const off = mkWorld(root);
   off.kube.podResourcesDropped = true;
   assert.equal(await up(["--yes"], off.io), 1);
   const said = off.err.join("\n");
-  assert.match(said, /refusing: .*kind-test.*drops pod-level resources/);
-  assert.match(said, /v1\.35\.0/, "the version the server reported");
-  assert.match(said, /PodLevelResources/, "and the gate the owner turned off");
+  assert.ok(
+    said.includes(
+      "refusing: kind-test (Kubernetes v1.35.0) drops pod-level resources (the PodLevelResources feature gate is " +
+        "off), and these containers have no split of the Size, so only pod-level resources hold their Workspace's " +
+        'budget (ADR-0060): workflow "sized": the User Container. State a split for each (its ' +
+        "resources.limits.memory and resources.limits.cpu), or use a server that has the gate (on the API server " +
+        "and the kubelets; on by default from Kubernetes 1.34). The namespace was created; nothing else was applied.",
+    ),
+    said,
+  );
   assert.deepEqual(off.built, ["bundle"], "the Assembly was staged (ADR-0069); nothing was built");
-  // The refusal says that only the namespace was applied, and it is so: also for an Instance on the Fence with Docker
-  // access, whose admission policies are cluster-wide.
-  assert.match(said, /The namespace was created; nothing else was applied\./);
+  const probe = JSON.parse(off.kube.dryRuns[0]!);
+  assert.equal(probe.kind, "Pod");
+  assert.ok(probe.spec.resources?.limits?.memory, "the probe states pod-level limits");
+
+  // A split of memory alone still shares the budget in cpu, as the operator composes it.
+  const half = mkWorld(
+    await withSized(
+      await mkInstance(`export default { name: "myinst" };\n`),
+      `{ limits: { memory: "2Gi", cpu: "1" } }`,
+      `{ image: "ghcr.io/acme/sshd:1", resources: { limits: { memory: "256Mi" } } }`,
+      "child",
+    ),
+  );
+  half.kube.podResourcesDropped = true;
+  assert.equal(await up(["--yes"], half.io), 1);
+  assert.match(
+    half.err.join("\n"),
+    /\(ADR-0060\): workflow "sized" \(on the Machine composed as "review"\): the User Container\. State a split/,
+  );
+
+  // Docker access with no split: refused, and only the namespace was applied, although the admission policies of
+  // Docker access are cluster-wide.
   const docker = mkWorld(await withDocker(await mkInstance(`export default { name: "myinst" };\n`)));
   docker.kube.podResourcesDropped = true;
   assert.equal(await up(["--yes"], docker.io), 1);
+  assert.match(docker.err.join("\n"), /\(ADR-0060\): workflow "dockered": the Docker daemon\. State a split/);
   assert.deepEqual(
     docker.kube.applied.map((m) => (JSON.parse(m) as { kind: string }).kind),
     ["Namespace"],
     "the namespace alone",
   );
-  const probe = JSON.parse(off.kube.dryRuns[0]!);
-  assert.equal(probe.kind, "Pod");
-  assert.ok(probe.spec.resources?.limits?.memory, "the probe states pod-level limits");
 
   const on = mkWorld(root);
   assert.equal(await up(["--yes"], on.io), 0);
   assert.equal(on.kube.dryRuns.length, 1, "one dry-run per converge");
 });
 
+test("an Instance whose Sandboxes state no pod-level resources converges on a server that drops them, with no dry-run (ADR-0060)", async () => {
+  const fixtures: Array<[string, string]> = [
+    ["no Workspace", await mkInstance(`export default { name: "myinst" };\n`)],
+    ["a Sandbox of one container", await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`))],
+    [
+      "a split User Container",
+      await withSized(
+        await mkInstance(`export default { name: "myinst" };\n`),
+        `{ limits: { memory: "2Gi", cpu: "1" } }`,
+        `{ image: "ghcr.io/acme/sshd:1", resources: { limits: { memory: "256Mi", cpu: "250m" } } }`,
+      ),
+    ],
+    [
+      "a split Docker daemon",
+      await withDocker(
+        await mkInstance(`export default { name: "myinst" };\n`),
+        '{ enabled: true, resources: { limits: { memory: "1Gi", cpu: "500m" } } }',
+      ),
+    ],
+  ];
+  for (const [what, root] of fixtures) {
+    const w = mkWorld(root);
+    w.kube.podResourcesDropped = true;
+    assert.equal(await up(["--yes"], w.io), 0, `${what}: ${w.err.join("\n")}`);
+    assert.doesNotMatch(w.err.join("\n"), /pod-level resources/, what);
+    assert.deepEqual(
+      w.kube.dryRuns.filter((m) => m.includes("jr2-pod-resources-probe")),
+      [],
+      `${what}: no dry-run`,
+    );
+  }
+});
+
 test("a pod-level resources probe that cannot answer is said, and the converge goes on (ADR-0060)", async () => {
-  const root = await mkInstance(`export default { name: "myinst" };\n`);
+  const root = await withSized(
+    await mkInstance(`export default { name: "myinst" };\n`),
+    `{ limits: { memory: "2Gi", cpu: "1" } }`,
+    `"ghcr.io/acme/sshd:1"`,
+  );
   const w = mkWorld(root);
   w.kube.dryRunFails = true;
   assert.equal(await up(["--yes"], w.io), 0);
@@ -2836,16 +2903,50 @@ test("the TSDoc of operator.manage, the source of the config Reference, names th
   }
 });
 
-test("live workspaces on an older image are reported, and nothing re-images them", async () => {
+test("live workspaces on an older image are reported, from both pods of each pair, and nothing re-images them", async () => {
   const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const first = mkWorld(root);
+  assert.equal(await up(["--yes"], first.io), 0);
+  const refs = imagesOf(first);
+
+  // Two pairs from an older Assembly, as the operator composes them: the Sandbox CR's template (the guest agent's
+  // `jr2-install`, the Sandbox Image's `preflight` and `sandbox`) and the Custodian pod (`harness`, `proxy`,
+  // `effector`). Pair b's Custodian runs this converge's Harness, which is not reported.
+  const old = "jr2-sandbox-myinst-default:0ldc0ntent";
+  const sandbox = (pair: string, guest: string) => ({
+    metadata: { name: `ws-${pair}`, labels: { "jr2.dev/pair": pair } },
+    spec: {
+      podTemplate: {
+        spec: {
+          initContainers: [
+            { name: "jr2-install", image: guest },
+            { name: "preflight", image: old },
+          ],
+          containers: [{ name: "sandbox", image: old }],
+        },
+      },
+    },
+  });
+  const custodian = (pair: string, harness: string) => ({
+    metadata: { name: `custodian-${pair}`, labels: { "jr2.dev/pair": pair } },
+    spec: {
+      containers: [
+        { name: "harness", image: harness },
+        { name: "proxy", image: refs.proxy },
+        { name: "effector", image: refs.kit.effector },
+      ],
+    },
+  });
   const w = mkWorld(root);
-  w.kube.sandboxes = [
-    { metadata: { name: "ws-1" }, spec: { image: "jr2-sandbox-myinst-default:0ldc0ntent" } },
-    { metadata: { name: "ws-2" }, spec: { image: "jr2-sandbox-myinst-default:0ldc0ntent" } },
-  ];
+  w.kube.sandboxes = [sandbox("a", "jr2-guest:0ld"), sandbox("b", refs.kit.guest)];
+  w.kube.custodianPods = [custodian("a", "jr2-harness:0ld"), custodian("b", refs.harness)];
   assert.equal(await up(["--yes"], w.io), 0);
-  assert.match(w.err.join("\n"), /2 running workspace\(s\) keep `jr2-sandbox-myinst-default:0ldc0ntent`/);
-  assert.match(w.err.join("\n"), /delete those runs to re-image/);
+  const err = w.err.join("\n");
+  assert.match(err, /2 running workspace\(s\) keep `jr2-sandbox-myinst-default:0ldc0ntent`/);
+  assert.match(err, /1 running workspace\(s\) keep `jr2-guest:0ld`/);
+  assert.match(err, /1 running workspace\(s\) keep `jr2-harness:0ld`/);
+  assert.equal(err.match(/running workspace\(s\) keep/g)?.length, 3, `only the older images are reported:\n${err}`);
+  assert.match(err, /delete those runs to re-image/);
   assert.ok(!w.kube.deleted.some((d) => d.includes("ws-")), "a running Workspace is never touched (ADR-0021)");
 
   // A cluster with no agent-sandbox has no Sandbox, and jr2 up prints no line for it: jr2 installs agent-sandbox only
@@ -3588,6 +3689,45 @@ test("egress (ADR-0084): a keyless endpoint at an address converges with no entr
   assert.ok(plain.kube.applied.some(isInstanceList), "the Instance is applied");
 });
 
+test("a provider key bound to an address is refused before anything is applied: proxy binds a Held secret to a DNS name alone (ADR-0059)", async () => {
+  // `proxy` refuses an address as the host of a Held secret at its load, so a check pod or a Custodian that holds the
+  // key would crash at its start. `jr2 up` refuses the config first, with the Instance check.
+  for (const [baseUrl, host] of [
+    ["https://172.22.2.164:8000/v1", "172.22.2.164:8000"],
+    ["https://172.22.2.164/v1", "172.22.2.164"],
+    ["https://[fd00::5]:8000/v1", "[fd00::5]:8000"],
+    ["https://[fd00::5]/v1", "fd00::5"],
+  ] as const) {
+    const config =
+      `export default { name: "myinst", harness: { provider: { id: "vllm", api: "openai-completions", ` +
+      `baseUrl: "${baseUrl}", apiKey: "sk-provider-value" } } };\n`;
+    const w = mkWorld(await mkInstance(config, "myinst", VLLM_ADVISOR));
+    assert.equal(await up(["--yes"], w.io), 1, baseUrl);
+    const err = w.err.join("\n");
+    assert.ok(
+      err.includes(
+        `refusing: harness.provider.baseUrl: the Held secret JR2_PROVIDER_API_KEY would go to ${host}, which is an ` +
+          "address. The Custodian binds a Held secret to a DNS name only, and checks that name against the " +
+          "certificate of the host. Serve the endpoint at a DNS name that its certificate names, or remove " +
+          "harness.provider.apiKey: an endpoint with no key can be an address (ADR-0059)",
+      ),
+      err,
+    );
+    assert.doesNotMatch(err, /sk-provider-value/, "never a value");
+    assert.deepEqual(w.kube.applied, [], `${baseUrl}: nothing applied`);
+  }
+});
+
+test("a keyless endpoint at an address converges over https too: no key, no Held secret, nothing to bind (ADR-0059)", async () => {
+  const config =
+    `export default { name: "myinst", harness: { provider: { id: "vllm", api: "openai-completions", ` +
+    `baseUrl: "https://172.22.2.164:8000/v1" } } };\n`;
+  const w = mkWorld(await mkInstance(config, "myinst", VLLM_ADVISOR));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  assert.ok(w.kube.applied.some(isInstanceList), "the Instance is applied");
+  assert.doesNotMatch(w.err.join("\n"), /held secret JR2_PROVIDER_API_KEY/);
+});
+
 test("no caBundle → no jr2-ca ConfigMap, and one that an earlier converge applied is deleted", async () => {
   const root = await mkInstance(`export default { name: "myinst" };\n`);
   const w = mkWorld(root);
@@ -3797,6 +3937,22 @@ test("podFault: the hint follows the kubelet's reason, and names the check pod's
   const late = podFault(end({ phase: "timeout" }), pod);
   assert.match(late, /did not start in 300s .*no node fits it/);
   assert.doesNotMatch(late, /Sandbox|Instance Harness/);
+  // A container that crashes at its start: its own last line, not "could not read its log".
+  const crashed = podFault(
+    end({
+      stuck: "proxy: CrashLoopBackOff (last ended Error)",
+      crashed: {
+        container: "proxy",
+        line: 'jr2-proxy: secrets[0] (K): host "10.0.0.5:8000" is not an exact lowercase name',
+      },
+    }),
+    pod,
+  );
+  assert.equal(
+    crashed,
+    'the check pod ended stuck — its container proxy said: jr2-proxy: secrets[0] (K): host "10.0.0.5:8000" is not an ' +
+      "exact lowercase name",
+  );
 });
 
 test("tlsCauses: nothing for a fault that names no failed TLS handshake", () => {

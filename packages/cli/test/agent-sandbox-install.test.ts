@@ -83,7 +83,7 @@ const crdOf = (annotations: Record<string, string> | undefined, fields: string[]
     },
   } as Partial<KubeObject>,
 });
-const fields = ["podTemplate", "service", "shutdownPolicy", "shutdownTime"];
+const fields = ["podTemplate", "service", "shutdownPolicy", "shutdownTime", "failedPodPolicy", "operatingMode"];
 const controller = {
   "agent-sandbox-system/deployment/agent-sandbox-controller": { metadata: { name: "agent-sandbox-controller" } },
 };
@@ -103,7 +103,14 @@ test("the CRD says who owns agent-sandbox, and jr2's annotation says its version
 test("another owner's CRD that does not serve what jr2 writes is refused with the version that jr2 needs", async () => {
   await assert.rejects(
     planAgentSandbox(cluster(crdOf(undefined, ["podTemplate"])), { manifest: m }),
-    /another owner .* its v1beta1 spec has no field service, shutdownPolicy, shutdownTime.*agent-sandbox v\d+\.\d+\.\d+ or newer.*Nothing was applied/s,
+    /another owner .* its v1beta1 spec has no field service, shutdownPolicy, shutdownTime, failedPodPolicy, operatingMode.*agent-sandbox v\d+\.\d+\.\d+ or newer.*Nothing was applied/s,
+  );
+  // The operator writes `failedPodPolicy: Retain` and `operatingMode: Running` on each Sandbox, so a CRD without them
+  // is refused, also when it has each other field.
+  const four = ["podTemplate", "service", "shutdownPolicy", "shutdownTime"];
+  await assert.rejects(
+    planAgentSandbox(cluster(crdOf(undefined, four)), { manifest: m }),
+    /its v1beta1 spec has no field failedPodPolicy, operatingMode/,
   );
   const old = crdOf(undefined, fields, "v1alpha1")["/customresourcedefinition/sandboxes.agents.x-k8s.io"]!;
   assert.match(foreignCrdRefusal(old as never, "v1.0.12")!, /it does not serve agents\.x-k8s\.io\/v1beta1/);

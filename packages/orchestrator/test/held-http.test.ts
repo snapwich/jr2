@@ -1,6 +1,6 @@
 // The held answer over the wire (ADR-0013, ADR-0024): `POST /agents/:iid/events` answers an
 // outstanding pick at once with its delivery id; `GET /agents/:iid/deliveries/:id` long-polls the
-// answer; a pick while one is outstanding is refused 409. Scoped by the Sandbox token like the pick.
+// answer; a pick while one is outstanding is refused 409. Scoped by the control credential like the pick.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

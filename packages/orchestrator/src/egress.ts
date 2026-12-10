@@ -155,12 +155,11 @@ function item(
  * or `0x` and hex) is an address to a URL parser and to `inet_aton` (`127.1`, `0x7f.1`,
  * `0x7f000001`), and no top-level domain is a number, so it is refused as an address. */
 function refusedName(host: string): string | undefined {
-  const last = host.slice(host.lastIndexOf(".") + 1);
-  if (/^[0-9]+$/.test(last) || /^0x[0-9a-f]*$/i.test(last)) {
+  if (lastLabelIsNumber(host)) {
     return "is read as an address, because its last label is a number, and an address is never an entry";
   }
   if (!isDnsName(host)) return "is not a DNS name";
-  if (host === "localhost" || host.endsWith(".localhost")) return "is a loopback name";
+  if (isLoopbackName(host)) return "is a loopback name";
   if (ownName(host)) return `names ${JR2_NAME_DOMAIN}, the domain of jr2's own names`;
   return undefined;
 }
@@ -189,6 +188,26 @@ export function egressWarnings(items: readonly EgressItem[]): string[] {
 }
 
 // --- names ----------------------------------------------------------------------------------------
+
+/**
+ * Whether a host (lowercase, no trailing dot, no IPv6 brackets) is an address in any spelling (ADR-0084): an IPv4 or
+ * IPv6 address, a name whose last label is a number (decimal, or `0x` and hex), which a URL parser and `inet_aton`
+ * read as an address (`127.1`, `0x7f.1`, `2130706433`), or `localhost` and each name below it. It is the rule of
+ * `isAddressLike` in `effector/internal/proxy/rules.go`, which `proxy` applies at its load: `proxy` refuses such a
+ * host for a Held secret, and for an exact or a `*.` entry of the Egress list.
+ */
+export function isAddressLike(host: string): boolean {
+  return isIP(host) !== 0 || lastLabelIsNumber(host) || isLoopbackName(host);
+}
+
+function lastLabelIsNumber(host: string): boolean {
+  const last = host.slice(host.lastIndexOf(".") + 1);
+  return /^[0-9]+$/.test(last) || /^0x[0-9a-f]*$/i.test(last);
+}
+
+function isLoopbackName(host: string): boolean {
+  return host === "localhost" || host.endsWith(".localhost");
+}
 
 /** A DNS name: labels of at most 63 characters (RFC 1035), at most 253 in all. */
 function isDnsName(host: string): boolean {

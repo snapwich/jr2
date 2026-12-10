@@ -319,8 +319,10 @@ export type HarnessProvider = {
    * `JR2_PROVIDER_API_KEY`: `jr2 up` gives the value to the Custodian only, bound to the host of
    * `baseUrl`, and the Harness process holds only its secret Stand-in. Thus `baseUrl` must be
    * `https://` when you set it:
-   * `harness.provider.apiKey is set, and harness.provider.baseUrl is not https://`. Default: none,
-   * for an endpoint that needs no key. */
+   * `harness.provider.apiKey is set, and harness.provider.baseUrl is not https://`. Its host must be a
+   * DNS name that the certificate of the endpoint names, not an address:
+   * `harness.provider.baseUrl: the Held secret JR2_PROVIDER_API_KEY would go to <host>, which is an address`.
+   * An endpoint with no key can be an address. Default: none, for an endpoint that needs no key. */
   apiKey?: string;
   // Limits resolve per-model → provider-level → 0, and a CUSTOM provider id has no catalog entry —
   // unset limits resolve to 0, which leaves auto-compaction no context budget to reason about. The
@@ -348,8 +350,10 @@ export type CatalogReach = {
   // Replaces `model.baseUrl` for every model of this provider.
   /** The whole base URL that the provider's API adds its paths to: `https://litellm.corp.example`
    * for `anthropic`, which adds `/v1/messages`; `https://litellm.corp.example/v1` for `openai`. It
-   * must be `https://`: `harness.catalog.<id>.baseUrl must be an https:// URL`. It changes between
-   * deployments, so read it from `process.env` (`.env`). */
+   * must be `https://`: `harness.catalog.<id>.baseUrl must be an https:// URL`. Its host must be a DNS
+   * name, not an address, because the provider's key is bound to it:
+   * `harness.catalog.<id>.baseUrl: the Held secret <NAME> would go to <host>, which is an address`. It
+   * changes between deployments, so read it from `process.env` (`.env`). */
   baseUrl: string;
 };
 
@@ -405,8 +409,10 @@ export type SecretEntry = {
   };
   // A known model-key name is a key of `MODEL_KEYS` (model-keys.ts), which holds its default host.
   /** Where the value may go as a Held secret. Each entry is `host`, `host:port`, or an `https://`
-   * URL, of which only the host and port count. Write exact DNS names or IP addresses, with no
-   * wildcards. The port default is 443. A known model key, such as `ANTHROPIC_API_KEY`, may leave
+   * URL, of which only the host and port count. Write exact DNS names, with no wildcards and no
+   * address: the Custodian checks the certificate of the host against the name. The port default is
+   * 443. `jr2 up` refuses an address before it builds or applies anything:
+   * `secrets[<i>].hosts: the Held secret <NAME> would go to <host>, which is an address`. A known model key, such as `ANTHROPIC_API_KEY`, may leave
    * it out: it then goes to the one host that its provider calls. Any other Held secret must name
    * its hosts: `secrets[<i>].hosts is absent, and <NAME> has no single default host`. */
   hosts?: readonly string[];
@@ -442,7 +448,9 @@ export type SecretEntry = {
  * `mcp` list gets the tools that its `tools` allowlist names.
  *
  * A server with a `secret` needs an `https://` url, because the Custodian puts the value on TLS
- * only: `mcp.<name>.url must be an https:// URL`. A server with no secret can use `http://`. The
+ * only: `mcp.<name>.url must be an https:// URL`. Its host must be a DNS name, not an address:
+ * `mcp.<name>.url: the Held secret <NAME> would go to <host>, which is an address`. A server with no
+ * secret can use `http://` and an address. The
  * Harness sends `Authorization: Bearer <Stand-in>`, and the Custodian of each pod whose Agents name
  * the server puts the value in its place. A `secret` that the `secrets` list does not hold is
  * refused when the config loads: `<file> at mcp.<name>.secret: "<NAME>" is not an entry of secrets`.

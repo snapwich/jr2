@@ -5,7 +5,7 @@
 // Command objects whose Workspace no run holds, the converged ConfigMaps of Assemblies that nothing
 // holds, and the Repo cache's own `gc`, which keeps each Repo that a held Assembly binds and each one
 // that a Custodian asked for within `--repo-ttl` (default 7d). Then the image sweep, whose roots are
-// now smaller by what went.
+// now smaller by what went; in a dry run, by what would go, so that a dry run names the images that the real run takes.
 //
 // It never confirms. By construction it removes only what jr2 made (the `jr2.dev/kind` stamp is the
 // ownership gate of an image) and only what no live root names or holds, so there is nothing for a
@@ -41,8 +41,11 @@ export async function gc(args: string[], io: Io): Promise<number> {
 
   activity(io, `jr2 gc — on ${context}, what no live thing holds${dryRun ? " (dry run: nothing is removed)" : ""}`);
   let objectsOk: boolean;
+  // The converged ConfigMaps that the object sweep removed, or in a dry run would remove: the image sweep reads the
+  // roots without them, so that a dry run names the images that the real run after it takes.
+  let removed: string[] = [];
   try {
-    objectsOk = await sweepInstances({
+    ({ ok: objectsOk, converged: removed } = await sweepInstances({
       io,
       kube,
       workspaces: io.workspaces ?? kubectlWorkspaces,
@@ -51,14 +54,14 @@ export async function gc(args: string[], io: Io): Promise<number> {
       ctx,
       ttl,
       dryRun,
-    });
+    }));
   } catch (err) {
     // The Instances could not be listed: nothing of theirs was judged.
     activity(io, `error: the Instances could not be read (${err instanceof Error ? err.message : err})`);
     objectsOk = false;
   }
   try {
-    await sweepImages({ io, build: io.build ?? pnpmDockerBuild, kube, context, ctx, dryRun });
+    await sweepImages({ io, build: io.build ?? pnpmDockerBuild, kube, context, ctx, removed, dryRun });
   } catch (err) {
     // Fail closed and say so: a keep set assembled from a partial roots read is not a smaller one,
     // it is a wrong one, and acting on it would delete another instance's images. Unlike `up` and

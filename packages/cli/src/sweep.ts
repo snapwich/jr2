@@ -8,7 +8,7 @@
 //   1. the `jr2-images` ConfigMap of every jr2 instance (namespaces labeled `jr2.dev/instance`), and
 //      each converged ConfigMap `jr2-converged-<assembly>` there (ADR-0001, ADR-0069): what FUTURE
 //      pairs and Command pods of a held Assembly will be composed with;
-//   2. every Sandbox CR's `spec.image`, sidecar, init container and `image` volume in those
+//   2. every container, init container and `image` volume of each Sandbox CR's pod template in those
 //      namespaces — a parked Workspace must survive a pod restart, and `imagePullPolicy:
 //      IfNotPresent` cannot re-pull a local tag;
 //   3. every pod's container and `image` volume refs in those namespaces plus `jr2-system` — what is
@@ -63,7 +63,7 @@ type SandboxObject = NamespacedObject & {
   };
 };
 type ContainerSpec = { image?: string };
-/** Only an `image` volume names a ref: every Sandbox's `/opt/jr2` is one, of the harness image (ADR-0037). */
+/** Of the volume kinds, only an `image` volume names a ref. */
 type VolumeSpec = { image?: { reference?: string } };
 type PodObject = NamespacedObject & {
   spec?: {
@@ -76,14 +76,19 @@ type PodObject = NamespacedObject & {
 
 /**
  * Assemble the keep set from the cluster's three roots. Throws if any read fails — see the
- * fail-closed rule at the top of this module.
+ * fail-closed rule at the top of this module. `removed` is each converged ConfigMap, as
+ * `<namespace>/<name>`, that is not a root: one that `jr2 gc` removed, or, in a dry run, would remove.
  *
  * Terminating pods are deliberately NOT filtered out (the opposite of `up`'s `verifyRunningImage`,
  * which asks what the cluster runs NOW). A keep set is asked a different question: for a mid-roll
  * pod, "still holds this image" is the true and conservative answer, and the ref collects on the
  * next sweep once the pod is gone.
  */
-export async function readRoots(kube: KubeAdmin, ctx: { context?: string } = {}): Promise<Roots> {
+export async function readRoots(
+  kube: KubeAdmin,
+  ctx: { context?: string } = {},
+  removed: ReadonlySet<string> = new Set(),
+): Promise<Roots> {
   // A bare-key selector: every namespace that belongs to SOME instance, whichever they are.
   const namespaces = (await kube.listJson({ kind: "namespace", selector: LABEL_INSTANCE, ...ctx })).map(
     (n) => n.metadata.name,
@@ -110,15 +115,17 @@ export async function readRoots(kube: KubeAdmin, ctx: { context?: string } = {})
   });
   for (const cm of converged) {
     if (!instanceNs.has(cm.metadata.namespace ?? "") || !cm.metadata.name.startsWith(CONVERGED_PREFIX)) continue;
+    // One that `jr2 gc` removed, or in a dry run would remove: a dry run and the real run read the same roots.
+    if (removed.has(`${cm.metadata.namespace}/${cm.metadata.name}`)) continue;
     for (const ref of convergedRefs(cm)) keep.add(ref);
   }
 
   // 2. what each Sandbox CR's pod template names — the Sandbox Image AND each other container's
-  // ref. A Sandbox whose pod agent-sandbox has not made yet (it waits for a node or a quota) runs no
-  // pod, so the third root does not see it: a running Sandbox is deliberately never re-imaged, so
-  // an `up` that moved a pin leaves the template naming the OLD ref while the map names the new,
-  // and `IfNotPresent` cannot re-pull a local tag a sweep took. The same holds for the harness ref:
-  // it reaches the pod only as the `runtime` image volume (ADR-0037), never as a container's image.
+  // ref, the guest agent's `jr2-install` init container too. A Sandbox whose pod agent-sandbox has
+  // not made yet (it waits for a node or a quota) runs no pod, so the third root does not see it: a
+  // running Sandbox is deliberately never re-imaged, so an `up` that moved a pin leaves the template
+  // naming the OLD ref while the map names the new, and `IfNotPresent` cannot re-pull a local tag a
+  // sweep took.
   const sandboxes = await listSandboxes(kube, ctx);
   for (const sandbox of sandboxes) {
     if (!instanceNs.has(sandbox.metadata.namespace ?? "")) continue;
@@ -215,6 +222,12 @@ function convergedRefs(cm: ConfigMapObject): string[] {
         "so it takes nothing. `jr2 up` in that instance makes it again.",
     );
   }
+  return imagesIn(parsed);
+}
+
+/** Every string under a key `image` in a tree of converged facts (`Converged`): each ref that a pair, a
+ * Workspace's Sandbox Image, its User Container or a command image names. */
+export function imagesIn(tree: unknown): string[] {
   const refs: string[] = [];
   const walk = (v: unknown, depth: number): void => {
     if (depth > 8 || typeof v !== "object" || v === null) return;
@@ -223,7 +236,7 @@ function convergedRefs(cm: ConfigMapObject): string[] {
       else walk(child, depth + 1);
     }
   };
-  walk(parsed, 0);
+  walk(tree, 0);
   return refs;
 }
 
@@ -246,10 +259,12 @@ export async function sweepImages(opts: {
   ctx: { context?: string };
   extraKeep?: Iterable<string>;
   grace?: Iterable<string>;
+  /** The converged ConfigMaps, as `<namespace>/<name>`, that the object sweep removed or, dry, would remove. */
+  removed?: Iterable<string>;
   dryRun?: boolean;
 }): Promise<SweepResult> {
   const { io, build, kube, context, ctx, dryRun } = opts;
-  const roots = await readRoots(kube, ctx);
+  const roots = await readRoots(kube, ctx, new Set(opts.removed ?? []));
   const keep = new Set([...roots.keep, ...(opts.extraKeep ?? [])]);
   const cluster = kindCluster(context);
   const host = await sweepHost(build, { keep, dryRun });

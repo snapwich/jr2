@@ -94,12 +94,12 @@ test("the three hosts forms, and IP literals — IPv6 compressed and unbracketed
 test("the implicit JR2_PROVIDER_API_KEY: bound to the custom provider's own host and port", () => {
   const { manifest, values } = rules({
     harness: {
-      provider: { id: "vllm", api: "openai-completions", baseUrl: "https://10.0.0.5:8000/v1", apiKey: SECRET },
+      provider: { id: "vllm", api: "openai-completions", baseUrl: "https://llm.lan:8000/v1", apiKey: SECRET },
     },
   });
   assert.deepEqual(
     manifest.secrets.map((s) => [s.name, s.hosts.map((h) => `${h.host}:${h.port}`)]),
-    [["JR2_PROVIDER_API_KEY", ["10.0.0.5:8000"]]],
+    [["JR2_PROVIDER_API_KEY", ["llm.lan:8000"]]],
   );
   assert.deepEqual(values, { JR2_PROVIDER_API_KEY: SECRET });
   // No apiKey, nothing held — the keyless endpoint is still keyless.
