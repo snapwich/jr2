@@ -898,6 +898,9 @@ export function chartDigest(chart: ParsedChart): string {
   return createHash("sha256").update(canonicalJson(chart)).digest("hex");
 }
 
+/** The media type of a Chart's text, which the door schema states on each Chart field (`contentMediaType`). */
+export const CHART_MEDIA_TYPE = "application/toml";
+
 /** The hash of a Chart's text: {@link chartHash} of its parsed data. Throws {@link ChartRefusal}
  * when the text is not a TOML document of plain data, or is larger than the most that an Open body
  * may allow ({@link MAX_CHART_SIZE}): no text is parsed with no bound. */

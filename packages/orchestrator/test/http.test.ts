@@ -621,6 +621,21 @@ test("the one-shot door: a Chart field that is an object is 400, the door's own 
   assert.equal(host.list().length, before, "nothing started");
 });
 
+test("GET /workflows/:wrapper: each Chart field of the door states the TOML media type; a named Chart's door has none", async () => {
+  const { app } = await mkChartApp();
+  const doc = (await (await app.request("/workflows/charted")).json()) as {
+    input: { properties: Record<string, Record<string, unknown>> };
+  };
+  assert.equal(doc.input.properties.chart?.type, "string");
+  assert.equal(doc.input.properties.chart?.contentMediaType, "application/toml");
+  assert.equal(doc.input.properties.task?.contentMediaType, undefined, "a field that is no Chart field");
+  await app.request("/workflows/charted/charts/loop", chartPut(await reviewLoop()));
+  const named = (await (await app.request("/workflows/charted%2Floop")).json()) as {
+    input: { properties: Record<string, unknown> };
+  };
+  assert.equal("chart" in named.input.properties, false);
+});
+
 /** The review loop with each `agent.fault` route taken in place (ADR-0074: a route with no target
  * is still a route), so the run stays live on {@link NO_HARNESS}'s fault for a read of it. */
 const stayingOnFault = (chart: string): string => chart.replaceAll('"agent.fault" = "faulted"', '"agent.fault" = {}');
