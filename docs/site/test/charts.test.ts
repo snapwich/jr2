@@ -24,7 +24,7 @@ async function filesUnder(dir: string): Promise<string[]> {
 }
 
 const files = await filesUnder(EXAMPLES);
-const charts = files.filter((f) => f.endsWith(".chart.json"));
+const charts = files.filter((f) => f.endsWith(".chart.toml"));
 
 test("the examples have Chart files", () => {
   assert.ok(charts.length > 0);
@@ -36,7 +36,8 @@ for (const chart of charts) {
     const candidates = files.filter(
       (f) => f.endsWith(".ts") && (dirname(f) === folder || dirname(dirname(f)) === folder),
     );
-    const text = JSON.parse(await readFile(chart, "utf8")) as unknown;
+    // A Chart file is the Chart's TOML text: the door parses it, as `jr2 up` does.
+    const text = await readFile(chart, "utf8");
     let wrappers = 0;
     for (const file of candidates) {
       const { machine } = (await import(pathToFileURL(file).href)) as { machine?: AnyStateMachine };

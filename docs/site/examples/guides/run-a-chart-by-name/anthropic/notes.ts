@@ -9,8 +9,8 @@ const model = "anthropic/claude-haiku-5-5";
 // #endregion model
 
 // #region door
-// The run input. The field `chart` is a Chart, so this Machine takes a Chart in its run input,
-// and it can keep Charts under names.
+// The run input. The field `chart` is a Chart: its TOML text, as a string. So this Machine takes
+// a Chart in its run input, and it can keep Charts under names.
 const door = z.object({ topic: z.string(), chart: chartSchema });
 // #endregion door
 
