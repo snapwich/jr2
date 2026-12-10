@@ -259,9 +259,10 @@ When each tag is a content hash, each change makes a new image. Ten changes to a
 `jr2 up` removes the old images at the end of each converge that succeeds.
 
 An image is garbage when no live root in the cluster names it. The roots are the image map of each Instance on the
-cluster, the image of each Sandbox, and the images of the pods that run. jr2 removes only an image that it built and
-labeled. It removes the image from your computer and, on a kind cluster, from the nodes. It never removes an image that
-it did not build, such as a Pinned image. The output gives the size that it removed: `swept <count> image(s) (<size>)`.
+cluster, the image of each Sandbox, and the images of the pods that run. jr2 removes only an image that has its label,
+such as a Sandbox Image that `jr2 up` built or a Kit image. It removes the image from your computer and, on a kind
+cluster, from the nodes. It never removes an image that does not have its label, such as a Pinned image. The output
+gives the size that it removed: `swept <count> image(s) (<size>)`.
 
 `jr2 up` and [`jr2 down`](../reference/cli.md#down) remove the images. [`jr2 gc`](../reference/cli.md#gc) does the same
 work at a different time, for example when your disk is full. It also removes the Workspace objects past their shutdown

@@ -52,7 +52,7 @@ jr2 up
 
 ```text
 …
-sandbox image "default": building jr2-sandbox-my-instance-default:a6eff204f3dc-amd64
+sandbox image "default": building jr2-sandbox-my-instance-default:8e20773cf572-amd64
   no USER declared — the pod's uid-1000 fallback applies
   kind load → cluster "jr2"
 …

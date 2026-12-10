@@ -16,9 +16,10 @@ the end of each converge that succeeds. [`jr2 down`](../reference/cli.md#down) r
 namespace. [`jr2 gc`](../reference/cli.md#gc) does the same work when you ask for it, for example when your disk is
 full.
 
-jr2 removes only an image that it built and labeled, and only when no live root in the cluster names it. It removes the
-image from your computer. On a kind cluster, it also removes it from each node. It does not remove an image from a
-registry. [Converge](../concepts/converge.md#clean-up) explains the live roots.
+jr2 removes only an image that has its label, such as a Sandbox Image that `jr2 up` built or a Kit image, and only when
+no live root in the cluster names it. It removes the image from your computer. On a kind cluster, it also removes it
+from each node. It does not remove an image from a registry. [Converge](../concepts/converge.md#clean-up) explains the
+live roots.
 
 ## See what jr2 gc removes
 
@@ -31,17 +32,20 @@ commands:
 jr2 gc --dry-run
 ```
 
-<!-- output: not run -->
-
 ```text
 jr2 gc — on kind-jr2, what no live thing holds (dry run: nothing is removed)
-my-instance: would remove nothing
-would sweep 1 image(s) (336.5 MB)
-  jr2-sandbox-my-instance-default:6389bdf72d50-amd64
+my-instance: would remove 1 converged ConfigMap(s) of Assemblies that nothing holds
+  configmap jr2-converged-c8b02f5be286
+would sweep 2 image(s) (780.7 MB)
+  jr2-sandbox-my-instance-default:bcc0ec9eb975-amd64
+  ghcr.io/snapwich/jr2-orchestrator:0.9.1
+kept 2 tag(s) — their image id also carries a tag a live root names: ghcr.io/snapwich/jr2-operator:0.9.1, ghcr.io/snapwich/jr2-repo-cache:0.9.1
 ```
 
-Here, the image is an old [Sandbox Image](../reference/glossary.md#sandbox-image) that the last `jr2 up` kept on the
-kind node.
+Here, `jr2 gc` would remove the converged facts of an old [Assembly](../reference/glossary.md#assembly). Only these
+facts name the old [Sandbox Image](../reference/glossary.md#sandbox-image), so the dry run also gives that image. The
+other image is the image of the Orchestrator of the Kit version before an upgrade. The `kept` line gives each tag that
+jr2 keeps, because a different tag of the same image is in use.
 
 `jr2 gc` reads the cluster of the current kubectl context. It does not read an Instance folder, so you can run it from
 any folder. It reads each Instance on the cluster, so it has no `-n` option. To use a different cluster, add
@@ -55,9 +59,9 @@ jr2 gc
 
 ```text
 jr2 gc — on kind-jr2, what no live thing holds
-my-instance: removed 7 converged ConfigMap(s) of Assemblies that nothing holds
-swept 7 image(s) (1.8 GB)
-…
+my-instance: removed 1 converged ConfigMap(s) of Assemblies that nothing holds
+swept 2 image(s) (780.7 MB)
+kept 2 tag(s) — their image id also carries a tag a live root names: ghcr.io/snapwich/jr2-operator:0.9.1, ghcr.io/snapwich/jr2-repo-cache:0.9.1
 ```
 
 `jr2 gc` does not ask you to confirm. In the namespace of each Instance, it removes these objects:

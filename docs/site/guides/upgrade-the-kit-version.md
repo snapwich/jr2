@@ -125,13 +125,13 @@ jr2 version
 
 ```text
 …
-orchestrator:  <old version>  assembly 87cddbde1271  ghcr.io/snapwich/jr2-orchestrator:<old version>
-operator:      <old version>  ghcr.io/snapwich/jr2-operator:<old version>
+orchestrator:     <old version>  assembly 3e1e4b03d3ed  ghcr.io/snapwich/jr2-orchestrator:<old version>
+operator:         <old version>  ghcr.io/snapwich/jr2-operator:<old version>
 …
-skew:          deployed <old version> predates this kit <version> — `jr2 up` converges it
+skew:             deployed <old version> predates this kit <version> — `jr2 up` converges it
 ```
 
-`87cddbde1271` is the hash of the current [Assembly](../reference/glossary.md#assembly), and your hash is different. The
+`3e1e4b03d3ed` is the hash of the current [Assembly](../reference/glossary.md#assembly), and your hash is different. The
 `orchestrator` line also gives the image of the [Orchestrator](../reference/glossary.md#orchestrator) that runs in the
 cluster.
 
@@ -159,17 +159,17 @@ images: installed kit — the published v<version> Kit images orchestrator, oper
 operator: applying v<version> (ghcr.io/snapwich/jr2-operator:<version>) over v<old version>
 …
 orchestrator: applying (image ghcr.io/snapwich/jr2-orchestrator:<version>)
-converged: jr2-converged-8d50c04e4d68 (0 container Secret(s))
+converged: jr2-converged-3ed72cb25452 (2 container Secret(s))
 orchestrator: waiting for rollout
 orchestrator: verified — 1 pod(s) running ghcr.io/snapwich/jr2-orchestrator:<version>
 …
-assembly: publishing 8d50c04e4d68 (no current Assembly)
-assembly: 8d50c04e4d68 is current — workflows: <workflows>
+assembly: publishing 3ed72cb25452 (no current Assembly)
+assembly: 3ed72cb25452 is current — workflows: <workflows>
 …
 converged — `jr2 run <workflow>` when ready
 ```
 
-`<context>` is the kubectl context of the cluster. `8d50c04e4d68` is the hash of the Assembly for the new version, and
+`<context>` is the kubectl context of the cluster. `3ed72cb25452` is the hash of the Assembly for the new version, and
 your hash is different. The new Orchestrator does not load the Assembly of the old version, so the publish line says
 `no current Assembly`.
 
@@ -210,6 +210,19 @@ the [Sandbox](../reference/glossary.md#sandbox), with its [guest agent](../refer
 [Custodian](../reference/glossary.md#custodian), with its [Harness](../reference/glossary.md#harness). The operator
 makes them from the Assembly of the run. `jr2 up` does not replace the Sandbox pod, because the new pod would lose the
 commits that nobody pushed. A Workspace that starts after the converge uses the new version.
+
+After the publish of the Assembly, `jr2 up` gives one line for each Kit image of the old version that such a Workspace
+keeps. Here, one Workspace waits at its Gate:
+
+```text
+…
+1 running workspace(s) keep `ghcr.io/snapwich/jr2-guest:<old version>` — delete those runs to re-image them
+1 running workspace(s) keep `ghcr.io/snapwich/jr2-harness:<old version>` — delete those runs to re-image them
+1 running workspace(s) keep `ghcr.io/snapwich/jr2-proxy:<old version>` — delete those runs to re-image them
+1 running workspace(s) keep `ghcr.io/snapwich/jr2-effector:<old version>` — delete those runs to re-image them
+  new workspaces use the refs this converge resolved
+…
+```
 
 ## Rules
 

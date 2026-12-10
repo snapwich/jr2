@@ -423,14 +423,14 @@ platforms: linux/amd64 (from 1 schedulable node(s))
 images: installed kit — the published v<version> Kit images orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, pulled from ghcr.io/snapwich
 …
 sandbox nodes: jr2-control-plane
-sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:5e601a543032-amd64
+sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:bcc0ec9eb975-amd64
   no USER declared — the pod's uid-1000 fallback applies
   push → <registry>
 …
 agent-sandbox: v1.0.12 in place
 …
-assembly: publishing 8ce2e46eeabc (no current Assembly)
-assembly: 8ce2e46eeabc is current — workflows: hold, ping
+assembly: publishing 22e0fe23c04f (no current Assembly)
+assembly: 22e0fe23c04f is current — workflows: hold, ping
 …
 converged — `jr2 run <workflow>` when ready
 ```
@@ -440,7 +440,7 @@ In this output, the cluster runs Kubernetes v1.36.1 and has one node, `jr2-contr
 [agent-sandbox](#agent-sandbox) with its policy already. On a cluster that lacks agent-sandbox, the question also says
 what `jr2 up` will install, and lines that start with `agent-sandbox:` show the install. The Workflows are `ping` and
 `hold`, a Workflow with a Workspace. `<version>` is the [Kit version](../reference/glossary.md#kit-version) of the
-Instance. `5e601a543032` changes when the inputs of the image change. `8ce2e46eeabc` is the hash of the
+Instance. `bcc0ec9eb975` changes when the inputs of the image change. `22e0fe23c04f` is the hash of the
 [Assembly](../reference/glossary.md#assembly) of the Instance. Your version of Kubernetes, your nodes and your hashes
 are different.
 

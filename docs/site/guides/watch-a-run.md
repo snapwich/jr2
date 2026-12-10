@@ -307,12 +307,13 @@ The log of the Harness of a Sandbox's Custodian also tells the story of its run,
 `jr2 logs` does not print these lines:
 
 ```text
-jr2 harness serving on :8080
+…
+jr2 harness serving the Orchestrator on :8443 (mutual TLS, ADR-0058)
 [run] [status] running · body: cutting
 [run] [status] running · body: working
-[coder] [9501dd2f-95ba-479b-b384-307c736a8aad/body/coder] [prompt] In docs/intro/repo, run `node bin/greet.js`. Then finish, with what it printed.
+[coder] [3668c222-8921-4542-85ce-2f999b559c37/body/coder] [prompt] In docs/intro/repo, run `node bin/greet.js`. Then finish, with what it printed.
 …
-[coder] [9501dd2f-95ba-479b-b384-307c736a8aad/body/coder] [finish answer] Delivered "finish" to the workflow (delivery 1b61fa16-50b7-4202-b7ed-b46a6ead5930). The workflow consumed it and moved on: your turn is over.
+[coder] [3668c222-8921-4542-85ce-2f999b559c37/body/coder] [finish answer] Delivered "finish" to the workflow (delivery 9f2ef08d-e5f8-44bc-acee-7699551e9c2d). The workflow consumed it and moved on: your turn is over.
 [run] [status] running · body: review
 ```
 

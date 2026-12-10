@@ -217,7 +217,7 @@ jr2 run fix --input '{"prompt":"In docs/site/tutorial/greet, one test fails. Fix
 ```text
 …
 → context kind-jr2 / namespace my-instance
-run 790ad78a-db4e-4b09-a248-ab62da088cde (fix) — attached
+run acf5b873-fb73-4633-bff3-949b534c4ed3 (fix) — attached
   → active "placing"
   → active "provisioning"
   → active "attaching"
@@ -239,14 +239,15 @@ jr2 status <run id>
 
 [`jr2 status`](../reference/cli.md#status) prints the status of the run as one line of JSON. Its `gates` list holds the
 Gate of `review`. Its `gate` is `body.review`. Give that value to `--gate`. The `meta` of the Gate gives the coder's
-`summary`, the `branch` and the `worktree`. After the JSON, `jr2 status` prints one line for each Worktree that the run
-cut:
+`summary`, the `branch` and the `worktree`. After the JSON, `jr2 status` prints who started the run, then one line for
+each Worktree that the run cut:
 
 ```text
 …
 → context kind-jr2 / namespace my-instance
-{…,"gates":[{"gate":"body.review",…,"meta":{"summary":"Fixed the \"trims the name\" test failure in docs/site/tutorial/greet. The bug was that the `greet` function didn't trim whitespace from the name argument. Added `.trim()` to the name extraction so that `greet([\" ada \"])` correctly returns `\"hello, ada\"` instead of `\"hello,  ada \"`.","branch":"jr2/fix-a78c793e-607a-4b33-9784-ccf2cfb6f395","worktree":"/work/target/fix"}}]}
-worktree: /work/target/fix (target), branch jr2/fix-a78c793e-607a-4b33-9784-ccf2cfb6f395
+{…,"gates":[{"gate":"body.review",…,"meta":{"summary":"Fixed the failing \"trims the name\" test in docs/site/tutorial/greet: greet() now trims the found name, so `greet([\" ada \"])` outputs \"hello, ada\" instead of leaking whitespace. All 6 tests in `node --test` pass; change is one line in src/greet.js only, committed on branch jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637.","branch":"jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637","worktree":"/work/target/fix"}}]}
+started by: token/instance on behalf of kubernetes-admin
+worktree: /work/target/fix (target), branch jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637
 ```
 
 The `summary` is in the words of the model, so your summary is different.
@@ -262,7 +263,7 @@ jr2 send <run id> --gate body.review --event approve
 ```text
 …
 → context kind-jr2 / namespace my-instance
-delivered approve to gate "body.review" on 790ad78a-db4e-4b09-a248-ab62da088cde
+delivered approve to gate "body.review" on acf5b873-fb73-4633-bff3-949b534c4ed3
 ```
 
 The run goes to `pushing`, and the push Effect pushes the branch. Then the run ends, and jr2 removes the
@@ -273,7 +274,7 @@ status as one line of JSON:
 …
   → active "teardown"
   → done "done"
-{"runId":"790ad78a-db4e-4b09-a248-ab62da088cde","workflow":"fix",…,"output":{"outcome":"pushed","branch":"jr2/fix-a78c793e-607a-4b33-9784-ccf2cfb6f395","commit":"ee7f5d8084db32c3610efb5c9b889a710ef30f70"},"worktrees":[{"slot":"target","path":"/work/target/fix","branch":"jr2/fix-a78c793e-607a-4b33-9784-ccf2cfb6f395"}]}
+{"runId":"acf5b873-fb73-4633-bff3-949b534c4ed3","workflow":"fix",…,"output":{"outcome":"pushed","branch":"jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637","commit":"64c05d76e34c74a2db94361d6e518dd66e85170f"},"worktrees":[{"slot":"target","path":"/work/target/fix","branch":"jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637"}]}
 ```
 
 In that JSON, `context.output` and `output` are the output of `fix`. In this result, it is

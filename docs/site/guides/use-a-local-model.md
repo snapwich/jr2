@@ -187,18 +187,20 @@ endpoint whose certificate comes from a private CA needs `caBundle` also when it
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
-held secret JR2_PROVIDER_API_KEY → <address>:8000 (literal)
+held secret JR2_PROVIDER_API_KEY → <name>:8000 (literal)
 …
-provider: checking local/qwen3.6-35b-a3b, through the check pod's proxy, which holds JR2_PROVIDER_API_KEY for <address>:8000
+provider: checking local/qwen4-35b-a3b, through the check pod's proxy, which holds JR2_PROVIDER_API_KEY for <name>:8000
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
-provider: the check pod is not running yet — check: ContainerCreating
-provider: local/qwen3.6-35b-a3b reachable, and it completed a tool call
+provider: the check pod is not running yet — proxy: PodInitializing
+provider: the check pod is not running yet — check: PodInitializing
+provider: local/qwen4-35b-a3b reachable, and it completed a tool call
 …
 ```
+
+This output is from an endpoint that serves Qwen4-35B-A3B, so it shows `local/qwen4-35b-a3b`. Your output shows
+`local/qwen3.6-35b-a3b`.
 
 The Custodian holds the key, and the endpoint is now an [Intercepted host](../reference/glossary.md#intercepted-host).
 

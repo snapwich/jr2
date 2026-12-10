@@ -135,10 +135,15 @@ In this output, a run of the Workflow `rollout` from [Write a Workflow](write-a-
 started before the last `jr2 up`:
 
 ```text
+…
 → context kind-jr2 / namespace my-instance
-assembly: a44731886e21 (kit v<version>, current), 0 live runs hold it
-assembly: 3a3fa3c403f9 (kit v<version>), 1 live run holds it
-data plane: yes
+assembly: 4ec0c2259c0b (kit v<version>, current), 0 live runs hold it
+assembly: 3d0f74c1c219 (kit v<version>), 1 live run holds it
+isolation: a kernel of its own, on RuntimeClass kata-jr2 (ADR-0085)
+operator: ready, v<version>
+Instance Custodian: ready
+repo cache: 1 Repo
+  repo github.com/<you>/jr2 (https://github.com/<you>/jr2.git)  bound: known, not yet fetched
 ```
 
 The Orchestrator removes the old Assembly when the last run that holds it ends. After the Assembly lines, `jr2 status`
