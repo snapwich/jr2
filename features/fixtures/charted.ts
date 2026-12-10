@@ -1,6 +1,7 @@
 // An e2e fixture for ADR-0070: a Chart wrapper the stub-harness tier runs. Its door takes a Chart
-// one-shot (`chart` is `chartSchema`), so it can also hold named Charts: runtime Charts by
-// `PUT /workflows/charted/charts/<name>`, and Chart files at `workflows/charted/<name>.chart.json`.
+// one-shot (`chart` is `chartSchema`: the Chart's TOML text, a string), so it can also hold named
+// Charts: runtime Charts by `PUT /workflows/charted/charts/<name>`, and Chart files at
+// `workflows/charted/<name>.chart.toml`.
 //
 // The Open body `body` lends the Agent `coder` and the guard `underLimit`, and allows a Chart's own
 // Agents the stub's model with no Workspace or a written one. The ceilings are small, so a Chart

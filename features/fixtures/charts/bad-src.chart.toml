@@ -1,0 +1,9 @@
+# One state that invokes `linter`, which the wrapper does not lend: the door refuses it.
+
+initial = "lint"
+
+[states.lint.invoke]
+src = "linter"
+
+[states.lint.invoke.input]
+prompt = "Lint {{input.task}}"

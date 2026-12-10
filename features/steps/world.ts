@@ -943,13 +943,15 @@ export class E2EWorld {
   /**
    * One request to this scenario's orchestrator with the Instance token, the answer read as JSON
    * (an empty body reads as `null`). What the Chart steps put, delete and read with (ADR-0070): no
-   * verb puts or deletes a runtime Chart, so an MCP or curl is the client, and this plays it.
+   * verb puts or deletes a runtime Chart, so an MCP or curl is the client, and this plays it. A
+   * string body goes as it is, as `application/toml` (a Chart's text); any other body goes as JSON.
    */
   async api<T = unknown>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> {
     assert.ok(this.server, "the orchestrator is serving");
+    const type = body === undefined ? undefined : typeof body === "string" ? "application/toml" : "application/json";
     const res = await fetch(`${this.server.url.replace(/\/+$/, "")}${path}`, {
       method,
-      headers: { ...this.authHeaders(), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: { ...this.authHeaders(), ...(type ? { "content-type": type } : {}) },
       ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
     });
     const text = await res.text();
@@ -973,25 +975,25 @@ export class E2EWorld {
     throw new Error(`GET ${path} never answered`);
   }
 
-  /** A fixture Chart's text (`features/fixtures/charts/<name>.chart.json`, ADR-0070), as data. */
-  async chartText(name: string): Promise<Record<string, unknown>> {
-    const file = fileURLToPath(new URL(`../fixtures/charts/${name}.chart.json`, import.meta.url));
-    return JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+  /** A fixture Chart's text (`features/fixtures/charts/<name>.chart.toml`, ADR-0070): its TOML, as
+   * the file holds it. Each door takes this string. */
+  async chartText(name: string): Promise<string> {
+    return readFile(fileURLToPath(new URL(`../fixtures/charts/${name}.chart.toml`, import.meta.url)), "utf8");
   }
 
-  /** Put a fixture Chart in the instance as the Chart file `workflows/<wrapper>/<name>.chart.json`
+  /** Put a fixture Chart in the instance as the Chart file `workflows/<wrapper>/<name>.chart.toml`
    * (ADR-0070). It reaches the orchestrator with the next `publish()`, as `jr2 up` would take it. */
   async addChartFile(chart: string, wrapper: string, name: string): Promise<void> {
     await mkdir(join(this.dir, "workflows", wrapper), { recursive: true });
     await copyFile(
-      fileURLToPath(new URL(`../fixtures/charts/${chart}.chart.json`, import.meta.url)),
-      join(this.dir, "workflows", wrapper, `${name}.chart.json`),
+      fileURLToPath(new URL(`../fixtures/charts/${chart}.chart.toml`, import.meta.url)),
+      join(this.dir, "workflows", wrapper, `${name}.chart.toml`),
     );
   }
 
-  /** Remove the Chart file `workflows/<wrapper>/<name>.chart.json` from the instance. */
+  /** Remove the Chart file `workflows/<wrapper>/<name>.chart.toml` from the instance. */
   async removeChartFile(wrapper: string, name: string): Promise<void> {
-    await rm(join(this.dir, "workflows", wrapper, `${name}.chart.json`));
+    await rm(join(this.dir, "workflows", wrapper, `${name}.chart.toml`));
   }
 
   /** The terminal stdout line parsed as JSON (the one machine-readable result a verb prints). */

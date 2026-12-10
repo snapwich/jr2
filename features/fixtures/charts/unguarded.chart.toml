@@ -1,0 +1,9 @@
+# Two states that go to each other at once, with no guard on the way: the door refuses the cycle.
+
+initial = "ping"
+
+[states.ping]
+always = "pong"
+
+[states.pong]
+always = "ping"

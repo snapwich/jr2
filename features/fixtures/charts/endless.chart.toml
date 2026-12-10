@@ -1,0 +1,22 @@
+# Two states that time out into each other, each a Turn of the coder: the run goes until the
+# Open body's Turns ceiling stops it.
+
+initial = "draft"
+
+[states.draft.invoke]
+src = "coder"
+
+[states.draft.invoke.input]
+prompt = "Draft {{input.task}}"
+
+[states.draft.after]
+50 = "review"
+
+[states.review.invoke]
+src = "coder"
+
+[states.review.invoke.input]
+prompt = "Review {{input.task}}"
+
+[states.review.after]
+50 = "draft"
