@@ -109,12 +109,15 @@ the Gate's `meta` and the refusal and can tell why, which is precisely what an A
 
 ## Why the text comes after the prompt, and why refusal is not optional
 
-Measured on the home-lab vLLM model (Qwen3.6-35B-A3B, 10 trials per cell, a prompt arguing for a pick the Turn did not
-allow): with the whole Menu as tools and no statement, 0/10 first picks were allowed; with the Allowed picks stated
-**ahead** of the prompt, 0/10 (thinking off) and 5/10 (on), whatever the wording; stated **after** it, 10/10 both. On a
-weaker pull the statement alone sufficed. After one refusal naming the Allowed picks, 57 of 58 wrong picks recovered on
-the next call. So the statement carries the everyday case, and the refusal is the net under it. Narrowing the tools
-block was not perfect either: once the model invented a tool it had never been given.
+Measured on the home-lab vLLM, 10 trials per cell, a prompt arguing for a pick the Turn did not allow. On
+Qwen3.6-35B-A3B: with the whole Menu as tools and no statement, 0/10 first picks were allowed; with the Allowed picks
+stated **ahead** of the prompt, 0/10 (thinking off) and 5/10 (on), whatever the wording; stated **after** it, 10/10
+both. On Qwen4-35B-A3B, the instrument now
+([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)), on 2026-12-09: stated
+ahead of the prompt, 0/10 in each cell; stated after it, 10/10 in each. On a weaker pull the statement alone sufficed.
+After one refusal naming the Allowed picks, 57 of 58 wrong picks recovered on the next call. So the statement carries
+the everyday case, and the refusal is the net under it. Narrowing the tools block was not perfect either: once the model
+invented a tool it had never been given.
 
 ## Considered options
 

@@ -212,17 +212,17 @@ one, has a Workspace whose processes are gone, with no way to know why.
     actor reads a stream while it waits on the Submission. It stops when the Agent's state exits, before its abort
     reaches the Harness. So a stream does not always reach a reader: a kill in that window is on a stream that no one
     reads. A stopped actor raises nothing from its stream.
-  - **In the pod's list.** The Harness keeps every kill, with `told`: the conversations whose `bash` call returned the
-    kill's verdict to the model. A conversation goes into it when the answer returns, not when the guard fires: a call
-    cut short (the container's end, a restart) told no one. A model that writes text, or waits, is not told. The Harness
-    keeps the list in a file beside its conversations and answers it on `GET /memory-kills`. A kill while no Submission
-    runs is on this path alone: for example, a dev server killed while the workflow waits at a Gate. Before each
-    admission into a Workspace, the Agent actor reads the list. The actor sets the read's limit of 5 seconds, and it is
-    the only limit. A read that never left the Orchestrator, or a draining Harness's 503, is sent again in that time. A
-    read that fails or times out is none, and the next admission reads again: the list keeps the kill. The Orchestrator
-    logs one line when the reads from a Harness start to fail. It logs no line when a read works again, and it logs the
-    failure again only when a read fails after a read that worked. The file is beside the Harness's conversations, in
-    the Custodian, where no Workspace code runs
+  - **In the pod's list.** The Harness keeps each kill that it takes (ADR-0061 bounds them), with `told`: the
+    conversations whose `bash` call returned the kill's verdict to the model. A conversation goes into it when the
+    answer returns, not when the guard fires: a call cut short (the container's end, a restart) told no one. A model
+    that writes text, or waits, is not told. The Harness keeps the list in a file beside its conversations and answers
+    it on `GET /memory-kills`. A kill while no Submission runs is on this path alone: for example, a dev server killed
+    while the workflow waits at a Gate. Before each admission into a Workspace, the Agent actor reads the list. The
+    actor sets the read's limit of 5 seconds, and it is the only limit. A read that never left the Orchestrator, or a
+    draining Harness's 503, is sent again in that time. A read that fails or times out is none, and the next admission
+    reads again: the list keeps the kill. The Orchestrator logs one line when the reads from a Harness start to fail. It
+    logs no line when a read works again, and it logs the failure again only when a read fails after a read that worked.
+    The file is beside the Harness's conversations, in the Custodian, where no Workspace code runs
     ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). The bounds stay as a
     second layer: a `peak` or a `limit` that is not a size in the guard's form, or is long, is left out and logged, on
     the Harness's read of the file and on the Orchestrator's read of the list and of a stream. The kill is kept, so a

@@ -393,6 +393,6 @@ publishing: { invoke: { src: "publish", input: ({ context }) => ({ worktree: mer
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)).
 - This change alters the Frame, the Chart briefing and the door's refusal text. The full `@model` run read 18 of 19
   scenarios. `chart-refusal/off` read 6 of 10, below its floor of 7, and each miss failed at the Menu's validation,
-  before the door, on the JSON-string Chart that ADR-0070 records. Run alone, two runs on each side at one time, `main`
-  read 8 and 8 of 10, and this change read 9 and 7 of 10. So this change does not lower the cell. The floor stays, and a
-  full run can miss it.
+  before the door, on a Chart sent as a string of JSON text: a Chart was a JSON object then (ADR-0070, Considered
+  options). Run alone, two runs on each side at one time, `main` read 8 and 8 of 10, and this change read 9 and 7 of 10.
+  So this change does not lower the cell.
