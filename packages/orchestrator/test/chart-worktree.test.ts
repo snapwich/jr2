@@ -7,7 +7,8 @@ import { defineEvent } from "@jr2/agent-protocol";
 import { z } from "zod";
 import { agentActorWith } from "../src/actor.ts";
 import type { AgentDefinition } from "../src/agent.ts";
-import { CHART_BRIEFING, chartSchema, ChartRefusal, type ChartText } from "../src/chart.ts";
+import { CHART_BRIEFING, chartSchema, ChartRefusal, type ParsedChart } from "../src/chart.ts";
+import { toml } from "./_toml.ts";
 import { admitUnder, chartWrapperOf } from "../src/charts.ts";
 import { commandWith } from "../src/effect.ts";
 import { isFailure } from "../src/fail.ts";
@@ -105,7 +106,7 @@ const EMPTY = { type: "object", properties: {}, additionalProperties: false } as
 const onDone = [{ guard: "jr2.ready", target: "working" }, { target: "blocked" }];
 
 /** The planner's Chart: a literal Worktree, no flat input key. Cut, route on `jr2.ready`, work, push. */
-const PLAN: ChartText = {
+const PLAN: ParsedChart = {
   events: { committed: { input: { ...EMPTY } } },
   initial: "cutting",
   states: {
@@ -120,14 +121,14 @@ const PLAN: ChartText = {
     blocked: { invoke: { src: "fail", input: { reason: "the Worktree was not cut" } } },
   },
   output: { ok: "yes" },
-} as unknown as ChartText;
+} as unknown as ParsedChart;
 
 test("the Chart cuts a literal path, the Turn is framed in it, and the Chart ends", async () => {
   const { coderPort, harness, def } = rig();
   const host = new RunHost({ store: await mkStore() });
   hosts.push(host);
   host.register(def());
-  const { runId } = await host.start("charted", { endpoint: "http://h.invalid", chart: PLAN });
+  const { runId } = await host.start("charted", { endpoint: "http://h.invalid", chart: toml(PLAN) });
   await waitFor(() => harness.starts.length === 1);
   const req = JSON.parse(harness.starts[0]!.req.argv.at(-1)!) as Record<string, unknown>;
   assert.equal(req.expect, "new", "the Machine's `expect`: no Chart states it");
@@ -147,7 +148,7 @@ test("`refused` routes on `jr2.ready`: no Turn starts, and the Chart's fail ends
   const host = new RunHost({ store: await mkStore() });
   hosts.push(host);
   host.register(def());
-  const { runId } = await host.start("charted", { endpoint: "http://h.invalid", chart: PLAN });
+  const { runId } = await host.start("charted", { endpoint: "http://h.invalid", chart: toml(PLAN) });
   await waitFor(() => harness.starts.length === 1);
   harness.settle({
     outcome: "exited",
@@ -165,7 +166,7 @@ async function door(chart: unknown, def = rig().def()): Promise<string> {
   hosts.push(host);
   host.register(def);
   try {
-    await host.start("charted", { endpoint: "http://h.invalid", chart: chart as ChartText });
+    await host.start("charted", { endpoint: "http://h.invalid", chart: toml(chart) });
     return "admitted";
   } catch (err) {
     assert.ok(err instanceof ChartRefusal, String(err));
@@ -173,8 +174,8 @@ async function door(chart: unknown, def = rig().def()): Promise<string> {
   }
 }
 
-const withCut = (invoke: unknown): ChartText =>
-  ({ ...PLAN, states: { ...PLAN.states, cutting: { invoke } } }) as unknown as ChartText;
+const withCut = (invoke: unknown): ParsedChart =>
+  ({ ...PLAN, states: { ...PLAN.states, cutting: { invoke } } }) as unknown as ParsedChart;
 const one = (invoke: unknown) => ({
   initial: "s",
   states: { s: { invoke: { ...(invoke as object), onDone: "done" } }, done: { type: "final" } },
@@ -251,7 +252,7 @@ test("a Chart's Handoff reference that resolves to the wrong shape is that invok
   const host = new RunHost({ store: await mkStore() });
   hosts.push(host);
   host.register(r.def());
-  const { runId } = await host.start("charted", { endpoint: "http://h.invalid", chart: chart as unknown as ChartText });
+  const { runId } = await host.start("charted", { endpoint: "http://h.invalid", chart: toml(chart) });
   await waitFor(() => host.status(runId) === undefined);
   const { result } = (await host.read(runId))?.context as { result: { output: { why: string } } };
   assert.match(result.output.why, /the lent Effect "cut": its input resolved to .*; it takes .*, handoff a Handoff/);
@@ -458,8 +459,8 @@ test("a door that sees the Workspace's Repo Slots: the keys are required, and a 
   assert.equal(await door(turn("/work/app", "none"), def), "admitted", "this minted Agent reads no /work");
   assert.match(await door(turn("/work/app", "write"), def), /is a Repo Slot's folder/, "a minted Agent that reads it");
   const wrapper = chartWrapperOf(machine)!;
-  assert.throws(() => admitUnder(wrapper, turn("/work/app")), /Repo Slot's folder/, "a named Chart's door");
-  assert.ok(admitUnder(wrapper, turn("/work/app/x")), "a named Chart's twin");
+  assert.throws(() => admitUnder(wrapper, toml(turn("/work/app"))), /Repo Slot's folder/, "a named Chart's door");
+  assert.ok(admitUnder(wrapper, toml(turn("/work/app/x"))), "a named Chart's twin");
 });
 
 const runChart = defineEvent({
@@ -572,7 +573,7 @@ async function pick(chart: unknown, coderAccess?: "none") {
   host.register(def);
   const { runId } = await host.start("planned");
   await waitFor(() => plannerPort.admits.length === 1);
-  const sent = host.sendToAgent(plannerPort.admits[0]!.instanceId, { type: "run_chart", chart });
+  const sent = host.sendToAgent(plannerPort.admits[0]!.instanceId, { type: "run_chart", chart: toml(chart) });
   return { host, runId, coderPort, sent };
 }
 
@@ -687,7 +688,7 @@ test("a door field's Chart: `{{input.app}}` is a slot's folder at the Turn's sta
   const host = new RunHost({ store: await mkStore(), sandbox: new OneSlotSandbox() });
   hosts.push(host);
   host.register({ name: "fielded", machine, provide: () => ({}) });
-  const { runId } = await host.start("fielded", { chart: turnIn("{{input.app}}") as unknown as ChartText });
+  const { runId } = await host.start("fielded", { chart: toml(turnIn("{{input.app}}")) });
   await waitFor(() => host.status(runId) === undefined);
   const final = await host.read(runId);
   assert.equal(coderPort.admits.length, 0);
