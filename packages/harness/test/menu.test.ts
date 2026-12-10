@@ -108,15 +108,15 @@ test("the surface becomes the Menu: the bare name, sanitized, the event's schema
 test("the Orchestrator's mark on a Chart pick rides the item, for the Turn part alone (ADR-0070)", async () => {
   const chartPick = {
     name: "run_chart",
-    input: { type: "object", properties: { chart: { type: "object" } } },
+    input: { type: "object", properties: { chart: { type: "string" } } },
     semantics: "ack",
-    briefing: "A Chart is a workflow written as data.",
+    briefing: "A Chart is a workflow written in TOML.",
   };
   const { fetch } = fakeFetch(() => Response.json({ ...SURFACE, menu: [...(SURFACE.menu ?? []), chartPick] }));
   const menu = await menuOf(opts(fetch), "run-1/reviewer");
   assert.equal(menu[0]!.briefing, undefined);
-  assert.equal(menu[2]!.briefing, "A Chart is a workflow written as data.");
-  assert.deepEqual([...briefingsOf(menu)], [["run_chart", "A Chart is a workflow written as data."]]);
+  assert.equal(menu[2]!.briefing, "A Chart is a workflow written in TOML.");
+  assert.deepEqual([...briefingsOf(menu)], [["run_chart", "A Chart is a workflow written in TOML."]]);
 });
 
 test("a pick is one delivery, and the receipt comes back as prose", async () => {

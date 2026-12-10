@@ -413,11 +413,11 @@ function referenceIssues(value: unknown, ctx: z.RefinementCtx, path: PropertyKey
   }
 }
 
-/** The deepest a Chart's JSON may nest (objects and lists): zod and the canonical form recurse. */
+/** The deepest a Chart's data may nest (tables, objects and lists): zod and the canonical form recurse. */
 const MAX_JSON_DEPTH = 64;
 
 /**
- * The faults of a Chart's raw JSON that zod cannot report: nesting deeper than
+ * The faults of a Chart's parsed data that zod cannot report: nesting deeper than
  * {@link MAX_JSON_DEPTH} (zod's walk would overflow the stack) and a key that reaches the
  * prototype (`__proto__`, which zod drops with no message, `constructor` and `prototype`). One
  * walk with an explicit stack, so no text can overflow it; at most a few lines.
