@@ -90,5 +90,9 @@
   "allowed-after-route/off": {
     "passed": 10,
     "trials": 10
+  },
+  "chart-refusal/off": {
+    "passed": 9,
+    "trials": 10
   }
 }

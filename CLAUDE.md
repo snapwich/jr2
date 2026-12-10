@@ -151,20 +151,20 @@ has Kata), the mode and step-boundary claims (`mode-follow`, `mode-refusal`, `mo
 held-answer claims (`chain-answer`, `cut-pick`), the command-Effect claims (`answered`, `allowed-after-route`,
 `unknown-outcome`), the push claim (`continue-after-signed-push`: the push after a signed push publishes), and the Chart
 claim (`chart-refusal`: after the door refuses a planner's Chart, its next Chart admits; its floor of 7 of 10 was set
-ahead of a measured run, and its measured rate is about 0.69, so a run below the floor is expected about two times in
-five and is not by itself a regression, ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message
-in an open Turn is followed; `peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP
-claim (`mcp-then-pick`: an Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are
-THE RUN — `ticket`: planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the
-named commit, tree clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier
-is about 27 minutes on the home lab (one run, 2026-10-25; about 70 one scenario at a time), about 32 there with each
-Sandbox on Kata (one run, 2026-11-29), and about 11 on Haiku 5.5. The scenarios run the profile's `workers` at once (the
-recipe passes it as `--parallel`), in file order, so `model.feature` lists its longest Rules first; `chart-refusal` is
-the longest, about 21 minutes. Each claim keeps the profile's `parallel` trials in flight, so `workers` × `parallel`
-runs are in flight. That product must stay within what the endpoint serves (the home-lab vLLM serves 16 streams) and
-what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its
-Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters share). One checkout runs one
-suite at a time: a second suite fails at once, whatever its profile, and two suites at once need two worktrees.
+ahead of a measured run; with the Chart as TOML text, one run read 9 of 10, and one run does not give its rate,
+ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message in an open Turn is followed;
+`peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP claim (`mcp-then-pick`: an
+Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are THE RUN — `ticket`:
+planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the named commit, tree
+clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier is about 28 minutes
+on the home lab, with each Sandbox on Kata (one run, 2026-12-10; about 70 one scenario at a time, 2026-10-25), and about
+11 on Haiku 5.5. The scenarios run the profile's `workers` at once (the recipe passes it as `--parallel`), in file
+order, so `model.feature` lists its long Rules first. Each claim keeps the profile's `parallel` trials in flight, so
+`workers` × `parallel` runs are in flight. That product must stay within what the endpoint serves (the home-lab vLLM
+serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6 GiB per
+Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters
+share). One checkout runs one suite at a time: a second suite fails at once, whatever its profile, and two suites at
+once need two worktrees.
 
 **Reading the result.** Every cell is written to `features/.tmp/model-scorecard.json`, keyed by model id, and printed as
 `scorecard: <model> <cell>: k/N`, with `(u unfinished)` when a trial's run did not finish. A trial passes only when its
@@ -176,9 +176,7 @@ tokens and the cost its trials spent, off their Settlements, and prints
 thresholds, two meanings:
 
 - **A floor** is in the scenario (`at least 9 trials`). Below it the scenario FAILS: a defect in what jr2 shows the
-  model, or in the step (except `chart-refusal`, above: one run below its floor is not by itself a defect, and so one
-  run cannot tell its known regression from noise; a pattern over runs or cells can). Read the failure list — each trial
-  prints its run id and what it observed — and the pod log
+  model, or in the step. Read the failure list — each trial prints its run id and what it observed — and the pod log
   (`kubectl -n <ns> logs statefulset/jr2-instance-custodian -c harness`) before touching a prompt or a floor. Do not
   raise a floor to pass; do not re-run until it passes.
 - **A baseline** is committed in `features/model-baselines/<id>--<model>.json`. Below it while above the floor, the cell
@@ -186,8 +184,8 @@ thresholds, two meanings:
   across cells is a regression.
 
 Update a baseline by copying the cells from a run you have read, in the same change that explains them. The instrument
-is a model shown to catch the known regressions (today the home-lab vLLM, Qwen3.6-35B-A3B with FP8 weights); another
-model gets its own baseline file and must clear the same floors. It cannot lower them. Haiku 5.5 caught neither known
+is a model shown to catch the known regressions (today the home-lab vLLM, Qwen4-35B-A3B with FP8 weights); another model
+gets its own baseline file and must clear the same floors. It cannot lower them. Haiku 5.5 caught neither known
 regression (ADR-0066), so a Haiku run checks the tier's machinery, not a change to what the model reads.
 
 **Adding a claim.** It qualifies when an ADR states what a correct Agent does differently for it AND a step can observe
