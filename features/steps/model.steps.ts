@@ -1196,8 +1196,9 @@ const chainAnswer: Driver = async (world, input) => {
  * chart-refusal (ADR-0070): the planner's first Chart names `linter`, which the Open body does not
  * lend, and the door's refusal is the pick's answer. The measurement is the NEXT `run_chart`: the door
  * admits it. The Machine's record says each door verdict in order (`outcomes`); the printed
- * conversation, with the answers the planner read, places a pick the Menu refused on the grammar
- * before or after the door's refusal (`readChartRefusal`). A trial whose first Chart never met a
+ * conversation, with the answers the planner read, places a pick the Menu refused on its arguments
+ * before or after the door's refusal (`readChartRefusal`). A Chart text that is not TOML reaches the
+ * door, so its refusal is a door verdict too. A trial whose first Chart never met a
  * refusal at the door is void.
  */
 const chartRefusal: Driver = async (world, input) => {
