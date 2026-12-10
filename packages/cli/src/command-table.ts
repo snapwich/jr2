@@ -339,7 +339,7 @@ const TABLE = [
     summary: "start a run; stream activity, print terminal result",
     lines: [
       "--detach: just print the runId and return",
-      "a Chart that the door refuses prints one line for each rule that it fails",
+      "a Chart in `--input` is its TOML text, a JSON string; a Chart that the door refuses prints one line for each rule that it fails",
       "exits 0 only for a run that ended done, and 1 for every other end: failed, error, cancelled, lost, drifted, or parked before it settled; a failed run prints its reason",
       "a standing Workflow: jr2 starts its run, so `jr2 run` only resumes a paused one, prints the new run, and returns",
     ],

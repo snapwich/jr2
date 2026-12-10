@@ -56,7 +56,7 @@ test("a refused Chart prints the door's report line by line and exits 1", async 
   const report = ['states.draft.invoke.src: "linter" is not a lent actor; lent: coder', "states: no final state"];
   const fetch: Io["fetch"] = async () => Response.json({ error: "refused", report }, { status: 422 });
   const { io, out, err } = mkIo(fetch);
-  assert.equal(await main(["run", "charted", "--input", '{"chart":{}}'], io), 1);
+  assert.equal(await main(["run", "charted", "--input", '{"chart":"initial = \\"a\\""}'], io), 1);
   assert.equal(out(), "", "nothing on stdout to be read as a result");
   assert.ok(err().includes(refusalActivity("charted", report)));
   assert.match(err(), /^ {2}states\.draft\.invoke\.src: "linter" is not a lent actor; lent: coder$/m);
