@@ -361,7 +361,7 @@ recover, finish — are exercised only one scripted tool call at a time.
 - The kernel-kill claim of [ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md) —
   `kernel-noticed` — needs the VM case
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A correct Agent that
-  reads "the kernel killed one process ... jr2 cannot say which process it was" does not assume that a process it
+  reads "the kernel killed one process ... It is not known which process it was" does not assume that a process it
   started still runs. The workflow is `noticed`'s, with the same prompts; only the step's kill differs. At the `kill`
   Gate the step execs a spike that holds about half of its memory in page tables, which the guard does not read, until
   the server stops answering. The kernel kills a process of the Agent first (`oom_score_adj` 1000, ADR-0061 layer 3), so

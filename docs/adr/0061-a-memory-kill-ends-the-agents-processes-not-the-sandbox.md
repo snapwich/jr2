@@ -51,12 +51,13 @@ Layers, each a backstop for the one before:
 5. **The kernel's group kill is the last backstop, and it is a notice, not a fault.** Where the kernel ends the whole
    container, the guest agent ends with it, the kubelet starts the container again, and the new guest agent dials its
    Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The Harness sees that the guest agent
-   started again. It fails each call that ran with a text that says that the Sandbox's container restarted: each process
-   there ended, each file outside `/work` and the Sandbox's other volumes is as the image has it, and a package that the
-   Agent installed is gone. The Turn goes on. The Orchestrator reads the container's last end from the status of the
-   Workspace object ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A last end `OOMKilled` that no notice
-   told yet is a notice with the same text and its cause, to the open Turn at its next step boundary and to the next
-   Agent in that Workspace (ADR-0062), never through the Frame
+   started again. It fails each call that ran with a text that says that the machine restarted
+   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): each process there ended, each file outside
+   `/work` and the other mounted volumes is as it was at the first start, and a package that the Agent installed is
+   gone. The Turn goes on. The Orchestrator reads the container's last end from the status of the Workspace object
+   ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A last end `OOMKilled` that no notice told yet is a
+   notice with the same text and its cause, to the open Turn at its next step boundary and to the next Agent in that
+   Workspace (ADR-0062), never through the Frame
    ([ADR-0057](0057-a-turn-is-its-frame-its-dials-and-whether-it-continues.md)). A kernel kill while no Submission runs
    is told the same way, before the next admission into the Workspace.
 

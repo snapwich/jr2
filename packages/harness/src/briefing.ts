@@ -136,7 +136,7 @@ export const MCP_TOOLS_LINE =
 
 function composeStanding(facts: SeatFacts, workspace: Workspace, mcp: boolean): string {
   const lines = [
-    "jr2 runs the workflow you are part of. These are facts about your seat, not your task.",
+    "You are part of a workflow. These are facts about your seat, not your task.",
     // How the Agent acts on the workflow, in one statement that stays true when a pick keeps the
     // Turn open (ADR-0024) or nothing is allowed — the wake asks it again then (ADR-0016).
     "- You act on the workflow by picking from your Menu: a call to one of the workflow's tools that the newest " +
@@ -155,15 +155,16 @@ function composeStanding(facts: SeatFacts, workspace: Workspace, mcp: boolean): 
     );
   } else {
     // The CPUs and the Size are the Sandbox's, and a Menu-only Agent has nothing to spend them on.
+    // Each is said as a fact of the machine, never of a Sandbox (CLAUDE.md, "Transparent execution").
     const cpus = facts.cpus === undefined ? undefined : `${facts.cpus} ${facts.cpus === 1 ? "CPU" : "CPUs"}`;
     const memory = facts.memoryBytes === undefined ? undefined : `${formatBytes(facts.memoryBytes)} of memory`;
     if (cpus !== undefined || memory !== undefined) {
-      lines.push(`- This Sandbox has ${[cpus, memory].filter((fact) => fact !== undefined).join(" and ")}.`);
+      lines.push(`- This machine has ${[cpus, memory].filter((fact) => fact !== undefined).join(" and ")}.`);
     }
     if (cpus !== undefined) {
       lines.push(
-        "- The node's core count is not your budget: `os.cpus()` and `/proc/cpuinfo` report the node, " +
-          `not this Sandbox. Size parallel work (test workers, build jobs) to ${cpus}.`,
+        "- The core count that `os.cpus()` and `/proc/cpuinfo` report is not your budget. Size parallel work " +
+          `(test workers, build jobs) to ${cpus}.`,
       );
     }
     if (memory !== undefined) {
@@ -310,21 +311,21 @@ export function noticeText(notice: Notice, toolName: (name: string) => string = 
       // the Kata case a User Container with no split of the Size (ADR-0060), may have used it.
       if (notice.processes !== undefined) {
         const one = notice.processes === 1;
-        const killed = `Notice: the kernel killed ${one ? "one process" : `${notice.processes} processes`} in the Sandbox`;
+        const killed = `Notice: the kernel killed ${one ? "one process" : `${notice.processes} processes`} on this machine`;
         const limit = notice.limit === undefined ? "" : ` of ${notice.limit}`;
         const turn = notice.agent === undefined ? "" : ` during \`${notice.agent}\`'s Turn`;
         const why =
           notice.cause === "limit"
             ? `${killed} at its memory limit${limit}${turn}. `
             : notice.cause === "sandbox"
-              ? `${killed}${turn}, because the Sandbox ran out of memory. The Agents' processes used less than ` +
-                `their memory limit${limit}: a process outside them, for example in another container of the ` +
-                "Sandbox, may have used that memory. "
-              : `${killed} for memory${turn}. jr2 cannot say whether the Agents' processes were at their ` +
+              ? `${killed}${turn}, because the machine ran out of memory. The Agents' processes used less than ` +
+                `their memory limit${limit}: another process on this machine, outside them, may have used that ` +
+                "memory. "
+              : `${killed} for memory${turn}. It is not known whether the Agents' processes were at their ` +
                 `memory limit${limit}. `;
         return (
           why +
-          `jr2 cannot say which ${one ? "process it was" : "processes they were"}. ` +
+          `It is not known which ${one ? "process it was" : "processes they were"}. ` +
           `${one ? "This kill" : "These kills"} did not end the other processes, and /dev/shm was not cleared.`
         );
       }
@@ -342,15 +343,15 @@ export function noticeText(notice: Notice, toolName: (name: string) => string = 
       // command (ADR-0062).
       if (notice.agent === undefined) {
         return (
-          `Notice: the Sandbox's processes were killed at its memory limit${at}; /dev/shm was cleared. ` +
-          "Anything that was running in the Sandbox at that time is gone."
+          `Notice: the processes on this machine were killed at its memory limit${at}; /dev/shm was cleared. ` +
+          "Anything that was running on this machine at that time is gone."
         );
       }
       // Every process in the Sandbox died, whoever's Turn it was: a shared Workspace's too. Past
       // tense: a process started since the kill is not gone.
       return (
-        `Notice: the Sandbox's processes were killed at its memory limit${at} during \`${notice.agent}\`'s Turn; ` +
-        "/dev/shm was cleared. Anything that was running in the Sandbox at that time is gone."
+        `Notice: the processes on this machine were killed at its memory limit${at} during \`${notice.agent}\`'s Turn; ` +
+        "/dev/shm was cleared. Anything that was running on this machine at that time is gone."
       );
     }
     case "sandbox-restart": {
@@ -359,12 +360,12 @@ export function noticeText(notice: Notice, toolName: (name: string) => string = 
       // ended `OOMKilled`: on Kata a kill of the guest agent ends `Error`, and jr2 cannot say why.
       const why =
         notice.cause === "memory"
-          ? `: its processes passed its memory limit${notice.limit === undefined ? "" : ` of ${notice.limit}`}, and the kernel killed the container. `
-          : ", and jr2 cannot say why. ";
+          ? `: its processes passed its memory limit${notice.limit === undefined ? "" : ` of ${notice.limit}`}. `
+          : ", and the cause is not known. ";
       return (
-        `Notice: the Sandbox's container restarted${why}` +
-        "Each process that ran in the Sandbox ended. Each file outside /work and the Sandbox's other volumes is " +
-        "as the image has it, so a package that was installed there is gone."
+        `Notice: this machine restarted${why}` +
+        "Each process that ran on it ended. Each file outside /work and the other mounted volumes is as it was " +
+        "at the first start, so a package that was installed there is gone."
       );
     }
     case "conversation-new":

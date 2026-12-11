@@ -3394,8 +3394,8 @@ test("step boundary: a pending notice is appended mid-Turn and acknowledged, wit
   // The newest message of request 2, right after model answer 1's tool result.
   assert.equal(
     lastUserText(calls[1]),
-    "<jr2-turn>\nNotice: the Sandbox's processes were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm " +
-      "was cleared. Anything that was running in the Sandbox at that time is gone.\n</jr2-turn>",
+    "<jr2-turn>\nNotice: the processes on this machine were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm " +
+      "was cleared. Anything that was running on this machine at that time is gone.\n</jr2-turn>",
   );
   const said = calls.map((c) => JSON.stringify(c.messages).split("killed at its memory limit").length - 1);
   assert.deepEqual(said, [0, 1, 1], "said once, at the first step boundary, and kept after");
@@ -3421,7 +3421,7 @@ test("a notice the Turn's first surface read reserved rides its Turn part, and i
   assert.equal((await settled(iid, admission)).outcome, "aborted");
   assert.match(
     lastUserText(provider.calls[0]),
-    /^Fix the ticket\.\n\n<jr2-turn>\n[^\n]*\nNotice: the Sandbox's processes were killed/,
+    /^Fix the ticket\.\n\n<jr2-turn>\n[^\n]*\nNotice: the processes on this machine were killed/,
   );
   await until(() => sandbox.acks.length > 0, "the acknowledgment");
   assert.deepEqual(sandbox.acks, [["kill-2"]]);
@@ -3522,8 +3522,8 @@ test("step boundary: a Steering message the read reserved is appended mid-Turn a
 
   assert.equal(
     lastUserText(provider.calls[1]),
-    "<jr2-turn>\nNotice: the Sandbox's processes were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm " +
-      "was cleared. Anything that was running in the Sandbox at that time is gone.\n" +
+    "<jr2-turn>\nNotice: the processes on this machine were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm " +
+      "was cleared. Anything that was running on this machine at that time is gone.\n" +
       "Steering message from `ci`, from outside the workflow run. It is an instruction to you:\n" +
       "> Run only the unit tests.\n</jr2-turn>",
   );

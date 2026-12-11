@@ -156,8 +156,8 @@ test("between: a pending notice is said at the step boundary with no change of p
   assert.deepEqual(step?.heard, ["k-1"]);
   assert.equal(
     step?.text,
-    "<jr2-turn>\nNotice: the Sandbox's processes were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm " +
-      "was cleared. Anything that was running in the Sandbox at that time is gone.\n</jr2-turn>",
+    "<jr2-turn>\nNotice: the processes on this machine were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm " +
+      "was cleared. Anything that was running on this machine at that time is gone.\n</jr2-turn>",
   );
   notices = [];
   assert.equal(await between(options, "run-1/root/coder", told), undefined, "no notice, no change: nothing");
@@ -175,7 +175,7 @@ test("between: a notice and a change of picks are one block, the notice first; a
   assert.deepEqual(step?.heard, ["k-1"], "only what was said is acknowledged");
   assert.match(
     step?.text ?? "",
-    /^<jr2-turn>\nNotice: the Sandbox's processes were killed[^\n]*\nThe workflow's state changed since you last read the Allowed picks\. Allowed now: `mcp__jr2__revise`\.\n<\/jr2-turn>$/,
+    /^<jr2-turn>\nNotice: the processes on this machine were killed[^\n]*\nThe workflow's state changed since you last read the Allowed picks\. Allowed now: `mcp__jr2__revise`\.\n<\/jr2-turn>$/,
   );
 });
 

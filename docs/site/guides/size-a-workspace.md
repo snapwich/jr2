@@ -152,11 +152,11 @@ When the Sandbox runs on the kernel of its node, the kernel stops the whole `san
 it again. The Turn goes on. Each call that ran fails, and the Agent gets this notice:
 
 ```text
-Notice: the Sandbox's container restarted: its processes passed its memory limit of <limit>, and the kernel killed the container. Each process that ran in the Sandbox ended. Each file outside /work and the Sandbox's other volumes is as the image has it, so a package that was installed there is gone.
+Notice: this machine restarted: its processes passed its memory limit of <limit>. Each process that ran on it ended. Each file outside /work and the other mounted volumes is as it was at the first start, so a package that was installed there is gone.
 ```
 
-When jr2 cannot tell the cause, the notice says `restarted, and jr2 cannot say why.` in place of the cause. When you see
-the notice again and again, state a larger Size.
+When jr2 cannot tell the cause, the notice says `restarted, and the cause is not known.` in place of the cause. When you
+see the notice again and again, state a larger Size.
 
 When the Sandbox runs on a kernel of its own, the kernel stops processes of the Agent one at a time, not the container.
 The Turn does not fault. The Agent's `bash` call reads what its shell says of that process: a line with `Killed`, and
@@ -168,17 +168,17 @@ their sum. The notice gives the number of processes and the limit, because only 
 the cause, where the guest agent can tell it. When the `sandbox` container was at its limit:
 
 ```text
-Notice: the kernel killed one process in the Sandbox at its memory limit of <limit> during `<agent>`'s Turn. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
+Notice: the kernel killed one process on this machine at its memory limit of <limit> during `<agent>`'s Turn. It is not known which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
 ```
 
 When the Sandbox had no memory left and the `sandbox` container was below its limit, for example because a User
 Container or a container of Docker, with no part, used the memory:
 
 ```text
-Notice: the kernel killed one process in the Sandbox during `<agent>`'s Turn, because the Sandbox ran out of memory. The Agents' processes used less than their memory limit of <limit>: a process outside them, for example in another container of the Sandbox, may have used that memory. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
+Notice: the kernel killed one process on this machine during `<agent>`'s Turn, because the machine ran out of memory. The Agents' processes used less than their memory limit of <limit>: another process on this machine, outside them, may have used that memory. It is not known which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
 ```
 
-When the guest agent cannot tell the cause, the notice says that the kernel killed for memory, and that jr2 cannot say
+When the guest agent cannot tell the cause, the notice says that the kernel killed for memory, and that it is not known
 whether the Agents' processes were at their limit.
 
 jr2 cannot say which process stopped, and it counts only the processes of the `sandbox` container. When the kernel stops

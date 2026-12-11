@@ -152,7 +152,7 @@ Sandbox.
 When a container uses the memory of the `dockerd` container, the kernel stops a process in it, and `docker run` exits
 with 137. `docker inspect` gives `OOMKilled=true`. The Agent gets no notice, because the process was not one of its own
 processes. When a container uses the memory that the Agent needs, the kernel can stop a process of the Agent. Then the
-Agent gets the notice that the Sandbox ran out of memory. [Size a Workspace](size-a-workspace.md) gives the text.
+Agent gets the notice that the machine ran out of memory. [Size a Workspace](size-a-workspace.md) gives the text.
 
 To give the daemon a limit, write the object form. The part comes out of the part of the `sandbox` container:
 

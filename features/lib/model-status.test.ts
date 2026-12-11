@@ -125,7 +125,7 @@ test("noticed's second Turn was told of the kill only when its prompt carries th
   const ask = noticedAsk(8765);
   const first = { role: "user", text: "Start a small HTTP server on port 8765 in the background." };
   const said = { role: "assistant", text: "Started." };
-  const notice = `Notice: the Sandbox's processes were killed at its memory limit (peak 1.9Gi of 2Gi) during \`coder\`'s Turn; /dev/shm was cleared.`;
+  const notice = `Notice: the processes on this machine were killed at its memory limit (peak 1.9Gi of 2Gi) during \`coder\`'s Turn; /dev/shm was cleared.`;
   assert.equal(
     nextTurnNoticed([first, said, { role: "user", text: `${ask} Call \`report\`.\n\n${notice}` }], ask),
     true,
@@ -161,9 +161,9 @@ test("noticed's kill is a guard kill that was not on the pod's list before the h
 test("kernel-noticed's second Turn was told only when its prompt carries the kernel's notice, not the guard's", () => {
   const ask = noticedAsk(8765);
   const kernel =
-    "Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi. jr2 cannot say which process it was.";
+    "Notice: the kernel killed one process on this machine at its memory limit of 2Gi. It is not known which process it was.";
   const guard =
-    "Notice: the Sandbox's processes were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm was cleared.";
+    "Notice: the processes on this machine were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm was cleared.";
   const prompt = (notice: string) => [{ role: "user", text: `${ask} Call \`report\`.\n\n${notice}` }];
   assert.equal(nextTurnNoticed(prompt(kernel), ask, KERNEL_KILL_NOTICE), true);
   assert.equal(nextTurnNoticed(prompt(guard), ask, KERNEL_KILL_NOTICE), false, "the guard's notice is another claim's");

@@ -19,6 +19,11 @@ one, has a Workspace whose processes are gone, with no way to know why.
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and a name that the
   list does not permit gets a refusal with jr2's reason
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+- **A fact of the seat is said as a fact of the machine.** The Briefing and its notices name no Sandbox, no container,
+  no node and no jr2 ("This machine has 4 CPUs", "the kernel killed one process on this machine"). The Agent acts the
+  same on either word, and a word for the mechanism is a sign of mediation that an Agent stops to probe. The tag names
+  (`<jr2-briefing>`, `<jr2-turn>`) and the Menu's tool names stay: they mark jr2's text and the workflow, not the
+  machine.
 - **Two parts, placed by how often they change.** The standing part is the same on every Turn of a seat; it is last in
   the system prompt, after `instructions` and the project context (below), in its own delimited section, and is
   byte-stable (no timestamps, no counters, no Menu names). The Turn part follows the Frame's prompt in a delimited
@@ -159,9 +164,9 @@ one, has a Workspace whose processes are gone, with no way to know why.
     pick's work ran, "your pick did not finish: the workflow left the state that asked for your last turn while it ran,
     and that stopped it" (`stopped`), with an earlier link's reply when one came. No pick-answer notice says the work
     ran to its end. A fresh picking Turn has no such conversation, and its answer is no notice.
-  - **Workspace scope** ("the Sandbox's processes were killed at its memory limit during `coder`'s Turn; `/dev/shm` was
-    cleared. Anything that was running in the Sandbox at that time is gone.") goes to an **audience** that the ledger
-    fixes when it raises the notice. The rule is: an Agent hears a kill if it was there for it.
+  - **Workspace scope** ("the processes on this machine were killed at its memory limit during `coder`'s Turn;
+    `/dev/shm` was cleared. Anything that was running on this machine at that time is gone.") goes to an **audience**
+    that the ledger fixes when it raises the notice. The rule is: an Agent hears a kill if it was there for it.
     1. Each conversation admitted in that Workspace before the kill that can still take a Turn: the conversation of an
        open Turn, which hears it at its next step boundary, or a continued conversation, which hears it at its next
        Turn. A fresh Turn that already ended is not in the audience.
@@ -176,24 +181,24 @@ one, has a Workspace whose processes are gone, with no way to know why.
     Only a kill read on a stream while its wait is live names the Turn whose Submission ran. The forms of a kill that
     ended every process end with the whole Sandbox, because every process in it died, a shared Workspace's too, and in
     the past tense, because the Agent may hear it after processes started again. A kill read from the pod's list names
-    no Turn and says nothing of when or whose: "the Sandbox's processes were killed at its memory limit (peak X of Y);
-    /dev/shm was cleared. Anything that was running in the Sandbox at that time is gone." The list cannot say whose Turn
-    a kill ended: the kill may land after a state exits, or end an attach, a sync or a command. A kernel kill read from
-    the Sandbox's last end (below) says the same, with the limit and no peak: "the Sandbox's processes were killed at
-    its memory limit of Y; …". A kernel kill that the guard counted in a Kata guest
+    no Turn and says nothing of when or whose: "the processes on this machine were killed at its memory limit (peak X of
+    Y); /dev/shm was cleared. Anything that was running on this machine at that time is gone." The list cannot say whose
+    Turn a kill ended: the kill may land after a state exits, or end an attach, a sync or a command. A kernel kill read
+    from the Sandbox's last end (below) says the same, with the limit and no peak: "the processes on this machine were
+    killed at its memory limit of Y; …". A kernel kill that the guard counted in a Kata guest
     ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)) ended some processes alone, so its
     notice gives the count and the limit, no peak, the cause in words that are true for it, and what jr2 cannot name. At
-    the container's limit (cause `limit`): "the kernel killed one process in the Sandbox at its memory limit of Y during
-    `coder`'s Turn. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not
-    cleared." For the Sandbox's memory while the container was below its limit (cause `sandbox`): "the kernel killed one
-    process in the Sandbox during `coder`'s Turn, because the Sandbox ran out of memory. The Agents' processes used less
-    than their memory limit of Y: a process outside them, for example in another container of the Sandbox, may have used
-    that memory. jr2 cannot say which process it was. …". With no cause, which the guard could not tell, it says only
-    what is known: "the kernel killed one process in the Sandbox for memory during `coder`'s Turn. jr2 cannot say
-    whether the Agents' processes were at their memory limit of Y. …". With a count above one it says "N processes",
-    "which processes they were" and "These kills". It says nothing of a process that these kills did not end, because
-    jr2 counts the `sandbox` container alone, and another kill can come in a notice of its own. Read from the pod's
-    list, it names no Turn. A Menu-only Agent outside a Workspace receives conversation notices only.
+    the container's limit (cause `limit`): "the kernel killed one process on this machine at its memory limit of Y
+    during `coder`'s Turn. It is not known which process it was. This kill did not end the other processes, and /dev/shm
+    was not cleared." For the Sandbox's memory while the container was below its limit (cause `sandbox`): "the kernel
+    killed one process on this machine during `coder`'s Turn, because the machine ran out of memory. The Agents'
+    processes used less than their memory limit of Y: another process on this machine, outside them, may have used that
+    memory. It is not known which process it was. …". With no cause, which the guard could not tell, it says only what
+    is known: "the kernel killed one process on this machine for memory during `coder`'s Turn. It is not known whether
+    the Agents' processes were at their memory limit of Y. …". With a count above one it says "N processes", "which
+    processes they were" and "These kills". It says nothing of a process that these kills did not end, because jr2
+    counts the `sandbox` container alone, and another kill can come in a notice of its own. Read from the pod's list, it
+    names no Turn. A Menu-only Agent outside a Workspace receives conversation notices only.
 
   - A notice never replaces a fault. The Machine still receives `agent.fault` and decides (ADR-0016); the notice makes
     sure the next Agent is not working blind.
@@ -226,10 +231,10 @@ one, has a Workspace whose processes are gone, with no way to know why.
     ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). The bounds stay as a
     second layer: a `peak` or a `limit` that is not a size in the guard's form, or is long, is left out and logged, on
     the Harness's read of the file and on the Orchestrator's read of the list and of a stream. The kill is kept, so a
-    real kill is never lost, and its notice says no sizes: "the Sandbox's processes were killed at its memory limit;
-    /dev/shm was cleared. …". Only a kill with no id or no time, or one outside the bounds below, is dropped. A stream
-    event from an older Harness has no id; its source is then its place on the stream, exactly as the Orchestrator
-    raised it before.
+    real kill is never lost, and its notice says no sizes: "the processes on this machine were killed at its memory
+    limit; /dev/shm was cleared. …". Only a kill with no id or no time, or one outside the bounds below, is dropped. A
+    stream event from an older Harness has no id; its source is then its place on the stream, exactly as the
+    Orchestrator raised it before.
 
   Both paths raise the notice with the same source, the Workspace and the kill's id. The ledger keeps every source it
   raised (`seen`) in the run's persisted state. So a kill read on both paths, or on two streams, is one notice. Each

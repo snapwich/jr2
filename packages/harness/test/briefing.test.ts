@@ -15,6 +15,7 @@ import {
   briefedPrompt,
   codeSpan,
   MCP_TOOLS_LINE,
+  noticeText,
   restatedTurnPart,
   seatFacts,
   standingBriefing,
@@ -37,12 +38,15 @@ test("the standing part follows the instructions, delimited, and is byte-identic
   assert.equal(standing.part("write"), standing.part("write"));
 });
 
-test("the standing part says how a Turn ends, and the Sandbox's CPUs and Size — not the node's cores", () => {
+test("the standing part says how a Turn ends, and the Sandbox's CPUs and Size as the machine's — not the node's cores", () => {
   const part = standingBriefing({ cpus: 2, memoryBytes: 4 * GI }).part("write");
   assert.match(part, /says if your Turn is over/);
   assert.match(part, /2 CPUs/);
   assert.match(part, /4Gi of memory/);
-  assert.match(part, /node's core count is not your budget/);
+  assert.match(part, /This machine has 2 CPUs and 4Gi of memory\./);
+  assert.match(part, /The core count that `os\.cpus\(\)` and `\/proc\/cpuinfo` report is not your budget/);
+  // A fact of the seat is a fact of the machine (CLAUDE.md, "Transparent execution").
+  assert.doesNotMatch(part.replace(/<\/?jr2-briefing>/g, ""), /Sandbox|container|\bnode\b|jr2/);
   // No Menu names, no counters, no clocks: nothing that could differ between two Turns.
   assert.doesNotMatch(part, /mcp__jr2__|\d{4}-\d{2}-\d{2}|Turn \d/);
 });
@@ -124,7 +128,7 @@ test("the Turn part follows the prompt, delimited: working directory, Allowed pi
   assert.match(block, /Allowed now: `mcp__jr2__finish`, `mcp__jr2__dispute`\./);
   assert.match(
     block,
-    /killed at its memory limit \(peak 1\.9Gi of 2Gi\) during `coder`'s Turn; \/dev\/shm was cleared\. Anything that was running in the Sandbox at that time is gone\./,
+    /killed at its memory limit \(peak 1\.9Gi of 2Gi\) during `coder`'s Turn; \/dev\/shm was cleared\. Anything that was running on this machine at that time is gone\./,
   );
   assert.match(
     block,
@@ -157,16 +161,16 @@ test("a kernel kill that the guard counted says how many processes died, that jr
   // At the limit of the Agents' processes (`oom` rose with `oom_kill`).
   assert.match(
     part({ agent: "coder", limit: "2Gi", processes: 1, cause: "limit" }),
-    /Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi during `coder`'s Turn\. jr2 cannot say which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
+    /Notice: the kernel killed one process on this machine at its memory limit of 2Gi during `coder`'s Turn\. It is not known which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
   );
   assert.match(
     part({ limit: "2Gi", processes: 3, cause: "limit" }),
-    /Notice: the kernel killed 3 processes in the Sandbox at its memory limit of 2Gi\. jr2 cannot say which processes they were\. These kills did not end the other processes, and \/dev\/shm was not cleared\./,
+    /Notice: the kernel killed 3 processes on this machine at its memory limit of 2Gi\. It is not known which processes they were\. These kills did not end the other processes, and \/dev\/shm was not cleared\./,
   );
   // Sizes that were not sizes are not said.
   assert.match(
     part({ processes: 1, cause: "limit" }),
-    /Notice: the kernel killed one process in the Sandbox at its memory limit\. /,
+    /Notice: the kernel killed one process on this machine at its memory limit\. /,
   );
   assert.doesNotMatch(
     part({ agent: "coder", limit: "2Gi", processes: 1, cause: "limit" }),
@@ -187,18 +191,18 @@ test("a kernel kill for memory outside the Agents' limit, or of no known cause, 
   const sandbox = part({ agent: "coder", limit: "1Gi", processes: 1, cause: "sandbox" });
   assert.match(
     sandbox,
-    /Notice: the kernel killed one process in the Sandbox during `coder`'s Turn, because the Sandbox ran out of memory\. The Agents' processes used less than their memory limit of 1Gi: a process outside them, for example in another container of the Sandbox, may have used that memory\. jr2 cannot say which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
+    /Notice: the kernel killed one process on this machine during `coder`'s Turn, because the machine ran out of memory\. The Agents' processes used less than their memory limit of 1Gi: another process on this machine, outside them, may have used that memory\. It is not known which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
   );
   assert.doesNotMatch(sandbox, /at its memory limit/);
   assert.match(
     part({ processes: 2, cause: "sandbox" }),
-    /Notice: the kernel killed 2 processes in the Sandbox, because the Sandbox ran out of memory\. The Agents' processes used less than their memory limit: /,
+    /Notice: the kernel killed 2 processes on this machine, because the machine ran out of memory\. The Agents' processes used less than their memory limit: /,
   );
   // No cause: the guard could not tell, and the words say only what is known.
   const unknown = part({ agent: "coder", limit: "2Gi", processes: 1 });
   assert.match(
     unknown,
-    /Notice: the kernel killed one process in the Sandbox for memory during `coder`'s Turn\. jr2 cannot say whether the Agents' processes were at their memory limit of 2Gi\. jr2 cannot say which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
+    /Notice: the kernel killed one process on this machine for memory during `coder`'s Turn\. It is not known whether the Agents' processes were at their memory limit of 2Gi\. It is not known which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
   );
   assert.doesNotMatch(unknown, /at its memory limit|ran out of memory/);
 });
@@ -212,12 +216,12 @@ test("a guard kill while no Submission ran names no Turn and says nothing of whe
   });
   assert.match(
     part,
-    /Notice: the Sandbox's processes were killed at its memory limit \(peak 1\.9Gi of 2Gi\); \/dev\/shm was cleared\. Anything that was running in the Sandbox at that time is gone\./,
+    /Notice: the processes on this machine were killed at its memory limit \(peak 1\.9Gi of 2Gi\); \/dev\/shm was cleared\. Anything that was running on this machine at that time is gone\./,
   );
   assert.doesNotMatch(part, /during|while/);
 });
 
-test("a restart of the Sandbox's container says what ended and what stayed, and a cause only when the end was OOMKilled (ADR-0061, layer 5)", () => {
+test("a restart of the Sandbox's container says, as a restart of the machine, what ended and what stayed, and a cause only when the end was OOMKilled (ADR-0061, layer 5)", () => {
   const part = (notice: Record<string, unknown>) =>
     turnPart({
       workspace: "write",
@@ -226,16 +230,14 @@ test("a restart of the Sandbox's container says what ended and what stayed, and 
       notices: [{ kind: "sandbox-restart", scope: "workspace", ...notice } as never],
     });
   const kept =
-    "Each process that ran in the Sandbox ended\\. Each file outside \\/work and the Sandbox's other volumes is as the image has it, so a package that was installed there is gone\\.";
+    "Each process that ran on it ended\\. Each file outside \\/work and the other mounted volumes is as it was at the first start, so a package that was installed there is gone\\.";
   assert.match(
     part({ cause: "memory", limit: "2Gi" }),
-    new RegExp(
-      `Notice: the Sandbox's container restarted: its processes passed its memory limit of 2Gi, and the kernel killed the container\\. ${kept}`,
-    ),
+    new RegExp(`Notice: this machine restarted: its processes passed its memory limit of 2Gi\\. ${kept}`),
   );
-  assert.match(part({ cause: "memory" }), /passed its memory limit, and the kernel killed/);
+  assert.match(part({ cause: "memory" }), /passed its memory limit\. Each process/);
   const none = part({});
-  assert.match(none, new RegExp(`Notice: the Sandbox's container restarted, and jr2 cannot say why\\. ${kept}`));
+  assert.match(none, new RegExp(`Notice: this machine restarted, and the cause is not known\\. ${kept}`));
   assert.doesNotMatch(none, /memory/);
 });
 
@@ -291,7 +293,7 @@ test("a guard kill whose sizes were not sizes is worded with no sizes (ADR-0062)
   });
   assert.match(
     part,
-    /Notice: the Sandbox's processes were killed at its memory limit; \/dev\/shm was cleared\. Anything that was running in the Sandbox at that time is gone\./,
+    /Notice: the processes on this machine were killed at its memory limit; \/dev\/shm was cleared\. Anything that was running on this machine at that time is gone\./,
   );
   assert.match(part, /killed at its memory limit during `coder`'s Turn; \/dev\/shm was cleared\./);
 });
@@ -330,4 +332,21 @@ test("codeSpan: the fence is longer than any backtick run, and padded when the t
   assert.equal(codeSpan("`x"), "`` `x ``");
   assert.equal(codeSpan("x`"), "`` x` ``");
   assert.equal(codeSpan("a\r\nb"), "`a b`");
+});
+
+test('no notice of a kill or a restart names a Sandbox, a container or jr2: each is a fact of the machine (CLAUDE.md, "Transparent execution")', () => {
+  const notices = [
+    { kind: "memory-limit", scope: "workspace", peak: "1.9Gi", limit: "2Gi" },
+    { kind: "memory-limit", scope: "workspace", peak: "1.9Gi", limit: "2Gi", agent: "coder" },
+    { kind: "memory-limit", scope: "workspace" },
+    { kind: "memory-limit", scope: "workspace", limit: "2Gi", processes: 1, cause: "limit", agent: "coder" },
+    { kind: "memory-limit", scope: "workspace", limit: "1Gi", processes: 2, cause: "sandbox", agent: "coder" },
+    { kind: "memory-limit", scope: "workspace", limit: "2Gi", processes: 3 },
+    { kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: "2Gi" },
+    { kind: "sandbox-restart", scope: "workspace" },
+  ];
+  for (const notice of notices) {
+    const text = noticeText(notice as never);
+    assert.doesNotMatch(text, /Sandbox|container|\bnode\b|jr2/, text);
+  }
 });

@@ -12,6 +12,10 @@ jr2 is greenfield. Nothing currently runs in production. Therefore:
 - Judge a change by the design: does it agree with [GLOSSARY.md](./GLOSSARY.md) and the [ADRs](./docs/adr/)? Does it
   make the next decision easier or harder? Is the name correct?
 - A wrong design costs more here than in a mature codebase, because everything written later builds on it.
+- **Transparent execution.** An Agent works as on an open machine that it owns. jr2 enforces outside the Sandbox, adds
+  nothing to the Sandbox that an Agent could find and wonder about, and states a fact of the seat as a fact of the
+  machine. Where enforcement bites, the refusal is clear and final, so the Agent goes back to its task and does not
+  probe. A design that adds a sign of mediation in the Sandbox must give the reason. (GLOSSARY.md "Sandbox", ADR-0076.)
 
 ## ADRs
 

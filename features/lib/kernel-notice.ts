@@ -16,34 +16,34 @@ export function kernelKillNotice(
   agent?: string,
 ): string {
   const one = processes === 1;
-  const killed = `Notice: the kernel killed ${one ? "one process" : `${processes} processes`} in the Sandbox`;
+  const killed = `Notice: the kernel killed ${one ? "one process" : `${processes} processes`} on this machine`;
   const at = ` of ${limit}`;
   const turn = agent === undefined ? "" : ` during \`${agent}\`'s Turn`;
   const why =
     cause === "limit"
       ? `${killed} at its memory limit${at}${turn}. `
       : cause === "sandbox"
-        ? `${killed}${turn}, because the Sandbox ran out of memory. The Agents' processes used less than ` +
-          `their memory limit${at}: a process outside them, for example in another container of the ` +
-          "Sandbox, may have used that memory. "
-        : `${killed} for memory${turn}. jr2 cannot say whether the Agents' processes were at their ` +
+        ? `${killed}${turn}, because the machine ran out of memory. The Agents' processes used less than ` +
+          `their memory limit${at}: another process on this machine, outside them, may have used that ` +
+          "memory. "
+        : `${killed} for memory${turn}. It is not known whether the Agents' processes were at their ` +
           `memory limit${at}. `;
   return (
     why +
-    `jr2 cannot say which ${one ? "process it was" : "processes they were"}. ` +
+    `It is not known which ${one ? "process it was" : "processes they were"}. ` +
     `${one ? "This kill" : "These kills"} did not end the other processes, and /dev/shm was not cleared.`
   );
 }
 
 /** The fixed fragments of those words, each as the Briefing's source spells it. */
 export const KERNEL_KILL_NOTICE_FRAGMENTS = [
-  '`Notice: the kernel killed ${one ? "one process" : `${notice.processes} processes`} in the Sandbox`',
+  '`Notice: the kernel killed ${one ? "one process" : `${notice.processes} processes`} on this machine`',
   "`${killed} at its memory limit${limit}${turn}. `",
-  "`${killed}${turn}, because the Sandbox ran out of memory. The Agents' processes used less than `",
-  "`their memory limit${limit}: a process outside them, for example in another container of the `",
-  '"Sandbox, may have used that memory. "',
-  "`${killed} for memory${turn}. jr2 cannot say whether the Agents' processes were at their `",
+  "`${killed}${turn}, because the machine ran out of memory. The Agents' processes used less than `",
+  "`their memory limit${limit}: another process on this machine, outside them, may have used that `",
+  '"memory. "',
+  "`${killed} for memory${turn}. It is not known whether the Agents' processes were at their `",
   "`memory limit${limit}. `",
-  '`jr2 cannot say which ${one ? "process it was" : "processes they were"}. `',
+  '`It is not known which ${one ? "process it was" : "processes they were"}. `',
   '`${one ? "This kill" : "These kills"} did not end the other processes, and /dev/shm was not cleared.`',
 ];
