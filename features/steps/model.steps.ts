@@ -44,7 +44,8 @@ import {
 } from "../lib/model-said.ts";
 import { readChartRefusal } from "../lib/model-chart.ts";
 import { readMcpThenPick } from "../lib/model-mcp.ts";
-import { FINISHED } from "../lib/model-finished.ts";
+import { FINISHED, preemptedTrial } from "../lib/model-finished.ts";
+import { judge, parseLedger, pText, windowCells } from "../lib/model-window.ts";
 import { isSettled } from "../lib/run-settled.ts";
 import {
   bodyIn,
@@ -87,7 +88,7 @@ const IMAGE_NODE = "node";
 /** The node of the Harness image, which has no shell (`deploy/harness/Dockerfile`). */
 const HARNESS_NODE = "/usr/local/bin/node";
 
-/** Where the run's scorecard goes, and where committed baselines live (ADR-0066). */
+/** Where the run's scorecard goes, and where the committed ledgers live (ADR-0066). */
 const SCORECARD = fileURLToPath(new URL("../.tmp/model-scorecard.json", import.meta.url));
 /** One line per cell recorded, with what its trials spent: the month's cost is summed off it. */
 const USAGE = fileURLToPath(new URL("../.tmp/model-usage.jsonl", import.meta.url));
@@ -429,6 +430,8 @@ type Claim = {
   cell: string;
   thinking: string;
   trials: Trial[];
+  /** The trials that the scheduler preempted before they finished: left out, not replaced (ADR-0066). */
+  preempted: number;
   floors: Record<string, number>;
   spent: Array<Usage | undefined>;
 };
@@ -1697,10 +1700,11 @@ async function runTrials(
   n: number,
   parallel: number,
   thinking: string,
-): Promise<{ trials: Trial[]; spent: Array<Usage | undefined> }> {
+): Promise<{ trials: Trial[]; spent: Array<Usage | undefined>; preempted: number }> {
   const results: Trial[] = [];
   const spent: Array<Usage | undefined> = [];
   let next = 0;
+  let preempted = 0;
   // A void trial is replaced, at most this many times over the whole claim: the claim measures a
   // later Turn, and a setup that never happened says nothing about it.
   let replacements = Math.ceil(n / 2);
@@ -1724,6 +1728,14 @@ async function runTrials(
       // The note opens with what the model called; the driver's note, which says how the run ended, follows.
       if (ctx.evidence) trial = { ...trial, note: [await ctx.evidence.finish(), trial.note].join("; ") };
       spent.push(ctx.evidence?.spent());
+      // The scheduler took a pod of the trial's pair for a pod of a higher priority: the host's
+      // load, not the model and not jr2. The trial is left out and not replaced, so the tier costs
+      // no extra trial; the floor allows one miss fewer for each (ADR-0066).
+      if (preemptedTrial(trial)) {
+        preempted++;
+        console.log(`trial ${trial.runId} ${workflow}/${thinking} preempted (${trial.note}); left out`);
+        continue;
+      }
       if (trial.void && replacements > 0) {
         replacements--;
         next--; // run another in its place
@@ -1734,7 +1746,7 @@ async function runTrials(
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(parallel, n)) }, worker));
-  return { trials: results, spent };
+  return { trials: results, spent, preempted };
 }
 
 /** Read the run's status, cancel the run when it has not settled, and read its status until it
@@ -1758,6 +1770,9 @@ function claimOf(world: E2EWorld): Claim {
  * miss at or above the floor is read too. A void trial kept past the bound of replacements counts
  * against the floor, and prints as a void, never as a miss. */
 function atLeast(claim: Claim, floor: number, what: string, of: (t: Trial) => boolean, cell = claim.cell): void {
+  // A floor of k of n allows n - k misses. A preempted trial is neither a pass nor a miss, so it
+  // takes one pass from what the floor asks (ADR-0066).
+  floor = Math.max(0, floor - claim.preempted);
   claim.floors[cell] = floor;
   // A trial passes only when its measure passed AND its run finished (ADR-0066): a run left active,
   // or one that ended failed, is a miss, and the floor decides, as for any other miss.
@@ -1767,9 +1782,10 @@ function atLeast(claim: Claim, floor: number, what: string, of: (t: Trial) => bo
   for (const t of claim.trials) console.log(`trial ${t.runId} ${cell} ${verdict(t)}: ${t.note}`);
   const passed = claim.trials.filter(passes).length;
   const failed = claim.trials.filter((t) => !passes(t)).map((t) => `  ${t.runId} (${verdict(t)}): ${t.note}`);
+  const left = claim.preempted ? ` (${claim.preempted} preempted, left out)` : "";
   assert.ok(
     passed >= floor,
-    `${what} in ${passed} of ${claim.trials.length} trials, below the floor of ${floor} (${cell}):\n${failed.join("\n")}`,
+    `${what} in ${passed} of ${claim.trials.length} trials${left}, below the floor of ${floor} (${cell}):\n${failed.join("\n")}`,
   );
 }
 
@@ -1783,15 +1799,16 @@ function measureOf(claim: Claim, cell: string): (t: Trial) => boolean {
 
 // --- scorecard ------------------------------------------------------------------------------------------
 
-/** The model's key in the scorecard and its baseline file name: `<id>--<model>`, `/` spelled `--`. */
+/** The model's key in the scorecard and its ledger file name: `<id>--<model>`, `/` spelled `--`. */
 function modelKey(world: E2EWorld): string {
   const p = world.modelProfile;
   assert.ok(p, "the endpoint profile was read in setupModel");
   return `${p.id}--${p.model.replaceAll("/", "--")}`;
 }
 
-/** Record one cell; fail nothing here — the floor was judged by the step before. Drift below a
- * committed baseline is REPORTED on the step's output (ADR-0066). A cell its trials ran for records
+/** Record one cell; fail nothing here — the floor was judged by the step before. The line gives the
+ * cell's window from the committed ledger, and how probable this count is under it; the run's
+ * verdict, after the last scenario, judges the run as a whole (`lib/model-verdict.ts`, ADR-0066). A cell its trials ran for records
  * what they spent (`usage`), in the scorecard and as one line of the usage ledger; a second cell
  * measured on the same trials records none, so nothing is counted twice. */
 async function recordCell(
@@ -1802,27 +1819,34 @@ async function recordCell(
   floor?: number,
   usage?: CellUsage,
   unfinished = 0,
+  preempted = 0,
 ) {
   const key = modelKey(world);
   const at = new Date().toISOString();
+  const suite = process.env.JR2_MODEL_SUITE;
   const movedTo = await mergeCell(SCORECARD, key, cell, {
     passed,
     trials,
     ...(floor === undefined ? {} : { floor }),
     ...(usage === undefined ? {} : { usage }),
+    ...(preempted ? { preempted } : {}),
+    ...(suite === undefined ? {} : { suite }),
     at,
   });
   if (movedTo !== undefined) console.log(`scorecard: the scorecard did not parse; it was moved to ${movedTo}`);
-  const baseline = JSON.parse(await readFile(`${BASELINES}${key}.json`, "utf8").catch(() => "null")) as Record<
-    string,
-    { passed: number; trials: number }
-  > | null;
-  const base = baseline?.[cell];
-  let line = `${key} ${cell}: ${passed}/${trials}${unfinished ? ` (${unfinished} unfinished)` : ""}`;
-  if (base) {
-    const drift = passed / trials - base.passed / base.trials;
-    line += drift < 0 ? ` — BELOW baseline ${base.passed}/${base.trials}` : ` (baseline ${base.passed}/${base.trials})`;
-  } else line += " (no baseline)";
+  const counts = [unfinished ? `${unfinished} unfinished` : "", preempted ? `${preempted} preempted` : ""].filter(
+    Boolean,
+  );
+  let line = `${key} ${cell}: ${passed}/${trials}${counts.length ? ` (${counts.join(", ")})` : ""}`;
+  try {
+    const window = windowCells(parseLedger(await readFile(`${BASELINES}${key}.json`, "utf8")))[cell];
+    if (window) {
+      const p = judge({ [cell]: { passed, trials } }, { [cell]: window }).total.p;
+      line += ` (window ${window.passed}/${window.trials}, ${pText(p)})`;
+    } else line += " (no window)";
+  } catch {
+    line += " (no baseline)";
+  }
   console.log(`scorecard: ${line}`);
   if (usage !== undefined) await recordUsage(key, cell, usage, at);
 }
@@ -1876,8 +1900,8 @@ When(
     const driver = DRIVERS[workflow];
     assert.ok(driver, `no trial driver for workflow "${workflow}" (have: ${Object.keys(DRIVERS).join(", ")})`);
     const parallel = Math.min(TRIAL_CAPS.get(workflow) ?? Infinity, this.modelProfile?.parallel ?? 2);
-    const { trials, spent } = await runTrials(this, workflow, driver, n, parallel, thinking);
-    claims.set(this, { workflow, cell: `${workflow}/${thinking}`, thinking, trials, floors: {}, spent });
+    const { trials, spent, preempted } = await runTrials(this, workflow, driver, n, parallel, thinking);
+    claims.set(this, { workflow, cell: `${workflow}/${thinking}`, thinking, trials, preempted, floors: {}, spent });
   },
 );
 
@@ -2036,6 +2060,7 @@ Then("the cell {string} is written to the scorecard", async function (this: E2EW
       claim.floors[cell],
       usage,
       unfinished,
+      claim.preempted,
     );
     return;
   }

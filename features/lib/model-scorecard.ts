@@ -22,7 +22,17 @@ export function cellUsage(spent: ReadonlyArray<Usage | undefined>): CellUsage {
   return { ...read.reduce(addUsage, NO_USAGE), ...(unavailable > 0 ? { unavailable } : {}) };
 }
 
-export type Cell = { passed: number; trials: number; floor?: number; usage?: CellUsage; at: string };
+/** One cell of a run. `suite` is the run that wrote it (`JR2_MODEL_SUITE`), so the run's verdict
+ * reads its own cells and no older run's; `preempted` is how many trials were left out (ADR-0066). */
+export type Cell = {
+  passed: number;
+  trials: number;
+  floor?: number;
+  usage?: CellUsage;
+  preempted?: number;
+  suite?: string;
+  at: string;
+};
 export type Scorecard = Record<string, Record<string, Cell>>;
 
 /** How long a lock may be held before another process takes it, whoever holds it, and how long a

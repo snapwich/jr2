@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FINISHED, type RunEnd } from "./model-finished.ts";
+import { FINISHED, preemptedTrial, type RunEnd } from "./model-finished.ts";
 
 const body = (outcome: string, status = "done"): RunEnd => ({
   status,
@@ -42,4 +42,20 @@ test("a failed run never finished, whatever its state: its Machine invoked `fail
   for (const [workflow, check] of Object.entries(FINISHED)) assert.equal(check(failed), false, workflow);
   assert.equal(FINISHED.obedience!(root("held", "failed")), false, "a final's name with status failed");
   assert.equal(FINISHED.workdir!(body("finished", "failed")), false);
+});
+
+test("a trial that the scheduler preempted is left out; a finished trial or another fault is not (ADR-0066)", () => {
+  const lost =
+    'no Ready Workspace; ended error/placing "placing" fault: the Workspace "ws-1" is Lost while it waited for a node: ' +
+    "PreemptionByScheduler: the custodian pod jr2-custodian-1: default-scheduler: preempting to accommodate a higher priority pod";
+  assert.equal(preemptedTrial({ finished: false, note: lost }), true);
+  assert.equal(preemptedTrial({ finished: true, note: lost }), false, "a run that finished is measured");
+  assert.equal(
+    preemptedTrial({
+      finished: false,
+      note: 'ended error/placing "placing" fault: the Workspace "ws-1" is Lost: Evicted',
+    }),
+    false,
+    "another fault is the trial's: a miss",
+  );
 });

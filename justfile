@@ -535,8 +535,27 @@ _e2e-model cucumber_profile:
     parallel=()
     if [ "{{ cucumber_profile }}" = "model" ] && [ "$workers" -gt 1 ]; then parallel=(--parallel "$workers"); fi
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} JR2_MODEL_ENDPOINT="$name" JR2_MODEL_SUITE="$$-$(date +%s)" \
-        pnpm --filter @jr2/e2e exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"}
+    # The verdict rolls a run into the window only from one clean commit (ADR-0066): read it now,
+    # and the verdict checks that HEAD did not move and the tree stayed clean.
+    suite="$$-$(date +%s)"
+    commit=$(git rev-parse HEAD)
+    clean=$([ -z "$(git status --porcelain)" ] && echo 1 || echo 0)
+    status=0
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} JR2_MODEL_ENDPOINT="$name" JR2_MODEL_SUITE="$suite" \
+        pnpm --filter @jr2/e2e exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"} || status=$?
+    if [ "{{ cucumber_profile }}" = "model" ]; then
+        node features/lib/model-verdict.ts run --suite "$suite" --commit "$commit" --clean "$clean" \
+            --scenarios-failed "$([ "$status" = 0 ] && echo 0 || echo 1)" || { [ "$status" != 0 ] || status=1; }
+    fi
+    exit "$status"
+
+# roll the held @model run into the window, after reading it (ADR-0066)
+e2e-model-accept reason:
+    node features/lib/model-verdict.ts accept --reason {{ quote(reason) }}
+
+# set the @model anchor of the selected endpoint profile to its current window (ADR-0066)
+e2e-model-anchor note:
+    node features/lib/model-verdict.ts anchor --endpoint "${JR2_MODEL_ENDPOINT:-homelab}" --note {{ quote(note) }}
 
 # --- the release (ADR-0055; the tag push is the release) ---
 #

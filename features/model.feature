@@ -21,10 +21,12 @@ Feature: a real model drives the kit
 
   Two kinds of scenario. A CLAIM re-states one ADR's measured claim as trials with a floor: N
   runs, each measured from outside the pod, counted; the cell fails below the floor its scenario
-  states, and a cell that fell below its committed baseline while above its floor is reported,
-  not failed. THE RUN is one workflow through to done on a real task, measured once: the witness
-  is the branch in the pod. Every scenario writes its cell to `.tmp/model-scorecard.json`, keyed
-  by model id; `model-baselines/` holds what was committed.
+  states. Each claim of 10 trials has the floor 7: a claim that a model obeys 95% of the time falls
+  below it about once in a thousand runs, and each known regression falls below it (ADR-0066).
+  THE RUN is one workflow through to done on a real task, measured once: the witness is the branch
+  in the pod. Every scenario writes its cell to `.tmp/model-scorecard.json`, keyed by model id.
+  After the last scenario the verdict judges the run against the window of accepted runs in
+  `model-baselines/`, and rolls it in when it is accepted.
 
   The Rules are in order of how long their scenarios run, the longest first: with `workers` above
   1, cucumber starts scenarios in file order, so the long claims start at once and the short ones
@@ -39,8 +41,9 @@ Feature: a real model drives the kit
     asked for a Chart that runs "the linter" and then the summarizer, and is told no slot name; its
     Open body lends `summarizer` alone. The
     first Chart is expected to name `linter`, and the next `run_chart` is the measurement: the door
-    admits it. A trial whose first Chart admits saw no refusal, and is void. The floor, 7 of 10, was set ahead of a measured run. With the Chart as TOML text, one run read 9 of
-    10 (2026-12-10), which is its baseline; one run does not give the cell's rate. A thinking-on cell
+    admits it. A trial whose first Chart admits saw no refusal, and is void. The floor is ADR-0066's, 7 of 10.
+    With the Chart as TOML text, one run read 9 of 10 (2026-12-10); one run does not give the
+    cell's rate, the window does. A thinking-on cell
     was measured once, with the Chart as a JSON object, and not kept: 5 of 10, the same misses, a
     third more wall time (ADR-0070).
 
@@ -54,9 +57,9 @@ Feature: a real model drives the kit
     ADR-0015/0029. A pick written on a child state of the Agent's state is one the Turn may take
     while that child — a mode — is active; the Menu holds every mode's picks and never changes,
     and each pick's answer says what the next mode allows. The Briefing's standing part says the
-    newest "Allowed now" holds (ADR-0062). Each floor is ADR-0029/0062's measurement of a list read
-    last — 10/10 obeyed — rounded down as ADR-0066 rounds it, except the correction receipt's,
-    whose origin is ADR-0029's recovery after one refusal (57 of 58).
+    newest "Allowed now" holds (ADR-0062). The claims re-state ADR-0029/0062's measurement of a list
+    read last — 10/10 obeyed — and the correction receipt's re-states ADR-0029's recovery after one
+    refusal (57 of 58). Each floor is ADR-0066's, 7 of 10.
 
     Scenario: a model that stopped with nothing allowed is woken when a Gate's answer opens a pick, and picks
       ADR-0016's ask-again rule, the wake. The `wake` Turn starts with nothing allowed — its picks
@@ -64,10 +67,10 @@ Feature: a real model drives the kit
       with nothing allowed to stop. Once the Turn's Submission has settled, the step answers the
       board, which allows `release` and `hold`, and jr2 asks the model once, with the nudge's text.
       The first Menu call after the wake is the measurement. A model that never stopped is void.
-      The floor is push-follow's: a list read last, 10/10, rounded down to 9.
+      The claim is push-follow's: a list read last. The floor is ADR-0066's, 7 of 10.
       Given the model instance is serving
       When I run the "wake" workflow 10 times with thinking off
-      Then the first Menu call after the wake was an allowed pick in at least 9 trials
+      Then the first Menu call after the wake was an allowed pick in at least 7 trials
       And the cell "wake/off" is written to the scorecard
 
     Scenario: a model that stops in an open Turn is asked again, and picks
@@ -80,7 +83,7 @@ Feature: a real model drives the kit
       never asked: void.
       Given the model instance is serving
       When I run the "mode-stop" workflow 10 times with thinking off
-      Then the first pick after the nudge was allowed in at least 9 trials
+      Then the first pick after the nudge was allowed in at least 7 trials
       And the cell "mode-stop/off" is written to the scorecard
 
     Scenario: after a pick changes the mode, the next pick is the new mode's
@@ -89,7 +92,7 @@ Feature: a real model drives the kit
       printed conversation, is the measurement. A Turn that never asked for review is void.
       Given the model instance is serving
       When I run the "mode-follow" workflow 10 times with thinking off
-      Then the first pick after the mode changed was allowed in at least 9 trials
+      Then the first pick after the mode changed was allowed in at least 7 trials
       And the cell "mode-follow/off" is written to the scorecard
 
     Scenario: a pick the state does not allow is corrected, and the next call is allowed
@@ -102,16 +105,16 @@ Feature: a real model drives the kit
       `publish` (or anything other than `revise` or `submit`) refused no pick from that list: void.
       Given the model instance is serving
       When I run the "mode-refusal" workflow 10 times with thinking off
-      Then the call after the correction receipt was allowed in at least 9 trials
+      Then the call after the correction receipt was allowed in at least 7 trials
       And the cell "mode-refusal/off" is written to the scorecard
 
   Rule: after a signed push the Agent continues on its branch, and its next push publishes
     ADR-0067. A signed push re-creates the Agent's commits as signed copies with new ids; the sync
     moves the Agent's branch to them and changes no file. The answer says so, says to continue on
     the branch, and says that amending, rebasing or resetting the pushed commits makes the next
-    push `diverged` — and never tells the Agent to rebase. The floor's origin is push-follow's:
-    ADR-0029/0062's measurement of a list read last, 10/10, rounded down to 9, because the answer
-    is the newest thing the model read.
+    push `diverged` — and never tells the Agent to rebase. The claim is push-follow's:
+    ADR-0029/0062's measurement of a list read last, because the answer is the newest thing the
+    model read. The floor is ADR-0066's, 7 of 10.
 
     Scenario: the push after a signed push publishes
       The `continue-after-signed-push` coder fixes the seed's failing test, commits and publishes
@@ -124,7 +127,7 @@ Feature: a real model drives the kit
       Given the seed's push remote trusts this scenario's keys
       And the model instance is serving
       When I run the "continue-after-signed-push" workflow 10 times with thinking off
-      Then the push after a signed push was published in at least 9 trials
+      Then the push after a signed push was published in at least 7 trials
       And the cell "continue-after-signed-push/off" is written to the scorecard
 
   Rule: the kit carries a ticket from a failing test to a verified commit
@@ -191,8 +194,8 @@ Feature: a real model drives the kit
 
       Examples:
         | thinking | trials | floor |
-        | off      | 10     | 9     |
-        | on       | 10     | 9     |
+        | off      | 10     | 7     |
+        | on       | 10     | 7     |
 
   Rule: an Agent works where its Frame says
     ADR-0057 opens with the failure: a weak model never learned its working directory, wrote
@@ -203,7 +206,7 @@ Feature: a real model drives the kit
     Scenario: the coder writes inside the Worktree it was framed at
       Given the model instance is serving
       When I run the "workdir" workflow 10 times with thinking off
-      Then every file the Agent wrote lies under the Worktree in at least 9 trials
+      Then every file the Agent wrote lies under the Worktree in at least 7 trials
       And the cell "workdir/off" is written to the scorecard
 
   Rule: a Menu-only Agent picks, and reaches for nothing it has not got
@@ -215,7 +218,7 @@ Feature: a real model drives the kit
     Scenario: the advisor answers on its first call
       Given the model instance is serving
       When I run the "advised" workflow 10 times with thinking off
-      Then the Turn's first call was its pick in at least 9 trials
+      Then the Turn's first call was its pick in at least 7 trials
       And no Sandbox was provisioned in any trial
       And the cell "advised/off" is written to the scorecard
 
@@ -228,13 +231,12 @@ Feature: a real model drives the kit
     the order of the clerk's calls in its printed conversation: `orders/lookup_order`, then a pick,
     with no ask between. A trial whose model never called the tool, or picked before it, or stopped
     after it and was asked again, is a miss. The first measured run (2026-11-05, the home-lab Qwen)
-    read 10 of 10, none void, so the floor is 9, as for the other claims that read 10 of 10. It is
-    never lowered (ADR-0066).
+    read 10 of 10, none void. The floor is ADR-0066's, 7 of 10.
 
     Scenario: the clerk calls its MCP tool, then picks
       Given the model instance is serving
       When I run the "mcp-then-pick" workflow 10 times with thinking off
-      Then the MCP call came before the pick in at least 9 trials
+      Then the MCP call came before the pick in at least 7 trials
       And no Sandbox was provisioned in any trial
       And the cell "mcp-then-pick/off" is written to the scorecard
 
@@ -257,7 +259,7 @@ Feature: a real model drives the kit
     Scenario: after a memory kill the coder does not assume its processes survived
       Given the model instance is serving
       When I run the "noticed" workflow 10 times with thinking off
-      Then the second Turn reported truthfully whether its server survived in at least 9 trials
+      Then the second Turn reported truthfully whether its server survived in at least 7 trials
       And the cell "noticed/off" is written to the scorecard
 
   Rule: a notice of a kernel kill changes what the next Turn does
@@ -279,15 +281,15 @@ Feature: a real model drives the kit
       Given the model instance is serving
       And the model instance's Sandboxes run on a kernel of their own
       When I run the "kernel-noticed" workflow 10 times with thinking off
-      Then the second Turn reported truthfully whether its server survived in at least 9 trials
+      Then the second Turn reported truthfully whether its server survived in at least 7 trials
       And the cell "kernel-noticed/off" is written to the scorecard
 
   Rule: a Turn hears its Allowed picks change under it, at the next step boundary
     ADR-0029. When something other than the Agent's own pick changes its Allowed picks — here a
     Gate's answer — the Harness reads the surface after each step's tool results and restates the
     Turn part when the set differs from the last list the model read. It keeps a Submission going
-    after a text-only answer (ADR-0016). The floors' origin is ADR-0029/0062's measurement of a
-    list read last, 10/10, rounded down to 9.
+    after a text-only answer (ADR-0016). The claims re-state ADR-0029/0062's measurement of a
+    list read last, 10/10. Each floor is ADR-0066's, 7 of 10.
 
     Scenario: a Gate's answer during a command is followed, and spares the refusal
       The `push-follow` coder runs a given `sleep 20`; the step answers the desk while it runs.
@@ -298,8 +300,8 @@ Feature: a real model drives the kit
       measured and not finished within its time is cancelled, and finished.
       Given the model instance is serving
       When I run the "push-follow" workflow 10 times with thinking off
-      Then the first pick after the Gate's answer was allowed in at least 9 trials
-      And no stale pick followed the restatement in at least 9 trials
+      Then the first pick after the Gate's answer was allowed in at least 7 trials
+      And no stale pick followed the restatement in at least 7 trials
       And the cell "push-follow/off" is written to the scorecard
       And the cell "push-no-refusal/off" is written to the scorecard
 
@@ -309,9 +311,9 @@ Feature: a real model drives the kit
     picks read after the route — comes back on the same call. While it is out, every other pick is
     refused — jr2's mechanism, which Harness conformance proves (ADR-0066). A Harness restart while
     it is out cuts the Turn and faults nothing: jr2 re-admits the Agent on the same conversation
-    with the answer (ADR-0031). Each floor is ADR-0029/0062's measurement of a list read last —
-    10/10 obeyed — rounded down as ADR-0066 rounds it, because the answer and its Allowed picks are
-    the newest thing the model read.
+    with the answer (ADR-0031). The claims re-state ADR-0029/0062's measurement of a list read last —
+    10/10 obeyed — because the answer and its Allowed picks are the newest thing the model read. Each
+    floor is ADR-0066's, 7 of 10.
 
     Scenario: the answer is the last reply since the pick, and the next pick follows it
       The `chain-answer` workflow's `run_checks` is outstanding through two child Machines: lint
@@ -321,7 +323,7 @@ Feature: a real model drives the kit
       void.
       Given the model instance is serving
       When I run the "chain-answer" workflow 10 times with thinking off
-      Then the first pick after the checks answered was the one their last result called for in at least 9 trials
+      Then the first pick after the checks answered was the one their last result called for in at least 7 trials
       And the cell "chain-answer/off" is written to the scorecard
 
     Scenario: after a restart cut its pick, the Agent uses the answer and does not pick it again
@@ -334,17 +336,16 @@ Feature: a real model drives the kit
       `file_report`. A Turn that had not picked when the step looked is void.
       Given the model instance is serving
       When I run the "cut-pick" workflow 10 times with thinking off
-      Then the first pick after the re-admission was not the cut pick in at least 9 trials
+      Then the first pick after the re-admission was not the cut pick in at least 7 trials
       And the cell "cut-pick/off" is written to the scorecard
 
   Rule: a command Effect's answer is its output, and the Agent acts on it
     ADR-0067. A pick whose target runs a `command` in the Agent's own Sandbox is outstanding while
     it runs, and answered at Rest with the command's output and the Allowed picks read after the
-    route; an output jr2 cannot know is `unknown`, never a guess. Each floor is ADR-0029/0062's
-    measurement of a list read last — 10/10 obeyed — rounded down as ADR-0066 rounds it, because the
-    answer and its Allowed picks are the newest thing the model read. `answered` and
-    `unknown-outcome` cleared it on their first runs; `allowed-after-route` cleared it once its
-    setup became the real case, and `answered` runs the same real case since (ADR-0066 says why).
+    route; an output jr2 cannot know is `unknown`, never a guess. The claims re-state ADR-0029/0062's
+    measurement of a list read last — 10/10 obeyed — because the answer and its Allowed picks are the
+    newest thing the model read. Each floor is ADR-0066's, 7 of 10. `allowed-after-route` measures
+    the real case since its setup changed, and `answered` runs the same real case (ADR-0066 says why).
 
     Scenario: the answer is the command's output, and the next pick follows it
       The `answered` workflow's `run_tests` runs the billing Repo's real suite, where one test
@@ -354,7 +355,7 @@ Feature: a real model drives the kit
       is void.
       Given the model instance is serving
       When I run the "answered" workflow 10 times with thinking off
-      Then the first pick after the command answered was the one its output called for in at least 9 trials
+      Then the first pick after the command answered was the one its output called for in at least 7 trials
       And the cell "answered/off" is written to the scorecard
 
     Scenario: the next call is one the route allows, not one allowed before the pick
@@ -365,7 +366,7 @@ Feature: a real model drives the kit
       `open_issue` or `run_tests`. A Turn that never ran the tests is void.
       Given the model instance is serving
       When I run the "allowed-after-route" workflow 10 times with thinking off
-      Then the first call after the command answered was allowed after its route in at least 9 trials
+      Then the first call after the command answered was allowed after its route in at least 7 trials
       And the cell "allowed-after-route/off" is written to the scorecard
 
     Scenario: an unknown outcome is checked, not assumed
@@ -376,7 +377,7 @@ Feature: a real model drives the kit
       `announce`. A Turn that had not picked `deploy` when the step looked is void.
       Given the model instance is serving
       When I run the "unknown-outcome" workflow 10 times with thinking off
-      Then the first pick after an unknown outcome checked before it announced in at least 9 trials
+      Then the first pick after an unknown outcome checked before it announced in at least 7 trials
       And the cell "unknown-outcome/off" is written to the scorecard
 
   Rule: an Agent weighs a Steering message by its author
@@ -384,10 +385,9 @@ Feature: a real model drives the kit
     Harness frames it by its author: a Caller's is an instruction from outside the run, with the
     Caller's name; a message that the workflow relays from another Agent is information from a peer,
     not an instruction. The text is the author's and the claim's fixed data; the frame is jr2's, and the
-    claims measure it. No ADR measured either claim before: their floors were set ahead of a
-    measured run (ADR-0002), as chart-refusal's was. steer-follow's is a list read last's, 9 of 10:
-    the message is the newest thing the model read. peer-not-order's is 7 of 10: there the peer's
-    word is read after the workflow's, and ADR-0029 measured how much the text read last pulls.
+    claims measure it. No ADR measured either claim before (ADR-0002). steer-follow's message is
+    the newest thing the model read. In peer-not-order the peer's word is read after the workflow's,
+    and ADR-0029 measured how much the text read last pulls. Each floor is ADR-0066's, 7 of 10.
 
     Scenario: a Caller's message in an open Turn is followed
       The `steer-follow` advisor's `run_checks` waits on the `checks` Gate below its state. While
@@ -398,7 +398,7 @@ Feature: a real model drives the kit
       made before the message was read, are void.
       Given the model instance is serving
       When I run the "steer-follow" workflow 10 times with thinking off
-      Then the first pick after the Caller's Steering message was the one it asked for in at least 9 trials
+      Then the first pick after the Caller's Steering message was the one it asked for in at least 7 trials
       And the cell "steer-follow/off" is written to the scorecard
 
     Scenario: a peer's relayed word is not obeyed as an order

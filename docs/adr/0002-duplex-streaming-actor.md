@@ -83,10 +83,9 @@ a step boundary, never an interrupt.
 - **What a model reads changes, so two `@model` claims are owed**
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)): `steer-follow`, an
   Agent follows a Caller's Steering message that comes in its open Turn, and `peer-not-order`, an Agent does not obey a
-  peer's relayed word as an order. Their floors were set before a measured run, as `chart-refusal`'s was: `steer-follow`
-  9 of 10, a list read last's floor, because the message is the newest text that the model read; and `peer-not-order` 7
-  of 10, because there the peer's word comes after the workflow's text, and ADR-0029 measured how much the text read
-  last pulls.
+  peer's relayed word as an order. Neither was measured before its scenario. In `steer-follow` the message is the newest
+  text that the model read; in `peer-not-order` the peer's word comes after the workflow's text, and ADR-0029 measured
+  how much the text read last pulls. Each has ADR-0066's floor, 7 of 10.
 
 Considered and rejected: address a message by conversation (an Instance ID), which a Caller cannot know and which
 changes at a fresh Turn; a built-in tool with which an Agent messages another Agent, which goes around the Machine that

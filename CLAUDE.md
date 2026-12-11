@@ -154,55 +154,61 @@ call is its pick), `workdir` (a relative write lands in the Worktree), `noticed`
 has Kata), the mode and step-boundary claims (`mode-follow`, `mode-refusal`, `mode-stop`, `wake`, `push-follow`), the
 held-answer claims (`chain-answer`, `cut-pick`), the command-Effect claims (`answered`, `allowed-after-route`,
 `unknown-outcome`), the push claim (`continue-after-signed-push`: the push after a signed push publishes), and the Chart
-claim (`chart-refusal`: after the door refuses a planner's Chart, its next Chart admits; its floor of 7 of 10 was set
-ahead of a measured run; with the Chart as TOML text, one run read 9 of 10, and one run does not give its rate,
-ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message in an open Turn is followed;
-`peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP claim (`mcp-then-pick`: an
-Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are THE RUN — `ticket`:
-planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the named commit, tree
-clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier is about 28 minutes
-on the home lab, with each Sandbox on Kata (one run, 2026-12-10; about 70 one scenario at a time, 2026-10-25), and about
-11 on Haiku 5.5. The scenarios run the profile's `workers` at once (the recipe passes it as `--parallel`), in file
-order, so `model.feature` lists its long Rules first. Each claim keeps the profile's `parallel` trials in flight, so
-`workers` × `parallel` runs are in flight. That product must stay within what the endpoint serves (the home-lab vLLM
-serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6 GiB per
-Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters
-share). One checkout runs one suite at a time: a second suite fails at once, whatever its profile, and two suites at
-once need two worktrees.
+claim (`chart-refusal`: after the door refuses a planner's Chart, its next Chart admits; ADR-0070), and the steering
+claims (`steer-follow`: a Caller's Steering message in an open Turn is followed; `peer-not-order`: a peer's relayed word
+is not obeyed as an order; ADR-0002), and the MCP claim (`mcp-then-pick`: an Agent calls its MCP tool, then picks;
+ADR-0079). Each claim of 10 trials has the floor 7 (ADR-0066). Two are THE RUN — `ticket`: planner, coder, reviewer, and
+a commit verified in the pod (branch ahead of `main`, HEAD is the named commit, tree clean, `node --test` passes); and
+`ticket-modes`, one coder Turn through three modes. The whole tier is about 28 minutes on the home lab, with each
+Sandbox on Kata (one run, 2026-12-10; about 70 one scenario at a time, 2026-10-25), and about 11 on Haiku 5.5. The
+scenarios run the profile's `workers` at once (the recipe passes it as `--parallel`), in file order, so `model.feature`
+lists its long Rules first. Each claim keeps the profile's `parallel` trials in flight, so `workers` × `parallel` runs
+are in flight. That product must stay within what the endpoint serves (the home-lab vLLM serves 16 streams) and what the
+host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its Size
+and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters share). One checkout runs one suite
+at a time: a second suite fails at once, whatever its profile, and two suites at once need two worktrees.
 
 **Reading the result.** Every cell is written to `features/.tmp/model-scorecard.json`, keyed by model id, and printed as
-`scorecard: <model> <cell>: k/N`, with `(u unfinished)` when a trial's run did not finish. A trial passes only when its
-measure passed and its run finished: an unfinished trial is a miss. Every trial, pass or not, keeps its evidence in
-`features/.tmp/model-trials/<model>/<cell>/<runId>/` — the printed conversation, the Effector's log, the Harness history
-view, the Machine's final record and, for a push claim, the push remote's log (ADR-0066). Each cell also records the
-tokens and the cost its trials spent, off their Settlements, and prints
+`scorecard: <model> <cell>: k/N (window K/M, p=…)`, with `(u unfinished)` when a trial's run did not finish. A trial
+passes only when its measure passed and its run finished: an unfinished trial is a miss. A trial that the scheduler
+preempted (`PreemptionByScheduler`) is left out and not replaced, and the floor asks one pass fewer for it. Every trial,
+pass or not, keeps its evidence in `features/.tmp/model-trials/<model>/<cell>/<runId>/` — the printed conversation, the
+Effector's log, the Harness history view, the Machine's final record and, for a push claim, the push remote's log
+(ADR-0066). Each cell also records the tokens and the cost its trials spent, off their Settlements, and prints
 `usage: <model> <cell>: <n> tokens, $<cost>; month to date $<sum>` from `features/.tmp/model-usage.jsonl`. Two
-thresholds, two meanings:
+judgements, two meanings:
 
-- **A floor** is in the scenario (`at least 9 trials`). Below it the scenario FAILS: a defect in what jr2 shows the
-  model, or in the step. Read the failure list — each trial prints its run id and what it observed — and the pod log
+- **A floor** is in the scenario (`at least 7 trials`). Below it the scenario FAILS: a claim is broken now, a defect in
+  what jr2 shows the model, or in the step. A claim that a model obeys 95% of the time falls below 7 of 10 about once in
+  a thousand runs. Read the failure list — each trial prints its run id and what it observed — and the pod log
   (`kubectl -n <ns> logs statefulset/jr2-instance-custodian -c harness`) before touching a prompt or a floor. Do not
-  raise a floor to pass; do not re-run until it passes.
-- **A baseline** is committed in `features/model-baselines/<id>--<model>.json`. Below it while above the floor, the cell
-  is REPORTED (`BELOW baseline`), not failed: drift, a signal to read. A 9/10 that was 10/10 is one trial; a pattern
-  across cells is a regression.
+  change a floor to pass; do not re-run until it passes.
+- **The verdict** follows the last scenario, in `verdict:` lines. The baseline is a window: the last 5 accepted runs in
+  the ledger `features/model-baselines/<id>--<model>.json`. The verdict tests the run's total misses against what the
+  window predicts. `ACCEPTED` rolls the run into the window: a clean commit for the whole run, no failed scenario, and a
+  probable total. `HELD` keeps it in `features/.tmp/model-held-run.json` with the reasons: a total below p = 0.05 is a
+  regression, and `read first:` names the cells below p = 0.002. A one-cell miss is never a regression by itself.
+  `DRIFT` says that the window has slid below its anchor. A held run of a clean commit rolls in with
+  `just e2e-model-accept "<reason>"` after you read it (for example, the host was loaded); a run of a tree that was not
+  clean never rolls in, so commit a change before the run that should count. `just e2e-model-anchor "<note>"` sets the
+  anchor to the window, as a deliberate change. Commit each ledger change with the change that explains it.
 
-Update a baseline by copying the cells from a run you have read, in the same change that explains them. The instrument
-is a model shown to catch the known regressions (today the home-lab vLLM, Qwen4-35B-A3B with FP8 weights); another model
-gets its own baseline file and must clear the same floors. It cannot lower them. Haiku 5.5 caught neither known
-regression (ADR-0066), so a Haiku run checks the tier's machinery, not a change to what the model reads.
+The window of one run of 10 gives no rate, so the total test is weak until the ledger holds several accepted runs; the
+floors guard meanwhile. The instrument is a model shown to catch the known regressions (today the home-lab vLLM,
+Qwen4-35B-A3B with FP8 weights); another model gets its own ledger and must clear the same floors. Haiku 5.5 caught
+neither known regression (ADR-0066), so a Haiku run checks the tier's machinery, not a change to what the model reads.
 
 **Adding a claim.** It qualifies when an ADR states what a correct Agent does differently for it AND a step can observe
 the difference from outside the pod. A workflow in `features/model-instance/workflows/`, a driver in
-`features/steps/model.steps.ts`, a scenario with a floor, and the ADR's measurement as the floor's origin. The Menu-only
-claims read the model's first call off the Instance Harness's printed conversation (ADR-0023) — the only place a refused
-pick is visible. Each trial reads only its own run's lines, by the Instance ID on each line, so these trials run
-`parallel` at once, as the Sandbox claims, which read their pods, do. `cut-pick` runs one trial at a time: each trial
-deletes the Instance Custodian's pod, which would cut every other trial in flight there. `noticed` runs at most two: on
-a loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a Kata
-guest it kills the Agent's server, a kernel kill), which voids the trial. `kernel-noticed` runs at most two: its spike
-fills its Sandbox to the limit too. A trial whose SETUP never happened (the claim measures a later Turn) is `void` and
-replaced, a bounded number of times; it is not a failure of the claim.
+`features/steps/model.steps.ts`, a scenario with ADR-0066's floor, and the ADR's measurement as the claim's origin. The
+Menu-only claims read the model's first call off the Instance Harness's printed conversation (ADR-0023) — the only place
+a refused pick is visible. Each trial reads only its own run's lines, by the Instance ID on each line, so these trials
+run `parallel` at once, as the Sandbox claims, which read their pods, do. `cut-pick` runs one trial at a time: each
+trial deletes the Instance Custodian's pod, which would cut every other trial in flight there. `noticed` runs at most
+two: on a loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a
+Kata guest it kills the Agent's server, a kernel kill), which voids the trial. `kernel-noticed` runs at most two: its
+spike fills its Sandbox to the limit too. A trial whose SETUP never happened (the claim measures a later Turn) is `void`
+and replaced, a bounded number of times; it is not a failure of the claim.
 
 **What it is not.** Not a benchmark of the model, and not a gate in CI. A prompt in a claim workflow is fixed data:
 tuning it to pass would measure the prompt. The `ticket` run never asserts the diff, the commit message or the Turn

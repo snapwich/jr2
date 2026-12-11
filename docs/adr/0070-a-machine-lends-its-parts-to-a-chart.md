@@ -346,14 +346,14 @@ against by their own maintainers, and the escapes shipped in systems that used t
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md) as amended): the Chart briefing is its first.
 - The `@model` tier gains the claim `chart-refusal`: a planner whose pick is `run_chart` is asked for a Chart that names
   a slot the body does not lend, the door refuses it, and the planner's next Chart admits. A Chart's prompts are its
-  author's, so the claim measures jr2's text: the Chart briefing and the door's report. The floor is 7 of 10, set ahead
-  of a measured run. Measured on 2026-12-10 on the home-lab instrument (Qwen4-35B-A3B,
+  author's, so the claim measures jr2's text: the Chart briefing and the door's report. The floor is ADR-0066's, 7
+  of 10. Measured on 2026-12-10 on the home-lab instrument (Qwen4-35B-A3B,
   [ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)), with the Chart as
   TOML text, in a full run of the tier: 9 of 10 with no void trial, in under 6 minutes. The ten trials sent 21 Charts.
   No text failed the parse, and no pick was refused ahead of the door. Nine first Charts got the one line for `linter`,
   and the next Chart admitted. The miss wrote `type` and `required` on an event, beside its `input`: the grammar refused
   those keys, the door reads nothing after a grammar fault, so the second Chart met the line for `linter`, and the third
-  admitted. The baseline is that run's 9 of 10. One run of ten does not give the cell's rate.
+  admitted. That run's 9 of 10 is in the anchor. One run of ten does not give the cell's rate.
 - The text that a planner reads holds levers that were measured before, on Qwen3.6-35B-A3B with the Chart as a JSON
   object, one lever per run of ten. With no briefing: 0, 4 and 2 trials (the first report was about twelve lines; the
   second Chart fixed most and not all). With the briefing and a body that allowed no model: 0 (the first report fell to

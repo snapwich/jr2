@@ -48,3 +48,14 @@ export const FINISHED: Record<string, (s: RunEnd) => boolean> = {
   // of its calls, not the pick.
   "mcp-then-pick": finalIn("shipped", "held"),
 };
+
+/**
+ * A trial that the scheduler preempted (ADR-0066): its run did not finish, and its note carries the
+ * Workspace's Lost reason `PreemptionByScheduler` — a pod of its pair was taken for a pod of a higher
+ * priority, which is the host's load, not the model's answer and not jr2's defect. Such a trial is
+ * left out of its cell and not replaced. A trial that finished is never preempted, whatever its
+ * note says.
+ */
+export function preemptedTrial(trial: { finished: boolean; note: string }): boolean {
+  return !trial.finished && trial.note.includes("PreemptionByScheduler");
+}
