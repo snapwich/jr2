@@ -1,0 +1,50 @@
+# The kind cluster of each @kind shard of the release job (`just e2e-kind-up deploy/kind-runner.yaml`, from
+# .github/actions/kind-cluster): two nodes on one hosted runner of 4 vCPU and 16 GB. Each node is a container on the
+# runner and reports the runner's 4 cpu, so the scheduler places 8,000m of requests while the real compute stays 4
+# vCPU. The kit's requests are not lowered for a runner (ADR-0060). The scenario that asks the most at once is two Pool
+# workers' nested Workspaces (kind.feature): 4,100m, the four Workspaces' 3,200m and the control pods' 900m. One node
+# allocates 4,000m, and its system pods ask about 950m of it. Both nodes take pods: kind leaves the control-plane
+# taint off with the patch below, so the two nodes give about 6,900m beside the system pods, and a third node is not
+# necessary. A developer's cluster (deploy/kind.yaml) has one node: a host with more cpu needs no second.
+#
+# Each node has the settings of the node of deploy/kind.yaml, and the two files must agree: the host's /dev/shm over
+# the node's, and the cgroupfs driver of the kubelet and of runc (deploy/kind.yaml says why). The two nodes mount the
+# one /dev/shm of the runner. Kata's QEMU makes the file of each VM's memory there with a unique name, and removes its
+# name at once, so the VMs of the two nodes do not share a file; the guest memory of each Sandbox that runs at once is
+# in that one tmpfs. No device of the host is mounted: each node is privileged and sees the host's /dev/kvm by itself
+# (deploy/kind-nokvm.yaml says why a mount is not safe).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jr2
+# The CNI is Cilium, as on deploy/kind.yaml (ADR-0084): the recipe installs it.
+networking:
+  disableDefaultCNI: true
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: /dev/shm
+        containerPath: /dev/shm
+    # No taint on the control-plane node, so it takes pods as the one node of deploy/kind.yaml does.
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          taints: []
+  - role: worker
+    extraMounts:
+      - hostPath: /dev/shm
+        containerPath: /dev/shm
+# The kubelet configuration is one for the cluster: each node that joins reads it.
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    cgroupDriver: cgroupfs
+# The patches of deploy/kind.yaml (it says why): per-registry configuration of containerd, and runc's half of the
+# cgroupfs driver.
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+      SystemdCgroup = false

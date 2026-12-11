@@ -11,6 +11,13 @@ inputs:
     description: the just recipe that creates the cluster (e2e-kind-up for @kind, e2e-dist-up for @dist)
     required: false
     default: e2e-kind-up
+  config:
+    description: >-
+      the kind config file that the recipe makes the cluster from, when the recipe takes one: the @kind shards give
+      deploy/kind-runner.yaml, two nodes, because one node of this runner cannot place the tier's largest scenario (that
+      file has the arithmetic). Empty, the recipe's default.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -61,8 +68,8 @@ runs:
         cilium version --client
 
     # The hosted runner starts with ~14 GB free, and the heavy tiers spend more than that: every
-    # image the tiers build lands three times — in the daemon, as the tar `kind load` writes to
-    # /tmp, and in the node's containerd — and the first tagged run died at exactly that point
+    # image the tiers build lands in the daemon, as the tar `kind load` writes to /tmp, and in the
+    # containerd of each node (two nodes for @kind) — and the first tagged run died at exactly that point
     # (`docker save … no space left on device`, after 17 of 22 @kind scenarios). The runner image
     # ships toolchains these jobs never touch; deleting them frees ~25-30 GB. `df` before and after,
     # so the next disk failure is read off the log instead of guessed at.
@@ -78,4 +85,5 @@ runs:
       shell: bash
       env:
         RECIPE: ${{ inputs.recipe }}
-      run: just "$RECIPE"
+        CONFIG: ${{ inputs.config }}
+      run: just "$RECIPE" ${CONFIG:+"$CONFIG"}

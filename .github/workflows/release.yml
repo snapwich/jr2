@@ -4,8 +4,8 @@
 #      (`scripts/publish.sh --stage --check`: the tree, the ref, the strict docs build, no output
 #      block not yet run). Seconds, so nothing heavy starts for a tag that cannot publish.
 #   2. every tier, in parallel jobs that each need `check`: `gate` (unit, conformance, default e2e,
-#      the docs site build), `kind` (the @kind tier as eight shards, each on its
-#      own runner kind cluster) and `dist` (the @dist tier on one more), each Sandbox on Kata — the
+#      the docs site build), `kind` (the @kind tier as eight shards, each on a kind cluster of two
+#      nodes on its own runner) and `dist` (the @dist tier on one more), each Sandbox on Kata — the
 #      installed path proven on the exact tree that ships, not on a maintainer's box the day before
 #   3. `release`, only when every tier passed: the Kit images, multi-arch, to their canonical home
 #      (ADR-0044), then the public packages STAGED on npm, dependencies first — live once the
@@ -143,7 +143,14 @@ jobs:
       - name: Setup just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
 
+      # Two kind nodes on the one runner (deploy/kind-runner.yaml): each reports the runner's 4 cpu,
+      # so the cluster places 8 cpu of the kit's requests on 4 real ones, and the scenario that holds
+      # four Workspaces at once (4.1 cpu) has a place. One node allocates 4 cpu, of which the system
+      # pods ask 1 (v0.10.1's run: six scenarios that hold two or more Workspaces at once, Pending on
+      # `Insufficient cpu`).
       - uses: ./.github/actions/kind-cluster
+        with:
+          config: deploy/kind-runner.yaml
 
       # The runner is cold and the tier is parallel: four workers' first converges built every image
       # four times over and all four timed out (v0.1.1's run). One scenario first, serially, spends
@@ -171,17 +178,16 @@ jobs:
         if: matrix.shard == 1
         run: just e2e-kind-warm docker
 
-      # ONE worker, not the profile's four: a scenario's pods ask their node for about 1.7 cpu of
-      # requests on Kata (the kit-sized control pods, ADR-0060, a 500m Sandbox and the 250m overhead
-      # of its RuntimeClass, ADR-0085), the hosted runner allocates 4 and the system pods ask about
-      # one, so two at once leave a Sandbox Pending on `Insufficient cpu` (v0.4.0's run on the
-      # node's kernel: four workers, 16 of 47 failed that way). The recipe has the arithmetic. Guest
-      # memory is in the runner's /dev/shm (7.9 GiB): a Sandbox of the tier's Size holds 1.4 GiB
-      # there, the tier's largest (2 GiB, 1 cpu) about 2.4 GiB, and one worker runs at most two of
-      # the tier's Size at once. A scenario of the nested Workflows holds four: they state a Size of
-      # 200m cpu, so that four fit the runner's cpu, and their 1 GiB each holds 5.6 GiB there. The
-      # shard is cucumber's: every eighth
-      # scenario, so the eight shards run each scenario once.
+      # ONE worker, not the profile's four: a scenario with one Workspace asks 2 cpu of requests on
+      # Kata (the kit-sized control pods' 900m, ADR-0060; the Workspace's Custodian 350m, its 500m
+      # Sandbox and the 250m overhead of its RuntimeClass, ADR-0085), and the scenario of four nested
+      # Workspaces 4.1 cpu. The two nodes place 8 cpu, of which the system pods ask about 1, so two
+      # scenarios at once could ask more than is left, and the runner has 4 real cpu (v0.4.0's run
+      # on the node's kernel: four workers, 16 of 47 failed on `Insufficient cpu`). The recipe has
+      # the arithmetic. Guest memory is in the runner's /dev/shm (7.9 GiB), which the two nodes
+      # share: a Sandbox of the tier's Size holds 1.4 GiB there, the tier's largest (2 GiB, 1 cpu)
+      # about 2.4 GiB, and the four 1-GiB Sandboxes of the nested Workflows 5.6 GiB. The shard is
+      # cucumber's: every eighth scenario, so the eight shards run each scenario once.
       # The recipe runs the `@docker` scenarios after the others, in the first shard only (it says why).
       - name: "@kind tier"
         run: just e2e-kind 1 ${{ matrix.shard }}/8

@@ -117,9 +117,10 @@ export default defineConfig({
   // reserves the whole Size and the tier runs several scenarios at once on ONE kind node — at 2Gi
   // and one cpu each, beside every scenario's kit-sized control pods, a 4-core runner leaves
   // Sandboxes Pending. The `sandbox` container gets the whole Size, because the Custodian is a pod of its own
-  // (ADR-0084). The Size alone is not enough there: before any Sandbox, a scenario's control pods
-  // ask 850m and its Custodian pod asks 100m and 1,920Mi, so 950m a scenario. So the runner also runs fewer workers (`just e2e-kind 1`; the recipe has the
-  // arithmetic).
+  // (ADR-0084). The Size alone is not enough there: a scenario's control pods ask 900m, and each
+  // Workspace its Custodian pod's 350m and, on Kata, 250m of overhead beside its Size, so 1,100m a
+  // Workspace. So the runner runs one worker (`just e2e-kind 1`) on a cluster of two nodes
+  // (deploy/kind-runner.yaml); the recipe has the arithmetic.
   // One named Caller token (ADR-0078): `jr2 up` makes its value in a Secret of its own and gives the
   // Orchestrator only the digest. The Callers Rule reads it, sends it and rotates it.
   callers: { tokens: { ci: { may: { read: "all" } } } },

@@ -171,5 +171,10 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   cache), and the operator asks the cluster for 50m once. Each Sandbox adds its Size, its Custodian's 350m and, in the
   VM case, the RuntimeClass's 250m overhead. So the `@kind` tier on a 4-vCPU hosted runner runs one worker, not the
   profile's four (`just e2e-kind 1` in the release job, ADR-0055): a release run measured four workers with smaller
-  requests than these, on the node's kernel, and they left every Sandbox Pending on `Insufficient cpu`. The requests are
-  the kit's and are not lowered for a runner.
+  requests than these, on the node's kernel, and they left every Sandbox Pending on `Insufficient cpu`. One worker on
+  one node is still too little: a node of the runner allocates 4 cpu, its system pods ask about 1, and the tier's
+  scenario of two Pool workers' nested Workspaces asks 4.1 cpu (four Workspaces of a 200m Size, 800m each, and the
+  900m). v0.10.1's run left six scenarios that hold two or more Workspaces at once Pending on `Insufficient cpu`. So the
+  runner's kind cluster has two nodes that both take pods (`deploy/kind-runner.yaml`): each node is a container on the
+  runner and reports its 4 cpu, so the cluster places 8 cpu of requests on 4 real ones. The requests are the kit's and
+  are not lowered for a runner.

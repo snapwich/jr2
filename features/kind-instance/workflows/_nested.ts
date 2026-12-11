@@ -64,10 +64,11 @@ const childBody = jr2Setup({
 });
 
 // A Size below the tier's (jr2.config.ts): the two scenarios of these Workflows hold three and four
-// Sandboxes at once, and no step here needs more than a shell. On a 4-cpu runner, beside the system
-// pods (1,060m) and a scenario's control pods (950m), 1,990m is left: four Sandboxes of 200m, each
-// with the 250m overhead of the Kata RuntimeClass, ask 1,800m, and four of the tier's 500m ask 3,000m
-// (the recipe `e2e-kind` has the arithmetic; ADR-0060, ADR-0085).
+// Workspaces at once, and no step here needs more than a shell. A Workspace of 200m asks 800m with
+// its Custodian pod's 350m and the 250m overhead of the Kata RuntimeClass, and one of the tier's
+// 500m asks 1,100m. So four ask 3,200m, and the scenario 4,100m with its control pods' 900m: more
+// than one node of a 4-cpu runner allocates, so the release job's cluster has two nodes
+// (deploy/kind-runner.yaml; the recipe `e2e-kind` has the arithmetic; ADR-0060, ADR-0085).
 const SMALL = { limits: { memory: "1Gi", cpu: "200m" } };
 
 const child = workspace(childBody, { input: childDoor, resources: SMALL });

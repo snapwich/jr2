@@ -105,16 +105,19 @@ orchestrator-image:
 # `jr2 up` writes nothing on a node: the Fence is the namespace's NetworkPolicies, which the cluster's CNI enforces
 # (ADR-0084). The CNI is Cilium at `cilium_version`, which this recipe installs (`_cilium`) before anything else runs
 # there: deploy/kind.yaml turns kindnet off, which does not hold the Fence. `jr2 up` installs no Kata (ADR-0085): this
-# recipe runs `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on the node, which
-# has KVM, so the tier runs in the VM case (ADR-0010). Its node read and its trial pod run the operator image: from
+# recipe runs `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on each node with
+# KVM, so the tier runs in the VM case (ADR-0010). Its node read and its trial pod run the operator image: from
 # this checkout, `jr2 cluster init` builds that image and `kind load`s it as `jr2 up` does, and never pulls the
 # published tag of the checkout's version, which is not the checkout's code (ADR-0038). A second run finds Cilium and
 # the Kata and changes nothing.
-# deploy/kind.yaml holds the two node settings that Kata needs on a kind node. An existing cluster of this name is
-# kept, and one that runs kindnet stops the recipe before it changes anything. Nothing is instance-bound to the
-# cluster (ADR-0019): each @kind scenario `jr2 up`s into a fresh namespace, operator included.
-e2e-kind-up:
-    kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config deploy/kind.yaml --name {{ cluster }}
+# deploy/kind.yaml holds the two node settings that Kata needs on a kind node. `config` is the kind config file: the
+# release job gives deploy/kind-runner.yaml, two nodes with those settings, because one node of a 4-vCPU runner
+# cannot place the tier's largest scenario (that file has the arithmetic). An existing cluster of this name is
+# kept as it is, whatever `config` says, and one that runs kindnet stops the recipe before it changes anything.
+# Nothing is instance-bound to the cluster (ADR-0019): each @kind scenario `jr2 up`s into a fresh namespace,
+# operator included.
+e2e-kind-up config="deploy/kind.yaml":
+    kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config {{ config }} --name {{ cluster }}
     just _cilium {{ cluster }}
     node packages/cli/bin/jr2.js cluster init --yes --context kind-{{ cluster }}
     @echo "now: \`just e2e-kind\`"
@@ -149,22 +152,19 @@ e2e-kind-nokvm-down:
 # the middle of its run.
 #
 # `parallel` is the worker count, and it is a property of the HOST, not the tier: the profile's
-# default (4, features/cucumber.json) is measured on a dev box, and a scenario's pods ask their
-# node for 1.45 cpu of requests — the kit-sized control pods (ADR-0060: Orchestrator 500m,
-# Instance Harness 250m, the Repo cache and the Instance Effector 50m each), the Custodian pod
-# (ADR-0084: 100m and 1,920Mi) and a 500m Sandbox (features/kind-instance/jr2.config.ts) — so four
-# at once ask a node for 5.8 cpu. A 4-vCPU hosted runner allocates 4, of which the system pods ask
-# about 1,050m (measured with another CNI; the requests of Cilium's pods are not measured here. v0.4.0's run: every
-# Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). With each Sandbox on the node's kernel, two at once ask
-# 2.9, which fits and leaves about 50m. Measured on a kind node capped at 4 allocatable
-# cpu: 4 workers fail 34 of 47, 2 pass 47 of 47. Requests are the kit's, sized for a real cluster, and are not lowered
-# for a runner. On Kata (ADR-0085) each Sandbox pod asks 250m more, the RuntimeClass's overhead, so a scenario asks
-# 1.7 cpu and two at once ask 3.4: with the system pods' 1,050m, more than the 4 cpu of a 4-vCPU runner. So the release
-# job, which runs each Sandbox on Kata, passes 1: one scenario asks 1.7 cpu, or 2.45 with two Sandboxes at once, and
-# fits beside the system pods. A scenario of the nested Workflows holds three or four Sandboxes at once: at the tier's
-# Size, four ask 3 cpu, and the scenario 3.95 (v0.9.0's run: `Insufficient cpu` in two shards). So those Workflows state
-# a Size of 200m cpu (features/kind-instance/workflows/_nested.ts): four ask 1.8 cpu, and the scenario 2.75. Measured on
-# three kind nodes capped at 4 allocatable cpu, one worker each, with CI set: each scenario of the tier passes.
+# default (4, features/cucumber.json) is measured on a dev box. The requests are the kit's, sized for a real cluster,
+# and are not lowered for a runner (ADR-0060). A scenario's control pods ask 900m (Orchestrator 500m, the Instance
+# Custodian 350m, the Repo cache 50m). Each Workspace asks its Custodian pod's 350m (`harness` 250m, `proxy` and
+# `effector` 50m each), its Size (500m, features/kind-instance/jr2.config.ts) and, on Kata (ADR-0085), the
+# RuntimeClass's 250m overhead: 1,100m. A 4-vCPU hosted runner's node allocates 4,000m, and its system pods with
+# Cilium and jr2's operator ask 1,000m (measured on a kind node). So one scenario with one Workspace asks 2,000m, and
+# two scenarios at once do not fit: the release job passes 1 (v0.4.0's run of four workers: every Sandbox Pending,
+# `0/1 nodes are available: 1 Insufficient cpu`). Some scenarios hold two or more Workspaces at once, and one node
+# does not place them either (v0.10.1's run: six scenarios, each Pending on `Insufficient cpu`): a parent and its
+# nested Workspace ask 2,200m; the nested Workflows state a Size of 200m cpu (workflows/_nested.ts), so a Workspace of
+# theirs asks 800m, and two Pool workers' nested Workspaces, four at once, ask 3,200m, the scenario 4,100m. So the
+# release job's cluster has two nodes, and both take pods (deploy/kind-runner.yaml): each node is a container on the
+# runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
 #
 # `shard` (`<i>/<n>`, from 1) runs every n-th scenario of the tier, starting at the i-th: cucumber's
 # own `--shard`. The release job runs the tier as eight shards on eight runners, each with its own
@@ -238,7 +238,7 @@ e2e-kind-require-kata:
 # pulls of their base images and the cold build.
 e2e-kind-warm instance="kind":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as the daemon.s uid, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as root of the guest, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
 
 # render the operator install manifest shipped inside the npm package (ADR-0019; check in the result)
 operator-manifest:

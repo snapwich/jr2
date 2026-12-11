@@ -44,8 +44,11 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   provider: a scripted OpenAI-compatible endpoint the World serves from the host
   ([ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)). That makes this tier a second pi canary. They are tagged
   `@kind` and **excluded from the default profile**, so the everyday suite needs no docker. Bring-up is the product's
-  own path (ADR-0019): one shared kind cluster with no image in it, made from the kind config file that jr2 ships; then
-  `jr2 cluster init` one time, which installs Kata with jr2's handler on each node that has KVM
+  own path (ADR-0019): one shared kind cluster with no image in it, made from the kind config file that jr2 ships, of
+  one node on a developer's host and of two nodes on each runner of the release job (`deploy/kind-runner.yaml`: one node
+  of a 4-vCPU runner cannot place the scenario that holds four Workspaces at once,
+  [ADR-0055](0055-a-release-is-a-pushed-tag-and-the-publish-guard-is-the-credential.md)); then `jr2 cluster init` one
+  time, which installs Kata with jr2's handler on each node that has KVM
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); then **`jr2 up` per
   scenario into a fresh namespace** — which builds and loads every image it deploys, so no image is pre-loaded by hand,
   and which applies the operator, agent-sandbox, jr2's admission policies and the namespace's Fence
