@@ -385,6 +385,8 @@ that names a class that the cluster does not have. Also, a Sandbox waits for a n
 jr2 writes no ResourceQuota, and it has no limit of its own on the number of Workspaces. The owner of the cluster can
 put a ResourceQuota on the namespace of the Instance. Each Sandbox requests its whole Size, so the quota counts the
 whole Size of each Sandbox. When the Sandbox runs on a kernel of its own, the quota also counts the overhead of its VM.
+The quota also counts the [Custodian](../reference/glossary.md#custodian) pod of each Workspace. This pod requests 150m
+of cpu and 768Mi of memory, and its memory limits are 1664Mi together. It has no cpu limit.
 
 When the quota refuses the pod of a Sandbox, the Workspace waits in Placing. It does the same when no node has room. jr2
 sets no time limit on this wait. `jr2 run` shows the reason, in the words of the quota. In this output, the quota

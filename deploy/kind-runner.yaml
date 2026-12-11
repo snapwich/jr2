@@ -2,8 +2,8 @@
 # .github/actions/kind-cluster): two nodes on one hosted runner of 4 vCPU and 16 GB. Each node is a container on the
 # runner and reports the runner's 4 cpu, so the scheduler places 8,000m of requests while the real compute stays 4
 # vCPU. The kit's requests are not lowered for a runner (ADR-0060). The scenario that asks the most at once is two Pool
-# workers' nested Workspaces (kind.feature): 4,100m, the four Workspaces' 3,200m and the control pods' 900m. One node
-# allocates 4,000m, and its system pods ask about 950m of it. Both nodes take pods: kind leaves the control-plane
+# workers' nested Workspaces (kind.feature): 3,300m, the four Workspaces' 2,400m and the control pods' 900m. One node
+# allocates 4,000m, and its system pods ask about 950m of it, so about 3,050m are left. Both nodes take pods: kind leaves the control-plane
 # taint off with the patch below, so the two nodes give about 6,900m beside the system pods, and a third node is not
 # necessary. A developer's cluster (deploy/kind.yaml) has one node: a host with more cpu needs no second.
 #

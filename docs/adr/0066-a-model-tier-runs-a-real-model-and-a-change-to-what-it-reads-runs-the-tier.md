@@ -169,10 +169,10 @@ recover, finish — are exercised only one scripted tool call at a time.
   as `--parallel` when it is above 1. It is in the profile and not in `cucumber.json`, because its limits are the
   endpoint's and the host's, not the tier's. `workers` × `parallel` runs are in flight, and that product must stay
   within what the endpoint serves (the home-lab vLLM serves 16 streams; a run past them waits in its queue and skews
-  every trial's latency and the runaway bound) and within what the host holds: about 0.85 CPU and 2.2 GiB per scenario,
-  plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB
-  host that three kind clusters share. The home-lab profile runs 4 × 4: a full run took 26.5 minutes on 2026-10-25,
-  against about 70 one scenario at a time; Haiku's runs 4 × 2, 10.6 minutes. With each Sandbox on Kata
+  every trial's latency and the runaway bound) and within what the host holds: about 0.9 CPU and 2.4 GiB per scenario,
+  plus 0.9 CPU and 2.4 GiB per Sandbox trial in flight (its Size, its Custodian and, on Kata, its VM's overhead), on a
+  16 CPU, 45 GB host that three kind clusters share. The home-lab profile runs 4 × 4: a full run took 26.5 minutes on
+  2026-10-25, against about 70 one scenario at a time; Haiku's runs 4 × 2, 10.6 minutes. With each Sandbox on Kata
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), a full home-lab run
   of the 23 scenarios took 32 minutes on 2026-11-29, and the host held it at 4 × 4: a sample each 30 s of the run's last
   23 minutes saw at most 41 pods on the node and at most 18 GiB of the host's 45 GiB in use. On Qwen4-35B-A3B a full run

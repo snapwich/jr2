@@ -57,23 +57,23 @@ version, images, gate, trigger.
   case: a release that passed on the node's kernel would ship a Kata path that no tier ran. A probe on 2026-11-29
   measured a hosted `ubuntu-latest` runner: `/dev/kvm` present, 4 cpus, 16 GB of memory, 7.9 GiB of `/dev/shm`, 107 GB
   of free disk; kata-deploy installed in 153 s, and a pod on `kata-jr2` was Ready 2.5 s after its create, on a guest
-  kernel with seccomp mode 2. On Kata a scenario with one Workspace asks about 2 cpu (the control pods' 900m, and the
+  kernel with seccomp mode 2. On Kata a scenario with one Workspace asks 1.8 cpu (the control pods' 900m, and the
   Workspace's Custodian, its Size and the RuntimeClass's 250m overhead,
   [ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), and two at once with the system pods' 1
   cpu ask more than the 4 cpu of the runner, so each shard runs one worker, and the shards are twice as many as two
   workers needed. One node of the runner does not place every scenario of one worker either: the tier's scenario of two
-  Pool workers' nested Workspaces holds four at once and asks 4.1 cpu. So each shard's kind cluster has two nodes that
+  Pool workers' nested Workspaces holds four at once and asks 3.3 cpu. So each shard's kind cluster has two nodes that
   both take pods (`deploy/kind-runner.yaml`, which `just e2e-kind-up` takes from the job): each node reports the
   runner's 4 cpu, so the two place 8 cpu of requests on 4 real ones. On a 16-cpu host, with each of two kind nodes
   allocating 4 cpu and both pinned to 4 host cpus, one worker ran the whole tier with each Sandbox on Kata, 128
-  scenarios, in 201 minutes, and each passed (2026-12-10); on one such node, the scenario of four nested Workspaces and
-  a Handoff scenario each failed on `Insufficient cpu`. A Sandbox of the tier's Size keeps 1.4 GiB of guest memory in
-  `/dev/shm`, and the largest Sandbox of the tier (2 GiB, 1 cpu) keeps about 2.4 GiB and asks 1.25 cpu with the
-  overhead. The two nodes mount the runner's one `/dev/shm`, and QEMU gives the file of each VM a name of its own and
-  removes the name at once, so the VMs of the two nodes share no file. A scenario of the tier's nested Workflows holds
-  up to four Sandboxes of 1 GiB, which keep 5.6 GiB there. So the runner's 7.9 GiB holds each scenario. The `@dist` tier
-  has no scenario with a Sandbox, so its job proves the packed Kata manifest and not an install of Kata
-  ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
+  scenarios, in 201 minutes, and each passed (2026-12-10); on one such node, with a Custodian that asked 350m, the
+  scenario of four nested Workspaces and a Handoff scenario each failed on `Insufficient cpu`. A Sandbox of the tier's
+  Size keeps 1.4 GiB of guest memory in `/dev/shm`, and the largest Sandbox of the tier (2 GiB, 1 cpu) keeps about 2.4
+  GiB and asks 1.25 cpu with the overhead. The two nodes mount the runner's one `/dev/shm`, and QEMU gives the file of
+  each VM a name of its own and removes the name at once, so the VMs of the two nodes share no file. A scenario of the
+  tier's nested Workflows holds up to four Sandboxes of 1 GiB, which keep 5.6 GiB there. So the runner's 7.9 GiB holds
+  each scenario. The `@dist` tier has no scenario with a Sandbox, so its job proves the packed Kata manifest and not an
+  install of Kata ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
 - **The job stages; the maintainer approves.** Each trusted publisher is configured for `npm stage publish` only, so the
   tag produces one staged tarball per public package and one 2FA approval per package (`npm stage approve`, dependencies
   first) makes them live. This is the one human act a release keeps, and it is kept on purpose: the job's identity is
