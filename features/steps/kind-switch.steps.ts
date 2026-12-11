@@ -261,8 +261,12 @@ When(
       "--",
       "/usr/local/bin/node",
       "-e",
+      // Each step is synced to the disk before the next. The file's pages are charged to the `harness` container,
+      // whose memory limit is the size of the volume: pages that the disk does not yet hold cannot be freed, and on a
+      // slow disk they reach the limit, the kernel kills the container before the file is past the volume's limit,
+      // and no eviction comes.
       `const fs=require("fs");const fd=fs.openSync("/tmp/jr2-e2e-fill","w");const b=Buffer.alloc(16<<20,1);` +
-        `for(let i=0;i<${(HARNESS_TMP_MIB + 128) / 16};i++)fs.writeSync(fd,b);fs.fsyncSync(fd);console.log("FILLED")`,
+        `for(let i=0;i<${(HARNESS_TMP_MIB + 128) / 16};i++){fs.writeSync(fd,b);fs.fsyncSync(fd)}console.log("FILLED")`,
     ]);
     // The kubelet can evict the pod while the write runs, and then the exec ends with the container.
     assert.ok(r.ok || /terminated|not found|exit code 137|connection/i.test(r.said), `the write ran: ${r.said}`);
@@ -275,9 +279,22 @@ Then(
   async function (this: E2EWorld): Promise<void> {
     const { pod, uid, seen, said } = evicted.get(this)!;
     for (const deadline = Date.now() + 270_000; seen.length === 0 && Date.now() < deadline; ) await sleep(1000);
+    // With no verdict, what the containers of the Custodian pod last ended with says whether the fill ran to its end.
+    const ended =
+      seen.length > 0
+        ? ""
+        : (
+            await run(this, [
+              "get",
+              "pod",
+              pod,
+              "-o",
+              'jsonpath={range .status.containerStatuses[*]}{.name}{" restarts="}{.restartCount}{" last="}{.lastState.terminated.reason}{"; "}{end}',
+            ])
+          ).said.trim();
     assert.ok(
       seen.length > 0,
-      `the Workspace was not Lost in 270 s (the watch saw: ${JSON.stringify(said.slice(-20))})`,
+      `the Workspace was not Lost in 270 s (the watch saw: ${JSON.stringify(said.slice(-20))}; the Custodian pod's containers: ${ended})`,
     );
     const lost = seen[0]!;
     assert.equal(lost.pod, "custodian", JSON.stringify(lost));
