@@ -76,13 +76,18 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
     lines (`terminationMessagePolicy: FallbackToLogsOnError`), so the fault that ends the provision carries the
     program's own last words, and each program says them plainly at startup. No reason is invented for what a log line
     already says.
-  - **Readiness proves the program, not a port.** Each container of a Custodian has an exec probe that asks the
-    program's own `/healthz` from inside the container, so the probe needs no rule of the Custodian's policy
-    ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). The probe's program is a small static binary
-    that each Kit image of a Custodian holds. It is not the container's own runtime: a `node` process for each probe of
-    each Harness costs more than the check is worth. jr2 listens on no port of a Sandbox pod, and no HTTP or TCP probe
-    of the kubelet reaches a pod behind the Fence. So the `sandbox` container's probe is an exec probe that asks the
-    guest agent whether it holds its connections to its Custodian
+  - **Readiness proves the program, not a port.** Each container of a Custodian has an exec probe that asks the program
+    itself from inside the container, so the probe needs no rule of the Custodian's policy
+    ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)): the Effector's `/healthz`, the health listener
+    of `proxy`, and the Harness's `GET /keys`. In the Custodian of a Sandbox, the Harness's `/healthz` says 503 until
+    the guest agent connects. The operator makes the Sandbox only when its Custodian pod is Ready, and the Harness then
+    waits for that connection as long as the Sandbox waits for a node
+    ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). So `/keys`, which serves before the guest agent connects, is
+    the listener that proves the Harness. The probe's program is a small static binary that each Kit image of a
+    Custodian holds. It is not the container's own runtime: a `node` process for each probe of each Harness costs more
+    than the check is worth. jr2 listens on no port of a Sandbox pod, and no HTTP or TCP probe of the kubelet reaches a
+    pod behind the Fence. So the `sandbox` container's probe is an exec probe that asks the guest agent whether it holds
+    its connections to its Custodian
     ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)), and the Docker daemon's
     asks the daemon (ADR-0085). The User Container has no probe of jr2's (ADR-0005). Each exec probe is a process that
     the runtime starts in the container, at about ten times the CPU of an HTTP probe, so a startup probe asks every

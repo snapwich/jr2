@@ -233,6 +233,10 @@ export interface SpawnerTransport {
   /** How long a file op may wait for its answer: then it fails, and the channel ends. Default: no
    * limit. A spawn has none on any transport: a process runs as long as it runs. */
   readonly fileOpMs?: number;
+  /** Resolves when the transport has its first connection, with no time limit. A start that waits
+   * for it sends its first call only then, so the call's `fileOpMs` measures an answer, not the
+   * wait for the far side to start. Omitted: the transport is connected at once. */
+  connected?(): Promise<void>;
 }
 
 export type SpawnerOptions = {

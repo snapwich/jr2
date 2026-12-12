@@ -236,6 +236,9 @@ export class GuestTransport implements SpawnerTransport {
   #spare: GuestConnection | undefined;
   #waiting: GuestChannel | undefined;
   #closed = false;
+  readonly #first: Promise<void>;
+  #firstCame!: () => void;
+  #firstNever!: (err: Error) => void;
 
   /** `bounds` are seams for tests: default `MAX_GUEST_FRAME`, `MAX_GUEST_QUEUE`, `MAX_GUEST_READ`
    * and `GUEST_FILE_OP_MS`. */
@@ -248,11 +251,23 @@ export class GuestTransport implements SpawnerTransport {
     this.fileOpMs = bounds.fileOpMs ?? GUEST_FILE_OP_MS;
     this.#maxQueue = bounds.maxQueue ?? MAX_GUEST_QUEUE;
     this.#listener = listener;
+    this.#first = new Promise<void>((resolve, reject) => {
+      this.#firstCame = resolve;
+      this.#firstNever = reject;
+    });
+    this.#first.catch(() => {});
     listener.onGuest((conn) => this.#offer(conn));
   }
 
   restartWords(): string {
     return "the next connection of the guest agent is waited for (ADR-0084)";
+  }
+
+  /** Resolves at the guest agent's first good connection, with no time limit: the guest agent
+   * dials only when its Sandbox runs, and a Sandbox waits for a node as long as it waits
+   * (ADR-0064). Rejects when the transport is closed first. */
+  connected(): Promise<void> {
+    return this.#first;
   }
 
   open(sink: ChannelSink): SpawnerChannel {
@@ -273,6 +288,7 @@ export class GuestTransport implements SpawnerTransport {
     this.#spare = undefined;
     this.#waiting?.end();
     this.#listener.close();
+    this.#firstNever(new Error("the guest agent's listener was closed before its first connection"));
   }
 
   #offer(conn: GuestConnection): void {
@@ -280,6 +296,7 @@ export class GuestTransport implements SpawnerTransport {
       conn.socket.destroy();
       return;
     }
+    this.#firstCame();
     const waiting = this.#waiting;
     if (waiting !== undefined) {
       this.#waiting = undefined;

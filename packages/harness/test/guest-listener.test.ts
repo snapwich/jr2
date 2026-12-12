@@ -21,6 +21,7 @@ import {
 } from "../src/guest-listener.ts";
 import { makeKeyCert } from "../src/key-cert.ts";
 import { Spawner, SpawnerGoneError } from "../src/spawner.ts";
+import { guestChildPolicy } from "../src/children.ts";
 import { guestProbeEnv, testGuestBinary } from "./support/children.ts";
 
 const VALUE = "the-value-of-this-sandbox";
@@ -450,4 +451,49 @@ test("env answers the Sandbox's start env as data; a wrong or oversized answer e
     await closed(conn);
     spawner.close();
   }
+});
+
+test("the start waits for the guest agent's first connection with no time limit, and then gives env its own time (ADR-0064, ADR-0084)", async () => {
+  const kc = makeKeyCert();
+  const l = new GuestListener({ keyPem: kc.keyPem, certPem: kc.certPem, value: VALUE });
+  // A file op has 100 ms here. The guest agent dials after four times that: its Sandbox waited for a node.
+  const transport = new GuestTransport(l, { fileOpMs: 100 });
+  const { port } = await l.listening;
+  const policy = guestChildPolicy({ transport, standIns: new Map(), granted: [] });
+  await sleep(400);
+  const g = await fakeGuest(
+    port,
+    (f) => `${JSON.stringify({ id: f.id, op: "ok", env: { PATH: "/usr/bin", HOME: "/home/jr2", TMPDIR: "/tmp" } })}\n`,
+  );
+  const children = await policy;
+  assert.equal(children.env.PATH, "/usr/bin");
+  g.destroy();
+  children.spawner.close();
+});
+
+test("after the first connection, the env has its own time: a guest agent that connects late and does not answer fails at the file op's limit (ADR-0084)", async () => {
+  const kc = makeKeyCert();
+  const l = new GuestListener({ keyPem: kc.keyPem, certPem: kc.certPem, value: VALUE });
+  const transport = new GuestTransport(l, { fileOpMs: 150 });
+  const { port } = await l.listening;
+  const policy = guestChildPolicy({ transport, standIns: new Map(), granted: [] });
+  // The guest agent dials after twice the file op's limit, and then never answers.
+  await sleep(300);
+  const g = await fakeGuest(port, () => undefined);
+  const connectedAt = Date.now();
+  await assert.rejects(policy, /did not answer the env in 0\.15 s/);
+  // The limit counts from the connection, not from the start of the wait.
+  assert.ok(Date.now() - connectedAt >= 100, "the env failed before its own time");
+  g.destroy();
+  transport.close();
+});
+
+test("the wait for the first connection ends when the transport is closed", async () => {
+  const kc = makeKeyCert();
+  const l = new GuestListener({ keyPem: kc.keyPem, certPem: kc.certPem, value: VALUE });
+  const transport = new GuestTransport(l);
+  await l.listening;
+  const first = transport.connected();
+  transport.close();
+  await assert.rejects(first, /closed before its first connection/);
 });
