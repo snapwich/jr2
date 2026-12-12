@@ -117,6 +117,20 @@ test("read: pi's name variants are tried in the Sandbox's files, whatever the Ha
   assert.equal(await text(read!, { path: "Shot 10.00 AM.png.txt" }), "narrow\n");
 });
 
+test("read: the error of an image above the bound names the file as the Sandbox has it", async () => {
+  const dir = join(a.work, "large-image");
+  // The Sandbox's name has the narrow no-break space of a macOS screenshot; the call has a space.
+  const name = "Shot 10.00\u202fAM.png";
+  const png = Buffer.alloc(3_600_000);
+  Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(png);
+  await put(join(dir, name), png);
+  const { read } = toolsIn(dir);
+  assert.match(
+    await failure(read!, { path: "Shot 10.00 AM.png" }),
+    new RegExp(`^Image too large to send: ${join(dir, name)} is 3\\.5MB \\(4\\.6MB as base64\\)\\. `),
+  );
+});
+
 test("read: an image goes as an image, from bytes the guest agent read", async () => {
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
