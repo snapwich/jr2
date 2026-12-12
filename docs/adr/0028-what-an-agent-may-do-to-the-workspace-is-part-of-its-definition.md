@@ -43,7 +43,9 @@ definition can state.
 - **The tool layer enforces the honest path.** `workspace: "read"` withholds `write` and `edit` from the assembled
   working tools (the tool set that the Harness gives the loop for each Submission). `bash` stays — the reviewer's own
   instructions require running the tests — and the ADR says plainly what that means: a shell can write, so the tool
-  layer states intent and stops the honest path. It is known leaky.
+  layer states intent and stops the honest path. It is known leaky. A guest harness withholds its own tools that write
+  (for Claude Code, `Edit`, `Write` and `NotebookEdit`), and keeps its shell
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)).
 - **The worktree layer keeps the honest path off the branch: a reviewer works in a detached review Worktree.** The
   Machine cuts it with `worktree()`, `{ path, detach: sha }`, at the sha under review, with a detached HEAD, sibling to
   the coder's Worktree per the Project layout

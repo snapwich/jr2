@@ -84,15 +84,23 @@ Sandbox hold Stand-ins.
   is judged in the Custodian: the Orchestrator judges the placement of the Harness's key, the live registration, and the
   event's name and payload ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)).
 
-- **A guest harness calls its model at a name of jr2's own, with a token of one Turn.** This is the design of a guest
-  harness: v1 does not have one. A guest harness is in the Sandbox, so it cannot use the loopback listener. For each
-  Turn of a guest harness, the Harness makes a random token, gives it to `proxy` on the loopback and to the guest
-  harness in the settings that it starts it with, and withdraws it when the Turn ends. The resolver answers the name,
-  and it is an Intercepted host (ADR-0084). There `proxy` serves the one route that the engine's model calls need (for
-  Claude Code, `POST /v1/messages`), only with a live token, only for the model of that Turn, and one request at a time.
-  It puts the model key on the call, and it counts the usage of each answer, which is the usage of the Turn's
-  Settlement. The token is in the Sandbox, so Workspace code can read it and call the model while that Turn is open
-  (ADR-0076): what it spends is counted on that Turn and stops with it.
+- **A guest harness calls its model at `model.jr2.internal`, with a token of one Turn**
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)). A
+  guest harness is in the Sandbox, so it cannot use the loopback listener. For each Turn of a guest harness, the Harness
+  makes a random token. It gives the token to `proxy` on the loopback, with the ids of the models that the Turn admits,
+  and to the guest harness in the settings that it starts it with. It withdraws the token when the Turn ends, and
+  `proxy` then refuses the token, also on a request that waits. The resolver answers the name, and it is an Intercepted
+  host (ADR-0084). There `proxy` serves only the routes that the guest harness's model calls need (for Claude Code,
+  `POST /v1/messages` and `POST /v1/messages/count_tokens`), and only with a live token. It reads the `model` of each
+  request and refuses an id that the Turn does not admit, with a 403 that names the ids that it admits. It also refuses
+  a request that asks the model's servers to reach the network: a server tool that searches or fetches the web
+  (`web_search_*`, `web_fetch_*`), and an `mcp_servers` list. Workspace code that holds the token could otherwise reach
+  past the Fence through those servers. It runs at most 4 requests of one token at a time, and up to 16 more wait. It
+  refuses a request beyond those with a 429. Background subagents run at the same time, so one request at a time would
+  make them wait in turn. `proxy` puts the model key on the call, and it counts the usage of each answer of
+  `/v1/messages`, by model. That is the usage of the Turn's Settlement. A count of tokens is not usage. The token is in
+  the Sandbox, so Workspace code can read it and call the model while that Turn is open (ADR-0076): what it spends is
+  counted on that Turn and stops with it.
 - **The name decides, and `proxy` dials it.** On a port that the Sandbox reaches, `proxy` takes a connection's target
   from the connection itself: the TLS name, or on port 80 the `Host` header, lowercased and without a trailing dot
   (ADR-0084). The Egress list decides which targets the Sandbox may reach, and `proxy` refuses all others. An

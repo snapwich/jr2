@@ -45,14 +45,9 @@ becomes the owner of every build) and promotes incidental image properties into 
   Container ([ADR-0005](0005-sandbox-pod-composition.md)).
 - **The Harness is not in the image, and needs nothing from it.** It is a container of the Sandbox's Custodian, from the
   kit's own image (ADR-0076). So a Sandbox Image owes no node and no C library to jr2.
-- **A guest harness's program arrives by an image volume.** This is the design of a guest harness: v1 does not have one,
-  and no Agent can name one. A program such as Claude Code is some hundreds of megabytes, so a copy of it for each pod
-  is not acceptable (Considered options). A Sandbox of an Agent with a guest harness mounts the Kit image that holds the
-  program as an `image` volume, read-only: the kubelet mounts the image's own layers, so nothing is copied, and every
-  Sandbox on a node reads one set of pages. Image volumes are on by default from Kubernetes 1.35, with containerd 2.1 or
-  later. `jr2 up` reads the server version and refuses an Agent with a guest harness below 1.35, naming the version
-  found and the floor ([ADR-0046](0046-a-converge-failure-carries-its-diagnosis.md)). The guest harness reads its own
-  user context from the image user's home (`~/.claude`), as the Harness reads `~/.pi/agent`
+- **A guest harness's program is in the image.** The user installs it as on any machine, and jr2 does not deliver it
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)). The
+  guest harness reads its own user context from the image user's home (`~/.claude`), as the Harness reads `~/.pi/agent`
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)).
 - **PATH is appended at the process level, never prepended.** The guest agent gives each program that it starts
   `PATH="${PATH}:/opt/jr2/bin"`, so the image's `rg` and toolchain win where present and jr2's are the fallback;
@@ -146,11 +141,6 @@ becomes the owner of every build) and promotes incidental image properties into 
 - **An `image` volume for the guest agent.** It copies nothing. Rejected: it makes Kubernetes 1.35 and a container
   runtime with image volumes the floor of each Instance, for some megabytes that an init container copies into memory in
   a moment.
-- **An init container that copies a guest harness's program.** Rejected on measurement (2026-09-27, home-lab Sandbox
-  node, 4 cores, with jr2's runtime of 272 MB in 18k files): the cost of the copy grows with how many pods start on the
-  node together, 3 s for one pod, a 37 s median for 20 at once and 46 s for 40, where an `image` volume took a 3.0 s
-  median for the same 20. It also charges the copy to every pod. A copy as the path below Kubernetes 1.35 would be two
-  pod shapes to test in every tier, so an Agent with a guest harness is refused there.
 - **The Agent definition or an `agentRun` dial names the image.** Rejected on both doctrine and physics: available
   tooling is what an Agent may _do_ (ADR-0028 territory, identity; only `model` and `thinkingLevel` are dials,
   [ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)), and a Turn cannot change the image of
@@ -178,12 +168,7 @@ becomes the owner of every build) and promotes incidental image properties into 
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)): no other object of the API states
   it. `jr2 up` refuses below 1.33, naming the version found and the floor: before it applies anything when the Machines
   show the need (a `workspace()`, or a Menu-only Agent), and at its read of the cluster's ranges when only an Effect or
-  a Hook in the Instance Effector shows it. An Agent with a guest harness needs 1.35 (above), and a container runtime
-  with image volumes (containerd ≥ 2.1, CRI-O ≥ 1.31); jr2 cannot see the runtime cheaply, so an older one fails at the
-  first provision, in the pod's own events.
-- **An image volume serves a Sandbox in the VM case too** (ADR-0085): containerd mounts the image on the node, and Kata
-  shares it into the guest. A run of jr2's Sandbox pod on Kata 4.3.1 saw image volumes work, with jr2's runtime as the
-  image. The volume of a guest harness's program is mounted whole, with no `subPath`.
+  a Hook in the Instance Effector shows it.
 - **The mode is what every uid gets.** The Sandbox Image may run any uid, so the init container copies each file
   readable by every uid, and executable where the build made it so; a build-time check of the Kit image holds it there.
 - **`images/` is instance-local by design.** A built Sandbox Image travels as a folder to copy; a shared one travels as

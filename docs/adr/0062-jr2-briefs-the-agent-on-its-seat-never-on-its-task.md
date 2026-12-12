@@ -42,7 +42,8 @@ one, has a Workspace whose processes are gone, with no way to know why.
   standing part. The Briefing stays jr2's own text, is read last, and does not mention the project context.
   - **Who gets it.** An Agent with Working tools whose working directory is `/work` or a folder in it, except jr2's own
     `/work/.jr2` ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)). A Menu-only Agent has no
-    files.
+    files. A guest harness reads its own project context, as its vendor intends, and the Harness gives it none
+    ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)).
   - **How far up: the `workspace()`'s `projectContext`.** `"worktree"`, the default: up to the root of the Agent's
     Worktree, `/work/<slot>/<name>`. ADR-0075 makes each Worktree, and each slot's clone `default`, at exactly that
     depth. In `/work` (a Workspace with no Repo Slot) or in a slot's folder, which no Worktree holds, the walk reads

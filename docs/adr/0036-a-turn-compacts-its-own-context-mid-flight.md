@@ -13,6 +13,9 @@ conversation-continuing recovery is structurally futile — [ADR-0016](0016-agen
 ladder cannot work there. The endpoint clamped its output rather than erroring, so the observable shape is a truncated
 `stopReason`, not a 400.
 
+A guest harness compacts its own context, and this ADR does not apply to it
+([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)).
+
 **The window filled MID-turn**, and that decides the seat. jr2's shape is one long agentic turn per Submission
 ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), so context grows in the middle of a
 Turn, not between Turns. pi-agent-core 1.x keeps no conversation on disk, so jr2 owns the engine part

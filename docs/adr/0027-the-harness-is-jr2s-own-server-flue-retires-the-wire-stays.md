@@ -134,6 +134,11 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   no adapter: a test rig can pass another (`TurnDeps.engineAdapter`). So a second engine changes `engine-choice.ts`, not
   the Turn. The Working tools, the printer, the transcript and Compaction do not change.
 
+- **A guest harness meets the Submission seam, not the engine seam.** A program with an engine of its own, such as
+  Claude Code, makes its own model requests and runs its own tools. So its Turn is a `RunSubmission` of its own, beside
+  the Turn of the engine in the Harness, and the Conversation uses the one that the Agent's definition names
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)). The
+  `Engine` seam stays the seam of an engine in the Harness.
 - **The Working tools are pi-coding-agent's, and jr2 gives them their I/O.** `read`, `write`, `edit`, `bash` and `find`
   are upstream's tool definitions (`create*ToolDefinition`): their declarations, their result texts and their error
   texts are pi's, at the pin. jr2 gives each one its `Operations` (`tool-ops.ts`). The engine runs in the Harness

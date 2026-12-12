@@ -386,7 +386,7 @@ shim
 **guest harness**:
 A program of another maker that has an engine of its own, such as Claude Code or Codex, and that the Harness starts in
 the Sandbox and drives for one conversation. It is in the Sandbox with Workspace code, so jr2 trusts what it puts out as
-it trusts the Sandbox: not at all. jr2 has the design of a guest harness and does not run one in v1.
+it trusts the Sandbox: not at all. An Agent names its guest harness in its definition.
 _Avoid_: Harness (unqualified: that is jr2's own, in a Custodian), engine (the loop that it holds), agent, CLI, runner
 
 **Harness**:

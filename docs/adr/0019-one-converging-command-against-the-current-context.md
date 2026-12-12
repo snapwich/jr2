@@ -127,10 +127,9 @@ The layers of `up`:
   and applies and proves the admission policy `jr2-sandbox-privileged`, which is a cluster-wide object under the
   first-contact confirmation (ADR-0085).
 - **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, where ValidatingAdmissionPolicy is
-  stable, a Workspace or the Instance Custodian below 1.33, where the ServiceCIDR object states the Service range, and
-  an Agent with a guest harness below 1.35 (ADR-0037: the design of a guest harness, which v1 does not have). It refuses
-  a Workspace whose User Container or Docker daemon states no split of the Size's memory and cpu on a server that drops
-  pod-level resources ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)).
+  stable, and a Workspace or the Instance Custodian below 1.33, where the ServiceCIDR object states the Service range.
+  It refuses a Workspace whose User Container or Docker daemon states no split of the Size's memory and cpu on a server
+  that drops pod-level resources ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)).
 - **Provider preflight**: `up` checks each provider that a carried model names, and the tool list of each remote MCP
   server that an Agent names (below). It checks from inside the cluster, with one trivial tool-call completion for a
   model. An endpoint that the pods cannot reach, a wrong or missing key, or a vLLM without `--enable-auto-tool-choice`
@@ -175,9 +174,11 @@ The layers of `up`:
     (`not configured`), and the converge fails. A signing credential in `harness.env` reaches the check pod, as it
     reaches a Turn. An id that pi does not know (a typo) fails, because pi resolves no model for it. An id that pi
     knows, and for which jr2 knows no key name, is checked with no held key, as a Turn runs it. The model of an Agent
-    with a guest harness is checked in the same way, through pi's adapter for its provider: that proves the key, the
-    model's id and the path, and not the guest harness's own request. The check pod has the priority class of the
-    control tier (ADR-0060).
+    with a guest harness is checked in the same way, through pi's adapter for its provider, and so is each model that
+    its `extraModels` gives
+    ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)):
+    that proves the key, the model's id and the path, and not the guest harness's own request. The check pod has the
+    priority class of the control tier (ADR-0060).
 
   - **MCP servers.** The check pod also checks each remote MCP server that an Agent names
     ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)). It

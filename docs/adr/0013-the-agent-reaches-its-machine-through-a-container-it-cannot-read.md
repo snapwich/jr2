@@ -48,10 +48,11 @@ is needed either (ADR-0006).
   engine runs one model answer's calls in the model's order
   ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), and only the first pick of a model
   answer runs. It imports nothing from pi: `menu-tools.ts` gives each item to pi as a tool. A guest harness gets the
-  same items from the Harness over its own stream (ADR-0076): a second presenter over the same `menu.ts`, not a second
-  Menu. The receipt comes back as prose ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)). A
-  404 on the surface is a Turn that is over, and it is never prompted
-  ([ADR-0026](0026-a-turn-that-is-over-is-never-prompted.md)).
+  same items from the Harness over its own stream
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)): a
+  second presenter over the same `menu.ts`, not a second Menu. The receipt comes back as prose
+  ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)). A 404 on the surface is a Turn that is
+  over, and it is never prompted ([ADR-0026](0026-a-turn-that-is-over-is-never-prompted.md)).
 - **The Orchestrator hosts no MCP, and judges every pick.** The registration table stays the one internal primitive; it
   keeps two thin HTTP surfaces, neither of them MCP:
 
