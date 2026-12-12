@@ -212,7 +212,9 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
       ...(input.trust ? [{ name: "trust", mountPath: TRUST_DIR, readOnly: true }] : []),
       ...(heldSources.length ? [{ name: "held-secrets", mountPath: SECRETS_DIR, readOnly: true }] : []),
     ],
-    resources: kitResources("50m", "128Mi"),
+    // ADR-0060: the limit is above the request, since the kernel counts the socket buffers of each
+    // stream to this container, and a kill of `proxy` cuts the model's answer of each Turn here.
+    resources: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "1Gi" } },
     securityContext: restricted,
     terminationMessagePolicy: "FallbackToLogsOnError",
     ...probes(input.probes.proxy),

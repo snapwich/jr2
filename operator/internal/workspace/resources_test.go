@@ -9,9 +9,10 @@ package workspace
 import "testing"
 
 // TestTheCustodianAsksForItsMeasuredRequests: the Custodian of a Sandbox asks for 150m and 768Mi,
-// the numbers that ADR-0060 sets from its measure: `harness` 100m / 512Mi and `proxy` 25m / 128Mi,
-// each with a memory limit equal to its request, and `effector` 25m / 128Mi with a memory limit of
-// 1Gi, an exception to request = limit, because it imports a push's bundle with `git index-pack`.
+// the numbers that ADR-0060 sets from its measure: `harness` 100m / 512Mi, with a memory limit equal
+// to its request, and `proxy` and `effector` 25m / 128Mi each, with a memory limit of 1Gi. These two
+// are exceptions to request = limit: `proxy` because the socket buffers of a stream whose client
+// stops reading count to it, `effector` because it imports a push's bundle with `git index-pack`.
 // No container has a CPU limit.
 func TestTheCustodianAsksForItsMeasuredRequests(t *testing.T) {
 	pod, err := CustodianPod(input(t), nil)
@@ -20,7 +21,7 @@ func TestTheCustodianAsksForItsMeasuredRequests(t *testing.T) {
 	}
 	want := map[string][3]string{
 		"harness":  {"100m", "512Mi", "512Mi"},
-		"proxy":    {"25m", "128Mi", "128Mi"},
+		"proxy":    {"25m", "128Mi", "1Gi"},
 		"effector": {"25m", "128Mi", "1Gi"},
 	}
 	var cpu, memory int64
