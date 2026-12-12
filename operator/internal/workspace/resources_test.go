@@ -8,26 +8,43 @@ package workspace
 
 import "testing"
 
-// TestTheEffectorsResources: the `effector` container asks for 50m and a
-// memory request of 128Mi with a limit of 1Gi, an exception to request =
-// limit, because it imports a push's bundle with `git index-pack` (ADR-0060).
-func TestTheEffectorsResources(t *testing.T) {
+// TestTheCustodianAsksForItsMeasuredRequests: the Custodian of a Sandbox asks for 150m and 768Mi,
+// the numbers that ADR-0060 sets from its measure: `harness` 100m / 512Mi, with a memory limit equal
+// to its request, and `proxy` and `effector` 25m / 128Mi each, with a memory limit of 1Gi. These two
+// are exceptions to request = limit: `proxy` because the socket buffers of a stream whose client
+// stops reading count to it, `effector` because it imports a push's bundle with `git index-pack`.
+// No container has a CPU limit.
+func TestTheCustodianAsksForItsMeasuredRequests(t *testing.T) {
 	pod, err := CustodianPod(input(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := map[string][3]string{
+		"harness":  {"100m", "512Mi", "512Mi"},
+		"proxy":    {"25m", "128Mi", "1Gi"},
+		"effector": {"25m", "128Mi", "1Gi"},
+	}
+	var cpu, memory int64
 	for _, c := range pod.Spec.Containers {
-		if c.Name != "effector" {
-			continue
+		w, ok := want[c.Name]
+		if !ok {
+			t.Fatalf("a container that the test does not know: %s", c.Name)
 		}
 		r := c.Resources
-		if r.Requests.Cpu().String() != "50m" || r.Requests.Memory().String() != "128Mi" ||
-			r.Limits.Memory().String() != "1Gi" || !r.Limits.Cpu().IsZero() {
-			t.Fatalf("the effector's resources: %+v", r)
+		if r.Requests.Cpu().String() != w[0] || r.Requests.Memory().String() != w[1] ||
+			r.Limits.Memory().String() != w[2] || !r.Limits.Cpu().IsZero() {
+			t.Errorf("the resources of %s: %+v, want cpu %s, memory %s, memory limit %s and no cpu limit", c.Name, r, w[0], w[1], w[2])
 		}
-		return
+		cpu += r.Requests.Cpu().MilliValue()
+		memory += r.Requests.Memory().Value()
+		delete(want, c.Name)
 	}
-	t.Fatal("no effector container")
+	if len(want) != 0 {
+		t.Fatalf("containers that the pod does not have: %v", want)
+	}
+	if cpu != 150 || memory != 768<<20 {
+		t.Fatalf("the Custodian asks for %dm and %d bytes, want 150m and 768Mi", cpu, memory)
+	}
 }
 
 // TestEachEmptyDirOfTheCustodianHasASizeLimit: no volume of a Custodian pod can fill the node's

@@ -477,7 +477,7 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 			{Name: "conversations", MountPath: ConversationsDir},
 			{Name: "harness-tmp", MountPath: "/tmp"},
 		},
-		Resources:                kitResources("250m", "1Gi"),
+		Resources:                kitResources("100m", "512Mi"),
 		SecurityContext:          restricted(true),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
@@ -501,7 +501,13 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 			{Name: "proxy-config", MountPath: ProxyConfigDir, ReadOnly: true},
 			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
-		Resources:                kitResources("50m", "128Mi"),
+		// An exception to request = limit (ADR-0060): a stream whose client stops reading holds
+		// several MiB in the buffers of its sockets, which the kernel counts to this container, and
+		// a kill of `proxy` cuts each connection of the Sandbox and of the Harness.
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("25m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		},
 		SecurityContext:          restricted(true),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
@@ -583,11 +589,11 @@ func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []core
 			{Name: "effector-tmp", MountPath: "/tmp"},
 			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
-		// The second exception to request = limit (ADR-0060): a push imports its bundle with
+		// An exception to request = limit (ADR-0060): a push imports its bundle with
 		// `git index-pack` in its scratch (ADR-0067, ADR-0080), and an OOM there costs the Effects in
 		// flight, which the ledger settles.
 		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("25m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
 			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 		},
 		SecurityContext:          restricted(true),

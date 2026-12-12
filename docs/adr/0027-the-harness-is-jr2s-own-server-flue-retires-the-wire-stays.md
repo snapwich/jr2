@@ -149,8 +149,12 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   - jr2 changes what pi does in three places, each for a reason of the Sandbox or of the Harness process. `~` in a path
     is the `HOME` of the image's user in the Sandbox, not the Harness's (ADR-0076). `read` sends an image as its bytes
     and resizes none, and it omits a BMP with a text that says so, because a decode in the Harness process can take the
-    process past its memory ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)). `bash` tells
-    the model of no variable of pi's session (`PI_SESSION_ID` and the others): a command's env is the Sandbox's.
+    process past its memory ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)). An image
+    stays in the conversation, and each later request sends it again. So, in place of pi's resize, `read` fails for an
+    image whose base64 is 4.5 MiB or more, with an error that names the file as the Sandbox has it and tells the model
+    to read a smaller copy. The bound is pi's own for a resized image. It is below the 5 MB of base64 that Amazon
+    Bedrock takes for one image. `bash` tells the model of no variable of pi's session (`PI_SESSION_ID` and the others):
+    a command's env is the Sandbox's.
   - A capture (`working-tool-declarations.json`) holds the declaration of each Working tool as the model reads it, byte
     for byte. A pin bump that changes one fails the test, and the bump's commit writes the capture again after a person
     reads the change.

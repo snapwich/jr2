@@ -264,6 +264,9 @@ export async function guestChildPolicy(inputs: GuestPolicyInputs): Promise<Child
   const spawner = new Spawner({ transport: inputs.transport, ...log, onEvent: (f) => memoryKills.receive(f) });
   let start: Record<string, string | undefined>;
   try {
+    // The guest agent dials only when its Sandbox runs, and a Sandbox waits for a node with no time
+    // limit (ADR-0064): the wait has none either. The `env` call then has its own time, for an answer.
+    await inputs.transport.connected?.();
     start = await spawner.env();
   } catch (err) {
     spawner.close();

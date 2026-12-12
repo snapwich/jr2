@@ -124,6 +124,17 @@ test("the Instance Custodian's pod opts out of a voluntary disruption, as a Sand
   assert.equal(annotations["karpenter.sh/do-not-disrupt"], "true");
 });
 
+test("the Instance Custodian asks for 350m and 1280Mi; `proxy` and `effector` have a memory limit of 1Gi above their request, and no container has a cpu limit (ADR-0060)", () => {
+  const items = (JSON.parse(instanceCustodianObjects(input())) as { items: Item[] }).items;
+  const pod = (items.find((i) => i.kind === "StatefulSet") as any).spec.template;
+  const resources = Object.fromEntries((pod.spec.containers as Array<any>).map((c) => [c.name, c.resources]));
+  assert.deepEqual(resources, {
+    harness: { requests: { cpu: "250m", memory: "1Gi" }, limits: { memory: "1Gi" } },
+    proxy: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "1Gi" } },
+    effector: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "1Gi" } },
+  });
+});
+
 test("each emptyDir of the Instance Custodian's pod has a sizeLimit, so no volume can fill the node's disk (ADR-0060)", () => {
   const items = (JSON.parse(instanceCustodianObjects(input())) as { items: Item[] }).items;
   const pod = (items.find((i) => i.kind === "StatefulSet") as any).spec.template;

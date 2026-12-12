@@ -82,6 +82,26 @@ function addUsage(a: SubmissionUsage, b: SubmissionUsage): SubmissionUsage {
   };
 }
 
+/**
+ * The recorded history messages, each with the text of its `message-appended` event on the
+ * recorded stream. A live conversation holds one string for both, because `appendMessage` puts the
+ * same text in each. The record reads `messages.jsonl` and `stream.jsonl` apart, so a rebuilt
+ * conversation would hold each text twice. The two files have one entry each for each message, in
+ * the same order. A message whose event is not there or has other text keeps its own text.
+ */
+function sharedTexts(log: readonly StreamEvent[], messages: readonly HistoryMessage[]): HistoryMessage[] {
+  const shared = [...messages];
+  let next = 0;
+  for (const event of log) {
+    if (event.type !== "message-appended") continue;
+    const message = shared[next];
+    const text = event.message.parts[0]?.text;
+    if (message !== undefined && text === message.text) shared[next] = { ...message, text };
+    next++;
+  }
+  return shared;
+}
+
 /** What a cut Submission's settlement says (ADR-0031): typed as a restart, which is what it is to
  * the Orchestrator — the Turn was cut while the workflow ran its pick. */
 export const SUBMISSION_CUT_MESSAGE =
@@ -188,7 +208,7 @@ export class Conversation {
   ): Conversation {
     const conversation = new Conversation(recorded.agentName, recorded.instanceId, runSubmission, recorder, options);
     conversation.log.push(...recorded.log);
-    conversation.messages.push(...recorded.messages);
+    conversation.messages.push(...sharedTexts(recorded.log, recorded.messages));
     conversation.settlements.push(...recorded.settlements);
     conversation.admitted = recorded.admitted.length;
     conversation.mintedMessages = recorded.log.filter((event) => event.type === "message-appended").length;

@@ -147,7 +147,8 @@ above: the kill of the Agent's server has the cause `sandbox`, and the notice re
 Custodian, and is no part of the Size. Each answer of the guest agent has a bound (ADR-0076). The `read` Working tool
 sends an image as its bytes: the Harness decodes, resizes and converts none. A small file can hold a large image (a 300
 KB PNG decodes to 400 MB), and pi's resize and its BMP conversion decode the whole image in the process that calls them.
-So jr2 turns pi's resize off, and a BMP is omitted with a text that says so (ADR-0027).
+So jr2 turns pi's resize off, a BMP is omitted with a text that says so, and an image at or above pi's bound for a
+resized image is an error of the call (ADR-0027).
 
 The guard is best-effort and says so: a fast enough spike beats any poll. The lab won 35/35 on arm64 at 50 ms, 6/6 on
 amd64 at 10 ms (0.8% of a core), and only half on amd64 at 50 ms; it fired at 90–96% of the limit. Layer 5 covers what

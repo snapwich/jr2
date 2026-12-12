@@ -154,15 +154,14 @@ e2e-kind-nokvm-down:
 # `parallel` is the worker count, and it is a property of the HOST, not the tier: the profile's
 # default (4, features/cucumber.json) is measured on a dev box. The requests are the kit's, sized for a real cluster,
 # and are not lowered for a runner (ADR-0060). A scenario's control pods ask 900m (Orchestrator 500m, the Instance
-# Custodian 350m, the Repo cache 50m). Each Workspace asks its Custodian pod's 350m (`harness` 250m, `proxy` and
-# `effector` 50m each), its Size (500m, features/kind-instance/jr2.config.ts) and, on Kata (ADR-0085), the
-# RuntimeClass's 250m overhead: 1,100m. A 4-vCPU hosted runner's node allocates 4,000m, and its system pods with
-# Cilium and jr2's operator ask 1,000m (measured on a kind node). So one scenario with one Workspace asks 2,000m, and
+# Custodian 350m, the Repo cache 50m). Each Workspace asks its Custodian pod's 150m (`harness` 100m, `proxy` and
+# `effector` 25m each), its Size (500m, features/kind-instance/jr2.config.ts) and, on Kata (ADR-0085), the
+# RuntimeClass's 250m overhead: 900m. A 4-vCPU hosted runner's node allocates 4,000m, and its system pods with
+# Cilium and jr2's operator ask 1,000m (measured on a kind node). So one scenario with one Workspace asks 1,800m, and
 # two scenarios at once do not fit: the release job passes 1 (v0.4.0's run of four workers: every Sandbox Pending,
-# `0/1 nodes are available: 1 Insufficient cpu`). Some scenarios hold two or more Workspaces at once, and one node
-# does not place them either (v0.10.1's run: six scenarios, each Pending on `Insufficient cpu`): a parent and its
-# nested Workspace ask 2,200m; the nested Workflows state a Size of 200m cpu (workflows/_nested.ts), so a Workspace of
-# theirs asks 800m, and two Pool workers' nested Workspaces, four at once, ask 3,200m, the scenario 4,100m. So the
+# `0/1 nodes are available: 1 Insufficient cpu`). One scenario does not fit one node either: the nested Workflows
+# state a Size of 200m cpu (workflows/_nested.ts), so a Workspace of theirs asks 600m, and two Pool workers' nested
+# Workspaces, four at once, ask 2,400m, the scenario 3,300m, more than the 3,000m that one node has left. So the
 # release job's cluster has two nodes, and both take pods (deploy/kind-runner.yaml): each node is a container on the
 # runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
 #
@@ -480,8 +479,8 @@ e2e-dist-down:
 # The profile's `workers` is how many scenarios run at once, passed to cucumber as `--parallel`
 # when it is above 1; its `parallel` is how many trials each claim keeps in flight. So `workers` ×
 # `parallel` runs are in flight, and the product must stay within what the endpoint serves (the
-# home-lab vLLM serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB a scenario,
-# plus 0.75 CPU and 1.6 GiB a Sandbox trial in flight: its Size and, on Kata, its VM's overhead; a 16 CPU, 45 GB host that three kind clusters
+# home-lab vLLM serves 16 streams) and what the host holds (about 0.9 CPU and 2.4 GiB a scenario,
+# plus 0.9 CPU and 2.4 GiB a Sandbox trial in flight: its Size, its Custodian and, on Kata, its VM's overhead; a 16 CPU, 45 GB host that three kind clusters
 # share). Like `e2e-kind`'s `parallel`, it is a property of the endpoint and the host, so it lives
 # in the profile, not in `cucumber.json`.
 #

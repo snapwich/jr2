@@ -160,6 +160,38 @@ test("read decodes no image in the Harness: a PNG bomb is sent as its bytes, and
   ]);
 });
 
+// An image stays in the conversation, and each later request to the model sends it again: `read`
+// sends one only below pi's own bound for an image, 4.5 MB of base64, and else the call fails with
+// an error that tells the model what to do.
+test("read sends an image below 4.5MB of base64, and an image at or above the bound is an error that the model can act on", async () => {
+  const dir = mkdtempSync(join(base, "jr2-tool-ops-"));
+  const png = await pngBomb(1);
+  // The most bytes whose base64 is below 4.5 MB: ceil(n / 3) * 4 < 4,718,592.
+  const most = 3_538_941;
+  const below = Buffer.concat([png, Buffer.alloc(most - png.length)]);
+  // Its base64 is 4,718,592 bytes, the bound itself.
+  const at = Buffer.concat([png, Buffer.alloc(most + 1 - png.length)]);
+  // Its base64 is 4,718,596 bytes, 4 bytes above the bound: the size rounds up, never to the bound.
+  const above = Buffer.concat([png, Buffer.alloc(most + 4 - png.length)]);
+  writeFileSync(join(dir, "below.png"), below);
+  writeFileSync(join(dir, "at.png"), at);
+  writeFileSync(join(dir, "above.png"), above);
+  const { read } = toolsIn(dir);
+  const sent = await read!.execute("call-1", { path: "below.png" } as never);
+  assert.deepEqual(sent.content[1], { type: "image", data: below.toString("base64"), mimeType: "image/png" });
+  const rule =
+    "read sends an image only when its base64 is less than 4.5MB. " +
+    "Make a smaller copy of the image, with fewer pixels or as a JPEG, and read the copy.";
+  assert.equal(
+    await failure(read!, { path: "at.png" }),
+    `Image too large to send: ${join(dir, "at.png")} is 3.4MB (4.5MB as base64). ${rule}`,
+  );
+  assert.equal(
+    await failure(read!, { path: "above.png" }),
+    `Image too large to send: ${join(dir, "above.png")} is 3.4MB (4.6MB as base64). ${rule}`,
+  );
+});
+
 test("two parallel edits of one file run one after the other, and both land", async () => {
   const dir = mkdtempSync(join(base, "jr2-tool-ops-"));
   writeFileSync(join(dir, "a.txt"), "alpha\nbeta\n");

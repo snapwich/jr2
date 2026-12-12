@@ -259,7 +259,10 @@ const SERVE_SSH = [
   "chown -R git:git /home/git /srv/push.git /srv/gpg.git",
   "chmod 700 /home/git/.ssh && chmod 600 /home/git/.ssh/authorized_keys",
   // The door owns the node's port 22 (`DOOR_SCRIPT`): sshd listens behind it, on the node's loopback alone.
-  `exec /usr/sbin/sshd -D -e -h /keys/host -o ListenAddress=127.0.0.1:${SSHD_PORT} -o PasswordAuthentication=no -o PermitRootLogin=no -o AllowUsers=git`,
+  // Each connection comes from the door, so sshd sees one source address. Its penalty for a source
+  // whose logins fail (on by default from OpenSSH 9.9) would then drop the good connections of
+  // other scenarios, after a scenario whose key the seat refuses: it is off.
+  `exec /usr/sbin/sshd -D -e -h /keys/host -o ListenAddress=127.0.0.1:${SSHD_PORT} -o PasswordAuthentication=no -o PermitRootLogin=no -o AllowUsers=git -o PerSourcePenalties=no`,
 ].join(" && ");
 
 export const MANIFEST = `

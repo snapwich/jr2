@@ -122,17 +122,57 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   provisioning burst needs CPU, and no Substrate move applies to them). A pod whose memory request is its limit is not
   above its request, so node memory pressure picks it after each pod that is. Orchestrator 500m / 1Gi. Operator 50m /
   128Mi: it caches the Workspace and Command objects of the cluster and, by label, the pods of each pair and of each
-  command, whose facts it copies into those objects ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). No run
-  has measured it with those pods. The cache 50m, memory request 128Mi and limit 1Gi: an exception, since
-  `git index-pack` spikes and its OOM costs only a refetch. A Custodian, of a Sandbox or of the Instance, is three
-  containers: `harness` 250m / 1Gi (the Instance Harness frees every conversation that no live run holds, ADR-0031);
-  `effector` 50m, memory request 128Mi and limit 1Gi, the second exception, since it imports a push's bundle with
-  `git index-pack` and its OOM costs the Effects in flight there, which the ledger settles (ADR-0067); `proxy` 50m /
-  128Mi. So a Custodian asks for 350m and 1280Mi. No run has measured a Custodian: the `harness` number is the one of a
-  Harness that held each conversation of an Instance, and the `proxy` number is a first value. These are first values,
-  and the sum is large beside a small Sandbox. The prototype must give the measure of each of the three, idle and under
-  a Turn, and the numbers here are then set from that measure. The check pod of a converge (ADR-0019) has a `proxy` of
-  the same size and a check container of 50m / 96Mi, for a few seconds.
+  command, whose facts it copies into those objects ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The
+  cache 50m, memory request 128Mi and limit 1Gi: an exception, since `git index-pack` spikes and its OOM costs only a
+  refetch. The provider check pod of a converge (ADR-0019) has a `proxy` of 50m / 128Mi and a check container of 100m /
+  512Mi, for a few seconds.
+- **The Custodian of a Sandbox asks for 150m and 768Mi**, in three containers: `harness` 100m / 512Mi; `proxy` 25m,
+  memory request 128Mi and limit 1Gi; `effector` 25m, memory request 128Mi and limit 1Gi. The two limits above their
+  requests are exceptions. The kernel counts the buffers of each socket of `proxy` to its container, a stream whose
+  client stops reading fills them, and a kill of `proxy` cuts each connection of the Sandbox and of the Harness. The
+  Effector imports a push's bundle with `git index-pack`, and its OOM costs the Effects in flight there, which the
+  ledger settles (ADR-0067). A CPU request is about twice the largest mean that the container used over one minute. A
+  container has no CPU limit, so the start of a Harness, which takes about 1.2 CPU-seconds, uses the node's spare CPU.
+- **The numbers of a Sandbox's Custodian come from a measure** (2026-12-11). One kind node of 16 cpu ran the `@kind`
+  tier, whose scripted model answers at once, and the `@model` tier on Qwen4 and on Haiku 5.5, with each Sandbox on
+  Kata. A sampler read the cgroup of each container every 2 s: 287 Custodians of a Sandbox, and the Instance Custodian
+  and the Orchestrator of 168 Instances. No container of a Custodian was killed for memory.
+  - `harness`: with a limit of 1Gi, a working set of 107 MiB at rest and of 172 MiB at most. From 3m to 10m in its
+    quietest minute, a mean of about 20m over the life of a Custodian, and 55m at most over one minute. A second run of
+    the `@kind` tier had the numbers of this ADR: there Node takes a smaller heap, and the working set was 84 MiB at
+    rest and 132 MiB at most. A second measure ran one Harness process alone, with the heap that Node takes at this
+    limit (259 MiB at a limit of 512Mi or less). The conversations that it holds cost 1 to 2 MiB of heap for each MiB of
+    their text. The peak comes while the Harness builds one request to the model, and it grows with the context that the
+    request carries: 213 MiB of resident memory with 4 MiB of context (about 1M tokens), 245 MiB with 8 MiB. With
+    Compaction at a window of 200k tokens, the peak was below 255 MiB after 24 MiB of conversation. A model that states
+    no context window has no Compaction: there the kernel killed the process at 42 MiB of conversation under a limit of
+    512Mi.
+  - `proxy`: a working set of 12 MiB at most, 3m to 4m in its quietest minute and 11m at most over one minute; one
+    Workspace pulled a Docker image of 176 MB through it for 0.4 CPU-seconds. A second measure ran `proxy` alone under
+    load. It refuses a connection on the Sandbox's ports past 1,024, and at that number, with data on each connection
+    and a client that reads it, it held 103 MiB: the request of 128Mi holds that. One stream of a model's answer (50
+    events a second) costs 2m to 3m and 0.2 MiB. A stream whose client stops reading holds 7 to 10 MiB: the buffers of
+    its two sockets, which the kernel grows to several MiB each, and on a connection to a host that speaks HTTP/2 the 4
+    MiB window of the stream. Under a limit of 128Mi, the kernel killed `proxy` at 10 to 20 such streams. Under 1Gi it
+    held 80 on each path (540 to 780 MiB), and the kernel killed it between 80 and 160. So the limit is 1Gi, and it is
+    not a bound of what the 1,024 connections can hold: a Sandbox that stops reading more streams than that ends the
+    `proxy` of its own Custodian, and no other ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+  - `effector`: a working set of 16 MiB at most and 13m at most over one minute, with the pushes of the tier, which are
+    small. `git index-pack --strict` of a pack of 570 MB, whose files do not compress and whose largest is 120 MB, ran
+    to its end under a limit of 128Mi. A pack with deltas of large files is not measured, so the limit stays 1Gi.
+  - Over the measure, the Custodians on the node asked a mean of 2.4 cpu with their first values (350m each) and used
+    0.15 cpu.
+- **The Instance Custodian asks for 350m and 1280Mi**: `harness` 250m / 1Gi, and `proxy` and `effector` 50m each, with a
+  memory request of 128Mi and a limit of 1Gi, as in the Custodian of a Sandbox. Its load grows with the runs of the
+  Instance, not with one Workspace: its Harness holds the conversation of each Menu-only Agent of each live run, and
+  frees every conversation that no live run holds (ADR-0031); its `proxy` carries the model's answers to all of them;
+  its Effector does each Instance Effect. The measure above saw it with a few runs at once only: a working set of 135
+  MiB at most and 43m at most over one minute for `harness`. Alone, a Harness that held 160 conversations of 440 KB each
+  had 338 MiB of resident memory, and a `proxy` that carried 16 streams of a model's answer used 55m, and 138m with 64.
+  No run has measured an Instance Custodian, the Orchestrator or the cache under the load of many runs, so these stay
+  first values. With a few runs at once, an Orchestrator had a working set of 318 MiB at most and used 74m at most over
+  one minute; the cache held 21 MiB of its own and 95 MiB with the files that it read; the operator, on the node that
+  held up to 12 Workspaces at once, had a working set of 40 MiB at most and used a mean of 15m.
 
 ## Considered options
 
@@ -149,6 +189,15 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
 - **Reserve CPU, never throttle.** Chosen first, then reversed: no mechanism tells a tool its CPU request (the lab tried
   affinity, CPU Manager, LXCFS, gVisor, Kata and `LD_PRELOAD` shims; all but affinity need a limit, and affinity misses
   `os.cpus()` and lets pods pin the same cores), while every container-aware runtime reads the limit.
+- **The Instance Custodian's numbers for the Custodian of each Sandbox** (350m and 1280Mi). These were the first values,
+  from a Harness that held each conversation of an Instance. Rejected: the measure found a Custodian of a Sandbox far
+  below them, and a node places pods by their requests, so the difference kept Sandboxes Pending on a node whose CPU was
+  idle.
+- **Small socket buffers and HTTP/2 windows in `proxy`, so that a limit of 128Mi holds more stalled streams.** With
+  buffers of 64 KiB to a client and 192 KiB to a host, and a window of 512 KiB for each HTTP/2 stream, a stalled stream
+  held 0.5 to 0.7 MiB. Rejected: the buffer to a host is the TCP window. With 20 ms added to the round trip, a tunnel
+  fell from 150 to 9 MiB/s and one HTTP/2 stream from 125 to 24 MiB/s. The kernel still killed `proxy`, at 160 to 240
+  stalled streams.
 - **An `shm` field, or a `/work` disk field, on the Size.** Deferred: Substrate has neither. A jr2 field beside the Size
   can come when a real Machine needs one.
 - **`/dev/shm` without a `sizeLimit`, or the container's 64Mi default.** Rejected: unbounded, a full shm OOM-kills the
@@ -159,22 +208,20 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
 
 - An OOM in the `sandbox` container kills no Harness: the Harness is in the Custodian. What it kills there, and what the
   Agent is told, is [ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)'s.
-- A Workspace costs its Size and its Custodian: 350m and 1280Mi of requests beside each Sandbox with the kit numbers,
-  which is more than half of the default Size. That is the price of a Harness, a `proxy` and an Effector that no
-  Workspace code shares a pod with ([ADR-0005](0005-sandbox-pod-composition.md)).
+- A Workspace costs its Size and its Custodian: 150m and 768Mi of requests beside each Sandbox with the kit numbers.
+  That is the price of a Harness, a `proxy` and an Effector that no Workspace code shares a pod with
+  ([ADR-0005](0005-sandbox-pod-composition.md)).
 - A Workspace parked on a Gate holds its whole Size and its Custodian. That is the density problem R15 exists for.
 - On a move to Substrate, a Workspace with a User Container split needs a microVM pool: Substrate accepts per-container
   limits on microVM runtimes only, and gVisor refuses them.
 - `jr2 up` warns — never refuses — when no current Sandbox node could hold a Workspace's Size, with the RuntimeClass
   overhead in the VM case (the ADR-0052 stance: the node set moves).
 - The kit-sized pods of an Instance ask for 900m before any Sandbox (the Orchestrator, the Instance Custodian and the
-  cache), and the operator asks the cluster for 50m once. Each Sandbox adds its Size, its Custodian's 350m and, in the
+  cache), and the operator asks the cluster for 50m once. Each Sandbox adds its Size, its Custodian's 150m and, in the
   VM case, the RuntimeClass's 250m overhead. So the `@kind` tier on a 4-vCPU hosted runner runs one worker, not the
-  profile's four (`just e2e-kind 1` in the release job, ADR-0055): a release run measured four workers with smaller
-  requests than these, on the node's kernel, and they left every Sandbox Pending on `Insufficient cpu`. One worker on
-  one node is still too little: a node of the runner allocates 4 cpu, its system pods ask about 1, and the tier's
-  scenario of two Pool workers' nested Workspaces asks 4.1 cpu (four Workspaces of a 200m Size, 800m each, and the
-  900m). v0.10.1's run left six scenarios that hold two or more Workspaces at once Pending on `Insufficient cpu`. So the
-  runner's kind cluster has two nodes that both take pods (`deploy/kind-runner.yaml`): each node is a container on the
-  runner and reports its 4 cpu, so the cluster places 8 cpu of requests on 4 real ones. The requests are the kit's and
-  are not lowered for a runner.
+  profile's four (`just e2e-kind 1` in the release job, ADR-0055): a node of the runner allocates 4 cpu, its system pods
+  ask about 1, and one scenario with one Workspace of the tier's Size asks 1.8 cpu (the 900m, and 900m for the
+  Workspace). One worker on one node is still too little: the tier's scenario of two Pool workers' nested Workspaces
+  asks 3.3 cpu (four Workspaces of a 200m Size, 600m each, and the 900m). So the runner's kind cluster has two nodes
+  that both take pods (`deploy/kind-runner.yaml`): each node is a container on the runner and reports its 4 cpu, so the
+  cluster places 8 cpu of requests on 4 real ones. The requests are the kit's and are not lowered for a runner.

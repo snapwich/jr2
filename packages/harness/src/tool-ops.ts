@@ -82,6 +82,30 @@ export class ImageOmitted extends Error {
   }
 }
 
+/**
+ * The most base64 that `read` sends for one image: pi's own bound for an image that it resizes
+ * (`maxBytes` of `image-resize-core.js`), the same for each model in pi's catalog at the pin. It is
+ * below the 5 MB of base64 that Amazon Bedrock takes for one image. An image stays in the
+ * conversation, and each later request to the model sends it again.
+ */
+const MAX_IMAGE_BASE64 = 4.5 * 1024 * 1024;
+
+/** A size in MB, rounded up to one decimal: a refused size never reads as below the bound. */
+function megabytes(bytes: number): string {
+  return `${(Math.ceil((bytes / (1024 * 1024)) * 10) / 10).toFixed(1)}MB`;
+}
+
+/** The error of an image at or above `MAX_IMAGE_BASE64`: the model reads it as `read`'s error,
+ * which tells it what to do next. */
+function imageTooLarge(path: string, bytes: number): Error {
+  const base64 = Math.ceil(bytes / 3) * 4;
+  return new Error(
+    `Image too large to send: ${path} is ${megabytes(bytes)} (${megabytes(base64)} as base64). ` +
+      `read sends an image only when its base64 is less than ${megabytes(MAX_IMAGE_BASE64)}. ` +
+      "Make a smaller copy of the image, with fewer pixels or as a JPEG, and read the copy.",
+  );
+}
+
 /** The name that one `read` call reads: each variant of the name that pi may choose in this process
  * is `path`, the one that the domain has (ADR-0084). */
 export type ReadPin = { variants: ReadonlySet<string>; path: string };
@@ -90,7 +114,8 @@ export type ReadPin = { variants: ReadonlySet<string>; path: string };
  * `read`'s operations. The image sniff reads the file once, in the domain, and the read that comes
  * next for the same path takes those bytes: one read of the file for each call. A PNG, a JPEG, a
  * GIF or a WebP goes to the model as its bytes, with no decode in this process (`read` is made with
- * `autoResizeImages: false`). A BMP is omitted (`ImageOmitted`).
+ * `autoResizeImages: false`). A BMP is omitted (`ImageOmitted`). An image at or above
+ * `MAX_IMAGE_BASE64` is an error of the call (`imageTooLarge`).
  */
 export function readOps(files: FileOps, pin?: ReadPin): ReadOperations {
   let sniffed: { path: string; data: Buffer } | undefined;
@@ -108,6 +133,9 @@ export function readOps(files: FileOps, pin?: ReadPin): ReadOperations {
       const data = await readContent(files, path);
       const mimeType = detectSupportedImageMimeType(data.subarray(0, IMAGE_SNIFF_BYTES));
       if (mimeType === "image/bmp") throw new ImageOmitted(mimeType);
+      // pi's own test of its bound: the image is sent when its base64 is below it.
+      if (mimeType !== null && Math.ceil(data.length / 3) * 4 >= MAX_IMAGE_BASE64)
+        throw imageTooLarge(path, data.length);
       sniffed = { path, data };
       return mimeType;
     },

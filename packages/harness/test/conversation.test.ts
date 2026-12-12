@@ -5,7 +5,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { Conversation, NO_SWEEP_MESSAGE, TURN_OVER, TurnOverError } from "../src/conversation.ts";
+import { conversationDir, readRecord, startRecord } from "../src/record.ts";
 import type { TurnDials } from "../src/spec.ts";
 import { SUBMISSION_ABORTED, type AdmissionRequest, type Settlement, type StreamEvent } from "../src/wire.ts";
 
@@ -409,4 +415,35 @@ test("a settlement carries the sum of what its run reported spent; one whose mod
   assert.equal(second!.usage, undefined, "no model answer, no usage");
   const streamed = conversation.updatesView("0").events.find((e) => e.type === "submission-settled");
   assert.deepEqual(streamed?.type === "submission-settled" ? streamed.usage : undefined, first!.usage);
+});
+
+test("a rebuilt conversation holds each message's text once, as a live one does (ADR-0031)", () => {
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc") as () => void;
+  const heap = () => {
+    gc();
+    gc();
+    return process.memoryUsage().heapUsed;
+  };
+  const root = mkdtempSync(join(tmpdir(), "jr2-rebuilt-"));
+  const MiB = 1024 * 1024;
+  const count = 16;
+  try {
+    const recorder = startRecord(root, "coder", "iid-1", (err) => {
+      throw err;
+    });
+    const live = new Conversation("coder", "iid-1", async () => {}, recorder);
+    for (let i = 0; i < count; i++) live.appendMessage({ role: "assistant", text: `${"x".repeat(MiB)}${i}` });
+    // The record that the rebuild reads goes out of scope with this function, as at a boot.
+    const rebuild = () => Conversation.rebuilt(readRecord(conversationDir(root, "coder", "iid-1")), async () => {});
+    const before = heap();
+    const rebuilt = rebuild();
+    const grew = heap() - before;
+    assert.equal(rebuilt.historyView().messages.length, count);
+    assert.equal(rebuilt.historyView().messages[3]!.text, `${"x".repeat(MiB)}3`);
+    // The text is 16 MiB. Two copies would be 32 MiB.
+    assert.ok(grew < 1.5 * count * MiB, `the rebuild took ${(grew / MiB).toFixed(1)} MiB for ${count} MiB of text`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
