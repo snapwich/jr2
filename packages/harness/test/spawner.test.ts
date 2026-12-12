@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runIn } from "../src/children.ts";
-import { Spawner, SpawnerGoneError, type ChannelSink, type SpawnerTransport } from "../src/spawner.ts";
+import { isBase64, Spawner, SpawnerGoneError, type ChannelSink, type SpawnerTransport } from "../src/spawner.ts";
 import { workingToolsFor } from "../src/working-tools.ts";
 import { testChildren } from "./support/children.ts";
 
@@ -53,7 +53,11 @@ test("a later bash call finds a server that an earlier call started, reads its e
 });
 
 /** A fake channel: it answers each frame with `reply`, and counts the channels that it opens. */
-function fake(reply: (frame: { id: string; op: string }) => string): { spawner: Spawner; starts: () => number } {
+function fake(reply: (frame: { id: string; op: string }) => string): {
+  spawner: Spawner;
+  starts: () => number;
+  lines: string[];
+} {
   let starts = 0;
   const transport: SpawnerTransport = {
     restartWords: () => "a new channel is waited for",
@@ -82,7 +86,7 @@ function fake(reply: (frame: { id: string; op: string }) => string): { spawner: 
   };
   const lines: string[] = [];
   const spawner = new Spawner({ transport, log: (l) => lines.push(l) });
-  return { spawner, starts: () => starts };
+  return { spawner, starts: () => starts, lines };
 }
 
 for (const [name, reply] of [
@@ -150,5 +154,98 @@ for (const [what, reply] of [
 test("an answer of the right shape is taken", async () => {
   const { spawner } = fake((f) => `{"id":"${f.id}","op":"ok","data":"aGVsbG8="}\n`);
   assert.equal((await spawner.read("/x")).toString(), "hello");
+  spawner.close();
+});
+
+/** The base64 of `n` bytes of a known pattern, and the bytes. */
+function big(n: number): { bytes: Buffer; data: string } {
+  const bytes = Buffer.alloc(n);
+  for (let i = 0; i < n; i++) bytes[i] = (i * 7) & 0xff;
+  return { bytes, data: bytes.toString("base64") };
+}
+
+test("a read answer of 16 MiB is checked and taken: its check does not overflow the stack", async () => {
+  const { bytes, data } = big(16 * 1024 * 1024);
+  const { spawner } = fake((f) => `{"id":"${f.id}","op":"ok","data":"${data}"}\n`);
+  const got = await spawner.read("/x");
+  assert.equal(got.length, bytes.length);
+  assert.ok(got.equals(bytes));
+  spawner.close();
+});
+
+test("an output frame of 8 MiB is checked and given to its handler", async () => {
+  const { bytes, data } = big(8 * 1024 * 1024);
+  const { spawner } = fake((f) =>
+    f.op === "spawn"
+      ? `{"id":"${f.id}","op":"started","pid":42}\n{"id":"${f.id}","op":"out","stream":"stdout","data":"${data}"}\n{"id":"${f.id}","op":"exit","code":0,"signal":null}\n`
+      : "",
+  );
+  const parts: Buffer[] = [];
+  const call = spawner.spawn({ argv: ["cat"], env: {}, cwd: "/" }, { onStdout: (b) => parts.push(b) });
+  assert.deepEqual(await call.exited, { code: 0, signal: null });
+  assert.ok(Buffer.concat(parts).equals(bytes));
+  spawner.close();
+});
+
+test("a stream data frame of 8 MiB breaks the contract by its size, and the Harness goes on", async () => {
+  const { data } = big(8 * 1024 * 1024);
+  const { spawner } = fake((f) =>
+    f.op === "stream-read"
+      ? `{"id":"${f.id}","op":"opened","size":1,"links":1}\n{"id":"${f.id}","op":"data","data":"${data}"}\n`
+      : "",
+  );
+  await assert.rejects(
+    spawner.readFile("/w", "x", { max: 64 * 1024 * 1024 }),
+    /the guest agent sent a data frame of a wrong size/,
+  );
+  spawner.close();
+});
+
+for (const [s, ok] of [
+  ["", true],
+  ["aGk=", true],
+  ["aGVsbG8=", true],
+  ["aGVs", true],
+  ["YQ==", true],
+  ["+/+/", true],
+  ["aGk", false],
+  ["a===", false],
+  ["====", false],
+  ["aG=k", false],
+  ["aGk=aGk=", false],
+  ["aG-k", false],
+  ["aGé=", false],
+  ["aGk\n", false],
+] as const) {
+  test(`isBase64(${JSON.stringify(s)}) is ${ok}`, () => {
+    assert.equal(isBase64(s), ok);
+  });
+}
+
+test("a frame whose handling throws stops its channel alone, the log has the stack, and the next call gets a new one", async (t) => {
+  // A throw in the handling of a frame stands in for any defect there: in a check of the guest
+  // agent's frame, or in the Harness's own code that takes the answer.
+  const from = Buffer.from;
+  t.mock.method(Buffer, "from", function (this: unknown, ...args: unknown[]) {
+    if (args[0] === "dGhyb3c=") throw new RangeError("Maximum call stack size exceeded");
+    return (from as (...a: unknown[]) => Buffer).apply(this, args);
+  });
+  let n = 0;
+  const { spawner, starts, lines } = fake((f) =>
+    n++ === 0 ? `{"id":"${f.id}","op":"ok","data":"dGhyb3c="}\n` : `{"id":"${f.id}","op":"ok","data":"aGk="}\n`,
+  );
+  await assert.rejects(
+    spawner.read("/x"),
+    (err: Error) =>
+      err instanceof SpawnerGoneError &&
+      err.message === "the Harness could not handle a frame of the guest agent before the read of /x was answered",
+  );
+  assert.ok(
+    lines.some((l) => l.includes("RangeError: Maximum call stack size exceeded\n    at ")),
+    "the log has the stack",
+  );
+  assert.ok(!lines.some((l) => l.includes("the guest agent sent")), "the log does not blame the guest agent");
+  for (let i = 0; i < 1000 && starts() < 2; i++) await sleep(10);
+  assert.equal((await spawner.read("/y")).toString(), "hi");
   spawner.close();
 });

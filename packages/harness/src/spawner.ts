@@ -253,7 +253,28 @@ export type SpawnerOptions = {
 /** The longest frame the client reads: the longest string that V8 holds. A longer one ends the spawner. */
 const MAX_FRAME = bufferConstants.MAX_STRING_LENGTH;
 
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** The char codes of the base64 alphabet (RFC 4648 §4), with no `=`. */
+const BASE64_CHARS = (() => {
+  const chars = new Uint8Array(128);
+  for (const c of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") chars[c.charCodeAt(0)] = 1;
+  return chars;
+})();
+
+/** True when `s` is base64 with its padding (RFC 4648 §4): its length a multiple of 4, and `=` only
+ * as the last one or two chars. One pass over `s`, with no regular expression: a frame's data is as
+ * long as a read's max, and a backtracking match of a long string overflows the stack. */
+export function isBase64(s: string): boolean {
+  if (s.length % 4 !== 0) return false;
+  let end = s.length;
+  if (end > 0 && s.charCodeAt(end - 1) === 0x3d) end--;
+  if (end > 0 && s.length - end === 1 && s.charCodeAt(end - 1) === 0x3d) end--;
+  for (let i = 0; i < end; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 128 || BASE64_CHARS[c] === 0) return false;
+  }
+  return true;
+}
+
 const ERRNO = /^E[A-Z0-9]{1,20}$/;
 const SIGNAL = /^SIG[A-Z0-9]{1,10}$/;
 
@@ -990,7 +1011,20 @@ export class Spawner implements FileOps {
       live.chunks = [];
       live.length = 0;
       if (line.length > this.#maxFrame) return this.#broken(live, "a frame longer than the Harness reads");
-      this.#onFrame(live, line);
+      // A throw in the handling of one frame stops this channel alone, as a bad frame does
+      // (ADR-0084), and the Harness's other work goes on. The cause can be the guest agent's frame
+      // or the Harness's own code that takes the answer, so the words blame neither, and the log
+      // keeps the stack.
+      try {
+        this.#onFrame(live, line);
+      } catch (err) {
+        if (live.dead) return;
+        const why = "the Harness could not handle a frame of the guest agent";
+        this.#log(`jr2 harness: ${why}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+        this.#gone(live, why);
+        live.channel.kill();
+        return;
+      }
     }
   }
 
@@ -1049,7 +1083,7 @@ export class Spawner implements FileOps {
     if (call.kind === "spawn") return this.#onSpawnFrame(live, f.id, call, f);
     if (op !== "ok") return this.#broken(live, `a ${String(op).slice(0, 20)} frame for a file op`);
     if (call.kind === "read") {
-      if (typeof f.data !== "string" || !BASE64.test(f.data)) return this.#broken(live, "a read answer with no data");
+      if (typeof f.data !== "string" || !isBase64(f.data)) return this.#broken(live, "a read answer with no data");
       const bytes = Buffer.from(f.data, "base64");
       if (call.max !== undefined && bytes.length > call.max) {
         return this.#broken(live, "a read answer longer than its max");
@@ -1169,7 +1203,7 @@ export class Spawner implements FileOps {
         return;
       }
       case "data": {
-        if (!call.opened || typeof f.data !== "string" || !BASE64.test(f.data)) {
+        if (!call.opened || typeof f.data !== "string" || !isBase64(f.data)) {
           return this.#broken(live, "a data frame out of order or with wrong fields");
         }
         const bytes = Buffer.from(f.data, "base64");
@@ -1248,7 +1282,7 @@ export class Spawner implements FileOps {
       }
       case "out": {
         if (call.state !== "running") return this.#broken(live, "output before its process started");
-        if ((f.stream !== "stdout" && f.stream !== "stderr") || typeof f.data !== "string" || !BASE64.test(f.data)) {
+        if ((f.stream !== "stdout" && f.stream !== "stderr") || typeof f.data !== "string" || !isBase64(f.data)) {
           return this.#broken(live, "an output frame with wrong fields");
         }
         const handler = f.stream === "stdout" ? call.handlers.onStdout : call.handlers.onStderr;
