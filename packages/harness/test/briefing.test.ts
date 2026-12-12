@@ -45,7 +45,7 @@ test("the standing part says how a Turn ends, and the Sandbox's CPUs and Size as
   assert.match(part, /4Gi of memory/);
   assert.match(part, /This machine has 2 CPUs and 4Gi of memory\./);
   assert.match(part, /The core count that `os\.cpus\(\)` and `\/proc\/cpuinfo` report is not your budget/);
-  // A fact of the seat is a fact of the machine (CLAUDE.md, "Transparent execution").
+  // A fact of the seat is a fact of the machine (AGENTS.md, "Transparent execution").
   assert.doesNotMatch(part.replace(/<\/?jr2-briefing>/g, ""), /Sandbox|container|\bnode\b|jr2/);
   // No Menu names, no counters, no clocks: nothing that could differ between two Turns.
   assert.doesNotMatch(part, /mcp__jr2__|\d{4}-\d{2}-\d{2}|Turn \d/);
@@ -334,7 +334,7 @@ test("codeSpan: the fence is longer than any backtick run, and padded when the t
   assert.equal(codeSpan("a\r\nb"), "`a b`");
 });
 
-test('no notice of a kill or a restart names a Sandbox, a container or jr2: each is a fact of the machine (CLAUDE.md, "Transparent execution")', () => {
+test('no notice of a kill or a restart names a Sandbox, a container or jr2: each is a fact of the machine (AGENTS.md, "Transparent execution")', () => {
   const notices = [
     { kind: "memory-limit", scope: "workspace", peak: "1.9Gi", limit: "2Gi" },
     { kind: "memory-limit", scope: "workspace", peak: "1.9Gi", limit: "2Gi", agent: "coder" },

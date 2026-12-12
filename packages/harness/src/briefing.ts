@@ -155,7 +155,7 @@ function composeStanding(facts: SeatFacts, workspace: Workspace, mcp: boolean): 
     );
   } else {
     // The CPUs and the Size are the Sandbox's, and a Menu-only Agent has nothing to spend them on.
-    // Each is said as a fact of the machine, never of a Sandbox (CLAUDE.md, "Transparent execution").
+    // Each is said as a fact of the machine, never of a Sandbox (AGENTS.md, "Transparent execution").
     const cpus = facts.cpus === undefined ? undefined : `${facts.cpus} ${facts.cpus === 1 ? "CPU" : "CPUs"}`;
     const memory = facts.memoryBytes === undefined ? undefined : `${formatBytes(facts.memoryBytes)} of memory`;
     if (cpus !== undefined || memory !== undefined) {

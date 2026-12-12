@@ -136,7 +136,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   an Agent its MCP tools and their results, the check of a tool call's arguments, the project context (which files load,
   their bound, and their frame; `project-context.ts`), Compaction's summary, the admit body's notices, the pi pin, a
   provider adapter, or an authoring surface that changes a Frame. An agent reviewing a feature or refactor that touched
-  one of these runs the tier and reports the scorecard's floors and drift, or the skip, in its report. CLAUDE.md states
+  one of these runs the tier and reports the scorecard's floors and drift, or the skip, in its report. AGENTS.md states
   the rule. One scenario runs alone by its title, which is the scenario filter:
   `cucumber-js --profile model --name "a Gate's answer during a command is followed"`.
 - **A third pi canary.** Conformance and `@kind` drive the turn loop against a script; this tier drives it against a
@@ -178,7 +178,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   project context is read through it (ADR-0062). The first run of the tier on that build measures each cell again, and
   the window changes only by accepted runs.
 
-- ADR-0010's tier list gains `@model`; ADR-0027's canary sentence names three canaries; CLAUDE.md's testing strategy
+- ADR-0010's tier list gains `@model`; ADR-0027's canary sentence names three canaries; AGENTS.md's testing strategy
   gains the tier and the rule about when to run it.
 - New: `features/model.feature`, `features/steps/model.steps.ts`, `features/model-instance/` (config, `_agents.ts`, the
   claim workflows and `ticket.ts`), `features/model-endpoints/homelab.json`, `features/model-baselines/`, the `model`
