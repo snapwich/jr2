@@ -147,6 +147,7 @@ const NOTHING = {
   openBodies: [],
   models: [],
   mcpAgents: [],
+  guestAgents: [],
 };
 
 test("no Agents anywhere is an empty answer — a workflow may invoke none, and compose no Sandbox", () => {
@@ -297,6 +298,7 @@ test("a workspace() inside a jr2Setup() inside a pool() — every part, at every
     models: ["anthropic/claude-haiku", "anthropic/claude-x", "vllm/qwen"],
     instanceHarness: { models: ["anthropic/claude-haiku"], servers: [] },
     mcpAgents: [],
+    guestAgents: [],
   });
 });
 

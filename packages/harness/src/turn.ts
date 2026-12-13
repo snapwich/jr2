@@ -33,27 +33,25 @@ import type {
   UserMessage,
 } from "@earendil-works/pi-ai";
 import { afterCut, between, ToldPicks } from "./between-steps.ts";
-import { briefedPrompt, standingBriefing, turnPart, type StandingBriefing } from "./briefing.ts";
+import { standingBriefing, type StandingBriefing } from "./briefing.ts";
 import type { OutputFolder } from "./output-folder.ts";
 import { compactIfOver, compactionSettingsFor, summaryRetryPolicy } from "./compaction.ts";
 import { summaryLlmMessage } from "./pi-compaction.ts";
-import { RunawayError, TURN_OVER, TurnOverError, type RunSubmission, type SubmissionSeat } from "./conversation.ts";
+import { RunawayError, TURN_OVER, type RunSubmission, type SubmissionSeat } from "./conversation.ts";
 import {
   ackNotices,
   briefingsOf,
   cutPickResult,
-  readMenu,
   stalePickResult,
   turnOverResult,
   unrunResult,
   unsentPickResult,
-  type MenuItem,
   type MenuOptions,
   type MenuReach,
 } from "./menu.ts";
 import type { ChildPolicy } from "./children.ts";
 import { MENU_TOOL_PREFIX, menuToolName, menuTools } from "./menu-tools.ts";
-import type { McpConversation } from "./mcp.ts";
+import { cutWith, readTurnSurface, RunawayWatch, turnMcpTools, turnPrompt, type TurnMcp } from "./turn-rules.ts";
 import { mcpTools } from "./mcp-tools.ts";
 import {
   attachPrinter,
@@ -75,7 +73,7 @@ import type { EnginePart } from "./transcript.ts";
 import { lacksLevel, mapThinkingLevel, PROVIDER_RETRIES, providerLimit, ranAt, resolveModel } from "./provider.ts";
 import type { EngineSeat } from "./record.ts";
 import type { ConversationKeeper } from "./keep.ts";
-import { mcpServersFor, resolveDefinition, type HarnessSpec, type ResolvedDefinition } from "./spec.ts";
+import { resolveDefinition, type ResolvedDefinition } from "./spec.ts";
 import type { HistoryMessage, SubmissionUsage } from "./wire.ts";
 import type { MemoryKills } from "./kill-board.ts";
 import { workingToolsFor } from "./working-tools.ts";
@@ -95,7 +93,7 @@ export type TurnDeps = {
   children?: ChildPolicy;
   /** This conversation's MCP part (`mcp.ts`, ADR-0079), and the Instance's servers that a
    * definition's `mcp` names. Omitted, no Agent of the conversation gets MCP tools. */
-  mcp?: { conversation: McpConversation; servers: Pick<HarnessSpec, "mcp"> };
+  mcp?: TurnMcp;
   agentName: string;
   instanceId: string;
   appendMessage: (message: HistoryMessage) => void;
@@ -142,14 +140,7 @@ export type TurnDeps = {
   keepRecentTokens?: number;
 };
 
-/** The step budget (ADR-0035): the unconditional backstop on tool calls per Submission. Healthy
- * turns peaked at 53 on a trivial task, and an honest live bug-hunt burned 161 steps — the bound
- * sits above real investigation. It bounds STEPS, not context: a long turn can still exhaust its
- * window first (compaction's seat, not this one). */
-const STEP_BUDGET = 256;
-/** K consecutive byte-identical tool calls (same name, same JSON arguments) — the early exit.
- * Healthy max observed: 2. */
-const IDENTICAL_CALL_LIMIT = 4;
+// The Runaway watch's numbers (ADR-0035) live in `turn-rules.ts`, which both kinds of Turn share.
 // Compaction's numbers (ADR-0036) live in `compaction.ts`, beside the derivation that reads them:
 // `reserve = max(16384, maxTokens)` with the small-window floor, and a 20000-token retained tail.
 
@@ -259,8 +250,6 @@ export function convertToLlm(messages: EngineMessage[]): Message[] {
 /** Build the turn executor for one conversation (the `RunSubmission` its Conversation pumps). */
 export function runSubmissionFor(deps: TurnDeps): RunSubmission {
   let assembled: Assembled | undefined;
-  const stepBudget = deps.stepBudget ?? STEP_BUDGET;
-  const identicalCallLimit = deps.identicalCallLimit ?? IDENTICAL_CALL_LIMIT;
   const maxRetries = deps.maxRetries ?? PROVIDER_RETRIES;
   /** The request hook writes the Compaction line itself (the engine has no event for one),
    * so the printer's destination is resolved once here rather than only inside `attachPrinter`. */
@@ -291,10 +280,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
     // An outstanding pick's answer is the world moving (ADR-0035): the same call again is a new
     // question, so the identical-call streak starts over. The call itself was one step, whatever
     // the wait: the guard counts calls, not time.
-    onAnswered: () => {
-      watch.streak = 0;
-      watch.signature = "";
-    },
+    onAnswered: () => watch.answered(),
     onPolling: (polling) => {
       work.polls += polling ? 1 : -1;
       work.report();
@@ -331,7 +317,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
   };
   /** The runaway watch (ADR-0035), per Submission — reset when each turn starts. The
    * once-per-conversation `beforeToolCall` hook reads it through this seat, like `current.definition`. */
-  const watch = { steps: 0, streak: 0, signature: "", tripped: "" };
+  const watch = new RunawayWatch(deps);
   /** The Menu calls whose jr2 answer (`cutPickAnswers`) this process printed: each prints once. */
   const printedCuts = new Set<string>();
   /** Per Submission: the notices a surface read reserved (ADR-0062), by the text that carries them —
@@ -341,7 +327,6 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
   const unacked = new Map<string, string[]>();
 
   return async (submission, signal, seat) => {
-    const { message } = submission;
     // Whose conversation this is, as the Orchestrator registered it (ADR-0076): stated on each
     // control request of this Turn. An admission that states none (a wire test's) states an empty
     // slot, which the Orchestrator refuses on the first control request.
@@ -351,10 +336,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
     work.polls = 0;
     work.seat = seat;
     // Each Submission earns a fresh runaway budget (ADR-0035) — the watch is per-turn state.
-    watch.steps = 0;
-    watch.streak = 0;
-    watch.signature = "";
-    watch.tripped = "";
+    watch.reset();
     turn.over = false;
     turn.last = undefined;
     turn.levelSaid = false;
@@ -369,29 +351,13 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
     const model = resolveModel(deps.models, definition.model);
     const thinkingLevel = definition.thinkingLevel ? mapThinkingLevel(definition.thinkingLevel) : "off";
 
-    // A turn that cannot see its Menu settles `failed` — the throw propagates to the pump. The
-    // signal rides along so an abort landing mid read cancels it: promotion of the next admission
-    // (the ADR-0024 hot path) must not park behind a retry ladder. Read BEFORE the engine is
-    // assembled or touched, so a Turn that is over leaves nothing behind: no model call, no
-    // history entry, and no tools block that differs from the conversation's Menu (ADR-0026).
-    const read = await readMenu(menuOptions, deps.instanceId, signal);
-    if (!read) {
-      throw new TurnOverError(
-        "the Turn was over before it started: its state exited, so the surface is gone (ADR-0026)",
-      );
-    }
+    // Read BEFORE the engine is assembled or touched (`readTurnSurface`), so a Turn that is over
+    // leaves nothing behind, and no tools block that differs from the conversation's Menu (ADR-0026).
+    const read = await readTurnSurface(menuOptions, deps.instanceId, signal);
 
-    // The conversation's MCP tools (ADR-0079): read from the servers at its first Turn, and from its
-    // record at every later one, so the tools block is the same bytes to the conversation's end
-    // (ADR-0029). A server that does not answer at the first Turn fails it here, before the model
-    // reads anything: `<server> did not answer: <reason>`.
+    // The conversation's MCP tools (ADR-0079), the same bytes to the conversation's end (ADR-0029).
     const mcp = deps.mcp;
-    let mcpList: Awaited<ReturnType<McpConversation["tools"]>> = [];
-    if (mcp) {
-      const servers = mcpServersFor(submission.definition, mcp.servers);
-      if ("fault" in servers) throw new Error(servers.fault);
-      mcpList = await mcp.conversation.tools(servers.servers, definition.cwd, signal);
-    }
+    const mcpList = await turnMcpTools(mcp, submission, definition.cwd, signal);
 
     // The project context (ADR-0062): an Agent with Working tools in `/work` reads the context
     // files up to the Workspace's bound, its skills, and the image user's context. Loaded in the
@@ -629,16 +595,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
       // after it (`engine.ts`).
       engine.subscribe((event) => {
         if (event.type !== "tool_start" || turn.over || watch.tripped) return;
-        watch.steps += 1;
-        const signature = `${event.name} ${JSON.stringify(event.args)}`;
-        watch.streak = signature === watch.signature ? watch.streak + 1 : 1;
-        watch.signature = signature;
-        if (watch.streak >= identicalCallLimit) {
-          watch.tripped = `repeated an identical tool call ${identicalCallLimit} times`;
-        } else if (watch.steps > stepBudget) {
-          watch.tripped = `exceeded ${stepBudget} steps`;
-        }
-        if (watch.tripped) engine.abort();
+        if (watch.count(event.name, event.args)) engine.abort();
       });
       // What is executing (`work`): every tool call between its run (`beforeToolRun`) and its end.
       // A call that waits for its turn in the line is not executing.
@@ -703,30 +660,12 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
       const cuts = cutPickAnswers(context).filter((answer) => !printedCuts.has(answer.toolCallId));
       for (const answer of cuts) printedCuts.add(answer.toolCallId);
       printLines(out, deps.agentName, deps.instanceId, cuts.flatMap(renderMessage));
-      // The Briefing's Turn part FOLLOWS the Frame's prompt (ADR-0062): the author's task reads
-      // first, and the Allowed picks last, where a model obeys them (ADR-0029, measured).
-      // The system prompt is the instructions, then the project context, then the Briefing's
-      // standing part LAST (byte-stable for the seat, ADR-0062). The engine leads every request
-      // with it and the tools' declarations.
-      // The admission's notices, then those the surface read reserved (ADR-0062): one Turn part.
-      const notices = [...(submission.notices ?? []), ...read.notices.map((n) => n.notice)];
-      // …and the slot's Steering messages, the admission's then the read's, each in its author's
-      // frame (ADR-0002).
-      const steering = [...(submission.steering ?? []), ...read.steering.map((m) => m.message)];
-      const prompt = briefedPrompt(
-        message,
-        turnPart({
-          workspace: definition.workspace,
-          cwd: definition.cwd,
-          allowed: read.allowed,
-          toolName: menuToolName,
-          briefings: current.briefings,
-          ...(notices.length > 0 ? { notices } : {}),
-          ...(steering.length > 0 ? { steering } : {}),
-        }),
-      );
+      // The Briefing's Turn part FOLLOWS the Frame's prompt (`turnPrompt`, ADR-0062). The system
+      // prompt is the instructions, then the project context, then the Briefing's standing part
+      // LAST (byte-stable for the seat, ADR-0062). The engine leads every request with it and the
+      // tools' declarations.
+      const { prompt, reserved } = turnPrompt(submission, read, definition, current.briefings);
       turn.prompt = prompt;
-      const reserved = [...read.notices.map((n) => n.id), ...read.steering.map((m) => m.id)];
       if (reserved.length > 0) unacked.set(prompt, reserved);
       await engine.run({
         model,
@@ -772,26 +711,6 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
       // Turn does not wait for them (ADR-0023).
       keep?.kick();
     }
-  };
-}
-
-/**
- * A Menu item whose pick a stopping Harness can cut (ADR-0031): `cut` aborts the pick's requests —
- * the poll ends unanswered, so the Orchestrator does not count its answer as read — and the call
- * then never returns. The engine gets no result for it, writes none to the engine part, and asks
- * the model nothing more; the next process answers the call with jr2's text (`settleCutPicks`, the pick
- * reached the workflow), and the re-admission carries the answer.
- */
-function cutWith(item: MenuItem, cut: AbortSignal): MenuItem {
-  return {
-    ...item,
-    pick: (params, signal) =>
-      new Promise<string>((resolve, reject) => {
-        item.pick(params, signal ? AbortSignal.any([signal, cut]) : cut).then(
-          (text) => cut.aborted || resolve(text),
-          (err: unknown) => cut.aborted || reject(err),
-        );
-      }),
   };
 }
 

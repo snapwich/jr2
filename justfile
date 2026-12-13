@@ -260,6 +260,10 @@ agent-sandbox-manifest version="v1.0.12":
 model-keys:
     node packages/harness/scripts/model-keys.ts packages/orchestrator/src/model-keys.generated.ts
 
+# write the Orchestrator's GUEST_CATALOG (the models of pi's catalog on Anthropic Messages) from pi-ai's data at the pin (ADR-0086; run at each pi bump, check in the result)
+guest-catalog:
+    node packages/harness/scripts/guest-catalog.ts packages/orchestrator/src/guest-catalog.generated.ts
+
 # build the operator controller image by hand and load it into kind (a shortcut, not a prerequisite)
 operator-image:
     docker build -t jr2-operator:local operator

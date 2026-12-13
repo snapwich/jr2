@@ -61,14 +61,20 @@ Layers, each a backstop for the one before:
    ([ADR-0057](0057-a-turn-is-its-frame-its-dials-and-whether-it-continues.md)). A kernel kill while no Submission runs
    is told the same way, before the next admission into the Workspace.
 
-**A guest harness lives through a kill of the guard.** A guest harness
+**A guest harness lives through a kill of the guard, unless it holds the memory.** A guest harness
 ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)) is a
 process of the Agent, and its engine is in it. So the guard spares the own process of each guest harness, and kills each
 of its descendants and each other process of the Agents. The guest harness's shell call reads exit 137, as a `bash` call
 does (layer 1), and the guest harness hears the notice of the kill at the next step boundary, as for a kernel kill
-(below). When a guest harness ends all the same (a kernel kill, or a crash), the Harness resumes its session once in the
-same Turn, with the text that the machine restarted (layer 5). A second end in one Turn fails the Submission as an infra
-fault ([ADR-0016](0016-agent-turn-mechanics-are-internal.md)).
+(below). The guard spares it unless the usage stays at or above the line after the others are killed: then the guest
+harness itself holds the memory, and the kernel would kill next (on the node's kernel, the whole container). So the
+guard kills it too. Before it decides, the guard waits for the memory of the killed processes to be free: it reads every
+poll until the usage falls below the line, until each killed process is gone, or for at most 300 ms. A read right after
+the kill can still count a process that has not ended, and would end the guest harness for nothing. With no other
+process to kill, the guard clears `/dev/shm`, reads again, and kills the guest harness if the usage is still at or above
+the line. One report tells the kill. When a guest harness ends (a kill of the guard, a kernel kill, or a crash), the
+Harness resumes its session once in the same Turn, with the text that the machine restarted (layer 5). A second end in
+one Turn fails the Submission as an infra fault ([ADR-0016](0016-agent-turn-mechanics-are-internal.md)).
 
 **Which kernel kills, and what it ends, follows the Isolation case**
 ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)):

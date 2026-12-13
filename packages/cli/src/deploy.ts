@@ -932,6 +932,10 @@ function mcpSpecOf(mcp: NonNullable<JR2Config["mcp"]>): Record<string, unknown> 
  * `@jr2/harness`'s `preflight-line.ts`, which a test holds this to). */
 export const PREFLIGHT_MCP_ARG = "--mcp";
 
+/** The argv word of `provider-preflight.ts` before the guest harnesses to resolve (`PREFLIGHT_GUEST_ARG` in
+ * `@jr2/harness`'s `preflight-line.ts`, which a test holds this to; ADR-0086). */
+export const PREFLIGHT_GUEST_ARG = "--guest";
+
 /** The Orchestrator's pod template digest of the Instance Secret: it rolls the pod when a value
  * the process reads through `envFrom` changes (ADR-0069). */
 export const ANNOTATION_SECRET_DIGEST = "jr2.dev/secret-digest";

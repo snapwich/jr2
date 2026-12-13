@@ -193,6 +193,22 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
     `customize()` line sets the memory of the Size through `actors`:
     `customize(<import>, { actors: { <slot>: { resources: { limits: { memory: "<memory>" } } } } })`. At each deeper
     level, the parenthetical adds ` → "<slot>"`, and the `customize()` line adds one more `actors`.
+- An [Agent](../reference/glossary.md#agent) with a [guest harness](../reference/glossary.md#guest-harness) must have a
+  Sandbox, and each of its models must be on the provider of its `model`, and on a provider whose API is Anthropic
+  Messages. `jr2 up` reads the API of each model from the catalog of the Harness's pi. The refusals start with
+  `refusing: workflow "<workflow>": Agent "<slot>"`:
+  - `has guestHarness <value> — guestHarness is "claude-code" or { name: "claude-code", extraModels? }, …` The value is
+    not of the type's shape. The same text follows `has guestHarness with the key "<key>"`,
+    `has guestHarness named <name>`, `has guestHarness.extraModels <value>` and
+    `has guestHarness.extraModels with the alias "<alias>"`. A model of a record that is not `<provider>/<modelId>`
+    gives `has guestHarness.extraModels.<alias> <value>, which is not "<provider>/<modelId>" (ADR-0086)`.
+  - `has workspace: "none" and a guest harness — a "none" Agent's Turns run on the Instance Harness, which has no Sandbox, and a guest harness runs in the Agent's Sandbox: drop it where the Machine is registered: export const machine = customize(<import>, { agents: { <slot>: { guestHarness: undefined } } }), or give the Agent a Workspace (ADR-0086, ADR-0031)`
+  - `has a guest harness, and its model "<model>" is not a model of pi's catalog whose API is Anthropic Messages — a guest harness needs a model on a provider whose API is Anthropic Messages (anthropic-messages): give the Agent such a model, or no guest harness (ADR-0086)`.
+    For a model of the custom provider, the text says
+    `is on the custom provider "<id>" (harness.provider), whose API is openai-completions`.
+  - `: guestHarness.extraModels.<alias> "<model>" is on the provider "<provider>", and the Agent's model "<model>" is on "<provider>": each model of a guest harness is on the provider of the Agent's model (ADR-0086)`
+  - `: guestHarness.extraModels.<alias> "<model>" is not a model of pi's catalog whose API is Anthropic Messages — a guest harness needs a model on a provider whose API is Anthropic Messages (anthropic-messages) (ADR-0086)`
+
 - `jr2 up` makes the [Assembly](../reference/glossary.md#assembly) before it reads the cluster. It installs the
   dependencies of the Instance with the package manager of its lockfile. The Instance folder must hold the lockfile of
   one package manager. `<folder>` is the path of the Instance folder:
@@ -435,8 +451,16 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
   writes one line:
   `warning: provider: preflight skipped (--skip-provider-preflight) — these models were not checked: <model>, …`. When
   an Agent names a remote MCP server, the line ends with
-  `; these MCP servers' tool lists were not checked: <server>, …`. A model that does not work then fails in a run, as
-  `agent.fault`, and not at the converge. Remove the flag when the check works again.
+  `; these MCP servers' tool lists were not checked: <server>, …`. When an Agent has a guest harness, it ends with
+  `; the models of the guest harness of <agents> were not resolved or checked, …`. A model that does not work then fails
+  in a run, as `agent.fault`, and not at the converge. Remove the flag when the check works again.
+
+- When an Agent has a [guest harness](../reference/glossary.md#guest-harness), the check pod also finds the models that
+  its `extraModels` gives, with the catalog of the Harness, and checks each one as it checks the Agent's model. It
+  writes `provider: the guest harness of "<slot>" of workflow "<workflow>" uses <model>, …`. When a model cannot run the
+  guest harness, the error is
+  `error: provider preflight refused the guest harness of "<slot>" of workflow "<workflow>": <why> — give the Agent a model that its guest harness can use, or no guest harness`.
+  `<why>` says which model, and that a guest harness needs a model on a provider whose API is Anthropic Messages.
 
 - When an Agent names a remote MCP server, the check pod also asks the server for its tools, through the Custodian. Each
   name in an allowlist must be a tool of the server:

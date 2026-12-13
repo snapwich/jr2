@@ -1047,3 +1047,89 @@ func TestTheEndOfTheChannelResumesAPausedSpawn(t *testing.T) {
 			openFds(t), fds, runtime.NumGoroutine(), routines)
 	}
 }
+
+// `guestHarness` marks the child's pid before its `started` frame, and the mark ends when the
+// process is reaped, before its `exit` frame. A spawner with no GuestHarness refuses it.
+func TestGuestHarnessMarksThePidUntilItIsReaped(t *testing.T) {
+	h := start(t)
+	refused := spawnFrame("1", "true")
+	refused["guestHarness"] = true
+	h.send(refused)
+	if f := h.next("1"); f["op"] != "error" || f["code"] != "EINVAL" {
+		t.Fatalf("got %v", f)
+	}
+
+	var mu sync.Mutex
+	marked := map[int]bool{}
+	var events []string
+	mark := func(pid int) func() {
+		mu.Lock()
+		marked[pid] = true
+		events = append(events, "mark "+strconv.Itoa(pid))
+		mu.Unlock()
+		return func() {
+			mu.Lock()
+			delete(marked, pid)
+			events = append(events, "unmark "+strconv.Itoa(pid))
+			mu.Unlock()
+		}
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan int, 1)
+	go func() {
+		done <- ServeWith(inR, outW, io.Discard, Options{GuestHarness: mark})
+		_ = outW.Close()
+	}()
+	frames := bufio.NewReader(outR)
+	read := func() map[string]any {
+		t.Helper()
+		line, err := frames.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f map[string]any
+		if err := json.Unmarshal(line, &f); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	send := func(f map[string]any) {
+		b, _ := json.Marshal(f)
+		go func() { _, _ = inW.Write(append(b, '\n')) }()
+	}
+	g := spawnFrame("g", "sh", "-c", "sleep 0.2")
+	g["guestHarness"] = true
+	send(g)
+	f := read()
+	if f["op"] != "started" {
+		t.Fatalf("got %v", f)
+	}
+	pid := int(f["pid"].(float64))
+	mu.Lock()
+	if !marked[pid] {
+		t.Fatalf("pid %d is not marked at its started frame", pid)
+	}
+	mu.Unlock()
+	for f["op"] != "exit" {
+		f = read()
+	}
+	mu.Lock()
+	if marked[pid] || len(events) != 2 || events[1] != "unmark "+strconv.Itoa(pid) {
+		t.Fatalf("at the exit frame: %v", events)
+	}
+	mu.Unlock()
+	// A spawn with no guestHarness is not marked.
+	send(spawnFrame("p", "true"))
+	for f = read(); f["op"] != "exit"; f = read() {
+	}
+	mu.Lock()
+	if len(events) != 2 {
+		t.Fatalf("a plain spawn was marked: %v", events)
+	}
+	mu.Unlock()
+	_ = inW.Close()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+}

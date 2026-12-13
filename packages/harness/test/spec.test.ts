@@ -8,6 +8,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHarnessClient } from "@jr2/orchestrator/internal";
+import type { AgentDefinition as AuthoredDefinition, ExtraModels } from "@jr2/orchestrator";
 import {
   definitionFault,
   frameFault,
@@ -15,7 +17,9 @@ import {
   mcpAdmissionFault,
   mcpServersFor,
   resolveDefinition,
+  GUEST_MODEL_ALIASES,
   type AgentDefinition,
+  type ExtraModelsSpec,
   type HarnessSpec,
 } from "../src/spec.ts";
 
@@ -250,4 +254,86 @@ test("definitionFault: a tool listed twice for one server is refused (ADR-0079)"
     'agent "coder": mcp lists the tool "post" of the server "slack" twice — list each tool once (ADR-0079)',
   );
   assert.equal(definitionFault("coder", { ...coder, mcp: [{ server: "slack", tools: ["post", "read"] }] }), undefined);
+});
+
+test("definitionFault: a guest harness in its one normal form passes (ADR-0086)", () => {
+  for (const extraModels of ["cheaper", "none", {}, { haiku: "anthropic/claude-haiku-5-5", fable: "a/b/c" }]) {
+    assert.equal(
+      definitionFault("coder", { ...coder, guestHarness: { name: "claude-code", extraModels } }),
+      undefined,
+      JSON.stringify(extraModels),
+    );
+  }
+});
+
+test("definitionFault: a malformed guest harness is refused, and the text names the slot and the shape (ADR-0086)", () => {
+  const refused: Array<[unknown, RegExp]> = [
+    // The string and an absent extraModels are the AUTHOR's forms: the Orchestrator sends neither.
+    ["claude-code", /guestHarness is "claude-code" — `guestHarness` is \{ name: "claude-code", extraModels \}/],
+    [{ name: "claude-code" }, /guestHarness has extraModels undefined/],
+    [{ name: "codex", extraModels: "none" }, /guestHarness names "codex"/],
+    [{ name: "claude-code", extraModels: "cheapest" }, /guestHarness has extraModels "cheapest"/],
+    [{ name: "claude-code", extraModels: ["anthropic/claude-haiku-5-5"] }, /guestHarness has extraModels \[/],
+    [{ name: "claude-code", extraModels: { mini: "anthropic/x" } }, /extraModels names the alias "mini"/],
+    [
+      { name: "claude-code", extraModels: { haiku: "claude-haiku-5-5" } },
+      /extraModels\.haiku is "claude-haiku-5-5", not "<provider>\/<modelId>"/,
+    ],
+    [{ name: "claude-code", extraModels: { haiku: 5 } }, /extraModels\.haiku is 5/],
+    [{ name: "claude-code", extraModels: "none", effort: "max" }, /guestHarness has the key "effort"/],
+  ];
+  for (const [guestHarness, expected] of refused) {
+    const fault = definitionFault("coder", { ...coder, guestHarness }) ?? "";
+    assert.match(fault, /^agent "coder": /, JSON.stringify(guestHarness));
+    assert.match(fault, expected, JSON.stringify(guestHarness));
+  }
+});
+
+test("a guest harness rides the admission from the authored definition to ResolvedDefinition in one form (ADR-0086)", async () => {
+  // The Orchestrator's client builds the admit body; the Harness reads it. Each authored form
+  // arrives as one normal form, and a Turn's dial does not change it.
+  const cases: Array<[AuthoredDefinition["guestHarness"], unknown]> = [
+    [undefined, undefined],
+    ["claude-code", { name: "claude-code", extraModels: "cheaper" }],
+    [{ name: "claude-code" }, { name: "claude-code", extraModels: "cheaper" }],
+    [
+      { name: "claude-code", extraModels: "none" },
+      { name: "claude-code", extraModels: "none" },
+    ],
+    [
+      { name: "claude-code", extraModels: { haiku: "anthropic/claude-haiku-5-5" } },
+      { name: "claude-code", extraModels: { haiku: "anthropic/claude-haiku-5-5" } },
+    ],
+  ];
+  for (const [guestHarness, expected] of cases) {
+    let body: Record<string, unknown> = {};
+    const fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ streamUrl: "/agents/coder/i", offset: "0", submissionId: "s" }));
+    }) as typeof globalThis.fetch;
+    const authored: AuthoredDefinition = {
+      ...coder,
+      description: "Console material",
+      ...(guestHarness === undefined ? {} : { guestHarness }),
+    };
+    await createHarnessClient({ baseUrl: "http://h.test", fetch }).send("coder", "i", {
+      message: "go",
+      definition: authored,
+      model: "anthropic/claude-opus-5-5",
+    });
+    assert.equal(definitionFault("coder", body.definition), undefined, JSON.stringify(body.definition));
+    const resolved = resolveDefinition(body.definition as AgentDefinition, { model: body.model as string });
+    assert.deepEqual(resolved.guestHarness, expected, JSON.stringify(guestHarness));
+    assert.equal("guestHarness" in resolved, expected !== undefined);
+  }
+});
+
+// The Harness's copy of the guest harness's aliases is the authored one: `pnpm typecheck` fails when
+// an alias is added on one side alone.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const extraModelsAgree: Same<ExtraModelsSpec, ExtraModels> = true;
+const aliasesAgree: Same<(typeof GUEST_MODEL_ALIASES)[number], keyof Exclude<ExtraModels, string>> = true;
+
+test("the Harness's guest model aliases are the authored ExtraModels record's keys", () => {
+  assert.ok(extraModelsAgree && aliasesAgree);
 });

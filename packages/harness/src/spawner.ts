@@ -171,6 +171,10 @@ export type SpawnRequest = {
    * process before it dials again (the contract's `tied`). A step's git (step-io.ts) is tied, so
    * no git of a step runs on beside the next step of its clone (ADR-0075, ADR-0076). */
   tied?: boolean;
+  /** The process is a guest harness's own (ADR-0086, ADR-0061): the guest agent's memory guard spares
+   * it, and kills its descendants and each other process of the Agents as before; it kills the process too
+   * when the memory stays at or above its line after the others are killed. */
+  guestHarness?: boolean;
 };
 
 /** A started process. Its output comes to the handlers; `exited` settles once, last. */
@@ -475,6 +479,7 @@ export class Spawner implements FileOps {
       stdin: req.stdin === true,
       ...(req.oomScoreAdj !== undefined ? { oomScoreAdj: req.oomScoreAdj } : {}),
       ...(req.tied === true ? { tied: true } : {}),
+      ...(req.guestHarness === true ? { guestHarness: true } : {}),
     });
     return proc;
   }

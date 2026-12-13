@@ -286,7 +286,8 @@
             "slot": "app",
             "url": "https://github.com/acme/app.git"
           }
-        ]
+        ],
+        "guestModel": true
       },
       "harness": {
         "heldSecrets": [
@@ -371,7 +372,8 @@
               "JR2_PROVIDER_API_KEY"
             ]
           }
-        ]
+        ],
+        "guestModel": true
       },
       "harness": {
         "heldSecrets": [

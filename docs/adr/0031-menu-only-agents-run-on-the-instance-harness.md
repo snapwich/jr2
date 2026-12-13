@@ -144,14 +144,17 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
   result, asks the model nothing more, and settles the Submission `failed`, `harness_restarted`, with everything queued
   behind it. To the Orchestrator it is a restart while the Agent's state is busy (the bullet above): the pick stays
   outstanding, and once the workflow is back at Rest jr2 re-admits the Agent on the same conversation with the answer,
-  and the replacement Harness answers the cut call with jr2's text. It refuses an admission with a 503 before it reads
-  or queues anything, and closes that connection, so the Orchestrator re-sends it on ADR-0042's ladder and the re-send
-  dials the pod anew. The Orchestrator dials the pod by its stable name, which answers while the pod lives, also while
-  it terminates — so reads keep answering and a `wait` on the draining pod still reads its Settlement. Readiness stays
-  up (the probe is an exec probe of the Harness's own `/healthz`, which it keeps answering). The `proxy` beside it stops
-  last: it serves until the Harness and the Effector have ended, so the drain keeps its Menu and its model to the end. A
-  deploy loses no Turn and, with the volume, no conversation — as long as the drain and the replacement's start fit
-  ADR-0042's window; a longer one faults the waiting admission with the Harness's own 503 words.
+  and the replacement Harness answers the cut call with jr2's text. The Turn of a guest harness
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md))
+  answers its cut call with the same text itself, before the guest harness stops at the step boundary: the call's result
+  is in Claude Code's session, which no Harness edits. The stopping Harness refuses an admission with a 503 before it
+  reads or queues anything, and closes that connection, so the Orchestrator re-sends it on ADR-0042's ladder and the
+  re-send dials the pod anew. The Orchestrator dials the pod by its stable name, which answers while the pod lives, also
+  while it terminates — so reads keep answering and a `wait` on the draining pod still reads its Settlement. Readiness
+  stays up (the probe is an exec probe of the Harness's own `/healthz`, which it keeps answering). The `proxy` beside it
+  stops last: it serves until the Harness and the Effector have ended, so the drain keeps its Menu and its model to the
+  end. A deploy loses no Turn and, with the volume, no conversation — as long as the drain and the replacement's start
+  fit ADR-0042's window; a longer one faults the waiting admission with the Harness's own 503 words.
 - **The Orchestrator states the live set; the Harness frees the rest.** After every restore and every 5 minutes (the
   Lease's cadence) the Orchestrator tells the Instance Harness which conversations its live runs hold — from the
   admission ledgers in memory, never from the store — and the Harness frees memory and files of every other one.

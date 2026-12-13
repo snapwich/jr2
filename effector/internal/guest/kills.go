@@ -180,10 +180,72 @@ func GuardConfigFromEnv(getenv func(string) string, pid1 bool) GuardConfig {
 	return c
 }
 
+// Spared are the pids that the memory guard spares beside the guest agent: the own process of each
+// guest harness (ADR-0061, ADR-0086). The guard kills each descendant of such a process, and each
+// other process of the Agents, as before. It kills a spared process only when the usage stays near
+// the limit after the others are gone. The spawner marks a pid after the start of a spawn with
+// `guestHarness`, and unmarks it when it reaps the process.
+type Spared struct {
+	mu   sync.Mutex
+	pids map[int]int
+}
+
+// NewSpared is an empty set.
+func NewSpared() *Spared { return &Spared{pids: map[int]int{}} }
+
+// Mark is spawner.Options.GuestHarness: it spares pid until the unmark that it gives is called.
+func (s *Spared) Mark(pid int) (unmark func()) {
+	s.mu.Lock()
+	s.pids[pid]++
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.pids[pid]--; s.pids[pid] <= 0 {
+				delete(s.pids, pid)
+			}
+		})
+	}
+}
+
+// Has says whether pid is spared.
+func (s *Spared) Has(pid int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pids[pid] > 0
+}
+
+// without is pids less each spared pid. A nil set spares none.
+func (s *Spared) without(pids []int) []int { return s.split(pids, false) }
+
+// only is each spared pid of pids. A nil set spares none.
+func (s *Spared) only(pids []int) []int { return s.split(pids, true) }
+
+func (s *Spared) split(pids []int, spared bool) []int {
+	if s == nil {
+		if spared {
+			return nil
+		}
+		return pids
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := pids[:0:0]
+	for _, pid := range pids {
+		if (s.pids[pid] > 0) == spared {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
 // StartGuard empties the shm folder when the config says so, and runs the memory guard (ADR-0061)
 // until stop is closed. Each kill goes to kills. self is the guest agent's pid, which the guard
-// spares.
-func StartGuard(cfg GuardConfig, kills *Kills, self int, log func(string), stop <-chan struct{}) {
+// spares, and so each pid of spared (nil: none) while the usage falls below the line after the
+// kill of the others.
+func StartGuard(cfg GuardConfig, kills *Kills, self int, spared *Spared, log func(string), stop <-chan struct{}) {
 	// shm files outlive a restart of the container and stay charged to the pod (ADR-0060): a guest
 	// agent that started again after a memory kill would start against the memory that killed it.
 	if cfg.ClearAtStart {
@@ -191,7 +253,8 @@ func StartGuard(cfg GuardConfig, kills *Kills, self int, log func(string), stop 
 	}
 	cg := memguard.Cgroup{Root: cfg.Cgroup}
 	g := memguard.New(cg, memguard.Effects{
-		Agents:   func() []int { return memguard.Alive(memguard.AgentPids(cg.Procs(), self)) },
+		Agents:   func() []int { return memguard.Alive(spared.without(memguard.AgentPids(cg.Procs(), self))) },
+		Spared:   func() []int { return memguard.Alive(spared.only(memguard.AgentPids(cg.Procs(), self))) },
 		Kill:     memguard.KillPids,
 		ClearShm: func() { memguard.ClearDir(cfg.Shm) },
 		Report:   kills.Report,

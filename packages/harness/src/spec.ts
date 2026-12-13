@@ -53,7 +53,26 @@ export type AgentDefinition = {
    * `jr2 up` checked every rule (a declared name, a list only where jr2 can keep it); the Harness
    * checks the shape, and that each name is one it was given ({@link mcpServersFor}). */
   mcp?: AgentMcpEntry[];
+  /** The guest harness that runs this Agent's Turns (ADR-0086), in the one form the Orchestrator
+   * sends. Absent: the engine in this Harness runs them. */
+  guestHarness?: GuestHarnessSpec;
 };
+
+/** The aliases of a guest harness's models (ADR-0086), as data: a record names only these. */
+export const GUEST_MODEL_ALIASES = ["haiku", "sonnet", "opus", "fable"] as const;
+
+/** One alias of a guest harness's models: `haiku`, `sonnet`, `opus` or `fable`. */
+export type GuestModelAlias = (typeof GUEST_MODEL_ALIASES)[number];
+
+/** What a guest harness's aliases resolve to (mirrors `@jr2/orchestrator`'s `ExtraModels`):
+ * `"cheaper"`, `"none"`, or a record of `<provider>/<modelId>` by alias. `guest-models.ts`
+ * resolves it against the Turn's model. */
+export type ExtraModelsSpec = "cheaper" | "none" | Partial<Record<GuestModelAlias, string>>;
+
+/** A guest harness (ADR-0086) in its one normal form on the wire: the Orchestrator turns the
+ * string `"claude-code"` and an omitted `extraModels` into `extraModels: "cheaper"`, so this side
+ * reads one shape and keeps no default of its own. */
+export type GuestHarnessSpec = { name: "claude-code"; extraModels: ExtraModelsSpec };
 
 /** One entry of an Agent's `mcp` list (mirrors `@jr2/orchestrator`'s `AgentMcpServer`). */
 export type AgentMcpEntry = { server: string; tools?: string[] | "*" };
@@ -153,6 +172,8 @@ export type ResolvedDefinition = {
   thinkingLevel?: ThinkingLevel;
   /** The definition's MCP servers (ADR-0079), as it names them: a Turn does not change them. */
   mcp?: AgentMcpEntry[];
+  /** The definition's guest harness (ADR-0086): identity, so a Turn does not change it. */
+  guestHarness?: GuestHarnessSpec;
 };
 
 /**
@@ -205,6 +226,40 @@ export function definitionFault(agentName: string, definition: unknown): string 
           return `${named}: mcp lists the tool "${String(twice)}" of the server "${server}" twice — list each tool once (ADR-0079)`;
         }
       }
+    }
+  }
+  const guestHarness = (definition as Record<string, unknown>).guestHarness;
+  if (guestHarness !== undefined) {
+    const fault = guestHarnessFault(guestHarness);
+    if (fault !== undefined) return `${named}: ${fault}`;
+  }
+  return undefined;
+}
+
+/** Why a definition's `guestHarness` is not the one form the Orchestrator sends (ADR-0086), or
+ * undefined. The SHAPE alone: whether the models resolve, and to what, is `guest-models.ts`'s, and
+ * whether the Agent can have a guest harness at all is the admission's. */
+function guestHarnessFault(value: unknown): string | undefined {
+  const shape =
+    '`guestHarness` is { name: "claude-code", extraModels }, where extraModels is "cheaper", "none" or a record of ' +
+    `${GUEST_MODEL_ALIASES.join("|")} to "<provider>/<modelId>" (ADR-0086)`;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return `the definition's guestHarness is ${JSON.stringify(value)} — ${shape}`;
+  }
+  const { name, extraModels, ...rest } = value as Record<string, unknown>;
+  const extra = Object.keys(rest);
+  if (extra.length > 0) return `the definition's guestHarness has the key "${extra[0]}" — ${shape}`;
+  if (name !== "claude-code") return `the definition's guestHarness names "${String(name)}" — ${shape}`;
+  if (extraModels === "cheaper" || extraModels === "none") return undefined;
+  if (typeof extraModels !== "object" || extraModels === null || Array.isArray(extraModels)) {
+    return `the definition's guestHarness has extraModels ${JSON.stringify(extraModels)} — ${shape}`;
+  }
+  for (const [alias, ref] of Object.entries(extraModels)) {
+    if (!(GUEST_MODEL_ALIASES as readonly string[]).includes(alias)) {
+      return `the definition's guestHarness.extraModels names the alias "${alias}" — ${shape}`;
+    }
+    if (typeof ref !== "string" || !/^[^/]+\/.+$/.test(ref)) {
+      return `the definition's guestHarness.extraModels.${alias} is ${JSON.stringify(ref)}, not "<provider>/<modelId>" (ADR-0086)`;
     }
   }
   return undefined;
@@ -327,6 +382,7 @@ export function resolveDefinition(
     workspace: definition.workspace ?? "write",
     ...(thinkingLevel ? { thinkingLevel } : {}),
     ...(definition.mcp !== undefined ? { mcp: definition.mcp } : {}),
+    ...(definition.guestHarness !== undefined ? { guestHarness: definition.guestHarness } : {}),
   };
 }
 

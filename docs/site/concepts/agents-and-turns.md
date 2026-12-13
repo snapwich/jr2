@@ -35,6 +35,7 @@ Agent. A state invokes it with `src: "coder"`. The definition is plain data, and
 | `description`   | A short text for the people who read the Machine. The model does not read it.          |
 | `steerable`     | `false` refuses a Steering message from a Caller. The default is `true`.               |
 | `mcp`           | The MCP servers whose tools the Agent can call, each with its allowlist.               |
+| `guestHarness`  | A program of another maker, such as Claude Code, that runs the Turns in the Sandbox.   |
 
 [`AgentDefinition`](../reference/authoring-surface/type-agentdefinition.md) gives each field.
 

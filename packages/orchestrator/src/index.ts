@@ -27,7 +27,7 @@ export { fail, isFailure } from "./fail.ts";
 
 // Agents: an Agent slot and the definition it carries (ADR-0028, ADR-0049).
 export { agent } from "./harness-client.ts";
-export type { AgentDefinition, AgentMcpServer, ThinkingLevel } from "./agent.ts";
+export type { AgentDefinition, AgentMcpServer, ExtraModels, GuestHarness, ThinkingLevel } from "./agent.ts";
 
 // Workspaces and Repos: a Sandbox and the Repo Slots it binds (ADR-0012, ADR-0051).
 export { workspace } from "./workspace.ts";

@@ -68,3 +68,29 @@ export const PREFLIGHT_MCP_BUDGET_SECONDS = 60;
 
 /** The argv word that comes before the MCP servers to check: no model specifier is this. */
 export const PREFLIGHT_MCP_ARG = "--mcp";
+
+// The guest harness check's lines (ADR-0019, ADR-0086), before the models' lines, one for each
+// guest harness that `jr2 up` gives after `--guest`:
+//
+//   jr2.preflight guest=<spec> models=<JSON list of the models, main first>
+//   jr2.preflight guest=<spec> fault=<reason on one line>
+//
+// `<spec>` is the argv word as `jr2 up` gave it: `{"model":…,"extraModels":…}` as JSON with no
+// space. `models` are the models of `guestModelsFor`, each `<provider>/<modelId>` once: the pod then
+// checks each one that the argv did not name, with the model lines above. `fault` is the refusal of
+// `guestModelsFor`, or a model that resolves to nothing: the converge fails.
+
+/** The argv word that comes before the guest harnesses to resolve: no model specifier is this. */
+export const PREFLIGHT_GUEST_ARG = "--guest";
+
+/** What the check made of one guest harness. */
+export type GuestPreflightVerdict = { kind: "models"; models: string[] } | { kind: "fault"; reason: string };
+
+/** One guest harness result line. A list is JSON on one line; a reason goes on one line. */
+export function guestPreflightLine(spec: string, verdict: GuestPreflightVerdict): string {
+  const said =
+    verdict.kind === "models"
+      ? `models=${JSON.stringify(verdict.models)}`
+      : `fault=${verdict.reason.replace(/\s+/g, " ").trim()}`;
+  return `${PREFLIGHT_PREFIX} guest=${spec} ${said}`;
+}

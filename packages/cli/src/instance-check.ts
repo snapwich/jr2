@@ -21,6 +21,9 @@ import {
   doorRefusals,
   gateLookWarnings,
   gateScopeChecks,
+  guestHarnessRefusals,
+  guestHarnessSpecOf,
+  type GuestHarnessSpec,
   standingPoolLines,
   standingPoolRefusals,
   loadCharts,
@@ -67,6 +70,19 @@ export type CheckedInstance = {
   }>;
   /** The Chart files under `workflows/`, as `<wrapper>/<name>`. */
   chartFiles: string[];
+  /** Each Agent with a guest harness (ADR-0086), in walk order, once for each Workflow, slot and route:
+   * `jr2 up` names each one, preflights its models and writes `guestModel` into `proxy`'s facts. Its
+   * model is bound and its Workspace is not `"none"`: the walk refused each other one. */
+  guests: CheckedGuest[];
+};
+
+/** One Agent with a guest harness, as the check found it. */
+export type CheckedGuest = {
+  workflow: string;
+  slot: string;
+  path: readonly string[] | undefined;
+  model: string;
+  guestHarness: GuestHarnessSpec;
 };
 
 /**
@@ -128,12 +144,17 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // An Agent's `mcp` list against the config's `mcp` block (ADR-0079) is in the same listing: a
   // server name the block does not declare is refused as an Open part is, with its customize() line,
   // and the door refuses the same lines. The urls are the host's alone (`.env`).
+  // An Agent's guest harness (ADR-0086) is in the listing too: on a "none" Agent, or with a model
+  // that is not on Anthropic Messages (`GUEST_CATALOG`, pi's catalog at the Harness's pin), or a
+  // model of `extraModels` on another provider. The door refuses the same lines; the model that
+  // `"cheaper"` gives is the provider preflight's (`jr2 up`) and the Harness's to find.
   const open = [
     ...doorRefusals(workflows),
     ...standingPoolRefusals(workflows),
     ...openPartRefusals(workflows),
     ...mcpRefusals(workflows, config),
     ...mcpUrlRefusals(config),
+    ...guestHarnessRefusals(workflows, config),
   ];
   if (open.length) {
     for (const line of open) activity(io, `refusing: ${line}`);
@@ -358,7 +379,19 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
       `chart wrapper "${w.name}": lends ${lends.join(", ") || "nothing"}; allows ${models.size} model(s); ${files} Chart file(s)`,
     );
   }
-  return { workflows, carried, placementWalk, sizes, docker, chartFiles };
+  const guests: CheckedGuest[] = [];
+  for (const w of workflows) {
+    for (const g of partsOf([w.machine]).guestAgents) {
+      if (typeof g.model !== "string") continue;
+      const guestHarness = guestHarnessSpecOf(g.guestHarness)!;
+      const key = JSON.stringify([w.name, g.path ?? null, g.slot, g.model, guestHarness]);
+      if (guests.some((h) => JSON.stringify([h.workflow, h.path ?? null, h.slot, h.model, h.guestHarness]) === key)) {
+        continue;
+      }
+      guests.push({ workflow: w.name, slot: g.slot, path: g.path, model: g.model, guestHarness });
+    }
+  }
+  return { workflows, carried, placementWalk, sizes, docker, chartFiles, guests };
 }
 
 /** Where a composed Machine is under its registered root, for a line that names it. */

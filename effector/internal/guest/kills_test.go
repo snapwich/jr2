@@ -2,12 +2,14 @@ package guest
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -200,7 +202,7 @@ func TestStartGuardClearsShmAndReportsAKill(t *testing.T) {
 	kills := NewKills()
 	stop := make(chan struct{})
 	defer close(stop)
-	StartGuard(GuardConfig{Cgroup: cg, Shm: shm, ClearAtStart: true}, kills, os.Getpid(), func(string) {}, stop)
+	StartGuard(GuardConfig{Cgroup: cg, Shm: shm, ClearAtStart: true}, kills, os.Getpid(), nil, func(string) {}, stop)
 	if entries, _ := os.ReadDir(shm); len(entries) != 0 {
 		t.Fatal("the shm folder was not emptied at the start")
 	}
@@ -223,5 +225,242 @@ func TestStartGuardClearsShmAndReportsAKill(t *testing.T) {
 	}
 	if kept, _ := kills.Pending(); kept != 1 {
 		t.Fatalf("kept %d kills: a pid that is gone is no reason to report again", kept)
+	}
+}
+
+// The guard spares the own process of a guest harness, which the spawner marked, and kills its
+// descendant and each other process of the Agents (ADR-0061). A killed process that is not yet
+// reaped (here, a child of the test that it waits for later) holds the guard's wait, and the usage
+// falls in that wait: the guest harness lives. The mark ends with the process.
+func TestTheGuardSparesAGuestHarnessAndKillsItsDescendants(t *testing.T) {
+	old := memguard.SpareWait
+	memguard.SpareWait = time.Minute
+	t.Cleanup(func() { memguard.SpareWait = old })
+	r := guardAGuestHarness(t)
+	// Not reaped until the end: kill(pid, 0) reaches a zombie, so the guard waits.
+	unreaped := exec.Command("sleep", "60")
+	if err := unreaped.Start(); err != nil {
+		t.Fatal(err)
+	}
+	r.start(unreaped.Process.Pid)
+	r.othersKilled()
+	// The killed processes' memory is free.
+	r.write("memory.stat", "anon 0\nshmem 0\n")
+	if line := r.log(); !strings.Contains(line, "killed the Agent's processes and cleared") {
+		t.Fatalf("the guard said %q", line)
+	}
+	_ = unreaped.Wait()
+	r.stop()
+	if err := syscall.Kill(r.harness, 0); err != nil {
+		t.Fatalf("the guest harness was killed: %v", err)
+	}
+	// The guest harness ends: its mark ends with it.
+	if err := syscall.Kill(r.harness, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	r.next("h", "exit")
+	if r.spared.Has(r.harness) {
+		t.Fatal("the mark outlived the process")
+	}
+}
+
+// When the usage stays near the limit after each other process is gone, the guest harness holds
+// the memory: the guard kills it too, before the kernel ends the whole container (ADR-0061).
+func TestTheGuardKillsAGuestHarnessThatHoldsTheMemory(t *testing.T) {
+	r := guardAGuestHarness(t)
+	r.start()
+	r.othersKilled()
+	if e := r.next("h", "exit"); e["signal"] != "SIGKILL" {
+		t.Fatalf("the guest harness: %v", e)
+	}
+	if line := r.log(); !strings.Contains(line, "killed the Agent's processes and its guest harness") {
+		t.Fatalf("the guard said %q", line)
+	}
+	r.stop()
+	if r.spared.Has(r.harness) {
+		t.Fatal("the mark outlived the process")
+	}
+}
+
+// guestHarnessRig is a spawner with a guest harness that has a child, another process of the
+// Agents, and a cgroup folder near its limit that lists them.
+type guestHarnessRig struct {
+	t                     *testing.T
+	spared                *Spared
+	harness, child, other int
+	cg                    string
+	shm                   string
+	logs                  chan string
+	kills                 *Kills
+	stopGuard             chan struct{}
+	next                  func(id, op string) map[string]any
+}
+
+func guardAGuestHarness(t *testing.T) *guestHarnessRig {
+	r := &guestHarnessRig{t: t, spared: NewSpared(), logs: make(chan string, 8), kills: NewKills()}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		spawner.ServeWith(inR, outW, io.Discard, spawner.Options{GuestHarness: r.spared.Mark})
+		_ = outW.Close()
+	}()
+	// The frames, read by a goroutine, so that a frame that never comes fails the test in time.
+	lines := make(chan []byte)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			lines <- append([]byte(nil), sc.Bytes()...)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		go func() {
+			for range lines {
+			}
+		}()
+		<-served
+	})
+	frames := map[string][]map[string]any{}
+	r.next = func(id, op string) map[string]any {
+		t.Helper()
+		for {
+			for i, f := range frames[id] {
+				if f["op"] == op {
+					frames[id] = append(frames[id][:i], frames[id][i+1:]...)
+					return f
+				}
+			}
+			var line []byte
+			select {
+			case l, ok := <-lines:
+				if !ok {
+					t.Fatalf("no %s frame of %s", op, id)
+				}
+				line = l
+			case <-time.After(20 * time.Second):
+				t.Fatalf("no %s frame of %s in 20s", op, id)
+			}
+			var f map[string]any
+			if err := json.Unmarshal(line, &f); err != nil {
+				t.Fatal(err)
+			}
+			fid, _ := f["id"].(string)
+			frames[fid] = append(frames[fid], f)
+		}
+	}
+	spawn := func(id string, guestHarness bool, script string) int {
+		f := map[string]any{"op": "spawn", "id": id, "argv": []string{"sh", "-c", script},
+			"env": map[string]string{"PATH": os.Getenv("PATH")}, "cwd": "/", "guestHarness": guestHarness}
+		b, _ := json.Marshal(f)
+		go func() { _, _ = inW.Write(append(b, '\n')) }()
+		return int(r.next(id, "started")["pid"].(float64))
+	}
+	// The guest harness starts a child, says its pid, and waits for it, as a shell call does.
+	r.harness = spawn("h", true, "sleep 60 & echo $!; wait; echo child-ended; sleep 60")
+	out, _ := base64.StdEncoding.DecodeString(r.next("h", "out")["data"].(string))
+	child, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatalf("the child's pid %q", out)
+	}
+	r.child = child
+	r.other = spawn("o", false, "sleep 60")
+	if !r.spared.Has(r.harness) || r.spared.Has(r.child) || r.spared.Has(r.other) {
+		t.Fatal("the marks")
+	}
+	dir := t.TempDir()
+	r.shm, r.cg = filepath.Join(dir, "shm"), filepath.Join(dir, "cg")
+	for _, d := range []string{r.shm, r.cg} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, pid := range []int{r.harness, r.child, r.other} {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return r
+}
+
+func (r *guestHarnessRig) write(name, text string) {
+	if err := os.WriteFile(filepath.Join(r.cg, name), []byte(text), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// start lists the processes, and more, in cgroup.procs, sets the usage near the limit, and starts
+// the guard.
+func (r *guestHarnessRig) start(more ...int) {
+	var list strings.Builder
+	for _, p := range append([]int{1, os.Getpid(), r.harness, r.child, r.other}, more...) {
+		list.WriteString(strconv.Itoa(p) + "\n")
+	}
+	r.write("cgroup.procs", list.String())
+	r.write("memory.max", "2147483648\n")
+	r.write("memory.stat", "anon 2040109465\nshmem 0\n")
+	r.stopGuard = make(chan struct{})
+	StartGuard(GuardConfig{Cgroup: r.cg, Shm: r.shm}, r.kills, os.Getpid(), r.spared,
+		func(line string) {
+			select {
+			case r.logs <- line:
+			default:
+			}
+		}, r.stopGuard)
+}
+
+// othersKilled waits until the other process and the guest harness's child are killed: its `wait`
+// returns.
+func (r *guestHarnessRig) othersKilled() {
+	r.t.Helper()
+	if e := r.next("o", "exit"); e["signal"] != "SIGKILL" {
+		r.t.Fatalf("the other process: %v", e)
+	}
+	if out, _ := base64.StdEncoding.DecodeString(r.next("h", "out")["data"].(string)); string(out) != "child-ended\n" {
+		r.t.Fatalf("the guest harness said %q", out)
+	}
+}
+
+// log is the guard's next log line.
+func (r *guestHarnessRig) log() string {
+	r.t.Helper()
+	select {
+	case line := <-r.logs:
+		return line
+	case <-time.After(20 * time.Second):
+		r.t.Fatal("the guard said nothing in 20s")
+	}
+	return ""
+}
+
+func (r *guestHarnessRig) stop() {
+	r.t.Helper()
+	close(r.stopGuard)
+	if err := syscall.Kill(r.child, 0); err == nil {
+		// Reaped by its parent's `wait`, so it is gone; a zombie would answer.
+		r.t.Fatalf("the child %d is there", r.child)
+	}
+	if kept, _ := r.kills.Pending(); kept != 1 {
+		r.t.Fatalf("kept %d kills, want 1: the guest harness's kill is part of the same spike", kept)
+	}
+}
+
+func TestSparedCountsEachMark(t *testing.T) {
+	s := NewSpared()
+	u1, u2 := s.Mark(7), s.Mark(7)
+	u1()
+	u1()
+	if !s.Has(7) {
+		t.Fatal("one unmark of two ended the mark, or an unmark counted twice")
+	}
+	u2()
+	if s.Has(7) || len(s.without([]int{7, 8})) != 2 {
+		t.Fatal("the mark is still there")
+	}
+	var none *Spared
+	if got := none.without([]int{3}); len(got) != 1 {
+		t.Fatal("a nil set spares a pid")
 	}
 }

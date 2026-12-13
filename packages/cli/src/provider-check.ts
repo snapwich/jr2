@@ -21,7 +21,7 @@
 
 import { HARNESS_CONFIG_KEY, type ContainerEnvEntry } from "@jr2/orchestrator/internal";
 import type { HeldFact, ProxyTarget } from "./converged.ts";
-import { KIT_POD_SIZES, LABEL_INSTANCE, PREFLIGHT_MCP_ARG } from "./deploy.ts";
+import { KIT_POD_SIZES, LABEL_INSTANCE, PREFLIGHT_GUEST_ARG, PREFLIGHT_MCP_ARG } from "./deploy.ts";
 import {
   instanceProxyFile,
   KEY_DIR,
@@ -115,6 +115,8 @@ export function checkPodObjects(opts: {
   clusterCidrs: readonly string[];
   /** The `<provider>/<model>` specifiers to check, in order. */
   models: readonly string[];
+  /** The guest harnesses whose models to resolve and check (ADR-0086): each one `{"model":…,"extraModels":…}`. */
+  guests?: readonly string[];
   /** The remote MCP servers whose tools to list, by the config's name, in order (ADR-0079). */
   servers: readonly string[];
   priorityClassName: string;
@@ -171,6 +173,7 @@ export function checkPodObjects(opts: {
       NODE,
       PREFLIGHT_SCRIPT,
       ...opts.models,
+      ...(opts.guests?.length ? [PREFLIGHT_GUEST_ARG, ...opts.guests] : []),
       ...(opts.servers.length ? [PREFLIGHT_MCP_ARG, ...opts.servers] : []),
     ],
     // The env of a Harness container in a Custodian (the operator's `harnessEnv`, `instanceCustodianObjects`):

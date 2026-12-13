@@ -211,6 +211,8 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
       mcp: { linear: { url: "https://mcp.linear.app/mcp", secret: "LINEAR_TOKEN" } },
     },
     effectValues: { aws: VALUES.aws },
+    // An Agent of the fixture Instance has a guest harness (ADR-0086).
+    guestModel: true,
     ...over,
   };
 }
@@ -231,6 +233,16 @@ test("the writer's output for the fixture Instance is the golden file operator/t
     "the converged ConfigMap differs from operator/testdata/converged.cli.json; if the change is meant, write it " +
       "with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace/...` in operator/",
   );
+});
+
+// ADR-0086: when an Agent of the Instance has a guest harness, the `proxy` of each Sandbox's Custodian serves
+// `model.jr2.internal`; with none, no Workspace's facts name it, and the operator writes no key.
+test("guestModel is in the proxy facts of each Workspace when an Agent has a guest harness, and in none else", () => {
+  const on = convergedOf(fixtureInput()).converged;
+  assert.ok(Object.keys(on.workspaces).length > 1);
+  for (const [id, ws] of Object.entries(on.workspaces)) assert.equal(ws.proxy.guestModel, true, id);
+  const off = convergedOf(fixtureInput({ guestModel: undefined })).converged;
+  for (const [id, ws] of Object.entries(off.workspaces)) assert.equal("guestModel" in ws.proxy, false, id);
 });
 
 // ADR-0059, ADR-0076: `harness.env` and `harness.envFrom` go to the operator once for the Instance,

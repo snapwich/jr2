@@ -48,7 +48,14 @@
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AnyActorRef, AnyStateMachine, StateNode, UnknownActorLogic } from "xstate";
-import { isAgent, isOpenAgent, type AgentDeclaration, type AgentMcpServer, type WorkspaceAccess } from "./agent.ts";
+import {
+  isAgent,
+  isOpenAgent,
+  type AgentDeclaration,
+  type AgentDefinition,
+  type AgentMcpServer,
+  type WorkspaceAccess,
+} from "./agent.ts";
 import { argvText, isEffect, placementOf, type EffectParts, type EffectSlot, type Placement } from "./effect.ts";
 import { isGateSlot } from "./gate.ts";
 import { effectBindingLine, openPartsOf, type OpenEffectPart } from "./open-effect.ts";
@@ -705,6 +712,19 @@ export type CarriedParts = {
   /** Every Agent slot whose definition names an MCP server (ADR-0079), at each `customize()` route
    * the walk reached it by, in walk order: what `jr2 up` checks against the config's `mcp` block. */
   mcpAgents: CarriedMcpAgent[];
+  /** Every Agent slot whose definition names a guest harness (ADR-0086), at each `customize()` route
+   * the walk reached it by, in walk order: what `jr2 check` and `jr2 up` refuse, preflight and name. */
+  guestAgents: CarriedGuestAgent[];
+};
+
+/** An Agent with a guest harness (ADR-0086): its slot, the `customize()` route to its Machine, where
+ * its Turns run, its model (Open until bound, ADR-0054), and its `guestHarness` as written. */
+export type CarriedGuestAgent = {
+  slot: string;
+  path: OpenSlot["path"];
+  workspace: WorkspaceAccess;
+  model: AgentDeclaration["model"];
+  guestHarness: NonNullable<AgentDefinition["guestHarness"]>;
 };
 
 /** An Agent that names MCP servers (ADR-0079): its slot, the `customize()` route to its Machine,
@@ -805,6 +825,7 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
   const sizes: CarriedSize[] = [];
   const openBodies: CarriedParts["openBodies"] = [];
   const mcpAgents: CarriedMcpAgent[] = [];
+  const guestAgents: CarriedGuestAgent[] = [];
   // The Machine that declares each Open body: where its lent Agents are read (not carried data).
   const bodyWrappers = new Map<CarriedParts["openBodies"][number], AnyStateMachine>();
   let sandboxed = false;
@@ -891,8 +912,11 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
     for (const [name, logic] of Object.entries(machine.implementations.actors as Record<string, unknown>)) {
       if (isAgent(logic)) {
         collectAgent(path, name, logic.definition);
-        const { mcp, workspace } = logic.definition;
+        const { mcp, workspace, model, guestHarness } = logic.definition;
         if (mcp?.length) mcpAgents.push({ slot: name, path, workspace: workspace ?? "write", mcp });
+        if (guestHarness !== undefined) {
+          guestAgents.push({ slot: name, path, workspace: workspace ?? "write", model, guestHarness });
+        }
       } else if (isOpenBody(logic)) {
         const body = { slot: name, declaration: openBodyDeclarationOf(logic), path };
         openBodies.push(body);
@@ -982,6 +1006,7 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
       ? { instanceHarness: { models: [...harnessModels].sort(), servers: [...harnessServers].sort() } }
       : {}),
     mcpAgents,
+    guestAgents,
   };
 }
 

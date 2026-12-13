@@ -131,6 +131,9 @@ type ProxyFile struct {
 	// CacheCapability is the pair's capability, which `proxy` sends to the cache (ADR-0051).
 	CacheCapability string      `json:"cacheCapability,omitempty"`
 	Repos           []BoundRepo `json:"repos"`
+	// GuestModel makes `proxy` serve `model.jr2.internal` to the Sandbox (ADR-0086): ProxyFacts'
+	// GuestModel.
+	GuestModel bool `json:"guestModel,omitempty"`
 }
 
 // ProxyListen is each listen address of `proxy`.
@@ -186,6 +189,7 @@ func ComposeProxyFile(in Input, pf PairFacts) ProxyFile {
 		Cache:           pf.Cache,
 		CacheCapability: pf.Capability,
 		Repos:           append([]BoundRepo{}, f.Repos...),
+		GuestModel:      f.GuestModel,
 	}
 	if in.C.Trust != "" {
 		// `roots.crt` of `jr2-ca` is the roots and the user's `caBundle` (ADR-0020, ADR-0059).

@@ -44,6 +44,12 @@ type ProxyFacts struct {
 	// `customize()`. The per-run Repos are the Workspace object's (`repos.json`).
 	// +optional
 	Repos []BoundRepo `json:"repos,omitempty"`
+	// GuestModel is true when an Agent of the Instance has a guest harness (ADR-0086): `proxy` then
+	// serves the name `model.jr2.internal` to the Sandbox, as an Intercepted host, with the route of
+	// a guest harness's model calls (ADR-0059). False: the name is unknown, as any name that is not
+	// configured.
+	// +optional
+	GuestModel bool `json:"guestModel,omitempty"`
 }
 
 // EgressEntry is one entry of the Egress list, in `proxy`'s format (ADR-0084).

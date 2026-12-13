@@ -10,7 +10,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { Conversation, NO_SWEEP_MESSAGE, TURN_OVER, TurnOverError } from "../src/conversation.ts";
+import {
+  Conversation,
+  NO_SWEEP_MESSAGE,
+  SUBMISSION_CUT_MESSAGE,
+  TURN_OVER,
+  TurnOverError,
+  type SubmissionSeat,
+} from "../src/conversation.ts";
+import { END_GRACE_MS } from "../src/claude-process.ts";
+import { settleHoldMs } from "../src/claude-turn.ts";
+import { PROXY_DRAIN_MS, WITHDRAW_MS } from "../src/guest-turns.ts";
 import { conversationDir, readRecord, startRecord } from "../src/record.ts";
 import type { TurnDials } from "../src/spec.ts";
 import { SUBMISSION_ABORTED, type AdmissionRequest, type Settlement, type StreamEvent } from "../src/wire.ts";
@@ -446,4 +456,122 @@ test("a rebuilt conversation holds each message's text once, as a live one does 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ─── a held Settlement (a guest harness's usage, ADR-0086) ──────────────────
+
+/** A Conversation whose one run holds its Settlement, at most `boundMs`, and reports its usage
+ * when the test says. */
+function holding(boundMs = 60_000) {
+  let seat: SubmissionSeat | undefined;
+  let release: (() => void) | undefined;
+  let end: ((value?: typeof TURN_OVER) => void) | undefined;
+  const conversation = new Conversation("coder", "iid-1", (_submission, _signal, s) => {
+    seat = s;
+    release = s!.holdSettlement(boundMs);
+    return new Promise<void | typeof TURN_OVER>((resolve) => (end = resolve));
+  });
+  const usage = { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.5 };
+  return {
+    conversation,
+    report: () => (seat!.spent(usage), release!()),
+    end: (value?: typeof TURN_OVER) => end!(value),
+    /** The run waits only on its pick's answer (ADR-0031). */
+    onPick: () => seat!.waiting(true),
+    cut: () => seat!.cut,
+    usage,
+  };
+}
+
+test("a drain's cut of a run that holds its Settlement waits for its usage, and the drain waits for the cut (ADR-0031, ADR-0086)", async () => {
+  const h = holding();
+  const { submissionId } = h.conversation.admit({ message: "go", definition: CODER });
+  const queued = h.conversation.admit({ message: "next", definition: CODER });
+  await flush();
+  h.onPick();
+  let drained = false;
+  const drain = h.conversation.drain().then(() => (drained = true));
+  assert.equal(h.cut().aborted, true, "the run hears the cut");
+  await flush();
+  const cut = { type: "harness_restarted", message: SUBMISSION_CUT_MESSAGE };
+  assert.deepEqual(
+    h.conversation.historyView().settlements,
+    [{ submissionId: queued.submissionId, outcome: "failed", error: cut }],
+    "the queued one settles at once; the cut one waits for its usage",
+  );
+  assert.equal(drained, false, "the drain waits for the held Settlement");
+  h.report();
+  await drain;
+  assert.deepEqual(h.conversation.historyView().settlements[1], {
+    submissionId,
+    outcome: "failed",
+    error: cut,
+    usage: h.usage,
+  });
+});
+
+test("a held cut settles after the bound when the run reports nothing", async () => {
+  const h = holding(20);
+  const { submissionId } = h.conversation.admit({ message: "go", definition: CODER });
+  await flush();
+  h.onPick();
+  await h.conversation.drain();
+  assert.deepEqual(h.conversation.historyView().settlements, [
+    { submissionId, outcome: "failed", error: { type: "harness_restarted", message: SUBMISSION_CUT_MESSAGE } },
+  ]);
+});
+
+test("a sweep of a run that holds its Settlement settles with the sweep's outcome once the run reports its usage", async () => {
+  const h = holding();
+  const { submissionId } = h.conversation.admit({ message: "go", definition: CODER });
+  await flush();
+  h.conversation.abort("pick", submissionId);
+  assert.deepEqual(h.conversation.historyView().settlements, [], "held until the usage is reported");
+  h.report();
+  assert.deepEqual(h.conversation.historyView().settlements, [{ submissionId, outcome: "ended", usage: h.usage }]);
+  h.end(TURN_OVER);
+  await h.conversation.idle();
+  assert.equal(h.conversation.historyView().settlements.length, 1);
+});
+
+test("a held Settlement settles when its run ends, or after the bound, with the sweep's outcome", async () => {
+  const ended = holding();
+  const a = ended.conversation.admit({ message: "go", definition: CODER });
+  await flush();
+  ended.conversation.abort();
+  ended.end();
+  await ended.conversation.idle();
+  assert.deepEqual(ended.conversation.historyView().settlements, [
+    { submissionId: a.submissionId, outcome: "aborted", error: { type: SUBMISSION_ABORTED } },
+  ]);
+
+  const bound = holding(20);
+  const b = bound.conversation.admit({ message: "go", definition: CODER });
+  await flush();
+  bound.conversation.abort("pick", b.submissionId);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(bound.conversation.historyView().settlements, [{ submissionId: b.submissionId, outcome: "ended" }]);
+  bound.end(TURN_OVER);
+  await bound.conversation.idle();
+});
+
+test("the hold of a guest harness's Turn is longer than the grace and every try of the withdraw, so a sweep's Settlement carries the usage (ADR-0086)", async (t) => {
+  // proxy answers the withdraw after it drains the Turn's requests, at most PROXY_DRAIN_MS. The
+  // withdraw starts at most a grace after the sweep, and its tries end within WITHDRAW_MS.
+  assert.ok(WITHDRAW_MS > PROXY_DRAIN_MS, "a withdraw's first try waits longer than proxy's drain");
+  const hold = settleHoldMs(END_GRACE_MS, WITHDRAW_MS);
+  assert.ok(hold > END_GRACE_MS + WITHDRAW_MS);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = holding(hold);
+  const { submissionId } = h.conversation.admit({ message: "go", definition: CODER });
+  await flush();
+  h.conversation.abort();
+  // The last moment at which a withdraw ends: the grace, then all the withdraw's time.
+  t.mock.timers.tick(END_GRACE_MS + WITHDRAW_MS);
+  assert.deepEqual(h.conversation.historyView().settlements, [], "still held");
+  h.report();
+  assert.deepEqual(h.conversation.historyView().settlements, [
+    { submissionId, outcome: "aborted", error: { type: SUBMISSION_ABORTED }, usage: h.usage },
+  ]);
+  h.end();
 });

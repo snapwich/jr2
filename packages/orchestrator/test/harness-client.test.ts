@@ -170,6 +170,24 @@ test("an admitted definition is IDENTITY only — `description` is Console mater
   assert.deepEqual(JSON.parse(calls[0]!.init?.body as string), { message: "do the thing", definition: coder });
 });
 
+test('a guest harness travels in one normal form: the string and an absent extraModels become "cheaper" (ADR-0086)', async () => {
+  const sent: unknown[] = [];
+  for (const guestHarness of [
+    "claude-code",
+    { name: "claude-code" },
+    { name: "claude-code", extraModels: "none" },
+  ] as const) {
+    const { calls, fetch } = scriptedFetch([() => new Response(JSON.stringify(admission), { status: 200 })]);
+    await client(fetch).send("coder", "inst-1", { message: "go", definition: { ...coder, guestHarness } });
+    sent.push(JSON.parse(calls[0]!.init?.body as string).definition.guestHarness);
+  }
+  assert.deepEqual(sent, [
+    { name: "claude-code", extraModels: "cheaper" },
+    { name: "claude-code", extraModels: "cheaper" },
+    { name: "claude-code", extraModels: "none" },
+  ]);
+});
+
 test("`steerable` is the Orchestrator's (ADR-0002): stripped at the wire; Steering messages ride apart from notices", async () => {
   const { calls, fetch } = scriptedFetch([() => new Response(JSON.stringify(admission), { status: 200 })]);
   const message = {

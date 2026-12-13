@@ -51,6 +51,7 @@ import type {
   ListedKill,
 } from "./actor.ts";
 import type { AgentDeclaration, AgentDefinition, ThinkingLevel } from "./agent.ts";
+import { guestHarnessSpecOf, type GuestHarnessSpec } from "./guest-harness.ts";
 import {
   commandWith,
   ExecNotSent,
@@ -683,14 +684,24 @@ function keyFault(what: string, url: string, err: unknown): SettlementFault {
   );
 }
 
+/** The definition as the admission carries it: {@link admittedDefinition}'s result. */
+type AdmittedDefinition = Omit<AgentDefinition, "description" | "steerable" | "guestHarness"> & {
+  /** The guest harness in its one normal form (ADR-0086): no string form, and `extraModels` always
+   * there. Absent: jr2's engine runs the Turns. */
+  guestHarness?: GuestHarnessSpec;
+};
+
 /** The definition as the ADMISSION carries it (ADR-0057): identity alone. `description` is
  * Console material the Orchestrator strips before admission — the Harness has no use for it and
  * no longer validates it. `steerable` is the Orchestrator's own (ADR-0002): it refuses Callers,
- * and the model never reads it. Every other field travels, so a field added to the definition
- * reaches the Harness without a change here. */
-function admittedDefinition(definition: AgentDefinition): Omit<AgentDefinition, "description" | "steerable"> {
-  const { description: _description, steerable: _steerable, ...identity } = definition;
-  return identity;
+ * and the model never reads it. `guestHarness` travels in ONE form (ADR-0086): the string and an
+ * omitted `extraModels` become `{ name, extraModels: "cheaper" }`, so the Harness reads one shape
+ * and owns no default. Every other field travels, so a field added to the definition reaches the
+ * Harness without a change here. */
+function admittedDefinition(definition: AgentDefinition): AdmittedDefinition {
+  const { description: _description, steerable: _steerable, guestHarness, ...identity } = definition;
+  const spec = guestHarnessSpecOf(guestHarness);
+  return spec === undefined ? identity : { ...identity, guestHarness: spec };
 }
 
 /** Build an `AgentRunPort` over an injected wire client. Stateless — the admission IS the handle. */

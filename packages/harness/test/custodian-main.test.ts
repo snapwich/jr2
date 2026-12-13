@@ -15,6 +15,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect as tlsConnect } from "node:tls";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { KEY_FILE } from "../src/custodian-wire.ts";
 import { keyCertOf, makeKeyCert } from "../src/key-cert.ts";
 import { isKeyRefusal, pinnedFetch } from "../src/pinned-tls.ts";
@@ -216,7 +218,22 @@ for (const [what, value] of [
 test("a Sandbox's Harness: its key and /keys first, then the guest agent, then 8443; the Agents' env is the guest agent's", async () => {
   const orchestrator = makeKeyCert();
   const value = randomBytes(24).toString("base64url");
+  // A fake loopback of `proxy`: the Harness withdraws each token of a guest harness's Turn there
+  // before it admits a Turn (W2b, ADR-0086).
+  const proxySeen: string[] = [];
+  // It answers late: the Harness waits for the answer before it opens 8443.
+  let proxyAnswered = false;
+  const proxy = createServer((req, res) => {
+    proxySeen.push(`${req.method} ${req.url}`);
+    setTimeout(() => {
+      proxyAnswered = true;
+      res.writeHead(200, { "content-type": "application/json" }).end("{}");
+    }, 300);
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  after(() => new Promise((resolve) => proxy.close(resolve)));
   const b = boot({
+    JR2_PROXY_LOOPBACK: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
     JR2_PLACEMENT: "ws-test",
     JR2_ORCHESTRATOR_KEY: orchestrator.publicKey,
     JR2_ORCHESTRATOR_ADDR: "127.0.0.1:9443",
@@ -250,6 +267,8 @@ test("a Sandbox's Harness: its key and /keys first, then the guest agent, then 8
   });
   live.add(guest);
   const orchestratorPort = Number((await b.line(/serving the Orchestrator on :(\d+)/))[1]);
+  assert.deepEqual(proxySeen, ["DELETE /_jr2/guest-turns"], "the tokens were withdrawn before 8443 opened");
+  assert.ok(proxyAnswered, "the Harness waited for proxy's answer before it opened 8443");
   assert.equal((await get(health, "/healthz")).status, 204);
   assert.deepEqual(
     listening(b.proc.pid!),

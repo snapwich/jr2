@@ -177,8 +177,9 @@ The layers of `up`:
     with a guest harness is checked in the same way, through pi's adapter for its provider, and so is each model that
     its `extraModels` gives
     ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)):
-    that proves the key, the model's id and the path, and not the guest harness's own request. The check pod has the
-    priority class of the control tier (ADR-0060).
+    that proves the key, the model's id and the path, and not the guest harness's own request. The check pod finds those
+    models with the Harness's catalog, as a Turn does, so it checks the model that `"cheaper"` gives. The check pod has
+    the priority class of the control tier (ADR-0060).
 
   - **MCP servers.** The check pod also checks each remote MCP server that an Agent names
     ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)). It

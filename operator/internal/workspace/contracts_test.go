@@ -208,6 +208,24 @@ func TestTheComposedProxyFile(t *testing.T) {
 	}
 }
 
+// TestTheProxyFileServesTheGuestModelHost: `guestModel` of the Workspace's facts, which `jr2 up`
+// writes when an Agent of the Instance has a guest harness, is `guestModel` of `proxy`'s file; with
+// no such Agent, the file has no key, and `proxy` does not know the name (ADR-0086, ADR-0059).
+func TestTheProxyFileServesTheGuestModelHost(t *testing.T) {
+	in := input(t)
+	if !in.F.Proxy.GuestModel || !ComposeProxyFile(in, contractPair).GuestModel {
+		t.Fatal("the example's coder Workspace has guestModel, and proxy's file carries it")
+	}
+	in.F.Proxy.GuestModel = false
+	p, err := json.Marshal(ComposeProxyFile(in, contractPair))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(p), "guestModel") {
+		t.Fatalf("with no guest harness, proxy's file has no guestModel: %s", p)
+	}
+}
+
 // sameJSON compares two JSON texts by value, so that the file may be formatted by prettier.
 func sameJSON(t *testing.T, a, b []byte) bool {
 	t.Helper()

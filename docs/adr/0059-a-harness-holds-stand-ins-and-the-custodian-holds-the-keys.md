@@ -87,20 +87,40 @@ Sandbox hold Stand-ins.
 - **A guest harness calls its model at `model.jr2.internal`, with a token of one Turn**
   ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)). A
   guest harness is in the Sandbox, so it cannot use the loopback listener. For each Turn of a guest harness, the Harness
-  makes a random token. It gives the token to `proxy` on the loopback, with the ids of the models that the Turn admits,
-  and to the guest harness in the settings that it starts it with. It withdraws the token when the Turn ends, and
-  `proxy` then refuses the token, also on a request that waits. The resolver answers the name, and it is an Intercepted
-  host (ADR-0084). There `proxy` serves only the routes that the guest harness's model calls need (for Claude Code,
+  makes a random token. It gives the token to `proxy` on the loopback (`POST /_jr2/guest-turns`), with the target of the
+  Turn's provider, the Stand-in of its key and the ids of the models that the Turn admits, and to the guest harness in
+  the settings that it starts it with. It withdraws the token when the Turn ends (`DELETE /_jr2/guest-turns/<id>`), and
+  gets the usage in the answer. `proxy` then refuses the token: a request that waits gets 401, and a request in flight
+  is cancelled. When the Harness starts, before it admits a Turn, it withdraws each token that is live
+  (`DELETE /_jr2/guest-turns`), so that no token of a Turn that a restart of the Harness cut stays live. The resolver
+  answers the name, and it is an Intercepted host (ADR-0084), only when an Agent of the Instance has a guest harness:
+  `jr2 up` then sets `guestModel` in the config of `proxy`. Otherwise the name is unknown, as any other name that is not
+  on the Egress list. There `proxy` serves only the routes that the guest harness's model calls need (for Claude Code,
   `POST /v1/messages` and `POST /v1/messages/count_tokens`), and only with a live token. It reads the `model` of each
   request and refuses an id that the Turn does not admit, with a 403 that names the ids that it admits. It also refuses
-  a request that asks the model's servers to reach the network: a server tool that searches or fetches the web
-  (`web_search_*`, `web_fetch_*`), and an `mcp_servers` list. Workspace code that holds the token could otherwise reach
-  past the Fence through those servers. It runs at most 4 requests of one token at a time, and up to 16 more wait. It
-  refuses a request beyond those with a 429. Background subagents run at the same time, so one request at a time would
-  make them wait in turn. `proxy` puts the model key on the call, and it counts the usage of each answer of
-  `/v1/messages`, by model. That is the usage of the Turn's Settlement. A count of tokens is not usage. The token is in
-  the Sandbox, so Workspace code can read it and call the model while that Turn is open (ADR-0076): what it spends is
-  counted on that Turn and stops with it.
+  a request that asks the model's servers to reach the network or to run code: a server tool whose type starts with
+  `web_search`, `web_fetch`, `mcp_toolset` or `code_execution`, and an `mcp_servers` list. Workspace code that holds the
+  token could otherwise reach past the Fence through those servers. Code execution also runs outside the Sandbox, and
+  the provider bills its container time, which the token count does not show. `proxy` refuses these types by their
+  prefix, not each type that it does not know: a new tool type of a guest harness that runs in the Sandbox must not stop
+  each Turn. It runs at most 4 requests of one token at a time, and up to 16 more wait. It refuses a request beyond
+  those with a 429. The subagents of one model answer run at the same time, so one request at a time would make them
+  wait in turn. The call goes to the target that the Harness registered, never to a host that the request names, and
+  `proxy` puts the model key on the call with the swap of that target. It counts the usage of each answer of
+  `/v1/messages`, by model, when it reads the answer from the upstream. It reads at the upstream's pace and not at the
+  client's, and gives the bytes to the client through a buffer of 1 MiB. When a client stops reading and the buffer is
+  full, `proxy` ends that client's answer. When a client goes away, the call does not end. In each case `proxy` reads
+  the upstream's answer to its end, and the request keeps its place of the 4 until then. So a client that stops reading,
+  or that goes away, hides no usage. Only the withdrawal of the token ends the call. A stream gives its output only at
+  its end, and the provider bills the output that the model made before a cut. So when the withdrawal cuts a call of
+  `/v1/messages` before its last usage or its answer comes, `proxy` counts the call's `max_tokens` as its output: the
+  most that it can have spent. Workspace code that starts long calls just before the Turn ends therefore cannot hide
+  their output. So `proxy` refuses with a 400 a request to `/v1/messages` with no `max_tokens`, and a `max_tokens` that
+  is not an integer from 1 to 1,048,576, which is above the output limit of each model: no count can be larger than a
+  model can spend, and no sum of counts can wrap. The count of such a call is high and never low; only its input is not
+  known when the cut comes before the provider gives it. That is the usage of the Turn's Settlement. A count of tokens
+  is not usage. The token is in the Sandbox, so Workspace code can read it and call the model while that Turn is open
+  (ADR-0076): what it spends is counted on that Turn and stops with it.
 - **The name decides, and `proxy` dials it.** On a port that the Sandbox reaches, `proxy` takes a connection's target
   from the connection itself: the TLS name, or on port 80 the `Host` header, lowercased and without a trailing dot
   (ADR-0084). The Egress list decides which targets the Sandbox may reach, and `proxy` refuses all others. An

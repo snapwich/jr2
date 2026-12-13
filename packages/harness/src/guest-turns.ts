@@ -1,0 +1,235 @@
+// The Turn of a guest harness on `proxy` (ADR-0086, ADR-0059): the client of `proxy`'s loopback
+// route `/_jr2/guest-turns`. For each Turn the Harness makes a token, gives it to `proxy` with the
+// Turn's admitted models and the model target, and gives it to the guest harness as its API key.
+// The guest harness then calls `https://model.jr2.internal`, and `proxy` forwards each call to the
+// target with the Held secret in place of the Stand-in. When the Turn ends, the Harness withdraws the
+// token: `proxy` refuses it from then on, ends each call of it that is in flight, and answers what the
+// Turn spent, by model. That count is the Settlement's usage: `proxy` saw each answer, and jr2 trusts
+// it. The stream of the guest harness comes from the Sandbox, so its own count is not used.
+//
+// The wire (W2):
+//   POST   /_jr2/guest-turns        {id, token, target, standIn?, models}  → 201 {}
+//   DELETE /_jr2/guest-turns/{id}   → 200 {byModel: {<model id>: {input, output, cacheRead, cacheWrite, requests}}}
+//   DELETE /_jr2/guest-turns        → 200 {}  (W2b: every token, as a DELETE of each id would)
+//
+// The Harness of a Custodian withdraws every token once when it starts, before it admits a Turn
+// (`withdrawLeftTokens`): a restart of the Harness's container cuts its Turns, and the token of a cut
+// Turn must not stay live in `proxy`, which did not restart.
+
+import { randomBytes, randomUUID } from "node:crypto";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { SubmissionUsage } from "./wire.ts";
+
+/** The route of `proxy`'s loopback listener for the Turns of a guest harness. */
+export const GUEST_TURNS_ROUTE = "/_jr2/guest-turns";
+
+/** What `proxy` counted for one model of a Turn. */
+export type GuestModelUsage = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  requests: number;
+};
+
+/** What `proxy` counted for a Turn, by the model id that each request named. */
+export type GuestTurnUsage = Record<string, GuestModelUsage>;
+
+/** One Turn of a guest harness, as `proxy` takes it. */
+export type GuestTurnRegistration = {
+  /** 1 to 128 characters of `[A-Za-z0-9._-]`. */
+  id: string;
+  /** The Turn's token: 32 random bytes, base64url. */
+  token: string;
+  /** The model target of `proxy`'s config: `model-<provider>`. */
+  target: string;
+  /** The Stand-in of the provider's key (`jr2-held-<NAME>`), when the provider has a key: `proxy`
+   * puts it on each request, and its own swap puts the key in its place. */
+  standIn?: string;
+  /** The ids that the Turn admits (`admittedModelIds`), 1 to 16. */
+  models: string[];
+};
+
+/** `proxy` answered the registration of a Turn with a refusal: it holds no token of the Turn. */
+export class GuestTurnRefused extends Error {}
+
+/** A new Turn's id and token. */
+export function newGuestTurn(): { id: string; token: string } {
+  return { id: `turn-${randomUUID()}`, token: randomBytes(32).toString("base64url") };
+}
+
+/** How the Harness reaches `proxy`'s loopback route. */
+export type GuestTurns = {
+  register(turn: GuestTurnRegistration, signal?: AbortSignal): Promise<void>;
+  /** Withdraw the token, and read what the Turn spent. All its tries end within `withdrawMs`. */
+  withdraw(id: string): Promise<GuestTurnUsage>;
+  /** Withdraw every token that `proxy` holds (W2b). */
+  withdrawAll(): Promise<void>;
+  /** The longest time that a withdraw takes, all its tries together. */
+  readonly withdrawMs: number;
+};
+
+/** The longest time that `proxy` waits for the requests of a withdrawn token to end before it
+ * answers the withdraw (`GuestDrain`, effector/internal/proxy/guest_turn.go). */
+export const PROXY_DRAIN_MS = 5_000;
+
+/**
+ * The longest time that a withdraw takes, all its tries together (`GuestTurns.withdrawMs`). A token
+ * that stays is a token that Workspace code can spend, so a try that fails at once (no connection, a
+ * 5xx) is tried again, at most `WITHDRAW_TRIES` times. The first try can use all of this time: a try
+ * that stopped before `proxy` drained the Turn's requests (`PROXY_DRAIN_MS`) would find the id gone,
+ * and the Turn's usage lost. The held Settlement of a Turn waits longer than this (`claude-turn.ts`),
+ * so the usage of a withdraw that ends in time is in the Settlement. When no try succeeds, one more
+ * withdraw goes after the bound, to end the token: its usage is not read.
+ */
+export const WITHDRAW_MS = 2 * PROXY_DRAIN_MS;
+const WITHDRAW_TRIES = 3;
+
+/** The client of `proxy`'s loopback listener at `loopback` (`proxy-reach.ts`). */
+export function guestTurnsAt(
+  loopback: string,
+  fetchImpl: typeof fetch = globalThis.fetch,
+  withdrawMs: number = WITHDRAW_MS,
+): GuestTurns {
+  const base = `${loopback.replace(/\/+$/, "")}${GUEST_TURNS_ROUTE}`;
+  return {
+    withdrawMs,
+    async register(turn, signal) {
+      const res = await fetchImpl(base, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(turn),
+        ...(signal ? { signal } : {}),
+      });
+      if (res.status !== 201) {
+        throw new GuestTurnRefused(
+          `proxy did not take the Turn's token: ${res.status} ${await bodyText(res)} (ADR-0086)`,
+        );
+      }
+      await res.body?.cancel();
+    },
+    async withdraw(id) {
+      // One bound for all the tries: each try has the time that is left.
+      const deadline = Date.now() + withdrawMs;
+      let last: unknown = new Error(`proxy did not answer the withdraw within ${withdrawMs} ms`);
+      for (let attempt = 0; attempt < WITHDRAW_TRIES; attempt++) {
+        if (attempt > 0) {
+          // A pause before the next try, so a short fault of `proxy` (a restart) does not use up
+          // the tries in a few milliseconds.
+          await new Promise((resolve) => setTimeout(resolve, Math.min(withdrawMs / 10, deadline - Date.now())));
+        }
+        const left = deadline - Date.now();
+        if (left <= 0) break;
+        try {
+          const res = await fetchImpl(`${base}/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            signal: AbortSignal.timeout(left),
+          });
+          if (res.status !== 200) {
+            last = new Error(`proxy did not withdraw the Turn's token: ${res.status} ${await bodyText(res)}`);
+            // A 404 is an id that `proxy` does not hold: there is nothing to withdraw, and asking
+            // again changes nothing.
+            if (res.status === 404) throw last;
+            continue;
+          }
+          return usageOf(await res.json());
+        } catch (err) {
+          if (err === last) throw err;
+          last = err;
+        }
+      }
+      // The usage is lost, but the token can still be live: a try that timed out may not have come
+      // to `proxy`. One more withdraw, after the bound and with no wait for it, ends the token.
+      void fetchImpl(`${base}/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        signal: AbortSignal.timeout(withdrawMs),
+      })
+        .then((res) => res.body?.cancel())
+        .catch(() => {});
+      throw last instanceof Error ? last : new Error(String(last));
+    },
+    async withdrawAll() {
+      const res = await fetchImpl(base, { method: "DELETE", signal: AbortSignal.timeout(withdrawMs) });
+      if (res.status !== 200) {
+        throw new Error(`proxy did not withdraw the tokens: ${res.status} ${await bodyText(res)}`);
+      }
+      await res.body?.cancel();
+    },
+  };
+}
+
+/**
+ * Withdraw each token that `proxy` holds, when the Harness starts and before it admits a Turn (W2b,
+ * ADR-0086). The Turns of an earlier Harness in the pod ended with its container, and the token of
+ * such a Turn would stay live: Workspace code could spend it. A failure is logged, and the Harness
+ * starts all the same: `proxy` may be an older one, or not up yet.
+ */
+export async function withdrawLeftTokens(turns: GuestTurns, log: (line: string) => void): Promise<void> {
+  try {
+    await turns.withdrawAll();
+  } catch (err) {
+    log(
+      `jr2 harness: proxy did not withdraw the tokens of the Turns before this start: ${err instanceof Error ? err.message : String(err)} (ADR-0086)`,
+    );
+  }
+}
+
+async function bodyText(res: Response): Promise<string> {
+  const text = await res.text().catch(() => "");
+  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+}
+
+/** The `byModel` of a withdraw's answer, checked: `proxy` is jr2's, but a wrong shape must not be a
+ * NaN in a Settlement. */
+export function usageOf(body: unknown): GuestTurnUsage {
+  const byModel = (body as { byModel?: unknown } | null)?.byModel;
+  if (typeof byModel !== "object" || byModel === null || Array.isArray(byModel)) {
+    throw new Error(`proxy answered no byModel: ${JSON.stringify(body)?.slice(0, 200)}`);
+  }
+  const out: GuestTurnUsage = {};
+  for (const [id, raw] of Object.entries(byModel as Record<string, unknown>)) {
+    const u = (raw ?? {}) as Record<string, unknown>;
+    const n = (key: string): number => {
+      const v = u[key];
+      return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+    };
+    out[id] = {
+      input: n("input"),
+      output: n("output"),
+      cacheRead: n("cacheRead"),
+      cacheWrite: n("cacheWrite"),
+      requests: n("requests"),
+    };
+  }
+  return out;
+}
+
+/**
+ * A Turn's usage in the Settlement's shape: the tokens of each model summed, and the cost priced
+ * from the catalog's rates of that model (US dollars per million tokens). A model id that is not
+ * among `models` (no Turn admits one, so `proxy` cannot count one) costs 0. Undefined when `proxy`
+ * counted no request and no token: a Submission whose model never answered carries no usage. A
+ * stream that was cut after its `message_start` has tokens and no finished request, and it counts.
+ */
+export function priceGuestUsage(byModel: GuestTurnUsage, models: readonly Model<Api>[]): SubmissionUsage | undefined {
+  let requests = 0;
+  const sum: SubmissionUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  for (const [id, u] of Object.entries(byModel)) {
+    requests += u.requests;
+    sum.input += u.input;
+    sum.output += u.output;
+    sum.cacheRead += u.cacheRead;
+    sum.cacheWrite += u.cacheWrite;
+    const rate = models.find((m) => m.id === id)?.cost;
+    if (rate) {
+      sum.cost +=
+        (u.input * rate.input +
+          u.output * rate.output +
+          u.cacheRead * rate.cacheRead +
+          u.cacheWrite * rate.cacheWrite) /
+        1_000_000;
+    }
+  }
+  const tokens = sum.input + sum.output + sum.cacheRead + sum.cacheWrite;
+  return requests > 0 || tokens > 0 ? sum : undefined;
+}

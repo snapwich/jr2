@@ -31,6 +31,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
     "the Harness's own files: its output folder, where pi writes a long output before it is copied into the Sandbox",
   "children.ts":
     "the Harness's own files: its output folder, and the Instance Harness's check that a Frame's folder is there",
+  "claude-session.ts":
+    "the Harness's own files: the copy of a guest harness's session and its id, under JR2_CONVERSATIONS_DIR (ADR-0086)",
   "briefing.ts":
     "waits for step 2b: the Sandbox's Size from its cgroup's memory.max: move the data to the Harness's side",
 };

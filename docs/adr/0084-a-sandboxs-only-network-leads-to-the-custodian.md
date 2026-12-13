@@ -80,7 +80,8 @@ and that holds when Workspace code is root in the Sandbox.
   token and a model on the local network that has only an address are each reached by the Custodian, and no code in the
   Sandbox can reach them. The Custodian's own dials pass its dial guard (ADR-0059), which refuses a private address and
   an address of the cluster's pods and Services but for a target that the config names exactly. A guest harness is in
-  the Sandbox: it calls its model at `model.jr2.internal`, which the resolver answers and `proxy` serves (ADR-0059,
+  the Sandbox: it calls its model at `model.jr2.internal`, which the resolver answers and `proxy` serves only when an
+  Agent of the Instance has a guest harness (ADR-0059,
   [ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)).
 - **A Custodian has a policy too.** Its NetworkPolicy admits its own Sandbox to the ports of `proxy` and to the two
   ports where a guest agent connects, the Command pods of its Workspace to the ports of `proxy` and to the Effector's

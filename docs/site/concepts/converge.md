@@ -74,7 +74,11 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
 3. It loads each Workflow in `workflows/`. It reads the parts that each [Machine](../reference/glossary.md#machine)
    carries: its [Agents](../reference/glossary.md#agent), its [Repos](../reference/glossary.md#repo), its Sandbox Images
    and its [Effects](../reference/glossary.md#effect). It also checks each [Chart](../reference/glossary.md#chart) file.
-   It gives a warning for an [Egress list](../reference/glossary.md#egress-list) of `["*"]`, and for each `*.` entry.
+   It gives a warning for an [Egress list](../reference/glossary.md#egress-list) of `["*"]`, and for each `*.` entry. It
+   refuses a [guest harness](../reference/glossary.md#guest-harness) on an Agent with `workspace: "none"`, one with a
+   model whose provider does not use the API Anthropic Messages, and one whose models are not all on the provider of the
+   Agent's model. Then `jr2 up`, and not `jr2 check`, names each Agent with a guest harness. It also warns that while a
+   Turn of such an Agent is open, Workspace code in its Sandbox can act as that Agent.
 4. It makes the Assembly from the folder, and calculates its hash. See [The Assembly](#the-assembly).
 5. It checks the Kubernetes version of the cluster.
 6. It checks that the namespace is this Instance's. It reads the nodes, for their platforms and for the
@@ -120,9 +124,10 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
     Turn calls it. Until each check passes, `jr2 up` writes nothing else that the Instance or the operator reads. The
     pod has up to 5 minutes to start, and each model has up to 6 minutes. `jr2 up` writes each model's result as it
     comes. With `--skip-provider-preflight`, no pod checks the models, and `jr2 up` writes a warning that names each
-    model that it did not check. The same pod asks each remote MCP server that an Agent names for its tools. `jr2 up`
-    refuses an allowlisted tool that the server does not list, and a server that refuses the token. The flag skips this
-    check too.
+    model that it did not check. For an Agent with a guest harness, the pod finds the models that its `extraModels`
+    gives, with the catalog of the Harness, and checks each one. The same pod asks each remote MCP server that an Agent
+    names for its tools. `jr2 up` refuses an allowlisted tool that the server does not list, and a server that refuses
+    the token. The flag skips this check too.
 14. It applies the operator. When a Machine has a Sandbox, it then installs agent-sandbox, or uses the agent-sandbox of
     another owner, and applies `jr2-sandbox-created-once`. For a Repo with an ssh url, it asks where the deploy key
     comes from.
