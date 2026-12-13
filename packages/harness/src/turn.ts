@@ -32,7 +32,7 @@ import type {
   ToolResultMessage,
   UserMessage,
 } from "@earendil-works/pi-ai";
-import { between, ToldPicks } from "./between-steps.ts";
+import { afterCut, between, ToldPicks } from "./between-steps.ts";
 import { briefedPrompt, standingBriefing, turnPart, type StandingBriefing } from "./briefing.ts";
 import type { OutputFolder } from "./output-folder.ts";
 import { compactIfOver, compactionSettingsFor, summaryRetryPolicy } from "./compaction.ts";
@@ -271,6 +271,8 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
     /** The first pick of the newest model answer that reached `beforeToolCall` (ADR-0024). The
      * engine tells a model answer (`message_end`) before it asks about any call of it. */
     answerPick: undefined as string | undefined,
+    /** This Submission's prompt: the Frame's prompt with its Turn part. */
+    prompt: "",
   };
   /** The runaway watch (ADR-0035), per Submission — reset when each turn starts. The
    * once-per-conversation `beforeToolCall` hook reads it through this seat, like `current.definition`. */
@@ -302,6 +304,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
     turn.last = undefined;
     turn.levelSaid = false;
     turn.answerPick = undefined;
+    turn.prompt = "";
     unacked.clear();
     // This Submission's Frame and dials layer over the definition it carries (ADR-0018/0049/0057).
     // Read HERE, per Submission, so one `continue` conversation can queue turns at different
@@ -384,11 +387,44 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
               retry: summaryRetry,
               signal: runSignal,
               systemPrompt: current.systemPrompt,
+              // The summary can drop the Turn part, so it is stated again after the cut, LAST
+              // (ADR-0036, ADR-0062). Not when the newest message is still this Submission's prompt:
+              // its Turn part is then last already, and was read from the surface just now.
+              restate: async (rebuilt) => {
+                const newest = rebuilt.at(-1);
+                if (newest?.role === "user" && userText(newest) === turn.prompt) return undefined;
+                const restated = await afterCut(
+                  menuOptions,
+                  deps.instanceId,
+                  told,
+                  {
+                    workspace: current.definition.workspace,
+                    cwd: current.definition.cwd,
+                    briefings: current.briefings,
+                  },
+                  runSignal,
+                );
+                // The read can end after the Turn did (an abort, a pick's answer, a trip): then the
+                // run sends no other request, and what the read reserved is released for the next
+                // admission, as at a step boundary.
+                if (!restated || runSignal?.aborted || turn.over || watch.tripped) return undefined;
+                // The notices and Steering messages in it are in the Turn once it is returned: the
+                // cut appends it to the engine part at once (ADR-0062).
+                if (restated.heard.length > 0) void ackNotices(menuOptions, deps.instanceId, restated.heard);
+                return { role: "user", content: [{ type: "text", text: restated.text }], timestamp: Date.now() };
+              },
             });
             if (!cut) return undefined;
             printLines(out, deps.agentName, deps.instanceId, [
               renderCompaction(cut.tokensBefore, cut.tokensAfter, current.model.contextWindow),
             ]);
+            // The restated Turn part is no message that the engine emits, so the Harness prints it
+            // and records it as the step boundary's restatement is (ADR-0023).
+            if (cut.restated) {
+              printLines(out, deps.agentName, deps.instanceId, renderMessage(cut.restated));
+              const entry = historyMessage(cut.restated);
+              if (entry) deps.appendMessage(entry);
+            }
             return cut.messages;
           },
           // The runaway watch (ADR-0035) counts at `tool_start`, below. A tripped watch blocks every
@@ -602,6 +638,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
           ...(steering.length > 0 ? { steering } : {}),
         }),
       );
+      turn.prompt = prompt;
       const reserved = [...read.notices.map((n) => n.id), ...read.steering.map((m) => m.id)];
       if (reserved.length > 0) unacked.set(prompt, reserved);
       await engine.run({

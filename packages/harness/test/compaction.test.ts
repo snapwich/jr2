@@ -8,7 +8,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Api, AssistantMessage, Message, Model, Models } from "@earendil-works/pi-ai";
-import { compactIfOver, compactionSettingsFor, contextTokens, summaryRetryPolicy } from "../src/compaction.ts";
+import {
+  compactIfOver,
+  compactionSettingsFor,
+  contextTokens,
+  SUMMARY_FOCUS,
+  summaryRetryPolicy,
+} from "../src/compaction.ts";
 import { prepareCompaction, sessionChain, shouldCompact } from "../src/pi-compaction.ts";
 import { EnginePart, type TranscriptEntry } from "../src/transcript.ts";
 
@@ -125,7 +131,7 @@ const model = {
   maxTokens: 8192,
 } as Model<Api>;
 
-type Seen = { signal?: AbortSignal; maxTokens?: number };
+type Seen = { signal?: AbortSignal; maxTokens?: number; context?: { messages: Message[] } };
 
 /** A fake registry that answers each summary call with the next step of `answers`. pi asks through
  * the stream function, and reads its `result()`. */
@@ -134,8 +140,8 @@ function scripted(
 ) {
   const seen: Seen[] = [];
   const models = {
-    streamSimple: (_m: Model<Api>, _context: unknown, options: Seen) => {
-      seen.push(options);
+    streamSimple: (_m: Model<Api>, context: { messages: Message[] }, options: Seen) => {
+      seen.push({ ...options, context });
       const step = answers[seen.length - 1] ?? {};
       return {
         result: async () =>
@@ -320,4 +326,52 @@ test("a context whose messages fit and whose system prompt does not is cut: up t
   const part = new EnginePart("t", entries(), undefined, undefined);
   assert.ok(await compactIfOver({ ...seatFor(part, over.models, 0), systemPrompt: "p".repeat(400_000) }));
   assert.equal(over.seen.length, 1, "the system prompt took it over");
+});
+
+// ADR-0036: jr2's text reaches pi's summary prompt, which says it as "Additional focus".
+test("the summary request carries jr2's focus: the Turn's task, Steering, pick answers, notices, files, tests", async () => {
+  const { models, seen } = scripted([{}]);
+  await compactIfOver(seatFor(new EnginePart("t", full(), undefined, undefined), models, 0));
+  const prompt = JSON.stringify(seen[0]!.context?.messages ?? []);
+  assert.ok(prompt.includes(JSON.stringify(`Additional focus: ${SUMMARY_FOCUS}`).slice(1, -1)), prompt);
+  for (const fact of ["Steering message", "pick", "Notice", "file path", "tests", "commits"]) {
+    assert.ok(SUMMARY_FOCUS.includes(fact), fact);
+  }
+});
+
+// ADR-0036: after the cut, the seat's `restate` puts its message LAST in the rebuilt context, and in
+// the engine part, so the rest of the run and the next cut hold it.
+test("a cut states the Turn part again LAST: in the rebuilt context and in the engine part", async () => {
+  const { models } = scripted([{}]);
+  const part = new EnginePart("t", full(), undefined, undefined);
+  let given: readonly unknown[] = [];
+  const turn = {
+    role: "user" as const,
+    content: [{ type: "text" as const, text: "<jr2-turn>\nAllowed now: x.\n</jr2-turn>" }],
+    timestamp: 3,
+  };
+  const cut = await compactIfOver({
+    ...seatFor(part, models, 0),
+    restate: async (rebuilt) => {
+      given = rebuilt;
+      return turn;
+    },
+  });
+  assert.ok(cut);
+  assert.equal(
+    given[0] && (given[0] as { role: string }).role,
+    "compactionSummary",
+    "it sees the context after the cut",
+  );
+  assert.deepEqual(cut.messages.at(-1), turn);
+  assert.deepEqual(cut.restated, turn);
+  assert.deepEqual(messageOf(part.all().at(-1)!), turn, "the engine part holds it after the compaction entry");
+  assert.deepEqual(part.context().at(-1), turn);
+  // A restate that adds nothing leaves the cut as it was.
+  const none = await compactIfOver({
+    ...seatFor(new EnginePart("t", full(), undefined, undefined), scripted([{}]).models, 0),
+    restate: async () => undefined,
+  });
+  assert.ok(none && none.restated === undefined);
+  assert.equal((none.messages.at(-1) as { role: string }).role, "assistant");
 });

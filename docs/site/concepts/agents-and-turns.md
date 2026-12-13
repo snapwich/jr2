@@ -360,10 +360,13 @@ You cannot change these limits. They are a part of jr2.
 A long Turn can fill the context window of the model. Then the model cannot answer, and the Turn fails. To prevent this,
 the Harness takes a [Compaction](../reference/glossary.md#compaction) during the Turn. Before it sends the conversation
 to the model, it examines the size of the context. When the context is near its limit, the Harness replaces the earlier
-part of the conversation with a summary. The recent part stays. The Turn continues with the smaller context.
+part of the conversation with a summary. The recent part stays. Then the Harness gives the Agent its working directory
+and its Allowed picks again, as the newest message. The Turn continues with the smaller context.
 
-The summary comes from the model and the thinking level of the Turn. A Compaction changes only what the model sees. The
-history of the conversation keeps all that was said.
+The summary comes from the model and the thinking level of the Turn. jr2 tells the model that writes the summary to keep
+the task of the Turn, each Steering message, the answers to the picks, each notice, the files that changed, and the
+state of the tests and the commits. A Compaction changes only what the model sees. The history of the conversation keeps
+all that was said.
 
 You do not set when a Compaction occurs. The Harness calculates it by pi's rule, from the context window and the output
 limit of the model. A model of a catalog provider, such as `anthropic`, has a known context window. A custom provider

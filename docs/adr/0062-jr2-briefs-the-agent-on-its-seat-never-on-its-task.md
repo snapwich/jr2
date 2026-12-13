@@ -143,7 +143,9 @@ one, has a Workspace whose processes are gone, with no way to know why.
   Allowed now: …" ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)). It is
   appended, never a rewrite of the first, so the cache argument above holds for it too. It carries a pick's briefing
   when the restatement opens that pick. The same read at a step boundary returns the conversation's pending notices, and
-  the Harness appends them in the same way (below).
+  the Harness appends them in the same way (below). After a Compaction cut, the Harness states the Turn part again as
+  the newest message, with the list read then and each notice and Steering message that the read reserved, because the
+  summary can drop it ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)).
 - **The Turn part comes last, because a model obeys what it read last.** Measured on the home-lab vLLM model: with a
   prompt that argued for a pick the Turn did not allow, the Allowed picks placed ahead of the prompt were obeyed 0/10
   (thinking off) and 5/10 (thinking on); placed after it, 10/10 both. Wording made no difference. The author's task

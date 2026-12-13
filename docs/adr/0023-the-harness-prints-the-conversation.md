@@ -48,7 +48,8 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   pick's answer is one bounded text per pick, and the bullet below states what it can still carry. Every user message
   the model reads prints as a prompt — the Frame's prompt with its Turn part, a nudge, and a Turn part the Harness
   restated at a step boundary
-  ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)), which prints once as
+  ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)) or after a Compaction
+  cut ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)), which prints once as
   `[<agent>] [<iid>] [prompt] <jr2-turn>` where the model read it.
 - **A pick's answer prints after its call, as the model received it.** A Menu call's result is jr2's own text: the
   receipt, an outstanding pick's answer with the reply it carries (an Effect's output, a Gate's event and payload) and

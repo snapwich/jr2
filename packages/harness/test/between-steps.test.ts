@@ -4,8 +4,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { between, ToldPicks } from "../src/between-steps.ts";
-import { restatedTurnPart } from "../src/briefing.ts";
+import { afterCut, between, ToldPicks } from "../src/between-steps.ts";
+import { restatedTurnPart, turnPart } from "../src/briefing.ts";
 import { readMenu, readStep, type MenuOptions, type Surface } from "../src/menu.ts";
 
 const surface = (allowed: string[] | undefined, menu = ["abandon", "ask_review", "revise", "submit"]): Surface => ({
@@ -264,4 +264,71 @@ test("onTurnOver hears a receipt that ended the Turn and a pick's 404 — never 
 
 test("restatedTurnPart: an empty list reads as the receipt's 'none' — the same words the model already knows", () => {
   assert.match(restatedTurnPart([]), /Allowed now: none — the workflow's current state accepts no pick yet/);
+});
+
+// ADR-0036: after a Compaction cut, the Turn part is stated again from the surface read NOW: the
+// working directory, a pick's briefing and the Allowed picks last. It is the Turn part's own text
+// (`turnPart`), not the restatement's: nothing "changed" that the model had read.
+test("afterCut: the Turn part, from the read now, and the list said is the list heard", async () => {
+  let allowed = ["abandon", "revise", "submit"];
+  const { options, urls } = opts(() => json(200, surface(allowed)));
+  const told = new ToldPicks();
+  told.heard(["abandon", "ask_review"]);
+  const briefings = new Map([["submit", "A Chart is TOML text."]]);
+  const step = await afterCut(options, "run-1/coder", told, { workspace: "write", cwd: "/work/repo", briefings });
+  assert.deepEqual(step, {
+    text: turnPart({
+      workspace: "write",
+      cwd: "/work/repo",
+      allowed,
+      toolName: options.toolName!,
+      briefings,
+    }),
+    heard: [],
+  });
+  assert.ok(step?.text.startsWith("<jr2-turn>\nWorking directory: /work/repo\n"), step?.text);
+  assert.ok(
+    step?.text.endsWith("Allowed now: `mcp__jr2__abandon`, `mcp__jr2__revise`, `mcp__jr2__submit`.\n</jr2-turn>"),
+    step?.text,
+  );
+  assert.doesNotMatch(step?.text ?? "", /state changed/);
+  assert.deepEqual(urls, ["https://orchestrator.test:9443/agents/run-1%2Fcoder/surface"]);
+  // What it said is what the model read: the next step boundary says nothing when nothing changed.
+  assert.equal(told.differs(allowed), false);
+  assert.equal(await between(options, "run-1/coder", told), undefined, "no second statement of the same list");
+  allowed = ["abandon"];
+  assert.match((await between(options, "run-1/coder", told))?.text ?? "", /state changed/);
+});
+
+test("afterCut: a notice and a Steering message on the read are in the Turn part, and their ids come back", async () => {
+  const message = {
+    kind: "steering",
+    scope: "slot",
+    text: "Stop after the tests.",
+    author: { kind: "caller", via: "token", name: "ops" },
+    at: "2026-11-03T10:00:00.000Z",
+  };
+  const { options } = opts(() =>
+    json(200, { ...surface(["submit"]), notices: [{ id: "k-1", notice: KILL }], steering: [{ id: "s-1", message }] }),
+  );
+  const told = new ToldPicks();
+  told.heard(["submit"]);
+  const step = await afterCut(options, "i", told, { workspace: "write", cwd: "/work" });
+  assert.deepEqual(step?.heard, ["k-1", "s-1"]);
+  assert.match(step?.text ?? "", /^<jr2-turn>\nWorking directory: \/work\nNotice: [^\n]*\nSteering message from `ops`/);
+  assert.match(step?.text ?? "", /Allowed now: `mcp__jr2__submit`\.\n<\/jr2-turn>$/);
+});
+
+test("afterCut: a read that fails states the list the model last read; with none heard it states nothing", async () => {
+  const { options } = opts(() => json(503, {}));
+  const told = new ToldPicks();
+  assert.equal(await afterCut(options, "i", told, { workspace: "write", cwd: "/work" }), undefined);
+  told.heard(["submit"]);
+  const step = await afterCut(options, "i", told, { workspace: "none", cwd: "/work" });
+  assert.equal(
+    step?.text,
+    "<jr2-turn>\nAllowed now: `mcp__jr2__submit`.\n</jr2-turn>",
+    "a Menu-only Agent has no directory",
+  );
+  assert.equal(told.differs(["submit"]), false);
 });

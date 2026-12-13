@@ -2128,6 +2128,75 @@ test("a turn compacts MID-flight: the cut lands between two requests of ONE Subm
   );
 });
 
+test("after a cut, the next request states the Turn part again, LAST: the working directory and the Allowed picks read now (ADR-0036, ADR-0062)", async () => {
+  // The summary can drop the Turn part, and the model obeys what it read last (ADR-0062). So after
+  // a cut the Harness reads the surface, states the Turn part as the newest message, and records
+  // the list as read: the next step boundary does not say it again when nothing changed.
+  provider.reset([
+    bashCall("call_1", "echo 1"),
+    { ...bashCall("call_2", "echo 2"), usage: { prompt_tokens: 190_000 } },
+    bashCall("call_3", "echo 3"),
+    { toolCall: { id: "p1", name: "mcp__jr2__submit", args: '{"verdict":"x"}' } },
+  ]);
+  sandbox.reset(surfaceAllowing(MODES_MENU, CODING));
+  // Read 1 is the Submission's start, read 2 and 3 the step boundaries after answers 1 and 2. Read 4
+  // is the cut's own read: the Gate was answered between the boundary and the cut.
+  sandbox.surfaceByRead((read) => surfaceAllowing(MODES_MENU, read <= 3 ? CODING : REVIEWING));
+  sandbox.answerWith(endsTurn);
+  const iid = "conf/compact-restate";
+
+  const admission = await admit(iid, "Fix the ticket.", undefined, AGENT, compactApp);
+  assert.equal((await settled(iid, admission, AGENT, compactApp)).outcome, "aborted");
+  assert.equal(provider.calls.length, 4);
+  assert.equal(provider.summaries.length, 1);
+  // pi's summary prompt carries jr2's focus (ADR-0036).
+  assert.ok(
+    JSON.stringify(provider.summaries[0]!.messages).includes(
+      "Additional focus: This conversation is one Turn of an Agent",
+    ),
+    "the summarizer reads jr2's focus",
+  );
+
+  const third = provider.calls[2]!;
+  assert.ok(carriesSummary(third), "the request after the cut carries the summary");
+  const sent = third.messages as Array<{ role: string; tool_call_id?: string; tool_calls?: Array<{ id: string }> }>;
+  // LAST, after the newest tool result: so a tool result still follows its call.
+  assert.equal(sent.at(-1)?.role, "user");
+  assert.equal(sent.at(-2)?.role, "tool");
+  assert.equal(sent.at(-2)?.tool_call_id, "call_2");
+  const calls = new Set<string>();
+  for (const message of sent) {
+    for (const call of message.tool_calls ?? []) calls.add(call.id);
+    if (message.role === "tool")
+      assert.ok(calls.has(message.tool_call_id!), `a tool result follows its call: ${message.tool_call_id}`);
+  }
+  // The Turn part's own text, with the list read NOW — not "changed": the model had not read it.
+  assert.equal(
+    lastUserText(third),
+    `<jr2-turn>\nWorking directory: ${frameCwd[AGENT]}\n` +
+      "Allowed now: `mcp__jr2__abandon`, `mcp__jr2__revise`, `mcp__jr2__submit`.\n</jr2-turn>",
+  );
+  assert.equal(pushesIn(third), 0);
+  // What it stated is what the model read: the boundary after answer 3 reads the same list and says
+  // nothing, so request 4 is request 3 and answer 3 with its tool result.
+  const fourth = provider.calls[3]!;
+  assert.equal(pushesIn(fourth), 0, "no restatement of a list that the cut already stated");
+  assert.equal((fourth.messages as Array<{ role: string }>).at(-1)?.role, "tool");
+  assert.equal(
+    sentText(fourth).split("Allowed now:").length,
+    sentText(third).split("Allowed now:").length,
+    "no other statement of the Allowed picks",
+  );
+  // Printed as a prompt after the Compaction line, and in the history, as a restatement is (ADR-0023).
+  const log = printed.get(iid) ?? "";
+  assert.ok(log.includes(`[compacted]`) && log.indexOf("[compacted]") < log.lastIndexOf(`[prompt] <jr2-turn>`), log);
+  assert.ok(
+    (await history(iid, compactApp)).messages.some(
+      (m) => m.text.includes("Working directory:") && !m.text.includes("Fix the ticket."),
+    ),
+  );
+});
+
 test("a fresh Submission compacts BEFORE it asks: the nudge ladder's rescue (ADR-0016/0036)", async () => {
   // ADR-0016's no-signal ladder continues the SAME conversation, so at a full window every nudge
   // was structurally futile — the regression that took run `588b0f5e` to a humanReview park. The
@@ -2159,6 +2228,16 @@ test("a fresh Submission compacts BEFORE it asks: the nudge ladder's rescue (ADR
     "the cut happened between the two Submissions, not during the first",
   );
   assert.ok(carriesSummary(provider.calls[3]), "the nudge's FIRST request already carries the cut");
+  // Its prompt is still the newest message, with its Turn part last: nothing is stated again.
+  assert.ok(
+    lastUserText(provider.calls[3]).startsWith("Now summarize.\n\n<jr2-turn>\n"),
+    lastUserText(provider.calls[3]),
+  );
+  assert.equal(
+    sentText(provider.calls[3]).split("Allowed now:").length,
+    2,
+    "its own list, once: the cut summarized the first",
+  );
 
   // The summarizer is THIS Turn's model and THIS Turn's thinking level (ADR-0036) — mechanism
   // inherits from the Dials, so a separate compaction model never needs its own provider entry,
@@ -2196,8 +2275,11 @@ test("a SECOND cut in one Submission keeps the first cut's retained tail (ADR-00
   const admission = await admit(iid, "Find the flag.", undefined, AGENT, compactApp);
   assert.equal((await settled(iid, admission, AGENT, compactApp)).outcome, "aborted");
 
-  assert.equal(provider.summaries.length, 2, "two cuts, in ONE Submission");
-  assert.equal(provider.calls.length, 8, "neither summarizer call is a scripted request");
+  // Two cuts: the second is a split turn in pi's sense, because the Turn part that the first cut
+  // stated again is a user message, which starts a turn. pi summarizes the history before it and
+  // the turn's prefix in two requests (ADR-0036).
+  assert.equal(provider.summaries.length, 3, "two cuts, in ONE Submission: one request, then two");
+  assert.equal(provider.calls.length, 8, "no summarizer call is a scripted request");
   // Nothing was deleted. A mark is either in a summarizer's input (it was summarized) or in the
   // last request (it is still verbatim in the context) — a mark in NEITHER is work the model can
   // no longer see and no summary describes.
@@ -2207,7 +2289,7 @@ test("a SECOND cut in one Submission keeps the first cut's retained tail (ADR-00
   }
   // …and the second cut is a real one, not a re-summary of the first cut's summary alone.
   assert.ok(
-    JSON.stringify(provider.summaries[1]!.messages).includes("MARKCCC"),
+    JSON.stringify(provider.summaries.slice(1).map((summary) => summary.messages)).includes("MARKCCC"),
     "the second cut summarized the work the FIRST cut had retained",
   );
   const compacted = (printed.get(iid) ?? "").split("\n").filter((line) => line.includes("[compacted]"));
