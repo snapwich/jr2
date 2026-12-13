@@ -152,26 +152,27 @@ prevented it writing. An un-ended turn is a concurrent writer in a Workspace tha
   take the pick, and one the Agent's state handles would exit the child state and stop the work running there, so the
   refusal is jr2's. The Orchestrator decides it from the Machine (Rest) and the run's saved holds, so it holds after a
   restart, and answers `409 { refused: "outstanding", outstanding?, allowed: [] }`. The Allowed picks are empty while
-  the Agent's state is not at Rest (ADR-0029): the Rest rule and the payload-blind selection give one list. The engine
-  runs a model answer's calls one at a time, in the model's order
-  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)). Only the FIRST pick of a model
-  answer runs. A later pick of the same model answer does not run, whatever its name. The model reads "This pick did not
-  run: you sent it before you read the answer to `<first pick>`." The model wrote that pick before it read the first
-  pick's answer, so it is stale by construction. The first pick is the first pick of the model answer that the engine
-  asks `beforeToolCall` about. The engine reports each model answer before it asks about its calls, and it asks them in
-  the model's order (ADR-0027). It asks only about a call of a tool the run has, with valid arguments, so a call of an
-  unknown tool, or with invalid arguments, is never the first pick. So the Harness keeps no claim and has no race. The
-  blocked pick is still a step for the Runaway watch
+  the Agent's state is not at Rest (ADR-0029): the Rest rule and the payload-blind selection give one list. A pick runs
+  alone, after every call before it in its model answer ends, and no later call starts until it ends
+  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)'s order rule). Only the FIRST pick of
+  a model answer runs. A later pick of the same model answer does not run, whatever its name. The model reads "This pick
+  did not run: you sent it before you read the answer to `<first pick>`." The model wrote that pick before it read the
+  first pick's answer, so it is stale by construction. The first pick is the first pick of the model answer that the
+  engine asks `beforeToolCall` about. The engine reports each model answer before it asks about its calls, and it asks
+  them in the model's order (ADR-0027). It asks only about a call of a tool the run has, with valid arguments, so a call
+  of an unknown tool, or with invalid arguments, is never the first pick. So the Harness keeps no claim and has no race.
+  The blocked pick is still a step for the Runaway watch
   ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)). A call after a pick whose answer ended the
-  Turn (`turnComplete`, or a 404) does not run either, a Working-tool call or a pick. The Harness blocks it, and the
-  model reads "This call did not run: a pick before it in your answer ended your turn." Under `continue: true`, the next
-  state registers the same address, so such a pick would reach the NEXT Turn. The run then ends at the step boundary
-  (`endsRun`). The Harness sends no further model request for a Turn that is over, whether or not the Orchestrator's
-  abort has landed. So the model reads that text, and the Turn-ending receipt, only in the NEXT Turn of a continued
-  conversation. They give no order to stop, because that order is false in a later Turn. The Harness does not settle
-  that Submission: it waits for the sweep (above). An `ended` Settlement carries no error object and no message. Nothing
-  went wrong, and the outcome itself names the cause. An `aborted` one that the sweep settles has no message. One whose
-  wait for the sweep ran out says so ("… no sweep came from the Orchestrator …").
+  Turn (`turnComplete`, or a 404) does not run either. A later pick of that model answer is already blocked as the
+  second pick. A Working-tool call or an MCP tool call comes to run after the pick ends; the Harness blocks it then, and
+  the model reads "This call did not run: a pick before it in your answer ended your turn." Under `continue: true`, the
+  next state registers the same address, so a call that ran would act for, or reach, the NEXT Turn. The run then ends at
+  the step boundary (`endsRun`). The Harness sends no further model request for a Turn that is over, whether or not the
+  Orchestrator's abort has landed. So the model reads that text, and the Turn-ending receipt, only in the NEXT Turn of a
+  continued conversation. They give no order to stop, because that order is false in a later Turn. The Harness does not
+  settle that Submission: it waits for the sweep (above). An `ended` Settlement carries no error object and no message.
+  Nothing went wrong, and the outcome itself names the cause. An `aborted` one that the sweep settles has no message.
+  One whose wait for the sweep ran out says so ("… no sweep came from the Orchestrator …").
 - **The answer, in order:** the work settles, the Machine's route runs (guards, assign), then the Agent is answered with
   the Allowed picks read AFTER the route. The answer is the last reply since the pick from below the Agent's state — a
   Gate's event and payload, another Agent's pick, a child's output — and the Harness writes the words. With an `answer`
@@ -350,8 +351,9 @@ matter:
 - **A Harness claim beside the Orchestrator's refusal.** The first pick of a model answer held it. The Harness refused
   every other pick of that model answer while the first was out. It was needed while pi started the calls of one model
   answer at the same time. Two sockets did not keep the model's order (measured: `finish` arrived first in 1 of 50).
-  Rejected: it is state that a race decides. Since the engine runs the calls one at a time (ADR-0027), the Harness finds
-  the first pick from the model answer instead.
+  Rejected: it is state that a race decides. Now a pick runs alone (ADR-0027's order rule), and the engine asks
+  `beforeToolCall` about each call in the model's order before any call runs, so the Harness finds the first pick from
+  the model answer instead.
 - **Deliver a second pick of one model answer after the first is answered, and let the Orchestrator judge it** by the
   Allowed picks after the first pick's route. Rejected: the model wrote the second pick before it read the first pick's
   answer, so the pick is stale by construction. An Allowed pick can still be the wrong one, for example `finish` after a

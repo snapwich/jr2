@@ -44,23 +44,43 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   (`message_end`, `step_boundary`, `tool_start`, `tool_end`), and it can `steer` and `abort` the run. It counts the
   Runaway watch's steps at `tool_start` (ADR-0035): the engine sends `tool_start` for every call of a model answer, in
   order, before it checks the tool or the arguments, and the event carries the call's name and arguments. A listener can
-  abort the run there. Inside the run, the Turn decides through four hooks:
+  abort the run there. `tool_end` carries the call's result. The calls of one model answer can end in another order than
+  the model's, and the Turn writes their results to the engine part in the model's order: a result waits until each call
+  before it has its result. Inside the run, the Turn decides through five hooks:
   - `convertToLlm`: the messages that the provider gets.
   - `beforeRequest`: Compaction (ADR-0036).
-  - `beforeToolCall`: the blocks of ADR-0024 (a second pick of one model answer, and a call after a pick that ended the
-    Turn), and the block of a tripped runaway watch (ADR-0035). A block can also abort the run.
+  - `beforeToolCall`: in the model's order, before any call of the model answer runs. The block of a second pick of one
+    model answer (ADR-0024), and the block of a tripped runaway watch (ADR-0035). A block can also abort the run.
+  - `beforeToolRun`: when a call's turn to run comes. The block of a call after a pick that ended the Turn (ADR-0024),
+    and the jr2 answer of a call that an abort found waiting.
   - `endsRun`: the end of the run at the step boundary, after a trip or when the Turn is over.
 
-  The engine runs the tool calls of one model answer one at a time, in the order the model wrote them. A call's
-  `beforeToolCall` comes after the result of the call before it is complete. This rule is part of the seam, not a choice
-  of pi's. pi's own default is `parallel`, which starts each call before the call ahead of it ends. So the pi adapter
-  sets `toolExecution: "sequential"`. The reason is a measurement on the real Anthropic API (Haiku 5.5, 2026-10-22), in
-  the `@model` claim `continue-after-signed-push`
+  **The order rule.** The engine runs the tool calls of one model answer in a fair line, in the order the model wrote
+  them (`tool-barrier.ts`). A tool is shared or exclusive. The shared tools are the Working tools that change nothing:
+  `read`, `grep` and `find`. Every other tool is exclusive: `write`, `edit`, `bash`, each MCP tool and each Menu pick. A
+  tool is exclusive unless it says that it is shared (`EngineTool.shared`).
+  - A shared call starts when no earlier exclusive call is in the line or running. At most 8 shared calls run at the
+    same time.
+  - An exclusive call starts when every earlier call has ended. No later call starts until it ends.
+  - The line is first in, first out. A later call never starts before an earlier call. So a read that the model wrote
+    after a `write` waits for the `write`, also when a slot for a read is free.
+  - A call's place goes when the call ends, also when it throws. An abort ends the wait of each call in the line: the
+    call does not run.
+
+  The rule is part of the seam, not a choice of pi's. The classification is on the seam's tool shape, and each adapter
+  must keep the rule. The pi adapter sets pi's `toolExecution: "parallel"` and keeps the line itself: pi prepares every
+  call of a model answer in the model's order (`tool_start`, then `beforeToolCall`), and only then starts each prepared
+  call. Each call waits for its turn in the line inside its execution. Then it asks `beforeToolRun`, runs, and tells its
+  `tool_end` before its place goes. pi gives the results (`message_end`) in the model's order after the last call ends.
+
+  The reason for the order is a measurement on the real Anthropic API (Haiku 5.5, 2026-10-22), in the `@model` claim
+  `continue-after-signed-push`
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). The model sent
-  `bash` with `git add … && git commit …` and the pick `publish` in one model answer. In 3 of 10 trials, `publish`
-  pushed before the commit existed. A `write` and a `bash` test run in one model answer had the same race. The rule is
-  for all tools: the Working tools, the MCP tools and the Menu. The cost is that independent reads of one model answer
-  do not run at the same time. Four facts follow:
+  `bash` with `git add … && git commit …` and the pick `publish` in one model answer. On pi's `parallel` alone, in 3 of
+  10 trials, `publish` pushed before the commit existed. A `write` and a `bash` test run in one model answer had the
+  same race. The rule keeps both orders, because `bash`, `publish` and `write` are exclusive. The reason for the shared
+  calls is speed: a model often reads several files, or searches several times, in one model answer, and those calls
+  change nothing that a later call reads. Five facts follow:
   - Only the first pick of a model answer runs
     ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)). The model wrote a later one before it
     read the first one's answer. The seam states two more facts, so that the Turn can find the first pick by itself. The
@@ -69,14 +89,21 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
     `beforeToolCall` in that model answer. A call of an unknown tool, or with invalid arguments, gets the engine's own
     error, and it is never the first pick. A list of the model answer's calls would name such a call, and it would need
     an id that some providers do not send.
-  - A call after a pick whose answer ended the Turn does not run: `beforeToolCall` blocks it. `endsRun` then ends the
-    run at the step boundary, so no model request follows. The Submission does not settle then: it waits for the
-    Orchestrator's sweep, which says how the Turn ended (ADR-0024), at most 10 s.
-  - After an abort or a Runaway's trip ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)), the
-    calls before it have run. The engine runs no later call of that model answer and gives it no result. When the run
-    ends, the Turn writes jr2's answer for each such call in the engine part: "This call did not run: your turn ended
-    before it started." Without it, pi-ai answers "No result provided", which does not say whether the call ran.
-    [ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md) gives the restart's case.
+  - A call after a pick whose answer ended the Turn does not run. A pick is exclusive, so the call comes to run after
+    the pick's end, and `beforeToolRun` blocks it. `endsRun` then ends the run at the step boundary, so no model request
+    follows. The Submission does not settle then: it waits for the Orchestrator's sweep, which says how the Turn ended
+    (ADR-0024), at most 10 s.
+  - A Runaway's trip ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)) comes at a call's
+    `tool_start`, before any call of its model answer runs. So no call of that model answer runs: the tripping call and
+    each call before it that `beforeToolCall` let through read `Operation aborted`, and a call that it blocked reads the
+    block's text. The engine takes up no later call, and gives it no result.
+  - After an abort, no call of that model answer starts. A call that the abort found in the line reads jr2's answer:
+    "This call did not run: your turn ended before it started." The engine takes up no call after an abort that came at
+    a `tool_start`, and gives it no result. When the run ends, the Turn writes the same answer for each such call in the
+    engine part. Without it, pi-ai answers "No result provided", which does not say whether the call ran.
+    [ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md) gives the restart's case: a pick runs alone, after
+    each call before it ended, so the result of each call before it is in the engine part, and a pick was out only when
+    it is the first call with no result.
   - Each "did not run" result is an error result: a blocked call, and a call that the run never started. The call did
     not do its work, and the model may make it again. A cut or unsent pick's answer (ADR-0031) is not an error, and
     neither is the answer of a pick that the Harness may have delivered (ADR-0002), because an error reads as a failed
@@ -258,10 +285,13 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   shape, and the mechanics tier for no identified semantic gain. The wire was never the problem; the runtime behind it
   was.
 - **Fresh on pi, wire kept** — chosen.
+- **Run every call of a model answer one at a time, in the model's order** (pi's `toolExecution: "sequential"`).
+  Rejected. It kept both measured orders. But independent reads of one model answer waited in turn: a model that read
+  five files and searched three times in one model answer waited for eight calls, one after the other.
 - **Run in order only a model answer that holds a Menu pick** (pi's per-tool `executionMode: "sequential"` on each Menu
   tool), and the other model answers in parallel. Rejected. It is narrower, and independent reads keep their speed. But
   it leaves the race between Working tools: a `write` and the `bash` test run that reads its file. Also, the seam would
-  have no rule of its own: the order would be a fact of which tools a model answer holds.
+  have no rule of its own: the order would be pi's switch on each tool, and another engine would not keep it.
 - **Keep jr2's port of pi 0.82.1's Working tools** (their code and texts in jr2, held to pi 0.82.1 by a replay test).
   Rejected: it is a second copy of code that upstream maintains and fixes, and it ages from the day it is ported. Its
   only gain, that a bump cannot move a tool's text, the declaration capture gives as a loud failure instead.

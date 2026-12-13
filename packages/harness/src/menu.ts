@@ -28,8 +28,8 @@
 //   POST /agents/<iid>/notices   → `{ heard }`: the notices a read reserved, appended to the Turn
 //                                  (ADR-0062); a reservation not heard is released at the Turn's end
 //
-// One pick at a time per Turn: the engine runs the calls of one model answer one at a time, in the
-// model's order (ADR-0027), and the Turn sends only the first pick of a model answer — the model
+// One pick at a time per Turn: a pick runs alone, after every call before it in its model answer
+// ends (the order rule, ADR-0027), and the Turn sends only the first pick of a model answer — the model
 // wrote any other before it read the first one's answer (`stalePickResult`, `turn.ts`). While a pick
 // is outstanding, the Orchestrator refuses every other from the Machine (ADR-0024).
 //
@@ -417,9 +417,8 @@ export function unreadAnswerResult(tool: string, detail?: string): string {
 
 /**
  * What a call answers in the history, forever after, when its Turn ended before the call started
- * (ADR-0027): the engine runs a model answer's calls in order, and an abort, a Runaway's trip or a
- * restart that cut a call ahead of this one ended the run first. Nothing ran — for a pick, it did
- * not reach the workflow. Any tool: pi-ai would answer a Working-tool call "No result provided", an
+ * (ADR-0027): an abort, a Runaway's trip or a restart ended the run while this call waited for its
+ * turn to run. Nothing ran — for a pick, it did not reach the workflow. Any tool: pi-ai would answer a Working-tool call "No result provided", an
  * error that does not say whether it ran, and a pick `cutPickResult`, which says it reached the
  * workflow.
  */
@@ -438,11 +437,12 @@ export function stalePickResult(first: string): string {
 
 /**
  * What a call answers when a pick ahead of it in the same model answer ended the Turn (ADR-0024): a
- * receipt's `turnComplete`, or a 404. The engine runs the calls in order (ADR-0027), so this call
- * comes after the Turn is over, and the Harness does not run it: a later pick would reach the NEXT Turn
- * of a continued address, and a Working-tool call would act for a Turn that nobody waits on. The
- * run ends at that step boundary, so only the NEXT Turn of a continued conversation reads this: it
- * says what happened, and gives no order that would be false there.
+ * receipt's `turnComplete`, or a 404. A pick runs alone, and every later call waits for its end (the
+ * order rule, ADR-0027), so this call comes to run after the Turn is over, and the Harness does not
+ * run it: a later pick would reach the NEXT Turn of a continued address, and a Working-tool call
+ * would act for a Turn that nobody waits on. The run ends at that step boundary, so only the NEXT
+ * Turn of a continued conversation reads this: it says what happened, and gives no order that would
+ * be false there.
  */
 export function turnOverResult(): string {
   return "This call did not run: a pick before it in your answer ended your turn.";

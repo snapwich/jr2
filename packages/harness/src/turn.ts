@@ -159,6 +159,8 @@ const IDENTICAL_CALL_LIMIT = 4;
 type Assembled = {
   engine: Engine;
   part: EnginePart;
+  /** The engine part's writer of tool results, in the model's order (`resultsInModelOrder`). */
+  results: ResultsInOrder;
   current: {
     definition: ResolvedDefinition;
     /** This Submission's resolved model and level — the summarizer inherits both (ADR-0036), and
@@ -171,6 +173,59 @@ type Assembled = {
     systemPrompt: string;
   };
 };
+
+/** The engine part's writer of one model answer's tool results (`resultsInModelOrder`). */
+type ResultsInOrder = {
+  /** A model answer ended: its calls, in the model's order, are the order of the results. */
+  answer(message: AssistantMessage): void;
+  /** A call's result (`tool_end`). */
+  ended(result: ToolResultMessage): void;
+  /** Write each held result, in the model's order, and forget the model answer. */
+  flush(): void;
+};
+
+/**
+ * Writes each tool result of a model answer to the engine part in the order the model wrote the
+ * calls, as the model reads them in the next request. The engine tells a call's `tool_end` when the
+ * call ends (the order rule, `engine.ts`), and calls end in another order: a fast read before a slow
+ * read written ahead of it, a blocked call before the calls ahead of it run. So a result is held
+ * until each call before it has its result, and then written with them. When a call ends, each call
+ * that it waits for has ended, so an exclusive call's result (a pick's) is in the engine part before
+ * a later call starts (ADR-0031). At the step boundary, and when the run ends, each held result is
+ * written: a call that the engine never took up (an abort) gets no result.
+ */
+export function resultsInModelOrder(append: (result: ToolResultMessage) => void): ResultsInOrder {
+  /** The calls of the model answer, in the model's order, and the result of each, when it came. */
+  let calls: { id: string; result?: ToolResultMessage }[] = [];
+  /** The calls written, from the head of `calls`. */
+  let written = 0;
+  const flushPrefix = (): void => {
+    while (written < calls.length && calls[written]!.result) append(calls[written++]!.result!);
+  };
+  const flush = (): void => {
+    for (const call of calls.slice(written)) if (call.result) append(call.result);
+    calls = [];
+    written = 0;
+  };
+  return {
+    answer(message) {
+      flush();
+      calls = message.content.flatMap((block) => (block.type === "toolCall" ? [{ id: block.id }] : []));
+    },
+    ended(result) {
+      // Two calls with one id: the first that has no result yet.
+      const call = calls.find((c, at) => at >= written && c.id === result.toolCallId && !c.result);
+      if (!call) {
+        // A result of no call of the model answer: nothing to order it by.
+        append(result);
+        return;
+      }
+      call.result = result;
+      flushPrefix();
+    },
+    flush,
+  };
+}
 
 /** True for the message the engine makes when a run fails before a provider answered
  * (`engine.ts`): ended `error` or `aborted`, with nothing spent. */
@@ -432,8 +487,9 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
           // has not.
           //
           // A pick's answer that ended the Turn (`turn.over`) blocks every later call of the
-          // Submission: the engine runs a model answer's calls in order, so a call after that pick
-          // comes after the Turn is over (`turnOverResult`).
+          // Submission (`turnOverResult`). The engine asks this hook about every call of a model
+          // answer before any of them runs, so a call after the pick in the same model answer is
+          // blocked when its turn to run comes (`beforeToolRun`, below).
           //
           // A second pick of one model answer is blocked (ADR-0024): the model wrote it before it
           // read the first pick's answer, so it is stale by construction (`stalePickResult`). The
@@ -450,6 +506,20 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
             turn.answerPick = name;
             return undefined;
           },
+          // When a call's turn to run comes (the order rule, `engine.ts`): every call before it that it
+          // waits for has ended. A pick before it that ended the Turn blocks it here, so it does
+          // nothing (ADR-0024); so does a trip (ADR-0035), as a guard: a trip comes while the engine
+          // takes up the calls, and its abort lets no call of the model answer run. A call whose wait an abort ended does not
+          // run, and reads jr2's answer to a call that never started (`unrunResult`). A call that
+          // runs is part of the Turn's pending work (`work`) until its end.
+          beforeToolRun: ({ toolCallId }, runSignal) => {
+            if (turn.over) return { block: turnOverResult() };
+            if (watch.tripped) return { block: watch.tripped, abortRun: true };
+            if (runSignal.aborted) return { block: unrunResult() };
+            work.running.add(toolCallId);
+            work.report();
+            return undefined;
+          },
           // A tripped watch ends the run at the step boundary: no steer, no other request. So does a
           // Turn that a pick's answer ended (`turn.over`, ADR-0024): no model request is sent for a
           // Turn that is over, whether or not the Orchestrator's abort has landed.
@@ -462,10 +532,24 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
       //
       // First the engine part: a completed message is on disk before anything else sees it. A
       // system message never reaches it (the engine leads each run's context with its own).
+      // The tool results go there in the model's order (`resultsInModelOrder`). The engine tells a
+      // call's `tool_end` before any call that waits for it starts (the order rule, `engine.ts`), so
+      // a pick's result is there before a later call starts: after a restart, a pick with no result
+      // in the part was out, or never started (ADR-0031, `settleCutPicks`).
+      const results = resultsInModelOrder((result) => part.appendMessage(result));
       engine.subscribe((event) => {
+        if (event.type === "tool_end") {
+          results.ended(event.result);
+          return;
+        }
+        if (event.type === "step_boundary") {
+          results.flush();
+          return;
+        }
         if (event.type !== "message_end") return;
         const role = event.message.role;
-        if (role === "user" || role === "assistant" || role === "toolResult") part.appendMessage(event.message);
+        if (role === "user" || role === "assistant") part.appendMessage(event.message);
+        if (role === "assistant") results.answer(event.message);
       });
       // A notice is heard once its text is in the Turn (ADR-0062): the acknowledgment follows the
       // user message that carries it, and never holds the run.
@@ -530,16 +614,19 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
         if (step.heard.length > 0) unacked.set(step.text, step.heard);
         engine.steer(step.text);
       });
-      // The runaway watch (ADR-0035): a step is every tool call that starts while the Turn is live —
-      // a call of an unknown tool or with invalid arguments too, which the engine answers with its
-      // own error and asks `beforeToolCall` nothing about, and a pick blocked as the second of its
-      // model answer. A call after a pick ended the Turn is no step: the Turn it would count for is
-      // over, so a trip cannot make an ended Turn a Runaway. K consecutive identical calls is the
-      // early exit, the step budget the unconditional backstop. Identity is the name and the JSON of
-      // the arguments as the model wrote them, so byte-identical provider frames compare equal.
-      // Tripping aborts the run here: the tripping call does not run (it reads `Operation aborted`,
-      // or the engine's own error for an unknown tool or invalid arguments), the calls before it
-      // have run, and the engine runs no call after it (`engine.ts`).
+      // The runaway watch (ADR-0035): a step is every tool call that the engine takes up
+      // (`tool_start`) while the Turn is live — a call of an unknown tool or with invalid arguments
+      // too, which the engine answers with its own error and asks `beforeToolCall` nothing about, and
+      // a pick blocked as the second of its model answer. The engine takes up every call of a model
+      // answer, in the model's order, before any of them runs (`engine.ts`), so a trip comes before
+      // any call of its model answer ran: no pick of it can have ended the Turn, and a trip cannot
+      // make an ended Turn a Runaway. A call taken up after the Turn is over is no step. K
+      // consecutive identical calls is the early exit, the step budget the unconditional backstop.
+      // Identity is the name and the JSON of the arguments as the model wrote them, so
+      // byte-identical provider frames compare equal. Tripping aborts the run here: no call of the
+      // model answer runs. The tripping call and each call before it read `Operation aborted` (or the
+      // engine's own error for an unknown tool or invalid arguments), and the engine takes up no call
+      // after it (`engine.ts`).
       engine.subscribe((event) => {
         if (event.type !== "tool_start" || turn.over || watch.tripped) return;
         watch.steps += 1;
@@ -553,11 +640,11 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
         }
         if (watch.tripped) engine.abort();
       });
-      // What is executing (`work`): every tool call between its start and its end.
+      // What is executing (`work`): every tool call between its run (`beforeToolRun`) and its end.
+      // A call that waits for its turn in the line is not executing.
       engine.subscribe((event) => {
-        if (event.type === "tool_start") work.running.add(event.toolCallId);
-        else if (event.type === "tool_end") work.running.delete(event.toolCallId);
-        else return;
+        if (event.type !== "tool_end") return;
+        work.running.delete(event.toolCallId);
         work.report();
       });
       engine.subscribe((event) => {
@@ -572,7 +659,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
         const entry = historyMessage(event.message);
         if (entry) deps.appendMessage(entry);
       });
-      assembled = { engine, part, current };
+      assembled = { engine, part, results, current };
     } else {
       assembled.current.definition = definition;
       assembled.current.model = model;
@@ -581,7 +668,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
       assembled.current.systemPrompt = systemPrompt;
     }
 
-    const { engine, part, current } = assembled;
+    const { engine, part, results, current } = assembled;
     // The Turn part below states this list: it is the first the model reads this Submission.
     told.heard(read.allowed);
     // The whole Menu, never the Allowed picks: the tools lead the provider's prefix cache, so they
@@ -649,6 +736,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
         context,
         prompt,
       });
+      results.flush();
       // The calls the run never started (ADR-0027): an abort or a trip ended it between two calls of
       // its last model answer, and the engine runs no later call and gives it no result. Each gets
       // jr2's answer in the engine part here, which prints once, so a later request carries the truth
@@ -678,6 +766,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
         throw new Error(providerLimit(last) ?? last.errorMessage ?? "provider failure");
       }
     } finally {
+      results.flush();
       signal.removeEventListener("abort", onAbort);
       // At the Turn's end, before the Submission settles: the last entries start on their way. The
       // Turn does not wait for them (ADR-0023).
@@ -736,11 +825,13 @@ function settleAbandonedMessage(message: EngineMessage): EngineMessage {
  * and invites a second one. Two cuts leave one, and the text tells them apart by whether the call
  * was delivered, read BEFORE the re-tag:
  *
- *   - The model finished the message, so the engine ran its calls in order, and a restart of this
- *     Harness cut the Turn while the call was out: the pick reached the workflow, which does not run
- *     it twice, and its answer comes in the next message (the re-admission's notice, ADR-0024) —
- *     `cutPickResult`. Only the first call with no result can have been out; every call after it,
- *     a Working-tool call too, never started — `unrunResult`.
+ *   - The model finished the message, so the engine ran its calls by the order rule, and a restart of
+ *     this Harness cut the Turn while the call was out: the pick reached the workflow, which does not
+ *     run it twice, and its answer comes in the next message (the re-admission's notice, ADR-0024) —
+ *     `cutPickResult`. A pick runs alone, after each call before it has ended and its result is in
+ *     the engine part (`engine.ts`), so a pick was out only when it is the first call with no
+ *     result. Every call after that one never started, or is a shared call (`read`, `grep`, `find`)
+ *     that changes nothing and gave no result — `unrunResult`.
  *   - The message is aborted: an abort cut the Turn while the model was still writing it, and the
  *     engine runs no call of such a message. The pick did not reach the workflow, nothing ran, and
  *     the model may make it again — `unsentPickResult`.
@@ -784,8 +875,9 @@ function settled(messages: EngineMessage[]): { messages: EngineMessage[]; added:
   let open: ToolCall[] = [];
   let delivered = true;
   const close = (): void => {
-    // The engine runs a finished message's calls in order (`engine.ts`), so a restart can cut one of
-    // them while it is out: the first with no result. Every call after that one never started.
+    // A pick runs alone, after the result of each call before it is in the engine part (`engine.ts`),
+    // so a pick that a restart cut while it was out is the first call with no result. Every call
+    // after that one never started, or is a shared call that changes nothing.
     let cut = false;
     for (const call of open) {
       if (answered.has(call.id)) continue;

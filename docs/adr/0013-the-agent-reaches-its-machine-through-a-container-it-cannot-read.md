@@ -44,11 +44,11 @@ is needed either (ADR-0006).
 
 - **The Harness presents the Menu to its model itself.** No MCP server serves the Menu, and no MCP client reads it.
   `menu.ts` turns each accepted event into a Menu item, with the event's JSON Schema as its parameters, and turns a pick
-  into one `POST …/events`, and, for an outstanding pick, the polls of its delivery, inside the same tool call. The
-  engine runs one model answer's calls in the model's order
-  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), and only the first pick of a model
-  answer runs. It imports nothing from pi: `menu-tools.ts` gives each item to pi as a tool. A guest harness gets the
-  same items from the Harness over its own stream
+  into one `POST …/events`, and, for an outstanding pick, the polls of its delivery, inside the same tool call. A pick
+  runs alone, after every call before it in its model answer ends
+  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)'s order rule), and only the first pick
+  of a model answer runs. It imports nothing from pi: `menu-tools.ts` gives each item to pi as a tool. A guest harness
+  gets the same items from the Harness over its own stream
   ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)): a
   second presenter over the same `menu.ts`, not a second Menu. The receipt comes back as prose
   ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)). A 404 on the surface is a Turn that is

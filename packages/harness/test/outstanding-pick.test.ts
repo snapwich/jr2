@@ -484,8 +484,8 @@ test("a Menu call a restart cut gets jr2's result in the history; a Working-tool
     (settleCutPicks(messages) as Array<{ role: string; toolCallId?: string; content?: Array<{ text: string }> }>)
       .filter((m) => m.role === "toolResult")
       .map((m) => [m.toolCallId, m.content![0]!.text]);
-  // The engine runs the calls in order: the first with no result is the one a restart cut while it
-  // was out, and the ones after it never started.
+  // A pick is exclusive (the order rule, ADR-0027): no later call starts before it ends, so the first
+  // with no result is the one a restart cut while it was out, and the ones after it never started.
   const pickFirst = finished(["m1", "mcp__jr2__run_tests"], ["b1", "bash"], ["m2", "mcp__jr2__finish"]);
   assert.deepEqual(answers(pickFirst), [
     ["m1", cutPickResult("mcp__jr2__run_tests")],
