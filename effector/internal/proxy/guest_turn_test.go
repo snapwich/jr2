@@ -1182,3 +1182,52 @@ func TestGuestUsageSumDoesNotWrap(t *testing.T) {
 		t.Fatalf("output %d, want %d", got, int64(math.MaxInt64))
 	}
 }
+
+// After SIGTERM `proxy` serves on while a token is live: the Turn's model calls and its withdraw,
+// so the Settlement has the usage that `proxy` counted (ADR-0086). It registers no token then.
+func TestGuestDrainOnStop(t *testing.T) {
+	g := newGuestRig(t, true, nil)
+	tok := g.mustRegister("t1")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() { done <- g.srv.DrainGuestTurns(ctx) }()
+	select {
+	case <-done:
+		t.Fatal("the drain ended while a token is live")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if code := g.register("t2", newToken(t), "model-anthropic", "jr2-held-ANTHROPIC_API_KEY", "m-main"); code != 503 {
+		t.Fatalf("a registration in the drain: %d, want 503", code)
+	}
+	if code, _ := g.do("POST", guestMessages, key(tok), msgBody); code != 200 {
+		t.Fatalf("a call of the live token in the drain: %d", code)
+	}
+	if code, by := g.withdraw("t1"); code != 200 || by["m-main"].Requests != 1 {
+		t.Fatalf("the withdraw in the drain: %d %v", code, by)
+	}
+	select {
+	case none := <-done:
+		if !none {
+			t.Fatal("the drain says a token is live")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the drain did not end after the withdraw")
+	}
+	// With no live token it ends at once.
+	if !g.srv.DrainGuestTurns(ctx) {
+		t.Fatal("a second drain")
+	}
+}
+
+// The drain ends at its bound with a token that is never withdrawn, and logs how many are live.
+func TestGuestDrainEndsAtItsBound(t *testing.T) {
+	g := newGuestRig(t, true, nil)
+	g.mustRegister("t1")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if g.srv.DrainGuestTurns(ctx) {
+		t.Fatal("the drain says no token is live")
+	}
+	g.logHas(t, "action=guest-drain-ended", "live=1")
+}

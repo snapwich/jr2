@@ -138,8 +138,13 @@ Claude Code is the one guest harness that jr2 runs.
   until `proxy` answers, and on the way of the interrupt at most a grace. When `claude` ends in the middle of a Turn,
   the token stays for the resume, and the Harness withdraws it when the Turn ends. A restart of the Harness's container
   ends its Turns, and `proxy` does not restart with it. So the Harness of a Sandbox's Custodian withdraws each token
-  that `proxy` holds when it starts, before it admits a Turn (`DELETE /_jr2/guest-turns`). `.internal` is the top-level
-  domain for private use, so the name is true and resolves nowhere else. `proxy` serves the route and counts the usage
+  that `proxy` holds when it starts, before it admits a Turn (`DELETE /_jr2/guest-turns`). Kubernetes sends SIGTERM to
+  each container of the Custodian's pod at once, for example when the Workspace ends after the Turn's terminal pick. The
+  Turn withdraws its token when the guest harness stops at the step boundary, at most a grace after the Turn ends, so
+  `proxy` serves on while a token is live: the Turn's model calls and the withdraw, at most 25 s, within the pod's grace
+  of 30 s. It registers no new token then. A `proxy` that stopped at once would lose the usage of the last Turn of each
+  Workspace. `.internal` is the top-level domain for private use, so the name is true and resolves nowhere else. `proxy`
+  serves the route and counts the usage
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). A guest harness uses an API key
   only. A Claude subscription (Pro, Max) is out: Anthropic's terms for the Agent SDK let a product authenticate with API
   keys, not with a subscription's login.

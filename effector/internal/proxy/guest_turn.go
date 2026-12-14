@@ -16,6 +16,8 @@ package proxy
 //	                               admits a Turn, so that no token of a Turn that a restart cut stays live.
 //	                               It answers 200 {} also with no guestModel in the config: no token is live.
 //
+// A POST after SIGTERM gets 503: `proxy` is stopping (DrainGuestTurns).
+//
 // After the DELETE the token is refused: a request that waits in the line gets 401, and a request
 // in flight is cancelled (its upstream call ends). A request whose client does not read its answer
 // ends guestCutGrace later. The DELETE waits for those requests to end, at most GuestDrain, before
@@ -92,6 +94,12 @@ const (
 	GuestMaxTokens = 1 << 20
 	// GuestDrain is the longest time that a DELETE waits for the requests of its token to end.
 	GuestDrain = 5 * time.Second
+	// GuestStopDrain is the longest time that `proxy` serves on after SIGTERM while a token is live
+	// (DrainGuestTurns). Kubernetes sends SIGTERM to each container of the pod at once, and the
+	// Turn of a guest harness withdraws its token when the guest harness stops at the step
+	// boundary: at most the Turn's grace (5 s) after the Turn ends, and the withdraw takes at most
+	// 10 s, with the tries of the Harness. 25 s is within the pod's default grace of 30 s.
+	GuestStopDrain = 25 * time.Second
 	// maxGuestTurns is the most tokens that are live at a time: a Sandbox has one Turn of a guest
 	// harness for each Agent that works in it.
 	maxGuestTurns = 64
@@ -139,6 +147,59 @@ type guestTurns struct {
 	mu     sync.Mutex
 	byID   map[string]*guestTurn
 	byHash map[[32]byte]*guestTurn
+	// ending counts the DELETEs that took their tokens out of the maps and have not yet given
+	// their answer: the Harness reads the usage from it.
+	ending int
+	// stopping says that `proxy` got SIGTERM: it registers no token (DrainGuestTurns).
+	stopping bool
+	// changed closes when a DELETE has given its answer, and is made again: DrainGuestTurns waits
+	// on it.
+	changed chan struct{}
+}
+
+// answered says that a DELETE gave its answer: its bytes, of a known length (writeAnswer), are
+// flushed, so a Close after it does not cut them.
+func (g *guestTurns) answered(w http.ResponseWriter) {
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.ending--
+	if g.changed != nil {
+		close(g.changed)
+		g.changed = nil
+	}
+}
+
+// DrainGuestTurns registers no token from now on, and waits until no token is live, or until ctx
+// ends: it says whether none is live. A token whose DELETE has not yet given its answer is live.
+// Kubernetes sends SIGTERM to each container of the pod at once, so a Turn of a guest harness may
+// still run, and its Harness withdraws the token after that. While
+// the token is live, `proxy` serves its model calls and the withdraw, so the Settlement of the Turn
+// has the usage that `proxy` counted (ADR-0086). With no live token it returns at once.
+func (s *Server) DrainGuestTurns(ctx context.Context) bool {
+	g := &s.guest
+	for {
+		g.mu.Lock()
+		g.stopping = true
+		live := len(g.byID) + g.ending
+		if live == 0 {
+			g.mu.Unlock()
+			return true
+		}
+		if g.changed == nil {
+			g.changed = make(chan struct{})
+		}
+		changed := g.changed
+		g.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			s.log.Line("action", "guest-drain-ended", "live", strconv.Itoa(live))
+			return false
+		}
+	}
 }
 
 // guestTurn is one live token.
@@ -354,6 +415,12 @@ func (s *Server) registerGuestTurn(w http.ResponseWriter, r *http.Request) {
 		usage: map[string]*ModelUsage{}}
 	g := &s.guest
 	g.mu.Lock()
+	if g.stopping {
+		g.mu.Unlock()
+		cancel()
+		harnessError(w, http.StatusServiceUnavailable, "proxy is stopping (SIGTERM): it registers no token")
+		return
+	}
 	_, idTaken := g.byID[reg.ID]
 	_, tokenTaken := g.byHash[turn.hash]
 	full := len(g.byID) >= maxGuestTurns
@@ -422,12 +489,14 @@ func (s *Server) withdrawGuestTurn(w http.ResponseWriter, id string) {
 	if t != nil {
 		delete(g.byID, id)
 		delete(g.byHash, t.hash)
+		g.ending++
 	}
 	g.mu.Unlock()
 	if t == nil {
 		harnessError(w, http.StatusNotFound, "no token has the id "+strconv.Quote(id))
 		return
 	}
+	defer g.answered(w)
 	wait, stop := context.WithTimeout(context.Background(), GuestDrain)
 	drained := t.withdraw(wait.Done())
 	stop()
@@ -443,9 +512,18 @@ func (s *Server) withdrawGuestTurn(w http.ResponseWriter, id string) {
 	t.mu.Unlock()
 	s.log.Line("action", "guest-turn-end", "turn", id, "requests", strconv.FormatInt(requests, 10),
 		"drained", strconv.FormatBool(drained))
+	b, _ := json.Marshal(out)
+	writeAnswer(w, append(b, '\n'))
+}
+
+// writeAnswer writes a JSON answer of a DELETE with its Content-Length. So the answer is whole on
+// the wire when answered flushes it: a chunked answer ends after the handler returns, and a Close
+// in that gap would cut it.
+func writeAnswer(w http.ResponseWriter, body []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(out)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	_, _ = w.Write(body)
 }
 
 // withdrawAllGuestTurns withdraws each live token, as a DELETE of each id would: the Harness of a
@@ -460,7 +538,9 @@ func (s *Server) withdrawAllGuestTurns(w http.ResponseWriter) {
 		delete(g.byID, id)
 		delete(g.byHash, t.hash)
 	}
+	g.ending++
 	g.mu.Unlock()
+	defer g.answered(w)
 	wait, stop := context.WithTimeout(context.Background(), GuestDrain)
 	defer stop()
 	for _, t := range all {
@@ -470,9 +550,7 @@ func (s *Server) withdrawAllGuestTurns(w http.ResponseWriter) {
 		drained := t.withdraw(wait.Done())
 		s.log.Line("action", "guest-turn-end", "turn", t.id, "reason", "all", "drained", strconv.FormatBool(drained))
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, "{}\n")
+	writeAnswer(w, []byte("{}\n"))
 }
 
 // cancelAll marks the token withdrawn and cancels its requests, and does not wait.

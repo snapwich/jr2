@@ -57,6 +57,13 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	<-ctx.Done()
+	// A second signal ends `proxy` at once: the default action of the signal.
+	stop()
+	// A Turn of a guest harness may still run: its token keeps `proxy` up until the Harness
+	// withdraws it, so the Turn's Settlement has the usage that `proxy` counted (ADR-0086).
+	drain, cancel := context.WithTimeout(context.Background(), proxy.GuestStopDrain)
+	srv.DrainGuestTurns(drain)
+	cancel()
 	srv.Close()
 	return 0
 }
