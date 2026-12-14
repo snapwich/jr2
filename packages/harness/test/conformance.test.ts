@@ -26,7 +26,7 @@ import {
 } from "../src/menu.ts";
 import { harnessServer, type HarnessServer } from "../src/app.ts";
 import { NO_SWEEP_MESSAGE } from "../src/conversation.ts";
-import { noticeText } from "../src/briefing.ts";
+import { noticeText, TEXT_IS_NOT_A_PICK_LINE } from "../src/briefing.ts";
 import { menuToolName } from "../src/menu-tools.ts";
 import { admissionFault, modelsFor } from "../src/provider.ts";
 import type { AgentDefinition, HarnessSpec } from "../src/spec.ts";
@@ -469,6 +469,7 @@ test("the Briefing: the standing part follows the instructions; the Turn part na
     ),
     system,
   );
+  assert.ok(system.includes(TEXT_IS_NOT_A_PICK_LINE), system);
   assert.doesNotMatch(system, /exactly one pick|Some picks move the workflow/, "both earlier lines are gone");
   const turn = lastUserText(provider.calls[0]);
   assert.ok(turn.startsWith("Carry on.\n\n<jr2-turn>\n"), turn);
