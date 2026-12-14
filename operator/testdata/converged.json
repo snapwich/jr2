@@ -104,7 +104,8 @@
           { "id": "model-local", "url": "http://10.0.0.5:8000/v1" },
           { "id": "mcp-linear", "url": "https://mcp.linear.app/mcp", "secrets": ["LINEAR_TOKEN"] }
         ],
-        "repos": [{ "slot": "app", "url": "https://github.com/acme/app.git", "base": "main" }]
+        "repos": [{ "slot": "app", "url": "https://github.com/acme/app.git", "base": "main" }],
+        "guestModel": true
       },
       "harness": {
         "heldSecrets": ["ANTHROPIC_API_KEY", "LINEAR_TOKEN"],

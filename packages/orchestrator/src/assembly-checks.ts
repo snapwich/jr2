@@ -12,6 +12,14 @@ import { senderIds } from "./party.ts";
 import type { AgentMcpServer } from "./agent.ts";
 import { imageContextDigest, type ImageRefs } from "./images.ts";
 import { openPartsText } from "./open-effect.ts";
+import {
+  GUEST_HARNESS_API,
+  guestHarnessShapeFault,
+  guestHarnessSpecOf,
+  namedExtraModels,
+  onGuestApi,
+  providerOf,
+} from "./guest-harness.ts";
 import { asMachine, customizeLine, partsOf, placedEffectsOf, workspacePodsOf } from "./parts.ts";
 import { isGateSlot } from "./gate.ts";
 import { isStandingPool, standingPoolOf } from "./pool.ts";
@@ -369,6 +377,102 @@ export function mcpRefusals(workflows: readonly LoadedWorkflow[], config: JR2Con
             `hint, not a limit — write ${mcpEntryText({ server: entry.server, tools: "*" })}, or keep ${secret} out ` +
             "of that Workspace (ADR-0079, ADR-0028)",
         );
+      }
+    }
+  }
+  return lines;
+}
+
+/** The `customize()` line that sets an Agent's `guestHarness`, nested through `actors` as `customize()`
+ * takes it (ADR-0054, ADR-0086). */
+function guestCustomizeLine(path: readonly string[], slot: string, value: string): string {
+  const binds = `{ agents: { ${slot}: { guestHarness: ${value} } } }`;
+  return `customize(<import>, ${path.reduceRight((parts, key) => `{ actors: { ${key}: ${parts} } }`, binds)})`;
+}
+
+/**
+ * The refusals of the Agents' guest harnesses (ADR-0086), one line per fault, in walk order: a
+ * `guestHarness` that is not of the type's shape; a guest harness on an Agent with
+ * `workspace: "none"`, whose Turns run on the Instance Harness, which has no Sandbox (ADR-0031); an
+ * Agent model that is not on a provider whose API is Anthropic Messages (the custom provider,
+ * `harness.provider`, or a model that `GUEST_CATALOG`, pi's catalog at the Harness's pin, does not
+ * hold on that API); and a model of an `extraModels` record that is on a provider other than the
+ * provider of the Agent's model, or that is not on Anthropic Messages. The model that `"cheaper"`
+ * gives is always one of the Agent's provider on Anthropic Messages, so it makes no refusal here:
+ * the Harness finds it, at admission and in `jr2 up`'s provider preflight (ADR-0019). Needs no url,
+ * so the door runs it too.
+ *
+ * The line text follows `refusing: ` in `jr2 up`'s output; the prefix is the caller's.
+ */
+export function guestHarnessRefusals(workflows: readonly LoadedWorkflow[], config: JR2Config | undefined): string[] {
+  const lines: string[] = [];
+  const custom = config?.harness?.provider;
+  const seen = new Set<string>();
+  for (const w of workflows) {
+    for (const agent of partsOf([w.machine]).guestAgents) {
+      const once = JSON.stringify([
+        w.name,
+        agent.path ?? null,
+        agent.slot,
+        agent.model,
+        agent.guestHarness,
+        agent.workspace,
+      ]);
+      if (seen.has(once)) continue;
+      seen.add(once);
+      const where = agent.path?.length
+        ? ` (on the Machine composed as ${agent.path.map((k) => `"${k}"`).join(" → ")})`
+        : "";
+      const at = `workflow "${w.name}": Agent "${agent.slot}"${where}`;
+      const shape = guestHarnessShapeFault(agent.guestHarness);
+      if (shape !== undefined) {
+        lines.push(`${at} ${shape}`);
+        continue;
+      }
+      if (agent.workspace === "none") {
+        const fix =
+          agent.path === undefined
+            ? "drop guestHarness from the definition"
+            : `drop it where the Machine is registered: export const machine = ${guestCustomizeLine(agent.path, agent.slot, "undefined")}`;
+        lines.push(
+          `${at} has workspace: "none" and a guest harness — a "none" Agent's Turns run on the Instance Harness, ` +
+            `which has no Sandbox, and a guest harness runs in the Agent's Sandbox: ${fix}, or give the Agent a ` +
+            "Workspace (ADR-0086, ADR-0031)",
+        );
+        continue;
+      }
+      // An Open model is the Open-part refusal's (ADR-0054).
+      if (typeof agent.model !== "string") continue;
+      const model = agent.model;
+      const provider = providerOf(model);
+      const spec = guestHarnessSpecOf(agent.guestHarness)!;
+      const needs = `a guest harness needs a model on a provider whose API is Anthropic Messages (${GUEST_HARNESS_API})`;
+      // The catalog first, then the custom provider: the Harness resolves a model in that order.
+      if (!onGuestApi(model)) {
+        const why =
+          custom !== undefined && provider === custom.id
+            ? `is on the custom provider "${custom.id}" (harness.provider), whose API is ${custom.api}`
+            : `is not a model of pi's catalog whose API is Anthropic Messages`;
+        lines.push(
+          `${at} has a guest harness, and its model "${model}" ${why} — ${needs}: give the Agent such a model, or ` +
+            "no guest harness (ADR-0086)",
+        );
+        continue;
+      }
+      for (const { alias, model: extra } of namedExtraModels(spec.extraModels)) {
+        const extraProvider = providerOf(extra);
+        if (extraProvider !== provider) {
+          lines.push(
+            `${at}: guestHarness.extraModels.${alias} "${extra}" is on the provider "${extraProvider}", and the ` +
+              `Agent's model "${model}" is on "${provider}": each model of a guest harness is on the provider of the ` +
+              "Agent's model (ADR-0086)",
+          );
+        } else if (!onGuestApi(extra)) {
+          lines.push(
+            `${at}: guestHarness.extraModels.${alias} "${extra}" is not a model of pi's catalog whose API is ` +
+              `Anthropic Messages — ${needs} (ADR-0086)`,
+          );
+        }
       }
     }
   }
@@ -773,6 +877,7 @@ export async function assemblyRefusals(input: AssemblyRefusalInput): Promise<str
     ...standingPoolRefusals(input.workflows),
     ...openPartRefusals(input.workflows),
     ...mcpRefusals(input.workflows, input.config),
+    ...guestHarnessRefusals(input.workflows, input.config),
   ];
   // A Chart file is the Instance's own (ADR-0070): one that fails refuses the publish.
   if (input.charts?.length) lines.push(...chartFileRefusals(input.charts, input.workflows));

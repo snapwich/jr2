@@ -32,7 +32,7 @@ as another, whatever it writes.
   Orchestrator for an Agent, a key pair that it makes at its first start and keeps in a memory volume of its container
   ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). No token and no Stand-in carries an Agent's control:
   the Sandbox holds nothing that delivers a pick, in an env, in a file or in the memory of a process. Only the Harness
-  delivers a pick, for the conversation whose model called the pick.
+  delivers a pick, for the conversation whose model called the pick. A guest harness is the one exception (below).
 - **The engine's loop runs in the Harness, and each program that a model drives runs in the Sandbox.** The Harness asks
   the Sandbox's guest agent for each of these, and runs none of them itself:
   - each `bash` call, and so each test, build, git hook and planted program that it runs;
@@ -91,7 +91,8 @@ as another, whatever it writes.
   ([ADR-0009](0009-cli-and-instance-interface.md)) runs the guest agent's own program in the container of the Sandbox
   Image, which sets the env as it does for an Agent's program (below) and then becomes the shell, or the one command
   after `--`, in the Workspace's cwd. The shell sees, signals and traces the Agents' programs: a person can stop a dev
-  server that an Agent left. The Sandbox holds no credential of jr2's, so the shell needs no guard.
+  server that an Agent left. The Sandbox holds no key of jr2's, so the shell needs no guard. The token of an open
+  guest-harness Turn (below) is in reach of Workspace code too.
 - **The env of a program is the container's own env.** The container of the Sandbox Image starts with the image's `ENV`,
   the Instance's `sandbox.env` and `sandbox.envFrom`, the trust variables (ADR-0059), and the Stand-ins of the secrets
   that the `workspace()` grants (its `secrets` list), each under its own name. A program that the guest agent starts
@@ -131,9 +132,10 @@ as another, whatever it writes.
   never reaches a Gate ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)). No route
   gives a Sandbox a Handoff: the Orchestrator asks the source Harness for the bundle and puts it to the child's Harness
   before the cut that asks for it (ADR-0080).
-- **A guest harness is the one exception, and jr2 says so.** This is the design of a guest harness: v1 does not have
-  one. A guest harness, such as Claude Code, has an engine of its own, and it runs in the Sandbox, where its tools are.
-  The Harness starts it through the guest agent, drives it for one conversation over the stream that the guest agent
+- **A guest harness is the one exception, and jr2 says so.** A guest harness, such as Claude Code, has an engine of its
+  own, and it runs in the Sandbox, where its tools are
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)). The
+  Harness starts it through the guest agent, drives it for one conversation over the stream that the guest agent
   carries, and serves it the Menu's tools on that stream. The guest harness holds no key: the Harness still signs and
   delivers each pick. But Workspace code is beside it at the same uid. While a Turn of a guest harness is open, that
   code can write on its stream, so it can deliver a pick of that Turn's Allowed picks as that Agent, and it can call the

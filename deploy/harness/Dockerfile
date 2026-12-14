@@ -57,12 +57,15 @@ RUN set -eux; \
 # The Harness's dependencies. The package is vendored standalone: this is an image, not a pnpm
 # workspace, so npm resolves its manifest directly. The devDependencies are test rigging, and one is
 # a `workspace:*` link that npm cannot parse, so they are pruned from the manifest first. The
-# runtime dependencies are exact-pinned where it matters (a pi minor can break, ADR-0027).
+# runtime dependencies are exact-pinned where it matters (a pi minor can break, ADR-0027). The Agent
+# SDK's optional platform packages each hold a `claude` program: a guest harness runs in the Sandbox,
+# never in the Harness, so they are removed (ADR-0086), and image-check.cjs fails on one.
 FROM node:24-slim AS deps
 WORKDIR /opt/jr2-harness
 COPY --chmod=a+rX packages/harness/package.json ./package.json
 RUN node -e 'const f="package.json",j=JSON.parse(require("fs").readFileSync(f));delete j.devDependencies;require("fs").writeFileSync(f,JSON.stringify(j,null,2))' \
- && npm install --no-audit --no-fund --omit=dev
+ && npm install --no-audit --no-fund --omit=dev \
+ && rm -rf node_modules/@anthropic-ai/claude-agent-sdk-*
 
 # The root of the image: node and the libraries that it links, and nothing else of Debian. The
 # Harness reads what the model and the Sandbox answer (ADR-0005), so a fault in node must find no

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -101,12 +102,14 @@ func self() Peer { return Peer{PID: int32(os.Getpid()), UID: uint32(os.Getuid())
 // fails while it waits for a connection.
 func TestTheProbePassesOnlyOnTheGuestAgentsReady(t *testing.T) {
 	name := uniqueName(t)
-	state := "waiting: the Harness's connection"
-	serve(t, name, func() string { return state })
+	// Serve reads the state in its own goroutine.
+	var state atomic.Value
+	state.Store("waiting: the Harness's connection")
+	serve(t, name, func() string { return state.Load().(string) })
 	if err := Ask(name, self(), time.Second); err == nil || !strings.Contains(err.Error(), "not ready") {
 		t.Fatalf("a waiting guest agent: got %v", err)
 	}
-	state = Ready
+	state.Store(Ready)
 	if err := Ask(name, self(), time.Second); err != nil {
 		t.Fatalf("a ready guest agent: %v", err)
 	}

@@ -1,7 +1,7 @@
 // The engine seam (ADR-0027, `engine.ts`): the Turn runs through an `EngineAdapter` alone. A small
 // fake adapter stands where pi stands, with no provider, no socket and no pi-agent-core: the Turn
 // opens its part, gives it the run, hears its events, and settles on its last assistant message.
-// The last test holds the pi adapter to the seam's order of tool calls, through pi-ai's faux
+// The pi adapter's tests hold it to the seam's order rule of tool calls, through pi-ai's faux
 // provider: no socket.
 
 import { test } from "node:test";
@@ -119,29 +119,44 @@ test("a Turn runs on any EngineAdapter: the part it opens, the run it gives, the
   assert.match(printed.join(""), /\[coder\] \[i\] \[text\] done/);
 });
 
-test("the pi adapter runs the calls of one model answer one at a time, in the model's order (ADR-0027)", async () => {
-  // pi's own default is `parallel`: there the second call starts while the first still runs.
+/** One model answer of `calls` through the pi adapter and pi-ai's faux provider, then "done". Each
+ * tool records its start and its end; the hooks and the seam's events record too. */
+async function runOneAnswer(
+  calls: Array<{ name: string; ms: number; shared?: boolean }>,
+  hooks: {
+    beforeToolRun?: (name: string) => { block: string } | undefined;
+    /** A listener's work at a call's `tool_end`; a throw is the listener's. */
+    atEnd?: (toolCallId: string) => void;
+  } = {},
+) {
   const faux = fauxProvider();
   const registry = createModels();
   registry.setProvider(faux.provider);
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("slow", {}, { id: "c1" }), fauxToolCall("fast", {}, { id: "c2" })], {
-      stopReason: "toolUse",
-    }),
+    fauxAssistantMessage(
+      calls.map((c, i) => fauxToolCall(c.name, {}, { id: `c${i}` })),
+      { stopReason: "toolUse" },
+    ),
     fauxAssistantMessage("done"),
   ]);
   const seen: string[] = [];
-  const tool = (name: string, ms: number): EngineTool => ({
-    name,
-    description: name,
+  const running = new Set<string>();
+  let most = 0;
+  const tools: EngineTool[] = [...new Map(calls.map((c) => [c.name, c])).values()].map((c) => ({
+    name: c.name,
+    description: c.name,
     parameters: Type.Object({}),
-    execute: async () => {
-      seen.push(`${name} start`);
-      await sleep(ms);
-      seen.push(`${name} end`);
-      return { content: [{ type: "text", text: name }] };
+    ...(c.shared ? { shared: true as const } : {}),
+    execute: async (id) => {
+      seen.push(`${id} start`);
+      running.add(id);
+      most = Math.max(most, running.size);
+      await sleep(c.ms);
+      running.delete(id);
+      seen.push(`${id} end`);
+      return { content: [{ type: "text", text: id }] };
     },
-  });
+  }));
   const engine = piAdapter.make({
     id: "seam",
     models: registry,
@@ -150,21 +165,111 @@ test("the pi adapter runs the calls of one model answer one at a time, in the mo
       convertToLlm: (messages) => messages as Message[],
       beforeRequest: async () => undefined,
       beforeToolCall: ({ name }) => {
-        seen.push(`${name} asked`);
+        seen.push(`asked ${name}`);
         return undefined;
+      },
+      beforeToolRun: ({ toolCallId, name }) => {
+        seen.push(`${toolCallId} run`);
+        return hooks.beforeToolRun?.(name);
       },
       endsRun: () => false,
     },
+  });
+  const results: string[] = [];
+  let last: AssistantMessage | undefined;
+  engine.subscribe((event) => {
+    if (event.type === "tool_start") seen.push(`${event.toolCallId} taken`);
+    if (event.type === "tool_end") {
+      seen.push(`${event.toolCallId} told`);
+      hooks.atEnd?.(event.toolCallId);
+    }
+    if (event.type === "message_end" && event.message.role === "toolResult") results.push(event.message.toolCallId);
+    if (event.type === "message_end" && event.message.role === "assistant") last = event.message as AssistantMessage;
   });
   await engine.run({
     model: faux.getModel(),
     thinkingLevel: "off",
     systemPrompt: "",
-    tools: [tool("slow", 30), tool("fast", 0)],
+    tools,
     context: [],
     prompt: "go",
   });
-  assert.deepEqual(seen, ["slow asked", "slow start", "slow end", "fast asked", "fast start", "fast end"]);
+  return { seen, results, most, last };
+}
+
+test("the pi adapter takes up every call of a model answer, in the model's order, before any of them runs (ADR-0027)", async () => {
+  const { seen } = await runOneAnswer([
+    { name: "bash", ms: 10 },
+    { name: "read", ms: 0, shared: true },
+  ]);
+  assert.deepEqual(seen.slice(0, 4), ["c0 taken", "asked bash", "c1 taken", "asked read"]);
+});
+
+test("the pi adapter runs the shared calls of one model answer at the same time, and gives the results in the model's order (ADR-0027)", async () => {
+  const { seen, results, most } = await runOneAnswer([
+    { name: "read", ms: 60, shared: true },
+    { name: "grep", ms: 30, shared: true },
+    { name: "find", ms: 0, shared: true },
+  ]);
+  assert.equal(most, 3, seen.join("\n"));
+  assert.ok(seen.indexOf("c2 end") < seen.indexOf("c0 end"), "the last read ends first");
+  assert.deepEqual(results, ["c0", "c1", "c2"]);
+});
+
+test("the pi adapter runs an exclusive call alone: [read, write, read] keeps the write between the reads (ADR-0027)", async () => {
+  const { seen, most } = await runOneAnswer([
+    { name: "read", ms: 40, shared: true },
+    { name: "write", ms: 20 },
+    { name: "grep", ms: 0, shared: true },
+  ]);
+  assert.equal(most, 1);
+  const at = (line: string) => seen.indexOf(line);
+  assert.ok(at("c0 end") < at("c1 start"), seen.join("\n"));
+  assert.ok(at("c1 told") < at("c2 run"), "the write's end is told before the read after it runs");
+});
+
+test("the pi adapter runs [bash, pick] one after the other: the pick starts after the bash call ends and its end is told (ADR-0027)", async () => {
+  // pi's own `parallel` alone starts the pick at once: the measured defect (`publish` before the
+  // commit, Haiku 5.5, 2026-10-22).
+  const { seen } = await runOneAnswer([
+    { name: "bash", ms: 40 },
+    { name: "mcp__jr2__publish", ms: 0 },
+  ]);
+  assert.deepEqual(seen.slice(4), [
+    "c0 run",
+    "c0 start",
+    "c0 end",
+    "c0 told",
+    "c1 run",
+    "c1 start",
+    "c1 end",
+    "c1 told",
+  ]);
+});
+
+test("a listener that throws at the `tool_end` of a call that ran fails the run, and no later call runs (`engine.ts`)", async () => {
+  const { seen, last } = await runOneAnswer(
+    [
+      { name: "bash", ms: 0 },
+      { name: "write", ms: 0 },
+    ],
+    {
+      atEnd: (id) => {
+        if (id === "c0") throw new Error("the part failed");
+      },
+    },
+  );
+  assert.equal(seen.includes("c1 start"), false, seen.join("\n"));
+  assert.equal(last?.stopReason, "error");
+  assert.equal(last?.errorMessage, "the part failed");
+});
+
+test("a call that `beforeToolRun` blocks does not run, and its result is the block's text (ADR-0024)", async () => {
+  const { seen } = await runOneAnswer([{ name: "bash", ms: 0 }], {
+    beforeToolRun: () => ({ block: "no" }),
+  });
+  assert.equal(seen.includes("c0 start"), false);
+  assert.ok(seen.includes("c0 told"));
 });
 
 test("the Turn blocks a second pick of one model answer: the first is the first pick the engine asked about in that answer (ADR-0024)", async () => {

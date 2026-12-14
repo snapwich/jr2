@@ -5,7 +5,10 @@
 // start it reads anon + shmem from `memory.stat` against `memory.max` every 15 ms, and near the
 // limit it kills every process of the cgroup except the guest agent, checks usage again, and
 // clears `/dev/shm`. It does this with or without a `bash` call running, because a dev server that
-// an earlier call left running is one of the Agent's processes too.
+// an earlier call left running is one of the Agent's processes too. It spares the own process of
+// each guest harness (ADR-0086) unless the usage stays near the limit after the other processes
+// are gone: then that process holds the memory, and the guard kills it too, before the kernel kills
+// the whole container.
 //
 // Never `memory.current`: it counts reclaimable page cache, and a `cargo build` would read as near
 // the limit with nothing to kill. The guard is best-effort: a fast spike, or memory that anon +
@@ -94,8 +97,13 @@ type Reader interface {
 
 // Effects are what the guard does.
 type Effects struct {
-	// Agents lists the Agent's processes now: each process of the cgroup but the guest agent.
+	// Agents lists the Agent's processes now: each process of the cgroup but the guest agent and
+	// each spared process.
 	Agents func() []int
+	// Spared lists the spared processes now: the own process of each guest harness (ADR-0086). The
+	// guard kills them only when the usage stays near the limit after it killed each other process.
+	// Nil: none.
+	Spared func() []int
 	// Kill sends SIGKILL to each pid, and gives how many it signalled.
 	Kill func(pids []int) int
 	// ClearShm empties /dev/shm.
@@ -107,12 +115,22 @@ type Effects struct {
 	Report func(Kill) <-chan struct{}
 	// Log is the guest agent's log.
 	Log func(string)
+	// Sleep waits; nil is time.Sleep. A test gives a sleep that moves its own clock.
+	Sleep func(time.Duration)
 }
 
 // ReportWait is how long the guard waits for its report to be on the wire before it kills. A send
 // takes microseconds; a connection that does not take the report in this time does not hold the
 // guard, and the kill goes on.
 var ReportWait = 25 * time.Millisecond
+
+// SpareWait is the longest time that the guard waits, after it killed the other processes, for
+// their memory to be free, before it decides to kill a spared process. A read right after a kill
+// can still count the memory of a process that has not ended yet: without the wait, that read
+// would end a guest harness for nothing. The wait stops at the first read below the line, and
+// when each killed process is gone. A spike that grows during the wait can beat it, and then the
+// kernel kills: the last backstop, as for any spike that beats a poll.
+var SpareWait = 300 * time.Millisecond
 
 // Guard is the decision. Check is one poll; Run polls until stop.
 type Guard struct {
@@ -196,30 +214,80 @@ func (g *Guard) guard(now time.Time) (on, fired bool) {
 	}
 	pids := g.fx.Agents()
 	if len(pids) == 0 {
-		// Nothing of the Agent's runs: the memory is shm left behind, or the guest agent's own.
-		// Clear shm and say nothing: a log line every poll would bury the log.
+		// No process of the Agent runs but the spared ones: the memory is shm left behind, the guest
+		// agent's own, or a guest harness's own. Clear shm first. With nothing spared, or with the
+		// usage below the line after the clear, say nothing: a log line every poll would bury the log.
 		g.fx.ClearShm()
-		return true, false
+		if len(g.spared()) == 0 || !g.staysNear(limit) {
+			return true, false
+		}
 	}
-	kill := Kill{Peak: peak, Limit: limit, At: now}
-	// The report goes first, so the Harness reads it before the exit of each process it ends.
+	g.report(Kill{Peak: peak, Limit: limit, At: now})
+	what := "the Agent's processes"
+	if len(pids) > 0 {
+		g.fx.Kill(pids)
+		// Checked again: a process forked between the list and the kill escapes the first pass.
+		if g.near(limit) {
+			g.fx.Kill(g.fx.Agents())
+		}
+		// shm files outlive the processes that wrote them and stay charged to the cgroup (ADR-0060).
+		g.fx.ClearShm()
+	}
+	// A spared guest harness holds the memory when the usage stays near the limit after each other
+	// process is gone: the kernel would kill the whole container next. The Harness resumes the guest
+	// harness once in the Turn (ADR-0061, layer 5).
+	if spared := g.spared(); len(spared) > 0 && (len(pids) == 0 || g.staysNear(limit)) {
+		g.fx.Kill(spared)
+		what = "the Agent's processes and its guest harness"
+	}
+	g.fx.Log(fmt.Sprintf("%s (peak %s of %s): killed %s and cleared /dev/shm (ADR-0061)",
+		MemoryLimitKilled, FormatBytes(peak), FormatBytes(limit), what))
+	g.fired, g.firedSet = now, true
+	return true, true
+}
+
+// report gives kill to the Harness and waits, at most ReportWait, until it is on the wire. The
+// report goes before the kill, so the Harness reads it before the exit of each process it ends.
+func (g *Guard) report(kill Kill) {
 	if done := g.fx.Report(kill); done != nil {
 		select {
 		case <-done:
 		case <-time.After(ReportWait):
 		}
 	}
-	g.fx.Kill(pids)
-	// Checked again: a process forked between the list and the kill escapes the first pass.
-	if after, ok := g.read.Usage(); ok && float64(after) >= float64(limit)*Threshold {
-		g.fx.Kill(g.fx.Agents())
+}
+
+// near reads the usage and says whether it is at or above the line. A read that fails is not near.
+func (g *Guard) near(limit uint64) bool {
+	u, ok := g.read.Usage()
+	return ok && float64(u) >= float64(limit)*Threshold
+}
+
+func (g *Guard) spared() []int {
+	if g.fx.Spared == nil {
+		return nil
 	}
-	// shm files outlive the processes that wrote them and stay charged to the cgroup (ADR-0060).
-	g.fx.ClearShm()
-	g.fx.Log(fmt.Sprintf("%s (peak %s of %s): killed the Agent's processes and cleared /dev/shm (ADR-0061)",
-		MemoryLimitKilled, FormatBytes(peak), FormatBytes(limit)))
-	g.fired, g.firedSet = now, true
-	return true, true
+	return g.fx.Spared()
+}
+
+// staysNear says whether the usage stays at or above the line after a kill of the other processes.
+// It reads every PollEvery: below the line at a read is false; near it when no other process of the
+// Agent is left, or when SpareWait has passed, is true.
+func (g *Guard) staysNear(limit uint64) bool {
+	sleep := g.fx.Sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	start := g.now()
+	for {
+		if !g.near(limit) {
+			return false
+		}
+		if len(g.fx.Agents()) == 0 || g.now().Sub(start) >= SpareWait {
+			return true
+		}
+		sleep(PollEvery)
+	}
 }
 
 // MemoryLimitKilled is the prefix of the text of a kill, as the Harness says it

@@ -21,6 +21,10 @@
 //     (packages/harness, proxy-reach.ts), so `jr2 up` writes the targets with these ids.
 //   - On the Harness's listener, `GET /_jr2/fetches`: the freshness of each Repo's fetches (below).
 //     A target's id never starts with `_`, so no target has this path.
+//   - With `guestModel`, the model of a guest harness (ADR-0086, guest_turn.go): the resolver
+//     answers `model.jr2.internal`, an Intercepted host on 443, where a guest harness calls its
+//     model with the token of one Turn; and on the Harness's listener, `/_jr2/guest-turns`, where
+//     the Harness registers and withdraws that token. Without it, the name is not answered.
 //   - `GET /keys` on `listen.keys` (`{"ca":"<PEM>"}`), and `GET /healthz` on `listen.health`.
 //
 // # A Repo's fetch (ADR-0053, ADR-0075)
@@ -110,6 +114,8 @@
 //	    {"id": "anthropic", "url": "https://api.anthropic.com", "secrets": ["ANTHROPIC_API_KEY"]},
 //	    {"id": "local", "url": "http://10.0.0.5:8000/v1"}   // plain HTTP only with no secret
 //	  ],
+//	  "guestModel": true,           // an Agent of the Instance has a guest harness: serve
+//	                                // model.jr2.internal (ADR-0086). Default false. Role sandbox only.
 //	  "roots": "/etc/jr2/ca/roots.crt",    // optional: the roots; default the system's roots
 //	  "caBundle": "/etc/jr2/ca/extra.crt", // optional: the user's caBundle, added to the roots
 //	  "clusterCidrs": ["10.244.0.0/16", "10.96.0.0/12"], // refused by the dial guard as private
@@ -190,6 +196,9 @@ type Config struct {
 	// CacheCapability is the pair's capability, which the operator signed for the Repos of the
 	// Workspace: `proxy` sends it to the cache in Jr2-Capability on each request (ADR-0051).
 	CacheCapability string `json:"cacheCapability"`
+	// GuestModel serves GuestModelName to the Sandbox: an Agent of the Instance has a guest
+	// harness (ADR-0086).
+	GuestModel bool `json:"guestModel"`
 }
 
 // addCache reads the config's `cache` and `cacheCapability`: the Instance's cache, which only a
@@ -426,6 +435,14 @@ func (c *Config) rules() (*Rules, error) {
 			return nil, err
 		}
 	}
+	if c.GuestModel {
+		if !r.sandbox {
+			return nil, errors.New("guestModel: the Instance Custodian has no Sandbox, so no guest harness")
+		}
+		r.guestModel = true
+		r.intercept[hostPort{GuestModelName, 443}] = true
+		r.interceptN[GuestModelName] = true
+	}
 	for i, t := range c.Targets {
 		if err := r.addTarget(i, t); err != nil {
 			return nil, err
@@ -572,6 +589,9 @@ func (r *Rules) addSecret(i int, s Secret) error {
 		if !ok || isAddressLike(n) || strings.HasPrefix(n, "*") || n != host {
 			return fmt.Errorf("%s (%s): host %q is not an exact lowercase name", where, s.Name, h)
 		}
+		if inJr2Domain(n) {
+			return fmt.Errorf("%s (%s): host %q names %s, the domain of jr2's own names", where, s.Name, h, jr2Domain)
+		}
 		// A host that the Sandbox may not spend the secret at is reached from the Harness's
 		// loopback listener alone, so it is no port where proxy listens: it may be a port of the
 		// Custodian's own (ADR-0084).
@@ -610,6 +630,9 @@ func (r *Rules) addEntry(i int, e Entry) error {
 	ports := []int{e.Port}
 	if e.Port == 0 {
 		ports = []int{443, 80}
+	}
+	if inJr2Domain(strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(e.Host), "."), "*.")) {
+		return fmt.Errorf("%s: %q names %s, the domain of jr2's own names", where, e.Host, jr2Domain)
 	}
 	if e.Host == "*" {
 		if e.Intercept || e.Raw {

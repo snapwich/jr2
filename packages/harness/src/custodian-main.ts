@@ -40,9 +40,13 @@ import { bundleHandoff } from "./handoff-bundle.ts";
 import { landingOf } from "./handoff-land.ts";
 import { sandboxSeatFacts, standingBriefing } from "./briefing.ts";
 import { admissionFault, modelsFor } from "./provider.ts";
+import { guestAdmissionFault } from "./guest-admission.ts";
 import { McpHost } from "./mcp.ts";
 import { loadHarnessSpec, mcpAdmissionFault } from "./spec.ts";
 import { runSubmissionFor } from "./turn.ts";
+import { bySubmissionDefinition } from "./conversation.ts";
+import { runClaudeCodeSubmissionFor } from "./claude-turn.ts";
+import { guestTurnsAt, withdrawLeftTokens } from "./guest-turns.ts";
 import { contextScopeOf } from "./project-context.ts";
 import { OutputFolder } from "./output-folder.ts";
 import { keepSendOver } from "./keep.ts";
@@ -136,7 +140,13 @@ const conversationsDir = process.env.JR2_CONVERSATIONS_DIR ?? CONVERSATIONS_DIR;
 // first connection answers the `env` op, so the domain waits for it.
 let children: ChildPolicy | undefined;
 let outputDir: string | undefined;
+// `proxy`'s loopback route for the Turns of a guest harness (ADR-0086).
+const guestTurns = guestTurnsAt(loopback);
 if (!menuOnly) {
+  // First, before the wait for the guest agent: `proxy` withdraws each token that it holds, so the
+  // token of a Turn that a restart of this container cut does not stay live (W2b). Only a Sandbox's
+  // Harness runs a guest harness.
+  await withdrawLeftTokens(guestTurns, (line) => console.error(line));
   const listener = new GuestListener({
     keyPem: own.keyPem,
     certPem: own.certPem,
@@ -197,20 +207,31 @@ const conversationKey = (agentName: string, instanceId: string) =>
 // program of jr2's in the Sandbox.
 const landing = children ? landingOf(children, "/work", custodianCutPaths(fetchesReaderOf(loopback))) : undefined;
 const harnessWire = harnessServer({
-  runSubmissionFor: (seat) =>
-    runSubmissionFor({
-      models,
-      menu,
-      ...(guard ? { guard } : {}),
-      standing,
-      ...(children && output ? { children, output } : {}),
-      projectContext,
-      mcp: {
-        conversation: mcpHost.conversation(conversationKey(seat.agentName, seat.instanceId), seat.mcpTools),
-        servers: harness,
+  // Each Submission runs on the Turn that its definition names (ADR-0086): pi's in this Harness, or
+  // a guest harness's in the Sandbox. The Instance Harness admits no guest harness (`checkAdmission`).
+  runSubmissionFor: (seat) => {
+    const mcp = {
+      conversation: mcpHost.conversation(conversationKey(seat.agentName, seat.instanceId), seat.mcpTools),
+      servers: harness,
+    };
+    return bySubmissionDefinition({
+      inHarness: () =>
+        runSubmissionFor({
+          models,
+          menu,
+          ...(guard ? { guard } : {}),
+          standing,
+          ...(children && output ? { children, output } : {}),
+          projectContext,
+          mcp,
+          ...seat,
+        }),
+      guestHarness: () => {
+        if (!children) throw new Error("the Instance Harness has no Sandbox, so it runs no guest harness (ADR-0086)");
+        return runClaudeCodeSubmissionFor({ models, menu, children, guestTurns, standing, mcp, ...seat });
       },
-      ...seat,
-    }),
+    });
+  },
   conversationFreed: (agentName, instanceId) => void mcpHost.end(conversationKey(agentName, instanceId)),
   ...(guard ? { memoryKills: (listener) => guard.onKill(listener), memoryTold: (teller) => guard.onTold(teller) } : {}),
   ...(children && landing
@@ -227,7 +248,9 @@ const harnessWire = harnessServer({
       }
     : {}),
   checkAdmission: (resolved) =>
-    admissionFault(models, resolved) ?? mcpAdmissionFault(resolved, harness, children !== undefined),
+    admissionFault(models, resolved) ??
+    guestAdmissionFault(models, resolved, children !== undefined) ??
+    mcpAdmissionFault(resolved, harness, children !== undefined),
   frameExists: frameExistsIn(children),
   ...(menuOnly ? { menuOnly: true } : {}),
   // The gate is the TLS of 8443 (ADR-0058): a request reaches this app only on a connection that

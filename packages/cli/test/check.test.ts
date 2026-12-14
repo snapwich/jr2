@@ -300,3 +300,31 @@ test("an answer item that names a Gate the Workflow lacks: `jr2 check` and `jr2 
   const fixed = mkIo(good);
   assert.equal(await main(["check"], fixed.io), 0, fixed.err.join(""));
 });
+
+test('a guest harness on a "none" Agent, and one on the custom provider: `jr2 check` and `jr2 up` refuse them alike, before any cluster work (ADR-0086)', async () => {
+  const guests =
+    `import { agent } from ${JSON.stringify(KIT_SRC)};\n` +
+    `const body = jr2Setup({ actors: {\n` +
+    `  coder: agent({ model: "local/qwen", instructions: "i", guestHarness: "claude-code" }),\n` +
+    `  triage: agent({ model: "anthropic/claude-sonnet-5-5", instructions: "i", workspace: "none", guestHarness: "claude-code" }),\n` +
+    `} }).createMachine({ id: "body", initial: "done", states: { done: { type: "final" } } });\n` +
+    `export const machine = workspace(body, { repos: { app: "https://example.test/app.git" } });\n`;
+  const root = await mkInstance({ guests });
+  await writeFile(
+    join(root, "jr2.config.ts"),
+    `export default { name: "myinst", harness: { provider: { id: "local", api: "openai-completions", baseUrl: "https://vllm.example.test/v1" } } };\n`,
+  );
+  const check = mkIo(root);
+  const up = mkIo(root);
+  assert.equal(await main(["check"], check.io), 1);
+  assert.equal(await main(["up", "--yes"], up.io), 1);
+  assert.deepEqual(why(check.err), why(up.err));
+  const lines = why(check.err).join("\n");
+  assert.match(
+    lines,
+    /^refusing: workflow "guests": Agent "coder" has a guest harness, and its model "local\/qwen" is on the custom provider "local"/m,
+  );
+  assert.match(lines, /^refusing: workflow "guests": Agent "triage" has workspace: "none" and a guest harness/m);
+  assert.deepEqual(up.kube, ["context"], "`jr2 up` read the context, and then the same check refused");
+  assert.deepEqual(check.kube, []);
+});

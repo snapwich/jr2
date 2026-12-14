@@ -260,6 +260,10 @@ agent-sandbox-manifest version="v1.0.12":
 model-keys:
     node packages/harness/scripts/model-keys.ts packages/orchestrator/src/model-keys.generated.ts
 
+# write the Orchestrator's GUEST_CATALOG (the models of pi's catalog on Anthropic Messages) from pi-ai's data at the pin (ADR-0086; run at each pi bump, check in the result)
+guest-catalog:
+    node packages/harness/scripts/guest-catalog.ts packages/orchestrator/src/guest-catalog.generated.ts
+
 # build the operator controller image by hand and load it into kind (a shortcut, not a prerequisite)
 operator-image:
     docker build -t jr2-operator:local operator
@@ -488,6 +492,11 @@ e2e-dist-down:
 # (`features/lib/model-lock.ts`): the workers of this run share it, and a second run in this
 # checkout fails at once, whatever its profile. Two runs at once need two worktrees.
 #
+# `JR2_MODEL_GUEST_HARNESS=claude-code` runs the guest harness axis (ADR-0086,
+# `features/lib/model-guest.ts`): the scenarios tagged `@claude-code`, with Claude Code as the guest
+# harness of their seats, keyed `<id>--<model>+claude-code` apart from jr2's engine. A guest harness needs
+# Anthropic Messages, so on another profile the recipe says `skipped:` and exits 0 before the probe.
+#
 # run the @model e2e tier against the selected endpoint profile (needs `just e2e-kind-up`)
 e2e-model: (_e2e-model "model")
 
@@ -506,6 +515,10 @@ _e2e-model cucumber_profile:
     name="${JR2_MODEL_ENDPOINT:-homelab}"
     profile="features/model-endpoints/${name}.json"
     [ -f "$profile" ] || { echo "error: no endpoint profile ${profile} (JR2_MODEL_ENDPOINT=${name})" >&2; exit 1; }
+    # The guest harness axis (ADR-0086): a name that is no guest harness stops here (exit 2), and a
+    # profile that is not on Anthropic Messages skips the tier, before anything starts.
+    guest_skip=$(node features/lib/model-guest.ts skip --profile "$profile" --name "$name")
+    if [ -n "$guest_skip" ]; then echo "$guest_skip"; exit 0; fi
     read -r api base workers key < <(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(p.api, p.baseUrl.replace(/\/+$/,""), p.workers ?? 1, p.key ?? "")' "$profile")
     [[ "$workers" =~ ^[1-9][0-9]*$ ]] || { echo "error: profile ${name} has workers ${workers}; it must be a whole number of 1 or more" >&2; exit 1; }
     # A catalog-provider profile (`key`) cannot answer without its key: say which variable is unset.
@@ -533,6 +546,9 @@ _e2e-model cucumber_profile:
     # The warm runs its one scenario in-process; the tier runs `workers` at once.
     parallel=()
     if [ "{{ cucumber_profile }}" = "model" ] && [ "$workers" -gt 1 ]; then parallel=(--parallel "$workers"); fi
+    # On the guest harness axis the tier runs only the scenarios tagged for it; the warm has none.
+    tags=()
+    if [ "{{ cucumber_profile }}" = "model" ] && [ -n "${JR2_MODEL_GUEST_HARNESS:-}" ]; then tags=(--tags "@${JR2_MODEL_GUEST_HARNESS}"); fi
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
     # The verdict rolls a run into the window only from one clean commit (ADR-0066): read it now,
     # and the verdict checks that HEAD did not move and the tree stayed clean.
@@ -541,7 +557,7 @@ _e2e-model cucumber_profile:
     clean=$([ -z "$(git status --porcelain)" ] && echo 1 || echo 0)
     status=0
     KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} JR2_MODEL_ENDPOINT="$name" JR2_MODEL_SUITE="$suite" \
-        pnpm --filter @jr2/e2e exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"} || status=$?
+        pnpm --filter @jr2/e2e exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"} ${tags[@]+"${tags[@]}"} || status=$?
     if [ "{{ cucumber_profile }}" = "model" ]; then
         node features/lib/model-verdict.ts run --suite "$suite" --commit "$commit" --clean "$clean" \
             --scenarios-failed "$([ "$status" = 0 ] && echo 0 || echo 1)" || { [ "$status" != 0 ] || status=1; }
@@ -552,7 +568,7 @@ _e2e-model cucumber_profile:
 e2e-model-accept reason:
     node features/lib/model-verdict.ts accept --reason {{ quote(reason) }}
 
-# set the @model anchor of the selected endpoint profile to its current window (ADR-0066)
+# set the @model anchor of the selected endpoint profile (and guest harness axis) to its current window (ADR-0066)
 e2e-model-anchor note:
     node features/lib/model-verdict.ts anchor --endpoint "${JR2_MODEL_ENDPOINT:-homelab}" --note {{ quote(note) }}
 

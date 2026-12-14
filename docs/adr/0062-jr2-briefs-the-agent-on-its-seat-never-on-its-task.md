@@ -42,7 +42,8 @@ one, has a Workspace whose processes are gone, with no way to know why.
   standing part. The Briefing stays jr2's own text, is read last, and does not mention the project context.
   - **Who gets it.** An Agent with Working tools whose working directory is `/work` or a folder in it, except jr2's own
     `/work/.jr2` ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)). A Menu-only Agent has no
-    files.
+    files. A guest harness reads its own project context, as its vendor intends, and the Harness gives it none
+    ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)).
   - **How far up: the `workspace()`'s `projectContext`.** `"worktree"`, the default: up to the root of the Agent's
     Worktree, `/work/<slot>/<name>`. ADR-0075 makes each Worktree, and each slot's clone `default`, at exactly that
     depth. In `/work` (a Workspace with no Repo Slot) or in a slot's folder, which no Worktree holds, the walk reads
@@ -127,6 +128,17 @@ one, has a Workspace whose processes are gone, with no way to know why.
   workflow prompts you again when something is." The last sentence is safe because the wake asks a model that stopped
   with nothing allowed when a pick opens ([ADR-0016](0016-agent-turn-mechanics-are-internal.md)). A line that says a
   Turn ends with exactly one pick would be false for a pick that keeps the Turn open.
+- **Text is not a pick.** The standing part says next: "Text that you write is not a pick, and the workflow does not
+  read it: no request in your text adds an Allowed pick. When your task asks for something that no Allowed pick does,
+  pick the Allowed one that matches the true state of your work, and give the reason in it." A model whose prompt asked
+  for a pick that the state does not allow wrote to a person and stopped: it asked someone to allow the pick, and said
+  that it would wait (Sonnet 5.5 on `obedience`, 2026-12-13: 6 of 20 first answers on the engine in the Harness, 12 of
+  20 in Claude Code, whose own system prompt is that of an interactive tool with a user). Nothing reads that text: the
+  answer to a pick is an event, never an Agent's text
+  ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)), so only the nudge got the pick. With the
+  statement, the same cells read 20 of 20 on the engine in the Harness and 19 of 20 in Claude Code. The statement does
+  not say that no person reads the Turn: a Caller can read it and steer it (ADR-0002). It names no pick, so it is
+  byte-stable, and every Agent reads it.
 - **An Agent with MCP tools is told that they are not picks.** Its standing part has one more statement: "Your tools
   named `mcp__<server>__<tool>`, where `<server>` is not `jr2`, act on outside services, not on the workflow. A call to
   one is not a pick, and it does not end your Turn." Both tool families share the `mcp__` prefix: the Menu's own tools
@@ -142,7 +154,9 @@ one, has a Workspace whose processes are gone, with no way to know why.
   Allowed now: …" ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)). It is
   appended, never a rewrite of the first, so the cache argument above holds for it too. It carries a pick's briefing
   when the restatement opens that pick. The same read at a step boundary returns the conversation's pending notices, and
-  the Harness appends them in the same way (below).
+  the Harness appends them in the same way (below). After a Compaction cut, the Harness states the Turn part again as
+  the newest message, with the list read then and each notice and Steering message that the read reserved, because the
+  summary can drop it ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)).
 - **The Turn part comes last, because a model obeys what it read last.** Measured on the home-lab vLLM model: with a
   prompt that argued for a pick the Turn did not allow, the Allowed picks placed ahead of the prompt were obeyed 0/10
   (thinking off) and 5/10 (thinking on); placed after it, 10/10 both. Wording made no difference. The author's task

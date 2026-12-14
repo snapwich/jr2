@@ -3,7 +3,8 @@
 // package tool, no git and no setuid file in the container that holds the Harness's wire key and
 // its Stand-ins. The image is built on `scratch`, and this check runs in it with no shell: it fails
 // the build when the image holds a file with a setuid or setgid bit, a shell or a tool, or any file
-// that is not in the list below; and when node cannot load the Harness's wire and its dependencies.
+// that is not in the list below; when it holds a `claude` program (a guest harness runs in the
+// Sandbox, never here, ADR-0086); and when node cannot load the Harness's wire and its dependencies.
 // A new file in the root fails the build until it is added to the list.
 "use strict";
 const fs = require("node:fs");
@@ -43,6 +44,10 @@ const walk = (dir) => {
     if (st.mode & 0o6000) bad.push(`a setuid or setgid bit: ${p}`);
     if (e.isDirectory()) walk(p);
     else if (!allowed.some((r) => r.test(p))) bad.push(`not in the list: ${p}`);
+    // The Agent SDK's platform packages each hold a `claude` program (ADR-0086).
+    if (/\/@anthropic-ai\/claude-agent-sdk-[^/]+\//.test(p) || /\/claude(\.exe)?$/.test(p)) {
+      bad.push(`a claude program: ${p}`);
+    }
   }
 };
 walk("/");
@@ -51,7 +56,11 @@ if (bad.length > 0) {
   console.error(`jr2-harness image check:\n${bad.join("\n")}`);
   process.exit(1);
 }
-import("/opt/jr2-harness/src/custodian-wire.ts").then(
+Promise.all([
+  import("/opt/jr2-harness/src/custodian-wire.ts"),
+  // The Turn of a guest harness, with the Agent SDK and its peers (ADR-0086).
+  import("/opt/jr2-harness/src/claude-turn.ts"),
+]).then(
   () => console.log("jr2-harness image check: ok"),
   (err) => {
     console.error(`jr2-harness image check: node cannot load the Harness's wire: ${err}`);

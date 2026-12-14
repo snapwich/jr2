@@ -171,7 +171,9 @@ export const prepareCompaction: CompactionFile["prepareCompaction"] = (chain, se
   compaction.prepareCompaction(chain, settings);
 export const estimateTokens = (message: EngineMessage): number => compaction.estimateTokens(message);
 
-/** pi's summary request for a prepared cut, on the Turn's model, level, signal and stream. */
+/** pi's summary request for a prepared cut, on the Turn's model, level, signal and stream, with
+ * jr2's text added to pi's summary prompt (`customInstructions`, which pi says as "Additional
+ * focus"). */
 export function compact(
   preparation: CompactionPreparation,
   seat: {
@@ -180,6 +182,7 @@ export function compact(
     signal: AbortSignal | undefined;
     streamFn: StreamFn;
     retry: RetryPolicy;
+    customInstructions: string;
   },
 ): Promise<CompactionResult<CompactionDetails>> {
   return compaction.compact(
@@ -187,7 +190,7 @@ export function compact(
     seat.model,
     undefined,
     undefined,
-    undefined,
+    seat.customInstructions,
     seat.signal,
     seat.thinkingLevel,
     seat.streamFn,

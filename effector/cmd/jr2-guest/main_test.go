@@ -42,6 +42,12 @@ func TestOnlyACommandPodsGuestAgentReadsSecretFiles(t *testing.T) {
 	if got := effectorOptions(pod, spawner.Options{}).SecretsDir; got != guest.SecretsDir {
 		t.Fatalf("a Command pod's guest agent reads secret files from %q", got)
 	}
+	// Only the Harness's spawns can be a guest harness's own process, which the guard spares
+	// (ADR-0061): on the Effector's connection a spawn with `guestHarness` is refused.
+	spared := guest.NewSpared()
+	if effectorOptions(sandbox, spawner.Options{GuestHarness: spared.Mark}).GuestHarness != nil {
+		t.Fatal("the Effector's connection can mark a process that the guard spares")
+	}
 	// One key of a pair alone is a config error, never a guest agent with less.
 	if _, err := guest.ConfigFromEnv(envOf(map[string]string{
 		guest.EnvHarness: "harness:7443", guest.EnvKey: key, guest.EnvHarnessValue: "harness-" + value,

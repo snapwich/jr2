@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -55,14 +56,29 @@ type rec struct {
 	kills   []Kill
 	at      time.Time
 	agents  []int
+	// spared are the spared pids; killed each list that Kill got; sleeps how many times it slept.
+	spared []int
+	killed [][]int
+	sleeps int
+	// reaped is whether a kill ends each process of agents at once.
+	reaped bool
 }
 
 func rig(s *script) (*Guard, *rec) {
 	r := &rec{at: time.Unix(1000, 0), agents: []int{42}}
 	g := New(s, Effects{
 		Agents: func() []int { return r.agents },
+		Spared: func() []int { return r.spared },
+		Sleep: func(d time.Duration) {
+			r.sleeps++
+			r.at = r.at.Add(d)
+		},
 		Kill: func(p []int) int {
 			r.effects = append(r.effects, "kill")
+			r.killed = append(r.killed, p)
+			if r.reaped {
+				r.agents = nil
+			}
 			return len(p)
 		},
 		ClearShm: func() { r.effects = append(r.effects, "clear-shm") },
@@ -116,6 +132,86 @@ func TestNothingOfTheAgentsToKillClearsShmAndReportsNothing(t *testing.T) {
 	g.Check()
 	if !reflect.DeepEqual(r.effects, []string{"clear-shm"}) {
 		t.Fatalf("effects: %v", r.effects)
+	}
+}
+
+// The guard spares the own process of a guest harness (ADR-0086), unless the usage stays near the
+// limit after each other process is gone: then the guest harness holds the memory, and the kernel
+// would end the whole container next (ADR-0061).
+func TestASparedProcessIsKilledWhenTheUsageStaysNearTheLimitAfterTheOthersAreGone(t *testing.T) {
+	g, r := rig(&script{limit: int64(2 * gi), usage: []int64{int64(19 * gi / 10)}})
+	r.spared, r.reaped = []int{7}, true
+	g.Check()
+	if !reflect.DeepEqual(r.effects[:5], []string{"report", "kill", "kill", "clear-shm", "kill"}) {
+		t.Fatalf("effects: %v", r.effects)
+	}
+	if !reflect.DeepEqual(r.killed[0], []int{42}) || !reflect.DeepEqual(r.killed[2], []int{7}) {
+		t.Fatalf("killed %v: the others first, the guest harness last", r.killed)
+	}
+	if !strings.Contains(r.effects[5], "killed the Agent's processes and its guest harness") {
+		t.Fatalf("log: %q", r.effects[5])
+	}
+	if r.sleeps != 0 {
+		t.Fatalf("slept %d times: each other process was gone, so there was nothing to wait for", r.sleeps)
+	}
+}
+
+// A read right after the kill can still count the memory of a process that has not ended: the
+// guard waits for the usage to fall, and spares the guest harness when it does.
+func TestASparedProcessLivesWhenTheUsageFallsDuringTheWait(t *testing.T) {
+	near := int64(19 * gi / 10)
+	g, r := rig(&script{limit: int64(2 * gi), usage: []int64{near, near, near, near, near, int64(200 * mi)}})
+	r.spared = []int{7}
+	g.Check()
+	if !reflect.DeepEqual(r.effects[:4], []string{"report", "kill", "kill", "clear-shm"}) {
+		t.Fatalf("effects: %v", r.effects)
+	}
+	if !strings.Contains(r.effects[4], "killed the Agent's processes and cleared") {
+		t.Fatalf("log: %q", r.effects[4])
+	}
+	for _, p := range r.killed {
+		if slices.Contains(p, 7) {
+			t.Fatalf("killed %v: the guest harness was killed and the usage fell", r.killed)
+		}
+	}
+	if r.sleeps != 3 {
+		t.Fatalf("slept %d times, want 3: a poll each PollEvery until the usage fell", r.sleeps)
+	}
+}
+
+// The wait is bounded: a killed process that does not end does not hold the guard past SpareWait.
+func TestTheWaitForTheFreedMemoryIsBounded(t *testing.T) {
+	g, r := rig(&script{limit: int64(2 * gi), usage: []int64{int64(19 * gi / 10)}})
+	r.spared = []int{7}
+	start := r.at
+	g.Check()
+	if last := r.killed[len(r.killed)-1]; !reflect.DeepEqual(last, []int{7}) {
+		t.Fatalf("killed %v: the guest harness was not killed after the wait", r.killed)
+	}
+	if waited := r.at.Sub(start); waited < SpareWait || waited > SpareWait+PollEvery {
+		t.Fatalf("waited %v, want SpareWait (%v)", waited, SpareWait)
+	}
+}
+
+// With no other process of the Agent, the guard clears shm and reads again. A guest harness that
+// still holds the memory is reported and killed; one that does not is left, and nothing is said.
+func TestAGuestHarnessAloneNearTheLimit(t *testing.T) {
+	near := int64(19 * gi / 10)
+	g, r := rig(&script{limit: int64(2 * gi), usage: []int64{near}})
+	r.agents, r.spared = nil, []int{7}
+	g.Check()
+	if !reflect.DeepEqual(r.effects[:3], []string{"clear-shm", "report", "kill"}) ||
+		!reflect.DeepEqual(r.killed, [][]int{{7}}) {
+		t.Fatalf("effects %v, killed %v", r.effects, r.killed)
+	}
+	if len(r.kills) != 1 || r.kills[0].Peak != uint64(near) {
+		t.Fatalf("kills: %+v", r.kills)
+	}
+	g2, r2 := rig(&script{limit: int64(2 * gi), usage: []int64{near, int64(200 * mi)}})
+	r2.agents, r2.spared = nil, []int{7}
+	g2.Check()
+	if !reflect.DeepEqual(r2.effects, []string{"clear-shm"}) {
+		t.Fatalf("effects: %v: the clear of shm freed the memory", r2.effects)
 	}
 }
 

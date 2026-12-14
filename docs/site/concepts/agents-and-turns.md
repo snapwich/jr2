@@ -35,6 +35,7 @@ Agent. A state invokes it with `src: "coder"`. The definition is plain data, and
 | `description`   | A short text for the people who read the Machine. The model does not read it.          |
 | `steerable`     | `false` refuses a Steering message from a Caller. The default is `true`.               |
 | `mcp`           | The MCP servers whose tools the Agent can call, each with its allowlist.               |
+| `guestHarness`  | A program of another maker, such as Claude Code, that runs the Turns in the Sandbox.   |
 
 [`AgentDefinition`](../reference/authoring-surface/type-agentdefinition.md) gives each field.
 
@@ -66,6 +67,9 @@ The field also tells where the Turn runs. An Agent with `"write"` or `"read"` wo
 state invokes it in the body of a [`workspace()`](../reference/authoring-surface/workspace.md). A Menu-only Agent has no
 Sandbox. Its Turn runs on the [Instance Harness](../reference/glossary.md#instance-harness), also when a `workspace()`
 holds it. [Architecture](architecture.md) shows where each Harness runs.
+
+An Agent with a [guest harness](../reference/glossary.md#guest-harness) does not get these Working tools. It uses the
+tools of its guest harness, which run in the Sandbox too (see [A guest harness](#a-guest-harness)).
 
 ## The MCP tools
 
@@ -160,7 +164,8 @@ and only `fixing` sets a Dial. The checker's Turn has no `cwd`, because it has n
 The [Briefing](../reference/glossary.md#briefing) is the text that jr2 itself adds. The loop can run zero times: a
 Menu-only Agent has no Working tools and no Sandbox. The Harness sends each model request through `proxy`, in the same
 [Custodian](../reference/glossary.md#custodian), which holds the key of the model provider. The answer to the pick tells
-the model if its Turn is over.
+the model if its Turn is over. With a [guest harness](#a-guest-harness), the loop runs in the Sandbox. The guest harness
+sends its model requests to `proxy` itself, and the Harness takes only the picks and the MCP calls from it.
 
 ## How a Turn ends
 
@@ -302,6 +307,9 @@ The Harness reads the project context in the Sandbox, through the guest agent. I
 seconds at most. When jr2 cannot read the project context, or the read passes a limit, the Turn runs without it, and the
 Harness's log tells why.
 
+An Agent with a [guest harness](#a-guest-harness) gets no project context from jr2. The guest harness reads its own
+files, by its own rules, as on your computer.
+
 ## Steering messages
 
 A [Steering message](../reference/glossary.md#steering-message) is free text to one Agent of a run. The Agent hears it
@@ -347,11 +355,12 @@ optional. jr2 recovers from these failures:
 
 A Runaway is a Turn that does not end by itself. The Harness ends a Turn when it makes the same tool call four times in
 sequence, with the same arguments. It also ends a Turn of more than 256 [steps](../reference/glossary.md#step) on one
-prompt. A step is one tool call that starts while the Turn is live: a call of a Working tool, or a pick. A call that
-does not run is a step too, for example a call of a tool that does not exist. A call after a pick that ended the Turn is
-not a step. Then jr2 starts the Turn again one time, with the same prompt, on a new conversation. When that Turn is also
-a Runaway, jr2 sends `agent.fault`. jr2 does not start the Turn again when it continues a conversation, or when the
-Agent already made a pick in it. Then it sends `agent.fault` immediately.
+prompt. A step is one tool call that the Harness takes up while the Turn is live: a call of a Working tool, of an MCP
+tool, or a pick. A call that does not run is a step too, for example a call of a tool that does not exist, or a call
+that the model wrote after a pick that ended the Turn. A call that the Harness takes up after the Turn is over is not a
+step. Then jr2 starts the Turn again one time, with the same prompt, on a new conversation. When that Turn is also a
+Runaway, jr2 sends `agent.fault`. jr2 does not start the Turn again when it continues a conversation, or when the Agent
+already made a pick in it. Then it sends `agent.fault` immediately.
 
 You cannot change these limits. They are a part of jr2.
 
@@ -360,15 +369,46 @@ You cannot change these limits. They are a part of jr2.
 A long Turn can fill the context window of the model. Then the model cannot answer, and the Turn fails. To prevent this,
 the Harness takes a [Compaction](../reference/glossary.md#compaction) during the Turn. Before it sends the conversation
 to the model, it examines the size of the context. When the context is near its limit, the Harness replaces the earlier
-part of the conversation with a summary. The recent part stays. The Turn continues with the smaller context.
+part of the conversation with a summary. The recent part stays. Then the Harness gives the Agent its working directory
+and its Allowed picks again, as the newest message. The Turn continues with the smaller context.
 
-The summary comes from the model and the thinking level of the Turn. A Compaction changes only what the model sees. The
-history of the conversation keeps all that was said.
+The summary comes from the model and the thinking level of the Turn. jr2 tells the model that writes the summary to keep
+the task of the Turn, each Steering message, the answers to the picks, each notice, the files that changed, and the
+state of the tests and the commits. A Compaction changes only what the model sees. The history of the conversation keeps
+all that was said.
 
 You do not set when a Compaction occurs. The Harness calculates it by pi's rule, from the context window and the output
 limit of the model. A model of a catalog provider, such as `anthropic`, has a known context window. A custom provider
 gets it from [`harness.provider.contextWindow`](../reference/config.md#harness-provider-contextwindow) or from the
 `contextWindow` of the model in `models`. A model with no context window gets no Compaction.
+
+A [guest harness](#a-guest-harness) compacts its own context. jr2's Compaction does not apply to it.
+
+## A guest harness
+
+A guest harness is a program of a different maker, with an engine of its own, that runs the Turns of an Agent. Claude
+Code is the one guest harness that jr2 runs. The
+[`guestHarness`](../reference/authoring-surface/type-agentdefinition.md) field of the definition names it. Some teams
+want an Agent to work in the loop of a coding tool such as Claude Code. That loop has its own tools, subagents, skills
+and hooks, as on a laptop. A guest harness gives them that loop, and the Machine still controls the run.
+
+The guest harness runs in the Agent's Sandbox, from the Sandbox Image. The Harness starts it there, through the guest
+agent, and drives it over the stream of that program. The guest harness makes its own model requests and runs its own
+tools in the Sandbox. The Harness gives it the Menu and the MCP tools of the Agent, and judges each pick by the rules of
+each Turn: only the first pick of a model answer runs, and no call runs after a pick that ended the Turn. A Turn of a
+guest harness has the same Frame, the same Briefing, the same Steering messages and the same `agent.fault` as each Turn.
+The `thinkingLevel` Dial sets the effort of the guest harness.
+
+The guest harness holds no model key. For each Turn, the Harness gives it a token of that Turn only, and `proxy` in the
+Custodian puts the key in place of it. `proxy` also counts the tokens of the Turn.
+
+A guest harness has a cost in trust. It runs beside [Workspace code](../reference/glossary.md#workspace-code), as the
+same user. While its Turn is open, Workspace code can act as the Agent. It can deliver a pick of the Turn's Allowed
+picks, and it can spend the model key with the Turn's token. Thus give no guest harness to an Agent whose pick must be
+its own, such as a reviewer. `jr2 up` names each Agent with a guest harness, and gives this warning at each converge.
+
+[Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md) gives the Sandbox Image, the field, the model,
+the tools that are off, and the refusals.
 
 ## Rules
 
@@ -388,13 +428,17 @@ gets it from [`harness.provider.contextWindow`](../reference/config.md#harness-p
   server on a Menu-only Agent.
 - A Steering message is at most 16 KiB. `steerable: false` refuses a Caller's message, and the Machine can still send
   one.
+- `jr2 up` refuses a guest harness on a Menu-only Agent, and a guest harness whose models are not on one provider, or
+  not on a provider whose API is Anthropic Messages.
 
 [Set an Agent's access and Dials](../guides/set-an-agents-access-and-dials.md) gives the exact text of each refusal.
+[Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md#rules) gives the refusals of a guest harness.
 
 ## Read next
 
 - [Set an Agent's access and Dials](../guides/set-an-agents-access-and-dials.md)
 - [Read a conversation](../guides/read-a-conversation.md)
+- [Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md)
 - [Give an Agent MCP tools](../guides/give-an-agent-mcp-tools.md) and
   [Write a tool as an MCP server](../guides/write-a-tool-as-an-mcp-server.md)
 - [The Menu](the-menu.md), [Workspaces](workspaces.md) and [Architecture](architecture.md)
@@ -421,3 +465,5 @@ gets it from [`harness.provider.contextWindow`](../reference/config.md#harness-p
   the MCP tools of an Agent
 - [ADR-0035](../reference/decisions/0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md): a Runaway
 - [ADR-0036](../reference/decisions/0036-a-turn-compacts-its-own-context-mid-flight.md): Compaction
+- [ADR-0086](../reference/decisions/0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md):
+  a guest harness runs in the Sandbox, and the Harness drives it

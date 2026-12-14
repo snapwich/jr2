@@ -48,7 +48,8 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   pick's answer is one bounded text per pick, and the bullet below states what it can still carry. Every user message
   the model reads prints as a prompt — the Frame's prompt with its Turn part, a nudge, and a Turn part the Harness
   restated at a step boundary
-  ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)), which prints once as
+  ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)) or after a Compaction
+  cut ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)), which prints once as
   `[<agent>] [<iid>] [prompt] <jr2-turn>` where the model read it.
 - **A pick's answer prints after its call, as the model received it.** A Menu call's result is jr2's own text: the
   receipt, an outstanding pick's answer with the reply it carries (an Effect's output, a Gate's event and payload) and
@@ -86,7 +87,7 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   Submission's in the same process. A message's answers print in the order of its calls, whichever came back first, and
   every prompt prints after the answers of the calls before it (a nudge, a restated Turn part and a re-admission alike),
   so no call's answer prints after a prompt that follows it.
-- **Two mechanic lines print.** A Compaction prints
+- **Three mechanic lines print.** A Compaction prints
   `[<agent>] [<iid>] [compacted] context <before> → ~<after> tokens (window <w>)` where it cuts
   ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)). When a model has no level of the name the Turn asked
   for ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)), the Harness prints, once in a
@@ -95,8 +96,14 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   level and sent the result, `the Harness sent effort "<word>"` when the Harness's own request sent the provider's word
   for the level (Claude Sonnet 5.5 at `off` gets effort `high`), `the provider chose "<word>"` when the answer names it,
   and `the provider chose the level` when the Harness does not know. At `off` the Harness sends no level, so an OpenAI
-  completions model with no `off` gets no reasoning field, and the line says that the provider chose. Neither line is on
-  the wire or in the history, and the model reads neither.
+  completions model with no `off` gets no reasoning field, and the line says that the provider chose. The Turn of a
+  guest harness
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md))
+  starts with
+  `[guest harness] claude-code <version>, model <id>, effort <effort>: the lines of this Turn come from a program in the Sandbox (ADR-0086)`:
+  the program's version, the Turn's model and the effort that jr2 asked for, and that the lines after it are data of the
+  Sandbox. A `maxEffortLevel` of the image user or the repo can lower the effort that runs (ADR-0086). No line is on the
+  wire or in the history, and the model reads none of them.
 - **The writer structures, the reader colorizes.** Lines carry a parseable prefix and no ANSI. jr's colors were correct
   for an fzf preview, which is a terminal; `kubectl logs` output is piped, grepped, and ingested, where escape codes are
   corruption. A future reader may colorize on `isatty`.
@@ -106,12 +113,12 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   tool's result or an MCP tool's result. A body that spans lines is one entry. Only a body that carries an iid is an
   entry. The narrative echo (below) is not: the Orchestrator already holds those events in its feed. An entry is
   `{ id, seq, at, agent, kind, text }`: `kind` is the body's label (`prompt`, `text`, `thinking`, a tool's printed name,
-  `<pick> answer`, `compacted`), `text` is the rest of the body, and the Orchestrator sets `agent` from its ledger.
-  `seq` goes up for as long as the iid is kept. A new record starts it at the clock, not at 0, because a conversation
-  that the Harness lost with its pod starts again under the same iid, and its new entries must come after the old ones.
-  An entry is made when it is complete (at `message_end` for the model's words), so text and thinking deltas are not in
-  it. The Harness writes each entry locally first, and then sends the entries in batches to the Orchestrator while the
-  Turn runs, on `POST /agents/<iid>/conversation`, on the Orchestrator's listener for Harnesses
+  `<pick> answer`, `compacted`, `guest harness`), `text` is the rest of the body, and the Orchestrator sets `agent` from
+  its ledger. `seq` goes up for as long as the iid is kept. A new record starts it at the clock, not at 0, because a
+  conversation that the Harness lost with its pod starts again under the same iid, and its new entries must come after
+  the old ones. An entry is made when it is complete (at `message_end` for the model's words), so text and thinking
+  deltas are not in it. The Harness writes each entry locally first, and then sends the entries in batches to the
+  Orchestrator while the Turn runs, on `POST /agents/<iid>/conversation`, on the Orchestrator's listener for Harnesses
   ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md),
   [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The listener proves the Harness's key, which is its
   control credential, and so knows the Harness's placement: a Sandbox's Custodian, or the Instance Custodian. A bearer

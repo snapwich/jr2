@@ -20,6 +20,7 @@ import {
   type Workspaced,
 } from "@jr2/orchestrator";
 import { coder } from "./_agents.ts";
+import { guestAgent, guestImage } from "./_guest.ts";
 import { dialFor, type ThinkingCell } from "./_profile.ts";
 
 const wrote = defineEvent({
@@ -43,7 +44,7 @@ type BodyContext = BodyInput & { path?: string; fault?: string };
 const body = jr2Setup({
   types: {} as { context: BodyContext; input: BodyInput },
   events: [wrote, done],
-  actors: { cut: worktree(), coder: agent(coder), fail: fail() },
+  actors: { cut: worktree(), coder: agent(guestAgent(coder)), fail: fail() },
 }).createMachine({
   id: "body",
   context: ({ input }) => input,
@@ -112,6 +113,8 @@ const body = jr2Setup({
 
 export const machine = workspace(body, {
   input: door,
+  // On the guest harness axis, the Sandbox Image with `claude` (`_guest.ts`).
+  ...guestImage(),
   repos: { app: { url: "http://seed.jr2-e2e-seed.svc.cluster.local/app.git", ref: "main" } },
   // A fixed branch is safe: nothing is pushed, and every trial cuts it in a pod of its own.
 });

@@ -116,6 +116,8 @@ import {
   memoryBytes,
   cpuMillis,
   CA_CONFIGMAP,
+  namedExtraModels,
+  type GuestHarnessSpec,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
 import { checkFence, fenceRefusal } from "../fence-check.ts";
@@ -228,6 +230,7 @@ import {
 } from "../agent-sandbox-install.ts";
 import { applySandboxPolicies } from "../sandbox-policies.ts";
 import { userContainerWarnings } from "../docker-access.ts";
+import { guestHarnessNotice } from "../guest-harness.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
 import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
 import { applyOperatorBoundary } from "../operator-boundary.ts";
@@ -305,8 +308,10 @@ export async function up(args: string[], io: Io): Promise<number> {
   // Assistant that may not run `jr2 up` gets the answer of this converge.
   const checked = await checkInstance(io, root, config);
   if (!checked) return 1;
-  const { workflows, carried, placementWalk, sizes, docker, chartFiles } = checked;
+  const { workflows, carried, placementWalk, sizes, docker, chartFiles, guests } = checked;
   const { agents, images: contexts } = carried;
+  // Each Agent with a guest harness, and the exception of ADR-0076 that it brings: once for each converge.
+  for (const line of guestHarnessNotice(guests)) activity(io, line);
 
   // --- the Assembly (ADR-0069): staged here, published last ---------------------------------------
   // Staged BEFORE any cluster spend, so its refusals cost nothing: a second copy of a Kit package
@@ -1201,6 +1206,8 @@ export async function up(args: string[], io: Io): Promise<number> {
       clusterCidrs,
       harnessConfig: JSON.parse(harnessConfigJson(config.harness, config.mcp)) as Record<string, unknown>,
       effectValues,
+      // An Agent of the Instance has a guest harness (ADR-0086): each Sandbox's `proxy` serves `model.jr2.internal`.
+      ...(guests.length ? { guestModel: true } : {}),
     });
     try {
       const { converged: facts } = convergedOf(convergedInputOf(new Map()));
@@ -1268,7 +1275,16 @@ export async function up(args: string[], io: Io): Promise<number> {
   // operator, a deploy key, the trust, the held objects, the converged ConfigMap, the instance List. The check pod has
   // its own copies of what it reads, from the values on this host, so a check that fails leaves the Orchestrator, the
   // Instance's pods, its Assembly and the operator as they were.
-  const checkPods = checkPodsOf(config, placementWalk, held.objects.pods);
+  const checkPods = checkPodsOf(
+    config,
+    placementWalk,
+    held.objects.pods,
+    guests.map((g) => ({
+      agent: `"${g.slot}" of workflow "${g.workflow}"${onMachine(g.path)}`,
+      model: g.model,
+      guestHarness: g.guestHarness,
+    })),
+  );
   const custom = config.harness?.provider;
   if (custom && !checkPods.some((p) => p.providers.some((v) => v.id === custom.id))) {
     activity(
@@ -2940,7 +2956,25 @@ export type CheckPod = {
   /** The remote MCP servers that an Agent names, by name, sorted (ADR-0079): the check lists each one's tools through
    * its `proxy`, with the Stand-in of its secret. */
   mcp: CheckedMcpServer[];
+  /** The guest harnesses of the Agents (ADR-0086), each model and `extraModels` once: the check resolves each one's
+   * models with the Harness's catalog, as a Turn does, and checks each model that `providers` does not name. */
+  guests: CheckedGuestHarness[];
 };
+
+/** One guest harness that a check pod resolves (ADR-0019, ADR-0086). */
+export type CheckedGuestHarness = {
+  /** The argv word of the check: `{"model":…,"extraModels":…}`, JSON with no space. */
+  word: string;
+  /** The Agent's model, and its `extraModels`. */
+  model: string;
+  extraModels: GuestHarnessSpec["extraModels"];
+  /** The Agents that have it, for a human: `"coder" of workflow "ship"`. */
+  agents: string[];
+};
+
+/** One Agent with a guest harness, as the provider preflight reads it (ADR-0086): its name for a human, its model and
+ * its guest harness in the normal form. */
+export type GuestUse = { agent: string; model: string; guestHarness: GuestHarnessSpec };
 
 /** One remote MCP server a check pod lists (ADR-0079). */
 export type CheckedMcpServer = {
@@ -2973,7 +3007,12 @@ type Seat = {
  * as the `harness` container of each Custodian does, and R1 refuses a model key there (ADR-0059, ADR-0076). Pure, for its
  * test.
  */
-export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readonly HeldPodObjects[]): CheckPod[] {
+export function checkPodsOf(
+  config: JR2Config,
+  walk: PlacementWalk,
+  pods: readonly HeldPodObjects[],
+  guestUses: readonly GuestUse[] = [],
+): CheckPod[] {
   const custom = config.harness?.provider;
   const heldOf = (pod: string) => pods.find((p) => p.pod === pod)?.secrets ?? [];
   const seats: Seat[] = [
@@ -2997,8 +3036,23 @@ export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readon
   if (seats.length === 0) return [];
   const models: string[] = [];
   for (const seat of seats) for (const m of seat.models) if (!models.includes(m)) models.push(m);
+  // Each guest harness (ADR-0086): a model that its `extraModels` record names is checked as the Agent's model is,
+  // and it is on the same provider, so it uses the same keys (the walk refused another provider). The model that
+  // `"cheaper"` gives comes from the catalog, which the check pod alone has: the pod resolves it.
+  const guests: CheckedGuestHarness[] = [];
+  for (const use of guestUses) {
+    for (const { model } of namedExtraModels(use.guestHarness.extraModels))
+      if (!models.includes(model)) models.push(model);
+    const word = JSON.stringify({ model: use.model, extraModels: use.guestHarness.extraModels });
+    const known = guests.find((g) => g.word === word);
+    if (known) {
+      if (!known.agents.includes(use.agent)) known.agents.push(use.agent);
+      continue;
+    }
+    guests.push({ word, model: use.model, extraModels: use.guestHarness.extraModels, agents: [use.agent] });
+  }
   // The keys and the MCP secrets that the check uses join it below, each with a pod's binding.
-  const checkPod: CheckPod = { secrets: [], providers: [], mcp: [] };
+  const checkPod: CheckPod = { secrets: [], providers: [], mcp: [], guests };
   for (const model of models) {
     const slash = model.indexOf("/");
     const id = slash > 0 ? model.slice(0, slash) : model;
@@ -3117,11 +3171,16 @@ async function preflightProviders(
     // Never silent: a converge that checked nothing must not read as one that checked.
     const models = [...new Set(opts.checkPods.flatMap((p) => p.providers.flatMap((v) => v.models)))];
     const servers = [...new Set(opts.checkPods.flatMap((p) => p.mcp.map((m) => m.server)))].sort();
+    const guests = [...new Set(opts.checkPods.flatMap((p) => p.guests.flatMap((g) => g.agents)))];
     activity(
       io,
       "warning: provider: preflight skipped (--skip-provider-preflight) — " +
         (models.length ? `these models were not checked: ${models.join(", ")}` : "no model was checked") +
-        (servers.length ? `; these MCP servers' tool lists were not checked: ${servers.join(", ")}` : ""),
+        (servers.length ? `; these MCP servers' tool lists were not checked: ${servers.join(", ")}` : "") +
+        (guests.length
+          ? `; the models of the guest harness of ${guests.join(", ")} were not resolved or checked, and the Harness ` +
+            "refuses a Turn whose models a guest harness cannot use, at its admission"
+          : ""),
     );
     return;
   }
@@ -3149,6 +3208,14 @@ async function preflightProviders(
         : `with no held key (${why}), through the check pod's proxy, as a Turn calls it`;
       activity(io, `provider: checking ${p.models.join(", ")}, ${holds}`);
     }
+    for (const g of checkPod.guests) {
+      activity(
+        io,
+        `provider: the guest harness of ${g.agents.join(", ")}, on ${g.model} with extraModels ` +
+          `${JSON.stringify(g.extraModels)}: the check pod resolves its models with the Harness's catalog, and checks ` +
+          "each one (ADR-0086)",
+      );
+    }
     for (const m of checkPod.mcp) {
       const holds = m.secret
         ? `through the check pod's proxy, which holds ${m.secret}, with its Stand-in`
@@ -3166,8 +3233,12 @@ async function preflightProviders(
           ? `${CHECK_MCP_SECONDS / 60} min for ${servers.length === 1 ? "its MCP server" : `each of its ${servers.length} MCP servers`}`
           : ""),
     );
+    // The model that `"cheaper"` gives is not known here: one more model's time for each such guest harness.
+    const guestModels = checkPod.guests.filter((g) => g.extraModels === "cheaper").length;
     const runSeconds =
-      CHECK_MODEL_SECONDS * models.length + CHECK_MCP_SECONDS * servers.length + CHECK_RUN_MARGIN_SECONDS;
+      CHECK_MODEL_SECONDS * (models.length + guestModels) +
+      CHECK_MCP_SECONDS * servers.length +
+      CHECK_RUN_MARGIN_SECONDS;
     // The function that gives each Custodian's `proxy` its rules (ADR-0019): the check pod holds the bindings of the
     // keys and of the MCP servers' secrets that its check uses, and a literal value is in its own Secret.
     const names = checkPod.secrets.map((b) => b.name);
@@ -3212,6 +3283,7 @@ async function preflightProviders(
       ...(opts.trust !== undefined ? { trust: opts.trust } : {}),
       clusterCidrs: opts.clusterCidrs,
       models,
+      guests: checkPod.guests.map((g) => g.word),
       servers,
       priorityClassName: opts.priorityClassName,
       deadlineSeconds: CHECK_START_SECONDS + runSeconds + 60,
@@ -3274,6 +3346,46 @@ async function preflightProviders(
             ? `the check pod stopped while it checked this model: ${pod()}`
             : `not checked: the check pod stopped before it reached this model: ${pod()}`);
         faults.push(providerFault(p, model, why));
+      }
+    }
+    // Each guest harness (ADR-0086): the models that the check pod resolved, and the check of each one that the list
+    // above did not name. A refusal of `guestModelsFor` fails the converge with its text.
+    const guestVerdicts = guestCheckVerdicts(output);
+    for (const g of checkPod.guests) {
+      const verdict = guestVerdicts.get(g.word);
+      if (verdict === undefined) {
+        faults.push(
+          `provider preflight did not resolve the models of the guest harness of ${g.agents.join(", ")} ` +
+            `(${g.model}): ${refused ?? `the check pod stopped before it reached it: ${podFault(end!, at)}`}`,
+        );
+        continue;
+      }
+      if (verdict.kind === "fault") {
+        faults.push(
+          `provider preflight refused the guest harness of ${g.agents.join(", ")}: ${verdict.reason} — give the ` +
+            "Agent a model that its guest harness can use, or no guest harness",
+        );
+        continue;
+      }
+      activity(
+        io,
+        `provider: the guest harness of ${g.agents.join(", ")} uses ${verdict.models.join(", ")} (ADR-0086)`,
+      );
+      for (const model of verdict.models) {
+        if (models.includes(model)) continue;
+        const p = checkPod.providers.find((v) => model.startsWith(`${v.id}/`));
+        const result = verdicts.get(model) ?? live.get(model);
+        if (result && result.kind !== "fault") {
+          if (!said.has(model)) sayVerdict(io, model, result);
+          continue;
+        }
+        const why =
+          result?.reason ??
+          (started.has(model)
+            ? `the check pod stopped while it checked this model: ${podFault(end!, at)}`
+            : `not checked: the check pod stopped before it reached this model: ${podFault(end!, at)}`);
+        const fault = p ? providerFault(p, model, why) : `provider preflight failed for model "${model}": ${why}`;
+        if (!faults.includes(fault)) faults.push(fault);
       }
     }
     const listings = mcpCheckVerdicts(output);
@@ -3614,6 +3726,38 @@ export function checkStarts(output: string): Set<string> {
     if (m) started.add(m[1]!);
   }
   return started;
+}
+
+/** What the check made of each guest harness (`preflight-line.ts` in `@jr2/harness`, held to this parser by a test),
+ * by its argv word: its models, or its fault. */
+export function guestCheckVerdicts(
+  output: string,
+): Map<string, { kind: "models"; models: string[] } | { kind: "fault"; reason: string }> {
+  const verdicts = new Map<string, { kind: "models"; models: string[] } | { kind: "fault"; reason: string }>();
+  for (const line of output.split("\n")) {
+    const m = /^jr2\.preflight guest=(\S+) (models|fault)=(.*)$/.exec(line.trim());
+    if (!m) continue;
+    if (m[2] === "fault") {
+      verdicts.set(m[1]!, { kind: "fault", reason: m[3]! });
+      continue;
+    }
+    let models: unknown;
+    try {
+      models = JSON.parse(m[3]!);
+    } catch {
+      models = undefined;
+    }
+    verdicts.set(
+      m[1]!,
+      Array.isArray(models) && models.every((x) => typeof x === "string")
+        ? { kind: "models", models: models as string[] }
+        : {
+            kind: "fault",
+            reason: `the check said ${JSON.stringify(m[3])}, which is not a list of models — a jr2 defect`,
+          },
+    );
+  }
+  return verdicts;
 }
 
 /** Each model's verdict, off the check container's output lines (`preflight-line.ts` in `@jr2/harness`, held

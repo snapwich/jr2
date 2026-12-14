@@ -155,13 +155,14 @@ solves, so that a reader sees what jr2 does for them before they read a Concept.
       Turn, so that an Agent does one thing at a time.
    4. **Isolation.** The Sandbox band. A filesystem sandbox is not isolation. An Agent that works on a Repo works in a
       Sandbox: a pod with its own filesystem, network and processes, one for each Workspace. A Menu-only Agent has no
-      Sandbox. jr2 keeps no Harness and no secret of its own in a Sandbox, and the Harness acts there through the guest
-      agent. Then the two kinds of MCP server: a stdio server is a program of the Sandbox, and the Harness calls a
-      remote server through `proxy`. Then the Fence, the label on the edge of the Sandbox band: all that a Sandbox sends
-      arrives at the Custodian, which carries only what the Egress list permits. Then the keys: `proxy`, in the
-      Custodian, holds the Held secrets, and the Effector, in the Custodian too, holds the Effect secrets. Tell when a
-      key is a Held secret, when it is an Effect secret, and that one key can be both. When a Lease lapses,
-      agent-sandbox removes what the Agents left behind.
+      Sandbox. jr2 keeps no Harness and no secret of its own in a Sandbox (an open Turn of a guest harness puts its
+      token there, which only `proxy` takes), and the Harness acts there through the guest agent. Then the two kinds of
+      MCP server: a stdio server is a program of the Sandbox, and the Harness calls a remote server through `proxy`.
+      Then the Fence, the label on the edge of the Sandbox band: all that a Sandbox sends arrives at the Custodian,
+      which carries only what the Egress list permits. Then the keys: `proxy`, in the Custodian, holds the Held secrets,
+      and the Effector, in the Custodian too, holds the Effect secrets. Tell when a key is a Held secret, when it is an
+      Effect secret, and that one key can be both. When a Lease lapses, agent-sandbox removes what the Agents left
+      behind.
    5. **Model agnostic.** The line from `proxy` to the model provider. One Harness, jr2's own, speaks to each provider.
       An Agent is a model and its instructions.
    6. **Distribution.** The bracket: the compute is in your cluster. The Orchestrator holds only the Actor, and the
@@ -220,7 +221,7 @@ page that uses a term links to the page that owns it, and does not explain the t
 | Concept                           | The terms that it owns                                                                                                                                                                        |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `concepts/machines-and-workflows` | Machine, Workflow, the door (the run input), Vocabulary, Emit                                                                                                                                 |
-| `concepts/agents-and-turns`       | Agent, Dials, Frame, Turn, Conversation, `continue`, Briefing, Working tools, MCP tools, Runaway, Compaction, Steering message                                                                |
+| `concepts/agents-and-turns`       | Agent, Dials, Frame, Turn, Conversation, `continue`, Briefing, Working tools, MCP tools, Runaway, Compaction, Steering message, guest harness                                                 |
 | `concepts/the-menu`               | Menu, Allowed picks, mode, Rest, outstanding, Sender, `answer`                                                                                                                                |
 | `concepts/gates`                  | Gate: an external input from a human, the CLI, the Console or a Hook; Gate slot, look, `reply`                                                                                                |
 | `concepts/effects`                | Effect: `command`, `http`, `push`, `dispatch`, `mcp`, dispatched by, at-most-once, `fromPick`                                                                                                 |
@@ -257,6 +258,7 @@ The first link in `## Read next` is the Concept in this table. A Guide can link 
 | `start-a-run`, `write-a-workflow`                                                        | `concepts/machines-and-workflows` |
 | `set-an-agents-access-and-dials`, `give-an-agent-mcp-tools`                              | `concepts/agents-and-turns`       |
 | `write-a-tool-as-an-mcp-server`                                                          | `concepts/agents-and-turns`       |
+| `run-an-agent-in-claude-code`                                                            | `concepts/agents-and-turns`       |
 | `answer-a-gate`, `answer-a-gate-from-a-forge`                                            | `concepts/gates`                  |
 | `steer-an-agent`, `read-a-conversation`                                                  | `concepts/agents-and-turns`       |
 | `run-a-command-or-call-a-url`, `push-and-sign-a-branch`, `start-a-run-from-a-run`        | `concepts/effects`                |

@@ -20,6 +20,7 @@ import {
   seatFacts,
   standingBriefing,
   steeringText,
+  TEXT_IS_NOT_A_PICK_LINE,
   turnPart,
 } from "../src/briefing.ts";
 import { isNotice } from "../src/notices.ts";
@@ -62,6 +63,8 @@ test("the standing part's pick line: one statement, true with picks that leave t
       ),
       part,
     );
+    // Text is not a pick: right after the pick line, for every Agent.
+    assert.ok(part.includes(`is.\n${TEXT_IS_NOT_A_PICK_LINE}\n`), part);
     // It replaces both earlier lines: "exactly one pick" is false once a pick can keep the Turn open.
     assert.doesNotMatch(part, /exactly one/i);
     assert.doesNotMatch(part, /Some picks move the workflow/);

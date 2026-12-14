@@ -134,6 +134,7 @@ JR2_MODEL_ENDPOINT=<name> just e2e-model      # another profile in features/mode
 read -rs JR2_MODEL_API_KEY; export JR2_MODEL_API_KEY   # once; the key stays out of shell history
 JR2_MODEL_ENDPOINT=anthropic-haiku just e2e-model     # Claude Haiku 5.5 on the Anthropic API
 JR2_MODEL_ENDPOINT=anthropic-sonnet just e2e-model    # Claude Sonnet 5.5 on the Anthropic API
+JR2_MODEL_GUEST_HARNESS=claude-code JR2_MODEL_ENDPOINT=anthropic-sonnet just e2e-model  # the guest harness axis
 ```
 
 The recipe probes the endpoint from the host first. With nothing answering it prints `skipped: no model endpoint at …`
@@ -168,15 +169,35 @@ host holds (about 0.9 CPU and 2.4 GiB per scenario, plus 0.9 CPU and 2.4 GiB per
 Custodian and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters share). One checkout runs
 one suite at a time: a second suite fails at once, whatever its profile, and two suites at once need two worktrees.
 
-**Reading the result.** Every cell is written to `features/.tmp/model-scorecard.json`, keyed by model id, and printed as
-`scorecard: <model> <cell>: k/N (window K/M, p=…)`, with `(u unfinished)` when a trial's run did not finish. A trial
-passes only when its measure passed and its run finished: an unfinished trial is a miss. A trial that the scheduler
-preempted (`PreemptionByScheduler`) is left out and not replaced, and the floor asks one pass fewer for it. Every trial,
-pass or not, keeps its evidence in `features/.tmp/model-trials/<model>/<cell>/<runId>/` — the printed conversation, the
-Effector's log, the Harness history view, the Machine's final record and, for a push claim, the push remote's log
-(ADR-0066). Each cell also records the tokens and the cost its trials spent, off their Settlements, and prints
-`usage: <model> <cell>: <n> tokens, $<cost>; month to date $<sum>` from `features/.tmp/model-usage.jsonl`. Two
-judgements, two meanings:
+**The guest harness axis (ADR-0086).** `JR2_MODEL_GUEST_HARNESS=claude-code` runs the seven scenarios tagged
+`@claude-code` (`obedience` off and on, `workdir`, `mode-follow`, `steer-follow`, `mcp-then-pick`, `ticket`) with Claude
+Code as the guest harness of their seats (`features/model-instance/workflows/_guest.ts`). The workflows, prompts and
+measures are the same. A Menu-only claim runs in a Workspace with no Repo Slot, because a guest harness runs in a
+Sandbox, and its seat has `workspace: "read"` and instructions for a seat in a Sandbox, which change its Briefing; the
+Sandbox Image is `images/claude-code`, with `claude` 2.1.346. The warm builds that image only when
+`JR2_MODEL_GUEST_HARNESS` is set for the warm too, so set it for both on a cold host. The ticket's planner and reviewer
+stay on jr2's engine. Its cells, usage lines, trial folders and ledger are keyed `<id>--<model>+claude-code` (a folder
+name spells `+` as `%2B`), so they never mix with jr2's engine on the same model. A guest harness needs Anthropic
+Messages: on another profile (`homelab`) the recipe prints `skipped:` with the reason and exits 0. The `off` cell runs
+at Claude Code's effort `low` and the `on` cell at `medium`: Claude Code's effort has no level that turns thinking off.
+Run it after a change to what a guest harness reads (ADR-0086's list: its settings, its tools, its Menu presenter, the
+hooks and their frames, how a Turn ends, the Briefing, the effort map), and before a bump of the Agent SDK or of the
+`claude` in the image. **Cost:** each request of Claude Code carries its own system prompt and tools, about 37 KB (of
+the order of 10k tokens) in the first request of `claude` 2.1.346 before jr2's Briefing and Menu, and a Turn makes
+several requests. The `usage:` lines price them by pi's catalog at the pin (Sonnet 5.5: $2 input, $10 output, $2.50
+cache write, $0.10 cache read, each per million tokens); Claude Code's own small requests go to Haiku 5.5, the model
+that `extraModels: "cheaper"` gives. Read the month to date before a second run on Sonnet.
+
+**Reading the result.** Every cell is written to `features/.tmp/model-scorecard.json`, keyed `<id>--<model>` (the
+profile's id and its model id, `/` spelled `--`; `+claude-code` on the guest harness axis), and printed as
+`scorecard: <id>--<model> <cell>: k/N (window K/M, p=…)`, with `(u unfinished)` when a trial's run did not finish. A
+trial passes only when its measure passed and its run finished: an unfinished trial is a miss. A trial that the
+scheduler preempted (`PreemptionByScheduler`) is left out and not replaced, and the floor asks one pass fewer for it.
+Every trial, pass or not, keeps its evidence in `features/.tmp/model-trials/<id>--<model>/<cell>/<runId>/` — the printed
+conversation, the Effector's log, the Harness history view, the Machine's final record and, for a push claim, the push
+remote's log (ADR-0066). Each cell also records the tokens and the cost its trials spent, off their Settlements, and
+prints `usage: <id>--<model> <cell>: <n> tokens, $<cost>; month to date $<sum>` from `features/.tmp/model-usage.jsonl`.
+Two judgements, two meanings:
 
 - **A floor** is in the scenario (`at least 7 trials`). Below it the scenario FAILS: a claim is broken now, a defect in
   what jr2 shows the model, or in the step. A claim that a model obeys 95% of the time falls below 7 of 10 about once in

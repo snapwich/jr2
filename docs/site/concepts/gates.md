@@ -166,8 +166,9 @@ declare each event of the slot's `delivers` in its `events`.
 
 ## Rules
 
-- jr2 refuses an event from an Agent to a Gate, because the key of a Harness cannot send to the Gates route, and the
-  Sandbox holds no key. Thus an Agent cannot approve its own work.
+- jr2 refuses an event from an Agent to a Gate, because the key of a Harness cannot send to the Gates route. The Sandbox
+  holds no Harness key and no Caller token, and the token of a Turn of a guest harness reaches only the model. Thus an
+  Agent cannot approve its own work.
 - jr2 refuses these events to a Gate, and nothing moves:
   - an event that the Gate does not take
   - an input that does not agree with the event's schema

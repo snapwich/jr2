@@ -79,6 +79,21 @@ test("an Agent override layers over the stock definition, and the original is un
   assert.deepEqual(definitionAt(stock, "coder"), coderDef);
 });
 
+test("an Agent override sets or clears the guest harness, as it rebinds the model (ADR-0086)", () => {
+  const stock = research();
+  const guested = customize(stock, { agents: { coder: { guestHarness: "claude-code" } } });
+  assert.deepEqual(definitionAt(guested, "coder"), { ...coderDef, guestHarness: "claude-code" });
+  // A record replaces the field whole, as `mcp` is replaced: the field is one value, not merged.
+  const record = { name: "claude-code", extraModels: { haiku } } as const;
+  const rebound = customize(guested, { agents: { coder: { guestHarness: record } } });
+  assert.deepEqual(definitionAt(rebound, "coder").guestHarness, record);
+  // `undefined` clears it: the Agent's Turns run on jr2's engine again, and the rest stays.
+  const cleared = definitionAt(customize(rebound, { agents: { coder: { guestHarness: undefined } } }), "coder");
+  assert.equal(cleared.guestHarness, undefined);
+  assert.equal(cleared.instructions, coderDef.instructions);
+  assert.equal(definitionAt(stock, "coder").guestHarness, undefined);
+});
+
 test("one import, customized twice, is two Machines — deep and quick (ADR-0049)", () => {
   const stock = research();
   const deep = customize(stock, { agents: { coder: { model: opus } } });

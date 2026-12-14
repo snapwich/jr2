@@ -28,6 +28,7 @@ import {
   CHECK_MCP_SECONDS,
   CHECK_MODEL_SECONDS,
   checkVerdicts,
+  guestCheckVerdicts,
   mcpCheckVerdicts,
   mcpVerdictLines,
   envFromHeldRefusal,
@@ -35,7 +36,13 @@ import {
   up,
 } from "../src/commands/up.ts";
 import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
-import { instanceObjects, stateVolumePlan, trustObject, PREFLIGHT_MCP_ARG } from "../src/deploy.ts";
+import {
+  instanceObjects,
+  stateVolumePlan,
+  trustObject,
+  PREFLIGHT_GUEST_ARG,
+  PREFLIGHT_MCP_ARG,
+} from "../src/deploy.ts";
 import { fenceRefusal, fenceSeenOf } from "../src/fence-check.ts";
 import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
@@ -49,6 +56,11 @@ const harnessLines = (await import(new URL("../../harness/src/preflight-line.ts"
   PREFLIGHT_MODEL_BUDGET_SECONDS: number;
   PREFLIGHT_MCP_BUDGET_SECONDS: number;
   PREFLIGHT_MCP_ARG: string;
+  PREFLIGHT_GUEST_ARG: string;
+  guestPreflightLine: (
+    spec: string,
+    verdict: { kind: "models"; models: string[] } | { kind: "fault"; reason: string },
+  ) => string;
 };
 const { preflightLine, PREFLIGHT_MODEL_BUDGET_SECONDS } = harnessLines;
 import type { KubeAdmin, KubeObject, PodEnd } from "../src/kube.ts";
@@ -650,18 +662,32 @@ class FakeCluster implements KubeAdmin {
     if (this.checkEnd) return this.checkEnd;
     const argv = (pod.spec.containers[0].command as string[]).slice(4);
     const cut = argv.indexOf("--mcp");
-    const models = cut < 0 ? argv : argv.slice(0, cut);
+    const before = cut < 0 ? argv : argv.slice(0, cut);
     const servers = cut < 0 ? [] : argv.slice(cut + 1);
+    // The guest harnesses (ADR-0086): `checkAnswers["guest=<word>"]` scripts a line's verdict (`models=[…]`, `fault=…`;
+    // default: the Agent's model alone), and the pod checks each model of a `models` list that the argv did not name.
+    const guestCut = before.indexOf("--guest");
+    const models = guestCut < 0 ? before : before.slice(0, guestCut);
+    const guests = guestCut < 0 ? [] : before.slice(guestCut + 1);
+    const guestSaid = (word: string) =>
+      this.checkAnswers[`guest=${word}`] ?? `models=${JSON.stringify([(JSON.parse(word) as { model: string }).model])}`;
+    for (const word of guests) {
+      const said = guestSaid(word);
+      if (!said.startsWith("models=")) continue;
+      for (const m of JSON.parse(said.slice("models=".length)) as string[]) if (!models.includes(m)) models.push(m);
+    }
     const said = (m: string) => this.checkAnswers[m] ?? "ok";
     // An MCP server's line after its `mcp=<server>` key (`listed=[…]`, `refused=401`, `warn=…`).
     const listed = (s: string) => this.checkAnswers[`mcp=${s}`] ?? "listed=[]";
     const lines = [
+      ...guests.map((word) => `jr2.preflight guest=${word} ${guestSaid(word)}`),
       ...models.flatMap((m) => [`jr2.preflight model=${m} start`, `jr2.preflight model=${m} ${said(m)}`]),
       ...servers.flatMap((s) => [`jr2.preflight mcp=${s} start`, `jr2.preflight mcp=${s} ${listed(s)}`]),
     ];
     // While the pod runs: the log so far, with the first model's result, as the real wait reads it.
     opts.onLog?.(lines.slice(0, 2).join("\n"));
-    const failed = models.some((m) => said(m).startsWith("fault="));
+    const failed =
+      models.some((m) => said(m).startsWith("fault=")) || guests.some((w) => guestSaid(w).startsWith("fault="));
     return {
       phase: failed ? "Failed" : "Succeeded",
       started: true,
@@ -3829,7 +3855,7 @@ test("checkPodsOf: every model a Custodian runs, in one check pod with no Sandbo
   // lands where an ordinary pod lands, so it carries nothing of the Sandbox placement.
   assert.deepEqual(
     listed.map((p) => Object.keys(p).sort()),
-    [["mcp", "providers", "secrets"]],
+    [["guests", "mcp", "providers", "secrets"]],
   );
   assert.deepEqual(
     listed[0]!.secrets.map((b) => b.name),
@@ -7214,5 +7240,146 @@ test("a converge whose Agent allowlists a tool the server does not list is refus
   assert.match(
     skipped.err.join("\n"),
     /warning: provider: preflight skipped \(--skip-provider-preflight\) — these models were not checked: vllm\/qwen-x; these MCP servers' tool lists were not checked: slack/,
+  );
+});
+
+// A guest harness (ADR-0086): `jr2 up` names each Agent that has one and states the exception of ADR-0076, the check pod
+// resolves each one's models with the Harness's catalog and checks each one, and the `proxy` of each Sandbox's
+// Custodian serves `model.jr2.internal`.
+
+/** A `workspace()` whose `coder` has the guest harness `guestHarness` (a TS expression), on `model`. */
+async function withGuestWorkspace(
+  root: string,
+  guestHarness = '"claude-code"',
+  model = "anthropic/claude-sonnet-5-5",
+): Promise<string> {
+  await writeFile(
+    join(root, "workflows", "coding.ts"),
+    `import { agent, jr2Setup, workspace } from ${JSON.stringify(KIT_SRC)};\n` +
+      `const body = jr2Setup({ events: [], actors: { coder: agent({ model: ${JSON.stringify(model)}, ` +
+      `instructions: "i", guestHarness: ${guestHarness} }) } })\n` +
+      `  .createMachine({ id: "body", initial: "done", states: { done: { type: "final" } } });\n` +
+      `export const machine = workspace(body, { repos: { app: "https://e.test/a.git" } });\n`,
+  );
+  return root;
+}
+
+const GUEST_CONFIG = `export default { name: "myinst", secrets: [{ name: "ANTHROPIC_API_KEY", value: "sk-ant-guest-value-0123" }] };\n`;
+
+test("the guest harness check's lines: the CLI reads what the Harness writes (ADR-0019, ADR-0086)", () => {
+  assert.equal(PREFLIGHT_GUEST_ARG, harnessLines.PREFLIGHT_GUEST_ARG);
+  const word = JSON.stringify({ model: "anthropic/claude-sonnet-5-5", extraModels: "cheaper" });
+  const output = [
+    "noise",
+    harnessLines.guestPreflightLine(word, {
+      kind: "models",
+      models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"],
+    }),
+    harnessLines.guestPreflightLine("{}", { kind: "fault", reason: "speaks\nopenai-completions" }),
+    "jr2.preflight guest=[] models=not json",
+  ].join("\n");
+  assert.deepEqual(
+    [...guestCheckVerdicts(output)],
+    [
+      [word, { kind: "models", models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"] }],
+      ["{}", { kind: "fault", reason: "speaks openai-completions" }],
+      ["[]", { kind: "fault", reason: 'the check said "not json", which is not a list of models — a jr2 defect' }],
+    ],
+  );
+});
+
+test("checkPodsOf: a model of an extraModels record is checked as the Agent's model is, and each guest harness once (ADR-0086)", () => {
+  const record = { name: "claude-code" as const, extraModels: { opus: "anthropic/claude-opus-5-5" } };
+  const cheaper = { name: "claude-code" as const, extraModels: "cheaper" as const };
+  const [pod] = checkPodsOf(
+    {},
+    walkOf(["anthropic/claude-sonnet-5-5"], undefined),
+    [],
+    [
+      { agent: '"coder"', model: "anthropic/claude-sonnet-5-5", guestHarness: record },
+      { agent: '"fixer"', model: "anthropic/claude-sonnet-5-5", guestHarness: cheaper },
+      { agent: '"tester"', model: "anthropic/claude-sonnet-5-5", guestHarness: cheaper },
+    ],
+  );
+  assert.deepEqual(pod!.providers[0]!.models, ["anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"]);
+  assert.deepEqual(
+    pod!.guests.map((g) => [g.word, g.agents]),
+    [
+      ['{"model":"anthropic/claude-sonnet-5-5","extraModels":{"opus":"anthropic/claude-opus-5-5"}}', ['"coder"']],
+      ['{"model":"anthropic/claude-sonnet-5-5","extraModels":"cheaper"}', ['"fixer"', '"tester"']],
+    ],
+  );
+});
+
+test("jr2 up names each Agent with a guest harness and states the exception, preflights its models, and has each Sandbox's proxy serve the model host (ADR-0086, ADR-0076)", async () => {
+  const root = await withGuestWorkspace(await mkInstance(GUEST_CONFIG));
+  const w = mkWorld(root);
+  const word = JSON.stringify({ model: "anthropic/claude-sonnet-5-5", extraModels: "cheaper" });
+  w.kube.checkAnswers[`guest=${word}`] =
+    `models=${JSON.stringify(["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"])}`;
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const said = w.err.join("");
+  // The notice: one line for each Agent, then the statement, once.
+  assert.match(
+    said,
+    /^guest harness: workflow "coding": Agent "coder" runs its Turns in claude-code, in its Sandbox, on anthropic\/claude-sonnet-5-5 \(ADR-0086\)$/m,
+  );
+  assert.equal(said.match(/^warning: guest harness: while a Turn of an Agent above is open/gm)?.length, 1);
+  assert.match(
+    said,
+    /can spend the model key through the Turn's token\. Give no guest harness to an Agent whose pick must be its own, a reviewer above all \(ADR-0076\)/,
+  );
+  // The check pod resolves the guest harness, then checks the model that "cheaper" gave.
+  const argv = w.kube.checkPodsSeen[0]!.pod.spec.containers[0].command as string[];
+  assert.deepEqual(argv.slice(argv.indexOf(PREFLIGHT_GUEST_ARG)), [PREFLIGHT_GUEST_ARG, word]);
+  assert.match(
+    said,
+    /provider: the guest harness of "coder" of workflow "coding", on anthropic\/claude-sonnet-5-5 with extraModels "cheaper": the check pod resolves its models/,
+  );
+  assert.match(
+    said,
+    /provider: the guest harness of "coder" of workflow "coding" uses anthropic\/claude-sonnet-5-5, anthropic\/claude-haiku-5-5/,
+  );
+  // W1: the converged facts of each Workspace name the model host.
+  const [, cm] = [...w.kube.objects].find(([k]) => k.startsWith("myinst/configmap/jr2-converged-"))!;
+  const facts = JSON.parse((cm as unknown as { data: Record<string, string> }).data["converged.json"]!) as {
+    workspaces: Record<string, { proxy: { guestModel?: boolean } }>;
+  };
+  assert.ok(Object.keys(facts.workspaces).length > 0);
+  for (const ws of Object.values(facts.workspaces)) assert.equal(ws.proxy.guestModel, true);
+});
+
+test("jr2 up with no guest harness: no notice, no guest argv, and no Workspace's proxy serves the model host (ADR-0086)", async () => {
+  const root = await withWorkspace(await mkInstance(GUEST_CONFIG));
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  assert.doesNotMatch(w.err.join(""), /guest harness/);
+  const [, cm] = [...w.kube.objects].find(([k]) => k.startsWith("myinst/configmap/jr2-converged-"))!;
+  assert.doesNotMatch((cm as unknown as { data: Record<string, string> }).data["converged.json"]!, /guestModel/);
+});
+
+test("jr2 up fails the converge when the check pod refuses a guest harness, with the Harness's text, and when the model that it gave fails (ADR-0086, ADR-0019)", async () => {
+  const root = await withGuestWorkspace(await mkInstance(GUEST_CONFIG));
+  const word = JSON.stringify({ model: "anthropic/claude-sonnet-5-5", extraModels: "cheaper" });
+  const refused = mkWorld(root);
+  refused.kube.checkAnswers[`guest=${word}`] = "fault=the model speaks openai-completions (ADR-0086)";
+  await assert.rejects(
+    () => up(["--yes"], refused.io),
+    /provider preflight refused the guest harness of "coder" of workflow "coding": the model speaks openai-completions \(ADR-0086\) — give the Agent a model that its guest harness can use, or no guest harness/,
+  );
+  const failed = mkWorld(root);
+  failed.kube.checkAnswers[`guest=${word}`] =
+    `models=${JSON.stringify(["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"])}`;
+  failed.kube.checkAnswers["anthropic/claude-haiku-5-5"] = "fault=HTTP 404 model not found";
+  await assert.rejects(() => up(["--yes"], failed.io), /anthropic\/claude-haiku-5-5[\s\S]*HTTP 404 model not found/);
+});
+
+test("--skip-provider-preflight says that the models of each guest harness were not resolved or checked (ADR-0086)", async () => {
+  const root = await withGuestWorkspace(await mkInstance(GUEST_CONFIG));
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes", "--skip-provider-preflight"], w.io), 0, w.err.join("\n"));
+  assert.match(
+    w.err.join(""),
+    /the models of the guest harness of "coder" of workflow "coding" were not resolved or checked, and the Harness refuses a Turn whose models a guest harness cannot use, at its admission/,
   );
 });

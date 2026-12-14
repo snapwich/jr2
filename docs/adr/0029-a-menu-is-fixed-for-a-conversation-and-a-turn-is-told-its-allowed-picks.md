@@ -73,7 +73,9 @@ whole history again. It also left the history calling tools the request no longe
   model that stopped; the Orchestrator's wake asks it when a pick opens (ADR-0016's ask-again rule). The comparison is
   engine-neutral (`between-steps.ts`); only the placement is the engine's — pi's between-steps input (`steer`). An
   engine with no such input falls back to the next receipt. No route is added and no cap is set; the Orchestrator
-  already serves the truth on `GET /agents/:iid/surface`.
+  already serves the truth on `GET /agents/:iid/surface`. A Compaction cut can drop the list that the model read, so
+  after a cut the Harness states the Turn part again with the list read then, and records that list as read
+  ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)).
 - **Presentation stays in the Harness's neutral layer.** `menu.ts` renders the Allowed-picks text and every receipt; a
   presenter (`menu-tools.ts` for pi) only maps Menu items to its tool API and places the text it is handed. A second
   harness — one that takes MCP tools fixed per session and the prompt as text — needs a presenter, not a second Menu.
@@ -155,9 +157,9 @@ invented a tool it had never been given.
 - **One state can allow different picks as its context changes or its active mode changes; the Menu and the MCP tools do
   not change.** The conformance tier asserts it: two Submissions with different Allowed picks send a byte-identical
   tools block (ADR-0027).
-- **A restatement is appended, never rewritten.** Conformance asserts that each request of a Submission is a byte prefix
-  of the next, with the tools and the system prompt unchanged, and that the restatement sits right after the model
-  answer's last tool result.
+- **A restatement is appended, never rewritten.** Conformance asserts that each request of a Submission with no
+  Compaction cut is a byte prefix of the next, with the tools and the system prompt unchanged, and that the restatement
+  sits right after the model answer's last tool result.
 - **A workflow expresses "not available yet" with a guard alone,** and the Agent is told so rather than finding a tool
   that silently does nothing.
 - **`on: { X: {} }` — targetless and actionless — is never allowed,** matching xstate's `can()`.

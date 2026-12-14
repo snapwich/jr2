@@ -12,12 +12,22 @@
 //
 // Four facts of every run that the Turn depends on:
 //
-//   - The engine runs the tool calls of one model answer one at a time, in the order the model wrote
-//     them: a call's `beforeToolCall` comes after the result of the call before it is complete. So
-//     a call sees what each earlier call did (a `bash` commit before a `publish` pick, a `write`
-//     before a `bash` test run). After an abort, no later call of that model answer runs. It gets no
-//     result, except in a model answer that hit the output limit (`length`): the engine answers each
-//     call of such an answer with its own error, and runs none of them.
+//   - The engine runs the tool calls of one model answer by one order rule (`tool-barrier.ts`): a
+//     fair line in the order the model wrote them. A shared call (`EngineTool.shared`: `read`,
+//     `grep`, `find`) starts when no earlier exclusive call is in the line or running, beside at
+//     most 7 other shared calls. An exclusive call (every other tool: `write`, `edit`, `bash`, each
+//     MCP tool, each Menu pick) starts when every earlier call has ended, and no later call starts
+//     before it ends. So a call sees what each earlier exclusive call did (a `bash` commit before a
+//     `publish` pick, a `write` before a `bash` test run). The engine tells `tool_start` and asks
+//     `beforeToolCall` about every call of a model answer, in the model's order, before any call of
+//     it runs; it asks `beforeToolRun` when a call's turn in the line comes, and tells the call's
+//     `tool_end` before any call that waits for it starts. The calls can end in another order than
+//     the model's: the Turn writes their results in the model's order (`turn.ts`). After an abort,
+//     no call of that model answer starts. A call that the abort finds in the line gets
+//     `beforeToolRun`'s text, or `Operation aborted`; a call that the engine did not take up (no
+//     `tool_start`) gets no result.
+//     A model answer that hit the output limit (`length`) is the exception: the engine answers each
+//     call of it with its own error, and runs none of them.
 //   - The engine tells a model answer (`message_end`) before it asks `beforeToolCall` about any
 //     call of it, and it asks only about a call of a tool the run has, with valid arguments. So the
 //     Turn knows the first pick of each model answer that the engine prepared, and a second pick of
@@ -69,6 +79,9 @@ export type EngineToolResult = { content: (TextContent | ImageContent)[] };
  * arguments before the validation (`edit`'s legacy form).
  */
 export interface EngineTool<P extends TSchema = TSchema> extends Tool<P> {
+  /** The call changes nothing, so it runs beside the other shared calls of its model answer (the
+   * order rule, above). A tool that does not say so is exclusive. */
+  shared?: true;
   prepareArguments?: (args: unknown) => Static<P>;
   execute: (toolCallId: string, params: Static<P>, signal?: AbortSignal) => Promise<EngineToolResult>;
 }
@@ -81,14 +94,19 @@ export type EngineEvent =
   /** A model answer and every tool result of it are complete: the step boundary (GLOSSARY.md,
    * ADR-0029). A message that is steered here is the next request's newest message. */
   | { type: "step_boundary"; message: EngineMessage; toolResults: ToolResultMessage[] }
-  /** A tool call starts. The engine tells it for EVERY call of a model answer that it handles, in
-   * the model's order, before it checks the tool or the arguments: a call of an unknown tool, or
-   * with arguments that do not validate, starts too. `args` are the arguments as the model wrote
-   * them. A listener may `abort` the run here: the call then does not run. A call of a tool the run
-   * has, with valid arguments, then reads `Operation aborted`; a call of an unknown tool, or with
-   * invalid arguments, reads the engine's own error for it. */
+  /** The engine takes up a tool call. It tells it for EVERY call of a model answer that it handles,
+   * in the model's order, before it checks the tool or the arguments, and before any call of the
+   * model answer runs: a call of an unknown tool, or with arguments that do not validate, is taken
+   * up too. `args` are the arguments as the model wrote them. A listener may `abort` the run here:
+   * then no call of the model answer runs. This call, and each call before it that `beforeToolCall`
+   * let through, reads `Operation aborted`; a call that `beforeToolCall` blocked reads the block's
+   * text, and a call of an unknown tool, or with invalid arguments, reads the engine's own error for
+   * it. */
   | { type: "tool_start"; toolCallId: string; name: string; args: unknown }
-  | { type: "tool_end"; toolCallId: string };
+  /** A tool call ends, with the result the model reads. The calls of one model answer can end in
+   * any order. Each result's `message_end` comes later, in the model's order, after the last call
+   * of the model answer ends. */
+  | { type: "tool_end"; toolCallId: string; result: ToolResultMessage };
 
 /** A listener gets the run's abort signal. The engine awaits each listener, in subscription order,
  * before it goes on; a listener that throws fails the run. */
@@ -113,8 +131,10 @@ export type ToolCallBlock = {
    * result. */
   block: string;
   /** Also abort the run, as `Engine.abort()` does: no other tool call and no other request. The
-   * model then reads `Operation aborted` as the call's error result, not `block`. The calls before
-   * this one have run; the calls after it do not run, and get no result. */
+   * model then reads `Operation aborted` as the call's error result, not `block`. From
+   * `beforeToolCall`, no call of the model answer has run: the calls before this one that
+   * `beforeToolCall` let through read `Operation aborted`, and the calls after it do not run and get
+   * no result. */
   abortRun?: true;
 };
 
@@ -127,11 +147,21 @@ export type EngineHooks = {
    * complete. A context returned (without the system prompt) replaces the run's, for this request
    * and the next ones. A throw fails the run. */
   beforeRequest(signal: AbortSignal | undefined): Promise<EngineMessage[] | undefined>;
-  /** Before each tool call of a tool the run has, with the validated arguments, after every earlier
-   * call of the model answer has its result. A call of an unknown tool, or with arguments that do
-   * not validate, gets the engine's error result and no hook. A block returned stops the call. It
-   * must not throw. */
+  /** Before each tool call of a tool the run has, with the validated arguments, in the model's
+   * order, before any call of the model answer runs (the order rule, above). A call of an unknown
+   * tool, or with arguments that do not validate, gets the engine's error result and no hook. A
+   * block returned stops the call. It must not throw. */
   beforeToolCall(call: { name: string; args: unknown }): ToolCallBlock | undefined;
+  /** When the order rule lets a call start, right before it runs: each call that the engine ran
+   * `beforeToolCall` for, and did not block. The calls before it that it waits for have ended, and
+   * their `tool_end` is told. When an abort ended the call's wait, `signal` is aborted and the call
+   * does not run. A block returned stops the call: the model reads its text as the call's error
+   * result, or `Operation aborted` with `abortRun`. With no block after an abort, the model reads
+   * `Operation aborted`. It must not throw. */
+  beforeToolRun(
+    call: { toolCallId: string; name: string; args: unknown },
+    signal: AbortSignal,
+  ): ToolCallBlock | undefined;
   /** At each step boundary: true ends the run, with no steer and no other request. An aborted run
    * ends there too. It must not throw. */
   endsRun(): boolean;

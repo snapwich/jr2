@@ -49,6 +49,15 @@ export const advisor = {
 - End every turn by calling exactly one of the tools your Menu offers (mcp__jr2__<name>).`,
 } satisfies AgentDefinition;
 
+/** The advisor's instructions in a Sandbox, on the guest harness axis (`_guest.ts`): a guest harness
+ * runs in a Sandbox (ADR-0086), so the seat has a shell and a folder, and the instructions say so.
+ * The rest is the advisor's own. */
+export const ADVISOR_IN_SANDBOX = `You advise a small engineering team. You work in a container of your own, which holds no
+project files.
+
+- Answer from what the turn tells you.
+- End every turn by calling exactly one of the tools your Menu offers (mcp__jr2__<name>).`;
+
 /** The run's first seat: reads the ticket and states a plan, without a Workspace. */
 export const planner = {
   model: MODEL,
@@ -73,3 +82,10 @@ export const clerk = {
 - End every turn by calling exactly one of the tools your Menu offers (mcp__jr2__<name>).`,
   mcp: [{ server: "orders", tools: ["lookup_order"] }],
 } satisfies AgentDefinition;
+
+/** The clerk's instructions in a Sandbox, on the guest harness axis, as `ADVISOR_IN_SANDBOX` says. */
+export const CLERK_IN_SANDBOX = `You handle orders for a small online shop. You work in a container of your own, which holds
+no shop data.
+
+- Answer from the order system, not from a guess.
+- End every turn by calling exactly one of the tools your Menu offers (mcp__jr2__<name>).`;

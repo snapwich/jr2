@@ -1,5 +1,5 @@
 // The @model tier keeps every trial's evidence (ADR-0066): one folder per trial, pass or not, under
-// `features/.tmp/model-trials/<model>/<cell>/<runId>/`. The readings are pure, in
+// `features/.tmp/model-trials/<id>--<model>/<cell>/<runId>/`. The readings are pure, in
 // `features/lib/model-evidence.ts`; this file is what touches the cluster.
 //
 // A trial's witnesses do not outlive it. A Workspace is reaped when its run settles (ADR-0012): its
@@ -67,6 +67,10 @@ export type TrialContext = {
   /** Whether a Sandbox claim's Workspace encloses a Menu-only seat, whose Turns run on the
    * Instance Harness: its trial keeps that side too, in the trial folder's `instance/`. */
   instance: boolean;
+  /** The claim's seat is in a `workspace()` that the claim's own workflow does not declare (a
+   * Menu-only claim on the guest harness axis, `_guest.ts`): its Instance ID is known only from its
+   * prompt, so no history is read before the prompt prints. */
+  seatFromPrompt?: true;
   /** When the trial began (RFC 3339): the Instance Harness's log is kept from here. */
   since: string;
   /** The trial's folder, once its run id is known. */
@@ -378,8 +382,8 @@ export class TrialEvidence {
 
   /** One read of each conversation's history (or of one, `only`); a 200 replaces the last view
    * kept, anything else is kept only while there is none. Before any prompt printed, the claim
-   * Agent's continued conversation is asked for, except on a side: its seat's Instance ID is known
-   * only from its prompt. */
+   * Agent's continued conversation is asked for, except on a side or a seat the axis moved into a
+   * `workspace()`: its seat's Instance ID is known only from its prompt. */
   private async readHistory(only?: { agent: string; iid: string }): Promise<void> {
     if (this.pod === undefined) return;
     const printed = this.conversations();
@@ -389,7 +393,7 @@ export class TrialEvidence {
         ? [only]
         : printed.length > 0
           ? printed
-          : this.side
+          : this.side || this.ctx.seatFromPrompt
             ? []
             : [{ agent: fallback, iid: historyIid(this.runId, this.ctx.sandbox, fallback) }];
     for (const { agent, iid } of reads) {

@@ -13,6 +13,9 @@ conversation-continuing recovery is structurally futile — [ADR-0016](0016-agen
 ladder cannot work there. The endpoint clamped its output rather than erroring, so the observable shape is a truncated
 `stopReason`, not a 400.
 
+A guest harness compacts its own context, and this ADR does not apply to it
+([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)).
+
 **The window filled MID-turn**, and that decides the seat. jr2's shape is one long agentic turn per Submission
 ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), so context grows in the middle of a
 Turn, not between Turns. pi-agent-core 1.x keeps no conversation on disk, so jr2 owns the engine part
@@ -39,11 +42,11 @@ by a summary plus a retained tail.
   assistant message verbatim.
 - **The cut, the summary and the context rule are pi's.** `pi-compaction.ts` calls pi-coding-agent's `prepareCompaction`
   and `compact`, and builds the context with its `buildSessionProjection`. Where the cut goes, which messages the
-  summary covers, the split turn, the file lists, every text the summarizer reads, and the summary's user message
-  (`convertToLlm`) are upstream's, so a pin bump can move them. The package root does not export `prepareCompaction` or
-  the projected estimate, so the module imports three files of its `dist` by a file URL; a unit test fails when a bump
-  moves one. The root itself is not imported: it adds about 66 MB to the trusted process and signal-exit's `SIGINT` and
-  `SIGTERM` listeners.
+  summary covers, the split turn, the file lists, the summary prompts, and the summary's user message (`convertToLlm`)
+  are upstream's, so a pin bump can move them. jr2 adds one text to them (below). The package root does not export
+  `prepareCompaction` or the projected estimate, so the module imports three files of its `dist` by a file URL; a unit
+  test fails when a bump moves one. The root itself is not imported: it adds about 66 MB to the trusted process and
+  signal-exit's `SIGINT` and `SIGTERM` listeners.
 - **An adapter shows the engine part to pi as a linear session.** Each entry is a `SessionEntry` whose id is its index
   and whose parent is the index before it. A message is a message entry; a compaction entry keeps the index of its first
   kept entry as `firstKeptEntryId`; the mark where each Submission starts is a custom entry with no context. pi's cut
@@ -86,6 +89,32 @@ by a summary plus a retained tail.
   (`Summarization failed: …`). **An aborted summary appends nothing.** pi fails a summary that ended `error` or
   `length`, but stores one that an abort ended; when the run's signal aborted, the Harness throws and appends no
   compaction entry.
+- **jr2 gives the summarizer a focus of its own.** pi adds `compact`'s `customInstructions` to its summary prompts as
+  "Additional focus". jr2's text (`SUMMARY_FOCUS`, `compaction.ts`) tells the summarizer that the conversation is one
+  Turn of an Agent in a workflow, and to keep, in their own words when they are short: the task of the Turn; each
+  Steering message, with its author; each answer that a pick got, with the Gate answer or the output in it; each notice,
+  such as a memory kill or a machine restart; each file path and symbol name that was changed; and the state of the
+  tests and of the commits. It also tells the summarizer not to keep the Allowed picks or the working directory. pi's
+  prompts are for a coding session with a user, and they name none of these facts. An Agent cannot find them again after
+  a cut: a Steering message and a notice are heard once ([ADR-0002](0002-duplex-streaming-actor.md),
+  [ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)), and a pick's answer is not on the machine.
+  The Turn's last pick needs the state of the tests and the commits. The Allowed picks and the working directory are not
+  kept because the Harness states the current ones after the summary (below), and an old list in the summary would
+  contradict them. It is text that a model reads, so a change to it runs the `@model` tier
+  ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)).
+- **After a cut, the Harness states the Turn part again, as the newest message.** The summary can drop the Turn part
+  ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)) that the model read: the working directory,
+  the pick briefings and the Allowed picks. The step boundary would not restate them, because the list that the model
+  last read ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)) did not
+  change. So after the compaction entry the Harness reads the surface, as a step boundary reads it, and appends the Turn
+  part to the engine part as a user message (`afterCut`, `between-steps.ts`). It is the Turn part's own text
+  (`turnPart`): the working directory, each notice and Steering message that the read reserved, the pick briefings, and
+  the Allowed picks last, because a model obeys what it read last (ADR-0062). It goes after every message of the
+  retained tail, so a tool result still follows its call. The list that it states is recorded as read, so the next step
+  boundary does not state it again when nothing changed. When the read fails, it states the list that the model last
+  read, which is still the newest list that the model knows. It is not stated when the newest message after the cut is
+  the Submission's own prompt (a cut on a Submission's first request): that prompt ends with its Turn part, read from
+  the surface just before. The notices and the Steering messages in it are acknowledged, as at a step boundary.
 - **The retained tail is NOT stored on the compaction entry** — the index of its first kept entry (`firstKept`) alone;
   that is the engine part's format, and pi's. The rebuilt context is `[summary, ...tail, ...after]`, and the next cut
   starts at the tail, so it summarizes the previous cut's tail with the previous summary, and does not delete it. jr2's
@@ -95,9 +124,11 @@ by a summary plus a retained tail.
   ([ADR-0023](0023-the-harness-prints-the-conversation.md)) — a reader of 161 tool calls needs the point where the agent
   stopped being able to see the first 120, or an agent that forgets what it read at step 20 reads as a defect. Nothing
   else: no `StreamEvent` type (the durable stream's one consumer is `wait`, and a compaction settles nothing), no
-  history entry, nothing on the ADR-0014 open band. The asymmetry is the point — mechanics narrate, they do not surface.
-  jr2's history is unaffected by construction: it records what was said, while compaction changes only what the model
-  sees, and the engine part's compaction entry is the durable record of the cut.
+  history entry, nothing on the ADR-0014 open band. The Turn part that the Harness states after the cut is a message
+  that the model reads, so it prints as a prompt after that line and is in the history, as a step boundary's restatement
+  is. The asymmetry is the point — mechanics narrate, they do not surface. jr2's history is unaffected by construction:
+  it records what was said, while compaction changes only what the model sees, and the engine part's compaction entry is
+  the durable record of the cut.
 - **ADR-0035's runaway counters do not reset on compaction, and the compaction call is not a step.** The watch counts
   tool calls per Submission; compaction is a fact about tokens. A turn that compacts and continues is still spending its
   one step budget.
@@ -118,6 +149,14 @@ by a summary plus a retained tail.
 - **A pure transform in the request hook, never touching the engine part.** Rejected: no compaction record for the
   printer or the engine part, and the summary would have to be cached jr2-side anyway to avoid an LLM call per request —
   which is the compaction entry reimplemented worse.
+- **Leave the Turn part to the summary, or to the next step boundary.** Rejected: pi's summary prompt does not ask for
+  it, and a summary that keeps it keeps a list that can be old. The step boundary compares with the list that the model
+  last read, which did not change at the cut, so it says nothing. An Agent that lost its Allowed picks to a cut picks
+  from the whole Menu, or stops.
+- **Put the Turn part into the summary's text.** Rejected: the summary is not the newest message, because the retained
+  tail follows it, and the next cut summarizes the summary again with the old list in it.
+- **jr2's own summary prompt in place of pi's.** Rejected for the reason of the port below: it is a second copy of
+  upstream's texts. jr2's facts go in as pi's "Additional focus", which is the surface that pi gives for them.
 - **Keep jr2's port of pi 0.82.1's Compaction** (the algorithm and texts in jr2's code, pinned by replay fixtures, so
   that a pin bump cannot move when or how a cut occurs). Rejected: it is a second copy of code that upstream maintains
   and fixes (the summary budget of pi #9512, the projected estimate), and it ages from the day it is ported. A pin bump
@@ -144,14 +183,20 @@ by a summary plus a retained tail.
   compacted turn is just less efficient than its transcript suggests.
 - Inheriting the Turn's thinking level carries a known risk, recorded rather than designed against: pi sets no
   `maxTokens` on the summary request, so its budget is the model's output limit, and the model spends reasoning tokens
-  from that same budget. A summary that stops at the limit (`length`) fails the compaction with pi's words. The trigger
-  is named; if it is observed, the fix is a stated divergence, not a knob.
+  from that same budget. pi-ai also makes that budget no larger than the room that the summary request leaves in the
+  model's `contextWindow`, less a fixed margin of its own. That clamp, not the thinking level, is why a summary on a
+  window of a few thousand tokens ends `length` (a live check on a window of 3000 tokens did). A summary that stops at
+  the limit (`length`) fails the compaction with pi's words. The trigger is named; if it is observed on a real window,
+  the fix is a stated divergence, not a knob.
 - ADR-0016's no-signal ladder assumed a turn that ends with room left. That was silently false at a full window and is
   now true by construction — so a nudge ladder observed dying with a full context again is evidence compaction failed,
   not evidence the ladder needs a gate.
 - The degenerate edges resolve the same way: a tool result larger than the reserve leaves nothing worth cutting, and a
   `continue: true` invocation can arrive on a conversation already at the ceiling. Both compact, and if the context is
   still over, the turn fails as infra.
+- The Turn part that a cut states again is a user message, so pi reads it as the start of a turn. A later cut in the
+  same Submission that keeps less than the whole of that turn is a split turn: pi summarizes the history before it and
+  the turn's prefix in two summary requests. The two requests read the same messages that one request would read.
 - A cut RETAINS recent assistant messages, and so the usage that triggered it. When the request after a cut ends `error`
   or `aborted` it contributes no usage of its own, and an estimate from that old usage would cut again on a context
   nothing has grown. pi's projected estimate does not trust a usage from before the newest compaction entry: it then
@@ -163,5 +208,6 @@ by a summary plus a retained tail.
   "replaces the runtime values for this and later requests" is documented in pi's types, not promised as a caller
   contract, and pi-coding-agent's SDK breaks in minors. A pin bump can move when a cut occurs and what the summarizer
   reads. The conformance suite is the canary (ADR-0027): it asserts the mid-turn cut, the SECOND cut's retention, the
-  nudge's rescue, no second cut on the reading that crossed, and no summary for an ended run, not just the threshold
-  arithmetic. The `@model` tier is the canary for what a model does with pi's summary.
+  nudge's rescue, no second cut on the reading that crossed, no summary for an ended run, jr2's focus in the summary
+  request, and the Turn part stated again last after a cut, not just the threshold arithmetic. The `@model` tier is the
+  canary for what a model does with pi's summary.

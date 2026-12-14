@@ -38,8 +38,9 @@ authenticator claims also gets 401.
 | A Hook's verifier | A delivery at `POST /hooks/<name>`, with no bearer token                                                  | `hook/<name>`, with `answer` only                   |
 
 The key of a Harness, the key of an Effector and the publish token are not Callers, and no authenticator makes a Caller
-from them. A Sandbox holds no key and no token. Thus an Agent cannot answer a Gate.
-[Secrets and trust](secrets-and-trust.md#the-keys-and-the-tokens) tells where each key and each token is kept.
+from them. A Sandbox holds no Harness key and no Caller token. The token of a Turn of a guest harness reaches only the
+model. Thus an Agent cannot answer a Gate. [Secrets and trust](secrets-and-trust.md#the-keys-and-the-tokens) tells where
+each key and each token is kept.
 
 For a JWT, jr2 checks the signature with the published keys of the issuer, and the issuer, the audience and the expiry.
 The name of the Caller is the `sub` claim, and the name that jr2 shows is the `email` claim. The `groups` map of the

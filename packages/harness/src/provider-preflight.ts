@@ -5,29 +5,36 @@
 // its api, the `harness.catalog` gateway, and the Custodian that swaps the key in toward the bound
 // host. The key itself never reaches this process.
 //
-// The argv is the model specifiers to check, each one in turn, then `--mcp` and the remote MCP
-// servers to list (ADR-0079), each one in turn. Two lines per model and per server on stdout
+// The argv is the model specifiers to check, each one in turn, then `--guest` and the guest
+// harnesses to resolve (ADR-0086), then `--mcp` and the remote MCP servers to list (ADR-0079), each
+// one in turn. A guest harness is `{"model":…,"extraModels":…}`: the check resolves its models with
+// `guestModelsFor`, against this Harness's catalog, as a Turn does, and checks each model that the
+// argv did not name. Its refusal is a `fault`, and the converge fails. Two lines per model and per server on stdout
 // (`preflight-line.ts`): a start, then a verdict, which `jr2 up` reads as they come. A server's
 // verdict is its tool list: `jr2 up` holds the allowlists, and compares. The server's url and the
 // name of its secret come from the harness config's `mcp`, as a Turn's do; the bearer is the
 // Stand-in of that secret, in env, which the Custodian swaps for the value. The exit is 1 when any
 // model's or server's verdict is `fault`.
 
+import { guestCatalogOf, guestModelsFor } from "./guest-models.ts";
 import { listMcpTools, mcpListTarget } from "./mcp-list.ts";
 import {
+  guestPreflightLine,
   mcpPreflightLine,
   mcpPreflightStart,
+  PREFLIGHT_GUEST_ARG,
   PREFLIGHT_MCP_ARG,
   PREFLIGHT_MCP_BUDGET_SECONDS,
   PREFLIGHT_MODEL_BUDGET_SECONDS,
   preflightLine,
   preflightStart,
+  type GuestPreflightVerdict,
   type McpPreflightVerdict,
   type PreflightVerdict,
 } from "./preflight-line.ts";
-import { modelsFor, checkModel } from "./provider.ts";
+import { modelsFor, checkModel, resolveModel } from "./provider.ts";
 import { PROXY_LOOPBACK_ENV, proxyLoopbackOf } from "./proxy-reach.ts";
-import { loadHarnessSpec, type HarnessSpec } from "./spec.ts";
+import { definitionFault, loadHarnessSpec, type GuestHarnessSpec, type HarnessSpec } from "./spec.ts";
 
 /** Each model's whole budget (`PREFLIGHT_MODEL_BUDGET_SECONDS`): past it the model is a fault, and
  * the next model has its own budget, so one slow model never uses the time of the others. */
@@ -35,8 +42,11 @@ const MODEL_BUDGET_MS = PREFLIGHT_MODEL_BUDGET_SECONDS * 1000;
 
 const argv = process.argv.slice(2);
 const cut = argv.indexOf(PREFLIGHT_MCP_ARG);
-const specifiers = cut < 0 ? argv : argv.slice(0, cut);
+const before = cut < 0 ? argv : argv.slice(0, cut);
 const servers = cut < 0 ? [] : argv.slice(cut + 1);
+const guestCut = before.indexOf(PREFLIGHT_GUEST_ARG);
+const specifiers = guestCut < 0 ? before : before.slice(0, guestCut);
+const guests = guestCut < 0 ? [] : before.slice(guestCut + 1);
 const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 // The registry is built from the harness config before any check: a config this Harness cannot
@@ -58,7 +68,19 @@ try {
   refused = `the Harness cannot run this config: ${said(err)}`;
 }
 let failed = false;
-for (const specifier of specifiers) {
+// Each guest harness first (ADR-0086): its models come from pi's catalog, as a Turn's do, and each
+// model that the argv did not name joins the models to check, once.
+const toCheck = [...specifiers];
+for (const word of guests) {
+  const verdict = models ? guestVerdict(models, word) : ({ kind: "fault", reason: refused! } as const);
+  console.log(guestPreflightLine(word, verdict));
+  if (verdict.kind === "fault") {
+    failed = true;
+    continue;
+  }
+  for (const model of verdict.models) if (!toCheck.includes(model)) toCheck.push(model);
+}
+for (const specifier of toCheck) {
   console.log(preflightStart(specifier));
   let verdict: PreflightVerdict;
   if (!models) {
@@ -104,4 +126,36 @@ async function checkMcpServer(name: string): Promise<McpPreflightVerdict> {
   if (listing.kind === "refused") return { kind: "refused", reason: String(listing.status) };
   const why = budget.aborted ? `no answer in ${PREFLIGHT_MCP_BUDGET_SECONDS} s, the server's whole time` : listing.why;
   return { kind: "warn", reason: why };
+}
+
+/** One guest harness's models (ADR-0086), from the argv word `{"model":…,"extraModels":…}`: what a
+ * Turn of the Agent would use, resolved against this Harness's catalog, or why it cannot run. */
+function guestVerdict(registry: NonNullable<typeof models>, word: string): GuestPreflightVerdict {
+  let sent: { model?: unknown; extraModels?: unknown };
+  try {
+    sent = JSON.parse(word) as typeof sent;
+  } catch {
+    return { kind: "fault", reason: `the guest harness ${word} is not JSON — a jr2 defect` };
+  }
+  if (typeof sent.model !== "string") {
+    return { kind: "fault", reason: `the guest harness ${word} names no model — a jr2 defect` };
+  }
+  const guestHarness = { name: "claude-code", extraModels: sent.extraModels };
+  const shape = definitionFault("guest", { model: sent.model, instructions: "-", guestHarness });
+  if (shape !== undefined) return { kind: "fault", reason: `${shape} — a jr2 defect` };
+  try {
+    const turnModel = resolveModel(registry, sent.model);
+    const resolved = guestModelsFor(
+      turnModel,
+      (guestHarness as GuestHarnessSpec).extraModels,
+      guestCatalogOf(registry),
+    );
+    if ("refusal" in resolved) return { kind: "fault", reason: resolved.refusal };
+    // Each model once, main first, as `<provider>/<modelId>`: the specifier that `checkModel` takes.
+    const { main, haiku, sonnet, opus, fable } = resolved;
+    const refs = [main, haiku, sonnet, opus, fable].map((m) => `${m.provider}/${m.id}`);
+    return { kind: "models", models: [...new Set(refs)] };
+  } catch (err) {
+    return { kind: "fault", reason: said(err) };
+  }
 }

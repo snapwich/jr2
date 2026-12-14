@@ -59,6 +59,9 @@ type Options struct {
 
 type infoKey struct{}
 
+// connKey is the key of the connection of the Sandbox beneath TLS, in the context of a request.
+type connKey struct{}
+
 // Server is one `proxy`.
 type Server struct {
 	rules *Rules
@@ -86,6 +89,7 @@ type Server struct {
 
 	turns     turns
 	connTurns connTurns
+	guest     guestTurns
 }
 
 // New checks what a Server needs: the roots and the bundle, and the Sandbox's CA.
@@ -123,6 +127,7 @@ func New(r *Rules, o Options) (*Server, error) {
 		addrs:   map[string]string{},
 		dnsRate: newBucket(o.DNSRate, o.DNSBurst),
 		stop:    make(chan struct{}),
+		guest:   guestTurns{byID: map[string]*guestTurn{}, byHash: map[[32]byte]*guestTurn{}},
 	}
 	roots, err := loadRoots(r.cfg.Roots, r.cfg.CABundle)
 	if err != nil {
@@ -298,7 +303,7 @@ func (s *Server) startSandbox(cfg Listen) error {
 			c = tc.NetConn()
 		}
 		if t, ok := c.(*taggedConn); ok {
-			return context.WithValue(ctx, infoKey{}, t.info)
+			return context.WithValue(context.WithValue(ctx, infoKey{}, t.info), connKey{}, net.Conn(t))
 		}
 		return ctx
 	}

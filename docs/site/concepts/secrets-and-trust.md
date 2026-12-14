@@ -3,7 +3,7 @@ title: Secrets and trust
 description: Where jr2 keeps each credential, the keys and tokens it makes, and what a caller sees without one.
 ---
 
-jr2 keeps each credential of the `secrets` list, the key of `harness.provider.apiKey`, and each key of its own, out of
+jr2 keeps each credential of the `secrets` list, the key of `harness.provider.apiKey`, and each key of its own out of
 the [Sandbox](../reference/glossary.md#sandbox), where [Workspace code](../reference/glossary.md#workspace-code) runs. A
 [Custodian](../reference/glossary.md#custodian), outside the Sandbox, holds the credentials that the work of a Workspace
 uses. The [Orchestrator](../reference/glossary.md#orchestrator) holds the keys of jr2's own. A
@@ -25,7 +25,9 @@ Agent could answer its own review [Gate](../reference/glossary.md#gate), or send
 
 jr2 does not try to hide the API from the Agent. Instead, it keeps each credential out of the Sandbox. jr2 keeps no
 program and no secret of its own in a Sandbox, other than the [guest agent](../reference/glossary.md#guest-agent), which
-holds no secret. Thus Workspace code can be root in the Sandbox and still get nothing of jr2's.
+holds no secret. Thus Workspace code can be root in the Sandbox and still get no key of jr2's. While a Turn of a
+[guest harness](../reference/glossary.md#guest-harness) is open, the Sandbox holds that Turn's token, which `proxy`
+takes only for the Turn's models and replaces with the model key ([The keys and the tokens](#the-keys-and-the-tokens)).
 [Architecture](architecture.md) tells where each part runs.
 
 ## One list, and the name decides
@@ -70,6 +72,10 @@ secret is never in a Sandbox and never in the Harness.
   The Stand-in of a model key that arrives there is not swapped, unless the `workspace()` lists that key. Thus code in
   `/work` cannot call the model with your key unless you allow it. jr2 records the use of each Turn, and a call that you
   did not allow cannot go around that record.
+- When an Agent of the Instance has a [guest harness](../reference/glossary.md#guest-harness), `proxy` serves
+  `model.jr2.internal` on those ports, to each Sandbox of the Instance. There it takes only the token of a Turn of a
+  guest harness that is open, and only for the models of that Turn. It puts the model key in place of the token, and
+  counts the tokens of the Turn.
 - On the loopback of the Custodian pod, `proxy` serves the Harness alone. There it swaps the Stand-ins of the model keys
   and of the MCP servers' secrets of the Agents whose Turns run in that Harness. The Harness names its target by an id,
   so it cannot name a host.
@@ -130,6 +136,10 @@ uses a client certificate, cannot connect to an Intercepted host.
 - **Workspace code can spend a key that the `workspace()` lists.** While the Sandbox lives, a program in the Sandbox can
   send requests through `proxy` to the bound host of that key. A key that can make new keys gives Workspace code a key
   that it can take away. Use a key with no admin rights. Set narrow `paths`.
+- **Workspace code can spend the model key while a Turn of a guest harness is open.** The guest harness runs in the
+  Sandbox and holds the token of its Turn. Thus a program beside it can read that token and call the model with it.
+  `proxy` refuses the token when the Turn ends. See
+  [Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md).
 - **A response passes with no change.** If a host puts the full key in a response, the Agent reads it.
 - **A Tunneled host is open for read and for write, at each host behind its address.** `proxy` does not see inside its
   TLS. A client can name a permitted host in the TLS name and a different host of the same CDN in the `Host` header, and
@@ -184,13 +194,15 @@ variables, such as `HTTPS_PROXY` and `NO_PROXY`, because each connection goes th
 the Harness logs one line that names them.
 
 The Harness reads the [project context](agents-and-turns.md#the-project-context) of an Agent (`AGENTS.md`, `CLAUDE.md`
-and the skills) from the Sandbox, as data, through the guest agent.
+and the skills) from the Sandbox, as data, through the guest agent. A guest harness reads its own project context in the
+Sandbox.
 
 The Harness reads each Agent's [Menu](../reference/glossary.md#menu) and sends each pick itself, to the Orchestrator, on
-a connection where it proves its own key ([The keys and the tokens](#the-keys-and-the-tokens)). The Sandbox holds no key
-and cannot reach the Orchestrator. Thus code in `/work` cannot send a pick for an Agent, also when a different Agent
-runs it. An Agent can still try to change what a different Agent does with the text that it writes, such as a comment in
-a file. The other Agent's model decides each of its own picks.
+a connection where it proves its own key ([The keys and the tokens](#the-keys-and-the-tokens)). The Sandbox holds no
+Harness key and cannot reach the Orchestrator. Thus code in `/work` cannot send a pick for an Agent, also when a
+different Agent runs it. The one exception is an Agent with a guest harness, while its Turn is open
+([The keys and the tokens](#the-keys-and-the-tokens)). An Agent can still try to change what a different Agent does with
+the text that it writes, such as a comment in a file. The other Agent's model decides each of its own picks.
 
 ## Docker access
 
@@ -199,11 +211,13 @@ for a container. The daemon runs as root in the kernel of the Sandbox's VM. Code
 root in that kernel, and reach each file and each process of the Sandbox pod: `/work`, and the Stand-in of each secret
 that the `workspace()` lists, which its code can read without Docker too.
 
-This gives it nothing of jr2's: no Harness, no Effector, no key and no secret of jr2's is in the Sandbox pod. These hold
-with Docker access as without it: the value of each Held secret and of each Effect secret stays in the Custodian.
-Workspace code cannot act for an Agent. The Orchestrator checks each pick against the
-[Allowed picks](../reference/glossary.md#allowed-picks) of its Turn, and Workspace code cannot answer a Gate. The kernel
-of the VM keeps the node safe, and the Fence holds for each container.
+This gives it nothing of jr2's: no Harness, no Effector, no key and no secret of jr2's is in the Sandbox pod. The token
+of an open Turn of a guest harness, which `proxy` takes only for the Turn's models, is in reach without Docker too.
+These hold with Docker access as without it: the value of each Held secret and of each Effect secret stays in the
+Custodian. Workspace code cannot act for an Agent, except for an Agent with a guest harness while its Turn is open, as
+without Docker. The Orchestrator checks each pick against the [Allowed picks](../reference/glossary.md#allowed-picks) of
+its Turn, and Workspace code cannot answer a Gate. The kernel of the VM keeps the node safe, and the Fence holds for
+each container.
 
 Two things change. Workspace code can reach the files and processes of the
 [User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
@@ -277,6 +291,15 @@ time, and keeps them in the `jr2-instance` Secret.
 - A Harness key is the [control credential](../reference/glossary.md#control-credential) of its Harness. It cannot
   answer a Gate, and cannot speak for a different Workspace. Thus an Agent cannot approve its own work, and a Sandbox
   cannot send a pick for an Agent in a different Sandbox. A Harness key is not a Caller.
+- A guest harness is the one exception to the rule that only the Harness acts as an Agent. The Harness still holds its
+  key and delivers each pick. But while a Turn of a guest harness is open, Workspace code in its Sandbox can write on
+  the stream of the guest harness. Thus it can deliver a pick of the Turn's Allowed picks. Give no guest harness to an
+  Agent whose pick must be its own, such as a reviewer.
+- The token of a Turn of a guest harness is in the Sandbox, and it is no key. The Harness makes it for one Turn, and
+  gives it to the guest harness as its API key. `proxy` admits it only for the models of that Turn, puts the model key
+  in its place, and refuses it when the Turn ends. The model key never goes into the Sandbox. While the Turn is open,
+  Workspace code can read it and spend the model key with it.
+  [Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md#give-it-a-model-and-a-key) tells more.
 
 [Callers and Hooks](callers-and-hooks.md) tells how jr2 knows a Caller, and what each scope opens.
 [Give a Caller a scope](../guides/give-a-caller-a-scope.md) declares a named Caller token and uses it.

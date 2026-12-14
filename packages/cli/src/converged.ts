@@ -113,7 +113,14 @@ export type WorkspaceFacts = {
   env?: EnvVar[];
   user?: { image: string; split?: Split };
   docker?: { split?: Split };
-  proxy: { egress?: EgressFact[]; held?: HeldFact[]; targets?: ProxyTarget[]; repos?: BoundRepo[] };
+  proxy: {
+    egress?: EgressFact[];
+    held?: HeldFact[];
+    targets?: ProxyTarget[];
+    repos?: BoundRepo[];
+    /** `proxy` serves `model.jr2.internal` to the Sandbox (ADR-0086): an Agent of the Instance has a guest harness. */
+    guestModel?: boolean;
+  };
   harness: { heldSecrets?: string[]; grantedSecrets?: string[]; projectContext?: "worktree" | "workspace" };
   secrets: { effector?: SecretFile[]; push?: string[] };
   effector: { targets?: EffectorTarget[] };
@@ -245,6 +252,9 @@ export type ConvergedInput = {
   harnessConfig?: Record<string, unknown>;
   /** The values of the literal Effect secrets of the `secrets` list, by name: host-side only. */
   effectValues: Readonly<Record<string, string>>;
+  /** An Agent of the Instance has a guest harness (ADR-0086): the `proxy` of each Sandbox's Custodian serves
+   * `model.jr2.internal`, the model host of a guest harness's Turns. Absent: no `proxy` serves it. */
+  guestModel?: boolean;
 };
 
 /** A refusal of `jr2 up` for the facts of one Workspace: the message names the Workflow and what to
@@ -685,6 +695,7 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
         ...(held.length ? { held } : {}),
         ...(targets.length ? { targets } : {}),
         ...(repos.length ? { repos } : {}),
+        ...(input.guestModel ? { guestModel: true } : {}),
       },
       harness: {
         ...(harnessHeld.length ? { heldSecrets: harnessHeld } : {}),

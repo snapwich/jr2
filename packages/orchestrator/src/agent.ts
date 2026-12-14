@@ -96,6 +96,60 @@ export type AgentMcpServer = {
   tools?: readonly string[] | "*";
 };
 
+// What the aliases of a guest harness resolve to (ADR-0086). A record and not a list: a list does
+// not say which alias gets which model, and a guess from a model's id fails on a gateway.
+/**
+ * The models that a guest harness can use in a Turn, beside the Turn's model. Claude Code asks
+ * for models by alias: `haiku`, `sonnet`, `opus` and `fable`. It uses them for background tasks,
+ * for its Explore and web-fetch subagents, and for each subagent that names an alias. The Harness
+ * sets each alias to a model, and the Turn can use only these models.
+ *
+ * - `"cheaper"`, the default: `haiku` is the Anthropic Messages model of the same provider whose
+ *   input cost and output cost are each at most those of the Turn's model, and whose output cost is
+ *   the lowest. On equal output costs, the lower input cost wins, then the first id. When no
+ *   model costs less (a model of the same price does not), `haiku` is the Turn's model. A model with a cost of 0 has no price, so on a
+ *   provider with no prices, `"cheaper"` is the same as `"none"`. The other aliases are the Turn's
+ *   model.
+ * - `"none"`: each alias, and each subagent, is the Turn's model.
+ * - A record: each alias that it names is that model, as `<provider>/<modelId>`. Each other alias is
+ *   the Turn's model. Each model must be on the provider of the Turn's model, and on a provider whose
+ *   API is Anthropic Messages.
+ *
+ * `jr2 up` checks each model that a record names, and the model that `"cheaper"` gives, as it checks
+ * the Agent's model.
+ *
+ * @example
+ * ```ts
+ * import { agent } from "@jr2/orchestrator";
+ *
+ * export const coder = agent({
+ *   model: "anthropic/claude-sonnet-5-5",
+ *   instructions: "You fix the failing test, and you change nothing else.",
+ *   guestHarness: { name: "claude-code", extraModels: { haiku: "anthropic/claude-haiku-5-5" } },
+ * });
+ * ```
+ *
+ * @see docs/reference/decisions/0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md
+ */
+export type ExtraModels = "cheaper" | "none" | { haiku?: string; sonnet?: string; opus?: string; fable?: string };
+
+// Discriminated by `name`, so that a second guest harness brings fields of its own and does not
+// change `model` (ADR-0086).
+/**
+ * A guest harness: a program of another maker, with an engine of its own, that the Harness starts
+ * in the Agent's Sandbox and drives for one conversation. Claude Code is the only one. `"claude-code"`
+ * is the same as `{ name: "claude-code" }`.
+ *
+ * @see docs/reference/decisions/0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md
+ */
+export type GuestHarness = {
+  /** The program. */
+  name: "claude-code";
+  /** The models that the guest harness can use beside the Turn's model: see
+   * {@link ExtraModels}. Default: `"cheaper"`. */
+  extraModels?: ExtraModels;
+};
+
 // The plain-data Agent definition (ADR-0018): IDENTITY plus one default. A Turn's Frame — what it
 // is about and where it works — is not here and cannot be (ADR-0057): a Worktree exists only
 // once a run has cut it, so no definition written before the run could name one.
@@ -175,6 +229,23 @@ export type AgentDefinition = {
    * its Menu. A call to one is not a pick, and the Turn goes on after it. Default: none. A composer
    * replaces the whole list with `customize(machine, { agents: { <slot>: { mcp: [...] } } })`. */
   mcp?: readonly AgentMcpServer[];
+  // Identity, not a Dial (ADR-0018, ADR-0086): no Turn input sets it, and a Chart cannot mint an
+  // Agent with it (ADR-0070). The refusals of `jr2 check` and `jr2 up` stated below are theirs.
+  /** The guest harness that runs the Agent's Turns: `"claude-code"`, or a {@link GuestHarness}.
+   * Absent: jr2's engine runs the Turns in the Harness. The guest harness runs in the Agent's
+   * Sandbox, and the Harness drives it. No Turn can set or clear it. A composer sets it or clears it
+   * (`undefined`) with `customize()`.
+   *
+   * `jr2 check` and `jr2 up` refuse a guest harness on an Agent with `workspace: "none"`, because
+   * that Agent has no Sandbox. They also refuse it when the Agent's model, or a model that
+   * `extraModels` names, is not on a provider whose API is Anthropic Messages, or when a model of
+   * `extraModels` is on another provider than the Agent's model. The provider preflight of `jr2 up`
+   * also checks the model that `"cheaper"` gives. The Harness refuses a Turn whose `model` Dial is not
+   * on Anthropic Messages.
+   *
+   * Workspace code in the Sandbox can act as the Agent while a Turn of its guest harness is open.
+   * Thus, give no guest harness to an Agent whose picks must be its own, such as a reviewer. */
+  guestHarness?: "claude-code" | GuestHarness;
   // Read by the Orchestrator alone (ADR-0002): the admission strips it, and the model never reads it.
   /** May a Caller send this Agent a Steering message? Default: `true`. With `false`,
    * `POST /runs/:runId/steering` and `jr2 steer` refuse it, and `GET /runs/:runId/agents` says

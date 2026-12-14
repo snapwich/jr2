@@ -4,8 +4,9 @@
 
 import { spawn } from "node:child_process";
 
-/** Labels the printer uses for what is not a tool call. */
-const NOT_A_CALL = new Set(["prompt", "text", "thinking", "compacted"]);
+/** Labels the printer uses for what is not a tool call. `guest harness` starts each Turn of a guest
+ * harness (ADR-0086). */
+const NOT_A_CALL = new Set(["prompt", "text", "thinking", "compacted", "guest harness"]);
 /** A printed call's label: a Menu or Working tool by its bare name, lower-case snake, or an MCP
  * tool as `<server>/<tool>` (ADR-0023, ADR-0079). */
 const CALL_LABEL = /^(?:[a-z][a-z0-9_]*|[a-z][a-z0-9-]*\/[A-Za-z0-9_-]+)$/;
@@ -228,6 +229,23 @@ function saidFrom(lines: string[], at: number, agent: string): Said[] {
 export function askAfter(said: readonly Said[], call: string): number {
   const at = said.findIndex((s) => "call" in s && s.call === call);
   return at === -1 ? -1 : said.findIndex((s, i) => i > at && isNudge(s));
+}
+
+/**
+ * The first Menu call (`menu` names them) of a Turn, before any other prompt: `null` when a prompt
+ * (a nudge, a restated Turn part, another Submission) came first, or when no Menu call came. The
+ * measure of the first pick for an Agent that has tools of its own beside the Menu, as a guest
+ * harness has in its Sandbox (ADR-0086): its other calls come before the pick and are no pick, and
+ * a Turn that ended in text alone and was nudged is a miss, as it is on jr2's engine. Claude Code's
+ * own tools print as calls too (`[Bash] <command>`), but their names are not lower-case snake, so
+ * `CALL_LABEL` does not take them, and `said` does not hold them.
+ */
+export function firstPick(said: readonly Said[], menu: ReadonlySet<string>): string | null {
+  for (const s of said) {
+    if ("prompt" in s) return null;
+    if (menu.has(s.call)) return s.call;
+  }
+  return null;
 }
 
 /** The calls in `said` from index `from` on, Menu calls only (`menu` names them). */

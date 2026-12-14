@@ -2,8 +2,9 @@
 // tool call against the Menu's JSON Schema before it runs it, and a pick whose input is
 // `z.object({})` is `additionalProperties: false`: a call that carries `summary` is refused in the
 // pod, the Machine never moves, and the scenario waits for something that never comes. The kind
-// tier is opt-in, so this checks each scripted pick of `kind.feature` against the workflow it
-// starts, in the default gate.
+// tier is opt-in, so this checks each scripted pick of `kind.feature` and `guest-harness.feature`
+// against the workflow it starts, in the default gate. Claude Code checks a call of an MCP tool
+// against its schema too (ADR-0086), so a guest harness's pick is held to the same.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -42,9 +43,10 @@ function refusal(schema: Record<string, unknown>, args: Record<string, unknown>)
   return undefined;
 }
 
-test("each pick the kind tier's scripted model makes is one its workflow's Menu accepts", async () => {
-  const text = await readFile(join(features, "kind.feature"), "utf8");
-  const scenarios = text.split(/^\s*Scenario:/m).slice(1);
+test("each pick the kind tier's scripted models make is one its workflow's Menu accepts", async () => {
+  const files = ["kind.feature", "guest-harness.feature"];
+  const texts = await Promise.all(files.map((file) => readFile(join(features, file), "utf8")));
+  const scenarios = texts.flatMap((text) => text.split(/^\s*Scenario:/m).slice(1));
   let checked = 0;
   for (const scenario of scenarios) {
     const title = scenario.split("\n")[0]!.trim();

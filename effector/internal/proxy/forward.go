@@ -55,6 +55,10 @@ type call struct {
 	repo     *repo
 	turn     *connTurn
 	turnHeld bool
+	// guest is the call of a guest harness's model, whose answers are counted (guest_turn.go).
+	guest *guestCall
+	// extra are more key=value pairs of the log line.
+	extra []string
 
 	mu      sync.Mutex
 	sent    bool
@@ -306,6 +310,11 @@ func (s *Server) common(w http.ResponseWriter, r *http.Request, label, port stri
 // serveIntercept serves one request of a Sandbox toward an Intercepted host, its TLS ended.
 func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 	info, _ := r.Context().Value(infoKey{}).(connInfo)
+	if info.name == GuestModelName {
+		// Only a config with guestModel makes the name an Intercepted host, on 443 alone.
+		s.serveGuestModel(w, r)
+		return
+	}
 	label := info.name
 	if info.port != 443 {
 		label = net.JoinHostPort(info.name, strconv.Itoa(info.port))
@@ -356,6 +365,10 @@ func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 	raw, _, _ := strings.Cut(r.RequestURI, "?")
 	if raw == RouteFetches {
 		s.serveFetches(w, r)
+		return
+	}
+	if raw == RouteGuestTurns || strings.HasPrefix(raw, RouteGuestTurns+"/") {
+		s.serveGuestTurns(w, r, raw)
 		return
 	}
 	id, after, deeper := strings.Cut(strings.TrimPrefix(raw, "/"), "/")
@@ -443,21 +456,29 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, c *call, action
 		},
 	}
 	ctx := httptrace.WithClientTrace(context.WithValue(r.Context(), callKey{}, c), trace)
+	// A deferred func: ServeHTTP panics with http.ErrAbortHandler when the copy of an answer fails,
+	// and the Turn and the log line are due then too.
+	defer func() {
+		if c.turnHeld {
+			s.turns.give(c.turn, c.repo, s.opts.TurnIdle)
+		}
+		c.mu.Lock()
+		status := c.status
+		c.mu.Unlock()
+		kv := []string{"action", action, "target", c.label, "method", r.Method, "status", strconv.Itoa(status)}
+		if action == "intercept" || action == "guest" {
+			kv = append(kv, "secret", strings.Join(c.secrets, ","))
+		}
+		if c.repo != nil {
+			kv = append(kv, "repo", c.repo.slot)
+		}
+		kv = append(kv, c.extra...)
+		if c.guest != nil && c.guest.cut.Load() {
+			kv = append(kv, "answer", "cut")
+		}
+		s.log.Line(kv...)
+	}()
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
-	if c.turnHeld {
-		s.turns.give(c.turn, c.repo, s.opts.TurnIdle)
-	}
-	c.mu.Lock()
-	status := c.status
-	c.mu.Unlock()
-	kv := []string{"action", action, "target", c.label, "method", r.Method, "status", strconv.Itoa(status)}
-	if action == "intercept" {
-		kv = append(kv, "secret", strings.Join(c.secrets, ","))
-	}
-	if c.repo != nil {
-		kv = append(kv, "repo", c.repo.slot)
-	}
-	s.log.Line(kv...)
 }
 
 func (s *Server) newReverseProxy() *httputil.ReverseProxy {
@@ -489,6 +510,9 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 				s.cacheAnswer(res, c)
 				return nil
 			}
+			if c.guest != nil && c.guest.messages {
+				countUsage(res, c.guest)
+			}
 			if c.scheme == schemeHTTPS || c.path != "" {
 				// A client of an Intercepted host does not try QUIC (ADR-0084).
 				res.Header.Del("Alt-Svc")
@@ -503,8 +527,19 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 // address, else 502 with one of the two texts of ADR-0059.
 func (s *Server) upstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	c := r.Context().Value(callKey{}).(*call)
-	if r.Context().Err() != nil {
-		// The client went away: the upstream call ended with it. Nobody reads an answer.
+	if c.guest != nil && c.guest.turn.ctx.Err() != nil {
+		// The withdrawal ended the call before an answer came; the model may have spent already.
+		c.guest.unanswered.Store(true)
+	}
+	if c.guest != nil && c.guest.turn.ctx.Err() != nil && c.guest.client.Err() == nil {
+		// The token was withdrawn before an answer came: the client still waits, and gets 401.
+		c.setStatus(http.StatusUnauthorized)
+		writeAnthropicError(w, http.StatusUnauthorized, errAuthentication,
+			"jr2 custodian: the token was withdrawn: its Turn ended")
+		return
+	}
+	if r.Context().Err() != nil || (c.guest != nil && c.guest.client.Err() != nil) {
+		// The client went away: nobody reads an answer.
 		c.setStatus(499)
 		return
 	}

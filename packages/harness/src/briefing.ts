@@ -128,6 +128,13 @@ export function standingBriefing(facts: SeatFacts): StandingBriefing {
   );
 }
 
+/** The statement that text is not a pick (ADR-0062): a model asked for a pick that the state does not
+ * allow wrote to a person and stopped, and nothing read it. Every Agent reads it. */
+export const TEXT_IS_NOT_A_PICK_LINE =
+  "- Text that you write is not a pick, and the workflow does not read it: no request in your text adds an Allowed " +
+  "pick. When your task asks for something that no Allowed pick does, pick the Allowed one that matches the true " +
+  "state of your work, and give the reason in it.";
+
 /** The statement that an Agent with MCP tools reads (ADR-0062): its tools of a server are not picks.
  * The Menu's own tools are `mcp__jr2__<event>`, so it names `jr2` as the exception. */
 export const MCP_TOOLS_LINE =
@@ -142,6 +149,7 @@ function composeStanding(facts: SeatFacts, workspace: Workspace, mcp: boolean): 
     "- You act on the workflow by picking from your Menu: a call to one of the workflow's tools that the newest " +
       '"Allowed now" lists. Each pick\'s answer says if your Turn is over. If it is over, stop and call no other ' +
       "tool. If it is not, continue. If nothing is allowed, stop: the workflow prompts you again when something is.",
+    TEXT_IS_NOT_A_PICK_LINE,
   ];
   // Only an Agent with MCP tools reads it, so no other Agent's Briefing changes (ADR-0062).
   if (mcp) lines.push(MCP_TOOLS_LINE);

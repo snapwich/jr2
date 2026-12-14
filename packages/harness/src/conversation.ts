@@ -38,6 +38,28 @@ export type RunSubmission = (
   seat?: SubmissionSeat,
 ) => Promise<void | typeof TURN_OVER>;
 
+/**
+ * The `RunSubmission` of a conversation whose Agent may name a guest harness (ADR-0086): each
+ * Submission runs on the Turn that its definition names — the guest harness's when the definition
+ * has `guestHarness`, else the engine's in this Harness (ADR-0027). Each is made at its first use,
+ * and only once: a conversation keeps its own state in each.
+ */
+export function bySubmissionDefinition(make: {
+  inHarness: () => RunSubmission;
+  guestHarness: () => RunSubmission;
+}): RunSubmission {
+  let inHarness: RunSubmission | undefined;
+  let guestHarness: RunSubmission | undefined;
+  return (submission, signal, seat) => {
+    if (submission.definition.guestHarness !== undefined) {
+      guestHarness ??= make.guestHarness();
+      return guestHarness(submission, signal, seat);
+    }
+    inHarness ??= make.inHarness();
+    return inHarness(submission, signal, seat);
+  };
+}
+
 /** What a run resolves when a pick found its Turn over (ADR-0024): the Harness does not settle it,
  * the Orchestrator's sweep does. */
 export const TURN_OVER = "turn-over";
@@ -69,6 +91,17 @@ export type SubmissionSeat = {
   cut: AbortSignal;
   /** One model answer's usage: the Submission's Settlement carries the sum (ADR-0027). */
   spent: (usage: SubmissionUsage) => void;
+  /**
+   * Hold the Settlement until the Turn has reported its usage. A guest harness's Turn knows its
+   * usage only at its end, when `proxy` answers the withdraw of its token (ADR-0086), and the
+   * Orchestrator's sweep, or the cut of a drain (`cut`), can come before that. A sweep or a cut that
+   * comes while the hold is on settles the Submission with its outcome when the run calls the
+   * returned release, when the run ends, or `boundMs` after the sweep or the cut: the first of the
+   * three. The run gives the bound, because only the run knows how long its end takes. A run that
+   * holds its Settlement ends its Turn at the cut, and then releases the hold. A Turn of the engine in
+   * the Harness reports the usage of each model answer when it comes, so it does not hold.
+   */
+  holdSettlement: (boundMs: number) => () => void;
 };
 
 /** Two usages summed, field by field. */
@@ -137,6 +170,8 @@ type SubmissionRecord = {
   submission: AdmissionRequest;
   settled: boolean;
   usage?: SubmissionUsage;
+  /** The sweep's outcome, held until the run reports its usage (`holdSettlement`). */
+  swept?: { outcome: SettlementOutcome; error?: SettlementError };
 };
 
 export class Conversation {
@@ -158,6 +193,12 @@ export class Conversation {
         /** The run ended because its Turn is over, and the Submission waits for the sweep, at most
          * `SWEEP_WAIT_MS` (ADR-0024). */
         waiting?: ReturnType<typeof setTimeout>;
+        /** The run holds its Settlement until it reports its usage (`holdSettlement`). */
+        holding: boolean;
+        /** How long a held sweep or cut waits for the usage: the run's bound (`holdSettlement`). */
+        holdMs: number;
+        /** A held sweep's timer, `holdMs`. */
+        holdTimer?: ReturnType<typeof setTimeout>;
       }
     | undefined;
   /** Set by `drain`: a Turn that waits only on its pick's answer is cut, now or when it comes to. */
@@ -266,9 +307,26 @@ export class Conversation {
     if (!this.stopping || !active?.onPickOnly || active.cut.signal.aborted) return;
     active.cut.abort();
     const error = { type: SUBMISSION_HARNESS_RESTARTED, message: SUBMISSION_CUT_MESSAGE };
-    for (const record of [active.record, ...this.queue]) this.settle(record, "failed", error);
-    // The run is left where it stopped — parked on a poll that will never answer — and the process
-    // exits: nothing it did after this could reach the model or the record.
+    for (const record of [...this.queue]) if (record !== active.record) this.settle(record, "failed", error);
+    if (active.holding && !active.record.settled) {
+      // The run holds its Settlement until it reports its usage (`holdSettlement`): a guest harness's
+      // Turn hears the cut, withdraws its token, and then releases the hold. The cut's Settlement
+      // waits for that, at most the run's bound, and the seat stays taken until then, so a drain waits
+      // for it. A sweep that came first keeps its outcome.
+      active.record.swept ??= { outcome: "failed", error };
+      active.holdTimer ??= setTimeout(() => this.unhold(active), active.holdMs);
+      return;
+    }
+    // A sweep that came first keeps its outcome.
+    this.unhold(active);
+    this.settle(active.record, "failed", error);
+    this.leaveCut(active);
+  }
+
+  /** A cut run leaves the seat. It is left where it stopped — parked on a poll that will never
+   * answer — and the process exits: nothing it did after this could reach the model or the record. */
+  private leaveCut(active: NonNullable<Conversation["active"]>): void {
+    if (this.active !== active) return;
     this.active = undefined;
     this.pump();
   }
@@ -307,8 +365,16 @@ export class Conversation {
     active?.controller.abort();
     for (const record of swept) {
       const ended = cause === "pick" && record === active?.record && record.submissionId === submissionId;
-      if (ended) this.settle(record, "ended");
-      else this.settle(record, "aborted", { type: SUBMISSION_ABORTED });
+      const outcome: SettlementOutcome = ended ? "ended" : "aborted";
+      const error = ended ? undefined : { type: SUBMISSION_ABORTED };
+      if (record === active?.record && active.holding && active.waiting === undefined) {
+        // The run has not reported its usage yet: the Settlement waits for it (`holdSettlement`).
+        // A cut that came first keeps its outcome.
+        record.swept ??= { outcome, ...(error ? { error } : {}) };
+        active.holdTimer ??= setTimeout(() => this.unhold(active), active.holdMs);
+        continue;
+      }
+      this.settle(record, outcome, error);
     }
     // A run that already ended waited only for this: the seat is free.
     if (active?.waiting !== undefined) this.release(active);
@@ -352,7 +418,8 @@ export class Conversation {
     processes?: number;
     cause?: KillCause;
   }): boolean {
-    if (!this.active || this.active.record.settled || this.active.waiting !== undefined) return false;
+    const active = this.active;
+    if (!active || active.record.settled || active.record.swept || active.waiting !== undefined) return false;
     this.append({
       type: "memory-limit",
       conversationId: this.instanceId,
@@ -417,6 +484,8 @@ export class Conversation {
       controller,
       onPickOnly: false,
       cut: new AbortController(),
+      holding: false,
+      holdMs: 0,
     };
     this.active = active;
     const seat: SubmissionSeat = {
@@ -428,16 +497,24 @@ export class Conversation {
       spent: (usage) => {
         record.usage = record.usage ? addUsage(record.usage, usage) : usage;
       },
+      holdSettlement: (boundMs) => {
+        active.holding = true;
+        active.holdMs = boundMs;
+        return () => this.unhold(active);
+      },
     };
     void (async () => {
       let over = false;
       try {
         const end = await this.runSubmission(record.submission, controller.signal, seat);
+        // A held sweep settles now, with what the run reported.
+        this.unhold(active);
         // The Turn is over (ADR-0024): the Orchestrator's sweep says how it ended. It may have
         // landed already; else the Submission waits for it, at most `sweepWaitMs`.
         over = end === TURN_OVER && !record.settled;
         if (end !== TURN_OVER) this.settle(record, "completed");
       } catch (err) {
+        this.unhold(active);
         // A rejection caused by the signal is the swept turn winding down, not a failure. The
         // sweep normally settled it already; this arm only matters if the run rejected first.
         if (controller.signal.aborted) {
@@ -468,6 +545,19 @@ export class Conversation {
         }
       }
     })();
+  }
+
+  /** End the hold of a run's Settlement (`holdSettlement`): a sweep that came during it settles now. */
+  private unhold(active: NonNullable<Conversation["active"]>): void {
+    active.holding = false;
+    clearTimeout(active.holdTimer);
+    active.holdTimer = undefined;
+    const swept = active.record.swept;
+    if (swept === undefined) return;
+    active.record.swept = undefined;
+    this.settle(active.record, swept.outcome, swept.error);
+    // A cut run waited only for this: it leaves the seat (`cutIfOnPick`).
+    if (active.cut.signal.aborted) this.leaveCut(active);
   }
 
   /** Free the seat of a Submission that waited for its sweep, and promote the next. */

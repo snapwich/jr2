@@ -215,6 +215,13 @@ test("2. a key outside the grammar is refused at its path", () => {
   );
 });
 
+test("2. a Chart cannot mint an Agent with a guest harness: the grammar has no such field (ADR-0070, ADR-0086)", () => {
+  refusedOnce(
+    { ...base(), agents: { x: { model: "stub/model", instructions: "x", guestHarness: "claude-code" } } },
+    /^agents\.x\.guestHarness: this key is not in the Chart grammar here$/,
+  );
+});
+
 test("2. an expression in a placeholder fails the grammar", () => {
   refusedOnce({ ...base(), output: "{{context.round + 1}}" }, /^output: "context\.round \+ 1" is not a reference/);
 });

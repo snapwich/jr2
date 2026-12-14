@@ -37,21 +37,24 @@ is needed either (ADR-0006).
   POST /agents/<iid>/conversation     a batch of the conversation's entries (ADR-0023)
   ```
 
-  The Agent's programs run in the Sandbox, which holds no key and cannot reach the Orchestrator
+  The Agent's programs run in the Sandbox, which holds no key to the Orchestrator and cannot reach it
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). So the Agent's sole way to its Machine is its
   model's tool call, through a container whose key it cannot read. That is what makes ADR-0006's "the Agent never steers
-  the workflow" **enforced** rather than advertised.
+  the workflow" **enforced** rather than advertised. An Agent with a guest harness is the exception: its harness runs in
+  the Sandbox, so Workspace code can write on the harness's stream and act as the Agent while a Turn is open. That
+  Agent's pick is not certain to be its model's (ADR-0086).
 
 - **The Harness presents the Menu to its model itself.** No MCP server serves the Menu, and no MCP client reads it.
   `menu.ts` turns each accepted event into a Menu item, with the event's JSON Schema as its parameters, and turns a pick
-  into one `POST …/events`, and, for an outstanding pick, the polls of its delivery, inside the same tool call. The
-  engine runs one model answer's calls in the model's order
-  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), and only the first pick of a model
-  answer runs. It imports nothing from pi: `menu-tools.ts` gives each item to pi as a tool. A guest harness gets the
-  same items from the Harness over its own stream (ADR-0076): a second presenter over the same `menu.ts`, not a second
-  Menu. The receipt comes back as prose ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)). A
-  404 on the surface is a Turn that is over, and it is never prompted
-  ([ADR-0026](0026-a-turn-that-is-over-is-never-prompted.md)).
+  into one `POST …/events`, and, for an outstanding pick, the polls of its delivery, inside the same tool call. A pick
+  runs alone, after every call before it in its model answer ends
+  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)'s order rule), and only the first pick
+  of a model answer runs. It imports nothing from pi: `menu-tools.ts` gives each item to pi as a tool. A guest harness
+  gets the same items from the Harness over its own stream
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)): a
+  second presenter over the same `menu.ts`, not a second Menu. The receipt comes back as prose
+  ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)). A 404 on the surface is a Turn that is
+  over, and it is never prompted ([ADR-0026](0026-a-turn-that-is-over-is-never-prompted.md)).
 - **The Orchestrator hosts no MCP, and judges every pick.** The registration table stays the one internal primitive; it
   keeps two thin HTTP surfaces, neither of them MCP:
 

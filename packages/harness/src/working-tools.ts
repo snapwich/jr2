@@ -111,7 +111,17 @@ export function workingToolsFor(
   );
   const find = engineTool(createFindToolDefinition(cwd, { operations: findOps(children) }), home);
   const grep = grepTool(cwd, children);
-  return definition.workspace === "read" ? [read, bash, grep, find] : [read, write, edit, bash, grep, find];
+  // `read`, `grep` and `find` change nothing, so the calls of one model answer to them run at the
+  // same time (`EngineTool.shared`, the order rule of ADR-0027). The other tools are exclusive.
+  const reads = { read: shareable(read), grep: shareable(grep), find: shareable(find) };
+  return definition.workspace === "read"
+    ? [reads.read, bash, reads.grep, reads.find]
+    : [reads.read, write, edit, bash, reads.grep, reads.find];
+}
+
+/** A tool that changes nothing, marked so: it runs beside the other shared calls of a model answer. */
+function shareable<T extends { shared?: true }>(tool: T): T {
+  return { ...tool, shared: true };
 }
 
 const UNICODE_SPACES = /[  -   　]/g;

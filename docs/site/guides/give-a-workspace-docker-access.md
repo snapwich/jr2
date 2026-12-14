@@ -52,7 +52,9 @@ Docker access gives [Workspace code](../reference/glossary.md#workspace-code) ro
 nothing of jr2's. A container that Workspace code starts with `--privileged` can reach the files and the processes of
 each container of the pod. What it can reach there is the Sandbox's own: `/work`, the
 [guest agent](../reference/glossary.md#guest-agent), and the [Stand-in](../reference/glossary.md#stand-in) of each
-secret that the Workspace grants, which Workspace code can read with no Docker. The
+secret that the Workspace grants, which Workspace code can read with no Docker. While a Turn of a
+[guest harness](../reference/glossary.md#guest-harness) is open, the Turn's token is there too, and Workspace code reads
+it with no Docker as well ([Secrets and trust](../concepts/secrets-and-trust.md#the-keys-and-the-tokens)). The
 [Harness](../reference/glossary.md#harness), the [Effector](../reference/glossary.md#effector) and each key are in the
 [Custodian](../reference/glossary.md#custodian) of the Sandbox, not in the pod. Workspace code can stop the guest agent.
 That ends the work of its own Sandbox, and gives it nothing outside the Sandbox.
@@ -246,4 +248,5 @@ In the next three refusals, `<where>` is `workspace()` or `customize()`.
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
   a Sandbox runs on a kernel of its own, and only such a Sandbox gets Docker.
 - [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md): an
-  Agent's control credential lives only where no Workspace code runs, so Docker access gives nothing of jr2's.
+  Agent's control credential lives only where no Workspace code runs, so Docker access gives nothing of jr2's that
+  Workspace code cannot read without it.

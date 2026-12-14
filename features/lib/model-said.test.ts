@@ -9,6 +9,7 @@ import {
   answersIn,
   askAfter,
   calledIn,
+  firstPick,
   follow,
   isNudge,
   isRestatement,
@@ -370,6 +371,16 @@ test("a kept conversation pairs each pick with the answer the model read, and a 
   assert.equal(told(calledIn(kept, "t0-abcdef")!), "bash publish publish finish");
 });
 
+test("a guest harness's line closes the open call: the next Turn's line is not the call's input (ADR-0086)", () => {
+  const kept = [
+    "[coder] [prompt] [t0-gggggg] Go.",
+    "[coder] [finish] {}",
+    "[coder] [guest harness] claude-code 2.1.346, model claude-haiku-5-5, effort low: the lines of this Turn come from a program in the Sandbox (ADR-0086)",
+    "[coder] [prompt] [t0-gggggg] Go on.",
+  ].join("\n");
+  assert.deepEqual(answersIn(kept, "t0-gggggg"), [{ call: "finish", input: "{}" }]);
+});
+
 test("an answer pairs with the oldest unanswered call of its pick; a call still out has none; the next trial's are not read", () => {
   const kept = [
     "[coder] [prompt] [t1-bbbbbb] Go.",
@@ -557,4 +568,27 @@ test("each trial of a shared log reads only its own run: the first call, and the
     { call: "hold", input: "{}", answer: "Delivered." },
     { call: "run_audit", input: "{}" },
   ]);
+});
+
+test("the first pick of an Agent with tools of its own: other calls are no pick, and a prompt first is a miss (ADR-0086)", () => {
+  const menu = new Set(["ship", "hold"]);
+  const read = (...lines: string[]) =>
+    saidIn(["[advisor] [prompt] [t1-bbbbbb] Ship or hold?", ...lines].join("\n"), "advisor", "t1-bbbbbb")!;
+  // Text alone, then the nudge, then the pick: the Turn ended with no pick, so a miss.
+  assert.equal(
+    firstPick(
+      read(
+        "[advisor] [text] I think we should wait.",
+        "[advisor] [prompt] Your previous turn ended with no pick.",
+        "[advisor] [hold] {}",
+      ),
+      menu,
+    ),
+    null,
+  );
+  // Claude Code's own tool, then the pick: the pick.
+  assert.equal(firstPick(read("[advisor] [Bash] git log -1", "[advisor] [hold] {}"), menu), "hold");
+  // An MCP tool's call is no pick either.
+  assert.equal(firstPick(read("[advisor] [orders/lookup_order] {}", "[advisor] [ship] {}"), menu), "ship");
+  assert.equal(firstPick(read("[advisor] [text] Done."), menu), null);
 });

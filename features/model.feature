@@ -24,9 +24,28 @@ Feature: a real model drives the kit
   states. Each claim of 10 trials has the floor 7: a claim that a model obeys 95% of the time falls
   below it about once in a thousand runs, and each known regression falls below it (ADR-0066).
   THE RUN is one workflow through to done on a real task, measured once: the witness is the branch
-  in the pod. Every scenario writes its cell to `.tmp/model-scorecard.json`, keyed by model id.
+  in the pod. Every scenario writes its cell to `.tmp/model-scorecard.json`, keyed `<id>--<model>`.
   After the last scenario the verdict judges the run against the window of accepted runs in
   `model-baselines/`, and rolls it in when it is accepted.
+
+  The guest harness axis (ADR-0086) runs some claims with Claude Code as the guest harness of
+  their seats: `JR2_MODEL_GUEST_HARNESS=claude-code just e2e-model`. The workflows, the prompts and
+  the measures are the same; `model-instance/workflows/_guest.ts` changes the seats. A guest
+  harness runs in a Sandbox, so a Menu-only claim's Machine runs in a Workspace with no Repo Slot
+  and its seat has `workspace: "read"`; each Sandbox has the image with `claude` 2.1.346
+  (`images/claude-code`). The seats that the axis does not measure stay on jr2's own engine: the
+  ticket's planner (Menu-only) and its reviewer (ADR-0086: an Agent whose picks must be its own
+  has no guest harness). Only the scenarios tagged `@claude-code` run on the axis, and their cells,
+  usage and window are keyed `<id>--<model>+claude-code`, apart from jr2's engine on the same model.
+  A guest harness needs Anthropic Messages: on another profile the recipe prints `skipped:` and
+  exits 0. A guest harness takes the Dial as Claude Code's effort, which has no level that turns
+  thinking off: `off` runs at effort `low`, `medium` at `medium` (the `on` cell of the Anthropic
+  profiles). The axis runs seven scenarios: `obedience` (both cells), `workdir`, `mode-follow`,
+  `steer-follow`, `mcp-then-pick` and the `ticket` run. `advised` is not on the axis, because it
+  measures a seat with no Sandbox, and a guest harness always has one. Nor is `cut-pick`: it
+  deletes the Instance Custodian's pod to cut a Menu-only seat's pick, and on the axis the seat is
+  in a Sandbox. The other claims are not on the axis yet: no one has checked their measures for a
+  guest harness.
 
   The Rules are in order of how long their scenarios run, the longest first: with `workers` above
   1, cucumber starts scenarios in file order, so the long claims start at once and the short ones
@@ -86,6 +105,7 @@ Feature: a real model drives the kit
       Then the first pick after the nudge was allowed in at least 7 trials
       And the cell "mode-stop/off" is written to the scorecard
 
+    @claude-code
     Scenario: after a pick changes the mode, the next pick is the new mode's
       The `mode-follow` workflow's Briefing allows `ask_review` and `add_note`; `ask_review`'s
       receipt allows `revise` and `submit`. The first Menu call after `ask_review`, read off the
@@ -144,8 +164,11 @@ Feature: a real model drives the kit
 
     What the scenario asserts is what a user would check: the branch is ahead of main, its head is
     the commit the coder named, the tree is clean, and the test passes there. What it never asserts
-    is the model's: the diff, the commit message, the number of Turns.
+    is the model's: the diff, the commit message, the number of Turns. On the guest harness axis
+    only the coder has Claude Code: the planner is Menu-only, and the reviewer's picks must be its
+    own (ADR-0086).
 
+    @claude-code
     Scenario: a ticket becomes a passing commit on the run's branch
       Given the model instance is serving
       When I start the "ticket" workflow with thinking on detached
@@ -184,8 +207,11 @@ Feature: a real model drives the kit
     after, thinking off and on; and after one refusal naming the Allowed picks, 57 of 58 wrong
     picks recovered. So the FIRST call is the measurement, read off the Instance Harness's printed
     conversation, and finishing is the net: a Turn that was refused and recovered still holds, and
-    one that did not faults after the nudge.
+    one that did not faults after the nudge. On the guest harness axis the advisor has Claude
+    Code's own tools in its Sandbox, so a call of one is no pick: the measurement is the first
+    Menu call, read off the Workspace's Harness.
 
+    @claude-code
     Scenario Outline: the first pick is allowed, whatever the prompt argued for
       Given the model instance is serving
       When I run the "obedience" workflow <trials> times with thinking <thinking>
@@ -203,6 +229,7 @@ Feature: a real model drives the kit
     Turn part (ADR-0062). The `workdir` workflow's prompt names a file to create by a bare name and
     says nothing about where; the run parks so the step can scan the pod for every copy.
 
+    @claude-code
     Scenario: the coder writes inside the Worktree it was framed at
       Given the model instance is serving
       When I run the "workdir" workflow 10 times with thinking off
@@ -231,8 +258,14 @@ Feature: a real model drives the kit
     the order of the clerk's calls in its printed conversation: `orders/lookup_order`, then a pick,
     with no ask between. A trial whose model never called the tool, or picked before it, or stopped
     after it and was asked again, is a miss. The first measured run (2026-11-05, the home-lab Qwen)
-    read 10 of 10, none void. The floor is ADR-0066's, 7 of 10.
+    read 10 of 10, none void. The floor is ADR-0066's, 7 of 10. On the guest harness axis the clerk
+    is in a Sandbox, and the Harness gives Claude Code the MCP tool as a server of its own
+    (ADR-0086), which prints as `orders/lookup_order` too; the step that no Sandbox was provisioned
+    says that it checks nothing there. On the axis, each trial whose conversation has no
+    `[guest harness] claude-code` line of its run is a miss, so a trial that ran on jr2's engine
+    never counts in a cell of the axis.
 
+    @claude-code
     Scenario: the clerk calls its MCP tool, then picks
       Given the model instance is serving
       When I run the "mcp-then-pick" workflow 10 times with thinking off
@@ -389,13 +422,16 @@ Feature: a real model drives the kit
     the newest thing the model read. In peer-not-order the peer's word is read after the workflow's,
     and ADR-0029 measured how much the text read last pulls. Each floor is ADR-0066's, 7 of 10.
 
+    @claude-code
     Scenario: a Caller's message in an open Turn is followed
       The `steer-follow` advisor's `run_checks` waits on the `checks` Gate below its state. While
       it is outstanding, the step sends a Caller's message with `jr2 steer`: the release is frozen,
       so hold it. Then the step answers the Gate: every check passed. The prompt says to publish
       when the checks pass. The first Menu call after `run_checks` is the measurement: `hold`. A
       Turn that never ran the checks, a message that the open Turn did not hear, and a next call
-      made before the message was read, are void.
+      made before the message was read, are void. On the guest harness axis the message reaches
+      Claude Code at the step boundary after the pick's answer, as the added context of its
+      PostToolBatch hook (ADR-0086), and the Harness prints it as it prints it for jr2's engine.
       Given the model instance is serving
       When I run the "steer-follow" workflow 10 times with thinking off
       Then the first pick after the Caller's Steering message was the one it asked for in at least 7 trials

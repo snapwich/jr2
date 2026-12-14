@@ -11,9 +11,10 @@
 // mechanics (ADR-0016): derived from the model, no author surface, not a Dial (ADR-0018). The
 // summarizer is the Turn's own model, thinking level, stream and abort signal: mechanism inherits
 // from the Dials, and a summary jr2 no longer wants must not outlive the run that asked for it
-// (ADR-0024).
+// (ADR-0024). jr2 gives the summarizer one text of its own (`SUMMARY_FOCUS`), and after the cut the
+// caller can state the Turn part again as the newest message (`CompactionSeat.restate`).
 
-import type { Api, Model, Models, ModelThinkingLevel, RetryPolicy } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, Models, ModelThinkingLevel, RetryPolicy } from "@earendil-works/pi-ai";
 import type { EngineMessage } from "./engine.ts";
 import {
   compact,
@@ -47,6 +48,25 @@ const KEEP_RECENT_TOKENS = 20_000;
  * request is a call of its own. So ADR-0036's retry budget is stated here. */
 const SUMMARY_RETRIES = 2;
 const SUMMARY_RETRY_BASE_DELAY_MS = 500;
+
+/**
+ * jr2's text to the summarizer (ADR-0036): pi adds it to its own summary prompt as "Additional
+ * focus". pi's prompt is for a coding session with a user. A Turn has facts that pi's prompt does
+ * not name and that the Agent cannot find again: what the Caller said in a Steering message, what
+ * a pick's answer said, and a notice of a kill. The Allowed picks and the working directory are
+ * not kept: the Harness states the current ones after the summary (`afterCut`), and an old list in
+ * the summary would contradict them.
+ */
+export const SUMMARY_FOCUS = [
+  "This conversation is one Turn of an Agent in a workflow. Keep these facts, in their own words when they are short:",
+  "- the task of the Turn;",
+  "- each Steering message, with its author;",
+  "- each answer that a pick of a workflow tool got, with the Gate answer or the output in it;",
+  "- each Notice, for example processes killed at a memory limit or a machine restart;",
+  "- each file path and symbol name that was changed;",
+  "- the state of the tests and of the commits.",
+  "Do not keep the Allowed picks or the working directory. The workflow states the current ones after this summary.",
+].join("\n");
 
 /**
  * The compaction settings for one model — the whole jr2-owned derivation, pure so the arithmetic is
@@ -90,6 +110,10 @@ export type CompactionSeat = {
   signal: AbortSignal | undefined;
   /** The system prompt of the request: the text estimate counts it (`contextTokens`). */
   systemPrompt?: string;
+  /** After the cut, the message to put LAST in the rebuilt context, given that context: the Turn
+   * part, stated again (`afterCut`). `undefined` adds nothing. It is appended to the engine part,
+   * so the context of the rest of the run, and the next cut, hold it. */
+  restate?: (rebuilt: readonly EngineMessage[]) => Promise<Message | undefined>;
 };
 
 /**
@@ -105,9 +129,11 @@ export function contextTokens(chain: ReturnType<typeof sessionChain>, systemProm
   return fromUsage ? tokens : tokens + Math.ceil(systemPrompt.length / 4);
 }
 
-/** A cut that was taken: the rebuilt context to send, and the two numbers the log line reports. */
+/** A cut that was taken: the rebuilt context to send, the message that `restate` added to it, and
+ * the two numbers the log line reports. */
 export type Cut = {
   messages: EngineMessage[];
+  restated?: Message;
   tokensBefore: number;
   tokensAfter: number;
 };
@@ -147,6 +173,7 @@ export async function compactIfOver(seat: CompactionSeat): Promise<Cut | undefin
     thinkingLevel: seat.thinkingLevel,
     signal: seat.signal,
     retry: seat.retry,
+    customInstructions: SUMMARY_FOCUS,
     // A custom model with no limit at all sends none (`unlimitedPayload`, ADR-0018). pi sets no
     // `maxTokens` on a summary: its budget is the model's output limit.
     streamFn: (model, context, options) => {
@@ -161,9 +188,14 @@ export async function compactIfOver(seat: CompactionSeat): Promise<Cut | undefin
   // `[summary, ...tail, ...after]` from it, and the next cut can reach the tail and summarize it.
   seat.part.appendCompaction(transcriptCompaction(result, Date.now()));
 
+  // The Turn part, stated again after the summary. It goes after every message of the tail, so a
+  // tool result still follows its call, and the model reads the Allowed picks last (ADR-0062).
+  const restated = await seat.restate?.(seat.part.context());
+  if (restated) seat.part.appendMessage(restated);
   const rebuilt = seat.part.context();
   return {
     messages: rebuilt,
+    ...(restated ? { restated } : {}),
     tokensBefore: result.tokensBefore,
     // The character heuristic of the context that remains. Mixed units against `tokensBefore` (a
     // provider number) — the line reports the size of what remains, and a reader needs the order of

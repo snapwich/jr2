@@ -86,7 +86,10 @@ func run() int {
 		start := imageEnv(os.Environ())
 		seat = guest.SeatOf(start, guest.RegularFile, guest.ImageGit(start))
 	}
-	opts := spawner.Options{Attach: kills.Attach, Seat: seat}
+	// The own process of each guest harness, which the guard spares unless it holds the memory
+	// (ADR-0061): only the Harness's spawns can be one, so the Effector's options do not carry it.
+	spared := guest.NewSpared()
+	opts := spawner.Options{Attach: kills.Attach, Seat: seat, GuestHarness: spared.Mark}
 	held := guest.NewHeld(cfg)
 	go guestprobe.Serve(ctx, status, held.State)
 	// As PID 1, each process whose parent ends becomes the guest agent's child: it reaps them, and
@@ -98,7 +101,7 @@ func run() int {
 	}
 	// The memory guard (ADR-0061, layer 4): from the start, with or without a call running. Its
 	// kills go to the Harness on the connection, and wait in a bounded list while none is live.
-	guest.StartGuard(guest.GuardConfigFromEnv(os.Getenv, pid1), kills, os.Getpid(),
+	guest.StartGuard(guest.GuardConfigFromEnv(os.Getenv, pid1), kills, os.Getpid(), spared,
 		func(line string) { _, _ = fmt.Fprintf(os.Stderr, "guest agent: %s\n", line) }, ctx.Done())
 	var loops sync.WaitGroup
 	if cfg.Effector != "" {

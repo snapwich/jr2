@@ -51,6 +51,7 @@ type Rules struct {
 	repoList   []*repo              // the same, in the order of the config, then of repos.json
 	cache      hostPort             // the Instance's cache; no host: none
 	capability string               // the pair's capability at the cache; "": none
+	guestModel bool                 // GuestModelName is served (ADR-0086)
 	skippedN   [][]string           // the log lines of the per-run Repos that Load skipped
 }
 
@@ -144,10 +145,15 @@ func below(n, d string) bool {
 	return len(n) > len(d)+1 && strings.HasSuffix(n, d) && n[len(n)-len(d)-1] == '.'
 }
 
-// wildcardMay says whether a `*.` entry or `*` may carry n: never an address in any spelling, and
-// never an Intercepted host of the Sandbox (ADR-0084).
+// wildcardMay says whether a `*.` entry or `*` may carry n: never an address in any spelling,
+// never an Intercepted host of the Sandbox, and never a name of jr2's own (ADR-0084).
 func (r *Rules) wildcardMay(n string) bool {
-	return !isAddressLike(n) && !r.interceptN[n]
+	return !isAddressLike(n) && !r.interceptN[n] && !inJr2Domain(n)
+}
+
+// inJr2Domain says whether n is jr2Domain or a name below it.
+func inJr2Domain(n string) bool {
+	return n == jr2Domain || below(n, jr2Domain)
 }
 
 // Resolves says whether the resolver answers n (already normal) with the Custodian's address.

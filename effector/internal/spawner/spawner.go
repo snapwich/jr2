@@ -13,6 +13,7 @@
 //	{"op":"spawn",...,"tty":{"rows":N,"cols":N}}  on a pseudo-terminal (below)
 //	{"op":"spawn",...,"oomScoreAdj":N}             -1000 to 1000: the child's oom_score_adj (below)
 //	{"op":"spawn",...,"tied":true}                 ends with the channel (below)
+//	{"op":"spawn",...,"guestHarness":true}         a guest harness's own process: the guard spares it (below)
 //	{"op":"spawn",...,"secretEnv":{NAME:{"secret":S,"path":BOOL}}}  env from the pod's secret files (below)
 //	{"op":"stdin","id":ID,"data":B64}
 //	{"op":"stdin-end","id":ID}
@@ -142,6 +143,13 @@
 // value that it had. The Harness never writes a `/proc/<pid>` path for a pid that a frame gave it:
 // on the guest agent's connection that pid is of the Sandbox (ADR-0084).
 //
+// `guestHarness` marks the child as the own process of a guest harness (ADR-0086): the guest agent's
+// memory guard (ADR-0061) spares that one process, and kills its descendants and each other process
+// of the Agents as before; it kills the process too when the memory stays at or above its line after
+// the others are killed. The mark is made after the start and before the `started` frame, and it
+// ends when the process is reaped. A spawner whose Options have no GuestHarness (the Effector's
+// connection, a Command pod) answers it EINVAL.
+//
 // `env` answers the env that the serving process started with, as data, less each name that starts
 // with `JR2_GUEST_` (the guest agent's own config). On the guest agent's connection it is the Sandbox
 // container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env.
@@ -252,6 +260,9 @@ type inFrame struct {
 	OomScoreAdj *int `json:"oomScoreAdj"`
 	// Tied: the spawn's process group is killed when the channel ends (endTied).
 	Tied bool `json:"tied"`
+	// GuestHarness: the child is a guest harness's own process, which the memory guard spares
+	// (Options.GuestHarness).
+	GuestHarness bool `json:"guestHarness"`
 	// SecretEnv names env variables whose values the serving process reads from its secret files
 	// (Options.SecretsDir): a Command pod's (ADR-0068).
 	SecretEnv map[string]SecretRef `json:"secretEnv"`
@@ -305,6 +316,10 @@ type Options struct {
 	// Seat is what each spawned program's env gets beside the frame's: PATH's suffix and git's
 	// default identity (ADR-0037). The guest agent sets it; the zero Seat adds nothing.
 	Seat Seat
+	// GuestHarness marks the pid of a spawn with `guestHarness`, which the memory guard then spares
+	// (ADR-0061). It gives the unmark, which the spawner calls when the process is reaped. Nil: a
+	// spawn with `guestHarness` is refused. The guest agent sets it on the Harness's connection.
+	GuestHarness func(pid int) (unmark func())
 }
 
 // spawner is the state of one channel.
@@ -339,6 +354,8 @@ type proc struct {
 	// process's exit status is taken.
 	tied   bool
 	reaped chan struct{}
+	// unmark ends the mark of a spawn with `guestHarness`, or nil. Set before relay starts.
+	unmark func()
 }
 
 // ServeWith runs the channel on in and out until it ends, with the seams of opts. It gives 0 when
@@ -580,6 +597,10 @@ func (s *spawner) spawn(id string, f *inFrame) {
 		s.fail(id, "EINVAL", fmt.Sprintf("spawn: oomScoreAdj %d is not from -1000 to 1000", *f.OomScoreAdj))
 		return
 	}
+	if f.GuestHarness && s.opts.GuestHarness == nil {
+		s.fail(id, "EINVAL", "spawn: guestHarness: this guest agent runs no guest harness")
+		return
+	}
 	s.mu.Lock()
 	_, isStream := s.streams[id]
 	if _, ok := s.procs[id]; ok || isStream {
@@ -655,6 +676,7 @@ func (s *spawner) start(id string, p *proc, f *inFrame) error {
 	closeAll(outW, errW)
 	pid := cmd.Process.Pid
 	markOom(pid, f.OomScoreAdj)
+	s.markGuestHarness(p, pid, f)
 	s.mu.Lock()
 	p.pgid = pid
 	if inW != nil {
@@ -758,6 +780,7 @@ func (s *spawner) startTty(id string, p *proc, f *inFrame, path string, env []st
 	_ = slave.Close()
 	pid := cmd.Process.Pid
 	markOom(pid, f.OomScoreAdj)
+	s.markGuestHarness(p, pid, f)
 	s.mu.Lock()
 	p.pgid = pid
 	p.tty = mfd
@@ -775,6 +798,13 @@ func markOom(pid int, adj *int) {
 		return
 	}
 	_ = os.WriteFile("/proc/"+strconv.Itoa(pid)+"/oom_score_adj", []byte(strconv.Itoa(*adj)), 0)
+}
+
+// markGuestHarness marks the child of a spawn with `guestHarness`, so the memory guard spares it.
+func (s *spawner) markGuestHarness(p *proc, pid int, f *inFrame) {
+	if f.GuestHarness {
+		p.unmark = s.opts.GuestHarness(pid)
+	}
 }
 
 // startCmd starts cmd by the Start seam.
@@ -883,6 +913,9 @@ func (s *spawner) relay(id string, p *proc, cmd *exec.Cmd, outR, errR *os.File) 
 	s.mu.Unlock()
 	go func() {
 		state, _ := s.waitProc(cmd.Process)
+		if p.unmark != nil {
+			p.unmark()
+		}
 		close(p.reaped)
 		// Write the wake first: the loop closes the pipe after it receives the state.
 		if wake[1] >= 0 {

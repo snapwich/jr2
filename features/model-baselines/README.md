@@ -1,6 +1,8 @@
 # Model baselines (ADR-0066)
 
-One ledger per model id (`<id>--<model>.json`, `/` in the model id spelled `--`):
+One ledger per model id (`<id>--<model>.json`, `/` in the model id spelled `--`). A run of the guest harness axis
+(`JR2_MODEL_GUEST_HARNESS=claude-code`, ADR-0086) has a ledger of its own, `<id>--<model>+claude-code.json`, so its
+window and anchor never mix with those of jr2's engine on the same model:
 
 ```json
 {

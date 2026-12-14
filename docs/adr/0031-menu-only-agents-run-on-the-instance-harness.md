@@ -95,32 +95,35 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
   call has no result; the Harness answers it in the history with jr2's text — the pick reached the workflow, which does
   not run it twice, and its result comes in the next message — before pi-ai would answer "No result provided", which
   reads as a failed pick. That text prints once in the rebuilt Harness's log, before its first prompt (ADR-0023). The
-  engine runs a model answer's calls in order
-  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)). So only the first call with no
-  result can have been out. Every call after it never started, a Working-tool call too. Each one gets jr2's text "This
-  call did not run: your turn ended before it started.", as an error result. A Menu call that an abort cut while the
-  model was still writing it (the abort lands mid-stream) did not reach the workflow: the engine runs no call of a
-  message the model did not finish. The Harness tells the two cuts apart by whether the call was delivered, read before
-  it re-tags an aborted message so that pi-ai replays it: a call in a finished message keeps the text above, and a call
-  in an aborted message gets jr2's text in the same form — the Turn was cut while the model was still writing this call,
-  it did not reach the workflow, nothing ran, and the model may call it again if the newest "Allowed now" still lists
-  it. That text prints once too, before the conversation's next prompt, in the same process or the next. The Harness
-  reads whether a call was delivered off its message, not off a record of the POST, and that is the limit of the test: a
-  SIGKILL of the Harness after the model finished the message and before the pick's POST reached the Orchestrator leaves
-  a call that never reached the workflow, and the rebuilt Harness answers it with the restart's text. Closing that
-  window needs a delivery record written before the POST, which is not built. A Menu call in a message that a provider
-  error ended mid-stream (stopReason `error`) is neither cut: pi runs no call of such a message (pi-agent-core 1.4.0
-  `agent-loop.js` line 148 returns after a message that ended `error` or `aborted`) and drops it from every later
-  request (pi-ai 1.4.0 `transform-messages.js` lines 172 to 180), so the Harness does not re-tag it and adds no answer
-  for its call: an answer would be a tool result with no call before it, which the providers refuse. The pick did not
-  reach the workflow, the Submission settles `failed` as any provider error does, and on the next request the model
-  reads no trace of the call and is free to make it again. A poll takes the answer only while its connection lives: the
-  killed Harness's last poll, still waiting at the Orchestrator, ends unanswered when its connection closes, so an
-  answer that lands after the kill, and before the rebuilt stream reports the restart, is still unread. The same holds
-  for the Harness of a Sandbox's Custodian, whose restart the watch sees (ADR-0021). A restart at Rest with nothing
-  unread is the fault it always was. Only the Turn's OWN pick counts as unread: a pick of an earlier Turn on the same
-  continued address, whose route left the Agent's state, was answered as a notice to this Turn, and a restart at Rest in
-  this Turn is still the fault. A route that leaves the Agent's state ends the Turn while it waits, as any route does.
+  Harness writes the calls' results to the engine part in the model's order, each when it and every result before it are
+  complete, and a pick runs alone, after every call before it ends
+  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)'s order rule). So when a pick starts,
+  the result of each call before it is in the engine part, and a pick was out only when it is the first call with no
+  result. Every call after the first call with no result never started, or is a shared call (`read`, `grep`, `find`)
+  that changes nothing and gave no result. Each one gets jr2's text "This call did not run: your turn ended before it
+  started.", as an error result. A Menu call that an abort cut while the model was still writing it (the abort lands
+  mid-stream) did not reach the workflow: the engine runs no call of a message the model did not finish. The Harness
+  tells the two cuts apart by whether the call was delivered, read before it re-tags an aborted message so that pi-ai
+  replays it: a call in a finished message keeps the text above, and a call in an aborted message gets jr2's text in the
+  same form — the Turn was cut while the model was still writing this call, it did not reach the workflow, nothing ran,
+  and the model may call it again if the newest "Allowed now" still lists it. That text prints once too, before the
+  conversation's next prompt, in the same process or the next. The Harness reads whether a call was delivered off its
+  message, not off a record of the POST, and that is the limit of the test: a SIGKILL of the Harness after the model
+  finished the message and before the pick's POST reached the Orchestrator leaves a call that never reached the
+  workflow, and the rebuilt Harness answers it with the restart's text. Closing that window needs a delivery record
+  written before the POST, which is not built. A Menu call in a message that a provider error ended mid-stream
+  (stopReason `error`) is neither cut: pi runs no call of such a message (pi-agent-core 1.4.0 `agent-loop.js` line 148
+  returns after a message that ended `error` or `aborted`) and drops it from every later request (pi-ai 1.4.0
+  `transform-messages.js` lines 172 to 180), so the Harness does not re-tag it and adds no answer for its call: an
+  answer would be a tool result with no call before it, which the providers refuse. The pick did not reach the workflow,
+  the Submission settles `failed` as any provider error does, and on the next request the model reads no trace of the
+  call and is free to make it again. A poll takes the answer only while its connection lives: the killed Harness's last
+  poll, still waiting at the Orchestrator, ends unanswered when its connection closes, so an answer that lands after the
+  kill, and before the rebuilt stream reports the restart, is still unread. The same holds for the Harness of a
+  Sandbox's Custodian, whose restart the watch sees (ADR-0021). A restart at Rest with nothing unread is the fault it
+  always was. Only the Turn's OWN pick counts as unread: a pick of an earlier Turn on the same continued address, whose
+  route left the Agent's state, was answered as a notice to this Turn, and a restart at Rest in this Turn is still the
+  fault. A route that leaves the Agent's state ends the Turn while it waits, as any route does.
 - **Both placements persist, to different volumes.** The Instance Harness to a PersistentVolumeClaim of its own; the
   Harness of a Sandbox's Custodian to an emptyDir of the Custodian pod that the `harness` container alone mounts, so a
   Harness container that restarts inside a living pod keeps its conversations. A Custodian pod that is gone takes the
@@ -141,14 +144,17 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
   result, asks the model nothing more, and settles the Submission `failed`, `harness_restarted`, with everything queued
   behind it. To the Orchestrator it is a restart while the Agent's state is busy (the bullet above): the pick stays
   outstanding, and once the workflow is back at Rest jr2 re-admits the Agent on the same conversation with the answer,
-  and the replacement Harness answers the cut call with jr2's text. It refuses an admission with a 503 before it reads
-  or queues anything, and closes that connection, so the Orchestrator re-sends it on ADR-0042's ladder and the re-send
-  dials the pod anew. The Orchestrator dials the pod by its stable name, which answers while the pod lives, also while
-  it terminates — so reads keep answering and a `wait` on the draining pod still reads its Settlement. Readiness stays
-  up (the probe is an exec probe of the Harness's own `/healthz`, which it keeps answering). The `proxy` beside it stops
-  last: it serves until the Harness and the Effector have ended, so the drain keeps its Menu and its model to the end. A
-  deploy loses no Turn and, with the volume, no conversation — as long as the drain and the replacement's start fit
-  ADR-0042's window; a longer one faults the waiting admission with the Harness's own 503 words.
+  and the replacement Harness answers the cut call with jr2's text. The Turn of a guest harness
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md))
+  answers its cut call with the same text itself, before the guest harness stops at the step boundary: the call's result
+  is in Claude Code's session, which no Harness edits. The stopping Harness refuses an admission with a 503 before it
+  reads or queues anything, and closes that connection, so the Orchestrator re-sends it on ADR-0042's ladder and the
+  re-send dials the pod anew. The Orchestrator dials the pod by its stable name, which answers while the pod lives, also
+  while it terminates — so reads keep answering and a `wait` on the draining pod still reads its Settlement. Readiness
+  stays up (the probe is an exec probe of the Harness's own `/healthz`, which it keeps answering). The `proxy` beside it
+  stops last: it serves until the Harness and the Effector have ended, so the drain keeps its Menu and its model to the
+  end. A deploy loses no Turn and, with the volume, no conversation — as long as the drain and the replacement's start
+  fit ADR-0042's window; a longer one faults the waiting admission with the Harness's own 503 words.
 - **The Orchestrator states the live set; the Harness frees the rest.** After every restore and every 5 minutes (the
   Lease's cadence) the Orchestrator tells the Instance Harness which conversations its live runs hold — from the
   admission ledgers in memory, never from the store — and the Harness frees memory and files of every other one.

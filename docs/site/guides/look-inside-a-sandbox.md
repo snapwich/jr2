@@ -76,9 +76,12 @@ jr2 workspace shell <workspace>
 
 The shell runs as an Agent's program runs. The guest agent starts it in `/work`, with the env of the `sandbox`
 container, as it gives that env to an Agent's program. Thus it has the same files, the same limits and the same
-[Stand-ins](../reference/glossary.md#stand-in) as an Agent's `bash`. No credential of jr2's is in the Sandbox, so the
-shell cannot read one. It can see and stop a process that an Agent started, such as a dev server. The shell is the
-program of `SHELL` in the env of the image, when it is an absolute path to a program. Else it is `sh`.
+[Stand-ins](../reference/glossary.md#stand-in) as an Agent's `bash`. No key of jr2's is in the Sandbox, so the shell
+cannot read one. The token of an open Turn of a [guest harness](../reference/glossary.md#guest-harness), which `proxy`
+takes only for the Turn's models, is in reach of the shell and of an Agent's `bash` alike
+([Secrets and trust](../concepts/secrets-and-trust.md#the-keys-and-the-tokens)). It can see and stop a process that an
+Agent started, such as a dev server. The shell is the program of `SHELL` in the env of the image, when it is an absolute
+path to a program. Else it is `sh`.
 
 To run one command and not a shell, give it after `--`:
 
@@ -261,5 +264,5 @@ of a live run, cancel the run. See [Cancel a run](cancel-a-run.md).
 - [ADR-0021](../reference/decisions/0021-workspace-continuity-is-a-lease-that-answers-back.md): the Lease, and when a
   run holds its Sandbox.
 - [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md): why
-  no credential of jr2's is in the Sandbox.
+  no key of jr2's is in the Sandbox.
 - [Watch a run](watch-a-run.md)

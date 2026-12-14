@@ -44,6 +44,10 @@ export type EndpointProfile = {
   parallel?: number;
   /** How many scenarios run at once. The recipe reads it; the instance does not. */
   workers?: number;
+  /** The guest harness of the tier's Sandbox seats (`_guest.ts`, ADR-0086), or absent for jr2's own
+   * engine. No profile file sets it: the fixture adds it to the copy that it writes, from
+   * `JR2_MODEL_GUEST_HARNESS` (World.setupModel). */
+  guestHarness?: "claude-code";
 };
 
 export const profile: EndpointProfile = (() => {

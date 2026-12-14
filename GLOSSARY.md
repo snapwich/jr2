@@ -287,18 +287,18 @@ it will end. It is a fault class, named for what jr2 observed and not for what t
 _Avoid_: degeneration (the model behavior, not the fault class), loop, hang, stall
 
 **step**:
-One tool call of a model answer that the engine starts while a Turn is live, whether or not it runs: a call of a
+One tool call of a model answer that the engine takes up while a Turn is live, whether or not it runs: a call of a
 Working tool, of an MCP tool or a pick, a call of an unknown tool or with invalid arguments, a pick that the Harness blocks as the
 second pick of its model answer, each call of a model answer that hit the output limit, and the call that trips the
-Runaway watch. A call after a pick that ended the Turn is not a step. The Harness counts steps to find a Runaway. A
+Runaway watch. A call that the engine takes up after the Turn is over is not a step. The Harness counts steps to find a Runaway. A
 **step boundary** is the point after a model answer and the results of all its calls, and before the next model
 request; there the Harness can restate the Turn part.
 _Avoid_: turn (a Turn is the Agent's whole answer to its Frame), round, iteration, request
 
 **Compaction**:
 The cut that the Harness makes in a conversation's model context during a Turn: a summary plus a retained tail replaces
-the earlier context. The Harness decides when it occurs, by pi's rule, and it changes what the model sees, never what jr2
-recorded.
+the earlier context, and the Harness states the Turn part again after them. The Harness decides when it occurs, by pi's
+rule, and it changes what the model sees, never what jr2 recorded.
 _Avoid_: summarization (one part of a Compaction), truncation (the failure that Compaction prevents), pruning
 
 **Menu**:
@@ -372,8 +372,10 @@ The isolated pod in which an Agent works, with a filesystem of its own, a networ
 a kernel of its own where the Instance's Isolation case gives one. Agents in different Sandboxes share no host
 resources: no ports, no filesystem, no process space. It is jr2's security boundary: the Agents in one Sandbox share its
 files and have free rein in it, jr2 trusts nothing that a Sandbox puts out, and jr2 keeps no Harness and no secret of
-its own in it. From the inside, a Sandbox behaves like an ordinary Linux host; enforcement stays outside it so an Agent
-works on its task rather than debugging or probing its environment.
+its own in it. While a Turn of a guest harness is open, the Sandbox also holds that Turn's token, which is no key: like a
+Stand-in, it means something only to `proxy`, which takes it only for that Turn's models. From the inside, a Sandbox
+behaves like an ordinary Linux host; enforcement stays outside it so an Agent works on its task rather than debugging or
+probing its environment.
 _Avoid_: worker pod, container, VM, microVM
 
 **guest agent**:
@@ -386,7 +388,7 @@ shim
 **guest harness**:
 A program of another maker that has an engine of its own, such as Claude Code or Codex, and that the Harness starts in
 the Sandbox and drives for one conversation. It is in the Sandbox with Workspace code, so jr2 trusts what it puts out as
-it trusts the Sandbox: not at all. jr2 has the design of a guest harness and does not run one in v1.
+it trusts the Sandbox: not at all. An Agent names its guest harness in its definition.
 _Avoid_: Harness (unqualified: that is jr2's own, in a Custodian), engine (the loop that it holds), agent, CLI, runner
 
 **Harness**:
@@ -543,7 +545,8 @@ Kata mode
 **Docker access**:
 Whether a Workspace's Sandbox has a Docker daemon of its own, which runs as root in the Sandbox's kernel; the default is
 none. Only a Sandbox in the VM case can have it, and a Workspace that asks for it elsewhere is refused, never given
-less. It gives Workspace code nothing of jr2's, because jr2 keeps no Harness and no secret of its own in a Sandbox. It
+less. It gives Workspace code nothing of jr2's, because jr2 keeps no Harness and no secret of its own in a Sandbox. The
+token of an open Turn of a guest harness is in reach of Workspace code without Docker too. It
 is a fact of the Machine: a composer can change it.
 _Avoid_: Docker mode, mode (a child state of an Agent's state), Docker-in-Docker, DinD, privileged mode, Docker socket,
 rootless, rootful (there is one kind)

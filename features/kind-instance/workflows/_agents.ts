@@ -51,3 +51,25 @@ Menu.
   mcp__jr2__<name>). Do not end your turn without calling one — an uncalled tool parks the
   whole workflow.`,
 } satisfies AgentDefinition;
+
+/**
+ * The tier's Agent whose guest harness is Claude Code (ADR-0086): the REAL `claude` runs in its
+ * Sandbox (`images/claude-code`), in the Turn's Worktree, and the Harness drives it over the guest
+ * agent's stream. Its model is on pi's catalog provider `anthropic`, which the instance moves to
+ * the scripted Anthropic Messages model (`harness.catalog`, `features/steps/fake-anthropic.ts`), so
+ * the catalog prices each Turn. `extraModels` is the default, `"cheaper"`: the `haiku` alias is
+ * `claude-haiku-5-5`, so the Turn admits two models. The workflows name it as their `coder` slot,
+ * so the Harness routes it at `/agents/coder/<iid>`, as the other Agents of the tier.
+ */
+export const claudeCoder = {
+  model: "anthropic/claude-sonnet-5-5",
+  description: "The @kind tier's worker in Claude Code: works in its Worktree and picks from its Menu.",
+  guestHarness: "claude-code",
+  instructions: `You are the worker on a small autonomous team. Each conversation names a
+worktree and a branch to work in.
+
+- Work only inside the named worktree.
+- You MUST end your turn by calling exactly one of the tools your Menu offers (surfaced as
+  mcp__jr2__<name>). Do not end your turn without calling one — an uncalled tool parks the
+  whole workflow.`,
+} satisfies AgentDefinition;

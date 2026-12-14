@@ -26,7 +26,7 @@ import {
 } from "../src/menu.ts";
 import { harnessServer, type HarnessServer } from "../src/app.ts";
 import { NO_SWEEP_MESSAGE } from "../src/conversation.ts";
-import { noticeText } from "../src/briefing.ts";
+import { noticeText, TEXT_IS_NOT_A_PICK_LINE } from "../src/briefing.ts";
 import { menuToolName } from "../src/menu-tools.ts";
 import { admissionFault, modelsFor } from "../src/provider.ts";
 import type { AgentDefinition, HarnessSpec } from "../src/spec.ts";
@@ -469,6 +469,7 @@ test("the Briefing: the standing part follows the instructions; the Turn part na
     ),
     system,
   );
+  assert.ok(system.includes(TEXT_IS_NOT_A_PICK_LINE), system);
   assert.doesNotMatch(system, /exactly one pick|Some picks move the workflow/, "both earlier lines are gone");
   const turn = lastUserText(provider.calls[0]);
   assert.ok(turn.startsWith("Carry on.\n\n<jr2-turn>\n"), turn);
@@ -2128,6 +2129,75 @@ test("a turn compacts MID-flight: the cut lands between two requests of ONE Subm
   );
 });
 
+test("after a cut, the next request states the Turn part again, LAST: the working directory and the Allowed picks read now (ADR-0036, ADR-0062)", async () => {
+  // The summary can drop the Turn part, and the model obeys what it read last (ADR-0062). So after
+  // a cut the Harness reads the surface, states the Turn part as the newest message, and records
+  // the list as read: the next step boundary does not say it again when nothing changed.
+  provider.reset([
+    bashCall("call_1", "echo 1"),
+    { ...bashCall("call_2", "echo 2"), usage: { prompt_tokens: 190_000 } },
+    bashCall("call_3", "echo 3"),
+    { toolCall: { id: "p1", name: "mcp__jr2__submit", args: '{"verdict":"x"}' } },
+  ]);
+  sandbox.reset(surfaceAllowing(MODES_MENU, CODING));
+  // Read 1 is the Submission's start, read 2 and 3 the step boundaries after answers 1 and 2. Read 4
+  // is the cut's own read: the Gate was answered between the boundary and the cut.
+  sandbox.surfaceByRead((read) => surfaceAllowing(MODES_MENU, read <= 3 ? CODING : REVIEWING));
+  sandbox.answerWith(endsTurn);
+  const iid = "conf/compact-restate";
+
+  const admission = await admit(iid, "Fix the ticket.", undefined, AGENT, compactApp);
+  assert.equal((await settled(iid, admission, AGENT, compactApp)).outcome, "aborted");
+  assert.equal(provider.calls.length, 4);
+  assert.equal(provider.summaries.length, 1);
+  // pi's summary prompt carries jr2's focus (ADR-0036).
+  assert.ok(
+    JSON.stringify(provider.summaries[0]!.messages).includes(
+      "Additional focus: This conversation is one Turn of an Agent",
+    ),
+    "the summarizer reads jr2's focus",
+  );
+
+  const third = provider.calls[2]!;
+  assert.ok(carriesSummary(third), "the request after the cut carries the summary");
+  const sent = third.messages as Array<{ role: string; tool_call_id?: string; tool_calls?: Array<{ id: string }> }>;
+  // LAST, after the newest tool result: so a tool result still follows its call.
+  assert.equal(sent.at(-1)?.role, "user");
+  assert.equal(sent.at(-2)?.role, "tool");
+  assert.equal(sent.at(-2)?.tool_call_id, "call_2");
+  const calls = new Set<string>();
+  for (const message of sent) {
+    for (const call of message.tool_calls ?? []) calls.add(call.id);
+    if (message.role === "tool")
+      assert.ok(calls.has(message.tool_call_id!), `a tool result follows its call: ${message.tool_call_id}`);
+  }
+  // The Turn part's own text, with the list read NOW — not "changed": the model had not read it.
+  assert.equal(
+    lastUserText(third),
+    `<jr2-turn>\nWorking directory: ${frameCwd[AGENT]}\n` +
+      "Allowed now: `mcp__jr2__abandon`, `mcp__jr2__revise`, `mcp__jr2__submit`.\n</jr2-turn>",
+  );
+  assert.equal(pushesIn(third), 0);
+  // What it stated is what the model read: the boundary after answer 3 reads the same list and says
+  // nothing, so request 4 is request 3 and answer 3 with its tool result.
+  const fourth = provider.calls[3]!;
+  assert.equal(pushesIn(fourth), 0, "no restatement of a list that the cut already stated");
+  assert.equal((fourth.messages as Array<{ role: string }>).at(-1)?.role, "tool");
+  assert.equal(
+    sentText(fourth).split("Allowed now:").length,
+    sentText(third).split("Allowed now:").length,
+    "no other statement of the Allowed picks",
+  );
+  // Printed as a prompt after the Compaction line, and in the history, as a restatement is (ADR-0023).
+  const log = printed.get(iid) ?? "";
+  assert.ok(log.includes(`[compacted]`) && log.indexOf("[compacted]") < log.lastIndexOf(`[prompt] <jr2-turn>`), log);
+  assert.ok(
+    (await history(iid, compactApp)).messages.some(
+      (m) => m.text.includes("Working directory:") && !m.text.includes("Fix the ticket."),
+    ),
+  );
+});
+
 test("a fresh Submission compacts BEFORE it asks: the nudge ladder's rescue (ADR-0016/0036)", async () => {
   // ADR-0016's no-signal ladder continues the SAME conversation, so at a full window every nudge
   // was structurally futile — the regression that took run `588b0f5e` to a humanReview park. The
@@ -2159,6 +2229,16 @@ test("a fresh Submission compacts BEFORE it asks: the nudge ladder's rescue (ADR
     "the cut happened between the two Submissions, not during the first",
   );
   assert.ok(carriesSummary(provider.calls[3]), "the nudge's FIRST request already carries the cut");
+  // Its prompt is still the newest message, with its Turn part last: nothing is stated again.
+  assert.ok(
+    lastUserText(provider.calls[3]).startsWith("Now summarize.\n\n<jr2-turn>\n"),
+    lastUserText(provider.calls[3]),
+  );
+  assert.equal(
+    sentText(provider.calls[3]).split("Allowed now:").length,
+    2,
+    "its own list, once: the cut summarized the first",
+  );
 
   // The summarizer is THIS Turn's model and THIS Turn's thinking level (ADR-0036) — mechanism
   // inherits from the Dials, so a separate compaction model never needs its own provider entry,
@@ -2196,8 +2276,11 @@ test("a SECOND cut in one Submission keeps the first cut's retained tail (ADR-00
   const admission = await admit(iid, "Find the flag.", undefined, AGENT, compactApp);
   assert.equal((await settled(iid, admission, AGENT, compactApp)).outcome, "aborted");
 
-  assert.equal(provider.summaries.length, 2, "two cuts, in ONE Submission");
-  assert.equal(provider.calls.length, 8, "neither summarizer call is a scripted request");
+  // Two cuts: the second is a split turn in pi's sense, because the Turn part that the first cut
+  // stated again is a user message, which starts a turn. pi summarizes the history before it and
+  // the turn's prefix in two requests (ADR-0036).
+  assert.equal(provider.summaries.length, 3, "two cuts, in ONE Submission: one request, then two");
+  assert.equal(provider.calls.length, 8, "no summarizer call is a scripted request");
   // Nothing was deleted. A mark is either in a summarizer's input (it was summarized) or in the
   // last request (it is still verbatim in the context) — a mark in NEITHER is work the model can
   // no longer see and no summary describes.
@@ -2207,7 +2290,7 @@ test("a SECOND cut in one Submission keeps the first cut's retained tail (ADR-00
   }
   // …and the second cut is a real one, not a re-summary of the first cut's summary alone.
   assert.ok(
-    JSON.stringify(provider.summaries[1]!.messages).includes("MARKCCC"),
+    JSON.stringify(provider.summaries.slice(1).map((summary) => summary.messages)).includes("MARKCCC"),
     "the second cut summarized the work the FIRST cut had retained",
   );
   const compacted = (printed.get(iid) ?? "").split("\n").filter((line) => line.includes("[compacted]"));
@@ -2537,9 +2620,11 @@ test("every call that starts is a step: an invalid pick and a blocked second pic
   sandbox.answerWith(notMoved);
   assert.deepEqual(await runaway("conf/step-two-picks", boundedApp), { type: "runaway", message: "exceeded 3 steps" });
   assert.equal(provider.calls.length, 2);
+  // The engine takes up every call of a model answer before any of them runs (ADR-0027), so the trip
+  // at step 4 comes before the first pick of answer 2 runs: no call of that answer runs.
   assert.deepEqual(
     sandbox.delivered.map((e) => e.type),
-    ["run_tests", "run_tests"],
+    ["run_tests"],
   );
 });
 
@@ -3171,9 +3256,10 @@ test("M12: a request that a provider error ended steers nothing, and the next Su
   assert.equal(pushesIn(provider.calls[1]), 0, "no restatement rides into the next Submission");
 });
 
-test("M6: a trip in the middle of a model answer: the calls before it ran, and the calls after it do not run", async () => {
-  // The engine runs one model answer's calls in order (ADR-0027). On pi's parallel default, the
-  // call before the trip was prepared and did not start: it answered `Operation aborted`.
+test("M6: a trip in the middle of a model answer: no call of that model answer runs (ADR-0027, ADR-0035)", async () => {
+  // The engine takes up every call of a model answer, in the model's order, before any of them runs
+  // (ADR-0027). So the trip at the 4th call comes before the 3rd call runs: the call before the trip
+  // reads `Operation aborted`, and the call after it gets jr2's answer (`unrunResult`).
   const dir = await mkdtemp(join(tmpdir(), "conf-behind-trip-"));
   const before = join(dir, "before");
   const behind = join(dir, "behind");
@@ -3199,13 +3285,13 @@ test("M6: a trip in the middle of a model answer: the calls before it ran, and t
   );
   assert.deepEqual(settlement.error, { type: "runaway", message: "exceeded 3 steps" });
   const { existsSync } = await import("node:fs");
-  assert.equal(existsSync(before), true, "the call before the trip ran");
+  assert.equal(existsSync(before), false, "the call before the trip did not run");
   assert.equal(existsSync(behind), false, "the call after the trip did not run");
 });
 
-test("the calls of one model answer run in the model's order: a read sees what the bash call before it wrote (ADR-0027)", async () => {
-  // The bash call writes its file only after a sleep. On pi's parallel default the read starts at
-  // once and finds no file.
+test("the order rule: a read after a bash call in one model answer sees what the bash call wrote (ADR-0027)", async () => {
+  // The bash call writes its file only after a sleep. On pi's parallel default alone the read starts
+  // at once and finds no file.
   const file = join(await mkdtemp(join(tmpdir(), "conf-in-order-")), "out.txt");
   provider.reset([
     {
@@ -3222,7 +3308,7 @@ test("the calls of one model answer run in the model's order: a read sees what t
   assert.match(toolResultText(provider.calls[1], "call_r"), /^written\b/);
 });
 
-test("the calls of one model answer run in the model's order: a pick leaves after the bash call before it ends (ADR-0027)", async () => {
+test("the order rule: [bash, publish] in one model answer runs the bash call to its end before the pick leaves (ADR-0027)", async () => {
   // The measured defect (real Anthropic API, Haiku 5.5, 2026-10-22): `bash` with `git commit` and
   // the pick `publish` in one model answer, and `publish` pushed before the commit was made.
   const marker = join(await mkdtemp(join(tmpdir(), "conf-in-order-pick-")), "committed");
@@ -3248,6 +3334,82 @@ test("the calls of one model answer run in the model's order: a pick leaves afte
     ["publish"],
   );
   assert.equal(committedFirst, true, "the commit was made before the pick reached the Orchestrator");
+});
+
+/** The tool-call ids of the engine part's results, in the order the Turn wrote them (ADR-0031). */
+async function partResultIds(dir: string, iid: string): Promise<string[]> {
+  const { readFileSync } = await import("node:fs");
+  return readFileSync(join(dir, AGENT, encodeURIComponent(iid), "engine", "pi", "transcript.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .flatMap((line) => {
+      const message = (JSON.parse(line) as { message?: { role: string; toolCallId?: string } }).message;
+      return message?.role === "toolResult" && message.toolCallId ? [message.toolCallId] : [];
+    });
+}
+
+test("the order rule: the shared calls of one model answer run at the same time, and their results come in the model's order (ADR-0027)", async () => {
+  // Two greps of two named pipes. A grep blocks until a writer opens its pipe. The test writes the
+  // SECOND pipe first: that open completes only when the second grep reads while the first still
+  // waits. One call at a time would hold the second grep behind the first, and the open would wait.
+  const dir = await mkdtemp(join(tmpdir(), "conf-shared-"));
+  const first = join(dir, "first");
+  const second = join(dir, "second");
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("mkfifo", [first, second]);
+  provider.reset([
+    {
+      toolCalls: [
+        { id: "call_1", name: "grep", args: JSON.stringify({ pattern: "found", path: first }) },
+        { id: "call_2", name: "grep", args: JSON.stringify({ pattern: "found", path: second }) },
+      ],
+    },
+    { text: "Searched." },
+  ]);
+  sandbox.reset(surfaceWith("review_verdict"));
+  const iid = "conf/shared-at-once";
+  const part = await mkdtemp(join(tmpdir(), "conf-shared-part-"));
+  const via = appOver(part);
+  const admission = await admit(iid, "Search both.", undefined, AGENT, via);
+  const secondFirst = await Promise.race([
+    writeFile(second, "found two\n").then(() => true),
+    sleep(10_000).then(() => false),
+  ]);
+  await writeFile(first, "found one\n");
+  if (!secondFirst) await writeFile(second, "found two\n");
+  assert.equal((await settled(iid, admission, AGENT, via)).outcome, "completed");
+  assert.equal(secondFirst, true, "the second grep read its pipe while the first grep still waited");
+  assert.match(toolResultText(provider.calls[1], "call_1"), /found one/);
+  assert.match(toolResultText(provider.calls[1], "call_2"), /found two/);
+  const ids = (provider.calls[1]?.messages ?? []).flatMap((m) => (m.role === "tool" ? [m.tool_call_id] : []));
+  assert.deepEqual(ids, ["call_1", "call_2"], "the results are in the model's order, though the second ended first");
+  // The engine part, which each later Submission's context comes from, holds them in that order too.
+  assert.deepEqual(await partResultIds(part, iid), ["call_1", "call_2"]);
+});
+
+test("the order rule: a second pick of one model answer is still refused, though it waits behind the first (ADR-0024, ADR-0027)", async () => {
+  provider.reset([
+    {
+      toolCalls: [
+        { id: "call_a", name: "mcp__jr2__run_tests", args: '{"verdict":"x"}' },
+        { id: "call_b", name: "mcp__jr2__review_verdict", args: '{"verdict":"approved"}' },
+      ],
+    },
+    { text: "Waiting." },
+  ]);
+  sandbox.reset(surfaceWith("run_tests", "review_verdict"));
+  sandbox.answerWith(() => ({ moved: false, turnComplete: false, allowed: ["run_tests", "review_verdict"] }));
+  const iid = "conf/second-pick-ordered";
+  const part = await mkdtemp(join(tmpdir(), "conf-second-pick-part-"));
+  const via = appOver(part);
+  await settled(iid, await admit(iid, "Test, then review.", undefined, AGENT, via), AGENT, via);
+  assert.deepEqual(
+    sandbox.delivered.map((e) => e.type),
+    ["run_tests"],
+  );
+  assert.equal(toolResultText(provider.calls[1], "call_b"), stalePickResult("mcp__jr2__run_tests"));
+  // The blocked pick's result came before the first pick ran; the engine part keeps the model's order.
+  assert.deepEqual(await partResultIds(part, iid), ["call_a", "call_b"]);
 });
 
 test("a call after a pick that ended the Turn, in the same model answer, does not run: not a Working tool, not a pick (ADR-0024, ADR-0027)", async () => {
@@ -3291,9 +3453,13 @@ test("a call after a pick that ended the Turn, in the same model answer, does no
         JSON.parse(line) as { message?: { role: string; toolCallId?: string; content?: Array<{ text: string }> } },
     )
     .flatMap((entry) => (entry.message?.role === "toolResult" ? [entry.message] : []));
-  for (const id of ["call_b", "call_f"]) {
-    assert.equal(results.find((m) => m.toolCallId === id)?.content?.[0]?.text, turnOverResult());
-  }
+  // The Working-tool call came to run after the Turn was over. The second pick was blocked before
+  // any call ran, as the second pick of its model answer (ADR-0024).
+  assert.equal(results.find((m) => m.toolCallId === "call_b")?.content?.[0]?.text, turnOverResult());
+  assert.equal(
+    results.find((m) => m.toolCallId === "call_f")?.content?.[0]?.text,
+    stalePickResult("mcp__jr2__publish"),
+  );
 });
 
 test("an abort between two calls of one model answer: the call after it never starts, and the history says so — for a pick too (ADR-0027)", async () => {

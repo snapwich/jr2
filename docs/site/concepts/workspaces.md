@@ -313,14 +313,17 @@ cluster names its full name, such as `db.tools.svc.cluster.local`: `db.tools.svc
 A host that a Held secret of the Sandbox is bound to needs no entry. The Custodian permits it, and refuses a request to
 it that carries no [Stand-in](../reference/glossary.md#stand-in). Thus
 [Workspace code](../reference/glossary.md#workspace-code) cannot use a host of a key unless the `workspace()` lists that
-key. Each host of the list is an Intercepted host or a [Tunneled host](../reference/glossary.md#tunneled-host).
+key. The one exception is the model key of an Agent with a [guest harness](../reference/glossary.md#guest-harness).
+While its Turn is open, a program of the Sandbox can spend that key at `model.jr2.internal`, with the token of the Turn.
+Each host of the list is an Intercepted host or a [Tunneled host](../reference/glossary.md#tunneled-host).
 [Secrets and trust](secrets-and-trust.md#intercepted-and-tunneled-hosts) tells the difference.
 
 The Egress list governs Workspace code only. jr2's own calls start in the Custodian, outside the Sandbox, so they do not
 cross the Fence: the Harness's calls to the model and to an MCP server, each call of the Effector, and a `push`. Their
 hosts need no entry. Thus a model endpoint with no key, and a model on your network that has only an address, need no
-entry. The Custodian's own dials pass its dial guard. The guard refuses a private address and an address of the cluster,
-unless the config names that target exactly, such as the URL of a model, an MCP server or an Effect.
+entry. A guest harness is in the Sandbox, but its model host, `model.jr2.internal`, is a route of the Custodian, and
+needs no entry either. The Custodian's own dials pass its dial guard. The guard refuses a private address and an address
+of the cluster, unless the config names that target exactly, such as the URL of a model, an MCP server or an Effect.
 
 A `git push` from the Sandbox to the host of a Repo of the Workspace gets 403 from the Custodian, with the reason: a
 Machine's `push` Effect publishes a branch. A person who pushes by hand from the User Container names the remote's ssh
@@ -353,8 +356,9 @@ when the Machine needs them:
 | The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                                           |
 | The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                                                 |
 
-No Harness, no Effector and no secret of jr2's is in the Sandbox pod. A `command` that names an Effect secret runs in a
-Command pod of its own, behind the Fence of the Sandbox (see [Effects](effects.md#where-an-effect-runs)).
+No Harness, no Effector and no secret of jr2's is in the Sandbox pod. An open Turn of a guest harness puts its token
+there, which `proxy` takes only for the Turn's models. A `command` that names an Effect secret runs in a Command pod of
+its own, behind the Fence of the Sandbox (see [Effects](effects.md#where-an-effect-runs)).
 
 ### The kernel of a Sandbox
 
@@ -373,12 +377,15 @@ that it cannot see the listeners in the network of each pod and container.
 ### The Sandbox Image
 
 The Sandbox Image is the image of the `sandbox` container. It holds the tools that an Agent's Working tools can use, and
-the shell that you get with `jr2 workspace shell`. The image is yours. Its floor is a POSIX shell, `git` on the `PATH`
-and a `HOME` that the image's user can write. Each program of jr2 is static, so an image on musl, such as Alpine, is
-correct. [Add tools to the Sandbox](../guides/add-tools-to-the-sandbox.md) gives the full list. jr2 adds nothing to the
-image. The init container `jr2-install` copies the guest agent into the pod at `/opt/jr2`. Then the init container
-`preflight` checks the floor in your image. The guest agent is the first process of the container. Thus the `ENTRYPOINT`
-and the `CMD` of the image do not run. The Harness is not in the image: it is in the Custodian.
+the shell that you get with `jr2 workspace shell`. An Agent with a guest harness needs that program in the image, such
+as `claude` for Claude Code (see
+[Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md#put-claude-in-the-sandbox-image)). The image is
+yours. Its floor is a POSIX shell, `git` on the `PATH` and a `HOME` that the image's user can write. Each program of jr2
+is static, so an image on musl, such as Alpine, is correct.
+[Add tools to the Sandbox](../guides/add-tools-to-the-sandbox.md) gives the full list. jr2 adds nothing to the image.
+The init container `jr2-install` copies the guest agent into the pod at `/opt/jr2`. Then the init container `preflight`
+checks the floor in your image. The guest agent is the first process of the container. Thus the `ENTRYPOINT` and the
+`CMD` of the image do not run. The Harness is not in the image: it is in the Custodian.
 
 `image` names it in one of two forms:
 
@@ -416,7 +423,9 @@ see.
 
 Code in a container that the daemon starts can be root in the kernel of the Sandbox, and reach each file and process of
 the Sandbox pod. This gives it nothing of jr2's, because jr2 keeps no Harness and no secret of its own in the Sandbox.
-With a User Container, it can also reach a person's session there, so `jr2 up` warns at each converge.
+The token of an open Turn of a guest harness, which `proxy` takes only for the Turn's models, is in reach of Workspace
+code without Docker too ([Secrets and trust](secrets-and-trust.md#the-keys-and-the-tokens)). With a User Container, it
+can also reach a person's session there, so `jr2 up` warns at each converge.
 
 The daemon listens on Docker's own socket, `/var/run/docker.sock`, so each tool finds it with no setting. The daemon
 mounts `/work` at its own path, so a bind mount of a Worktree names the same files. Its containers go out through the

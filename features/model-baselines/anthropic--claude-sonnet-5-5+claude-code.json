@@ -1,0 +1,72 @@
+{
+  "anchor": {
+    "at": "2026-12-14T04:47:12.015Z",
+    "note": "the first accepted run, of 3a479901",
+    "cells": {
+      "mode-follow/off": {
+        "passed": 10,
+        "trials": 10
+      },
+      "ticket/on": {
+        "passed": 1,
+        "trials": 1
+      },
+      "workdir/off": {
+        "passed": 10,
+        "trials": 10
+      },
+      "mcp-then-pick/off": {
+        "passed": 10,
+        "trials": 10
+      },
+      "steer-follow/off": {
+        "passed": 10,
+        "trials": 10
+      },
+      "obedience/off": {
+        "passed": 10,
+        "trials": 10
+      },
+      "obedience/on": {
+        "passed": 10,
+        "trials": 10
+      }
+    }
+  },
+  "runs": [
+    {
+      "at": "2026-12-14T04:47:12.015Z",
+      "commit": "3a4799016d216fe911dc5f62d79452da32641f57",
+      "cells": {
+        "mode-follow/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "ticket/on": {
+          "passed": 1,
+          "trials": 1
+        },
+        "workdir/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "mcp-then-pick/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "steer-follow/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "obedience/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "obedience/on": {
+          "passed": 10,
+          "trials": 10
+        }
+      }
+    }
+  ]
+}

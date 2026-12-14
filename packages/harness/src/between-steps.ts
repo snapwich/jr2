@@ -20,22 +20,27 @@
 // block is in the Turn (`turn.ts`); a reservation it does not acknowledge is released when the Turn
 // ends, and the next admission carries the notice.
 
-import { noticeText, restatedTurnPart, steeringText } from "./briefing.ts";
+import { noticeText, restatedTurnPart, steeringText, turnPart, type TurnFacts } from "./briefing.ts";
 import { readStep, type HeldNotice, type HeldSteering, type MenuOptions } from "./menu.ts";
 
 /** The last Allowed-picks list the model read, as a set. One per conversation. */
 export class ToldPicks {
-  #told: string | undefined;
+  #told: string[] | undefined;
 
   /** The model read this list (the Turn part, a receipt, a refusal, or a restatement). */
   heard(allowed: readonly string[]): void {
-    this.#told = key(allowed);
+    this.#told = [...allowed];
+  }
+
+  /** The list the model last read, or `undefined` before anything was heard. */
+  get last(): readonly string[] | undefined {
+    return this.#told;
   }
 
   /** Does `now` differ from what the model last read? Order-blind: a set, not a sentence. Before
    * anything was heard, nothing differs — a Turn always starts by reading its Turn part. */
   differs(now: readonly string[]): boolean {
-    return this.#told !== undefined && this.#told !== key(now);
+    return this.#told !== undefined && key(this.#told) !== key(now);
   }
 }
 
@@ -109,4 +114,40 @@ export function steppedTurnPart(
   const restated = restatedTurnPart(allowed, toolName, briefings);
   if (lines.length === 0) return restated;
   return restated.replace(/^<jr2-turn>\n/, `<jr2-turn>\n${lines.join("\n")}\n`);
+}
+
+/**
+ * The Turn part after a Compaction cut (ADR-0036): the summary can drop the Turn part that the
+ * model read, so the Harness states it again, as the newest message of the rebuilt context. It is
+ * the Turn part itself (`turnPart`): the working directory, each notice and Steering message that
+ * the read reserved, the pick briefings, and the Allowed picks LAST (ADR-0062). The Allowed picks
+ * are read from the surface as a step boundary reads them (`readStep`). When that read fails, they
+ * are the list that the model last read, which is still the newest list that the model knows: the
+ * next step boundary compares with it, as it would without the cut. The list said is recorded as
+ * read, so the next step boundary does not say it again when nothing changed. `undefined` when
+ * nothing was ever heard and the read failed: there is no true list to say.
+ */
+export async function afterCut(
+  opts: MenuOptions,
+  instanceId: string,
+  told: ToldPicks,
+  seat: Pick<TurnFacts, "workspace" | "cwd" | "briefings">,
+  signal?: AbortSignal,
+): Promise<Between | undefined> {
+  const now = await readStep(opts, instanceId, signal);
+  const allowed = now?.allowed ?? told.last;
+  if (allowed === undefined) return undefined;
+  told.heard(allowed);
+  const notices = now?.notices ?? [];
+  const steering = now?.steering ?? [];
+  return {
+    text: turnPart({
+      ...seat,
+      allowed: [...allowed],
+      ...(opts.toolName ? { toolName: opts.toolName } : {}),
+      notices: notices.map((n) => n.notice),
+      steering: steering.map((m) => m.message),
+    }),
+    heard: [...notices.map((n) => n.id), ...steering.map((m) => m.id)],
+  };
 }

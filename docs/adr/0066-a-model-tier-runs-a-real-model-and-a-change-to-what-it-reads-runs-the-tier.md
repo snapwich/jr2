@@ -52,11 +52,12 @@ recover, finish — are exercised only one scripted tool call at a time.
   message, or the Turn count, which are the model's.
 - **Scored, not asserted.** A claim is N trials per cell (thinking off and on are cells, set through the Dial), and a
   cell fails only below the floor written in its scenario. Every run writes a scorecard,
-  `features/.tmp/model-scorecard.json`, keyed by model id and cell. A floor answers "is this claim broken now?"; the
-  window (below) answers "has this cell moved?". Each cell also records what its trials spent: the tokens and the cost
-  summed off each trial's Settlements ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)),
-  in the scorecard and as one line of `features/.tmp/model-usage.jsonl`, and the tier prints the cell's cost beside the
-  cost of the month so far. A trial whose usage cannot be read records that, and never fails.
+  `features/.tmp/model-scorecard.json`, keyed by `<id>--<model>` (the profile's id and its model id) and cell. A floor
+  answers "is this claim broken now?"; the window (below) answers "has this cell moved?". Each cell also records what
+  its trials spent: the tokens and the cost summed off each trial's Settlements
+  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), in the scorecard and as one line of
+  `features/.tmp/model-usage.jsonl`, and the tier prints the cell's cost beside the cost of the month so far. A trial
+  whose usage cannot be read records that, and never fails.
 - **A floor is set from a false-fail rate, and it is the same for every claim of 10: 7.** A claim that a model obeys 95%
   of the time falls below 7 of 10 about once in a thousand runs, so the 20 claims of the tier fail a correct change
   about once in fifty runs. The known regressions are large (below): 0 of 10 and 4 of 10 fall below 7 in each run. A
@@ -101,6 +102,18 @@ recover, finish — are exercised only one scripted tool call at a time.
   on. Any other model must clear the same floors and cannot lower them; adding a model adds a ledger, never a floor. The
   run is measured once per invocation, on whichever endpoint is selected, because it costs minutes and its failure is a
   defect to read, not a rate.
+- **A guest harness is an axis of the same claims, keyed apart.** `JR2_MODEL_GUEST_HARNESS=claude-code` gives the seats
+  of the scenarios tagged `@claude-code` Claude Code as their guest harness
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)). The
+  workflows, prompts and measures stay the same: copies of the claims would drift apart. A guest harness runs in a
+  Sandbox, so on the axis a Menu-only claim runs in a Workspace with no Repo Slot. Its seat then has `workspace: "read"`
+  and instructions that say what a seat in a Sandbox has, so its standing Briefing is not the Briefing of jr2's engine.
+  On the axis a measure of the first pick skips the calls of the guest harness's own tools, and a prompt before the pick
+  is a miss on both. A trial on the axis whose run printed no `[guest harness]` line ran on jr2's engine, and is a miss.
+  The seats that the axis does not measure (a Menu-only seat in a Workspace, a reviewer) stay on jr2's engine. The
+  cells, the usage, the trial folders and the ledger are keyed `<id>--<model>+claude-code`: the same model behind
+  another loop is another instrument, and a window that mixed the two would hide a change in either. A profile that is
+  not on Anthropic Messages skips the axis with a `skipped:` line, as an endpoint that does not answer does.
 - **The endpoint is a profile, selected by env, and the key never enters a file.**
   `features/model-endpoints/<name>.json` carries `id`, `api`, `baseUrl` and `model`, plus the tier's own `thinking`
   cells, `trials`, `parallel` and `workers` (below), and optionally a `caBundle` path for a private CA
@@ -229,9 +242,9 @@ recover, finish — are exercised only one scripted tool call at a time.
   also prints its Failure, and a run in error its fault, which carry the reason (`features/lib/model-status.ts`): the
   namespace that held the pod log is gone when the list is read.
 - **Every trial keeps its evidence.** Every trial, passed, missed or void, keeps one folder,
-  `features/.tmp/model-trials/<model>/<cell>/<runId>/` (gitignored with `.tmp`; a cell's `/` is a folder; a byte of a
-  name outside `[A-Za-z0-9._-]`, such as a model id's `:`, and a leading `.` are spelled `%XX`, so any model id keeps
-  its trials):
+  `features/.tmp/model-trials/<id>--<model>/<cell>/<runId>/` (gitignored with `.tmp`; a cell's `/` is a folder; a byte
+  of a name outside `[A-Za-z0-9._-]`, such as a model id's `:`, and a leading `.` are spelled `%XX`, so any model id
+  keeps its trials):
   - `conversation.txt`: the Harness container's printed conversation (ADR-0023), timestamped. A Sandbox claim's is
     followed from the moment the Custodian pod of the trial's Workspace exists until the reap at settle takes the pod
     ([ADR-0012](0012-workspace-wrapper-machine.md)), so a read after the settle is never needed, and it is followed

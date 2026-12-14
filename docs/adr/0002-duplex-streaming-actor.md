@@ -16,28 +16,29 @@ action observably occurred only post-approval.
 
 The split-channel model:
 
-| Direction | Kind                                                           | Mechanism                                     |
-| --------- | -------------------------------------------------------------- | --------------------------------------------- |
-| up        | control / decision (the workflow's events, ADR-0011)           | Menu tool call → Custodian → delivery         |
-| up        | progress / telemetry (tokens, attempts, "still working")       | Harness stream (lossy, observation-only)      |
-| down      | the next turn's prompt (feedback, steering at a boundary)      | a new submission on the same iid              |
-| down      | the Turn part, restated (the Allowed picks changed)            | the Harness's read at each step boundary      |
-| down      | a jr2 notice (a memory kill, ADR-0062), typed, to its audience | the same step-boundary read, per conversation |
-| down      | a Steering message (a Caller's or the Machine's free text)     | the same step-boundary read, per Agent slot   |
-| down      | interrupts (deliberate terminal cancel)                        | `abort` on the wire                           |
+| Direction | Kind                                                                 | Mechanism                                     |
+| --------- | -------------------------------------------------------------------- | --------------------------------------------- |
+| up        | control / decision (the workflow's events, ADR-0011)                 | Menu tool call → Custodian → delivery         |
+| up        | progress / telemetry (tokens, attempts, "still working")             | Harness stream (lossy, observation-only)      |
+| down      | the next turn's prompt (feedback, steering at a boundary)            | a new submission on the same iid              |
+| down      | the Turn part, restated (the Allowed picks changed, or a Compaction) | the Harness's read at each step boundary      |
+| down      | a jr2 notice (a memory kill, ADR-0062), typed, to its audience       | the same step-boundary read, per conversation |
+| down      | a Steering message (a Caller's or the Machine's free text)           | the same step-boundary read, per Agent slot   |
+| down      | interrupts (deliberate terminal cancel)                              | `abort` on the wire                           |
 
 Tool calls are Agent-initiated, so the Machine answers a pick only when the Agent makes one. Inside a Turn, three other
 things reach the Agent, and each one at a step boundary. The first is the **restated Turn part**: when something other
 than the Agent's own pick changes its Allowed picks — a Gate's answer, an outside event — the Harness learns it by
 reading the surface at each step boundary and appends the new list
-([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)). It is a pull, not a push:
-the Harness asks at a step boundary, and nothing reaches it that it did not ask for. What is restated is fixed text plus
-Menu names. The second is jr2's own **typed notices**, which ride that same step-boundary read: the read of an open Turn
-returns its conversation's pending notices, the Harness appends them, and its acknowledgment of the append delivers
-them. So a running Agent hears a fact the mechanism knows — a memory kill above all — without an interrupt. A notice is
-typed data, and the Harness words it ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). The third
-is a **Steering message**: free text to an Agent that has not asked for it, on the same read (below). Each is a pull at
-a step boundary, never an interrupt.
+([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)), and after a Compaction
+cut it states the Turn part again ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)). It is a pull, not a
+push: the Harness asks at a step boundary, and nothing reaches it that it did not ask for. What is restated is fixed
+text plus Menu names. The second is jr2's own **typed notices**, which ride that same step-boundary read: the read of an
+open Turn returns its conversation's pending notices, the Harness appends them, and its acknowledgment of the append
+delivers them. So a running Agent hears a fact the mechanism knows — a memory kill above all — without an interrupt. A
+notice is typed data, and the Harness words it ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)).
+The third is a **Steering message**: free text to an Agent that has not asked for it, on the same read (below). Each is
+a pull at a step boundary, never an interrupt.
 
 ## Steering messages
 
