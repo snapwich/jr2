@@ -28,6 +28,7 @@ import {
   type Workspaced,
 } from "@jr2/orchestrator";
 import { coder, planner, reviewer } from "./_agents.ts";
+import { guestAgent, guestImage } from "./_guest.ts";
 import { dialFor, type ThinkingCell } from "./_profile.ts";
 
 /** How many rejections the coder gets before the run gives up. */
@@ -96,7 +97,7 @@ const body = jr2Setup({
   events: [plan, submit, approve, reject, ship],
   actors: {
     planner: agent(planner),
-    coder: agent(coder),
+    coder: agent(guestAgent(coder)),
     reviewer: agent(reviewer),
     // A planner's name is new or it is refused: a collision must not continue on a colleague's branch.
     cut: worktree({ expect: "new" }),
@@ -282,5 +283,7 @@ function coderPrompt(context: BodyContext): string {
 
 export const machine = workspace(body, {
   input: door,
+  // On the guest harness axis, the Sandbox Image with `claude` (`_guest.ts`).
+  ...guestImage(),
   repos: { app: { url: "http://seed.jr2-e2e-seed.svc.cluster.local/app.git", ref: "main" } },
 });

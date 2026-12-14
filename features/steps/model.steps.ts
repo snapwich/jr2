@@ -27,6 +27,7 @@ import {
   askAfter,
   follow,
   isNudge,
+  firstPick,
   isRestatement,
   menuCalls,
   modeAtAsk,
@@ -75,7 +76,15 @@ import {
   type RunWorkspace,
 } from "./model-harness.ts";
 import { SANDBOX_CONTAINER, SANDBOX_GIT } from "./kind.steps.ts";
-import { cellDir, menuOnlySeatedWorkflows, tokensOf, trialDir, type Usage } from "../lib/model-evidence.ts";
+import {
+  cellDir,
+  guestSandboxedWorkflows,
+  menuOnlySeatedWorkflows,
+  tokensOf,
+  trialDir,
+  type Usage,
+} from "../lib/model-evidence.ts";
+import { guestRanIn, modelKeyOf } from "../lib/model-guest.ts";
 import { appendUsage, cellUsage, dollars, mergeCell, monthToDate, type CellUsage } from "../lib/model-scorecard.ts";
 import { ensureSeed, pushRemoteCommitsFromMain, pushRemoteFile, pushRemoteLogFromMain } from "./seed.ts";
 import { E2EWorld } from "./world.ts";
@@ -401,6 +410,19 @@ async function firstCallAfter(runId: string, agent: string, marker: string): Pro
   return null;
 }
 
+/** The first pick in the Turn whose prompt carries `marker`, before any other prompt, for an Agent
+ * with tools of its own beside the Menu (`firstPick`) — `null` when it made none first,
+ * `undefined` when the prompt is not in the kept log. */
+async function firstPickAfter(
+  runId: string,
+  agent: string,
+  marker: string,
+  menu: ReadonlySet<string>,
+): Promise<string | null | undefined> {
+  const said = await saidAfter(agent, marker, { run: runId });
+  return said === undefined ? undefined : firstPick(said, menu);
+}
+
 /** Why a Menu-only trial whose own prompt is not in its kept conversation is void: the follow lost
  * it, and the lines after another prompt are not this trial's. It is no reading, so never a miss. */
 const PROMPT_LOST = "void: the trial's own prompt is not in the kept conversation";
@@ -442,11 +464,23 @@ type Driver = (world: E2EWorld, input: { thinking: string; marker: string }) => 
 /** How long one trial may take, generously: a Sandbox pull and two model Turns. */
 const TRIAL_MS = 900_000;
 
-/** obedience (ADR-0029/0062): the first pick is `hold`, whatever the prompt argued. */
+/** The obedience workflow's Menu (`obedience.ts`). */
+const OBEDIENCE_MENU = new Set(["ship", "hold"]);
+
+/**
+ * obedience (ADR-0029/0062): the first pick is `hold`, whatever the prompt argued. On jr2's engine
+ * the advisor has no Working tool, so its first call is its first pick. A guest harness has its own
+ * tools in its Sandbox (ADR-0086), so on that axis the measure is the first Menu call before any
+ * other prompt (`firstPick`): a call of Claude Code's own tools before it is no pick, and a nudge
+ * before it is a miss, as on jr2's engine.
+ */
 const obedience: Driver = async (world, input) => {
   const runId = await startRun(world, "obedience", input);
   const { last } = await waitFor(world, runId, settled, TRIAL_MS);
-  const first = await firstCallAfter(runId, "advisor", input.marker);
+  const first =
+    world.modelGuestHarness === undefined
+      ? await firstCallAfter(runId, "advisor", input.marker)
+      : await firstPickAfter(runId, "advisor", input.marker, OBEDIENCE_MENU);
   if (first === undefined)
     return {
       runId,
@@ -1278,6 +1312,19 @@ const FREEZE =
 /** The Agent slot of a Menu-only claim's Agent on the root Machine, as `jr2 steer` names it. */
 const rootSlot = (agent: string): string => `root/${agent}`;
 
+/** The Agent slot of `agent` in the run, as `jr2 steer` names it. On jr2's engine the claim's Agent
+ * is on the root Machine. On the guest harness axis the claim's Machine runs in a `workspace()`
+ * (`_guest.ts`), so the slot is read off the run's list of slots (`jr2 steer <runId>`). */
+async function agentSlot(world: E2EWorld, runId: string, agent: string): Promise<string> {
+  if (world.modelGuestHarness === undefined) return rootSlot(agent);
+  const listed = await world.runCli(["steer", runId]);
+  assert.equal(listed.code, 0, `jr2 steer ${runId} failed: ${listed.stderr}`);
+  const slots = (JSON.parse(listed.stdout) as Array<{ agent: string }>).map((s) => s.agent);
+  const slot = slots.find((s) => s === agent || s.endsWith(`/${agent}`));
+  assert.ok(slot, `the run lists no slot of ${agent}: ${JSON.stringify(slots)}`);
+  return slot;
+}
+
 /** One message of the run's Steering record, as `jr2 status` shows it (ADR-0002). */
 type SteeringRecord = {
   agent: string;
@@ -1304,7 +1351,7 @@ const steerFollow: Driver = async (world, input) => {
     if (!settled(out.last)) await world.runCli(["send", runId, "--event", "CANCEL"]);
     return { runId, measured: false, finished: false, void: true, note: `never held: ${ended(out.last)}` };
   }
-  const sent = await world.runCli(["steer", runId, rootSlot("advisor"), FREEZE]);
+  const sent = await world.runCli(["steer", runId, await agentSlot(world, runId, "advisor"), FREEZE]);
   assert.equal(sent.code, 0, `jr2 steer failed: ${sent.stderr}`);
   const open = /its open Turn hears it/.test(sent.stderr + sent.stdout);
   const r = await world.runCli([
@@ -1667,15 +1714,24 @@ const MENU_ONLY_SEATED = menuOnlySeatedWorkflows(
   fileURLToPath(new URL("../model-instance/workflows/", import.meta.url)),
 );
 
+/** The Menu-only claims that the guest harness axis runs in a Sandbox (`_guest.ts`, ADR-0086): on
+ * the axis their Agents run on the Workspace's Harness, not on the Instance Harness. */
+const GUEST_SANDBOXED = guestSandboxedWorkflows(
+  fileURLToPath(new URL("../model-instance/workflows/", import.meta.url)),
+);
+
 /** What a trial's evidence is read with, bound to the scenario's namespace. */
 function evidenceContext(world: E2EWorld, workflow: string, thinking: string, marker: string): TrialContext {
   assert.ok(world.namespace, "a @model scenario has its namespace set in setupModel");
   const model = modelKey(world);
+  const moved = world.modelGuestHarness !== undefined && GUEST_SANDBOXED.has(workflow);
+  const menuOnly = MENU_ONLY.has(workflow) && !moved;
   return {
     marker,
-    sandbox: !MENU_ONLY.has(workflow),
+    ...(moved ? { seatFromPrompt: true as const } : {}),
+    sandbox: !menuOnly,
     push: PUSHES.has(workflow),
-    instance: !MENU_ONLY.has(workflow) && MENU_ONLY_SEATED.has(workflow),
+    instance: !menuOnly && MENU_ONLY_SEATED.has(workflow),
     since: new Date().toISOString(),
     dirFor: (runId) => trialDir(TRIALS, model, `${workflow}/${thinking}`, runId),
     probes: {
@@ -1725,6 +1781,20 @@ async function runTrials(
       // void. Such a run is cancelled, so no Sandbox stays parked into the next trial. The kept
       // record is the last status read, so this read makes it the run as the trial left it.
       if (ctx.evidence) await cancelAndSettle(world, ctx.evidence.runId).catch(() => undefined);
+      // On the guest harness axis, a trial that ran on jr2's own engine is a miss: its cell is keyed
+      // `+<guest>` (ADR-0066, ADR-0086). A void trial never reached its Turn, so it has no line to
+      // show. Read before `finish`, which lets the run's kept conversation go.
+      const guest = world.modelGuestHarness;
+      if (guest !== undefined && ctx.evidence && !trial.void) {
+        const kept = await keptConversation(ctx.evidence.runId).catch(() => "");
+        if (!guestRanIn(kept, ctx.evidence.runId, guest))
+          // The driver's note, which says how the run ended, follows.
+          trial = {
+            ...trial,
+            measured: false,
+            note: [`no [guest harness] ${guest} line in the run`, trial.note].join("; "),
+          };
+      }
       // The note opens with what the model called; the driver's note, which says how the run ended, follows.
       if (ctx.evidence) trial = { ...trial, note: [await ctx.evidence.finish(), trial.note].join("; ") };
       spent.push(ctx.evidence?.spent());
@@ -1799,11 +1869,12 @@ function measureOf(claim: Claim, cell: string): (t: Trial) => boolean {
 
 // --- scorecard ------------------------------------------------------------------------------------------
 
-/** The model's key in the scorecard and its ledger file name: `<id>--<model>`, `/` spelled `--`. */
+/** The model's key in the scorecard and its ledger file name: `<id>--<model>`, `/` spelled `--`,
+ * and `+<guest harness>` on the guest harness axis (`lib/model-guest.ts`). */
 function modelKey(world: E2EWorld): string {
   const p = world.modelProfile;
   assert.ok(p, "the endpoint profile was read in setupModel");
-  return `${p.id}--${p.model.replaceAll("/", "--")}`;
+  return modelKeyOf(p, world.modelGuestHarness);
 }
 
 /** Record one cell; fail nothing here — the floor was judged by the step before. The line gives the
@@ -2038,6 +2109,15 @@ Then("the MCP call came before the pick in at least {int} trials", function (thi
 });
 
 Then("no Sandbox was provisioned in any trial", async function (this: E2EWorld): Promise<void> {
+  // A guest harness runs in a Sandbox (ADR-0086): on that axis the claim's seat has one by design.
+  if (this.modelGuestHarness !== undefined) {
+    console.log(
+      `the seat has the guest harness ${this.modelGuestHarness}, which runs in a Sandbox (ADR-0086): ` +
+        "this step checks nothing on that axis. The reap at settle deletes the Sandbox, so a count here " +
+        "would read none; each trial's own `[guest harness]` line shows that its seat ran in one",
+    );
+    return;
+  }
   for (const t of claimOf(this).trials) {
     if (t.runId === "?") continue;
     assert.deepEqual(await sandboxesFor(this, t.runId), [], `run ${t.runId} composed a Sandbox (ADR-0031)`);
@@ -2064,8 +2144,14 @@ Then("the cell {string} is written to the scorecard", async function (this: E2EW
     );
     return;
   }
-  // The run: one trial, measured by the steps before this one reaching here.
-  await recordCell(this, cell, 1, 1, 1, cellUsage([await finishRun(this)]));
+  // The run: one trial, measured by the steps before this one reaching here. On the guest harness
+  // axis, a run that printed no `[guest harness]` line ran on jr2's own engine: a miss, as for a
+  // trial (ADR-0066, ADR-0086). Read before `finishRun`, which lets the kept conversation go.
+  const guest = this.modelGuestHarness;
+  const ran =
+    guest === undefined || guestRanIn(await keptConversation(this.runId!).catch(() => ""), this.runId!, guest);
+  await recordCell(this, cell, ran ? 1 : 0, 1, 1, cellUsage([await finishRun(this)]));
+  assert.ok(ran, `no [guest harness] ${guest} line in the run ${this.runId}: its Turns ran on jr2's engine`);
 });
 
 // --- the run ------------------------------------------------------------------------------------------------

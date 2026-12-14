@@ -37,10 +37,12 @@ is needed either (ADR-0006).
   POST /agents/<iid>/conversation     a batch of the conversation's entries (ADR-0023)
   ```
 
-  The Agent's programs run in the Sandbox, which holds no key and cannot reach the Orchestrator
+  The Agent's programs run in the Sandbox, which holds no key to the Orchestrator and cannot reach it
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). So the Agent's sole way to its Machine is its
   model's tool call, through a container whose key it cannot read. That is what makes ADR-0006's "the Agent never steers
-  the workflow" **enforced** rather than advertised.
+  the workflow" **enforced** rather than advertised. An Agent with a guest harness is the exception: its harness runs in
+  the Sandbox, so Workspace code can write on the harness's stream and act as the Agent while a Turn is open. That
+  Agent's pick is not certain to be its model's (ADR-0086).
 
 - **The Harness presents the Menu to its model itself.** No MCP server serves the Menu, and no MCP client reads it.
   `menu.ts` turns each accepted event into a Menu item, with the event's JSON Schema as its parameters, and turns a pick

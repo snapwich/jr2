@@ -5,7 +5,10 @@ A Workspace is two pods
 **Sandbox pod** runs Workspace code, and it has up to three containers around one shared volume, `/work`. The
 **Custodian pod** runs jr2's own programs, in three containers, and it mounts nothing of the Sandbox. No Harness, no
 Effector, no key and no secret of jr2's is in the Sandbox pod
-([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)).
+([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). While a Turn of a guest
+harness is open, the pod holds that Turn's token, which `proxy` takes only for the Turn's models and replaces with the
+model key
+([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)).
 
 ## The Sandbox pod
 

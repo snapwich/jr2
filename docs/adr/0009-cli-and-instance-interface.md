@@ -210,11 +210,12 @@ config below. A handle that matches more than one Workspace prints the candidate
   the Workspace's cwd ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). So the
   shell has the Agent's own tools, Worktrees and filesystem
   ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)), and it can signal and trace
-  the Agents' processes, as a later `bash` call can. It reaches no credential: the Sandbox holds none of jr2's, and each
-  Held secret there is a Stand-in. `-- <cmd>` runs one command in place of a shell. `--user` is `kubectl exec -c user`
-  into the optional User Container ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2 starts nothing of its own.
-  No verb opens a shell in a Custodian: a person who must look there uses `kubectl`, with the rights that kube RBAC
-  gives.
+  the Agents' processes, as a later `bash` call can. It reaches no key: the Sandbox holds none of jr2's, and each Held
+  secret there is a Stand-in. The token of an open guest-harness Turn, which `proxy` takes only for the Turn's models,
+  is in reach of Workspace code too (ADR-0086). `-- <cmd>` runs one command in place of a shell. `--user` is
+  `kubectl exec -c user` into the optional User Container ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2
+  starts nothing of its own. No verb opens a shell in a Custodian: a person who must look there uses `kubectl`, with the
+  rights that kube RBAC gives.
 - **`workspace forward`** is a relay through `kubectl exec`: a local port to `<port>` in the pod's network namespace,
   which reaches a server the Agent started or the User Container's sshd. For each connection to the local port it runs
   one `kubectl exec -i` into the `sandbox` container, where the guest agent's own program in `/opt/jr2` (ADR-0037), as a

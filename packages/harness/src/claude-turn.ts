@@ -153,8 +153,8 @@ export type ClaudeTurnDeps = {
 };
 
 /**
- * The `thinkingLevel` Dial as Claude Code's effort (ADR-0086): thinking cannot be off on the 5.5
- * models, so `off`, `minimal` and `low` run at `low`, and `xhigh` at `max`.
+ * The `thinkingLevel` Dial as Claude Code's effort (ADR-0086): Claude Code's effort has no level that
+ * turns thinking off, so `off`, `minimal` and `low` run at `low`, and `xhigh` at `max`.
  */
 export function effortOf(level: ThinkingLevel | undefined): EffortLevel {
   if (level === "medium") return "medium";

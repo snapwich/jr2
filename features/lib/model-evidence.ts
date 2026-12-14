@@ -352,6 +352,23 @@ export function menuOnlySeatedWorkflows(dir: string): Set<string> {
 }
 
 /**
+ * The Menu-only claim workflows in `dir` that the guest harness axis runs in a Sandbox: the ones
+ * whose machine is `guestWorkspace(...)` (`model-instance/workflows/_guest.ts`, ADR-0086). On the
+ * axis their trials keep the Workspace's Harness, not the Instance Harness.
+ */
+export function guestSandboxedWorkflows(dir: string): Set<string> {
+  const names = new Set<string>();
+  for (const file of readdirSync(dir))
+    if (
+      file.endsWith(".ts") &&
+      !file.startsWith("_") &&
+      /export const machine = guestWorkspace\(/.test(readFileSync(join(dir, file), "utf8"))
+    )
+      names.add(file.slice(0, -".ts".length));
+  return names;
+}
+
+/**
  * `harness-history.txt`: each Agent's last history view read, and after it every settlement its
  * stream carried that the view does not hold. A Workspace's Harness exits at the reap, so the view
  * after a Turn that settled just before it can be too late to read; that Turn's

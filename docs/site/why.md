@@ -125,11 +125,12 @@ Agent runs. Your Machine cuts each [Worktree](reference/glossary.md#worktree) in
 Menu has no Sandbox. Its Turns run on the [Instance Harness](reference/glossary.md#instance-harness).
 
 The Custodian band is one pod too, beside each Sandbox and outside it. The [Harness](reference/glossary.md#harness) in
-it runs each Turn: it talks to the model through `proxy`, and it runs each program of the Agent in the Sandbox. jr2
-keeps no Harness and no key of its own in the Sandbox. Its one program there, the
-[guest agent](reference/glossary.md#guest-agent), which jr2 copies in at the start of the pod, starts the programs that
-the Harness asks for, and it holds no key. The line from the Harness to the guest agent shows this path. Thus code in
-the Sandbox can be root there, and still get nothing of jr2's.
+it runs each Turn: it talks to the model through `proxy`, and it runs each program of the Agent in the Sandbox. An Agent
+with a guest harness is different (below). jr2 keeps no Harness and no key of its own in the Sandbox. Its one program
+there, the [guest agent](reference/glossary.md#guest-agent), which jr2 copies in at the start of the pod, starts the
+programs that the Harness asks for, and it holds no key. The line from the Harness to the guest agent shows this path.
+Thus code in the Sandbox can be root there, and still get nothing of jr2's, except while a Turn of a guest harness is
+open (below).
 
 The [MCP tools](reference/glossary.md#mcp-tools) of an Agent come from two kinds of server. A stdio MCP server is a
 program of the Sandbox Image, so the Harness starts it through the guest agent, as each other program. The Harness calls
@@ -144,7 +145,8 @@ Sandbox cannot reach another Sandbox, a node or the cluster.
 jr2's Kata, each Sandbox also runs on a kernel of its own, in a Kata Containers VM. Thus code in a Sandbox that finds a
 bug in a kernel gets that VM, not the node.
 
-jr2 keeps each credential out of the Sandbox, where the code of the Agents runs:
+jr2 keeps each credential out of the Sandbox, where the code of the Agents runs. The one exception is the token of a
+Turn of a guest harness (below).
 
 - `proxy` holds each [Held secret](reference/glossary.md#held-secret): a key that the Agents can use, but cannot read.
   The Harness holds only a [Stand-in](reference/glossary.md#stand-in) for it. `proxy` puts the real key in place of the
@@ -157,6 +159,12 @@ jr2 keeps each credential out of the Sandbox, where the code of the Agents runs:
 
 The Harness sends each pick to the Orchestrator itself, with a key of its own. The Sandbox holds no key, so code in the
 Sandbox cannot send a pick for an Agent.
+
+The one exception is an Agent with a [guest harness](reference/glossary.md#guest-harness), such as Claude Code. The
+guest harness runs in the Sandbox and talks to the model through `proxy` itself, with a token of its Turn only. While
+that Turn is open, code in the Sandbox can deliver a pick of the Turn's Allowed picks. It can also spend the model key
+with the Turn's token. When the Turn ends, `proxy` refuses the token. See
+[Run an Agent in Claude Code](guides/run-an-agent-in-claude-code.md).
 
 Make a key a Held secret when the Agents can use it as they decide. Make it an Effect secret when only your Machine
 decides when to use it. One key can be both.

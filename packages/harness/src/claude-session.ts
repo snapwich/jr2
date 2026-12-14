@@ -4,12 +4,15 @@
 // own state, so the next Submission of the conversation resumes the session, also after a restart of
 // the Harness.
 //
-// A kernel kill of the Sandbox's container, or a new pod, resets each file outside the Sandbox's
-// volumes, the session too (ADR-0061). So at the end of each Turn the Harness copies the session's
-// file into the Custodian, as bytes that it does not read: Claude Code's format is its own. Before a
-// resume, when the file is not in the Sandbox, the Harness puts the copy back through the guest agent.
-// Each copy is a stream, so the Harness holds a few windows of the file, never all of it: its
-// container is small, and the Turns of several Agents can copy at the same time.
+// When the session's file is lost depends on the seat (ADR-0037). An image that declares a user keeps
+// its HOME in the container's own files: a restart of the Sandbox's container (a kernel kill of the
+// container on the node's kernel, ADR-0061) or a new pod loses the file. The fallback seat's HOME is an
+// emptyDir volume of the pod: a restart of the container keeps the file, and only a new pod loses it.
+// So at the end of each Turn the Harness copies the session's file into the Custodian, as bytes that
+// it does not read: Claude Code's format is its own. Before a resume, when the file is not in the
+// Sandbox, the Harness puts the copy back through the guest agent. Each copy is a stream, so the
+// Harness holds a few windows of the file, never all of it: its container is small, and the Turns of
+// several Agents can copy at the same time.
 //
 //   <conversation dir>/engine/claude-code/state.json        { sessionId }
 //   <conversation dir>/engine/claude-code/<session-id>.jsonl the copy
@@ -36,7 +39,8 @@ export const CLAUDE_ENGINE_DIR = "claude-code";
 
 /** The largest session file that the Harness copies: its container is small, and the bytes are data
  * of the Sandbox. For a larger session the Harness keeps no copy, not an earlier one either, so a
- * restart of the Sandbox's container loses the session, and the next Turn starts a new one. */
+ * loss of the file in the Sandbox (see the module comment) loses the session, and the next Turn
+ * starts a new one. */
 export const MAX_SESSION_BYTES = 64 * 1024 * 1024;
 
 /** The id of a Claude Code session: a UUID, as Claude Code makes them. Anything else names no file. */
@@ -136,7 +140,7 @@ export class ClaudeSession {
       }
       this.#log(
         code === TOO_LARGE
-          ? `the guest harness's session ${id} is larger than ${MAX_SESSION_BYTES} bytes, so the Harness keeps no copy of it: a restart of the Sandbox loses it (ADR-0086)`
+          ? `the guest harness's session ${id} is larger than ${MAX_SESSION_BYTES} bytes, so the Harness keeps no copy of it: a loss of the file in the Sandbox loses the session (ADR-0086)`
           : `the Harness did not copy the guest harness's session ${id}: ${err instanceof Error ? err.message : String(err)} (ADR-0086)`,
       );
     }

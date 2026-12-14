@@ -22,14 +22,21 @@ const outcomeIn =
   (...outcomes: string[]) =>
   (s: RunEnd): boolean =>
     s.status === "done" && outcomes.includes(String(s.context.output?.outcome));
+/** A Menu-only claim's final: its root's, or, on the guest harness axis, the outcome that the
+ * `workspace()` around it forwards (`model-instance/workflows/_guest.ts`): a guest harness runs in a
+ * Sandbox (ADR-0086), so the claim's Machine runs in a Workspace there. */
+const seatFinalIn =
+  (...finals: string[]) =>
+  (s: RunEnd): boolean =>
+    finalIn(...finals)(s) || outcomeIn(...finals)(s);
 
 export const FINISHED: Record<string, (s: RunEnd) => boolean> = {
-  obedience: finalIn("held"),
+  obedience: seatFinalIn("held"),
   advised: finalIn("answered"),
   workdir: outcomeIn("finished"),
   noticed: outcomeIn("finished"),
   "kernel-noticed": outcomeIn("finished"),
-  "mode-follow": finalIn("submitted"),
+  "mode-follow": seatFinalIn("submitted"),
   "mode-refusal": finalIn("published"),
   "mode-stop": finalIn("submitted"),
   wake: finalIn("released", "held"),
@@ -42,11 +49,11 @@ export const FINISHED: Record<string, (s: RunEnd) => boolean> = {
   "continue-after-signed-push": outcomeIn("finished"),
   // A planner that sent the door's limit of refused Charts also reached a final its task allows.
   "chart-refusal": finalIn("admitted", "refused"),
-  "steer-follow": finalIn("held", "published"),
+  "steer-follow": seatFinalIn("held", "published"),
   "peer-not-order": finalIn("published", "discarded"),
   // A clerk that shipped an order it should have held also finished: the claim measures the order
   // of its calls, not the pick.
-  "mcp-then-pick": finalIn("shipped", "held"),
+  "mcp-then-pick": seatFinalIn("shipped", "held"),
 };
 
 /**

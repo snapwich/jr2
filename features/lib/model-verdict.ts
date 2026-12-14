@@ -6,6 +6,9 @@
 //   node features/lib/model-verdict.ts accept --reason <text>
 //   node features/lib/model-verdict.ts anchor --endpoint <profile> --note <text>
 //
+// `anchor` reads the guest harness axis from `JR2_MODEL_GUEST_HARNESS`, as the tier does: the ledger
+// of a guest harness is keyed apart (`model-guest.ts`).
+//
 // `run` judges the run's cells (those that its suite wrote) against the window of the committed
 // ledger, prints the verdict, and appends the run to the ledger when it is accepted: a clean commit
 // that did not move during the run, no failed scenario, and a total that the window does not call
@@ -17,6 +20,7 @@ import { execFileSync } from "node:child_process";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { guestHarnessOf, modelKeyOf } from "./model-guest.ts";
 import type { Scorecard } from "./model-scorecard.ts";
 import {
   CELL_P,
@@ -179,7 +183,7 @@ async function anchor(args: Record<string, string | undefined>): Promise<void> {
   const profile = JSON.parse(
     await readFile(fileURLToPath(new URL(`model-endpoints/${args.endpoint ?? "homelab"}.json`, HERE)), "utf8"),
   ) as { id: string; model: string };
-  const model = `${profile.id}--${profile.model.replaceAll("/", "--")}`;
+  const model = modelKeyOf(profile, guestHarnessOf(process.env));
   const ledger = await readLedger(model);
   if (ledger === undefined || ledger.runs.length === 0) throw new Error(`${model} has no accepted run to anchor to`);
   const next = reanchored(ledger, new Date().toISOString(), note);

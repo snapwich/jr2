@@ -171,7 +171,11 @@ async function instanceHarness(world: E2EWorld): Promise<HarnessAt> {
  * Orchestrator derives it, and the Harness's key the only one accepted. The Custodian pod is reached
  * by a port-forward: it runs on the node's runtime, in each Isolation case (ADR-0085).
  */
-async function harnessGet(world: E2EWorld, at: HarnessAt, path: string): Promise<{ status: number; body: string }> {
+export async function harnessGet(
+  world: E2EWorld,
+  at: HarnessAt,
+  path: string,
+): Promise<{ status: number; body: string }> {
   assert.ok(world.namespace, "a @kind scenario has its namespace set");
   const own = placementKey(await signingKeyOf(world), at.placement);
   const fwd = await kubectlKube.portForward({ namespace: world.namespace, pod: at.pod, port: HARNESS_TLS_PORT });
@@ -187,7 +191,8 @@ async function harnessGet(world: E2EWorld, at: HarnessAt, path: string): Promise
 }
 
 /** The path of one conversation's history view on a Harness's wire (ADR-0027). */
-const historyPath = (agent: string, iid: string): string => `/agents/${agent}/${encodeURIComponent(iid)}?view=history`;
+export const historyPath = (agent: string, iid: string): string =>
+  `/agents/${agent}/${encodeURIComponent(iid)}?view=history`;
 
 /** Scale the in-cluster orchestrator (deployed by `jr2 up`) — the @kind restart/stop lever. */
 export async function scaleOrchestrator(world: E2EWorld, replicas: 0 | 1): Promise<void> {
@@ -290,7 +295,8 @@ function anyChildIn(children: RunChild[], value: string): boolean {
  * the Harness. The Harness answers the Orchestrator alone (ADR-0058), so `harnessGet` reads it with
  * the placement's key, as the Orchestrator does.
  */
-const continuedIid = (runId: string, machine: "root" | "body", agent: string): string => `${runId}/${machine}/${agent}`;
+export const continuedIid = (runId: string, machine: "root" | "body", agent: string): string =>
+  `${runId}/${machine}/${agent}`;
 
 /**
  * What the Harness itself says became of this instance's turns (`?view=history` — ADR-0027's wire;
@@ -312,7 +318,7 @@ async function settlements(world: E2EWorld, iid: string): Promise<HarnessSettlem
  * asynchronous. The default bound holds a whole Sandbox lifecycle on a loaded node (the start, the
  * attach, the body, and a teardown that waits for the pod to go), because many steps call this
  * directly after a detached start. */
-async function waitSettled(world: E2EWorld, ms = 360_000): Promise<WsStatus> {
+export async function waitSettled(world: E2EWorld, ms = 360_000): Promise<WsStatus> {
   let last: WsStatus | undefined;
   for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(500)) {
     last = await wsStatus(world);
@@ -342,6 +348,9 @@ Given("the kind instance is serving", { timeout: 1_200_000 }, async function (th
   // restart boots from the Assembly's `current` pointer on the state volume.
   const r = await this.runCli(["up", "--yes"]);
   assert.equal(r.code, 0, `jr2 up failed: ${r.stderr}`);
+  // The scripted Anthropic model's requests up to now are the converge's preflight: no step of a run
+  // counts them (`kind-guest.steps.ts`).
+  this.anthropic?.markConverged();
 });
 
 // --- when ----------------------------------------------------------------------------------------

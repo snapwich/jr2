@@ -272,6 +272,11 @@
               "source": "page"
             },
             {
+              "slug": "guides/run-an-agent-in-claude-code",
+              "title": "Run an Agent in Claude Code",
+              "source": "page"
+            },
+            {
               "slug": "guides/cut-a-worktree",
               "title": "Cut a Worktree",
               "source": "page"

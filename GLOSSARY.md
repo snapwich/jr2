@@ -372,8 +372,10 @@ The isolated pod in which an Agent works, with a filesystem of its own, a networ
 a kernel of its own where the Instance's Isolation case gives one. Agents in different Sandboxes share no host
 resources: no ports, no filesystem, no process space. It is jr2's security boundary: the Agents in one Sandbox share its
 files and have free rein in it, jr2 trusts nothing that a Sandbox puts out, and jr2 keeps no Harness and no secret of
-its own in it. From the inside, a Sandbox behaves like an ordinary Linux host; enforcement stays outside it so an Agent
-works on its task rather than debugging or probing its environment.
+its own in it. While a Turn of a guest harness is open, the Sandbox also holds that Turn's token, which is no key: like a
+Stand-in, it means something only to `proxy`, which takes it only for that Turn's models. From the inside, a Sandbox
+behaves like an ordinary Linux host; enforcement stays outside it so an Agent works on its task rather than debugging or
+probing its environment.
 _Avoid_: worker pod, container, VM, microVM
 
 **guest agent**:
@@ -543,7 +545,8 @@ Kata mode
 **Docker access**:
 Whether a Workspace's Sandbox has a Docker daemon of its own, which runs as root in the Sandbox's kernel; the default is
 none. Only a Sandbox in the VM case can have it, and a Workspace that asks for it elsewhere is refused, never given
-less. It gives Workspace code nothing of jr2's, because jr2 keeps no Harness and no secret of its own in a Sandbox. It
+less. It gives Workspace code nothing of jr2's, because jr2 keeps no Harness and no secret of its own in a Sandbox. The
+token of an open Turn of a guest harness is in reach of Workspace code without Docker too. It
 is a fact of the Machine: a composer can change it.
 _Avoid_: Docker mode, mode (a child state of an Agent's state), Docker-in-Docker, DinD, privileged mode, Docker socket,
 rootless, rootful (there is one kind)

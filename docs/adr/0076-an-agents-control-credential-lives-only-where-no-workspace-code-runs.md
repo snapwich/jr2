@@ -32,7 +32,7 @@ as another, whatever it writes.
   Orchestrator for an Agent, a key pair that it makes at its first start and keeps in a memory volume of its container
   ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). No token and no Stand-in carries an Agent's control:
   the Sandbox holds nothing that delivers a pick, in an env, in a file or in the memory of a process. Only the Harness
-  delivers a pick, for the conversation whose model called the pick.
+  delivers a pick, for the conversation whose model called the pick. A guest harness is the one exception (below).
 - **The engine's loop runs in the Harness, and each program that a model drives runs in the Sandbox.** The Harness asks
   the Sandbox's guest agent for each of these, and runs none of them itself:
   - each `bash` call, and so each test, build, git hook and planted program that it runs;
@@ -91,7 +91,8 @@ as another, whatever it writes.
   ([ADR-0009](0009-cli-and-instance-interface.md)) runs the guest agent's own program in the container of the Sandbox
   Image, which sets the env as it does for an Agent's program (below) and then becomes the shell, or the one command
   after `--`, in the Workspace's cwd. The shell sees, signals and traces the Agents' programs: a person can stop a dev
-  server that an Agent left. The Sandbox holds no credential of jr2's, so the shell needs no guard.
+  server that an Agent left. The Sandbox holds no key of jr2's, so the shell needs no guard. The token of an open
+  guest-harness Turn (below) is in reach of Workspace code too.
 - **The env of a program is the container's own env.** The container of the Sandbox Image starts with the image's `ENV`,
   the Instance's `sandbox.env` and `sandbox.envFrom`, the trust variables (ADR-0059), and the Stand-ins of the secrets
   that the `workspace()` grants (its `secrets` list), each under its own name. A program that the guest agent starts

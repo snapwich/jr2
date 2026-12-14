@@ -159,8 +159,9 @@ becomes the owner of every build) and promotes incidental image properties into 
 - **Concurrent converges of one checkout share no mutable image name**: a Sandbox Image build is one `docker build`
   straight to its content tag, with no intermediate tag at all. The `@kind` tier's `--parallel` rides on this
   ([ADR-0010](0010-bdd-acceptance-tests.md)).
-- **A human who execs into a Sandbox gets no credential of jr2's.** The Sandbox holds the Stand-ins that its Workspace
-  grants and nothing else (ADR-0059).
+- **A human who execs into a Sandbox gets no key of jr2's.** The Sandbox holds the Stand-ins that its Workspace grants
+  and no key (ADR-0059). While a Turn of a guest harness is open, the guest harness's env also holds that Turn's token,
+  which `proxy` takes only for the Turn's models and replaces with the model key (ADR-0086).
 - **No C library floor.** An image on musl, such as Alpine, serves, because each program that jr2 adds is static.
 - **A Kubernetes floor: 1.30**, where ValidatingAdmissionPolicy is stable (ADR-0085). `jr2 up` reads the server version
   and refuses below it. A Workspace, and the Instance Custodian, need 1.33, where the ServiceCIDR object states the

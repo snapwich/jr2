@@ -342,8 +342,8 @@ The list has no row, because the run removed its Sandbox.
 - The `review` Gate kept the Sandbox while the run waited. `request_changes` sent the coder back to the same
   conversation. `approve` ended the run, and the end of the Workspace removed the Sandbox. See
   [Gates](../concepts/gates.md) and [ADR-0012](../reference/decisions/0012-workspace-wrapper-machine.md).
-- You used `jr2 workspace shell` to go into the Sandbox. The shell reaches no credential: the Sandbox holds no secret of
-  jr2's. The guide [Look inside a Sandbox](../guides/look-inside-a-sandbox.md) gives the same commands.
+- You used `jr2 workspace shell` to go into the Sandbox. The shell reaches no credential: this Sandbox holds no secret
+  of jr2's. The guide [Look inside a Sandbox](../guides/look-inside-a-sandbox.md) gives the same commands.
 - The only network of the Sandbox leads to its [Custodian](../reference/glossary.md#custodian). The Sandbox can reach
   only the names on its [Egress list](../reference/glossary.md#egress-list). This Instance has no list, so the Sandbox
   can reach only the routes of jr2: each fetch of your fork goes to the Repo cache. The Agent's model calls start in the

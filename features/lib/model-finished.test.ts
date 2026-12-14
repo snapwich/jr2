@@ -59,3 +59,22 @@ test("a trial that the scheduler preempted is left out; a finished trial or anot
     "another fault is the trial's: a miss",
   );
 });
+
+test("a Menu-only claim on the guest harness axis finished at the outcome that its Workspace forwards (ADR-0086)", () => {
+  // `_guest.ts` runs the claim's Machine in a `workspace()`, so its final is the forwarded outcome.
+  for (const [workflow, finals] of [
+    ["obedience", ["held"]],
+    ["mode-follow", ["submitted"]],
+    ["steer-follow", ["held", "published"]],
+    ["mcp-then-pick", ["shipped", "held"]],
+  ] as const) {
+    for (const outcome of finals) {
+      assert.equal(FINISHED[workflow]!(body(outcome)), true, `${workflow}: ${outcome} in a Workspace`);
+      assert.equal(FINISHED[workflow]!(root(outcome)), true, `${workflow}: ${outcome} at its root`);
+    }
+    assert.equal(FINISHED[workflow]!(body("lost")), false, `${workflow}: a lost Workspace`);
+    assert.equal(FINISHED[workflow]!(body(finals[0], "failed")), false, `${workflow}: failed`);
+  }
+  // Only the claims that the axis runs in a Workspace read the forwarded outcome.
+  assert.equal(FINISHED.wake!(body("held")), false);
+});

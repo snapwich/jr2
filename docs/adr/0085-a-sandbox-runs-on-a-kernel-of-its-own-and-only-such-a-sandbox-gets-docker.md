@@ -224,15 +224,17 @@ cluster that cannot give that boundary.
   the daemon starts is root in the guest. A container that Workspace code starts with `--privileged` has each capability
   in the guest, and it reaches the files and the processes of each container of the pod. What is there to reach is the
   Sandbox's own: `/work`, the guest agent, and the Stand-in of each secret that the Workspace grants, which Workspace
-  code can read without Docker. No Harness, no Effector, no key and no other Stand-in is in the pod (ADR-0076).
-  Workspace code can stop or replace the guest agent, which ends its own Sandbox's work and gains nothing outside it
-  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). Measured on a Kata guest: a `--privileged` container
-  wrote the guest's `core_pattern`, its handler ran as root of the guest, and the node's `core_pattern` did not change.
-  **One thing of a person's is in reach: the User Container.** With Docker access, Workspace code can reach its files
-  and processes, so the credentials of a person's session there, a forwarded ssh agent among them, which jr2 never sees
-  (ADR-0005). `jr2 up` prints a warning for each Workspace that has Docker access and a User Container, and it does not
-  refuse. A file that root in a container writes under a Repo Slot's folder on `/work` is root's, with the work group,
-  and the folder's default ACL makes it group-writable; elsewhere it has the mode that the container gives it.
+  code can read without Docker. No Harness, no Effector, no key and no other Stand-in is in the pod (ADR-0076). The
+  token of an open Turn of a guest harness, which `proxy` takes only for the Turn's models, is in reach of Workspace
+  code without Docker too (ADR-0086). Workspace code can stop or replace the guest agent, which ends its own Sandbox's
+  work and gains nothing outside it ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). Measured on a Kata
+  guest: a `--privileged` container wrote the guest's `core_pattern`, its handler ran as root of the guest, and the
+  node's `core_pattern` did not change. **One thing of a person's is in reach: the User Container.** With Docker access,
+  Workspace code can reach its files and processes, so the credentials of a person's session there, a forwarded ssh
+  agent among them, which jr2 never sees (ADR-0005). `jr2 up` prints a warning for each Workspace that has Docker access
+  and a User Container, and it does not refuse. A file that root in a container writes under a Repo Slot's folder on
+  `/work` is root's, with the work group, and the folder's default ACL makes it group-writable; elsewhere it has the
+  mode that the container gives it.
 - **The daemon's containers use memory of the daemon's container, and the daemon has no share of the Size unless the
   author states one.** Each container that Docker starts runs in the cgroup of the daemon's container (measured). With
   no share, that container has no limit of its own and can use the pod's whole Size, as a User Container with no split

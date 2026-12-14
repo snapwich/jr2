@@ -25,12 +25,13 @@ import {
   enclosesMenuOnlySeat,
   menuOnlyAgents,
   menuOnlySeatedWorkflows,
+  guestSandboxedWorkflows,
   unavailable,
   usageOf,
 } from "./model-evidence.ts";
 import { follow } from "./model-said.ts";
 
-test("a trial's evidence lands under model-trials/<model>/<cell>/<runId>, the cell's thinking a folder of its own", () => {
+test("a trial's evidence lands under model-trials/<id>--<model>/<cell>/<runId>, the cell's thinking a folder of its own", () => {
   assert.equal(
     trialDir("/r/.tmp/model-trials", "homelab--Qwen--Qwen3.6-35B-A3B", "obedience/off", "1a2b3c4d"),
     "/r/.tmp/model-trials/homelab--Qwen--Qwen3.6-35B-A3B/obedience/off/1a2b3c4d",
@@ -212,6 +213,16 @@ export const planner = {\n  workspace: "none",\n} satisfies AgentDefinition;`;
 test("of the tier's claim workflows, only ticket's workspace() encloses a Menu-only seat (its planner)", () => {
   const workflows = fileURLToPath(new URL("../model-instance/workflows/", import.meta.url));
   assert.deepEqual([...menuOnlySeatedWorkflows(workflows)], ["ticket"]);
+});
+
+test("on the guest harness axis, the Menu-only claims that a guest harness runs are in a Sandbox (ADR-0086)", () => {
+  const workflows = fileURLToPath(new URL("../model-instance/workflows/", import.meta.url));
+  assert.deepEqual([...guestSandboxedWorkflows(workflows)].sort(), [
+    "mcp-then-pick",
+    "mode-follow",
+    "obedience",
+    "steer-follow",
+  ]);
 });
 
 test("a usage is read only when every field is a finite number", () => {

@@ -49,8 +49,10 @@ import {
 } from "@jr2/orchestrator/internal";
 import type { Browser, Page } from "playwright";
 import { startFakeProvider, type FakeProvider } from "./fake-provider.ts";
+import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.ts";
 import { LOOKUP_TOOL, orderLookupTool, startFakeMcp, type FakeMcp } from "./fake-mcp.ts";
 import { suiteOf, takeProfileLock } from "../lib/model-lock.ts";
+import { guestHarnessOf, guestSkipLine, type GuestHarnessName } from "../lib/model-guest.ts";
 import type { InstalledKit } from "./dist-kit.ts";
 
 /** The `jr2` bin (the `.js` shim that type-erases the kit's `.ts` sources), resolved from this
@@ -65,6 +67,8 @@ const MODEL_SERVICE = "model";
  * has the `mcp` one too). An
  * Egress entry is a host name and never an address (ADR-0084), so each host server has a name. */
 const ECHO_SERVICE = "echo";
+/** @kind: the name of the scripted Anthropic model's Service (`modelService`, ADR-0086). */
+const ANTHROPIC_SERVICE = "anthropic";
 const MCP_SERVICE = "mcp";
 /** Base for per-scenario temp instances; gitignored. */
 const TMP_BASE = fileURLToPath(new URL("../.tmp/", import.meta.url));
@@ -241,6 +245,9 @@ export class E2EWorld {
   /** The key the scripted model wants (ADR-0059) — this scenario's `harness.provider.apiKey`, which
    * `proxy` holds and the `harness` container must not. */
   providerKey?: string;
+  /** @kind: the scripted Anthropic Messages model (ADR-0038, ADR-0086): the model of each Agent whose
+   * guest harness is Claude Code, behind `harness.catalog.anthropic.baseUrl`. See `fake-anthropic.ts`. */
+  anthropic?: FakeAnthropic;
   /** @kind: the value of `PROBE_KEY`, the held secret the `sibling` workflow grants its Agents'
    * programs (ADR-0076). The Custodian alone holds it. */
   probeKey?: string;
@@ -293,6 +300,9 @@ export class E2EWorld {
   /** @model: the endpoint profile this scenario's instance converged against (ADR-0066) — what
    * names the model id the scorecard is keyed by, and the trial counts the claim steps use. */
   modelProfile?: ModelEndpointProfile;
+  /** @model: the guest harness of the tier's Sandbox seats (`JR2_MODEL_GUEST_HARNESS`, ADR-0086), or
+   * absent for jr2's own engine. It keys the scorecard apart (`lib/model-guest.ts`). */
+  modelGuestHarness?: GuestHarnessName;
   /** The one port-forward to this scenario's Orchestrator that every status read (`readRun`, @model)
    * and the feed (`recordFeed`, @kind) use. Opened on the first use, closed in `cleanup`, opened
    * again when a read finds it dead. */
@@ -361,6 +371,19 @@ export class E2EWorld {
     };
     this.extraEnv.JR2_FAKE_PROVIDER_URL = this.providerUrl;
     this.extraEnv.JR2_FAKE_PROVIDER_KEY = this.providerKey;
+    // The scripted Anthropic Messages model (ADR-0086): the model of each Agent whose guest harness
+    // is Claude Code. pi's catalog provider `anthropic` moves to it (`harness.catalog`, ADR-0059), and
+    // `ANTHROPIC_API_KEY` is a Held secret bound to its name, the `anthropic` Service. Every converge
+    // preflights its models, because the kind instance's workflows name them, so it serves every
+    // scenario.
+    const anthropicKey = `anthropic-${randomBytes(12).toString("hex")}`;
+    this.anthropic = await startFakeAnthropic({
+      tls: issueLeaf(await fakeProviderCa(), svc(ANTHROPIC_SERVICE)),
+      apiKey: anthropicKey,
+    });
+    this.modelEndpoint.ports[ANTHROPIC_SERVICE] = this.anthropic.port;
+    this.extraEnv.JR2_FAKE_ANTHROPIC_URL = `https://${svc(ANTHROPIC_SERVICE)}`;
+    this.extraEnv.JR2_FAKE_ANTHROPIC_KEY = anthropicKey;
     // `PROBE_KEY` (ADR-0076): a held secret bound to the same host, which the `sibling` workflow
     // grants its Agents' programs. Set for every scenario, since every converge places it.
     this.probeKey = `probe-${randomBytes(12).toString("hex")}`;
@@ -493,7 +516,6 @@ export class E2EWorld {
    * No scripted provider, no CA of the tier's own, no echo: what `@kind` fakes, this tier has.
    */
   async setupModel(): Promise<void> {
-    this.namespace = `jr2e2e-${randomBytes(3).toString("hex")}`;
     this.dir = MODEL_DIR;
     const name = process.env.JR2_MODEL_ENDPOINT ?? "homelab";
     const source = join(MODEL_ENDPOINTS_DIR, `${name}.json`);
@@ -505,12 +527,26 @@ export class E2EWorld {
       this.modelProfile.id && this.modelProfile.model && this.modelProfile.baseUrl,
       `the endpoint profile ${name} names id, model and baseUrl`,
     );
+    // The guest harness axis (ADR-0086): the copy names it, so the instance's seats take it in the pod
+    // too (`workflows/_guest.ts`). A profile off Anthropic Messages cannot run it: the recipe skips
+    // before it starts anything, and a run by hand fails here with the same reason.
+    this.modelGuestHarness = guestHarnessOf(process.env);
+    const skip = guestSkipLine(this.modelProfile, name, this.modelGuestHarness);
+    if (skip !== undefined) throw new Error(skip);
+    // The namespace only now: a scenario that the axis refuses owns nothing on the cluster to delete.
+    this.namespace = `jr2e2e-${randomBytes(3).toString("hex")}`;
+    const copy =
+      this.modelGuestHarness === undefined
+        ? raw
+        : `${JSON.stringify({ ...this.modelProfile, guestHarness: this.modelGuestHarness }, null, 2)}\n`;
     // The workers of one suite share the lock; any other live suite fails here, whatever its profile.
+    // The axis is part of the profile's name in the lock: a suite on another axis is another profile.
     await mkdir(dirname(MODEL_LOCK), { recursive: true });
-    await takeProfileLock(MODEL_LOCK, { profile: name, ...suiteOf(process.env, process) });
+    const locked = this.modelGuestHarness === undefined ? name : `${name}+${this.modelGuestHarness}`;
+    await takeProfileLock(MODEL_LOCK, { profile: locked, ...suiteOf(process.env, process) });
     // Replaced by rename, never rewritten in place: another scenario's `jr2 up` may be reading it.
     const tmp = join(MODEL_DIR, `model-endpoint.json.${randomBytes(6).toString("hex")}`);
-    await writeFile(tmp, raw);
+    await writeFile(tmp, copy);
     await rename(tmp, join(MODEL_DIR, "model-endpoint.json"));
     const key = process.env.JR2_MODEL_API_KEY;
     if (key) this.extraEnv.JR2_MODEL_API_KEY = key;
@@ -561,6 +597,8 @@ export class E2EWorld {
     this.stub = undefined;
     await this.provider?.close();
     this.provider = undefined;
+    await this.anthropic?.close();
+    this.anthropic = undefined;
     await this.mcp?.close();
     this.mcp = undefined;
     if (this.namespace) {

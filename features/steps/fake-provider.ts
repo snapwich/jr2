@@ -43,6 +43,7 @@ import type { IncomingMessage, IncomingHttpHeaders, Server, ServerResponse } fro
 import { createServer } from "node:https";
 import type { AddressInfo, Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isPreflight } from "../lib/preflight.ts";
 
 /** One request body as the provider received it. `tools` is where the Menu is visible: the whole
  * Menu, the same on every Turn of the conversation (ADR-0029; as `mcp__jr2__<name>`, the
@@ -300,19 +301,6 @@ function finish(entry: Held): void {
   if (entry.done) return;
   entry.done = true;
   clearInterval(entry.keepalive);
-}
-
-/** The one tool `jr2 up`'s provider preflight offers (`CHECK_TOOL`, `packages/harness/src/provider.ts`).
- * A black-box tier cannot import it: `features/lib/fake-provider.test.ts` pins the copy. */
-export const PREFLIGHT_TOOL = "ping";
-
-/** The preflight's prompt (`checkModel`, `packages/harness/src/provider.ts`), pinned as `PREFLIGHT_TOOL` is. */
-export const PREFLIGHT_PROMPT = "Call the ping tool.";
-
-/** `jr2 up`'s provider preflight (`checkModel` in `@jr2/harness`): it offers the `ping` tool alone
- * and asks for it by name. No Menu has a `ping`: a Menu tool is `mcp__jr2__<event>`. */
-export function isPreflight(tools: string[], raw: string): boolean {
-  return tools.length === 1 && tools[0] === PREFLIGHT_TOOL && raw.includes(PREFLIGHT_PROMPT);
 }
 
 /** The non-streaming answer shape of a completion: `choices[0].message.tool_calls`. */

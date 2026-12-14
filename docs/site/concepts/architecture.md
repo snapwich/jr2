@@ -29,7 +29,10 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
   tells more.
 - jr2 keeps no program and no secret of its own in a Sandbox, other than the
   [guest agent](../reference/glossary.md#guest-agent). The guest agent holds no secret, and it decides nothing. Thus
-  [Workspace code](../reference/glossary.md#workspace-code) can be root in the Sandbox and get nothing of jr2's.
+  [Workspace code](../reference/glossary.md#workspace-code) can be root in the Sandbox and get no key of jr2's. While a
+  Turn of a [guest harness](../reference/glossary.md#guest-harness) is open, the Sandbox holds that Turn's token, which
+  `proxy` takes only for the Turn's models and replaces with the model key
+  ([Secrets and trust](secrets-and-trust.md#the-keys-and-the-tokens)).
 - The Harness, the Effector and `proxy` are in the Custodian, outside the Sandbox. The Harness holds no secret, only
   [Stand-ins](../reference/glossary.md#stand-in). The Effector holds the
   [Effect secrets](../reference/glossary.md#effect-secret), and `proxy` holds the
@@ -172,6 +175,11 @@ the Agent: it calls a remote MCP server through `proxy`, and it asks the guest a
 Sandbox. It holds no Agents of its own. Each Turn brings the Agent's definition with it.
 [Agents and Turns](agents-and-turns.md) tells what happens in a Turn.
 
+For an Agent with a [guest harness](../reference/glossary.md#guest-harness), such as Claude Code, the Harness runs no
+model loop of its own. It starts the guest harness in the Sandbox through the guest agent, and drives it over the stream
+of that program. It gives the guest harness the Menu and the MCP tools, and judges each pick. A guest harness is a
+program of the Sandbox, not a Harness. See [Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md).
+
 The Harness speaks to the Orchestrator itself, with mutual TLS. It proves its own key, and the Orchestrator proves the
 key of that Workspace. The Orchestrator accepts the picks of the Turns of a Workspace only from the Harness of that
 Workspace. A Harness answers only the Orchestrator.
@@ -217,6 +225,9 @@ The Orchestrator and each Effector speak with mutual TLS, as the Orchestrator an
   Egress list permits it. It refuses all else, with a reason.
 - It holds each Held secret, and puts the value in place of the Stand-in toward the host that the secret is bound to.
 - It calls the model provider and each remote MCP server for the Harness, on the loopback of the pod.
+- When an Agent of the Instance has a guest harness, it serves `model.jr2.internal` to the Sandbox: the model host of
+  the guest harness. There it takes only the token of a Turn that is open. It puts the model key in place of the token,
+  and counts the tokens of the Turn.
 
 The Fence is a NetworkPolicy, outside the pod. The operator writes it before it makes the pods: the Sandbox can send
 only to the pod of its own Custodian, on the ports of `proxy` and the two ports where its guest agent connects. Thus the
@@ -230,8 +241,8 @@ The Sandbox pod runs the [Sandbox Image](../reference/glossary.md#sandbox-image)
 process of that container is the guest agent, `jr2-guest`, which an init container copies into `/opt/jr2`. The guest
 agent runs the programs and the file operations that its Custodian asks for, and it serves no other caller. Each program
 of a Working tool, each test, git, each stdio MCP server and each `command` that names no secret is a child of the guest
-agent, in the `sandbox` container. Thus the Working tools reach the tools of the image. One Sandbox serves all the
-Agents of its Workspace.
+agent, in the `sandbox` container. Thus the Working tools reach the tools of the image. A guest harness and the tools
+that it runs are children of the guest agent too. One Sandbox serves all the Agents of its Workspace.
 
 No program in the Sandbox is confined by jr2. A Sandbox behaves like an ordinary Linux host. Enforcement is outside it:
 in the Fence, in the Custodian, and in the kernel boundary of its Isolation case.
@@ -322,7 +333,8 @@ An upload from the Sandbox gets 403. A `push` uploads its large files with the p
 - The Orchestrator makes no pod. It writes a Workspace object or a Command object, and the operator makes the pods.
 - A Harness accepts a call only from the Orchestrator, on a connection where the Orchestrator proved its key.
 - Workspace code runs only in a Sandbox and in a Command pod. It never runs in a Custodian.
-- No Harness, no Effector and no secret of jr2's is in a Sandbox. The guest agent holds no secret.
+- No Harness, no Effector and no secret of jr2's is in a Sandbox. An open Turn of a guest harness puts its token there,
+  which `proxy` takes only for the Turn's models. The guest agent holds no secret.
 - A Sandbox reaches only its own Custodian. It reaches no other Sandbox, no other Custodian, no node and no Service of
   the cluster.
 - `jr2 up` refuses to converge while the CNI of the cluster does not enforce the Fence.

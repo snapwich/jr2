@@ -103,6 +103,12 @@ export default defineConfig({
     },
     { name: "MCP_A_KEY", value: process.env.JR2_MCP_A_KEY },
     { name: "MCP_B_KEY", value: process.env.JR2_MCP_B_KEY },
+    // The key of the scripted Anthropic model (ADR-0086, `features/steps/fake-anthropic.ts`): the
+    // model key of pi's catalog provider `anthropic`, so the provider claims it (ADR-0059). It is
+    // bound to the host of `harness.catalog.anthropic.baseUrl`, in `x-api-key`. Each Custodian whose
+    // Agent has a guest harness holds it, and its `proxy` puts it on each model call of the guest
+    // harness's Turn in place of the Stand-in. Per scenario, from env like the provider key.
+    { name: "ANTHROPIC_API_KEY", value: process.env.JR2_FAKE_ANTHROPIC_KEY },
   ],
   // The fake remote MCP server (ADR-0079), on the host, as the scripted model is: HTTPS under the
   // tier's CA (`caBundle` below), at a url that rides env like the provider's (`features/steps/
@@ -176,6 +182,14 @@ export default defineConfig({
       // (ADR-0036). These are properties of the model, and this model is ours.
       models: { "model-x": { contextWindow: 200_000, maxTokens: 4096 } },
     },
+    // pi's catalog provider `anthropic` moved to the scripted Anthropic Messages model (ADR-0059,
+    // ADR-0086): the model of each Agent whose guest harness is Claude Code
+    // (`workflows/_agents.ts`). The catalog keeps each fact of the models (their price, their
+    // limits), so the Settlement of a Turn is priced as on Anthropic's own host, and the guest
+    // admission sees Anthropic Messages. Its name is the `anthropic` Service of the scenario's
+    // namespace, whose one endpoint is this host, as the `model` Service's is. In-cluster this
+    // reads empty, which is safe: the Harness reads what `jr2 up` resolved.
+    catalog: { anthropic: { baseUrl: process.env.JR2_FAKE_ANTHROPIC_URL ?? "" } },
     // The tier's provider CA (`features/steps/world.ts` issues it on first need, gitignored). The
     // Custodian verifies the provider with it, and the Harness trusts it beside the jr2 CA.
     caBundle: "../.tmp/fake-provider-ca.crt",

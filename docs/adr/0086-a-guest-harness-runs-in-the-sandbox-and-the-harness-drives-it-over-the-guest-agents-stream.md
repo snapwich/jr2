@@ -12,7 +12,7 @@ The requirement: an Agent can name a guest harness, and the guest harness runs a
 control credential and no MCP token goes into the Sandbox. jr2 still judges each pick, counts what each Turn spends and
 prints the conversation. And jr2 states what the guest harness costs in trust.
 
-jr2 does not run a guest harness yet. This ADR is its design, and Claude Code is the first guest harness.
+Claude Code is the one guest harness that jr2 runs.
 
 ## Decision
 
@@ -167,10 +167,10 @@ jr2 does not run a guest harness yet. This ADR is its design, and Claude Code is
   `jr2 up` checks each model that a record names, and the model that `"cheaper"` gives, as it checks the Agent's model
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)).
 
-- **The `thinkingLevel` Dial is Claude Code's effort.** Thinking cannot be off on the 5.5 models. So `off`, `minimal`
-  and `low` run at effort `low`, `medium` at `medium`, `high` at `high`, and `xhigh` at `max`. The Harness gives the
-  effort as `--effort` and as `CLAUDE_CODE_EFFORT_LEVEL`, and each variable of `claude` that changes thinking or the
-  effort is off: `CLAUDE_CODE_DISABLE_THINKING`, `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` and
+- **The `thinkingLevel` Dial is Claude Code's effort.** Claude Code's effort has no level that turns thinking off. So
+  `off`, `minimal` and `low` run at effort `low`, `medium` at `medium`, `high` at `high`, and `xhigh` at `max`. The
+  Harness gives the effort as `--effort` and as `CLAUDE_CODE_EFFORT_LEVEL`, and each variable of `claude` that changes
+  thinking or the effort is off: `CLAUDE_CODE_DISABLE_THINKING`, `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` and
   `DISABLE_INTERLEAVED_THINKING` are `0`, and `MAX_THINKING_TOKENS` and `CLAUDE_CODE_EXTRA_BODY` are empty. An extra
   body can set `output_config.effort` or `thinking` in each request. The setting `maxEffortLevel` of the image user or
   the repo can lower the effort, and jr2 cannot raise it again: across settings files the lowest value wins, also above
@@ -228,22 +228,26 @@ jr2 does not run a guest harness yet. This ADR is its design, and Claude Code is
   Submission of the conversation resumes the session. The Harness sets `CLAUDE_CONFIG_DIR` to the image user's
   `~/.claude` in the env that it starts `claude` with, because Claude Code reads `CLAUDE_CODE_PROJECT_DIR_NAME` only
   with it, and reads neither from a settings file.
-- **The session survives a restart of the Sandbox's container.** A kernel kill of the container, or a new pod, resets
-  each file outside the Sandbox's volumes, the session too
-  ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)). So at the end of each Turn, the Harness
-  copies the session's file (`<session-id>.jsonl`) into the Custodian, as bytes that it does not read: Claude Code's
-  format is its own. Before a resume, when the file is not in the Sandbox, the Harness puts the copy back through the
-  guest agent. Each copy is a stream, so the Harness holds a few windows of the file and never all of it: its container
-  is small, and the Turns of several Agents can copy at the same time. For a session file above 64 MiB, the Harness says
-  so in its log and keeps no copy, not the copy of an earlier Turn: a resume from that copy would lose the later Turns
-  and not say so. A restart of the Sandbox's container then loses that session, and the Turn starts a new one. A kill of
-  the guard does not end the guest harness, unless the guest harness itself holds the memory: when the usage stays at or
-  above the guard's line after the other processes are killed, the guard kills it too, before the kernel kills (on the
-  node's kernel, a kernel kill ends the whole container) (ADR-0061). A guest harness that ends in a Turn is resumed
-  once, with the text that the machine restarted. When the session in the Sandbox holds the Turn's prompt, the model
-  reads that text and the Allowed picks of now. When it does not (the Harness put back the copy of the end of the last
-  Turn, there is no session, or `claude` ended before the model answered), the model reads that text and the Turn's
-  prompt again.
+- **The session survives the loss of its file in the Sandbox.** The session's file is under the seat's HOME, and when
+  the file is lost depends on the seat
+  ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). An image that declares a user
+  keeps that user's HOME in the container's own files: a restart of the Sandbox's container (a kernel kill of the
+  container on the node's kernel, for example) loses the file, and so does a new pod
+  ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)). A built image that declares no user
+  runs the fallback seat, whose HOME, `/home/jr2`, is an emptyDir volume of the pod: a restart of the container keeps
+  the file, and only a new pod loses it. So at the end of each Turn, the Harness copies the session's file
+  (`<session-id>.jsonl`) into the Custodian, as bytes that it does not read: Claude Code's format is its own. Before a
+  resume, when the file is not in the Sandbox, the Harness puts the copy back through the guest agent. Each copy is a
+  stream, so the Harness holds a few windows of the file and never all of it: its container is small, and the Turns of
+  several Agents can copy at the same time. For a session file above 64 MiB, the Harness says so in its log and keeps no
+  copy, not the copy of an earlier Turn: a resume from that copy would lose the later Turns and not say so. A loss of
+  the file then loses that session, and the Turn starts a new one. A kill of the guard does not end the guest harness,
+  unless the guest harness itself holds the memory: when the usage stays at or above the guard's line after the other
+  processes are killed, the guard kills it too, before the kernel kills (on the node's kernel, a kernel kill ends the
+  whole container) (ADR-0061). A guest harness that ends in a Turn is resumed once, with the text that the machine
+  restarted. When the session in the Sandbox holds the Turn's prompt, the model reads that text and the Allowed picks of
+  now. When it does not (the Harness put back the copy of the end of the last Turn, there is no session, or `claude`
+  ended before the model answered), the model reads that text and the Turn's prompt again.
 - **Claude Code compacts its own context.** jr2's Compaction
   ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)) is for the engine in the Harness.
 
@@ -273,8 +277,8 @@ jr2 does not run a guest harness yet. This ADR is its design, and Claude Code is
 - **`WebFetch` off.** Rejected: a refusal of the Fence is clear and final, and a tool that is missing is a sign of
   mediation in the Sandbox.
 - **Withdraw the token at once at a sweep or a cut, with no grace.** The hold of the Settlement is then shorter.
-  Rejected: the withdraw cuts a model answer in flight, which `proxy` then counts at its full `max_tokens`, and it puts
-  an API error in the session that the next Turn reads.
+  Rejected: the withdraw cuts a model answer in flight, whose output `proxy` then counts as its `max_tokens`, and it
+  puts an API error in the session that the next Turn reads.
 - **Interrupt the guest harness at each end of the Turn.** It stops a long call or a long model answer at once.
   Rejected: Claude Code replaces the result of each call in flight with a text that says that the user rejected it, and
   the next Submission reads that text in place of a pick's receipt (measured with claude 2.1.346 and a fake Messages

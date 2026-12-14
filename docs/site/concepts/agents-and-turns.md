@@ -68,6 +68,9 @@ state invokes it in the body of a [`workspace()`](../reference/authoring-surface
 Sandbox. Its Turn runs on the [Instance Harness](../reference/glossary.md#instance-harness), also when a `workspace()`
 holds it. [Architecture](architecture.md) shows where each Harness runs.
 
+An Agent with a [guest harness](../reference/glossary.md#guest-harness) does not get these Working tools. It uses the
+tools of its guest harness, which run in the Sandbox too (see [A guest harness](#a-guest-harness)).
+
 ## The MCP tools
 
 The [MCP tools](../reference/glossary.md#mcp-tools) of an Agent are the tools of the MCP servers that its definition
@@ -161,7 +164,8 @@ and only `fixing` sets a Dial. The checker's Turn has no `cwd`, because it has n
 The [Briefing](../reference/glossary.md#briefing) is the text that jr2 itself adds. The loop can run zero times: a
 Menu-only Agent has no Working tools and no Sandbox. The Harness sends each model request through `proxy`, in the same
 [Custodian](../reference/glossary.md#custodian), which holds the key of the model provider. The answer to the pick tells
-the model if its Turn is over.
+the model if its Turn is over. With a [guest harness](#a-guest-harness), the loop runs in the Sandbox. The guest harness
+sends its model requests to `proxy` itself, and the Harness takes only the picks and the MCP calls from it.
 
 ## How a Turn ends
 
@@ -303,6 +307,9 @@ The Harness reads the project context in the Sandbox, through the guest agent. I
 seconds at most. When jr2 cannot read the project context, or the read passes a limit, the Turn runs without it, and the
 Harness's log tells why.
 
+An Agent with a [guest harness](#a-guest-harness) gets no project context from jr2. The guest harness reads its own
+files, by its own rules, as on your computer.
+
 ## Steering messages
 
 A [Steering message](../reference/glossary.md#steering-message) is free text to one Agent of a run. The Agent hears it
@@ -375,6 +382,34 @@ limit of the model. A model of a catalog provider, such as `anthropic`, has a kn
 gets it from [`harness.provider.contextWindow`](../reference/config.md#harness-provider-contextwindow) or from the
 `contextWindow` of the model in `models`. A model with no context window gets no Compaction.
 
+A [guest harness](#a-guest-harness) compacts its own context. jr2's Compaction does not apply to it.
+
+## A guest harness
+
+A guest harness is a program of a different maker, with an engine of its own, that runs the Turns of an Agent. Claude
+Code is the one guest harness that jr2 runs. The
+[`guestHarness`](../reference/authoring-surface/type-agentdefinition.md) field of the definition names it. Some teams
+want an Agent to work in the loop of a coding tool such as Claude Code. That loop has its own tools, subagents, skills
+and hooks, as on a laptop. A guest harness gives them that loop, and the Machine still controls the run.
+
+The guest harness runs in the Agent's Sandbox, from the Sandbox Image. The Harness starts it there, through the guest
+agent, and drives it over the stream of that program. The guest harness makes its own model requests and runs its own
+tools in the Sandbox. The Harness gives it the Menu and the MCP tools of the Agent, and judges each pick by the rules of
+each Turn: only the first pick of a model answer runs, and no call runs after a pick that ended the Turn. A Turn of a
+guest harness has the same Frame, the same Briefing, the same Steering messages and the same `agent.fault` as each Turn.
+The `thinkingLevel` Dial sets the effort of the guest harness.
+
+The guest harness holds no model key. For each Turn, the Harness gives it a token of that Turn only, and `proxy` in the
+Custodian puts the key in place of it. `proxy` also counts the tokens of the Turn.
+
+A guest harness has a cost in trust. It runs beside [Workspace code](../reference/glossary.md#workspace-code), as the
+same user. While its Turn is open, Workspace code can act as the Agent. It can deliver a pick of the Turn's Allowed
+picks, and it can spend the model key with the Turn's token. Thus give no guest harness to an Agent whose pick must be
+its own, such as a reviewer. `jr2 up` names each Agent with a guest harness, and gives this warning at each converge.
+
+[Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md) gives the Sandbox Image, the field, the model,
+the tools that are off, and the refusals.
+
 ## Rules
 
 - `model` is required in each definition. `jr2 up` refuses a model that is still `open`.
@@ -393,13 +428,17 @@ gets it from [`harness.provider.contextWindow`](../reference/config.md#harness-p
   server on a Menu-only Agent.
 - A Steering message is at most 16 KiB. `steerable: false` refuses a Caller's message, and the Machine can still send
   one.
+- `jr2 up` refuses a guest harness on a Menu-only Agent, and a guest harness whose models are not on one provider, or
+  not on a provider whose API is Anthropic Messages.
 
 [Set an Agent's access and Dials](../guides/set-an-agents-access-and-dials.md) gives the exact text of each refusal.
+[Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md#rules) gives the refusals of a guest harness.
 
 ## Read next
 
 - [Set an Agent's access and Dials](../guides/set-an-agents-access-and-dials.md)
 - [Read a conversation](../guides/read-a-conversation.md)
+- [Run an Agent in Claude Code](../guides/run-an-agent-in-claude-code.md)
 - [Give an Agent MCP tools](../guides/give-an-agent-mcp-tools.md) and
   [Write a tool as an MCP server](../guides/write-a-tool-as-an-mcp-server.md)
 - [The Menu](the-menu.md), [Workspaces](workspaces.md) and [Architecture](architecture.md)
@@ -426,3 +465,5 @@ gets it from [`harness.provider.contextWindow`](../reference/config.md#harness-p
   the MCP tools of an Agent
 - [ADR-0035](../reference/decisions/0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md): a Runaway
 - [ADR-0036](../reference/decisions/0036-a-turn-compacts-its-own-context-mid-flight.md): Compaction
+- [ADR-0086](../reference/decisions/0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md):
+  a guest harness runs in the Sandbox, and the Harness drives it

@@ -4,6 +4,7 @@
 
 import { Before, After, AfterAll, setDefaultTimeout } from "@cucumber/cucumber";
 import { closeInstalledKit, installedKit } from "./dist-kit.ts";
+import { guestHarnessOf, scenarioRefusal } from "../lib/model-guest.ts";
 import { E2EWorld } from "./world.ts";
 
 // Cucumber's 5s default is a unit-test budget. Real steps here wait on real infrastructure — a pod
@@ -30,8 +31,15 @@ Before({ tags: "@kind and @docker" }, async function (this: E2EWorld): Promise<v
 });
 
 // The model tier (@model, ADR-0066) is the kind tier's shape — one shared instance, a namespace
-// per scenario — with a real endpoint profile materialized into it first.
-Before({ tags: "@model" }, async function (this: E2EWorld): Promise<void> {
+// per scenario — with a real endpoint profile materialized into it first. On the guest harness axis
+// (ADR-0086), a scenario that is not tagged for the guest harness fails here, before it converges:
+// its cell would be of jr2's own engine, under the guest harness's key (`lib/model-guest.ts`).
+Before({ tags: "@model" }, async function (this: E2EWorld, { pickle }): Promise<void> {
+  const refused = scenarioRefusal(
+    pickle.tags.map((t) => t.name),
+    guestHarnessOf(process.env),
+  );
+  if (refused !== undefined) throw new Error(refused);
   await this.setupModel();
 });
 

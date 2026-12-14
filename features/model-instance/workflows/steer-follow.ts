@@ -17,7 +17,8 @@
 import { z } from "zod";
 import { assign } from "xstate";
 import { agent, defineEvent, fail, jr2Setup, type HostInjectedInput } from "@jr2/orchestrator";
-import { advisor } from "./_agents.ts";
+import { advisor, ADVISOR_IN_SANDBOX } from "./_agents.ts";
+import { guestAgent, guestWorkspace } from "./_guest.ts";
 import { dialFor, type ThinkingCell } from "./_profile.ts";
 
 const runChecks = defineEvent({
@@ -44,10 +45,10 @@ type Input = z.infer<typeof door> & HostInjectedInput;
 /** `picks`: every pick the Machine took, in order. */
 type Ctx = Input & { picks: string[]; fault?: string };
 
-export const machine = jr2Setup({
+const claim = jr2Setup({
   types: {} as { context: Ctx; input: Input },
   events: [runChecks, publish, hold, checked],
-  actors: { advisor: agent(advisor), fail: fail() },
+  actors: { advisor: agent(guestAgent(advisor, ADVISOR_IN_SANDBOX)), fail: fail() },
 }).createMachine({
   id: "steer-follow",
   input: door,
@@ -110,3 +111,6 @@ export const machine = jr2Setup({
   },
   output: ({ event }) => (event as { output?: { outcome: string } }).output,
 });
+
+// On the guest harness axis, the claim runs in a Sandbox, where a guest harness runs (`_guest.ts`).
+export const machine = guestWorkspace(claim, door);
