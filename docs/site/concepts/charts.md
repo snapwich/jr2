@@ -75,6 +75,43 @@ pick that a transition handles. `{ "$ref" = "event.summary" }` is the same. A Re
 A placeholder in data stays text. When a ticket holds `{{context.notes}}`, the prompt gets those characters, not the
 notes.
 
+## An example
+
+This Chart wrapper is `workflows/notes.ts`. Its Open body lends the Agent `writer`, the guard `below` and the Gate. It
+lets a Chart add its own Agents, with the model of the tab and with no Sandbox:
+
+<<< @/examples/concepts/charts/anthropic/notes.ts#body
+
+The guard `below` gets its values from the Chart, as params:
+
+<<< @/examples/concepts/charts/anthropic/notes.ts#guard
+
+This Chart is `workflows/notes/review.chart.toml`:
+
+::: tabs key:provider
+
+== Anthropic
+
+<<< @/examples/concepts/charts/anthropic/review.chart.toml
+
+== Local
+
+<<< @/examples/concepts/charts/local/review.chart.toml
+
+:::
+
+The Chart starts in `writing`, where the lent Agent `writer` writes the release notes for `{{input.topic}}`. When
+`writer` picks `drafted`, the Chart keeps the text in `draft`, adds 1 to `rounds`, and goes to `reviewing`. There the
+Chart's own Agent `reviewer` reads the draft. On `approved`, the Chart goes to `asking`. On `changes`, the Chart has two
+transitions, and xstate takes the first whose guard is true. While `rounds` is below 3, the Chart keeps the notes of the
+reviewer and goes back to `writing`. That guard ends the loop: without it, the door refuses the Chart. After the third
+round, the Chart goes to `asking`. In `asking`, the Gate waits for a person to send `publish` or `reject`, the two
+events with `audience = "external"`. The Chart then ends in `done`, with the draft and the reason of a rejection as its
+output.
+
+The Chart names no url, no secret and no code. Each `src`, guard and event is a name that the Open body lends or that
+the Chart declares, and the door checks each one before the Chart runs.
+
 ## The door
 
 jr2 checks each Chart before it runs. The door reads the text, and refuses a text that is not TOML with one line that

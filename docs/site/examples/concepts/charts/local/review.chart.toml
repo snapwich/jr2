@@ -1,0 +1,133 @@
+# The lent Agent `writer` writes release notes. The Chart's own Agent `reviewer` reads them, and
+# sends them back with its notes, three times at most. Then a person publishes them or rejects them.
+
+version = 1
+id = "review"
+initial = "writing"
+
+[context]
+draft = ""
+notes = "none yet"
+rounds = 0
+why = ""
+
+[output]
+draft = "{{context.draft}}"
+why = "{{context.why}}"
+
+# An Agent of this Chart. Its model is one that the Open body allows.
+
+[agents.reviewer]
+model = "local/qwen3.6-35b-a3b"
+workspace = "none"
+instructions = "You review release notes. You check that each change is clear to a user."
+
+# The picks of the Agents.
+
+[events.drafted]
+description = "Give the release notes. This ends your work."
+
+[events.drafted.input]
+type = "object"
+required = ["text"]
+
+[events.drafted.input.properties.text]
+type = "string"
+
+[events.approved]
+description = "The release notes are good. This ends your work."
+
+[events.approved.input]
+type = "object"
+
+[events.changes]
+description = "Tell the writer what to change. This ends your work."
+
+[events.changes.input]
+type = "object"
+required = ["notes"]
+
+[events.changes.input.properties.notes]
+type = "string"
+
+# The answers of a person, at the Gate.
+
+[events.publish]
+audience = "external"
+
+[events.publish.input]
+type = "object"
+
+[events.reject]
+audience = "external"
+
+[events.reject.input]
+type = "object"
+required = ["why"]
+
+[events.reject.input.properties.why]
+type = "string"
+
+# The states.
+
+[states.writing.invoke]
+src = "writer"
+
+[states.writing.invoke.input]
+prompt = "Write release notes for {{input.topic}}. The notes of the reviewer: {{context.notes}}. Then pick drafted."
+
+[states.writing.on.drafted]
+target = "reviewing"
+
+[[states.writing.on.drafted.actions]]
+type = "set"
+path = "draft"
+from = "{{event.text}}"
+
+[[states.writing.on.drafted.actions]]
+type = "increment"
+path = "rounds"
+
+[states.reviewing.invoke]
+src = "reviewer"
+
+[states.reviewing.invoke.input]
+prompt = "Review these release notes:\n\n{{context.draft}}\n\nPick approved, or pick changes."
+
+[states.reviewing.on.approved]
+target = "asking"
+
+# Back to the writer while `rounds` is below 3. This guard ends the loop. After that, a person
+# decides.
+
+[[states.reviewing.on.changes]]
+target = "writing"
+
+[states.reviewing.on.changes.guard]
+type = "below"
+params = { count = "{{context.rounds}}", max = 3 }
+
+[[states.reviewing.on.changes.actions]]
+type = "set"
+path = "notes"
+from = "{{event.notes}}"
+
+[[states.reviewing.on.changes]]
+target = "asking"
+
+[states.asking.invoke]
+src = "gate"
+
+[states.asking.on.publish]
+target = "done"
+
+[states.asking.on.reject]
+target = "done"
+
+[[states.asking.on.reject.actions]]
+type = "set"
+path = "why"
+from = "{{event.why}}"
+
+[states.done]
+type = "final"
