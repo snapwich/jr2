@@ -1,0 +1,54 @@
+# Docker Hub's images from Google's public mirror of Docker Hub, `mirror.gcr.io`, for each job that pulls or
+# builds: the @kind shards and @dist (through `kind-cluster`) and `release` in release.yml (ADR-0055).
+#
+# Each of these jobs pulls from Docker Hub with no login: kind's node image (`kindest/node`), and the base image of
+# each build (`node`, `alpine`, `golang`, `python`, `docker`). Docker Hub limits the requests of an address with no
+# login, and hosted runners share addresses: the first run of v0.12.0 failed in all eight @kind shards and in @dist,
+# in the same minute, at the pull of the node image (`auth.docker.io/token: 429 Too Many Requests`), before a test
+# ran. A login would need a token, and release.yml holds none.
+#
+# Two builders read two files:
+#   - The daemon (`docker pull`, which kind uses, and the plain `docker build` of `jr2 up`) reads
+#     `registry-mirrors` in /etc/docker/daemon.json, at its start.
+#   - A docker-container builder of buildx (`scripts/kit-push.sh` makes `jr2-kit`, for @dist and for `release`) does
+#     not read the daemon's file. buildx gives each new builder of that driver the file `buildkitd.default.toml` of
+#     its configuration folder, when the `create` names no file.
+#
+# Each of the two asks the mirror first and Docker Hub when the mirror has no answer, so a mirror that is down or
+# that does not hold an image fails no pull. A digest in a reference is checked as before. A tag on the mirror can be
+# older than the same tag on Docker Hub.
+#
+# Checked on 2026-12-16, on a daemon and on a builder in containers: a pull, a plain build and a build for two
+# platforms made each request to mirror.gcr.io and none to Docker Hub; the mirror held the node image at kind's
+# digest and each base image of the tree.
+name: Docker Hub's mirror
+description: make the runner's Docker daemon and each new buildx builder ask mirror.gcr.io before Docker Hub
+
+runs:
+  using: composite
+  steps:
+    - name: The daemon asks the mirror first
+      shell: bash
+      run: |
+        conf=/etc/docker/daemon.json
+        if sudo test -s "$conf"; then sudo cat "$conf"; else echo '{}'; fi > "$RUNNER_TEMP/daemon.json"
+        jq '."registry-mirrors" = ["https://mirror.gcr.io"]' "$RUNNER_TEMP/daemon.json" > "$RUNNER_TEMP/daemon.json.new"
+        sudo install -D -m 0644 "$RUNNER_TEMP/daemon.json.new" "$conf"
+        sudo systemctl restart docker
+        mirrors="$(docker info --format '{{.RegistryConfig.Mirrors}}')"
+        echo "registry mirrors of the daemon: $mirrors"
+        case "$mirrors" in
+          *mirror.gcr.io*) ;;
+          *)
+            echo "::error::the Docker daemon did not take the mirror of Docker Hub from $conf, so each pull of this job would go to Docker Hub with no login"
+            exit 1
+            ;;
+        esac
+
+    - name: Each new buildx builder asks the mirror first
+      shell: bash
+      run: |
+        dir="${BUILDX_CONFIG:-${DOCKER_CONFIG:-$HOME/.docker}/buildx}"
+        mkdir -p "$dir"
+        printf '[registry."docker.io"]\n  mirrors = ["mirror.gcr.io"]\n' > "$dir/buildkitd.default.toml"
+        cat "$dir/buildkitd.default.toml"

@@ -18,7 +18,9 @@
 # The tiers are jobs, not steps of one job, because one runner ran them one after another: v0.5.0's
 # job spent 37 minutes in @kind alone (two workers, the most a 4-vCPU runner held then) and failed
 # after it, at a refusal of the publish that takes a second. Each job builds the images it deploys
-# on its own runner; that costs runner minutes, not time.
+# on its own runner; that costs runner minutes, not time. Each job that pulls or builds asks Google's
+# mirror of Docker Hub first (.github/actions/docker-hub-mirror): Docker Hub limits an address with
+# no login, and runners share addresses.
 #
 # No token anywhere. GHCR takes the job's own GITHUB_TOKEN; npm takes the job's OIDC identity
 # (trusted publishing, `id-token: write`), which is also the accidental-publish guard — no dev box
@@ -261,6 +263,10 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
+
+      # Before the first pull (the action says why): the binfmt image of QEMU's setup and the base image of each
+      # build come from Docker Hub.
+      - uses: ./.github/actions/docker-hub-mirror
 
       # Multi-arch (ADR-0044): a self-host mirrors whatever the home holds, so the home holds both.
       - name: Setup QEMU

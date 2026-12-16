@@ -81,6 +81,10 @@ runs:
         sudo docker image prune --all --force >/dev/null
         df -h /
 
+    # Before the first pull: the node image of kind and the base image of each build come from Docker Hub, which
+    # refused each of them to a runner with no login (the action says when).
+    - uses: ./.github/actions/docker-hub-mirror
+
     - name: Create the cluster
       shell: bash
       env:

@@ -49,6 +49,13 @@ version, images, gate, trigger.
   the same tree to GitHub Pages
   ([ADR-0072](0072-the-docs-ship-inside-the-kit-and-an-instances-agents-md-indexes-them.md)). It does not wait for the
   npm approval, so the site can be ahead of the live packages until the maintainer approves them.
+- **Each job that pulls or builds asks a mirror of Docker Hub first.** The `kind`, `dist` and `release` jobs pull from
+  Docker Hub with no login: kind's node image and the base image of each build. Docker Hub limits the requests of an
+  address with no login, and hosted runners share addresses: the first run of v0.12.0 failed in each `@kind` shard and
+  in `@dist` at the pull of the node image, before a test ran. The jobs set Google's public mirror, `mirror.gcr.io`, in
+  the runner's Docker daemon and in buildx's default configuration (`.github/actions/docker-hub-mirror`). Each asks the
+  mirror first and Docker Hub when the mirror has no answer, so the mirror adds no failure. A login was rejected: it
+  needs a token, and the workflow holds none.
 - **The heavy tiers run each Sandbox on Kata, and a runner with no KVM fails the job.** The `kind` and `dist` jobs make
   their clusters from jr2's kind config files, which give a node the host's `/dev/shm` and the cgroupfs driver
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Their first step
