@@ -171,7 +171,7 @@ the container runtime of the node one time. Type `y`:
 ```text
 jr2 cluster init — context kind-jr2
 …
-install Kata Containers 4.3.1-8c3dd279db98 with jr2's handler on each node with KVM in the list above, and restart containerd there? (context kind-jr2) [y/N] y
+install Kata Containers 4.3.1-87ada508a648 with jr2's handler on each node with KVM in the list above, and restart containerd there? (context kind-jr2) [y/N] y
 …
 cluster init: the VM case — jr2's Kata, with the RuntimeClass kata-jr2, on jr2-control-plane. jr2 up finds it at the next converge; jr2 cluster remove removes it
 ```

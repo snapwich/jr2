@@ -217,7 +217,7 @@ jr2 run fix --input '{"prompt":"In docs/site/tutorial/greet, one test fails. Fix
 ```text
 …
 → context kind-jr2 / namespace my-instance
-run acf5b873-fb73-4633-bff3-949b534c4ed3 (fix) — attached
+run 2c25b775-2be2-497c-a728-7feeacdd9595 (fix) — attached
   → active "placing"
   → active "provisioning"
   → active "attaching"
@@ -240,17 +240,17 @@ jr2 status <run id>
 [`jr2 status`](../reference/cli.md#status) prints the status of the run as one line of JSON. Its `gates` list holds the
 Gate of `review`. Its `gate` is `body.review`. Give that value to `--gate`. The `meta` of the Gate gives the coder's
 `summary`, the `branch` and the `worktree`. After the JSON, `jr2 status` prints who started the run, then one line for
-each Worktree that the run cut, and the last line gives the [Usage](../reference/glossary.md#usage) of the run:
-
-<!-- output: not run -->
+each Worktree that the run cut, then one line for each Sandbox of the run, and the last line gives the
+[Usage](../reference/glossary.md#usage) of the run:
 
 ```text
 …
 → context kind-jr2 / namespace my-instance
-{…,"gates":[{"gate":"body.review",…,"meta":{"summary":"Fixed the failing \"trims the name\" test in docs/site/tutorial/greet: greet() now trims the found name, so `greet([\" ada \"])` outputs \"hello, ada\" instead of leaking whitespace. All 6 tests in `node --test` pass; change is one line in src/greet.js only, committed on branch jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637.","branch":"jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637","worktree":"/work/target/fix"}}]}
+{…,"gates":[{"gate":"body.review",…,"meta":{"summary":"Fixed the failing \"trims the name\" test in docs/site/tutorial/greet: greet() now trims the positional name (`?.trim()`), so `greet([\" ada \"])` greets `ada` instead of keeping the whitespace. All 6 tests pass with `node --test` in docs/site/tutorial/greet, and the one-line fix is committed on branch jr2/fix-59239fe9-dbae-4b5d-a729-b02f45477db9.","branch":"jr2/fix-59239fe9-dbae-4b5d-a729-b02f45477db9","worktree":"/work/target/fix"}}]}
 started by: token/instance on behalf of kubernetes-admin
-worktree: /work/target/fix (target), branch jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637
-usage: 51377 in, 4102 out, 0 cache read, 0 cache write, $0.0000
+worktree: /work/target/fix (target), branch jr2/fix-59239fe9-dbae-4b5d-a729-b02f45477db9
+workspace ws-2c25b775-x-34-809978fa007f: peak 2Mi of 2Gi (sandbox container), 0 Egress list refusals, 0 DNS refusals, 0 dial guard refusals of proxy, not final
+usage: 33149 in, 779 out, 0 cache read, 0 cache write, $0.0000
 ```
 
 The `summary` is in the words of the model, so your summary is different.
@@ -266,20 +266,18 @@ jr2 send <run id> --gate body.review --event approve
 ```text
 …
 → context kind-jr2 / namespace my-instance
-delivered approve to gate "body.review" on acf5b873-fb73-4633-bff3-949b534c4ed3
+delivered approve to gate "body.review" on 2c25b775-2be2-497c-a728-7feeacdd9595
 ```
 
 The run goes to `pushing`, and the push Effect pushes the branch. Then the run ends, and jr2 removes the
 [Sandbox](../reference/glossary.md#sandbox). In the first terminal, `jr2 run` prints its last line, then the final
 status as one line of JSON:
 
-<!-- output: not run -->
-
 ```text
 …
   → active "teardown"
   → done "done"
-{"runId":"acf5b873-fb73-4633-bff3-949b534c4ed3","workflow":"fix",…,"output":{"outcome":"pushed","branch":"jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637","commit":"64c05d76e34c74a2db94361d6e518dd66e85170f"},"worktrees":[{"slot":"target","path":"/work/target/fix","branch":"jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637"}]}
+{"runId":"2c25b775-2be2-497c-a728-7feeacdd9595","workflow":"fix",…,"output":{"outcome":"pushed","branch":"jr2/fix-59239fe9-dbae-4b5d-a729-b02f45477db9","commit":"6121ab7af30145fadcc83a393c871d5ff9d92d31"},"worktrees":[{"slot":"target","path":"/work/target/fix","branch":"jr2/fix-59239fe9-dbae-4b5d-a729-b02f45477db9"}],…}
 ```
 
 In that JSON, `context.output` and `output` are the output of `fix`. In this result, it is

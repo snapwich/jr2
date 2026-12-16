@@ -151,7 +151,7 @@ jr2 run task --input '{"prompt":"In docs/site/tutorial/greet, one test fails. Fi
 ```text
 …
 → context kind-jr2 / namespace my-instance
-run f7556455-04ab-41c6-a3fd-eef49baac303 (task) — attached
+run 5510700b-d8a3-41f5-b3ac-b6efc27ff954 (task) — attached
   → active "placing"
   → active "provisioning"
   → active "attaching"
@@ -174,16 +174,17 @@ jr2 status <run id>
 
 The status is one line of JSON. While the coder works, `gates` is `[]`. When the run waits at `review`, `gates` holds
 the Gate. Its `gate` is `body.review`, and the line ends with its `meta`. After the JSON, `jr2 status` prints who
-started the run, then one line for each Worktree that the run cut, and the last line gives the
-[Usage](../reference/glossary.md#usage) of the run: the tokens of the coder's model and their cost:
-
-<!-- output: not run -->
+started the run, then one line for each Worktree that the run cut, then one line for each Sandbox of the run. That line
+gives the peak memory of the Sandbox and the refusals of its `proxy`, and it says `not final` while the Sandbox lives.
+The last line gives the [Usage](../reference/glossary.md#usage) of the run: the tokens of the coder's model and their
+cost:
 
 ```text
-…"gate":"body.review",…,"meta":{"summary":"Fixed the failing \"trims the name\" test in docs/site/tutorial/greet: greet() used the name argument as-is, so padded input like \" ada \" produced 'hello,  ada '. The name is now trimmed (falling back to \"world\" when nothing usable remains). node --test in docs/site/tutorial/greet passes 6/6; change committed on the branch, no files outside the folder touched.","branch":"jr2/task-02b15d46-7663-4ed7-a9b9-79d83ae9e058","worktree":"/work/target/task"}}]}
+…"gate":"body.review",…,"meta":{"summary":"Fixed the \"trims the name\" test in docs/site/tutorial/greet: the positional name is now trimmed (`?.trim()` with the `|| \"world\"` default, so a whitespace-only name still greets the world). All 6 tests pass under `node --test` in docs/site/tutorial/greet; the one-line change to src/greet.js is committed on branch jr2/task-62631bd5-b0de-4a78-864e-19b6d7428295, and no files outside that folder were touched.","branch":"jr2/task-62631bd5-b0de-4a78-864e-19b6d7428295","worktree":"/work/target/task"}}]}
 started by: token/instance on behalf of kubernetes-admin
-worktree: /work/target/task (target), branch jr2/task-02b15d46-7663-4ed7-a9b9-79d83ae9e058
-usage: 48210 in, 3954 out, 0 cache read, 0 cache write, $0.0000
+worktree: /work/target/task (target), branch jr2/task-62631bd5-b0de-4a78-864e-19b6d7428295
+workspace ws-5510700b-x-0-c121451ea475: peak 2Mi of 2Gi (sandbox container), 0 Egress list refusals, 0 DNS refusals, 0 dial guard refusals of proxy, not final
+usage: 40998 in, 766 out, 0 cache read, 0 cache write, $0.0000
 ```
 
 Run the command again until `gates` holds the Gate.
@@ -193,7 +194,7 @@ Run the command again until `gates` holds the Gate.
 - `worktree` is the folder in the Sandbox that holds the branch. It is
   [the Worktree](../reference/glossary.md#worktree).
 
-Copy `branch` and `worktree` from your output. The part after `jr2/task-`, here `02b15d46-7663-4ed7-a9b9-79d83ae9e058`,
+Copy `branch` and `worktree` from your output. The part after `jr2/task-`, here `62631bd5-b0de-4a78-864e-19b6d7428295`,
 is the [Instance ID](../reference/glossary.md#instance-id) of the run. `jr2 status` prints it as `instanceId`. It is not
 the run id. Do not make the branch name from the run id. With the Instance token, the drawer of the
 [Console](../reference/glossary.md#console) shows the same `meta`.
@@ -213,11 +214,11 @@ jr2 workspace ls <run id>
 …
 → context kind-jr2 / namespace my-instance
 WORKSPACE     NAME                          PHASE  AGE  RUN
-f7556455/x:0  ws-f7556455-x-0-c4f1f9c578bc  Ready  70s  held
+5510700b/x:0  ws-5510700b-x-0-c121451ea475  Ready  48s  held
 ```
 
-`f7556455/x:0` is the handle of the Workspace: the first 8 characters of the run id, then the path of the Workspace in
-the run. `ws-f7556455-x-0-c4f1f9c578bc` is the name of the Workspace object. The Sandbox pod has the same name, and the
+`5510700b/x:0` is the handle of the Workspace: the first 8 characters of the run id, then the path of the Workspace in
+the run. `ws-5510700b-x-0-c121451ea475` is the name of the Workspace object. The Sandbox pod has the same name, and the
 name is a handle too. Your values are different. The commands below write the handle as `<workspace>`. `held` tells that
 the run holds the Sandbox.
 
@@ -238,12 +239,12 @@ node --test
 ```
 
 ```text
-✔ greets the world by default (2.751408ms)
-✔ greets a name (0.207349ms)
-✔ shouts (0.392859ms)
-✔ trims the name (0.11448ms)
-✔ prints help (2.780183ms)
-✔ refuses an unknown flag (0.308701ms)
+✔ greets the world by default (1.459066ms)
+✔ greets a name (0.192554ms)
+✔ shouts (0.182614ms)
+✔ trims the name (0.245511ms)
+✔ prints help (1.509954ms)
+✔ refuses an unknown flag (0.181344ms)
 ℹ tests 6
 ℹ suites 0
 ℹ pass 6
@@ -251,7 +252,7 @@ node --test
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 332.931221
+ℹ duration_ms 154.551834
 ```
 
 Your times are different. Read the commits of the coder. The branch starts at the release tag, so the commits after the
@@ -262,7 +263,7 @@ git --no-pager log --oneline v<version>..HEAD
 ```
 
 ```text
-0d4d1ad (HEAD -> jr2/task-02b15d46-7663-4ed7-a9b9-79d83ae9e058) greet: trim the name so padded input greets cleanly
+3b02795 (HEAD -> jr2/task-62631bd5-b0de-4a78-864e-19b6d7428295) greet: trim the name, as the tutorial test expects
 ```
 
 Each line is one commit. The commit ids and the messages come from the model. The default author of each commit is
@@ -285,7 +286,7 @@ jr2 send <run id> --gate body.review --event request_changes --input '{"notes":"
 ```text
 …
 → context kind-jr2 / namespace my-instance
-delivered request_changes to gate "body.review" on f7556455-04ab-41c6-a3fd-eef49baac303
+delivered request_changes to gate "body.review" on 5510700b-d8a3-41f5-b3ac-b6efc27ff954
 ```
 
 The coder continues the same conversation, with your notes as its next prompt. The Sandbox and the branch stay. Run
@@ -308,18 +309,16 @@ jr2 send <run id> --gate body.review --event approve
 ```text
 …
 → context kind-jr2 / namespace my-instance
-delivered approve to gate "body.review" on f7556455-04ab-41c6-a3fd-eef49baac303
+delivered approve to gate "body.review" on 5510700b-d8a3-41f5-b3ac-b6efc27ff954
 ```
 
 In the first terminal, `jr2 run` prints the end of the run, then the final status as one line of JSON, and stops:
-
-<!-- output: not run -->
 
 ```text
 …
   → active "teardown"
   → done "done"
-{"runId":"f7556455-04ab-41c6-a3fd-eef49baac303","workflow":"task",…,"output":{"branch":"jr2/task-02b15d46-7663-4ed7-a9b9-79d83ae9e058"},"worktrees":[{"slot":"target","path":"/work/target/task","branch":"jr2/task-02b15d46-7663-4ed7-a9b9-79d83ae9e058"}]}
+{"runId":"5510700b-d8a3-41f5-b3ac-b6efc27ff954","workflow":"task",…,"output":{"branch":"jr2/task-62631bd5-b0de-4a78-864e-19b6d7428295"},"worktrees":[{"slot":"target","path":"/work/target/task","branch":"jr2/task-62631bd5-b0de-4a78-864e-19b6d7428295"}],…}
 ```
 
 ## Make sure that the Sandbox is gone

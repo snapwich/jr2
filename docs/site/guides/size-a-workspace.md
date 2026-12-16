@@ -189,30 +189,29 @@ exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
 
 Run [`jr2 status`](../reference/cli.md#status) with the run id. It also reads a run that ended. On stderr, it prints one
 line for each [Incident](../reference/glossary.md#incident) of the run, such as a memory kill, one line for each Sandbox
-of the run, and then the [Usage](../reference/glossary.md#usage) of the run. `<sandbox>` is the name of the Sandbox, as
-in the `NAME` column of [`jr2 workspace ls`](../reference/cli.md#workspace-ls). `<agent>` is the first Agent whose
-`bash` call got the text of the kill. When no call got it (for example, the guest agent stopped a process while the run
-waited at a Gate), the line has no `(<agent>)`:
+of the run, and then the [Usage](../reference/glossary.md#usage) of the run. Each line names the Sandbox as the `NAME`
+column of [`jr2 workspace ls`](../reference/cli.md#workspace-ls) does. The `incident:` line then gives, in `( )`, the
+first Agent whose `bash` call got the text of the kill: here, `coder`. When no call got it (for example, the guest agent
+stopped a process while the run waited at a Gate), the line has no `(<agent>)`. In this run, the coder ran a program of
+Node.js that took memory until the guest agent stopped it:
 
 ```sh
 jr2 status <run id>
 ```
 
-<!-- output: not run -->
-
 ```text
 …
-incident: memory-kill in <sandbox> (<agent>): peak 1.9Gi of 2Gi; top node:MainThread 1.2Gi, esbuild 300Mi, bash:build.sh 4Mi
-workspace <sandbox>: peak 1.9Gi of 2Gi (sandbox container), 0 Egress list refusals, 0 DNS refusals, 0 dial guard refusals of proxy
-usage: <in> in, <out> out, <cache read> cache read, <cache write> cache write, $<cost>
+incident: memory-kill in ws-f8ce64a5-x-55-75e31fccd9f3 (coder): peak 1.8Gi of 2Gi; top node:MainThread 1.8Gi, bash 0Mi, bash 0Mi, timeout 0Mi
+workspace ws-f8ce64a5-x-55-75e31fccd9f3: peak 1.8Gi of 2Gi (sandbox container), 0 Egress list refusals, 0 DNS refusals, 0 dial guard refusals of proxy
+usage: 11406 in, 960 out, 0 cache read, 0 cache write, $0.0000
 ```
 
 After a stop by the guest agent, the `incident:` line names the processes that held the most memory, largest first, at
 most 5. Use these names to find the program that used the memory. For example, reduce its workers, or state a larger
 Size. A name is the file name of the program. When the process gives itself a different name, that name comes after a
 `:`. For example, `node:MainThread` is the main thread of Node.js, and `bash:build.sh` is the script `build.sh` that
-`bash` runs. A program sets these names itself, so a name is what the program calls itself. `jr2 status` cuts a long
-name, and writes `�` in place of each control character.
+`bash` runs. A process that holds less than 0.5 MiB shows as `0Mi`. A program sets these names itself, so a name is what
+the program calls itself. `jr2 status` cuts a long name, and writes `�` in place of each control character.
 
 A stop by the kernel names no process: the kernel does not say which process it stopped. Its line is
 `incident: kernel-kill`, with the number of processes, or with the end of the `sandbox` container.

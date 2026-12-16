@@ -24,7 +24,7 @@ jr2 send <run id> --event CANCEL
 
 ```text
 → context <context> / namespace <namespace>
-sent CANCEL to 8280a27f-fb24-4399-86b4-05a7ae779e86
+sent CANCEL to dd2ed6b9-1f62-4a50-ab81-ee9bb595c1bf
 ```
 
 `jr2` prints the full run id, also when you give a prefix. Your run id is different. Then these things occur:
@@ -87,15 +87,14 @@ Your handle and your Sandbox name are different. `jr2 workspace rm` refuses the 
 jr2 status <run id>
 ```
 
-<!-- output: not run -->
-
 ```text
 → context <context> / namespace <namespace>
-{"runId":"8280a27f-fb24-4399-86b4-05a7ae779e86","workflow":"task","instanceId":"88d5f67e-d6c7-4a44-bd1d-7e0e5973aaa3","startedAt":"2026-11-06T19:23:56.027Z","status":"cancelled","value":"running",…}
+{"runId":"dd2ed6b9-1f62-4a50-ab81-ee9bb595c1bf","workflow":"task","instanceId":"27068a14-7140-4d02-9035-5a98942d59ad","startedAt":"2026-12-16T18:11:36.182Z",…,"status":"cancelled","value":"running",…}
 started by: token/instance on behalf of kubernetes-admin
 cancelled by: token/instance on behalf of kubernetes-admin
-worktree: /work/target/task (target), branch jr2/task-88d5f67e-d6c7-4a44-bd1d-7e0e5973aaa3
-usage: 12604 in, 917 out, 0 cache read, 0 cache write, $0.0000
+worktree: /work/target/task (target), branch jr2/task-27068a14-7140-4d02-9035-5a98942d59ad
+workspace ws-dd2ed6b9-x-3-94646d981d82: peak 2Mi of 2Gi (sandbox container), 0 Egress list refusals, 0 DNS refusals, 0 dial guard refusals of proxy
+usage: 47966 in, 918 out, 0 cache read, 0 cache write, $0.0000
 ```
 
 `jr2 status` prints the status of the run as one line of JSON. Its `status` is `cancelled`, and its `value` is the state

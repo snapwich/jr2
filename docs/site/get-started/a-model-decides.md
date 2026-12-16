@@ -168,7 +168,8 @@ there:
 ```text
 …
 → context kind-jr2 / namespace my-instance
-run f40a189e-b554-4310-b6e5-3b92c74e414e (triage) — attached
+run b3e134e7-1f6c-4aaa-af04-e28beaa2921b (triage) — attached
+  → active "triaging"
   → active "triaging"
   → active "clarify"
 ```
@@ -185,15 +186,13 @@ request that says what to change and how to tell that it is done is clear, and t
 example, this run started with the request
 `Add a --version flag to the CLI. It prints the installed version and exits.`:
 
-<!-- output: not run -->
-
 ```text
 …
 → context kind-jr2 / namespace my-instance
-run 4eafe1a5-b45d-4613-8ae3-4c85b26eeb0c (triage) — attached
+run 693127be-eb8f-44e0-9d3d-7523403bd630 (triage) — attached
   → active "triaging"
   → done "accepted"
-{"runId":"4eafe1a5-b45d-4613-8ae3-4c85b26eeb0c","workflow":"triage","instanceId":"d4daa575-f8ac-4ba9-af2e-406084adbd89","startedAt":"2026-11-06T19:24:22.161Z","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"status":"done","value":"accepted","context":{"request":"Add a --version flag to the CLI. It prints the installed version and exits.","exchange":[],"summary":"Add a --version flag to the CLI that prints the installed version and exits."},"children":[],"waiting":[],"held":[],"assembly":"9ff0a4d3c5da","output":{"outcome":"accepted","summary":"Add a --version flag to the CLI that prints the installed version and exits."}}
+{"runId":"693127be-eb8f-44e0-9d3d-7523403bd630","workflow":"triage","instanceId":"44bcc4db-7bfb-4b1c-ae11-eeac8d9a7177","startedAt":"2026-12-16T06:54:59.486Z","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"status":"done","value":"accepted","context":{"request":"Add a --version flag to the CLI. It prints the installed version and exits.","exchange":[],"summary":"Add a --version flag to the CLI that prints the installed version and exits, verified by running the command with --version and seeing the version output with no other action."},"children":[],"waiting":[],"held":[],"assembly":"539459702301","output":{"outcome":"accepted","summary":"Add a --version flag to the CLI that prints the installed version and exits, verified by running the command with --version and seeing the version output with no other action."},"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0,"complete":false,"by":[]}}
 ```
 
 Your run id and your [Instance ID](../reference/glossary.md#instance-id) are different, and so is the `summary`, the
@@ -209,22 +208,22 @@ The Gate holds the question of the Agent in its `meta`. In the send terminal, ru
 jr2 status <run id>
 ```
 
-`<run id>` is the run id that `jr2 run` printed. You can give its first 4 characters or more, such as `f40a189e`.
+`<run id>` is the run id that `jr2 run` printed. You can give its first 4 characters or more, such as `b3e134e7`.
 [`jr2 status`](../reference/cli.md#status) prints the status of the run as one line of JSON. The Gate is in `gates`, at
 the end:
-
-<!-- output: not run -->
 
 ```text
 …
 → context kind-jr2 / namespace my-instance
-{"runId":"f40a189e-b554-4310-b6e5-3b92c74e414e","workflow":"triage","instanceId":"6a6fb1c4-d6d8-4867-a51b-693c0772cc7b","startedAt":"2026-11-06T19:23:30.814Z","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"status":"active","value":"clarify","context":{"request":"People keep asking what version they are running.","exchange":[{"question":"Where should the version number be displayed to users (e.g., a specific command like `--version`, an 'About' screen, or a startup log message)?"}]},"children":[],"waiting":[],"held":[],"assembly":"9ff0a4d3c5da","usage":{"input":3180,"output":412,"cacheRead":0,"cacheWrite":0,"cost":0,"complete":true,"by":[{"agent":"triager","model":"local/qwen3.6-35b-a3b","input":3180,"output":412,"cacheRead":0,"cacheWrite":0,"cost":0,"submissions":1}]},"gates":[{"gate":"clarify","path":["clarify"],"accepts":[{"name":"answer","description":"Answer the triager's question. It triages the request again with the answer in hand.","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"info":{"type":"string","description":"The answer, in prose."}},"required":["info"],"additionalProperties":false}}],"acceptsNow":["answer"],"meta":{"question":"Where should the version number be displayed to users (e.g., a specific command like `--version`, an 'About' screen, or a startup log message)?"}}]}
+{"runId":"b3e134e7-1f6c-4aaa-af04-e28beaa2921b","workflow":"triage","instanceId":"98e68dbb-5a08-4798-9176-ebaf6b433682","startedAt":"2026-12-16T06:54:44.976Z","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"status":"active","value":"clarify","context":{"request":"People keep asking what version they are running.","exchange":[{"question":"Where should the running version be shown — e.g. a CLI `--version` flag, the app's About/help screen, or a status bar/footer — and what should count as done (e.g. \"`some-command --version` prints the version and it's visible on the About screen\")?"}]},"children":[],"waiting":[],"held":[],"assembly":"539459702301","usage":{"input":796,"output":120,"cacheRead":0,"cacheWrite":0,"cost":0,"complete":true,"by":[{"agent":"triager","model":"local/qwen4-35b-a3b","input":796,"output":120,"cacheRead":0,"cacheWrite":0,"cost":0,"submissions":1}]},"gates":[{"gate":"clarify","path":["clarify"],"accepts":[{"name":"answer","description":"Answer the triager's question. It triages the request again with the answer in hand.","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"info":{"type":"string","description":"The answer, in prose."}},"required":["info"],"additionalProperties":false}}],"acceptsNow":["answer"],"meta":{"question":"Where should the running version be shown — e.g. a CLI `--version` flag, the app's About/help screen, or a status bar/footer — and what should count as done (e.g. \"`some-command --version` prints the version and it's visible on the About screen\")?"}}]}
 started by: token/instance on behalf of kubernetes-admin
-usage: 3180 in, 412 out, 0 cache read, 0 cache write, $0.0000
+usage: 796 in, 120 out, 0 cache read, 0 cache write, $0.0000
 ```
 
 The `question` is in the words of the model, so your question is different. Your instance id is different too. The Gate
-`clarify` takes `answer`, with an `info` string.
+`clarify` takes `answer`, with an `info` string. The last line gives the [Usage](../reference/glossary.md#usage) of the
+run to this point: the tokens of its model calls and their cost. `usage` in the JSON holds the same numbers and names
+the model. This run used `local/qwen4-35b-a3b`, and yours names your model.
 
 ## Answer from the CLI
 
@@ -239,26 +238,26 @@ jr2 send <run id> --gate clarify --event answer --input '{"info":"Add a --versio
 ```text
 …
 → context kind-jr2 / namespace my-instance
-delivered answer to gate "clarify" on f40a189e-b554-4310-b6e5-3b92c74e414e
+delivered answer to gate "clarify" on b3e134e7-1f6c-4aaa-af04-e28beaa2921b
 ```
 
 The run goes back to `triaging`, and the Agent reads your answer. Look at the first terminal. When the Agent picks
 `accept`, the run ends, and `jr2 run` prints the last status:
-
-<!-- output: not run -->
 
 ```text
 …
   → active "triaging"
   → active "triaging"
   → done "accepted"
-{"runId":"f40a189e-b554-4310-b6e5-3b92c74e414e","workflow":"triage","instanceId":"6a6fb1c4-d6d8-4867-a51b-693c0772cc7b","startedAt":"2026-11-06T19:23:30.814Z","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"status":"done","value":"accepted","context":{"request":"People keep asking what version they are running.","exchange":[{"question":"Where should the version number be displayed to users (e.g., a specific command like `--version`, an 'About' screen, or a startup log message)?","info":"Add a --version flag to the CLI. It prints the installed version and exits."}],"summary":"Add a --version flag to the CLI that prints the installed version and exits."},"children":[],"waiting":[],"held":[],"answers":[{"gate":"clarify","type":"answer","at":"2026-11-06T19:24:02.957Z","answeredBy":{"via":"token","name":"instance","onBehalfOf":"kubernetes-admin"}}],"assembly":"9ff0a4d3c5da","output":{"outcome":"accepted","summary":"Add a --version flag to the CLI that prints the installed version and exits."}}
+{"runId":"b3e134e7-1f6c-4aaa-af04-e28beaa2921b","workflow":"triage","instanceId":"98e68dbb-5a08-4798-9176-ebaf6b433682","startedAt":"2026-12-16T06:54:44.976Z","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"status":"done","value":"accepted","context":{"request":"People keep asking what version they are running.","exchange":[{"question":"Where should the running version be shown — e.g. a CLI `--version` flag, the app's About/help screen, or a status bar/footer — and what should count as done (e.g. \"`some-command --version` prints the version and it's visible on the About screen\")?","info":"Add a --version flag to the CLI. It prints the installed version and exits."}],"summary":"Add a --version flag to the CLI that prints the installed version and exits, verified by running the CLI with --version and seeing the version output."},"children":[],"waiting":[],"held":[],"answers":[{"gate":"clarify","type":"answer","at":"2026-12-16T06:54:54.980Z","answeredBy":{"via":"token","name":"instance","onBehalfOf":"kubernetes-admin"}}],"assembly":"539459702301","output":{"outcome":"accepted","summary":"Add a --version flag to the CLI that prints the installed version and exits, verified by running the CLI with --version and seeing the version output."},"usage":{"input":796,"output":120,"cacheRead":0,"cacheWrite":0,"cost":0,"complete":false,"by":[{"agent":"triager","model":"local/qwen4-35b-a3b","input":796,"output":120,"cacheRead":0,"cacheWrite":0,"cost":0,"submissions":1}]}}
 ```
 
-`summary` is the request as the model wrote it again, in one sentence. Your summary is different. The `output` of the
-run holds the decision. The job of a triage is the decision, so a `reject` is a correct answer too: the run ends `done`,
-with `"outcome":"rejected"` and the reason in its output. If the Agent asks a second question, the run goes to `clarify`
-again. Read the question, and answer it in the same way.
+`summary` is the request as the model wrote it again, in one sentence. Your summary is different. `jr2 run` does not
+wait until jr2 has read the Usage of the last Turn, so `usage` in this line can show `"complete":false`.
+`jr2 status <run id>` gives the complete Usage a short time later. The `output` of the run holds the decision. The job
+of a triage is the decision, so a `reject` is a correct answer too: the run ends `done`, with `"outcome":"rejected"` and
+the reason in its output. If the Agent asks a second question, the run goes to `clarify` again. Read the question, and
+answer it in the same way.
 
 ## Start the second run
 

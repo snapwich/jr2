@@ -130,15 +130,14 @@ record of the cut, so these lines do not change when an Agent changes the branch
 
 For a run with Incidents or figures, `jr2 status` also prints these lines on stderr, after the lines of the cuts:
 
-<!-- output: not run -->
-
 ```text
-incident: memory-kill in <sandbox> (<agent>): peak 1.9Gi of 2Gi; top node:MainThread 1.2Gi, esbuild 300Mi
+incident: memory-kill in ws-f9350930-x-6-58b9e88098ff (coder): peak 1.8Gi of 2Gi; top node:MainThread 1.8Gi, bash 0Mi, bash 0Mi, bash 0Mi, timeout 0Mi
 incident: orchestrator-restart
-workspace <sandbox>: peak 1.9Gi of 2Gi (sandbox container), 3 Egress list refusals, 1 DNS refusal, 0 dial guard refusals of proxy
+workspace ws-f9350930-x-6-58b9e88098ff: peak 1.8Gi of 2Gi (sandbox container), 3 Egress list refusals, 1 DNS refusal, 0 dial guard refusals of proxy
 ```
 
-`<sandbox>` is the name of a Sandbox of the run, and `<agent>` is the name of an Agent:
+Here, `ws-f9350930-x-6-58b9e88098ff` is the name of the Sandbox of the run, and `coder` is the name of its Agent. In the
+table, `<sandbox>` and `<agent>` are those names:
 
 | Line                                                            | What it tells                                                                                                                                                                                                                                                                                                                                    |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -160,33 +159,31 @@ and the [Repos](../reference/glossary.md#repo) of the Instance.
 For a run whose Agents ran a model, `jr2 status` also prints its [Usage](../reference/glossary.md#usage) on stderr, as
 the last lines. A run with two Agents prints a line for the run, then one line for each Agent on each model:
 
-<!-- output: not run -->
-
 ```text
-usage: 18342 in, 2210 out, 0 cache read, 0 cache write, $0.0000
-usage: writer on local/qwen3.6-35b-a3b: 10514 in, 1460 out, 0 cache read, 0 cache write, $0.0000, 3 Submissions
-usage: reviewer on local/qwen3.6-35b-a3b: 7828 in, 750 out, 0 cache read, 0 cache write, $0.0000, 2 Submissions
+usage: 10498 in, 5230 out, 0 cache read, 0 cache write, $0.0000
+usage: writer on local/qwen4-35b-a3b: 7889 in, 2076 out, 0 cache read, 0 cache write, $0.0000, 4 Submissions
+usage: reviewer on local/qwen4-35b-a3b: 2609 in, 3154 out, 0 cache read, 0 cache write, $0.0000, 4 Submissions
 ```
 
-The first line counts the input tokens, the output tokens, the tokens that the provider read from its cache and wrote to
-it, and the cost in US dollars, with 4 decimals. A cost above 0 that rounds to 0 is `<$0.0001`. A run with one Agent on
-one model prints only the first line. The model's provider reports the tokens. The cost is at the rates of the model:
+This output is from an endpoint that serves Qwen4-35B-A3B, so it shows `local/qwen4-35b-a3b`. The first line counts the
+input tokens, the output tokens, the tokens that the provider read from its cache and wrote to it, and the cost in US
+dollars, with 4 decimals. A cost above 0 that rounds to 0 is `<$0.0001`. A run with one Agent on one model prints only
+the first line. The model's provider reports the tokens. The cost is at the rates of the model:
 [Use a local model](use-a-local-model.md#give-the-model-its-rates) tells how to give rates to a model of your own
 endpoint. A model with no rates costs `$0.0000`, and its tokens are still counted.
 
 jr2 counts the Usage of each Submission when the Submission ends, once, also after a restart of the Orchestrator. When
 jr2 does not know the Usage of a Submission, the cost is a lower bound, and the first line says `at least`:
 
-<!-- output: not run -->
-
 ```text
-usage: 52310 in, 4120 out, 0 cache read, 0 cache write, at least $0.0729 (1 Submission not known)
+usage: 31687 in, 460 out, 0 cache read, 0 cache write, at least $0.0067 (1 Submission not known)
 ```
 
-A Submission is not known when its Usage was lost: the Harness restarted under it, its Sandbox was lost, or jr2 could
-not read how it ended. `(a Settlement is not read yet)` tells that jr2 still reads the end of a Submission. The end of a
-Workspace waits for that read, at most 25 seconds. A Submission of an Agent that runs on the Instance Custodian can be
-read after the run ended, so read the run again a little later.
+In this run, the model has the rates `{ input: 0.2, output: 0.8 }`, and the Harness of the Sandbox restarted during the
+second Submission. A Submission is not known when its Usage was lost: the Harness restarted under it, its Sandbox was
+lost, or jr2 could not read how it ended. `(a Settlement is not read yet)` tells that jr2 still reads the end of a
+Submission. The end of a Workspace waits for that read, at most 25 seconds. A Submission of an Agent that runs on the
+Instance Custodian can be read after the run ended, so read the run again a little later.
 
 In the JSON, `usage` holds the same Usage: `input`, `output`, `cacheRead`, `cacheWrite` and `cost` for the run;
 `complete`, which is `false` when the cost is a lower bound; `unknown`, the number of Submissions that are not known;
@@ -383,16 +380,14 @@ kubectl -n <namespace> logs -f <custodian pod> -c harness
 The log of the Harness of a Sandbox's Custodian also tells the story of its run, in lines that start with `[run]`.
 `jr2 logs` does not print these lines:
 
-<!-- output: not run -->
-
 ```text
 …
 jr2.harness action=ready listener=orchestrator port=8443 tls=mutual
 [run] [status] running · body: cutting
 [run] [status] running · body: working
-[coder] [3668c222-8921-4542-85ce-2f999b559c37/body/coder] [prompt] In docs/intro/repo, run `node bin/greet.js`. Then finish, with what it printed.
+[coder] [c1fc2dfa-b6e3-498c-a45a-ea54674587d6/body/coder] [prompt] In docs/intro/repo, run `node bin/greet.js`. Then finish, with what it printed.
 …
-[coder] [3668c222-8921-4542-85ce-2f999b559c37/body/coder] [finish answer] Delivered "finish" to the workflow (delivery 9f2ef08d-e5f8-44bc-acee-7699551e9c2d). The workflow consumed it and moved on: your turn is over.
+[coder] [c1fc2dfa-b6e3-498c-a45a-ea54674587d6/body/coder] [finish answer] Delivered "finish" to the workflow (delivery 799ae819-c5ec-4e4a-99e0-1d85d0e44591). The workflow consumed it and moved on: your turn is over.
 [run] [status] running · body: review
 ```
 

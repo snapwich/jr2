@@ -46,7 +46,7 @@ jr2 run notes --input '{"version":"1.4.0"}'
 
 ```text
 → context <context> / namespace <namespace>
-run 7058fde8-4c32-4513-82f0-e6c095d8707b (notes) — attached
+run c150d426-1422-4fea-8865-53589810b4fe (notes) — attached
   → active "writing"
   → active "writing"
 ```
@@ -60,7 +60,7 @@ the path `root`. An Agent in a child Machine has the path of that Machine, such 
 [`jr2 steer`](../reference/cli.md#steer) the run id alone to list the slots:
 
 ```sh
-jr2 steer 7058
+jr2 steer c150
 ```
 
 ```text
@@ -76,12 +76,12 @@ The list has each Agent of each Machine instance that is live now, also an Agent
 ## Send the message
 
 ```sh
-jr2 steer 7058 root/writer "Put the breaking change first."
+jr2 steer c150 root/writer "Put the breaking change first."
 ```
 
 ```text
 → context <context> / namespace <namespace>
-sent a Steering message to root/writer on 7058fde8-4c32-4513-82f0-e6c095d8707b: its open Turn hears it at its next step boundary, or its next Turn hears it if this Turn ends first
+sent a Steering message to root/writer on c150d426-1422-4fea-8865-53589810b4fe: its open Turn hears it at its next step boundary, or its next Turn hears it if this Turn ends first
 ```
 
 Then one of these things occurs:
@@ -99,19 +99,21 @@ entry has the slot, the author, the text, the time, and the `outcome`: `held` wh
 it, or `not-delivered` when its Machine instance ended first.
 
 ```sh
-jr2 status 7058
+jr2 status c150
 ```
-
-<!-- output: not run -->
 
 ```text
 → context <context> / namespace <namespace>
-{"runId":"7058fde8-4c32-4513-82f0-e6c095d8707b","workflow":"notes",…,"steering":[{"id":"c46a31f0-db82-4d80-b7f1-8908c2d9b121","agent":"root/writer","author":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"text":"Put the breaking change first.","at":"2026-11-06T20:56:33.005Z","outcome":"heard"},{"id":"f788b1f6-2b93-44be-a54e-e91f83685493","agent":"root/writer","author":{"kind":"machine","from":{"party":"agent","id":"reviewer"}},"text":"The release notes are well-structured, but I suggest a change for clarity in the **Notifications** section:\n\n\"Real-time notifications are now **persisted** across device logins.\"\n\n\"Persisted\" is technical jargon referring to data storage. If the intended meaning is that notifications appear on different devices, \"**synchronized**\" (or \"synced\") is the standard and clearer term for users.\n\nSuggested edit: \"Real-time notifications are now **synchronized** across devices.\"","at":"2026-11-06T20:57:35.442Z","outcome":"heard"}],…}
+{"runId":"c150d426-1422-4fea-8865-53589810b4fe","workflow":"notes",…,"steering":[{"id":"e88fde51-faeb-4edf-8be6-fa617331d36d","agent":"root/writer","author":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"text":"Put the breaking change first.","at":"2026-12-16T15:19:12.639Z","outcome":"heard"},{"id":"f0927b0a-83af-4cc8-b1d6-9050d8884ddf","agent":"root/writer","author":{"kind":"machine","from":{"party":"agent","id":"reviewer"}},"text":"I can't approve this as release notes — what's here is a meta-explanation plus a blank template, not a deliverable. Concretely:\n\n1. Source of truth: I still have no changelog, commit/diff summary, issue list, or spec for 1.4.0, and I have no tools to retrieve one, so I cannot verify a single claim about features, fixes, or breaking changes. Please attach the actual source (changelog text, merged-PR/issue list, or release diff) and rewrite from it.\n\n2. Placeholders must not ship: every bracketed item ([DATE], [FEATURE], etc.) is an invitation for someone to publish invented content. If the notes genuinely cannot be written yet, say that plainly in one short line and stop — don't ship a hollow structure.\n\n3. Unverifiable specifics: the heading asserts \"Version 1.4.0\" and the Upgrade Notes section presumes a 1.3.x predecessor. Confirm the version number and the previous release line from the source before either appears.\n\n4. Voice: the first paragraph addresses the user in conversational asides (\"I can't write...\", \"send me the changelog\"). Release notes shouldn't carry that framing; keep it out of the document, whether or not you keep it as a separate cover note.\n\nSend the source material and a draft written from it, and I'll review the wording. If no source can be provided at all, send a one-line \"1.4.0 release notes pending\" in place of the template.","at":"2026-12-16T15:19:53.520Z","outcome":"heard"},…],…}
 started by: token/instance on behalf of kubernetes-admin
-usage: 18342 in, 2210 out, 0 cache read, 0 cache write, $0.0000
-usage: writer on local/qwen3.6-35b-a3b: 10514 in, 1460 out, 0 cache read, 0 cache write, $0.0000, 3 Submissions
-usage: reviewer on local/qwen3.6-35b-a3b: 7828 in, 750 out, 0 cache read, 0 cache write, $0.0000, 2 Submissions
+usage: 10498 in, 5230 out, 0 cache read, 0 cache write, $0.0000
+usage: writer on local/qwen4-35b-a3b: 7889 in, 2076 out, 0 cache read, 0 cache write, $0.0000, 4 Submissions
+usage: reviewer on local/qwen4-35b-a3b: 2609 in, 3154 out, 0 cache read, 0 cache write, $0.0000, 4 Submissions
 ```
+
+The first entry is your message. The entries after it are the notes of the reviewer, which the Machine sent: the line
+shows one, and `…` is in the place of the others. The last lines give the [Usage](../reference/glossary.md#usage) of the
+run, then of each Agent. This output is from an endpoint that serves Qwen4-35B-A3B, so it shows `local/qwen4-35b-a3b`.
 
 The model reads the message after the notices of the Turn and before its Allowed picks. The Harness tells the model that
 the message is an instruction from outside the run, and gives your name as a [Caller](../reference/glossary.md#caller).
