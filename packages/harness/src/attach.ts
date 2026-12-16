@@ -14,6 +14,7 @@
 // there runs in git's process. The slot's folder is made in the Sandbox too: the Harness process
 // makes nothing under `/work`.
 
+import { logLine } from "./log-line.ts";
 import { runIn, type ChildPolicy, type RunResult } from "./children.ts";
 import {
   askLfs,
@@ -187,7 +188,13 @@ async function attach(
       const warned = await word?.();
       if (warned !== undefined) {
         stale[s.slot] = warned;
-        log(`jr2 attach: slot "${s.slot}": ${warned}`);
+        log(
+          logLine("harness", [
+            ["action", "attach-warn"],
+            ["slot", s.slot],
+            ["msg", warned],
+          ]),
+        );
       }
     }
     await removeStaleConfigLock(dflt, s.slot, net);
@@ -327,7 +334,14 @@ async function workBundle(workRoot: string, env: Env, log: (line: string) => voi
   try {
     pem = await spawner.read(from, { max: 8 << 20 });
   } catch (err) {
-    log(`jr2 attach: the Sandbox's trust bundle ${from} cannot be read (${(err as Error).message}): no copy in /work`);
+    log(
+      logLine("harness", [
+        ["action", "attach-warn"],
+        ["path", from],
+        ["error", (err as Error).message],
+        ["msg", "the Sandbox's trust bundle cannot be read: no copy in /work"],
+      ]),
+    );
     return undefined;
   }
   const [dir, name] = WORK_BUNDLE.split("/") as [string, string];
@@ -351,8 +365,20 @@ async function stampAcl(workRoot: string, slot: string, env: Env, log: (line: st
     const unsupported = err instanceof FileOpError && err.code === "ENOTSUP";
     log(
       unsupported
-        ? "jr2 attach: the file system of /work takes no POSIX ACL: no default ACL on the Repo Slots' folders; sharing falls back to the umask (ADR-0005)"
-        : `jr2 attach: no default ACL on ${workRoot}/${slot} (${(err as Error).message.slice(0, 200)}); sharing falls back to the umask (ADR-0005)`,
+        ? logLine("harness", [
+            ["action", "attach-warn"],
+            ["path", workRoot],
+            [
+              "msg",
+              "the file system of /work takes no POSIX ACL: no default ACL on the Repo Slots' folders; sharing falls back to the umask (ADR-0005)",
+            ],
+          ])
+        : logLine("harness", [
+            ["action", "attach-warn"],
+            ["path", `${workRoot}/${slot}`],
+            ["error", (err as Error).message],
+            ["msg", "no default ACL on the slot's folder; sharing falls back to the umask (ADR-0005)"],
+          ]),
     );
     return !unsupported;
   }

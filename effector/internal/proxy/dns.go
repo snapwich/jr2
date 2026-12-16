@@ -127,12 +127,15 @@ func (s *Server) answer(q []byte) ([]byte, error) {
 	question := q[12 : i+4]
 	tname := strconv.Itoa(int(qtype))
 	if qclass != classIN {
-		s.log.Refuse("dns", Bare, "action", "refuse", "name", string(name), "type", tname, "reason", "class")
+		s.log.Refuse("action", "refuse", "via", "dns", "name", string(name), "type", tname, "reason", "class")
 		return head(rcodeRefused, question, 0), nil
 	}
 	n, ok := normalName(string(name))
 	if !ok || !s.rules.Resolves(n) {
-		s.log.Refuse("dns", Bare, "action", "refuse", "name", string(name), "type", tname, "reason", "not-listed")
+		// A refused query is counted apart from the Egress list refusals: one lookup can send
+		// several queries (ADR-0087).
+		s.refusals.dns.Add(1)
+		s.log.Refuse("action", "refuse", "via", "dns", "name", string(name), "type", tname, "reason", "not-listed")
 		return head(rcodeNXDom, question, 0), nil
 	}
 	a := s.rules.address
@@ -167,7 +170,7 @@ func (s *Server) serveUDP(pc net.PacketConn) {
 			continue
 		}
 		if !s.dnsRate.take() {
-			s.log.Refuse("dns", Bare, "action", "refuse", "reason", "rate")
+			s.log.Refuse("action", "refuse", "via", "dns", "reason", "rate")
 			continue
 		}
 		out, err := s.answer(buf[:n])
@@ -192,7 +195,7 @@ func (s *Server) serveTCP(l net.Listener) {
 		select {
 		case sem <- struct{}{}:
 		default:
-			s.log.Refuse("dns", Bare, "action", "refuse", "reason", "limit")
+			s.log.Refuse("action", "refuse", "via", "dns", "reason", "limit")
 			_ = c.Close()
 			continue
 		}
@@ -219,7 +222,7 @@ func (s *Server) dnsConn(c net.Conn) {
 			return
 		}
 		if !s.dnsRate.take() {
-			s.log.Refuse("dns", Bare, "action", "refuse", "reason", "rate")
+			s.log.Refuse("action", "refuse", "via", "dns", "reason", "rate")
 			return
 		}
 		out, err := s.answer(buf[:n])

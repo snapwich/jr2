@@ -110,7 +110,7 @@ func (s *Server) startRound(r Repo, rd *round) {
 func (s *Server) safely(f func() error) (err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			s.log("a fetch panicked: %v", v)
+			s.log(keyAction, "panic", "where", "fetch", "error", fmt.Sprint(v))
 			err = fmt.Errorf("the cache failed: %v", v)
 		}
 	}()

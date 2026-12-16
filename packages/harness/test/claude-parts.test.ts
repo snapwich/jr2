@@ -35,6 +35,7 @@ import {
   PROXY_DRAIN_MS,
   usageOf,
   withdrawLeftTokens,
+  withdrawnOf,
 } from "../src/guest-turns.ts";
 import { guestModelsFor, guestCatalogOf } from "../src/guest-models.ts";
 import { modelsFor, resolveModel } from "../src/provider.ts";
@@ -92,7 +93,7 @@ test("register POSTs the Turn to the loopback and needs a 201; withdraw DELETEs 
       models: ["m"],
     };
     await turns.register(reg);
-    assert.deepEqual(await turns.withdraw("turn-1"), usage);
+    assert.deepEqual(await turns.withdraw("turn-1"), { byModel: usage });
     assert.equal(lb.seen[0]!.method, "POST");
     assert.equal(lb.seen[0]!.url, "/_jr2/guest-turns");
     assert.deepEqual(JSON.parse(lb.seen[0]!.body), reg);
@@ -200,6 +201,27 @@ test("a usage body with no byModel is refused, and a count that is not a number 
   assert.deepEqual(usageOf({ byModel: { m: { input: "1", output: 2, cacheRead: -1, requests: 1 } } }), {
     m: { input: 0, output: 2, cacheRead: 0, cacheWrite: 0, requests: 1 },
   });
+});
+
+test("a withdraw's answer carries proxy's count of the Turn's failed calls; a count out of its form is none, so it can never add a provider (ADR-0087)", () => {
+  const byModel = { m: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, requests: 1 } };
+  assert.deepEqual(withdrawnOf({ byModel, failed: { limit: 1, other: 2 } }), {
+    byModel,
+    failed: { limit: 1, other: 2 },
+  });
+  // A proxy from before the count answers none.
+  assert.deepEqual(withdrawnOf({ byModel }), { byModel });
+  for (const failed of [
+    [],
+    { limit: -1, other: 0 },
+    { limit: 1 },
+    { limit: "1", other: 0 },
+    { limit: 1.5, other: 0 },
+    null,
+  ]) {
+    assert.deepEqual(withdrawnOf({ byModel, failed }), { byModel }, JSON.stringify(failed));
+  }
+  assert.throws(() => withdrawnOf({ failed: { limit: 1, other: 0 } }), /no byModel/);
 });
 
 test("the usage is priced from the catalog, per model, and a Turn with no request has none", () => {

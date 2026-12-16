@@ -27,7 +27,8 @@ Sandbox hold Stand-ins.
   - A listener on the pod's loopback serves the Harness alone (below). It swaps the Stand-ins of the model keys and of
     the MCP servers' secrets of the Agents whose Turns run in that Harness. It also tells the Harness what the
     Instance's cache said of each fetch of a Repo
-    ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)).
+    ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)), and gives the Harness
+    the counts of its refusals since it started (`GET /_jr2/refusals`, [ADR-0087](0087-jr2-tells-what-it-does.md)).
 
   So Workspace code that knows the Stand-in of a model key gains nothing by it. A call that code in `/work` makes to a
   model is then outside each Turn's Settlement, the usage that jr2 records
@@ -120,7 +121,8 @@ Sandbox hold Stand-ins.
   model can spend, and no sum of counts can wrap. The count of such a call is high and never low; only its input is not
   known when the cut comes before the provider gives it. That is the usage of the Turn's Settlement. A count of tokens
   is not usage. The token is in the Sandbox, so Workspace code can read it and call the model while that Turn is open
-  (ADR-0076): what it spends is counted on that Turn and stops with it.
+  (ADR-0076): what it spends is counted on that Turn and stops with it. The answer to the withdraw also gives `failed`,
+  the count of the Turn's calls that failed upstream (ADR-0087).
 - **The name decides, and `proxy` dials it.** On a port that the Sandbox reaches, `proxy` takes a connection's target
   from the connection itself: the TLS name, or on port 80 the `Host` header, lowercased and without a trailing dot
   (ADR-0084). The Egress list decides which targets the Sandbox may reach, and `proxy` refuses all others. An
@@ -222,14 +224,19 @@ Sandbox hold Stand-ins.
   refused name, with a `reason=guard` line. The second barrier is the Custodian's own NetworkPolicy, which admits no
   Custodian to another (ADR-0084).
 
-- **The log is a contract.** One line per decision on `proxy`'s stdout, with the prefix `jr2.custodian` and `key=value`
-  pairs: `ready secrets=… hosts=N` when its rules and each value are read,
-  `action=intercept target=… secret=… method=… status=…`, `action=tunnel target=…`, `action=refuse target=… reason=…`,
-  and for the resolver `dns action=refuse name=… type=… reason=…`. A name that the resolver answers writes no line.
-  `proxy` writes at most 20 refusal lines in a second, then one line with the count of the others (ADR-0084). It prints
-  each byte of a name outside the letters of a host name as `\ddd`, so that a name cannot add a field to the line. A
-  refusal before a name is known (plain bytes where only TLS is carried, a port with no entry) names the port. Never a
-  header value, a body, a path, a query, a value, a token of a Turn or a Stand-in.
+- **The log is a contract.** One line per decision on `proxy`'s stdout, in the log form of
+  [ADR-0087](0087-jr2-tells-what-it-does.md): the family `jr2.custodian`, `action=` first, then `key=value` pairs, and
+  no date. The form is the promise, and the lines here are examples whose keys can grow:
+  `action=ready secrets=… hosts=N repos=N` when its rules and each value are read,
+  `action=intercept target=… secret=… method=… status=…`, `action=tunnel target=… port=…`,
+  `action=refuse target=… port=… reason=…`, and for the resolver `action=refuse via=dns name=… type=… reason=…`. A
+  refusal of a value at the start is `action=refuse secret=… reason=value error=…`. A name that the resolver answers
+  writes no line. `proxy` writes at most 20 refusal lines in a second, then one line with the count of the others,
+  `action=refuse dropped=N` (ADR-0084). Each value goes through the form's quote, escape and bound of 300 bytes, so a
+  name from a Sandbox cannot add a pair or a line. A refusal before a name is known (plain bytes where only TLS is
+  carried, a port with no entry) names the port. Never a header value, a body, a path, a query, a value, a token of a
+  Turn or a Stand-in. A start that fails writes `action=exit step=<config|start|listen> error=…` on stderr, and `proxy`
+  exits.
 - **A Custodian is Ready only when `proxy` serves.** `proxy` is ready when it has read its rules, has each leaf, and
   listens on each port. The operator writes the Sandbox CR only after the Custodian is Ready (ADR-0001), so no Sandbox
   starts before its `proxy` serves it. A value that is bad at the start does not hold the pod back: `proxy` refuses the

@@ -67,14 +67,24 @@
 //	{"id":ID,"op":"ok"}                                            mkdir, rename, remove, default-acl
 //	{"id":ID,"op":"ok","more":true}                                remove with `max`: names are left
 //
-// And one frame that answers no call, an event, with no ID. The guest agent sends it on its
-// connection to the Harness (package guest, ADR-0061):
+// And frames that answer no call, events, with no ID. The guest agent sends them on its
+// connection to the Harness (package guest, ADR-0061, ADR-0087):
 //
-//	{"op":"memory-kill","limitBytes":N,"peakBytes":N,"ageMs":N,"dropped":N}            a kill of the guard
+//	{"op":"memory-kill","limitBytes":N,"peakBytes":N,"ageMs":N,"dropped":N,
+//	 "top":[{"name":S,"bytes":N}]}                                                       a kill of the guard
 //	{"op":"memory-kill","limitBytes":N,"processes":N,"cause":"limit"|"sandbox","ageMs":N,"dropped":N}  a kernel kill
+//	{"op":"memory-peak","peakBytes":N,"limitBytes":N}                                   the guard's running peak
 //
 // A kill of the guard has `peakBytes` and no `processes`; a kernel kill that the guard missed has
 // `processes` (1 to 999) and no `peakBytes`, and `cause` only where the guard could tell it.
+// `top`, only on a kill of the guard and only when the guard could read one, is the processes of
+// the kill that held the most memory, at most 5, largest first: each one's `comm` (data of the
+// Sandbox, at most 64 bytes of UTF-8) and its `RssAnon` + `RssShmem` in bytes, read after their
+// SIGSTOP and before their SIGKILL. A kernel kill has no `top`: the kernel's count names no
+// process. `memory-peak` is the largest usage (anon + shmem) that the guard read since its start,
+// which never goes down, and the last limit that it read: once at the start of each connection
+// when the guard has read one, then each time the peak passed the last one sent by limitBytes/64,
+// at most once a second.
 // `ageMs` is how long the kill waited in the guest agent before this send. `dropped`, when it is
 // there, is how many older kills the guest agent dropped since its last event, because it keeps a
 // bounded list while no connection is live. The guest agent sends a kill before it ends the
@@ -203,6 +213,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
 // The names of the answer frames' fields that more than one answer writes.
@@ -359,7 +371,8 @@ type proc struct {
 }
 
 // ServeWith runs the channel on in and out until it ends, with the seams of opts. It gives 0 when
-// the channel ended, and 2 on a frame that breaks the channel.
+// the channel ended, and 2 on a frame that breaks the channel. stderr gets the guest agent's log
+// line (package logline) that says why a channel broke.
 func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int {
 	CloseOnExecInherited()
 	if opts.Env == nil {
@@ -385,7 +398,7 @@ func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int 
 			return 0
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			_, _ = fmt.Fprintf(stderr, "jr2-guest: the channel failed: %v\n", err)
+			logline.Write(stderr, "guest", "action", "channel-fail", "error", err)
 			return 2
 		}
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -396,7 +409,8 @@ func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int 
 		}
 		var f inFrame
 		if jerr := json.Unmarshal(line, &f); jerr != nil || f.ID == nil || *f.ID == "" {
-			_, _ = fmt.Fprintf(stderr, "jr2-guest: a frame that is not a JSON object with a string id: %q\n", truncate(line))
+			logline.Write(stderr, "guest", "action", "channel-fail", "reason", "not-a-frame", "frame", truncate(line),
+				"msg", "a frame that is not a JSON object with a string id")
 			return 2
 		}
 		s.handle(&f)

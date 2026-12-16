@@ -35,10 +35,24 @@
 // says who resumed it (`resumed by:`) and, once a hand-over ended it, which run took over
 // (`handed over to:`). Bare `jr2 status` prints each standing Workflow: live, paused with the number
 // of items it holds, or waiting out a back-off.
+//
+// A run says beside the result what went wrong under it (ADR-0087): one `incident:` line for each
+// Incident, in the order of the record, with its kind, its Workspace and Agent, and the facts of its
+// kind (for a guard's memory kill, the peak, the limit and the processes that held the most memory); one
+// `incidents dropped:` line when the bound dropped some; and one `workspace` line for each Sandbox's
+// figures: its peak, its refusals, and `not final` while the read before its delete has not come.
+// Each name and text of these lines is data of a Sandbox, a provider or the cluster, printed on one
+// line with no control character.
 
 import { basename } from "node:path";
-import { loadConfig, type AssemblyView, type CallerRecord, type StandingView } from "@jr2/orchestrator/internal";
-import { JR2Client, type FetchLike, type RunStatus, workflowPath } from "../client.ts";
+import {
+  INCIDENT_KINDS,
+  loadConfig,
+  type AssemblyView,
+  type CallerRecord,
+  type StandingView,
+} from "@jr2/orchestrator/internal";
+import { JR2Client, type FetchLike, type Incident, type RunStatus, workflowPath } from "../client.ts";
 import { readClusterReport, renderClusterReport, type ClusterReport } from "../instance-report.ts";
 import { resolveRoot, resolveTarget, targetOptions } from "../instance.ts";
 import { kubectlAdmin, kubectlKube, ORCHESTRATOR_PORT, ORCHESTRATOR_SERVICE } from "../kube.ts";
@@ -76,6 +90,9 @@ export async function status(args: string[], io: Io): Promise<number> {
       ...dispatchedLines(s),
       boundActivity(s),
       ...worktreeLines(s),
+      ...incidentLines(s),
+      incidentsDroppedActivity(s),
+      ...workspaceLines(s),
     ];
     for (const note of notes) if (note) activity(io, note);
     return 0;
@@ -177,6 +194,124 @@ export function worktreeLines(s: RunStatus): string[] {
   return (s.worktrees ?? []).map(
     (w) => `worktree: ${w.path} (${w.slot}), ${w.branch === null ? "detached" : `branch ${w.branch}`}`,
   );
+}
+
+/** The most characters of one name or text that an Incident or figures line prints. */
+const SHOWN_TEXT = 300;
+
+/** A name or text of the run's record, safe to print: a string cut to `max` characters, with each
+ * control character, line separator and direction override as U+FFFD, so it cannot end the line,
+ * move the cursor or reorder what a terminal shows. A value that is not a string is `?`. */
+export function shownText(v: unknown, max = SHOWN_TEXT): string {
+  if (typeof v !== "string") return "?";
+  const cut = [...v].slice(0, max).join("");
+  return (
+    cut.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "\ufffd") +
+    (cut.length < v.length ? "…" : "")
+  );
+}
+
+/** A byte count as a Size is written, as the guard writes its own peak and limit: `1.9Gi`, `512Mi`. */
+export function memorySize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "?";
+  const gi = bytes / 2 ** 30;
+  if (gi >= 1) return `${Math.round(gi * 10) / 10}Gi`;
+  return `${Math.round(bytes / 2 ** 20)}Mi`;
+}
+
+/** A count of the record, as a whole number, or `?`. */
+const count = (n: unknown): string => (typeof n === "number" && Number.isFinite(n) ? String(Math.trunc(n)) : "?");
+
+/** A count of the record with its noun: the singular for 1, else the plural. */
+const counted = (n: unknown, one: string, many: string): string => {
+  const shown = count(n);
+  return `${shown} ${shown === "1" ? one : many}`;
+};
+
+/** The facts of one Incident's kind, as the parts of its line. A kind that this CLI does not know
+ * (a newer Orchestrator's) has none. */
+function incidentFacts(i: Incident): string[] {
+  const facts: string[] = [];
+  const message = (m: string | undefined) => (m !== undefined ? [shownText(m)] : []);
+  switch (i.kind) {
+    case "memory-kill": {
+      if (i.peak !== undefined) {
+        facts.push(`peak ${shownText(i.peak, 32)}${i.limit !== undefined ? ` of ${shownText(i.limit, 32)}` : ""}`);
+      } else if (i.limit !== undefined) facts.push(`limit ${shownText(i.limit, 32)}`);
+      const top = Array.isArray(i.top) ? i.top.slice(0, 5) : [];
+      if (top.length) facts.push(`top ${top.map((p) => `${shownText(p.name, 64)} ${memorySize(p.bytes)}`).join(", ")}`);
+      break;
+    }
+    case "kernel-kill":
+      if (i.processes !== undefined) facts.push(counted(i.processes, "process", "processes"));
+      if (i.cause !== undefined) facts.push(`cause ${shownText(i.cause, 32)}`);
+      if (i.limit !== undefined) facts.push(`limit ${shownText(i.limit, 32)}`);
+      if (i.reason !== undefined) facts.push(`reason ${shownText(i.reason)}`);
+      if (i.exitCode !== undefined) facts.push(`exit ${count(i.exitCode)}`);
+      break;
+    case "sandbox-lost":
+      facts.push(`reason ${shownText(i.reason)}`, ...message(i.message));
+      break;
+    case "harness-restart":
+      if (i.harness === "instance") facts.push("the Instance Harness");
+      if (i.reason !== undefined) facts.push(`reason ${shownText(i.reason)}`);
+      if (i.exitCode !== undefined) facts.push(`exit ${count(i.exitCode)}`);
+      break;
+    case "runaway":
+      facts.push(i.reroll ? "the Agent may try again" : "the Agent may not try again", ...message(i.message));
+      break;
+    case "provider-error":
+      facts.push(i.limit ? "provider limit" : "not a provider limit", ...message(i.message));
+      break;
+  }
+  return facts;
+}
+
+/** The `incident:` lines (ADR-0087): one for each Incident of the run, in the order of the record, with its kind,
+ * its Workspace, its Agent and the facts of its kind. None for a run with no Incident. */
+export function incidentLines(s: Pick<RunStatus, "incidents">): string[] {
+  if (!Array.isArray(s.incidents)) return [];
+  return s.incidents.map((i) => {
+    const where =
+      (i.workspace !== undefined ? ` in ${shownText(i.workspace)}` : "") +
+      (i.agent !== undefined ? ` (${shownText(i.agent)})` : "");
+    const facts = incidentFacts(i);
+    return `incident: ${shownText(i.kind, 64)}${where}${facts.length ? `: ${facts.join("; ")}` : ""}`;
+  });
+}
+
+/** The `incidents dropped:` line: how many Incidents of each kind the bound dropped (ADR-0087), in
+ * the order of the kinds. Undefined when it dropped none. */
+export function incidentsDroppedActivity(s: Pick<RunStatus, "incidentsDropped">): string | undefined {
+  const dropped = s.incidentsDropped;
+  if (dropped === null || typeof dropped !== "object") return undefined;
+  const known: readonly string[] = INCIDENT_KINDS;
+  const rank = (k: string) => (known.includes(k) ? known.indexOf(k) : known.length);
+  const parts = Object.entries(dropped as Record<string, unknown>)
+    .filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]) && e[1] > 0)
+    .sort((a, b) => rank(a[0]) - rank(b[0]))
+    .map(([kind, n]) => `${count(n)} ${shownText(kind, 64)}`);
+  return parts.length ? `incidents dropped: ${parts.join(", ")}; the run keeps the newest 50` : undefined;
+}
+
+/** The `workspace` lines (ADR-0087): one for each Sandbox's figures, with the peak of the Sandbox
+ * container against its limit, the Egress list refusals of a connection or a request, the DNS
+ * refusals (a query for a name that is not on the list, counted apart) and the dial guard refusals
+ * of proxy. `not final` while the read before the Sandbox's delete has not come. */
+export function workspaceLines(s: Pick<RunStatus, "workspaces">): string[] {
+  if (!Array.isArray(s.workspaces)) return [];
+  return s.workspaces.map((w) => {
+    const limit = w.containerLimitBytes !== undefined ? ` of ${memorySize(w.containerLimitBytes)}` : "";
+    const memory =
+      w.peakBytes !== undefined ? `peak ${memorySize(w.peakBytes)}${limit} (sandbox container)` : "no peak reported";
+    const refusals =
+      w.egressRefusals !== undefined || w.dnsRefusals !== undefined || w.dialGuardRefusals !== undefined
+        ? `${counted(w.egressRefusals ?? 0, "Egress list refusal", "Egress list refusals")}, ` +
+          `${counted(w.dnsRefusals ?? 0, "DNS refusal", "DNS refusals")}, ` +
+          `${counted(w.dialGuardRefusals ?? 0, "dial guard refusal", "dial guard refusals")} of proxy`
+        : "no refusals reported";
+    return `workspace ${shownText(w.workspace)}: ${memory}, ${refusals}${w.final === true ? "" : ", not final"}`;
+  });
 }
 
 /** The `dispatched by:` line for a run a `dispatch` Effect started (ADR-0071), or undefined for a

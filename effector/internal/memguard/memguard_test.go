@@ -110,7 +110,7 @@ func TestNearTheLimitReportsThenKillsChecksAgainClearsShm(t *testing.T) {
 	if !reflect.DeepEqual(r.effects[:3], want) {
 		t.Fatalf("effects %v, want %v first: the report goes before the kill, so the Harness reads it before the exits", r.effects, want)
 	}
-	if !strings.HasPrefix(r.effects[3], "log: killed: memory limit (peak 1.9Gi of 2Gi)") {
+	if !strings.HasPrefix(r.effects[3], "log: jr2.guest action=memory-kill peak=1.9Gi limit=2Gi killed=agents msg=\"killed: memory limit: ") {
 		t.Fatalf("log: %q", r.effects[3])
 	}
 	if !reflect.DeepEqual(r.kills, []Kill{{Peak: 19 * gi / 10, Limit: 2 * gi}}) {
@@ -148,7 +148,7 @@ func TestASparedProcessIsKilledWhenTheUsageStaysNearTheLimitAfterTheOthersAreGon
 	if !reflect.DeepEqual(r.killed[0], []int{42}) || !reflect.DeepEqual(r.killed[2], []int{7}) {
 		t.Fatalf("killed %v: the others first, the guest harness last", r.killed)
 	}
-	if !strings.Contains(r.effects[5], "killed the Agent's processes and its guest harness") {
+	if !strings.Contains(r.effects[5], " killed=agents,guest-harness msg=\"killed: memory limit: killed the Agent's processes and its guest harness") {
 		t.Fatalf("log: %q", r.effects[5])
 	}
 	if r.sleeps != 0 {
@@ -269,7 +269,8 @@ func TestAKernelKillThatTheGuardMissedIsReportedOnceWithItsCount(t *testing.T) {
 			t.Fatal("the guard killed nothing: the kernel did")
 		}
 	}
-	if !strings.Contains(r.effects[len(r.effects)-2], "the kernel killed one process of this container for memory") {
+	if line := r.effects[len(r.effects)-2]; !strings.HasPrefix(line, "log: jr2.guest action=kernel-kill processes=1 cause=") ||
+		!strings.Contains(line, " limit=2Gi msg=\"the kernel killed one process of this container for memory") {
 		t.Fatalf("log: %v", r.effects)
 	}
 	r.step(Fold)

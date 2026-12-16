@@ -35,6 +35,7 @@
 // and any unpushed commits are gone, so it delivers `workspace.lost` INTO the restored body (same
 // channel as `agent.fault`) and the body's policy decides. Never silently re-provision.
 
+import { orchestratorLine } from "./log.ts";
 import { createHash } from "node:crypto";
 import {
   assign,
@@ -75,7 +76,8 @@ import {
   type WrapperActors,
 } from "./parts.ts";
 import type { HarnessPinned } from "./harness-transport.ts";
-import { actorPath, runBindingOf, type AnyActorSystem } from "./registration.ts";
+import { actorPath, runBindingOf, type AnyActorSystem, type FinalRead, type RunBinding } from "./registration.ts";
+import { containerEndIncident, incidentKey, restartIncidents } from "./incidents.ts";
 import { assertSize, assertUserSeat, userSeatOf, type Size, type UserContainer } from "./size.ts";
 import { assertDockerAccess, dockerSeatOf, type DockerDaemon } from "./docker.ts";
 import { parseEgressList, type EgressEntry } from "./egress.ts";
@@ -280,7 +282,11 @@ type WithoutEmptyIndex<T> = string extends keyof T
  * its life, so a Lost Sandbox never comes back; the watch judges identity by the pod UID that it
  * recorded on the CR before the attach.
  */
-export type Continuity = { present: false } | { present: true; lost?: SandboxLoss };
+export type Continuity = ({ present: false } | { present: true; lost?: SandboxLoss }) & {
+  /** The UID of the Sandbox's pod, or of the Workspace object when no pod was seen: the key of a
+   * loss's Incident (ADR-0087). Absent when the port cannot tell. */
+  uid?: string;
+};
 
 /** Why a Sandbox is Lost (ADR-0021): the pod's own reason (`Evicted`, `NodeShutdown`, ...) or the
  * watch's (`PodDeleted`, `NodeLost`, `PodFailed`, `PodSucceeded`), and its message. */
@@ -301,6 +307,11 @@ export type HarnessRestarts = {
   /** The last end of the Sandbox's own container (`sandbox`), when it has one: a kernel kill of
    * the Sandbox ends it `OOMKilled`, and the Harness, in the Custodian, lives (ADR-0061, layer 5). */
   sandboxLastTerminated?: ContainerEnd;
+  /** The UID of the Custodian pod: a new pod counts its restarts from 0, so the key of a restart's
+   * Incident has it (ADR-0087). */
+  custodianUid?: string;
+  /** The UID of the Sandbox pod: the key of each Incident of the Sandbox (ADR-0087). */
+  sandboxUid?: string;
 };
 
 /** How a container last ended, as the Workspace object's status copies it (ADR-0063). */
@@ -446,6 +457,13 @@ export interface SandboxPort {
    * the verdict. Optional: a backend with no operator has no verdict to wait for.
    */
   lossVerdict?(name: string, withinMs: number): Promise<SandboxLoss | undefined>;
+  /**
+   * The read before the delete of a Sandbox (ADR-0087): its Harness's last report (`GET /report`),
+   * the kills that its pod keeps (`GET /memory-kills`) and its pod's UID. `signal` bounds the read:
+   * it resolves with what came, and never rejects. A Harness that answers 403 or 404 has no report.
+   * Optional: a backend with no Harness to read answers nothing.
+   */
+  finalRead?(name: string, opts: { signal: AbortSignal }): Promise<FinalRead>;
   /** Delete the Sandbox CR. Absent is success. */
   destroy(name: string): Promise<void>;
   /** How often to renew. Must be well inside the end that a renewal sets, since a lapsed Lease is
@@ -1613,6 +1631,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         const lost = !seen.present ? GONE : seen.lost;
         if (lost === undefined) return;
         const what = seen.present ? "is Lost" : "is gone";
+        recordLoss(runBindingOf(system), name, seen.uid, lost);
         const err = new Error(
           `Sandbox "${name}" ${what} while it attached: ${lost.reason}: ${lost.message} (ADR-0021)`,
         );
@@ -1645,7 +1664,16 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     // fetch that anyone in the Sandbox runs: `origin` asks the cache, and the cache asks the remote
     // (ADR-0053). It is a notice, not a fact of the run.
     for (const [slot, error] of Object.entries(out.stale ?? {})) {
-      console.error(`workspace ${name}: Repo Slot "${slot}" attached from a stale cache — ${error}`);
+      console.error(
+        orchestratorLine(
+          "stale-attach",
+          ["run", runBindingOf(system)?.runId],
+          ["workspace", name],
+          ["slot", slot],
+          ["error", error],
+          ["msg", "the Repo Slot attached from a stale cache"],
+        ),
+      );
     }
     return out;
   });
@@ -1697,8 +1725,10 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     const name = input.sandbox;
     let stopped = false;
     let lost = false;
+    // What went wrong in the pods while the Workspace lives (ADR-0087), between Turns too.
+    const unwitness = witnessPods(port, runBindingOf(system), name);
 
-    const unsubscribe = input.judging
+    const unwatch = input.judging
       ? port.continuity(name, (seen) => {
           if (stopped || lost) return;
           // Two ways to lose a workspace, one event. Gone: reaped, deleted, namespace cleared. Lost:
@@ -1709,10 +1739,15 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
           const loss: SandboxLoss | undefined = !seen.present ? GONE : seen.lost;
           if (loss !== undefined) {
             lost = true; // once: the body has been told, and the workspace does not come back
+            recordLoss(runBindingOf(system), name, seen.uid, loss);
             sendBack({ type: "workspace.lost", reason: loss.reason, message: loss.message });
           }
         })
       : () => {};
+    const unsubscribe = (): void => {
+      unwatch();
+      unwitness();
+    };
 
     // The assertion, jittered from the first renewal on (see `leaseDelay`).
     const interval = port.leaseIntervalMs ?? DEFAULT_LEASE_INTERVAL_MS;
@@ -1764,7 +1799,13 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     };
   });
 
-  const destroy = fromPromise<void, WsKey>(async ({ input, system }) => sandboxOf(system).destroy(input.sandbox));
+  // The read before the delete (ADR-0087): bounded, and it never holds the delete past its bound.
+  const destroy = fromPromise<void, WsKey>(async ({ input, system }) => {
+    await runBindingOf(system)
+      .final?.(input.sandbox)
+      .catch(() => {});
+    return sandboxOf(system).destroy(input.sandbox);
+  });
 
   /** The lease beside a state's own work — renewing everywhere, judging in `running` alone. */
   const leaseInvoke = (judging: boolean) => ({
@@ -1964,6 +2005,63 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     // Machine output must be declared at the ROOT in xstate v5 (a final state's own `output`
     // only rides the done event); the workspace's output is the body's, verbatim (ADR-0012).
     output: ({ context }) => (context as unknown as WsContext).output,
+  });
+}
+
+/**
+ * Hear what goes wrong in a Workspace's pods (ADR-0087) and record each as an Incident of the run:
+ * each restart of the Custodian's `harness` container, by the Custodian pod's UID and the count, and
+ * the last end of the Sandbox's own container when it is a kernel kill (`OOMKilled`, or `Error` with
+ * exit 137), by the Sandbox pod's UID and the end's time. The run's record keeps each key once, so
+ * each watch event can say all of them again. Returns the unsubscribe; a second call does nothing.
+ */
+function witnessPods(port: SandboxPort, binding: RunBinding, name: string): () => void {
+  const record = binding.incident;
+  if (record === undefined || typeof port.harnessRestarts !== "function") return () => {};
+  const sent = new Set<string>();
+  const once = (key: string, incident: Parameters<typeof record>[1]): void => {
+    if (sent.has(key)) return;
+    sent.add(key);
+    record(key, incident);
+  };
+  return port.harnessRestarts(name, (seen) => {
+    const now = new Date().toISOString();
+    for (const { key, incident } of restartIncidents(seen.custodianUid ?? name, seen, now, name)) once(key, incident);
+    const end = seen.sandboxLastTerminated;
+    const at = end?.finishedAt;
+    // The status is the cluster's data: an end whose time is not a time is none.
+    if (end === undefined || at === undefined || at.length > 64 || !Number.isFinite(Date.parse(at))) return;
+    const uid = seen.sandboxUid ?? name;
+    const key = incidentKey.kernelKill(uid, at);
+    if (sent.has(key)) return;
+    if (end.reason !== "OOMKilled") {
+      const found = containerEndIncident(uid, end, name);
+      if (found) once(found.key, found.incident);
+      return;
+    }
+    // The limit that the kernel enforced, which the Workspace's Size states (ADR-0061, layer 5).
+    sent.add(key);
+    void Promise.resolve()
+      .then(() => port.memoryFault(name, new Date(at)))
+      .catch(() => undefined)
+      .then((kill) => {
+        const found = containerEndIncident(uid, end, name, kill?.at === at ? kill.limit : undefined);
+        if (found) record(found.key, found.incident);
+      });
+  });
+}
+
+/** Record the loss of a Workspace's Sandbox as an Incident (ADR-0087), by the UID that the watch
+ * gave. The watch gives none only when it never saw the Sandbox in this start of the Orchestrator
+ * (it went away while the Orchestrator was down), so then the key is the Sandbox's name with the id
+ * of this start: a later Sandbox of the same name is seen, and has its UID. */
+function recordLoss(binding: RunBinding, name: string, uid: string | undefined, loss: SandboxLoss): void {
+  binding.incident?.(incidentKey.sandboxLost(uid ?? `${name}@${binding.boot ?? "unknown"}`), {
+    kind: "sandbox-lost",
+    at: new Date().toISOString(),
+    workspace: name,
+    reason: loss.reason,
+    message: loss.message,
   });
 }
 

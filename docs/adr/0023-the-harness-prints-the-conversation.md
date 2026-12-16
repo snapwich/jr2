@@ -107,6 +107,13 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
 - **The writer structures, the reader colorizes.** Lines carry a parseable prefix and no ANSI. jr's colors were correct
   for an fzf preview, which is a terminal; `kubectl logs` output is piped, grepped, and ingested, where escape codes are
   corruption. A future reader may colorize on `isatty`.
+- **The Harness's other lines have the log form, and the lines of this ADR keep theirs.** Each line of the Harness that
+  is not a line of a conversation or of the run's story (its start, its listeners, a refusal, a fault that it lives
+  through) is `jr2.harness action=<word> <facts>`, in the form of [ADR-0087](0087-jr2-tells-what-it-does.md), on stderr,
+  and `action=ready` and `action=drain` on stdout. A line of a conversation, a mechanic line, a line of the run's story
+  and what `jr2 logs` prints keep the form of this ADR: they are prose for a person, and the prefix `[<agent>] [<iid>]`
+  already keeps one conversation apart. A line of the form starts with `jr2.` and a line of this ADR with `[`, so a
+  reader tells them apart by the first byte. No line of the form is an entry of the kept conversation.
 - **The Harness also sends the conversation's entries to the Orchestrator, during the Turn.** The entries are jr2's own
   shape, not pi's: one entry for each body that the print makes, with the same cut — a prompt, the model's text, its
   thinking, a call with its input cut to the print's bound, a pick's answer, a mechanic line — and never a Working

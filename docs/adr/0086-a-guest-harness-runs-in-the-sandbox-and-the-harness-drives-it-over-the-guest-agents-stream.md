@@ -227,12 +227,15 @@ Claude Code is the one guest harness that jr2 runs.
   conversation says so: each Turn starts with a `[guest harness]` line, which names the version of `claude`, the model
   and the effort, and says that the lines of the Turn come from a program in the Sandbox. The history has no mark of its
   own: its entries have one shape for each Turn (ADR-0027), and the Agent's definition names the guest harness. The
-  usage of the Settlement comes from `proxy`, which jr2 trusts. Claude Code keeps its session, its engine part, in the
-  Sandbox under the image user's `~/.claude`. Each conversation has one project folder there
-  (`CLAUDE_CODE_PROJECT_DIR_NAME`), whatever the Turn's `cwd`. The Harness keeps the session's id, and the next
-  Submission of the conversation resumes the session. The Harness sets `CLAUDE_CONFIG_DIR` to the image user's
-  `~/.claude` in the env that it starts `claude` with, because Claude Code reads `CLAUDE_CODE_PROJECT_DIR_NAME` only
-  with it, and reads neither from a settings file.
+  usage of the Settlement comes from `proxy`, which jr2 trusts. So does the Settlement's `provider`, which says that the
+  Turn failed on its model provider: `proxy`'s answer to the withdraw of the token (`DELETE /_jr2/guest-turns/<id>`)
+  gives `failed`, its counts of the Turn's calls that failed upstream, and the Harness sets `provider` only when a count
+  is above 0 ([ADR-0087](0087-jr2-tells-what-it-does.md)). The text of the failure comes from the Sandbox, so it is
+  never the source. Claude Code keeps its session, its engine part, in the Sandbox under the image user's `~/.claude`.
+  Each conversation has one project folder there (`CLAUDE_CODE_PROJECT_DIR_NAME`), whatever the Turn's `cwd`. The
+  Harness keeps the session's id, and the next Submission of the conversation resumes the session. The Harness sets
+  `CLAUDE_CONFIG_DIR` to the image user's `~/.claude` in the env that it starts `claude` with, because Claude Code reads
+  `CLAUDE_CODE_PROJECT_DIR_NAME` only with it, and reads neither from a settings file.
 - **The session survives the loss of its file in the Sandbox.** The session's file is under the seat's HOME, and when
   the file is lost depends on the seat
   ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). An image that declares a user

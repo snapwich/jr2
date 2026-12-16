@@ -5,17 +5,22 @@
 // target with the Held secret in place of the Stand-in. When the Turn ends, the Harness withdraws the
 // token: `proxy` refuses it from then on, ends each call of it that is in flight, and answers what the
 // Turn spent, by model. That count is the Settlement's usage: `proxy` saw each answer, and jr2 trusts
-// it. The stream of the guest harness comes from the Sandbox, so its own count is not used.
+// it. The stream of the guest harness comes from the Sandbox, so its own count is not used. For the
+// same reason, `failed` is the one source of a Settlement's `provider` (ADR-0087): the calls of the
+// Turn whose answer upstream was a failure, as `proxy` counted them — `limit`, a 429 or a 529;
+// `other`, another status of 500 or more, or a call that did not reach the provider.
 //
 // The wire (W2):
 //   POST   /_jr2/guest-turns        {id, token, target, standIn?, models}  → 201 {}
-//   DELETE /_jr2/guest-turns/{id}   → 200 {byModel: {<model id>: {input, output, cacheRead, cacheWrite, requests}}}
+//   DELETE /_jr2/guest-turns/{id}   → 200 {byModel: {<model id>: {input, output, cacheRead, cacheWrite, requests}},
+//                                            failed: {limit, other}}
 //   DELETE /_jr2/guest-turns        → 200 {}  (W2b: every token, as a DELETE of each id would)
 //
 // The Harness of a Custodian withdraws every token once when it starts, before it admits a Turn
 // (`withdrawLeftTokens`): a restart of the Harness's container cuts its Turns, and the token of a cut
 // Turn must not stay live in `proxy`, which did not restart.
 
+import { logLine } from "./log-line.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SubmissionUsage } from "./wire.ts";
@@ -34,6 +39,13 @@ export type GuestModelUsage = {
 
 /** What `proxy` counted for a Turn, by the model id that each request named. */
 export type GuestTurnUsage = Record<string, GuestModelUsage>;
+
+/** The calls of a Turn that failed upstream, as `proxy` counted them. */
+export type GuestTurnFailed = { limit: number; other: number };
+
+/** What a withdraw answers: the Turn's usage, and its failed calls (absent from a `proxy` that
+ * counts none). */
+export type GuestTurnWithdrawn = { byModel: GuestTurnUsage; failed?: GuestTurnFailed };
 
 /** One Turn of a guest harness, as `proxy` takes it. */
 export type GuestTurnRegistration = {
@@ -61,8 +73,9 @@ export function newGuestTurn(): { id: string; token: string } {
 /** How the Harness reaches `proxy`'s loopback route. */
 export type GuestTurns = {
   register(turn: GuestTurnRegistration, signal?: AbortSignal): Promise<void>;
-  /** Withdraw the token, and read what the Turn spent. All its tries end within `withdrawMs`. */
-  withdraw(id: string): Promise<GuestTurnUsage>;
+  /** Withdraw the token, and read the Turn's Usage and how many of its calls failed. All its
+   * tries end within `withdrawMs`. */
+  withdraw(id: string): Promise<GuestTurnWithdrawn>;
   /** Withdraw every token that `proxy` holds (W2b). */
   withdrawAll(): Promise<void>;
   /** The longest time that a withdraw takes, all its tries together. */
@@ -132,7 +145,7 @@ export function guestTurnsAt(
             if (res.status === 404) throw last;
             continue;
           }
-          return usageOf(await res.json());
+          return withdrawnOf(await res.json());
         } catch (err) {
           if (err === last) throw err;
           last = err;
@@ -169,7 +182,11 @@ export async function withdrawLeftTokens(turns: GuestTurns, log: (line: string) 
     await turns.withdrawAll();
   } catch (err) {
     log(
-      `jr2 harness: proxy did not withdraw the tokens of the Turns before this start: ${err instanceof Error ? err.message : String(err)} (ADR-0086)`,
+      logLine("harness", [
+        ["action", "withdraw-failed"],
+        ["error", err instanceof Error ? err.message : String(err)],
+        ["msg", "proxy did not withdraw the tokens of the Turns before this start (ADR-0086)"],
+      ]),
     );
   }
 }
@@ -202,6 +219,18 @@ export function usageOf(body: unknown): GuestTurnUsage {
     };
   }
   return out;
+}
+
+/** A withdraw's answer, checked: its `byModel` (`usageOf`), and its `failed` when it is two
+ * counts. A `failed` in another shape is none: it can only take a `provider` away, never add one. */
+export function withdrawnOf(body: unknown): GuestTurnWithdrawn {
+  const byModel = usageOf(body);
+  const failed = (body as { failed?: unknown } | null)?.failed;
+  if (typeof failed !== "object" || failed === null || Array.isArray(failed)) return { byModel };
+  const { limit, other } = failed as Record<string, unknown>;
+  const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  if (!count(limit) || !count(other)) return { byModel };
+  return { byModel, failed: { limit, other } };
 }
 
 /**

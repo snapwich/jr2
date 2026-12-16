@@ -153,7 +153,8 @@ func TestItRefusesAWrongInputAndWritesNothing(t *testing.T) {
 		}
 	}
 	dest := image(t, map[string]string{"ca.crt": key})
-	if code, msg := call(dest, good); code != 1 || !strings.Contains(msg, "ca.crt") {
+	if code, msg := call(dest, good); code != 1 || !strings.HasPrefix(msg, "jr2.install action=exit step=install error=") ||
+		!strings.Contains(msg, "ca.crt") {
 		t.Errorf("a key in ca.crt: exit %d %q", code, msg)
 	}
 }
@@ -212,6 +213,9 @@ func TestItWritesTheSystemStoreFolder(t *testing.T) {
 	if code := run([]string{dest}, env, &out, &errb); code != 0 {
 		t.Fatalf("exit %d %s", code, errb.String())
 	}
+	if !strings.HasPrefix(out.String(), "jr2.install action=install files=") {
+		t.Errorf("stdout: %q", out.String())
+	}
 	if code := run([]string{dest}, env, &out, &errb); code != 0 {
 		t.Fatalf("a second run: exit %d %s", code, errb.String())
 	}
@@ -225,7 +229,9 @@ func TestItWritesTheSystemStoreFolder(t *testing.T) {
 		t.Errorf("%s is a link to %s: %q %v", SystemBundleLink, SystemBundleName, to, err)
 	}
 	env = func(k string) string { return map[string]string{EnvSandboxCA: sandboxCA, EnvSystemCerts: "certs"}[k] }
-	if code := run([]string{dest}, env, &out, &errb); code != 2 {
-		t.Errorf("a path that is not absolute: exit %d", code)
+	errb.Reset()
+	if code := run([]string{dest}, env, &out, &errb); code != 2 ||
+		errb.String() != "jr2.install action=exit step=config env=JR2_SYSTEM_CERTS value=certs msg=\"the value must be an absolute path\"\n" {
+		t.Errorf("a path that is not absolute: exit %d %q", code, errb.String())
 	}
 }

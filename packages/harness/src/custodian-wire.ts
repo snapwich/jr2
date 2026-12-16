@@ -15,6 +15,7 @@
 //     `JR2_ORCHESTRATOR_ADDR`, TLS 1.3, the placement as the server name, this key as the client
 //     certificate, and the Orchestrator's key pinned. The key is the credential.
 
+import { logLine } from "./log-line.ts";
 import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { closeSync, constants, fsyncSync, openSync, readSync, renameSync, writeSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
@@ -272,7 +273,13 @@ export function orchestratorListener(opts: Omit<OrchestratorListenerOptions, "po
   tls.on("secureConnection", (socket: TLSSocket) => {
     // The second check, before the HTTP parser reads a byte (ADR-0058).
     if (!peerProved(socket, opts.orchestratorKey)) {
-      log("jr2 harness: a connection on 8443 did not prove the Orchestrator's key; it is closed (ADR-0058)");
+      log(
+        logLine("harness", [
+          ["action", "refuse"],
+          ["listener", "orchestrator"],
+          ["msg", "a connection did not prove the Orchestrator's key: it is closed (ADR-0058)"],
+        ]),
+      );
       socket.destroy();
       return;
     }

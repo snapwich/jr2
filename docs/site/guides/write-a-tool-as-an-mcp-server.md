@@ -138,7 +138,7 @@ To use a tool from those, run it as a remote server, and declare its `url`.
 - `jr2 up` does not check the tools of a stdio server, because the program runs only in a Sandbox.
 - A tool whose name, as `mcp__<server>__<tool>`, has a character other than letters, digits, `_` and `-`, or more than
   128 characters, is not given to the model. The Harness writes one line in its log:
-  `the MCP server <server> lists the tool "<tool>", and "mcp__<server>__<tool>" does not match ^[A-Za-z0-9_-]{1,128}$: the tool is not offered (ADR-0079)`
+  `jr2.harness action=tool-not-offered server=<server> tool=<tool> name=mcp__<server>__<tool> msg="the name does not match ^[A-Za-z0-9_-]{1,128}$: the tool is not offered (ADR-0079)"`
 
 [Give an Agent MCP tools](give-an-agent-mcp-tools.md#rules) gives the refusals of the `mcp` block.
 

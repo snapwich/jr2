@@ -37,7 +37,7 @@ import { standingBriefing, type StandingBriefing } from "./briefing.ts";
 import type { OutputFolder } from "./output-folder.ts";
 import { compactIfOver, compactionSettingsFor, summaryRetryPolicy } from "./compaction.ts";
 import { summaryLlmMessage } from "./pi-compaction.ts";
-import { RunawayError, TURN_OVER, type RunSubmission, type SubmissionSeat } from "./conversation.ts";
+import { ProviderError, RunawayError, TURN_OVER, type RunSubmission, type SubmissionSeat } from "./conversation.ts";
 import {
   ackNotices,
   briefingsOf,
@@ -701,8 +701,10 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
       }
       // A provider that still refused the load after the Harness's retries is NAMED (ADR-0064):
       // the fixed prefix `provider limit`, so the fault reason tells provider pressure from a bug.
+      // The Settlement's error says it is the provider's, and whether it is pressure (ADR-0087).
       if (last.stopReason === "error") {
-        throw new Error(providerLimit(last) ?? last.errorMessage ?? "provider failure");
+        const limit = providerLimit(last);
+        throw new ProviderError(limit ?? last.errorMessage ?? "provider failure", limit !== undefined);
       }
     } finally {
       results.flush();

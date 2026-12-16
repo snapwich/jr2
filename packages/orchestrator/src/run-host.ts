@@ -19,6 +19,7 @@
 // persisted — so the snapshot is JSON-safe and restore re-attaches by rewriting the child's
 // persisted input (drop `prompt`, set `attach` from the ledger) rather than re-POSTing the prompt.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import type { HarnessPinned } from "./harness-client.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -42,7 +43,7 @@ import { partiesAt, seatOf, senderText } from "./party.ts";
 import { GATE_ANSWERS_KEPT, type CallerRecord, type GateAnswer, type RunStarter } from "./callers.ts";
 import { placeAnswers, type AnswerSeat } from "./pick.ts";
 import { inputSchemaOf } from "./vocabulary.ts";
-import type { EchoEvent, EchoStatusChild, LiveConversation, Notice, PickAnswer } from "./wire.ts";
+import type { EchoEvent, EchoStatusChild, LiveConversation, Notice, PickAnswer, WorkspaceReport } from "./wire.ts";
 import { answerOf, childErrorOf, replyOf, type Hold } from "./holds.ts";
 import { PickCauses } from "./cause.ts";
 import { restOf, runningBelow } from "./rest.ts";
@@ -67,6 +68,7 @@ import {
   leftAgain,
   type DispatchedBy,
   type DispatchStart,
+  type FinalRead,
   type Registration,
   type RetryTelemetry,
   type RunBinding,
@@ -74,12 +76,27 @@ import {
   type SourceVerdictLine,
 } from "./registration.ts";
 import { NoticeLedger, type LedgerBody, type NoticeLedgerState, type SteeringRecord } from "./notices.ts";
+import {
+  addIncident,
+  containerEndIncident,
+  foldReport,
+  incidentKey,
+  killIncident,
+  printIncident,
+  runView,
+  type Incident,
+  type IncidentKind,
+  type IncidentRecord,
+  type WorkspaceEntry,
+  type WorkspaceFigures,
+} from "./incidents.ts";
 import { isAgent } from "./agent.ts";
 import { pendingTimers, startAndRearm, watchTimers, type PendingTimer } from "./timers.ts";
 import {
   DEFAULT_LEASE_INTERVAL_MS,
   WORKSPACE_WAIT_KEY,
   leaseDelay,
+  type HarnessRestarts,
   type SandboxPort,
   type WorkspaceWait,
 } from "./workspace.ts";
@@ -726,6 +743,21 @@ export type RunStatus = RunRecord & {
    * is one entry. Behind the token, like `context`: a branch name is the workflow's data. Absent
    * when the run cut none. */
   worktrees?: RunWorktree[];
+  /** What went wrong under the run (ADR-0087), in the order that jr2 recorded them: each memory
+   * kill, kernel kill, lost Sandbox, Harness restart, Runaway, provider error and Orchestrator
+   * restart that jr2 witnessed, once each, whether or not it ended the run. The last 50 recorded
+   * are kept. Behind the
+   * token, like `context`: a process name, a reason and a message are data of a Sandbox, a provider
+   * or the cluster. Absent when the run has none. */
+  incidents?: Incident[];
+  /** How many Incidents of each kind the bound dropped (ADR-0087). Absent when none
+   * was dropped. Behind the token. */
+  incidentsDropped?: Partial<Record<IncidentKind, number>>;
+  /** The figures of each Sandbox of the run (ADR-0087), one entry for each Sandbox pod: its peak
+   * memory against its container's limit, and the refusals of its `proxy`, as its Harness last
+   * reported them. `final` when they came from the read before the delete. The newest 50 are
+   * kept. Behind the token. Absent when no Harness reported. */
+  workspaces?: WorkspaceFigures[];
 };
 
 /** One Worktree a `worktree()` Effect of this run cut (ADR-0075): its Repo Slot, its path, and the
@@ -1319,6 +1351,13 @@ type RunBlob = {
   /** The Failure that ended the run `failed` (ADR-0073), as plain data: the run's output. xstate
    * keeps the error of an errored snapshot, and serializes it to `{}`, so it is kept here. */
   failure?: FailureInput;
+  /** The run's Incidents with their keys, and the keys and counts that the bound dropped (ADR-0087).
+   * Saved with the snapshot, so a restore, a replay or a second witness adds nothing. A figure or an
+   * Incident that comes after the run's last save is written with `store.amend`. */
+  incidents?: IncidentRecord;
+  /** The figures of each Sandbox of the run, with the counts of each start of its `proxy`
+   * (ADR-0087). */
+  workspaces?: WorkspaceEntry[];
 };
 
 type LiveRun = {
@@ -1375,7 +1414,41 @@ type LiveRun = {
   /** The preamble's last line: where the run stands now. A status is a level (ADR-0023), so the
    * buffer keeps the latest alone — old statuses are not interleaved between old markers. */
   latestStatus?: RunFeedEvent & { kind: "status" };
+  /** The run's Incidents (ADR-0087): persisted as `RunBlob.incidents`, seeded on restore. */
+  incidents?: IncidentRecord;
+  /** The figures of its Sandboxes (ADR-0087): persisted as `RunBlob.workspaces`, seeded on restore. */
+  workspaces?: WorkspaceEntry[];
 };
+
+/** How long the read before a Sandbox's delete may take (ADR-0087). */
+export const FINAL_READ_MS = 2_000;
+
+/** The Sandbox port with the read before a delete (ADR-0087). */
+type FinalReadPort = SandboxPort & {
+  finalRead?(name: string, opts: { signal: AbortSignal }): Promise<FinalRead>;
+};
+
+/** The part of a run's record that its Incidents and figures are. */
+type RecordParts = { incidents?: IncidentRecord; workspaces?: WorkspaceEntry[] };
+
+/** The port's `finalRead`, ended at {@link FINAL_READ_MS}: a read that fails or takes longer gives
+ * nothing, and its signal aborts. */
+async function boundedFinalRead(port: FinalReadPort, name: string): Promise<FinalRead | undefined> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      abort.abort(new Error(`the final read took more than ${FINAL_READ_MS} ms`));
+      resolve(undefined);
+    }, FINAL_READ_MS);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([port.finalRead!(name, { signal: abort.signal }).catch(() => undefined), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class RunHost {
   /** The internal registration table both delivery surfaces share (ADR-0011). Callback actors
@@ -1476,6 +1549,9 @@ export class RunHost {
   private readonly parked = new Set<string>();
   #stopping = false;
   #restorePending = false;
+  /** This start of the Orchestrator: the key of the `orchestrator-restart` Incident of each run it
+   * re-attaches (ADR-0087). */
+  private readonly bootId = randomUUID();
   /** The bound and the back-off of standing runs (ADR-0017). */
   private readonly standingOpts: Required<StandingOptions>;
   /** The head of each standing Workflow (ADR-0017), read from the store at first use and written
@@ -2032,8 +2108,18 @@ export class RunHost {
 
       try {
         if (!(await this.reconcile(record))) {
-          await this.store.markLost(stored.runId, "reconcile: live world absent");
-          this.settledUnhosted(stored.runId, "lost", "reconcile: live world absent", blob);
+          // The run's Sandbox is gone (ADR-0087): an Incident, in the same write as the mark.
+          const reason = "reconcile: live world absent";
+          const gone: Incident = {
+            kind: "sandbox-lost",
+            at: new Date(this.now()).toISOString(),
+            reason: "gone-at-restore",
+            message: reason,
+          };
+          const r = addIncident(blob.incidents, incidentKey.sandboxLost("gone-at-restore"), gone);
+          await this.store.markLost(stored.runId, reason, { ...blob, incidents: r.record });
+          if (r.added) printIncident(gone, { runId: stored.runId, workflow: blob.workflow });
+          this.settledUnhosted(stored.runId, "lost", reason, blob);
           lost.push(stored.runId);
           continue;
         }
@@ -2072,6 +2158,16 @@ export class RunHost {
         // …and when each of its open Gates opened (ADR-0011), before the actor starts and the
         // Gates register again.
         if (restored) restored.gatesOpenedAt = new Map(Object.entries(blob.gatesOpenedAt ?? {}));
+        // …and its Incidents and figures (ADR-0087), with one more: this Orchestrator restarted
+        // under it. Its key is this start's, so a second restore in this process adds nothing.
+        if (restored) {
+          restored.incidents = blob.incidents;
+          restored.workspaces = blob.workspaces;
+          const restart: Incident = { kind: "orchestrator-restart", at: new Date(this.now()).toISOString() };
+          const r = addIncident(restored.incidents, incidentKey.orchestratorRestart(this.bootId), restart);
+          restored.incidents = r.record;
+          if (r.added) printIncident(restart, { runId: stored.runId, workflow: blob.workflow });
+        }
         // …and the deletes of stopped Workspaces' Sandboxes that a crash cut short (ADR-0012),
         // BEFORE the start: a restored Workspace in `placing` that places a name being deleted asks
         // `sandboxDeleting` as it starts, and must find the delete there.
@@ -2153,8 +2249,12 @@ export class RunHost {
         if (this.liveSetFailing) return;
         this.liveSetFailing = true;
         console.error(
-          `live-set statement to ${this.instanceHarness} failed (the Instance Harness keeps what it holds): ` +
-            (err instanceof Error ? err.message : String(err)),
+          orchestratorLine(
+            "live-set-failed",
+            ["url", this.instanceHarness],
+            ["error", errorOf(err)],
+            ["msg", "the Instance Harness keeps what it holds"],
+          ),
         );
       },
     );
@@ -3203,8 +3303,12 @@ export class RunHost {
     // drift keeps them) are marked here, and `jr2 workspace rm` can remove them (ADR-0021).
     this.sandbox?.releaseRun?.(runId).catch((err: unknown) => {
       console.error(
-        `run ${runId}: its Sandboxes were not marked as held by no run: ` +
-          (err instanceof Error ? err.message : String(err)),
+        orchestratorLine(
+          "release-failed",
+          ["run", runId],
+          ["error", errorOf(err)],
+          ["msg", "the run's Sandboxes were not marked as held by no run"],
+        ),
       );
     });
     if (!this.settleListeners.has(runId)) return;
@@ -3346,6 +3450,8 @@ export class RunHost {
         : {}),
       ...dispatchedField(blob.effects ?? {}),
       ...worktreesField(blob.effects ?? {}),
+      // A blob written before the fields has none, and shows none.
+      ...runView(blob.incidents, blob.workspaces),
     };
   }
 
@@ -3596,7 +3702,7 @@ export class RunHost {
     // An actor stop skips the wrapper's `teardown` state, so the host runs the same idempotent
     // delete here, after the stop, so no lease renews what was deleted. `keep` leaves them to their
     // shutdown time, for inspection.
-    await this.destroySandboxes(runId, sandboxes, "the cancel");
+    await this.destroySandboxes(runId, sandboxes, "cancel");
   }
 
   /**
@@ -3637,19 +3743,172 @@ export class RunHost {
    * backstop): the run has already ended. `why` names that end in the log line of a delete that
    * fails.
    */
-  private async destroySandboxes(runId: string, sandboxes: readonly string[], why: string): Promise<void> {
+  private async destroySandboxes(
+    runId: string,
+    sandboxes: readonly string[],
+    why: "cancel" | "stop" | "failed-run",
+  ): Promise<void> {
     const port = this.sandbox;
     if (!port) return;
     await Promise.all(
-      sandboxes.map((name) =>
-        port.destroy(name).catch((err: unknown) => {
+      sandboxes.map(async (name) => {
+        // The figures and the kills that the pod holds, before it goes (ADR-0087).
+        await this.readFinal(runId, name);
+        await port.destroy(name).catch((err: unknown) => {
           console.error(
-            `run ${runId}: Sandbox ${name} was not deleted at ${why} (agent-sandbox deletes it at its shutdown time): ` +
-              (err instanceof Error ? err.message : String(err)),
+            orchestratorLine(
+              "delete-failed",
+              ["run", runId],
+              ["workspace", name],
+              ["after", why],
+              ["error", errorOf(err)],
+              ["msg", "agent-sandbox deletes the Sandbox at its shutdown time"],
+            ),
           );
-        }),
-      ),
+        });
+      }),
     );
+  }
+
+  /**
+   * The read before the delete of the Sandbox `name` of the run `runId` (ADR-0087): the last report
+   * of its Harness, folded in as `final`, the kills that its pod keeps (the kills after the run's
+   * last Settlement among them), and the last end of its container that the watch holds, each as an
+   * Incident. Bounded at {@link FINAL_READ_MS}; a read that fails or takes longer gives what came.
+   * Into the live run, or into the saved record of a run that ended (`store.amend`). It never
+   * rejects. A faulted run keeps its Sandboxes (ADR-0012), so it is not read.
+   */
+  async readFinal(runId: string, name: string): Promise<void> {
+    const port = this.sandbox as FinalReadPort | undefined;
+    if (!port) return;
+    try {
+      // The watch's last end of the Sandbox's container, while the read runs.
+      let seen: (HarnessRestarts & { sandboxUid?: string }) | undefined;
+      const unwatch =
+        typeof port.harnessRestarts === "function"
+          ? port.harnessRestarts(name, (s) => {
+              seen = s;
+            })
+          : undefined;
+      let answer: FinalRead | undefined;
+      try {
+        answer = port.finalRead
+          ? await boundedFinalRead(port, name)
+          : await new Promise<undefined>((r) => setImmediate(() => r(undefined)));
+      } finally {
+        unwatch?.();
+      }
+      const uid = answer?.sandboxUid ?? seen?.sandboxUid ?? name;
+      const where = { workspace: name, sandboxUid: uid };
+      const found: Array<{ key: string; incident: Incident }> = [];
+      for (const kill of answer?.kills ?? []) found.push(killIncident(uid, kill, name));
+      const end = seen?.sandboxLastTerminated && containerEndIncident(uid, seen.sandboxLastTerminated, name);
+      if (end) found.push(end);
+      const report = answer?.report;
+      if (!report && found.length === 0) return;
+      await this.writeRecord(runId, (parts) => {
+        let incidents = parts.incidents;
+        const added: Incident[] = [];
+        let filled = false;
+        for (const { key, incident } of found) {
+          const r = addIncident(incidents, key, incident);
+          incidents = r.record;
+          if (r.added) added.push(incident);
+          filled ||= r.filled;
+        }
+        const workspaces = report ? foldReport(parts.workspaces, where, report, { final: true }) : parts.workspaces;
+        return {
+          parts: { incidents, workspaces },
+          added,
+          changed: report !== undefined || added.length > 0 || filled,
+        };
+      });
+    } catch (err) {
+      console.error(
+        orchestratorLine("final-read-failed", ["run", runId], ["workspace", name], ["error", errorOf(err)]),
+      );
+    }
+  }
+
+  /** The binding's `incident` (ADR-0087): kept when its key is new, and its line printed once. */
+  private recordIncident(runId: string, key: string, incident: Incident): void {
+    void this.writeRecord(runId, (parts) => {
+      const r = addIncident(parts.incidents, key, incident);
+      return {
+        parts: { ...parts, incidents: r.record },
+        added: r.added ? [incident] : [],
+        changed: r.added || r.filled,
+      };
+    }).catch((err: unknown) => {
+      console.error(
+        orchestratorLine(
+          "incident-record-failed",
+          ["run", runId],
+          ["incident", incident.kind],
+          ["error", errorOf(err)],
+        ),
+      );
+    });
+  }
+
+  /** The binding's `settled` (ADR-0087): a Settlement's report, folded into its Sandbox's figures. */
+  private recordReport(
+    runId: string,
+    where: { workspace: string; sandboxUid?: string },
+    report: WorkspaceReport,
+  ): void {
+    void this.writeRecord(runId, (parts) => ({
+      parts: { ...parts, workspaces: foldReport(parts.workspaces, where, report) },
+      added: [],
+      changed: true,
+    })).catch((err: unknown) => {
+      console.error(
+        orchestratorLine(
+          "report-record-failed",
+          ["run", runId],
+          ["workspace", where.workspace],
+          ["error", errorOf(err)],
+        ),
+      );
+    });
+  }
+
+  /**
+   * Change a run's Incidents and figures (ADR-0087): in its live run, saved at once, or, for a run
+   * that this process does not host, in its saved blob (`store.amend`). The line of each Incident
+   * that `change` added prints after the record holds it. A run with no saved blob gets nothing.
+   */
+  private async writeRecord(
+    runId: string,
+    change: (parts: RecordParts) => { parts: RecordParts; added: Incident[]; changed: boolean },
+  ): Promise<void> {
+    const run = this.runs.get(runId);
+    if (run) {
+      const out = change({ incidents: run.incidents, workspaces: run.workspaces });
+      if (!out.changed) return;
+      run.incidents = out.parts.incidents;
+      run.workspaces = out.parts.workspaces;
+      // A run that the host ends or parks writes nothing here: its own save carries this.
+      void this.persist(run);
+      for (const incident of out.added) printIncident(incident, { runId, workflow: run.record.workflow });
+      return;
+    }
+    let added: Incident[] = [];
+    let workflow = "";
+    const wrote = await this.store.amend(runId, (snapshot) => {
+      const blob = snapshot as RunBlob | null;
+      if (!blob || typeof blob !== "object") return undefined;
+      const out = change({ incidents: blob.incidents, workspaces: blob.workspaces });
+      if (!out.changed) return undefined;
+      added = out.added;
+      workflow = blob.workflow;
+      return {
+        ...blob,
+        ...(out.parts.incidents ? { incidents: out.parts.incidents } : {}),
+        ...(out.parts.workspaces ? { workspaces: out.parts.workspaces } : {}),
+      };
+    });
+    if (wrote) for (const incident of added) printIncident(incident, { runId, workflow });
   }
 
   /**
@@ -3706,12 +3965,17 @@ export class RunHost {
         await new Promise<void>((r) => queueMicrotask(r));
         if (opts.sent !== true && opts.binding?.heldSandboxes?.().has(name)) return;
         this.recordDelete(runId, name, true);
-        await this.destroySandboxes(runId, [name], "the stop of its Workspace");
+        await this.destroySandboxes(runId, [name], "stop");
       })
       .catch((err: unknown) => {
         console.error(
-          `run ${runId}: Sandbox ${name} was not deleted at the stop of its Workspace: ` +
-            (err instanceof Error ? err.message : String(err)),
+          orchestratorLine(
+            "delete-failed",
+            ["run", runId],
+            ["workspace", name],
+            ["after", "stop"],
+            ["error", errorOf(err)],
+          ),
         );
       })
       .finally(() => {
@@ -3720,7 +3984,15 @@ export class RunHost {
         try {
           this.store.dropSandboxDelete(runId, name);
         } catch (err) {
-          console.error(`run ${runId}: the record of the delete of ${name} was not removed: ${String(err)}`);
+          console.error(
+            orchestratorLine(
+              "delete-record-failed",
+              ["run", runId],
+              ["workspace", name],
+              ["step", "remove"],
+              ["error", String(err)],
+            ),
+          );
         }
       });
     this.deletes.set(key, done);
@@ -3731,7 +4003,15 @@ export class RunHost {
     try {
       this.store.recordSandboxDelete(runId, name, sent);
     } catch (err) {
-      console.error(`run ${runId}: the delete of ${name} was not recorded: ${String(err)}`);
+      console.error(
+        orchestratorLine(
+          "delete-record-failed",
+          ["run", runId],
+          ["workspace", name],
+          ["step", "write"],
+          ["error", String(err)],
+        ),
+      );
     }
   }
 
@@ -3816,9 +4096,7 @@ export class RunHost {
         await this.keepOne(workflow, def, why);
       } catch (err) {
         // One standing Workflow that cannot start is one Workflow, not the boot (ADR-0030).
-        console.error(
-          `standing workflow "${workflow}": no run was started: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        console.error(orchestratorLine("standing-start-failed", ["workflow", workflow], ["error", errorOf(err)]));
       }
     }
   }
@@ -3926,10 +4204,22 @@ export class RunHost {
     const streak = atBound || !tookOf(run).started ? head.streak + 1 : 0;
     if (streak > STANDING_ERRORS_PAUSE) {
       this.writeHead({ ...head, streak, paused: atBound ? "bound" : "errors" });
-      const last = atBound ? `took its bound of ${this.standingOpts.dispatches} items` : `ended ${status}`;
       console.error(
-        `standing workflow "${workflow}": paused — in ${streak} runs in a row, no item that the run took started a ` +
-          `run, after ${STANDING_ERRORS_PAUSE} hand-overs; the last one ${last}; \`jr2 run ${workflow}\` resumes it (ADR-0017)`,
+        orchestratorLine(
+          "standing-pause",
+          ["run", run.record.runId],
+          ["workflow", workflow],
+          ["reason", atBound ? "bound" : "errors"],
+          ["streak", streak],
+          ["hand_overs", STANDING_ERRORS_PAUSE],
+          atBound ? ["dispatches", this.standingOpts.dispatches] : ["status", status],
+          [
+            "msg",
+            `in ${streak} runs in a row, no item that the run took started a run; the last one ` +
+              (atBound ? `took its bound of ${this.standingOpts.dispatches} items` : `ended ${status}`) +
+              `; \`jr2 run ${workflow}\` resumes it (ADR-0017)`,
+          ],
+        ),
       );
       return;
     }
@@ -3942,8 +4232,13 @@ export class RunHost {
         this.startStanding(workflow, "hand-over", { context, streak });
       } catch (err) {
         console.error(
-          `standing workflow "${workflow}": the hand-over after ${atBound ? "the bound with no run started" : status} failed: ` +
-            (err instanceof Error ? err.message : String(err)),
+          orchestratorLine(
+            "hand-over-failed",
+            ["run", run.record.runId],
+            ["workflow", workflow],
+            ["after", atBound ? "bound" : status],
+            ["error", errorOf(err)],
+          ),
         );
       }
     });
@@ -4119,8 +4414,13 @@ export class RunHost {
       if (reported) return;
       reported = true;
       console.error(
-        `run ${runId}: echo to ${endpoint} failed (log only — the run is unaffected): ` +
-          (err instanceof Error ? err.message : String(err)),
+        orchestratorLine(
+          "echo-failed",
+          ["run", runId],
+          ["url", endpoint],
+          ["error", errorOf(err)],
+          ["msg", "log only: the run is unaffected"],
+        ),
       );
     });
     const preamble = run.latestStatus ? [...run.feedSoFar, run.latestStatus] : run.feedSoFar;
@@ -4159,6 +4459,7 @@ export class RunHost {
         : {}),
       ...dispatchedField(run.effects),
       ...worktreesField(run.effects),
+      ...runView(run.incidents, run.workspaces),
     };
   }
 
@@ -4323,6 +4624,11 @@ export class RunHost {
         const run = this.runs.get(record.runId);
         if (run && run.notices === notices) this.persist(run);
       },
+      // The run's record of what went wrong, and of its Sandboxes' figures (ADR-0087).
+      incident: (key, incident) => this.recordIncident(record.runId, key, incident),
+      boot: this.bootId,
+      settled: (where, report) => this.recordReport(record.runId, where, report),
+      final: (name) => this.readFinal(record.runId, name),
       // Absorbed-retry attempts go straight to the run's observers (SSE/CLI watch) — they are
       // feed events, not machine events (ADR-0016: the workflow sees only the terminal fault).
       telemetry: (event) => {
@@ -4338,7 +4644,16 @@ export class RunHost {
         const run = this.runs.get(record.runId);
         if (run && run.binding === binding) this.feed(run, event);
         else if (!run && event.kind === "effect") {
-          console.error(`run ${record.runId}: effect ${event.slot} (${event.effect}) ${event.stage}: ${event.text}`);
+          console.error(
+            orchestratorLine(
+              "effect",
+              ["run", record.runId],
+              ["slot", event.slot],
+              ["effect", event.effect],
+              ["stage", event.stage],
+              ["msg", event.text],
+            ),
+          );
         }
       },
       // The run-narrative echo attach (ADR-0023), called from `workspace()`'s registrar.
@@ -4668,7 +4983,7 @@ export class RunHost {
           const sandboxes = runSandboxes(actor);
           this.persist(run, "failed");
           stopTree(actor);
-          void this.destroySandboxes(record.runId, sandboxes, "the end of the failed run");
+          void this.destroySandboxes(record.runId, sandboxes, "failed-run");
           return;
         }
         run.fault = err instanceof Error ? err.message : String(err);
@@ -4767,13 +5082,13 @@ export class RunHost {
       childAgents: liveChildAgents(run.childAgents, run.actor),
       fault: run.fault,
       ...(run.failure !== undefined ? { failure: run.failure } : {}),
+      ...(run.incidents ? { incidents: run.incidents } : {}),
+      ...(run.workspaces ? { workspaces: run.workspaces } : {}),
     };
     // A save that fails is this run's fault, never the process's: an unhandled rejection would end
     // the Orchestrator and every run on it. The run keeps its last saved snapshot.
     const saved = this.store.save(run.record.runId, blob, status).catch((err: unknown) => {
-      console.error(
-        `run ${run.record.runId}: its snapshot was not saved: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      console.error(orchestratorLine("save-failed", ["run", run.record.runId], ["error", errorOf(err)]));
     });
     // The save is on disk (the store writes synchronously, ADR-0065): a settled row whose transition
     // it carries keeps no tail in the next one (ADR-0067).
@@ -4786,9 +5101,7 @@ export class RunHost {
         const doc = run.lastBound?.doc ?? this.liveMachineDoc(run);
         this.store.keepMachine(run.record.runId, keptMachineKey(doc), doc);
       } catch (err) {
-        console.error(
-          `run ${run.record.runId}: its Machine was not kept: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        console.error(orchestratorLine("keep-machine-failed", ["run", run.record.runId], ["error", errorOf(err)]));
       }
     }
 
@@ -4843,7 +5156,7 @@ function hear(listener: (status: RunStatus) => void, status: RunStatus): void {
   try {
     listener(status);
   } catch (err) {
-    console.error(`run ${status.runId}: a settle listener threw: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(orchestratorLine("settle-listener-threw", ["run", status.runId], ["error", errorOf(err)]));
   }
 }
 

@@ -21,6 +21,7 @@
 // the same rule, through the spawner's `readdir`, `stat` and `unlink` (`OutputFolder` with `files`).
 // The times there are the Sandbox's clock.
 
+import { logLine } from "./log-line.ts";
 import { open, unlink } from "node:fs/promises";
 import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -154,7 +155,12 @@ export async function copyOutputToSandbox(
       out = out.replaceAll(path, copy);
     } catch (err) {
       log(
-        `jr2 harness: the whole output ${path} was not copied into the Sandbox: ${err instanceof Error ? err.message : String(err)} (ADR-0084)`,
+        logLine("harness", [
+          ["action", "output-not-copied"],
+          ["path", path],
+          ["error", err instanceof Error ? err.message : String(err)],
+          ["msg", "the whole output was not copied into the Sandbox (ADR-0084)"],
+        ]),
       );
     }
   }

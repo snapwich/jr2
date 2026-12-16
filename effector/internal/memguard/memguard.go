@@ -37,8 +37,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
 // PollEvery is how often the guard reads the cgroup. The lab won 6/6 on amd64 at 10 ms (0.8% of a
@@ -67,13 +70,18 @@ const (
 )
 
 // Kill is one kill as the guard reports it. A kill of the guard has Peak (it killed every process
-// of the Agent) and Processes 0. A kernel kill that the guard missed has Processes, how many the
-// kernel killed, Peak 0, and Cause where the guard could tell it.
+// of the Agent), Processes 0, and Top. A kernel kill that the guard missed has Processes, how many
+// the kernel killed, Peak 0, Cause where the guard could tell it, and no Top: the kernel's count
+// does not say which process (ADR-0061).
 type Kill struct {
 	Peak      uint64
 	Limit     uint64
 	Processes int
 	Cause     string
+	// Top is the processes of a kill of the guard that held the most memory, at most MaxTop of
+	// them, largest first, read after their SIGSTOP and before their SIGKILL (procs.go, ADR-0087).
+	// Empty when the guard could read none.
+	Top []Process
 	// At is when the guard reported the kill, by the monotonic clock: the report says how long it
 	// waited before it was sent.
 	At time.Time
@@ -104,6 +112,11 @@ type Effects struct {
 	// guard kills them only when the usage stays near the limit after it killed each other process.
 	// Nil: none.
 	Spared func() []int
+	// Stop sends SIGSTOP to each pid, before the guard reads them for Top: a stopped process does
+	// not grow during the read. Nil: none is stopped.
+	Stop func(pids []int)
+	// Top names the processes of pids that hold the most memory (procs.go). Nil: a kill names none.
+	Top func(pids []int) []Process
 	// Kill sends SIGKILL to each pid, and gives how many it signalled.
 	Kill func(pids []int) int
 	// ClearShm empties /dev/shm.
@@ -113,7 +126,7 @@ type Effects struct {
 	// time before it kills (ReportWait), so the Harness reads the kill before the exits that it
 	// makes: the running `bash` call then answers the guard's text.
 	Report func(Kill) <-chan struct{}
-	// Log is the guest agent's log.
+	// Log is the guest agent's log: it gets each line whole, in the log form (package logline).
 	Log func(string)
 	// Sleep waits; nil is time.Sleep. A test gives a sleep that moves its own clock.
 	Sleep func(time.Duration)
@@ -151,6 +164,11 @@ type Guard struct {
 	// oomTaken is the `oom` count that the kills accounted for until now took; -1 for none. A rise
 	// of `oom` up to it is one of those kills', and is not the cause of a later one.
 	oomTaken int64
+
+	// peak is the largest usage read, and peakLimit the last limit read: Peak reads them from
+	// another goroutine (the sender of the frames, package guest).
+	peak      atomic.Uint64
+	peakLimit atomic.Uint64
 }
 
 // rise is a rise of the kernel's count not yet reported: how many processes, when it was seen, the
@@ -202,13 +220,32 @@ func (g *Guard) Check() bool {
 	return on
 }
 
+// Peak is the largest usage that the guard read since its start, and the last limit that it read;
+// 0, 0 before it read a limit (ADR-0087). The peak never goes down: not after a kill, and not when
+// the limit changes. It is the same usage that the guard guards (anon + shmem), so it leaves out
+// the page cache, a User Container and a container that Docker started (ADR-0061).
+func (g *Guard) Peak() (peak, limit uint64) {
+	return g.peak.Load(), g.peakLimit.Load()
+}
+
+// usage reads the usage and keeps the running peak.
+func (g *Guard) usage() (uint64, bool) {
+	u, ok := g.read.Usage()
+	// The guard's goroutine is the one writer.
+	if ok && u > g.peak.Load() {
+		g.peak.Store(u)
+	}
+	return u, ok
+}
+
 func (g *Guard) guard(now time.Time) (on, fired bool) {
 	limit, ok := g.read.Limit()
 	if !ok {
 		return false, false
 	}
 	g.limit = limit
-	peak, ok := g.read.Usage()
+	g.peakLimit.Store(limit)
+	peak, ok := g.usage()
 	if !ok || float64(peak) < float64(limit)*Threshold {
 		return true, false
 	}
@@ -222,8 +259,22 @@ func (g *Guard) guard(now time.Time) (on, fired bool) {
 			return true, false
 		}
 	}
-	g.report(Kill{Peak: peak, Limit: limit, At: now})
-	what := "the Agent's processes"
+	// Stopped first, so that no process grows while the guard reads the top ones and waits for its
+	// report; then killed. With no process of the Agent but the spared ones, the guard has decided
+	// to kill those (above), and they are the processes of this kill.
+	victims := pids
+	if len(victims) == 0 {
+		victims = g.spared()
+	}
+	if g.fx.Stop != nil {
+		g.fx.Stop(victims)
+	}
+	var top []Process
+	if g.fx.Top != nil {
+		top = g.fx.Top(victims)
+	}
+	g.report(Kill{Peak: peak, Limit: limit, Top: top, At: now})
+	what, killed := "the Agent's processes", "agents"
 	if len(pids) > 0 {
 		g.fx.Kill(pids)
 		// Checked again: a process forked between the list and the kill escapes the first pass.
@@ -238,10 +289,10 @@ func (g *Guard) guard(now time.Time) (on, fired bool) {
 	// harness once in the Turn (ADR-0061, layer 5).
 	if spared := g.spared(); len(spared) > 0 && (len(pids) == 0 || g.staysNear(limit)) {
 		g.fx.Kill(spared)
-		what = "the Agent's processes and its guest harness"
+		what, killed = "the Agent's processes and its guest harness", "agents,guest-harness"
 	}
-	g.fx.Log(fmt.Sprintf("%s (peak %s of %s): killed %s and cleared /dev/shm (ADR-0061)",
-		MemoryLimitKilled, FormatBytes(peak), FormatBytes(limit), what))
+	g.fx.Log(logline.Line("guest", "action", "memory-kill", "peak", FormatBytes(peak), "limit", FormatBytes(limit),
+		"killed", killed, "msg", MemoryLimitKilled+": killed "+what+" and cleared /dev/shm (ADR-0061)"))
 	g.fired, g.firedSet = now, true
 	return true, true
 }
@@ -259,7 +310,7 @@ func (g *Guard) report(kill Kill) {
 
 // near reads the usage and says whether it is at or above the line. A read that fails is not near.
 func (g *Guard) near(limit uint64) bool {
-	u, ok := g.read.Usage()
+	u, ok := g.usage()
 	return ok && float64(u) >= float64(limit)*Threshold
 }
 
@@ -373,8 +424,13 @@ func (g *Guard) countKernelKills(now time.Time, firedNow bool) {
 	if processes != 1 {
 		what = fmt.Sprintf("%d processes", processes)
 	}
-	g.fx.Log(fmt.Sprintf("the kernel killed %s of this container for memory %s, limit %s; the guard did not act "+
-		"first, and it cannot say which process (ADR-0061)", what, why, FormatBytes(g.limit)))
+	named := cause
+	if named == "" {
+		named = "unknown"
+	}
+	g.fx.Log(logline.Line("guest", "action", "kernel-kill", "processes", processes, "cause", named,
+		"limit", FormatBytes(g.limit), "msg", fmt.Sprintf("the kernel killed %s of this container for memory %s; "+
+			"the guard did not act first, and it cannot say which process (ADR-0061)", what, why)))
 	g.fx.Report(Kill{Limit: g.limit, Processes: processes, Cause: cause, At: now})
 }
 

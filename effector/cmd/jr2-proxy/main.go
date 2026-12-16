@@ -6,7 +6,8 @@
 // this container alone where `proxy` keeps the Sandbox's CA and its leaves. The per-run Repos are
 // the file repos.json beside the config file, which the operator writes (ADR-0053). A config that is
 // missing or wrong ends it at once with exit 2 and one line on stderr; a listener that cannot bind
-// ends it with exit 1. Else it runs until a signal ends it.
+// ends it with exit 1. Else it runs until a signal ends it. Each line of its log has the log form
+// of the family `jr2.custodian` (ADR-0087).
 //
 // `jr2-proxy healthcheck` is the exec readiness probe: it asks the `/healthz` of the config's
 // health listener and exits 0 on a 2xx status.
@@ -24,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/logline"
 	"github.com/snapwich/jr2/effector/internal/proxy"
 )
 
@@ -32,13 +34,19 @@ func main() {
 }
 
 func run(args []string) int {
+	health := len(args) == 1 && args[0] == "healthcheck"
 	rules, err := proxy.Load(os.Getenv(proxy.EnvConfig))
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "jr2-proxy: %v\n", err)
+		if health {
+			// The answer of the exec probe, not a line of the log.
+			_, _ = fmt.Fprintf(os.Stderr, "jr2-proxy: %v\n", err)
+		} else {
+			logline.Write(os.Stderr, "custodian", "action", "exit", "step", "config", "error", err)
+		}
 		return 2
 	}
 	switch {
-	case len(args) == 1 && args[0] == "healthcheck":
+	case health:
 		return healthcheck(rules.HealthAddr())
 	case len(args) != 0:
 		_, _ = fmt.Fprintln(os.Stderr,
@@ -47,11 +55,11 @@ func run(args []string) int {
 	}
 	srv, err := proxy.New(rules, proxy.Options{KeyDir: os.Getenv(proxy.EnvKeyDir)})
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "jr2-proxy: %v\n", err)
+		logline.Write(os.Stderr, "custodian", "action", "exit", "step", "start", "error", err)
 		return 2
 	}
 	if err := srv.Start(); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "jr2-proxy: %v\n", err)
+		logline.Write(os.Stderr, "custodian", "action", "exit", "step", "listen", "error", err)
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)

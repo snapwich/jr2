@@ -272,13 +272,18 @@ one, has a Workspace whose processes are gone, with no way to know why.
   outside them is dropped, and a `told` entry outside them is left out. A kernel kill's count is a whole number from 1
   to 999, and it has no peak; a count outside that, or a peak beside a count, is left out and logged, as a size is. Its
   cause is `limit` or `sandbox`, and only a kernel kill has one; another value, or a cause beside no count, is left out
-  and logged too, and the Harness drops a notice that holds one. The Harness counts the bytes of the JSON text, and the
-  Orchestrator counts characters, which are never more, so the Harness keeps no kill that the Orchestrator drops. The
-  Harness reads at most the last 256 KiB of the file. With these bounds the largest list is 149,387 bytes. When more
-  come between two admissions, the oldest is lost, and a newer kill tells the same thing, except a kernel kill that the
-  guard counted: its count is lost with it. When more than 16 come in one Turn, the Turn's mark leaves the list too, and
-  every kill in the list then counts as after the mark; a nudge or a wake of that Turn may then carry a kill from before
-  it. The Instance Harness keeps no kill, because it holds no Workspace.
+  and logged too, and the Harness drops a notice that holds one. A kill of the guard can name the processes that held
+  the most memory (`top`, [ADR-0087](0087-jr2-tells-what-it-does.md)): at most 5, each a name of at most 64 bytes of
+  JSON text and a whole count of bytes. The Harness also refuses a size above 1 PiB and a field other than those two. A
+  `top` outside these bounds, or beside a count, is left out and logged, as a size is, and the kill is kept. `top` is
+  for a person: no notice holds it. The Harness counts the bytes of the JSON text, and the Orchestrator counts
+  characters, which are never more, so the Harness keeps no kill that the Orchestrator drops. The Harness reads at most
+  the last 256 KiB of the file. With these bounds the largest list is 157,467 bytes: 16 kills of the guard, each with a
+  `top` of 5 names of 64 bytes of escaped JSON text, and 32 `told` entries for each kill. When more come between two
+  admissions, the oldest is lost, and a newer kill tells the same thing, except a kernel kill that the guard counted:
+  its count is lost with it. When more than 16 come in one Turn, the Turn's mark leaves the list too, and every kill in
+  the list then counts as after the mark; a nudge or a wake of that Turn may then carry a kill from before it. The
+  Instance Harness keeps no kill, because it holds no Workspace.
 
   A notice counts as delivered when its admission is ledgered, so a restart before that point delivers it again and a
   restart after it does not. A notice at a step boundary has no admission. The surface read of the open Turn reserves it

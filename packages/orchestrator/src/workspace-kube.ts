@@ -25,6 +25,7 @@
 
 import { matchCredential, type GitCredential } from "./config.ts";
 import { neverDelivered, routabilityLine, transportCode, transportDetail } from "./dial.ts";
+import { createHarnessClient } from "./harness-client.ts";
 import { HARNESS_TLS_PORT, harnessTransport, type HarnessPinned } from "./harness-transport.ts";
 import type { HarnessKeys } from "./harness-listener.ts";
 import { isAlreadyExists, isNotFound, WORKSPACES, type KubeClient } from "./kube-client.ts";
@@ -356,17 +357,28 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
         };
   };
 
+  /** The last UID that each name's status showed: its Sandbox pod's, or its object's when it showed
+   * no pod. A loss's Incident is keyed by it (ADR-0087), also when the object is gone. */
+  const lastUids = new Map<string, string>();
   const continuityOf = (name: string, view: WorkspaceView | undefined): Continuity => {
     if (view === undefined) {
       pinned.delete(name);
-      return { present: false };
+      const uid = lastUids.get(name);
+      return { present: false, ...(uid !== undefined ? { uid } : {}) };
     }
+    const seenUid = view.sandbox.pod?.uid ?? view.uid;
+    if (seenUid !== undefined) lastUids.set(name, seenUid);
+    const uid = seenUid !== undefined ? { uid: seenUid } : {};
     const lost = lossIn(view) ?? breakIn(name, view);
-    if (lost) return { present: true, lost };
+    if (lost) return { present: true, lost, ...uid };
     if (view.phase === "Refused") {
-      return { present: true, lost: { reason: "Refused", message: view.message ?? "the operator refused the object" } };
+      return {
+        present: true,
+        lost: { reason: "Refused", message: view.message ?? "the operator refused the object" },
+        ...uid,
+      };
     }
-    return { present: true };
+    return { present: true, ...uid };
   };
 
   /** A wait on the watch: `judge` answers a result, throws a named failure, or answers undefined to
@@ -747,6 +759,8 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
         if (view === undefined) return;
         const harness = containerOf(view.custodian.pod, HARNESS_CONTAINER);
         const seen: HarnessRestarts = { restartCount: harness?.restarts ?? 0 };
+        if (view.custodian.pod?.uid !== undefined) seen.custodianUid = view.custodian.pod.uid;
+        if (view.sandbox.pod?.uid !== undefined) seen.sandboxUid = view.sandbox.pod.uid;
         const end = endOf(harness?.lastEnd);
         if (end !== undefined) seen.lastTerminated = end;
         const sandboxEnd = endOf(containerOf(view.sandbox.pod, SANDBOX_CONTAINER)?.lastEnd);
@@ -800,9 +814,31 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       }).catch(() => undefined);
     },
 
+    async finalRead(name, { signal }) {
+      // Only a pair whose identity is pinned, and not Lost: a Lost Sandbox has no last report.
+      const w = workspaces();
+      if (!w.isSynced) return {};
+      const view = w.get(name);
+      const id = trusted(name, view);
+      if (id === undefined) return {};
+      const client = createHarnessClient({
+        baseUrl: harnessUrlOf(id.address),
+        pinned: harnessPinned(name),
+        ...(opts.harnessFetch ? { fetch: opts.harnessFetch } : {}),
+        log,
+      });
+      // The two reads at once, each ended by the caller's signal.
+      const [report, kills] = await Promise.all([
+        client.report({ signal }).catch(() => undefined),
+        client.memoryKills({ signal }).catch(() => undefined),
+      ]);
+      return { sandboxUid: id.sandboxUid, ...(report ? { report } : {}), ...(kills ? { kills } : {}) };
+    },
+
     async destroy(name) {
       pinned.delete(name);
       memoryLimits.delete(name);
+      lastUids.delete(name);
       // Foreground: the object goes after its pods, so that a Workspace that takes the name again
       // never finds the old pods on their way out (ADR-0021).
       const gone = !(await kube.delete(WORKSPACES, ns, name, { foreground: true }));

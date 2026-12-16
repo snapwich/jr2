@@ -1,0 +1,440 @@
+{
+  "about": "The reference of the log form (ADR-0087): each implementation of the form makes `line` from `family` and `pairs`, and refuses each entry of `refused`. A value is a string (UTF-8), a number, {\"hex\": …} for bytes as they are (which can be invalid UTF-8), or null for a pair that is left out. Each entry of `parts` is a long text (`lead`, then `unit` `times` times, then `tail`) that the parts function splits into the keys `key`, `key2`, `key3` and so on, whose values have the byte lengths of `bytes` and join to the text.",
+  "lines": [
+    {
+      "name": "family alone",
+      "family": "routability",
+      "pairs": [],
+      "line": "jr2.routability"
+    },
+    {
+      "name": "bare values",
+      "family": "incident",
+      "pairs": [
+        ["kind", "memory-kill"],
+        ["run", "run-01HZX"],
+        ["at", "2026-12-14T10:00:00.000Z"],
+        ["peak", "1.2Gi"],
+        ["top1", "node:1288490188"]
+      ],
+      "line": "jr2.incident kind=memory-kill run=run-01HZX at=2026-12-14T10:00:00.000Z peak=1.2Gi top1=node:1288490188"
+    },
+    {
+      "name": "every bare character",
+      "family": "t",
+      "pairs": [["v", "AZaz09._:/@+,*-"]],
+      "line": "jr2.t v=AZaz09._:/@+,*-"
+    },
+    {
+      "name": "a number",
+      "family": "t",
+      "pairs": [
+        ["n", 137],
+        ["z", 0],
+        ["neg", -1]
+      ],
+      "line": "jr2.t n=137 z=0 neg=-1"
+    },
+    {
+      "name": "an empty value is quoted",
+      "family": "t",
+      "pairs": [["v", ""]],
+      "line": "jr2.t v=\"\""
+    },
+    {
+      "name": "a space is quoted",
+      "family": "t",
+      "pairs": [["msg", "the pod is gone"]],
+      "line": "jr2.t msg=\"the pod is gone\""
+    },
+    {
+      "name": "an equals sign is quoted",
+      "family": "t",
+      "pairs": [["v", "a=b"]],
+      "line": "jr2.t v=\"a=b\""
+    },
+    {
+      "name": "the escapes",
+      "family": "t",
+      "pairs": [["v", "q\" b\\ n\n r\r t\t"]],
+      "line": "jr2.t v=\"q\\\" b\\\\ n\\n r\\r t\\t\""
+    },
+    {
+      "name": "other control characters",
+      "family": "t",
+      "pairs": [["v", "\u0000\u0001\u001b"]],
+      "line": "jr2.t v=\"\\u0000\\u0001\\u001b\\u007f\""
+    },
+    {
+      "name": "non-ASCII",
+      "family": "t",
+      "pairs": [["v", "café ü"]],
+      "line": "jr2.t v=\"caf\\u00e9 \\u00fc\""
+    },
+    {
+      "name": "a code point above U+FFFF",
+      "family": "t",
+      "pairs": [["v", "😀"]],
+      "line": "jr2.t v=\"\\ud83d\\ude00\""
+    },
+    {
+      "name": "U+FFFD in the input",
+      "family": "t",
+      "pairs": [["v", "�"]],
+      "line": "jr2.t v=\"\\ufffd\""
+    },
+    {
+      "name": "U+2028 and U+00A0",
+      "family": "t",
+      "pairs": [["v", "  "]],
+      "line": "jr2.t v=\"\\u2028\\u00a0\""
+    },
+    {
+      "name": "printable ASCII that is not bare",
+      "family": "t",
+      "pairs": [["v", "a b!#$%&'()<>?[]^`{|}~;"]],
+      "line": "jr2.t v=\"a b!#$%&'()<>?[]^`{|}~;\""
+    },
+    {
+      "name": "invalid UTF-8: a lone continuation byte",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          {
+            "hex": "6180"
+          }
+        ]
+      ],
+      "line": "jr2.t v=\"a\\ufffd\""
+    },
+    {
+      "name": "invalid UTF-8: a truncated sequence is one escape for each byte",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          {
+            "hex": "e282"
+          }
+        ]
+      ],
+      "line": "jr2.t v=\"\\ufffd\\ufffd\""
+    },
+    {
+      "name": "invalid UTF-8: an encoded surrogate",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          {
+            "hex": "eda080"
+          }
+        ]
+      ],
+      "line": "jr2.t v=\"\\ufffd\\ufffd\\ufffd\""
+    },
+    {
+      "name": "invalid UTF-8: an overlong encoding",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          {
+            "hex": "c0af"
+          }
+        ]
+      ],
+      "line": "jr2.t v=\"\\ufffd\\ufffd\""
+    },
+    {
+      "name": "invalid UTF-8: above U+10FFFF",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          {
+            "hex": "f4908080"
+          }
+        ]
+      ],
+      "line": "jr2.t v=\"\\ufffd\\ufffd\\ufffd\\ufffd\""
+    },
+    {
+      "name": "invalid UTF-8: 0xff",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          {
+            "hex": "ff"
+          }
+        ]
+      ],
+      "line": "jr2.t v=\"\\ufffd\""
+    },
+    {
+      "name": "valid UTF-8 given as bytes",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          {
+            "hex": "e282ac"
+          }
+        ]
+      ],
+      "line": "jr2.t v=\"\\u20ac\""
+    },
+    {
+      "name": "300 bytes are not cut",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      ],
+      "line": "jr2.t v=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "301 bytes are cut to 300",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      ],
+      "line": "jr2.t v=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cut=v"
+    },
+    {
+      "name": "the cut is before the escape",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+        ]
+      ],
+      "line": "jr2.t v=\"\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\" cut=v"
+    },
+    {
+      "name": "the cut does not split a code point of 2 bytes",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé"
+        ]
+      ],
+      "line": "jr2.t v=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cut=v"
+    },
+    {
+      "name": "the cut does not split a code point of 4 bytes",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀"
+        ]
+      ],
+      "line": "jr2.t v=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cut=v"
+    },
+    {
+      "name": "a code point that ends at byte 300 is kept",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéb"
+        ]
+      ],
+      "line": "jr2.t v=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\u00e9\" cut=v"
+    },
+    {
+      "name": "invalid bytes at the cut are one byte each",
+      "family": "t",
+      "pairs": [
+        [
+          "v",
+          {
+            "hex": "61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161618080"
+          }
+        ]
+      ],
+      "line": "jr2.t v=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\ufffd\" cut=v"
+    },
+    {
+      "name": "cut names each cut key, and comes before msg",
+      "family": "incident",
+      "pairs": [
+        ["kind", "runaway"],
+        ["run", "r1"],
+        [
+          "reason",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        ["reroll", "1"],
+        [
+          "msg",
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ]
+      ],
+      "line": "jr2.incident kind=runaway run=r1 reason=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa reroll=1 cut=reason,msg msg=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "a pair with no value (null) is left out",
+      "family": "t",
+      "pairs": [
+        ["kind", "k"],
+        ["skip", null],
+        ["run", "r"],
+        ["msg", "m"]
+      ],
+      "line": "jr2.t kind=k run=r msg=m"
+    },
+    {
+      "name": "run comes first when there is no action or kind",
+      "family": "t",
+      "pairs": [
+        ["run", "r"],
+        ["a", "1"]
+      ],
+      "line": "jr2.t run=r a=1"
+    },
+    {
+      "name": "action comes first",
+      "family": "proxy",
+      "pairs": [
+        ["action", "ready"],
+        ["run", "r"],
+        ["via", "dns"]
+      ],
+      "line": "jr2.proxy action=ready run=r via=dns"
+    },
+    {
+      "name": "a key with digits and an underscore",
+      "family": "t-2",
+      "pairs": [
+        ["dial_guard", 3],
+        ["top1", "node:1"]
+      ],
+      "line": "jr2.t-2 dial_guard=3 top1=node:1"
+    },
+    {
+      "name": "a key of the form that has no value in the middle of the order",
+      "family": "t",
+      "pairs": [
+        ["kind", null],
+        ["run", "r"]
+      ],
+      "line": "jr2.t run=r"
+    }
+  ],
+  "refused": [
+    {
+      "name": "a family with a capital",
+      "family": "Incident",
+      "pairs": []
+    },
+    {
+      "name": "an empty family",
+      "family": "",
+      "pairs": []
+    },
+    {
+      "name": "a family that starts with a digit",
+      "family": "1a",
+      "pairs": []
+    },
+    {
+      "name": "a key with a capital",
+      "family": "t",
+      "pairs": [["Kind", "x"]]
+    },
+    {
+      "name": "a key with a hyphen",
+      "family": "t",
+      "pairs": [["a-b", "x"]]
+    },
+    {
+      "name": "a key that comes twice",
+      "family": "t",
+      "pairs": [
+        ["a", "1"],
+        ["a", "2"]
+      ]
+    },
+    {
+      "name": "a key named cut",
+      "family": "t",
+      "pairs": [["cut", "a"]]
+    },
+    {
+      "name": "kind after a fact",
+      "family": "t",
+      "pairs": [
+        ["a", "1"],
+        ["kind", "k"]
+      ]
+    },
+    {
+      "name": "action and kind",
+      "family": "t",
+      "pairs": [
+        ["action", "a"],
+        ["kind", "k"]
+      ]
+    },
+    {
+      "name": "run after a fact",
+      "family": "t",
+      "pairs": [
+        ["kind", "k"],
+        ["a", "1"],
+        ["run", "r"]
+      ]
+    },
+    {
+      "name": "msg before a fact",
+      "family": "t",
+      "pairs": [
+        ["msg", "m"],
+        ["a", "1"]
+      ]
+    }
+  ],
+  "parts": [
+    { "name": "a short text is one part", "key": "stderr", "unit": "short", "times": 1, "tail": "", "bytes": [5] },
+    { "name": "an empty text is one empty part", "key": "stderr", "unit": "", "times": 0, "tail": "", "bytes": [0] },
+    { "name": "the bound exactly is one part", "key": "e", "unit": "a", "times": 300, "tail": "", "bytes": [300] },
+    { "name": "one byte above the bound", "key": "e", "unit": "a", "times": 300, "tail": "b", "bytes": [300, 1] },
+    {
+      "name": "three parts, the end kept",
+      "key": "stderr",
+      "unit": "x",
+      "times": 650,
+      "tail": " fatal",
+      "bytes": [300, 300, 56]
+    },
+    {
+      "name": "a 2-byte unit across the bound",
+      "key": "e",
+      "unit": "\u00e9",
+      "times": 200,
+      "tail": "a",
+      "lead": "a",
+      "bytes": [299, 103]
+    },
+    {
+      "name": "a 4-byte unit across the bound",
+      "key": "e",
+      "unit": "\ud83d\ude00",
+      "times": 100,
+      "tail": "",
+      "lead": "ab",
+      "bytes": [298, 104]
+    }
+  ]
+}

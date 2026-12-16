@@ -92,6 +92,7 @@ export type { HookOutcome } from "./hooks.ts";
 export type { HookLogLine } from "./snapshot-store.ts";
 export * from "./machine-doc.ts";
 export * from "./run-host.ts";
+export { INCIDENT_KINDS, type Incident, type IncidentKind, type WorkspaceFigures } from "./incidents.ts";
 export * from "./http.ts";
 export * from "./harness-client.ts";
 export * from "./stub-harness.ts";

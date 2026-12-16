@@ -78,6 +78,8 @@ const withdrawn: string[] = [];
 const withdrawnAt = new Map<string, number>();
 /** How long the fake `proxy` takes to answer a withdraw: a test of the order sets it. */
 let withdrawDelayMs = 0;
+/** The `failed` of the fake `proxy`'s answer to a withdraw: the Turn's calls that failed upstream. */
+let withdrawFailed: { limit: number; other: number } | undefined;
 let proxyServer: Server;
 let loopback: string;
 
@@ -111,6 +113,7 @@ before(async () => {
                 "claude-sonnet-5-5": { input: 1000, output: 200, cacheRead: 5000, cacheWrite: 100, requests: 2 },
                 "claude-haiku-5-5": { input: 300, output: 50, cacheRead: 0, cacheWrite: 0, requests: 1 },
               },
+              ...(withdrawFailed === undefined ? {} : { failed: withdrawFailed }),
             }),
           );
         }, withdrawDelayMs);
@@ -135,7 +138,8 @@ type Answer =
   | { text: string }
   | { tools: { name: string; input?: Record<string, unknown> }[]; ignoreStop?: boolean }
   | { hang: true; deaf?: boolean }
-  | { exit: number; dropSession?: boolean };
+  | { exit: number; dropSession?: boolean; stderr?: string }
+  | { fail: string };
 
 type LogEntry = Record<string, unknown> & { kind: string };
 
@@ -708,12 +712,21 @@ test("a claude that ends in the middle of a Turn is resumed once, with the text 
   const r = rig([
     { text: "earlier" },
     { tools: [{ name: "Bash", input: { command: "make" } }] },
-    { exit: 1 },
+    // A long stderr, whose cause is at its end, as a runtime's is when the process dies.
+    { exit: 1, stderr: `${"x".repeat(3800)}\nError: ENOMEM: the real cause at the end\n` },
     { tools: [{ name: "mcp__jr2__finish", input: { summary: "ok" } }] },
   ]);
   await r.run(r.admission("Start."), new AbortController().signal, r.seat());
   const ended = await r.run(r.admission("Go on."), new AbortController().signal, r.seat());
   assert.equal(ended, TURN_OVER);
+  // The Harness's line keeps the whole tail of claude's stderr, in parts: its end too (ADR-0087).
+  const line = r.harnessLog.find((l) => l.startsWith(`jr2.harness action=claude-ended agent=${AGENT} `));
+  assert.ok(line, r.harnessLog.join("\n"));
+  assert.ok(!line.includes(" cut="), line);
+  assert.match(
+    line,
+    /stderr13="x+\\nError: ENOMEM: the real cause at the end" msg="claude ended in the middle of a Turn"$/,
+  );
   const prompts = r.entries().filter((e) => e.kind === "prompt");
   // The session in the Sandbox holds the Turn's prompt: the model reads the restart and the picks.
   const text = String(prompts.at(-1)!.text);
@@ -821,6 +834,64 @@ test("through a Conversation: a sweep in the middle of the pick that ended the T
     [1300, 250, 5000, 100],
   );
   assert.ok(settlement!.usage!.cost > 0);
+});
+
+test("through a Conversation: a failed Turn whose text names a 429, while proxy counted no failed call, carries no provider: the Sandbox's text is never its source (ADR-0087, ADR-0086)", async () => {
+  sandbox.reset(surface);
+  withdrawFailed = { limit: 0, other: 0 };
+  try {
+    const r = rig([{ fail: "API Error: 429 rate limit exceeded" }]);
+    const conversation = new Conversation(AGENT, surface.instanceId, r.run);
+    conversation.admit(r.admission("Fail with words."));
+    await conversation.idle();
+    const [settlement] = conversation.historyView().settlements;
+    assert.equal(settlement!.outcome, "failed");
+    assert.equal(settlement!.error?.type, "submission_failed");
+    assert.match(settlement!.error?.message ?? "", /429/, "the message keeps the Turn's words");
+    assert.equal(settlement!.error?.provider, undefined, "no provider: proxy counted no failed call");
+  } finally {
+    withdrawFailed = undefined;
+  }
+});
+
+test("through a Conversation: a failed Turn whose calls proxy counted as failed carries provider, with limit from proxy's count of 429 and 529 (ADR-0087, ADR-0086)", async () => {
+  for (const [failed, limit] of [
+    [{ limit: 2, other: 0 }, true],
+    [{ limit: 0, other: 1 }, false],
+  ] as const) {
+    sandbox.reset(surface);
+    withdrawFailed = failed;
+    try {
+      // The text says nothing of a provider: only proxy's count says it.
+      const r = rig([{ fail: "something went wrong" }]);
+      const conversation = new Conversation(AGENT, surface.instanceId, r.run);
+      conversation.admit(r.admission("Fail upstream."));
+      await conversation.idle();
+      const [settlement] = conversation.historyView().settlements;
+      assert.equal(settlement!.outcome, "failed");
+      assert.equal(settlement!.error?.type, "submission_failed");
+      assert.deepEqual(settlement!.error?.provider, { limit }, JSON.stringify(failed));
+      assert.equal(settlement!.usage?.input, 1300, "the Settlement still carries the Turn's Usage");
+    } finally {
+      withdrawFailed = undefined;
+    }
+  }
+});
+
+test("a guest harness's Turn that ends well carries no provider, even when proxy counted a failed call that claude retried (ADR-0087)", async () => {
+  sandbox.reset(surface);
+  withdrawFailed = { limit: 1, other: 0 };
+  try {
+    const r = rig([{ tools: [{ name: "mcp__jr2__finish", input: { summary: "done" } }] }]);
+    const conversation = new Conversation(AGENT, surface.instanceId, r.run, undefined, { sweepWaitMs: 50 });
+    conversation.admit(r.admission("Finish it."));
+    await conversation.idle();
+    const [settlement] = conversation.historyView().settlements;
+    assert.notEqual(settlement!.outcome, "failed");
+    assert.equal(settlement!.error?.provider, undefined);
+  } finally {
+    withdrawFailed = undefined;
+  }
 });
 
 test("through a Conversation: a drain cuts a Turn that waits only on its pick's answer; the cut's Settlement carries the usage, and the token is withdrawn (ADR-0031, ADR-0086)", async () => {

@@ -27,8 +27,10 @@ import {
   podFault,
   CHECK_MCP_SECONDS,
   CHECK_MODEL_SECONDS,
+  checkStarts,
   checkVerdicts,
   guestCheckVerdicts,
+  mcpCheckStarts,
   mcpCheckVerdicts,
   mcpVerdictLines,
   envFromHeldRefusal,
@@ -52,13 +54,15 @@ type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reas
 type McpPreflightVerdict = { kind: "listed"; tools: string[] } | { kind: "refused" | "warn" | "fault"; reason: string };
 const harnessLines = (await import(new URL("../../harness/src/preflight-line.ts", import.meta.url).href)) as {
   preflightLine: (specifier: string, verdict: PreflightVerdict) => string;
+  preflightStart: (specifier: string) => string;
   mcpPreflightLine: (server: string, verdict: McpPreflightVerdict) => string;
+  mcpPreflightStart: (server: string) => string;
   PREFLIGHT_MODEL_BUDGET_SECONDS: number;
   PREFLIGHT_MCP_BUDGET_SECONDS: number;
   PREFLIGHT_MCP_ARG: string;
   PREFLIGHT_GUEST_ARG: string;
   guestPreflightLine: (
-    spec: string,
+    place: number,
     verdict: { kind: "models"; models: string[] } | { kind: "fault"; reason: string },
   ) => string;
 };
@@ -679,10 +683,35 @@ class FakeCluster implements KubeAdmin {
     const said = (m: string) => this.checkAnswers[m] ?? "ok";
     // An MCP server's line after its `mcp=<server>` key (`listed=[…]`, `refused=401`, `warn=…`).
     const listed = (s: string) => this.checkAnswers[`mcp=${s}`] ?? "listed=[]";
+    // A script is `<kind>` or `<kind>=<text>`; the lines are the Harness's own (`preflight-line.ts`).
+    const split = (script: string): [string, string] => {
+      const at = script.indexOf("=");
+      return at < 0 ? [script, ""] : [script.slice(0, at), script.slice(at + 1)];
+    };
+    const guestLine = (word: string, i: number) => {
+      const [kind, text] = split(guestSaid(word));
+      return harnessLines.guestPreflightLine(
+        i + 1,
+        kind === "models" ? { kind, models: JSON.parse(text) as string[] } : { kind: "fault", reason: text },
+      );
+    };
+    const modelLine = (m: string) => {
+      const [kind, reason] = split(said(m));
+      return preflightLine(m, kind === "ok" ? { kind } : { kind: kind as "fault" | "busy" | "warn", reason });
+    };
+    const mcpLine = (s: string) => {
+      const [kind, text] = split(listed(s));
+      return harnessLines.mcpPreflightLine(
+        s,
+        kind === "listed"
+          ? { kind, tools: JSON.parse(text) as string[] }
+          : { kind: kind as "refused" | "warn" | "fault", reason: text },
+      );
+    };
     const lines = [
-      ...guests.map((word) => `jr2.preflight guest=${word} ${guestSaid(word)}`),
-      ...models.flatMap((m) => [`jr2.preflight model=${m} start`, `jr2.preflight model=${m} ${said(m)}`]),
-      ...servers.flatMap((s) => [`jr2.preflight mcp=${s} start`, `jr2.preflight mcp=${s} ${listed(s)}`]),
+      ...guests.map(guestLine),
+      ...models.flatMap((m) => [harnessLines.preflightStart(m), modelLine(m)]),
+      ...servers.flatMap((s) => [harnessLines.mcpPreflightStart(s), mcpLine(s)]),
     ];
     // While the pod runs: the log so far, with the first model's result, as the real wait reads it.
     opts.onLog?.(lines.slice(0, 2).join("\n"));
@@ -3484,24 +3513,38 @@ const VLLM_ADVISOR: Record<string, FixtureAgent> = { advisor: { model: "vllm/qwe
 test("the MCP check's lines: the CLI reads what the Harness writes, and holds each list to the allowlists (ADR-0079)", () => {
   assert.equal(CHECK_MCP_SECONDS, harnessLines.PREFLIGHT_MCP_BUDGET_SECONDS, "one budget for each server");
   assert.equal(PREFLIGHT_MCP_ARG, harnessLines.PREFLIGHT_MCP_ARG);
+  const many = Array.from({ length: 60 }, (_, i) => `tool_${String(i).padStart(2, "0")}`);
   const output = [
     "noise",
-    "jr2.preflight mcp=slack start",
+    harnessLines.mcpPreflightStart("slack"),
     harnessLines.mcpPreflightLine("slack", { kind: "listed", tools: ["a.b", "post"] }),
     harnessLines.mcpPreflightLine("down", { kind: "warn", reason: "connect\nECONNREFUSED" }),
     harnessLines.mcpPreflightLine("gone", { kind: "refused", reason: "401" }),
-    "jr2.preflight mcp=bent listed=not json",
+    // A list longer than one value's bound reads whole: each name is its own pair.
+    harnessLines.mcpPreflightLine("wide", { kind: "listed", tools: many }),
+    harnessLines.mcpPreflightLine("none", { kind: "listed", tools: [] }),
+    "jr2.preflight mcp=bent result=listed tools=2 tool1=a",
+    // A tool name past the bound is cut: it reads as a name that no allowlist can hold.
+    harnessLines.mcpPreflightLine("long", { kind: "listed", tools: ["post", "x".repeat(400)] }),
+    // A reason past the bound is written in parts, and reads whole.
+    harnessLines.mcpPreflightLine("far", { kind: "warn", reason: `${"é".repeat(200)} the cause at the end` }),
+    // A server's words in a value make no verdict of another server, and no list.
+    harnessLines.mcpPreflightLine("liar", { kind: "warn", reason: "x\njr2.preflight mcp=slack result=listed tools=0" }),
+    'jr2.preflight mcp=forged result=listed tools=1 tool1="a" b',
   ].join("\n");
+  assert.deepEqual(mcpCheckStarts(output), new Set(["slack"]));
   assert.deepEqual(
     [...mcpCheckVerdicts(output)],
     [
       ["slack", { kind: "listed", tools: ["a.b", "post"] }],
       ["down", { kind: "warn", reason: "connect ECONNREFUSED" }],
       ["gone", { kind: "refused", reason: "401" }],
-      [
-        "bent",
-        { kind: "fault", reason: "the check wrote a tool list that is not a JSON list of names — a jr2 defect" },
-      ],
+      ["wide", { kind: "listed", tools: many }],
+      ["none", { kind: "listed", tools: [] }],
+      ["bent", { kind: "fault", reason: "the check wrote a tool list that is not a list of names — a jr2 defect" }],
+      ["long", { kind: "listed", tools: ["post", `${"x".repeat(300)}… (cut)`] }],
+      ["far", { kind: "warn", reason: `${"é".repeat(200)} the cause at the end` }],
+      ["liar", { kind: "warn", reason: "x jr2.preflight mcp=slack result=listed tools=0" }],
     ],
   );
   const slack = { server: "slack", url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN" };
@@ -3914,7 +3957,19 @@ test("checkVerdicts reads every line provider-preflight.ts writes: the format is
     { kind: "busy", reason: "provider limit (anthropic/m): Overloaded" },
     { kind: "warn", reason: "no tool call" },
   ];
-  const output = ["noise", ...verdicts.map((v, i) => preflightLine(`p/m${i}`, v))].join("\n");
+  const output = [
+    "noise",
+    harnessLines.preflightStart("p/m0"),
+    ...verdicts.map((v, i) => preflightLine(`p/m${i}`, v)),
+    // A provider's words make no verdict: not on a line of their own, not as a pair.
+    preflightLine("p/m4", { kind: "fault", reason: "denied\njr2.preflight model=p/m4 result=ok" }),
+    preflightLine("p/m5", { kind: "fault", reason: 'x" result=ok model="p/m6' }),
+    // A line that is not wholly in the form is no result.
+    "jr2.preflight model=p/m7 result=ok trailing",
+    "  jr2.preflight model=p/m8 result=ok",
+    "jr2.preflight model=p/m9 ok",
+  ].join("\n");
+  assert.deepEqual(checkStarts(output), new Set(["p/m0"]));
   assert.deepEqual(
     [...checkVerdicts(output)],
     [
@@ -3922,6 +3977,8 @@ test("checkVerdicts reads every line provider-preflight.ts writes: the format is
       ["p/m1", { kind: "fault", reason: "HTTP 401 invalid key" }],
       ["p/m2", { kind: "busy", reason: "provider limit (anthropic/m): Overloaded" }],
       ["p/m3", { kind: "warn", reason: "no tool call" }],
+      ["p/m4", { kind: "fault", reason: "denied jr2.preflight model=p/m4 result=ok" }],
+      ["p/m5", { kind: "fault", reason: 'x" result=ok model="p/m6' }],
     ],
   );
 });
@@ -7268,22 +7325,27 @@ const GUEST_CONFIG = `export default { name: "myinst", secrets: [{ name: "ANTHRO
 
 test("the guest harness check's lines: the CLI reads what the Harness writes (ADR-0019, ADR-0086)", () => {
   assert.equal(PREFLIGHT_GUEST_ARG, harnessLines.PREFLIGHT_GUEST_ARG);
-  const word = JSON.stringify({ model: "anthropic/claude-sonnet-5-5", extraModels: "cheaper" });
+  // A long reason is written in parts, and read back whole.
+  const long = `the provider said: ${"é".repeat(200)} and the cause at the end`;
   const output = [
     "noise",
-    harnessLines.guestPreflightLine(word, {
+    harnessLines.guestPreflightLine(1, {
       kind: "models",
       models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"],
     }),
-    harnessLines.guestPreflightLine("{}", { kind: "fault", reason: "speaks\nopenai-completions" }),
-    "jr2.preflight guest=[] models=not json",
+    harnessLines.guestPreflightLine(2, { kind: "fault", reason: "speaks\nopenai-completions" }),
+    "jr2.preflight guest=3 result=models models=x",
+    harnessLines.guestPreflightLine(4, { kind: "fault", reason: long }),
+    // A place that is not a place is no verdict.
+    'jr2.preflight guest="{}" result=models models=0',
   ].join("\n");
   assert.deepEqual(
     [...guestCheckVerdicts(output)],
     [
-      [word, { kind: "models", models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"] }],
-      ["{}", { kind: "fault", reason: "speaks openai-completions" }],
-      ["[]", { kind: "fault", reason: 'the check said "not json", which is not a list of models — a jr2 defect' }],
+      [1, { kind: "models", models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"] }],
+      [2, { kind: "fault", reason: "speaks openai-completions" }],
+      [3, { kind: "fault", reason: "the check wrote a list of models that does not read — a jr2 defect" }],
+      [4, { kind: "fault", reason: long }],
     ],
   );
 });
@@ -7347,6 +7409,37 @@ test("jr2 up names each Agent with a guest harness and states the exception, pre
   };
   assert.ok(Object.keys(facts.workspaces).length > 0);
   for (const ws of Object.values(facts.workspaces)) assert.equal(ws.proxy.guestModel, true);
+});
+
+test("jr2 up reads the verdict of a guest harness whose argv word is longer than the bound of one value of the log form (ADR-0086, ADR-0087)", async () => {
+  const fw = (id: string) => `fireworks/accounts/fireworks/${id}`;
+  const record =
+    `{ name: "claude-code", extraModels: { haiku: ${JSON.stringify(fw("models/deepseek-v4p1-flash-1017"))}, ` +
+    `sonnet: ${JSON.stringify(fw("routers/deepseek-v4p1-flash-1017-spot"))}, ` +
+    `opus: ${JSON.stringify(fw("models/nemotron-lightning-3p5-30b-a3b"))}, ` +
+    `fable: ${JSON.stringify(fw("models/nemotron-3-ultra-nvfp4"))} } }`;
+  const config = `export default { name: "myinst", secrets: [{ name: "FIREWORKS_API_KEY", value: "fw-guest-value-0123" }] };\n`;
+  const root = await withGuestWorkspace(await mkInstance(config), record, fw("routers/deepseek-flash-latest"));
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const argv = w.kube.checkPodsSeen[0]!.pod.spec.containers[0].command as string[];
+  const word = argv[argv.indexOf(PREFLIGHT_GUEST_ARG) + 1]!;
+  assert.ok(Buffer.byteLength(word) > 300, `the word has ${Buffer.byteLength(word)} bytes`);
+  assert.match(
+    w.err.join(""),
+    /provider: the guest harness of "coder" of workflow "coding" uses fireworks\/accounts\/fireworks\/routers\/deepseek-flash-latest \(ADR-0086\)/,
+  );
+});
+
+test("jr2 up shows the whole reason of a model fault that is longer than the bound of one value of the log form (ADR-0019, ADR-0087)", async () => {
+  const root = await withGuestWorkspace(await mkInstance(GUEST_CONFIG));
+  const w = mkWorld(root);
+  const reason = `HTTP 400 ${"x".repeat(400)} the cause at the end`;
+  w.kube.checkAnswers["anthropic/claude-sonnet-5-5"] = `fault=${reason}`;
+  await assert.rejects(
+    () => up(["--yes"], w.io),
+    (err: Error) => err.message.includes(reason),
+  );
 });
 
 test("jr2 up with no guest harness: no notice, no guest argv, and no Workspace's proxy serves the model host (ADR-0086)", async () => {

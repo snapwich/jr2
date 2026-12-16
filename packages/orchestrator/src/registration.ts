@@ -36,7 +36,8 @@ import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
 import type { CommandPods } from "./command-kube.ts";
 import type { LedgerBody, NoticeScope, RaiseOptions, TakenNotices } from "./notices.ts";
 import type { AnswerSeat } from "./pick.ts";
-import type { Notice, PickAnswer } from "./wire.ts";
+import type { Notice, PickAnswer, PodMemoryKill, WorkspaceReport } from "./wire.ts";
+import type { Incident } from "./incidents.ts";
 import type { SandboxPort } from "./workspace.ts";
 import { invokingMachine, vocabularyOf } from "./vocabulary.ts";
 import { notTaken, senderText, takesNow, type NotTakenWriting } from "./party.ts";
@@ -583,6 +584,14 @@ export type DispatchStart =
   | { ok: true; runId: string; existing: boolean }
   | { ok: false; status: 400 | 404 | 409 | 422; report: string[] };
 
+/**
+ * What the read before a Sandbox's delete answers (ADR-0087), as `SandboxPort.finalRead` gives it:
+ * the Harness's last report (`GET /report`), the kills that the pod keeps (`GET /memory-kills`), and
+ * the UID of the Sandbox's pod, which keys them. Each field is absent when its read failed or the
+ * pod has none.
+ */
+export type FinalRead = { report?: WorkspaceReport; kills?: PodMemoryKill[]; sandboxUid?: string };
+
 /** What a callback actor needs from its host: run identity, the table, and the host's ports. */
 export type RunBinding = {
   runId: string;
@@ -741,6 +750,31 @@ export type RunBinding = {
    * sweep then says no cause.
    */
   turnEndedByPick?: (instanceId: string) => boolean;
+  /**
+   * Record an Incident of this run (ADR-0087) under `key` (`incidentKey`): a key that the run has
+   * already, kept or dropped, adds nothing, so each witness of one Incident records it. A new one is
+   * saved at the write, and its `jr2.incident` line prints once. A run that ended gets it in its
+   * saved record. Absent outside a RunHost: nothing is recorded.
+   */
+  incident?: (key: string, incident: Incident) => void;
+  /**
+   * The id of this start of the Orchestrator (`bootId`). A loss whose Sandbox no watch of this
+   * start saw has no UID, so its key is the Sandbox's name with this id (ADR-0087). Absent outside
+   * a RunHost.
+   */
+  boot?: string;
+  /**
+   * Fold the `report` of a Settlement of a Workspace's Harness into the figures of its Sandbox
+   * (ADR-0087): `workspace` is the Sandbox's name, `sandboxUid` its pod's UID. Saved at the write.
+   * Absent outside a RunHost.
+   */
+  settled?: (where: { workspace: string; sandboxUid?: string }, report: WorkspaceReport) => void;
+  /**
+   * The read before the delete of the Sandbox `name` (ADR-0087, `RunHost.readFinal`): its last
+   * report, marked final, and the kills that it holds. Bounded at 2 s; it never rejects. The caller
+   * deletes the Sandbox after it settles. Absent outside a RunHost.
+   */
+  final?: (name: string) => Promise<void>;
   /**
    * Surface absorbed-retry telemetry on the run feed (ADR-0016): attempts are observable, but
    * as `{ child, attempt }` — state-key-class data, never iids (ADR-0014's line holds on the

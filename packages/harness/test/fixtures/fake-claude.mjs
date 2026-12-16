@@ -20,7 +20,8 @@
 //                                         `deaf`: not even then, only until the input closes)
 //   { "exit": <code> }                    the process ends here, in the middle of the Turn
 //                                         (`dropSession`: and its session file is gone, as a new
-//                                         container's is)
+//                                         container's is; `stderr`: it writes this text to stderr
+//                                         first)
 // The answers are read across processes in order (the cursor is a file beside the log), so the next
 // Submission, or a resumed process, takes up the next answer.
 //
@@ -407,12 +408,21 @@ const main = async () => {
       });
     }
     let turnDone = false;
+    /** `{ fail }`: the Turn ends with an error result that carries this text, as claude's does when
+     * its API calls failed. */
+    let failed;
     while (!turnDone) {
       if (interrupted) break;
       const answer = nextAnswer();
+      if (answer.fail !== undefined) {
+        log({ kind: "fail", text: answer.fail });
+        failed = answer.fail;
+        break;
+      }
       if (answer.exit !== undefined) {
         log({ kind: "exit", code: answer.exit });
         if (answer.dropSession) rmSync(sessionFile, { force: true });
+        if (answer.stderr !== undefined) await new Promise((resolve) => process.stderr.write(answer.stderr, resolve));
         process.exit(answer.exit);
       }
       if (answer.hang) {
@@ -501,6 +511,21 @@ const main = async () => {
         session_id: sessionId,
         uuid: randomUUID(),
       });
+    }
+    if (failed !== undefined) {
+      send({
+        type: "result",
+        subtype: "error_during_execution",
+        is_error: true,
+        errors: [failed],
+        duration_ms: 1,
+        duration_api_ms: 1,
+        num_turns: 1,
+        session_id: sessionId,
+        total_cost_usd: 0,
+        usage: { input_tokens: 0, output_tokens: 0 },
+      });
+      continue;
     }
     result(interrupted ? "error_during_execution" : "success");
   }

@@ -20,6 +20,7 @@
 // There is one way in: the door. The Orchestrator never loads the folder it was started in, so a
 // test, the e2e fixture and `jr2 up` all cross the same checks and write the same layout.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -270,7 +271,7 @@ export async function collectAssemblies(dir: string, roots: Set<string>): Promis
       await rm(join(assembliesDir(dir), hash), { recursive: true, force: true });
       collected.push(hash);
     } catch (err) {
-      console.error(`assembly collection could not remove ${hash}: ${err instanceof Error ? err.message : err}`);
+      console.error(orchestratorLine("collect-failed", ["assembly", hash], ["error", errorOf(err)]));
     }
   }
   if (collected.length) await fsyncDir(assembliesDir(dir));
@@ -419,7 +420,7 @@ export function assemblyDoor(opts: AssemblyDoorOptions): AssemblyDoor {
       if (collected.length) opts.onCollect?.(collected);
       return collected;
     } catch (err) {
-      console.error(`assembly collection failed: ${message(err)}`);
+      console.error(orchestratorLine("collect-failed", ["error", message(err)]));
       return [];
     }
   };
@@ -443,7 +444,7 @@ export function assemblyDoor(opts: AssemblyDoorOptions): AssemblyDoor {
     try {
       return await opts.holds();
     } catch (err) {
-      console.error(`the held Assemblies could not be read after the publish of ${a.hash}: ${message(err)}`);
+      console.error(orchestratorLine("held-read-failed", ["assembly", a.hash], ["error", message(err)]));
       return [{ hash: a.hash, kitVersion: a.kitVersion, runs: [] }];
     }
   };

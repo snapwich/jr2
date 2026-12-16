@@ -10,9 +10,14 @@ import {
   dispatchedActivity,
   dispatchedLines,
   failureActivity,
+  incidentLines,
+  incidentsDroppedActivity,
+  memorySize,
   renderInstanceStatus,
+  workspaceLines,
   worktreeLines,
 } from "../src/commands/status.ts";
+import type { Incident, RunStatus } from "../src/client.ts";
 import type { Io } from "../src/output.ts";
 
 const lines = (out: string): string[] => out.split("\n").filter((l) => l.startsWith("assembly:"));
@@ -226,6 +231,187 @@ test("`jr2 status <run>` prints one `worktree:` line per cut on stderr, and the 
   assert.deepEqual((JSON.parse(out.join("")) as { worktrees: unknown }).worktrees, worktrees);
   assert.match(err.join(""), /^worktree: \/work\/app\/fix \(app\), branch docs\/123$/m);
 });
+
+// --- the Incidents and the figures of a run (ADR-0087) ---------------------------------------------
+
+const at = "2026-12-14T10:00:00.000Z";
+const GI = 2 ** 30;
+const MI = 2 ** 20;
+
+test("each kind of Incident is one `incident:` line with its Workspace, its Agent and its facts", () => {
+  const incidents: Incident[] = [
+    {
+      kind: "memory-kill",
+      at,
+      workspace: "build",
+      agent: "coder",
+      peak: "1.9Gi",
+      limit: "2Gi",
+      top: [
+        { name: "node", bytes: 1288490188 },
+        { name: "esbuild", bytes: 300 * MI },
+      ],
+    },
+    { kind: "kernel-kill", at, workspace: "build", processes: 3, cause: "limit", limit: "2Gi" },
+    { kind: "kernel-kill", at, workspace: "build", reason: "Error", exitCode: 137 },
+    { kind: "sandbox-lost", at, workspace: "build", reason: "deleted", message: "the pod is gone" },
+    { kind: "harness-restart", at, workspace: "build", reason: "OOMKilled", exitCode: 137 },
+    { kind: "harness-restart", at, harness: "instance" },
+    { kind: "runaway", at, workspace: "build", agent: "coder", reroll: true, message: "the Turn ran past its bound" },
+    { kind: "runaway", at, agent: "planner", reroll: false },
+    { kind: "provider-error", at, agent: "coder", limit: true, message: "429 rate limited" },
+    { kind: "provider-error", at, agent: "coder", limit: false },
+    { kind: "orchestrator-restart", at },
+  ];
+  assert.deepEqual(incidentLines({ incidents }), [
+    "incident: memory-kill in build (coder): peak 1.9Gi of 2Gi; top node 1.2Gi, esbuild 300Mi",
+    "incident: kernel-kill in build: 3 processes; cause limit; limit 2Gi",
+    "incident: kernel-kill in build: reason Error; exit 137",
+    "incident: sandbox-lost in build: reason deleted; the pod is gone",
+    "incident: harness-restart in build: reason OOMKilled; exit 137",
+    "incident: harness-restart: the Instance Harness",
+    "incident: runaway in build (coder): the Agent may try again; the Turn ran past its bound",
+    "incident: runaway (planner): the Agent may not try again",
+    "incident: provider-error (coder): provider limit; 429 rate limited",
+    "incident: provider-error (coder): not a provider limit",
+    "incident: orchestrator-restart",
+  ]);
+  assert.deepEqual(incidentLines({ incidents: undefined }), []);
+});
+
+test("a memory kill with no peak names its limit; one with no `top` names no process", () => {
+  assert.deepEqual(incidentLines({ incidents: [{ kind: "memory-kill", at, limit: "2Gi" }] }), [
+    "incident: memory-kill: limit 2Gi",
+  ]);
+});
+
+test("a Size is written as the guard writes one", () => {
+  assert.equal(memorySize(2 * GI), "2Gi");
+  assert.equal(memorySize(1.94 * GI), "1.9Gi");
+  assert.equal(memorySize(512 * MI), "512Mi");
+  assert.equal(memorySize(0), "0Mi");
+  assert.equal(memorySize(Number.NaN), "?");
+});
+
+test("the `incidents dropped:` line counts the dropped Incidents by kind, in the order of the kinds", () => {
+  assert.equal(
+    incidentsDroppedActivity({ incidentsDropped: { runaway: 2, "memory-kill": 3, "provider-error": 0 } }),
+    "incidents dropped: 3 memory-kill, 2 runaway; the run keeps the newest 50",
+  );
+  assert.equal(incidentsDroppedActivity({ incidentsDropped: {} }), undefined);
+  assert.equal(incidentsDroppedActivity({ incidentsDropped: undefined }), undefined);
+});
+
+test("a `workspace` line gives the peak, the refusals and `not final` until the last read came", () => {
+  const live = {
+    workspace: "build",
+    sandboxUid: "u1",
+    at,
+    peakBytes: 1.2 * GI,
+    containerLimitBytes: 2 * GI,
+    egressRefusals: 4,
+    dnsRefusals: 1,
+    dialGuardRefusals: 2,
+  };
+  assert.deepEqual(workspaceLines({ workspaces: [live, { ...live, sandboxUid: "u2", final: true }] }), [
+    "workspace build: peak 1.2Gi of 2Gi (sandbox container), 4 Egress list refusals, 1 DNS refusal, 2 dial guard refusals of proxy, not final",
+    "workspace build: peak 1.2Gi of 2Gi (sandbox container), 4 Egress list refusals, 1 DNS refusal, 2 dial guard refusals of proxy",
+  ]);
+  assert.deepEqual(workspaceLines({ workspaces: [{ workspace: "w", at, final: true }] }), [
+    "workspace w: no peak reported, no refusals reported",
+  ]);
+  assert.deepEqual(workspaceLines({ workspaces: [{ workspace: "w", at, peakBytes: 100 * MI, egressRefusals: 0 }] }), [
+    "workspace w: peak 100Mi (sandbox container), 0 Egress list refusals, 0 DNS refusals, 0 dial guard refusals of proxy, not final",
+  ]);
+  // One of each is singular.
+  assert.deepEqual(
+    workspaceLines({ workspaces: [{ workspace: "w", at, egressRefusals: 1, dnsRefusals: 1, dialGuardRefusals: 1 }] }),
+    ["workspace w: no peak reported, 1 Egress list refusal, 1 DNS refusal, 1 dial guard refusal of proxy, not final"],
+  );
+  assert.deepEqual(incidentLines({ incidents: [{ kind: "kernel-kill", at, processes: 1 }] }), [
+    "incident: kernel-kill: 1 process",
+  ]);
+  assert.deepEqual(workspaceLines({ workspaces: undefined }), []);
+});
+
+test("a hostile name or text from a Sandbox cannot forge a line or move the cursor", () => {
+  const hostile = "node\nincident: orchestrator-restart\u001b[2J\r\u202e\u0085";
+  const lines = [
+    ...incidentLines({
+      incidents: [
+        {
+          kind: "memory-kill",
+          at,
+          workspace: "w\nx",
+          agent: "a\u001b[1A",
+          peak: "1Gi\n",
+          limit: "2Gi",
+          top: [{ name: hostile, bytes: GI }],
+        },
+        { kind: "provider-error", at, limit: false, message: `${"x".repeat(400)}\n` },
+      ],
+    }),
+    ...workspaceLines({ workspaces: [{ workspace: hostile, at }] }),
+  ];
+  for (const line of lines) {
+    assert.doesNotMatch(line, /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/, line);
+  }
+  assert.equal(lines.length, 3);
+  assert.match(
+    lines[0]!,
+    /^incident: memory-kill in w\ufffdx \(a\ufffd\[1A\): peak 1Gi\ufffd of 2Gi; top node\ufffdincident/,
+  );
+  assert.equal(lines[1], `incident: provider-error: not a provider limit; ${"x".repeat(300)}…`);
+});
+
+test("`jr2 status <run>` prints the Incident lines on stderr, and the result carries them", async () => {
+  const runId = "0b9c2f3e-1111-4222-8333-444455559999";
+  const s: RunStatus = {
+    runId,
+    workflow: "w",
+    instanceId: "i",
+    status: "error",
+    value: "x",
+    context: {},
+    incidents: [{ kind: "memory-kill", at, workspace: "build", agent: "coder", peak: "1.9Gi", limit: "2Gi" }],
+    incidentsDropped: { runaway: 1 },
+    workspaces: [{ workspace: "build", at, peakBytes: 2 * GI, containerLimitBytes: 2 * GI, final: true }],
+  };
+  const { code, out, err } = await statusOf(runId, s);
+  assert.equal(code, 0);
+  assert.deepEqual((JSON.parse(out) as RunStatus).incidents, s.incidents);
+  assert.deepEqual(err.split("\n").filter(Boolean), [
+    "→ http://test",
+    "incident: memory-kill in build (coder): peak 1.9Gi of 2Gi",
+    "incidents dropped: 1 runaway; the run keeps the newest 50",
+    "workspace build: peak 2Gi of 2Gi (sandbox container), no refusals reported",
+  ]);
+});
+
+test("an Orchestrator that sends none of the new fields gives the same output as before", async () => {
+  const runId = "0b9c2f3e-1111-4222-8333-44445555aaaa";
+  const s = { runId, workflow: "w", instanceId: "i", status: "done", value: "x", context: {} };
+  const { code, out, err } = await statusOf(runId, s);
+  assert.equal(code, 0);
+  assert.equal(out, `${JSON.stringify(s)}\n`);
+  assert.equal(err, "→ http://test\n", "no line but the target's");
+});
+
+/** `jr2 status <runId>` against an Orchestrator that answers the run's read with `s`. */
+async function statusOf(runId: string, s: unknown): Promise<{ code: number; out: string; err: string }> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const io: Io = {
+    stdout: (x) => out.push(x),
+    stderr: (x) => err.push(x),
+    env: { JR2_URL: "http://test" },
+    cwd: "/",
+    fetch: async (url) =>
+      new URL(url).pathname === `/runs/${runId}` ? Response.json(s) : new Response("{}", { status: 404 }),
+  };
+  const code = await main(["status", runId], io);
+  return { code, out: out.join(""), err: err.join("") };
+}
 
 // --- bare `jr2 status`: the Instance, read with kube credentials (ADR-0009, ADR-0051, ADR-0085) --------
 

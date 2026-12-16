@@ -1357,7 +1357,7 @@ Then(
   async function (this: E2EWorld, name: string): Promise<void> {
     assert.ok(this.providerKey, "setupKind made the provider key");
     const { pod } = await workspaceHarness(this);
-    const ready = new RegExp(`^jr2\\.custodian ready secrets=\\S*\\b${name}\\b`, "m");
+    const ready = new RegExp(`^jr2\\.custodian action=ready secrets=\\S*\\b${name}\\b`, "m");
     let proxyLog = "";
     for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(1000)) {
       proxyLog = await kubectl(this, ["logs", `pod/${pod}`, "-c", "proxy"]);

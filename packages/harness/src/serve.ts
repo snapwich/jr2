@@ -6,6 +6,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { serve, type ServerType } from "@hono/node-server";
 import type { HarnessServer } from "./app.ts";
 import { LAND_ID } from "./handoff-form.ts";
+import { logLine } from "./log-line.ts";
 
 export type Served = {
   server: ServerType;
@@ -82,14 +83,25 @@ export function serveHarness(harness: HarnessServer, opts: ServeOptions): Served
   const server = serve({ fetch: harness.app.fetch, port: opts.port, hostname: opts.hostname ?? "0.0.0.0" }, (info) => {
     // No agent count: this process holds no roster to count (ADR-0049) — every admission brings
     // the definition it runs.
-    console.log(`jr2 harness serving on :${(info as AddressInfo).port}`);
+    console.log(
+      logLine("harness", [
+        ["action", "ready"],
+        ["port", (info as AddressInfo).port],
+      ]),
+    );
   });
   spareLands(server as Server);
   server.on("error", (err) => {
     const fault = listenFault(err, opts.port);
     if (!fault) throw err;
     // One line and exit 1: a stack under it would push the cause out of the fallback's tail.
-    say(fault);
+    say(
+      logLine("harness", [
+        ["action", "refuse"],
+        ["port", opts.port],
+        ["msg", fault],
+      ]),
+    );
     exit(1);
   });
 

@@ -167,7 +167,7 @@ test("a copy out that fails is said, and the last copy stays with no part of the
         },
       });
     await s.copyOut(failing(new Error("the channel closed")), HOME);
-    assert.match(lines[0]!, /did not copy the guest harness's session .*the channel closed/);
+    assert.match(lines[0]!, /^jr2\.harness action=session-not-copied session=\S+ error="[^"]*the channel closed/);
     assert.deepEqual(readdirSync(dir).sort(), [`${ID}.jsonl`, "state.json"]);
     assert.equal(readFileSync(join(dir, `${ID}.jsonl`), "utf8"), "the last copy");
   } finally {
@@ -185,7 +185,10 @@ test("a session above the bound keeps no copy, not an earlier one: a restart sta
     const opened = Promise.reject(new FileOpError(TOO_LARGE, "too large", "x"));
     opened.catch(() => {});
     await s.copyOut(children({ readStream: () => ({ opened, body: Readable.from([]) }) as ReadStream }), HOME);
-    assert.match(lines[0]!, /is larger than 67108864 bytes, so the Harness keeps no copy of it/);
+    assert.match(
+      lines[0]!,
+      /^jr2\.harness action=session-too-large session=\S+ max_bytes=67108864 msg="[^"]*keeps no copy of it/,
+    );
     assert.deepEqual(readdirSync(dir), ["state.json"]);
     // The container restarted: the file is not in the Sandbox, and there is no copy to put back.
     assert.equal(await s.restore(children({}), HOME), "none");
@@ -232,7 +235,7 @@ test("a copy back that fails is said, and the Turn has no session to resume (ADR
       },
     });
     assert.equal(await s.restore(c, HOME), "none");
-    assert.match(lines[0]!, /did not put back the guest harness's session .*the file is there/);
+    assert.match(lines[0]!, /^jr2\.harness action=session-not-put-back session=\S+ error="[^"]*the file is there/);
     assert.ok(existsSync(join(dir, `${ID}.jsonl`)), "the copy stays");
   } finally {
     rmSync(dir, { recursive: true, force: true });

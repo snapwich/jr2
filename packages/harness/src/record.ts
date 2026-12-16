@@ -240,6 +240,7 @@ export function readRecord(dir: string): RecordedConversation {
               outcome: event.outcome,
               ...(event.error ? { error: event.error } : {}),
               ...(event.usage ? { usage: event.usage } : {}),
+              ...(event.report ? { report: event.report } : {}),
             },
           ]
         : [],

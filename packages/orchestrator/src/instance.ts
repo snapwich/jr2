@@ -24,6 +24,8 @@
 // `input.endpoint`). The host injects NOTHING into workflow machines; `WorkflowDef.provide`
 // remains a seam for tests, not a wiring obligation.
 
+import { errorOf, orchestratorLine } from "./log.ts";
+import { logParts } from "./log-line.ts";
 import { harnessListener, type HarnessKeys } from "./harness-listener.ts";
 import { INSTANCE_HARNESS_SERVICE } from "./names.ts";
 import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "./placement-key.ts";
@@ -392,7 +394,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     // A run left `live` to be retried is otherwise unexplained — the announce line names it, this
     // says why (ADR-0030). stderr, because it is a fault, not the boot's structured result.
     onRestoreError: (runId, err) =>
-      console.error(`restore failed for run ${runId}: ${err instanceof Error ? err.message : err}`),
+      console.error(orchestratorLine("restore-failed", ["run", runId], ["error", errorOf(err)])),
     // An in-process dispatch of a named Chart the current Assembly left unrunnable answers 409, as
     // the HTTP door does (ADR-0071). The registry is built after the host; this runs only at a start.
     unrunnableChart: (name): string | undefined => charts.get(name)?.unrunnable,
@@ -524,7 +526,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
             } catch (err) {
               // Left pending: the next publish, or the next boot, tries again. The publish itself
               // landed, so it is not refused for this.
-              console.error(`restore after publish failed: ${err instanceof Error ? err.message : err}`);
+              console.error(orchestratorLine("restore-failed", ["after", "publish"], ["error", errorOf(err)]));
             }
           }
           // The standing Workflows (ADR-0017), after the restore: a live run of the Assembly before
@@ -612,11 +614,18 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
         isLive: (runId) => host.runIsLive(runId),
         onSwept: (runId) =>
           console.log(
-            `space guard: the state volume is more than 80% full — deleted the kept conversations of run ${runId} (ADR-0065)`,
+            orchestratorLine(
+              "space-guard",
+              ["run", runId],
+              [
+                "msg",
+                "the state volume is more than 80% full: the kept conversations of the run are deleted (ADR-0065)",
+              ],
+            ),
           ),
       });
     } catch (err) {
-      console.error(`space guard failed: ${err instanceof Error ? err.message : err}`);
+      console.error(orchestratorLine("space-guard-failed", ["error", errorOf(err)]));
     } finally {
       guarding = false;
     }
@@ -628,7 +637,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
         .sweep(new Date(Math.max(0, Date.now() - retainMs(currentConfig?.runs))))
         .then((swept) => conversations.deleteRuns(swept))
         .then(() => deleteOrphanConversations(conversations, store))
-        .catch((err) => console.error(`sweep failed: ${err instanceof Error ? err.message : err}`));
+        .catch((err) => console.error(orchestratorLine("sweep-failed", ["error", errorOf(err)])));
     }
     // A Command object whose run is not live: its delete was lost to a crash (ADR-0068). The row is
     // the hold, as for an Assembly: a run that this boot did not restore is still live here.
@@ -644,9 +653,15 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
           ),
         )
         .then((swept) => {
-          if (swept.length) console.log(`deleted Command objects whose run is not live: ${swept.join(", ")}`);
+          if (swept.length)
+            console.log(
+              orchestratorLine("command-sweep", ...logParts("commands", swept.join(",")), [
+                "msg",
+                "deleted the Command objects whose run is not live",
+              ]),
+            );
         })
-        .catch((err) => console.error(`Command sweep failed: ${err instanceof Error ? err.message : err}`));
+        .catch((err) => console.error(orchestratorLine("command-sweep-failed", ["error", errorOf(err)])));
     }
     const collected = await door.collect();
     if (onVolume) {
@@ -658,7 +673,14 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
   const collected = await sweep();
   const onCollect =
     opts.onCollect ??
-    ((hashes: string[]) => console.log(`collected Assemblies no live run holds: ${hashes.join(", ")}`));
+    ((hashes: string[]) =>
+      console.log(
+        orchestratorLine(
+          "collect",
+          ["assemblies", hashes.join(",")],
+          ["msg", "collected the Assemblies that no live run holds"],
+        ),
+      ));
   const sweeper = setInterval(() => {
     // `onCollect` is a callback the caller injects (the server's announce): a throw from it is
     // logged, never an unhandled rejection that ends the process.
@@ -666,7 +688,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
       .then((hashes) => {
         if (hashes.length) onCollect(hashes);
       })
-      .catch((err) => console.error(`collection announce failed: ${err instanceof Error ? err.message : err}`));
+      .catch((err) => console.error(orchestratorLine("collect-announce-failed", ["error", errorOf(err)])));
   }, SWEEP_EVERY_MS);
   sweeper.unref();
   // The guard looks every minute too: a conversation can grow fast between two sweeps.

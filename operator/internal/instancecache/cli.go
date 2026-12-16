@@ -21,6 +21,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/snapwich/jr2/operator/internal/logline"
 )
 
 // Usage is the cache program's own help. `jr2 up`, `jr2 status` and `jr2 gc`
@@ -56,9 +58,20 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
+	// fail writes the error that ends the program. `serve` is the cache's
+	// pod, so its error is a log line (ADR-0087). `probe`, `status` and `gc`
+	// answer the person who runs `jr2` (through `kubectl exec`), so theirs
+	// stays a sentence.
+	fail := func(step string, err error) {
+		if args[0] == cmdServe {
+			logline.Write(stderr, logFamily, keyAction, "exit", "step", step, "error", err)
+			return
+		}
+		_, _ = fmt.Fprintf(stderr, "instance-cache: %v\n", err)
+	}
 	cfg, err := LoadConfig(*configPath)
 	if err != nil && (!errors.Is(err, os.ErrNotExist) || args[0] == cmdServe) {
-		_, _ = fmt.Fprintf(stderr, "instance-cache: %v\n", err)
+		fail("config", err)
 		return 1
 	}
 	o := Options{
@@ -67,7 +80,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	s, err := NewServer(o)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "instance-cache: %v\n", err)
+		fail("start", err)
 		return 1
 	}
 	defer s.Close()
@@ -91,7 +104,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			_ = out.Encode(st)
 		}
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "instance-cache: %v\n", err)
+			fail("gc", err)
 			return 1
 		}
 	}
@@ -101,7 +114,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 func (s *Server) serve(addr string, stderr io.Writer) int {
 	ln, err := s.Listen("tcp", addr)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "instance-cache: %v\n", err)
+		logline.Write(stderr, logFamily, keyAction, "exit", "step", "listen", "error", err)
 		return 1
 	}
 	srv := s.HTTPServer()
@@ -114,7 +127,7 @@ func (s *Server) serve(addr string, stderr io.Writer) int {
 		_ = srv.Shutdown(shut)
 	}()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		_, _ = fmt.Fprintf(stderr, "instance-cache: %v\n", err)
+		logline.Write(stderr, logFamily, keyAction, "exit", "step", "serve", "error", err)
 		return 1
 	}
 	return 0

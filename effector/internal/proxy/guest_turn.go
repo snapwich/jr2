@@ -10,7 +10,7 @@ package proxy
 //	                               guestModel in the config; 409 the id or the token is registered
 //	                               already; 429 maxGuestTurns tokens are live
 //	DELETE /_jr2/guest-turns/<id>  200 {"byModel":{M:{"input":n,"output":n,"cacheRead":n,"cacheWrite":n,
-//	                               "requests":n}}}; 404 no such id
+//	                               "requests":n}},"failed":{"limit":n,"other":n}}; 404 no such id
 //	DELETE /_jr2/guest-turns       200 {}: each live token is withdrawn, as a DELETE of each id would
 //	                               do. The Harness of a Custodian calls it when it starts, before it
 //	                               admits a Turn, so that no token of a Turn that a restart cut stays live.
@@ -48,6 +48,15 @@ package proxy
 // before its last usage comes, or before its answer comes, is counted with its `max_tokens` as its
 // output: the most that it can have spent. The count is then high, and never low. The input of an
 // answer that the cut stops before its usage comes is not known, and is not counted.
+//
+// `failed` counts the calls of the Turn, to either path, that failed upstream (ADR-0087): `limit`
+// those whose upstream answered 429 or 529, and `other` those whose upstream answered another
+// status of 500 or more, those that got no answer (the dial guard refused the target, the upstream
+// could not be reached, or it did not answer), and those whose answer ended before its end while
+// the token was live. A call that the withdrawal of the token ended, a call whose client went away
+// before an answer came, and a call that `proxy` refused itself are not counted. The Harness reads
+// `failed` as the one source of a guest harness's provider error: the text of the guest harness
+// comes from the Sandbox.
 
 import (
 	"bytes"
@@ -222,6 +231,32 @@ type guestTurn struct {
 	running int
 	waiting []*guestWaiter
 	usage   map[string]*ModelUsage
+	failed  GuestFailed
+}
+
+// GuestFailed is the `failed` of the answer to a withdraw: the calls of the Turn that failed
+// upstream (ADR-0087).
+type GuestFailed struct {
+	Limit int64 `json:"limit"`
+	Other int64 `json:"other"`
+}
+
+// How a call of a guest harness failed upstream: not at all, by a limit, or otherwise.
+const (
+	failedNone = iota
+	failedLimit
+	failedOther
+)
+
+// upstreamStatus marks the call as failed when the upstream's status says so: 429 or 529 is a
+// limit, another status of 500 or more is another failure.
+func (g *guestCall) upstreamStatus(status int) {
+	switch {
+	case status == http.StatusTooManyRequests || status == 529:
+		g.failed = failedLimit
+	case status >= 500:
+		g.failed = failedOther
+	}
 }
 
 type guestWaiter struct {
@@ -332,6 +367,19 @@ func (t *guestTurn) add(model string, d guestUsage, answer bool) {
 	m.CacheWrite = saturatingAdd(m.CacheWrite, d.cacheWrite)
 	if answer {
 		m.Requests++
+	}
+}
+
+// fail counts one call that failed upstream as how (failedLimit or failedOther); failedNone counts
+// nothing.
+func (t *guestTurn) fail(how int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch how {
+	case failedLimit:
+		t.failed.Limit = saturatingAdd(t.failed.Limit, 1)
+	case failedOther:
+		t.failed.Other = saturatingAdd(t.failed.Other, 1)
 	}
 }
 
@@ -503,7 +551,8 @@ func (s *Server) withdrawGuestTurn(w http.ResponseWriter, id string) {
 	t.mu.Lock()
 	out := struct {
 		ByModel map[string]ModelUsage `json:"byModel"`
-	}{ByModel: make(map[string]ModelUsage, len(t.usage))}
+		Failed  GuestFailed           `json:"failed"`
+	}{ByModel: make(map[string]ModelUsage, len(t.usage)), Failed: t.failed}
 	var requests int64
 	for m, u := range t.usage {
 		out.ByModel[m] = *u
@@ -625,9 +674,13 @@ type guestCall struct {
 	done chan struct{}
 	// The pump sets these before done closes. answerOK says that the answer is 2xx. withdrawnCut
 	// says that the withdrawal of the token ended the read, and final that the answer's last usage
-	// came first. output is the output that was counted.
-	answerOK, withdrawnCut, final bool
-	output                        int64
+	// came first. output is the output that was counted. brokenAnswer says that the upstream's
+	// answer ended before its end while the token was live.
+	answerOK, withdrawnCut, final, brokenAnswer bool
+	output                                      int64
+	// failed is how the call failed upstream (failedNone, failedLimit, failedOther). It is set in
+	// the handler's goroutine: by ModifyResponse, or by the ErrorHandler.
+	failed int
 }
 
 // settle waits until the pump has read the upstream's answer to its end, so that the request keeps
@@ -639,6 +692,11 @@ func (g *guestCall) settle() {
 	if g.done != nil {
 		<-g.done
 	}
+	failed := g.failed
+	if failed == failedNone && g.brokenAnswer {
+		failed = failedOther
+	}
+	g.turn.fail(failed)
 	if !g.messages {
 		return
 	}
@@ -1113,6 +1171,7 @@ func (p *answerPump) run(up io.ReadCloser, u usageReader, g *guestCall) {
 			}
 			g.output = counted.output
 			g.withdrawnCut = !errors.Is(err, io.EOF) && g.turn.ctx.Err() != nil
+			g.brokenAnswer = !errors.Is(err, io.EOF) && g.turn.ctx.Err() == nil
 			p.mu.Lock()
 			p.err = err
 			p.cond.Broadcast()

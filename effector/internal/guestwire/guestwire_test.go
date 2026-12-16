@@ -124,7 +124,8 @@ func TestAGuestAgentWithAWrongValueIsRefused(t *testing.T) {
 	if _, err := r.l.Peer(short(t, 1500*time.Millisecond), "sandbox-value"); err == nil {
 		t.Fatal("a guest agent with another value became the peer")
 	}
-	if !strings.Contains(r.log.all(), "not of a pod that this Effector expects") {
+	if !strings.Contains(r.log.all(), "jr2.effector action=refuse listener=guest-agent reason=value msg=") ||
+		!strings.Contains(r.log.all(), "not of a pod that this Effector expects") {
 		t.Fatalf("log: %s", r.log.all())
 	}
 	// A value that is forgotten is refused too.
@@ -196,7 +197,7 @@ func TestAFloodFromOneAddressDoesNotStopTheHelloOfAnother(t *testing.T) {
 	if _, err := r.l.Peer(short(t, 10*time.Second), "command-value"); err != nil {
 		t.Fatalf("the hello of another address did not come in: %v", err)
 	}
-	if !strings.Contains(r.log.all(), "too many of its address") {
+	if !strings.Contains(r.log.all(), "jr2.effector action=refuse listener=guest-agent reason=per-address msg=") {
 		t.Fatalf("the flood was not bounded by its address: %s", r.log.all())
 	}
 }
@@ -253,6 +254,9 @@ func TestASecondConnectionReplacesTheLiveOne(t *testing.T) {
 	second, err := r.l.Peer(short(t, 10*time.Second), "v")
 	if err != nil || second == first {
 		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(r.log.all(), "jr2.effector action=replace listener=guest-agent msg=") {
+		t.Fatalf("log: %s", r.log.all())
 	}
 }
 

@@ -136,7 +136,7 @@ func TestTheCachesConnectorDialsOnlyWhatTheGuardPermits(t *testing.T) {
 	defer internal.Close()
 	u, _ := url.Parse(internal.URL)
 	for _, permit := range []bool{false, true} {
-		c, err := startConnector(dialPolicy{loopback: func(string) bool { return permit }}, t.Logf)
+		c, err := startConnector(dialPolicy{loopback: func(string) bool { return permit }}, t.Log)
 		if err != nil {
 			t.Fatal(err)
 		}

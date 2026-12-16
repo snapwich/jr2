@@ -48,5 +48,8 @@ test("the guard ends a process whose node looks for modules under a HOME of the 
   );
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /RAN/);
-  assert.match(r.stderr, new RegExp(`jr2 harness: node looks for modules in ${home}/\\.node_modules`));
+  assert.match(
+    r.stderr,
+    new RegExp(`^jr2\\.harness action=refuse paths=${home}/\\.node_modules,${home}/\\.node_libraries msg="node looks`),
+  );
 });

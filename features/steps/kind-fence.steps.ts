@@ -362,7 +362,7 @@ Then(
     const p = probeOf(this);
     let lines = "";
     const want = UNLISTED_NAMES.map(
-      (name) => new RegExp(`^jr2\\.custodian dns action=refuse name=${re(name)} type=1 reason=not-listed$`, "m"),
+      (name) => new RegExp(`^jr2\\.custodian action=refuse via=dns name=${re(name)} type=1 reason=not-listed$`, "m"),
     );
     // `proxy` writes each refusal line when it refuses; the read waits for the kubelet's copy of it.
     for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(500)) {

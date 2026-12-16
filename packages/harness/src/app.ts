@@ -14,7 +14,8 @@
 // Plus ADR-0031's lifetime: each conversation persisted to a directory and rebuilt from it on boot,
 // the Orchestrator's live set (`PUT /agents`) freeing the rest, and a drain that stops admitting.
 // Plus ADR-0067's exec (`/exec/:id`): a Machine's `command` Effect, run in the Sandbox through the
-// guest agent. Plus ADR-0062's `GET /memory-kills`: the kills of the guest agent's guard.
+// guest agent. Plus ADR-0062's `GET /memory-kills`: the kills of the guest agent's guard. Plus
+// ADR-0087's `GET /report`: the Workspace's figures, which each Settlement here also carries.
 // Turn execution and the attach are injected, so this module owns routing alone — wire tests drive it socket-free via `app.request()` and never touch
 // pi.
 
@@ -74,11 +75,15 @@ import {
   type KillCause,
   type LiveConversation,
   type LiveSetResponse,
+  type KilledProcess,
   type MemoryKillsResponse,
   type NotKeptResponse,
+  type WorkspaceReport,
 } from "./wire.ts";
+import { harnessBoot } from "./workspace-report.ts";
 import { noticesOf, steeringOf } from "./notices.ts";
 import { ConversationKeeper, type KeepSend } from "./keep.ts";
+import { logLine } from "./log-line.ts";
 
 /** One conversation's identity and stream seam, as the app hands it to the turn factory. */
 export type ConversationSeat = {
@@ -168,6 +173,7 @@ export type HarnessAppDeps = {
       limit: string;
       processes?: number;
       cause?: KillCause;
+      top?: KilledProcess[];
       at?: Date;
     }) => void,
   ) => () => void;
@@ -186,6 +192,18 @@ export type HarnessAppDeps = {
   /** What a record write that failed does (ADR-0031, `RecordFault`) — the pod log and exit 1 unless
    * a test catches it. */
   recordFault?: RecordFault;
+  /**
+   * The Workspace's figures (ADR-0087) — `WorkspaceReports` in production (`workspace-report.ts`).
+   * `current` is the cached report, which each Settlement carries as it settles; `turnEnded` asks
+   * for new counts of `proxy` at each Submission's end, and nothing waits for them; `fresh` is what
+   * `GET /report` answers, after one bounded refresh. Ignored on the Instance Harness, which holds
+   * no Workspace (`menuOnly`). Omitted, a Settlement carries no report and `GET /report` answers a
+   * report with no figures.
+   */
+  report?: { current(): WorkspaceReport; turnEnded?(): void; fresh?(): Promise<WorkspaceReport> };
+  /** This Harness process's id (ADR-0087), on each `harness_restarted` Settlement that it settles.
+   * Default: a new random one. */
+  boot?: string;
 };
 
 /** The wire app, and the drain a SIGTERM runs (ADR-0031). */
@@ -225,7 +243,12 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
     deps.recordFault ??
     ((err, path) => {
       process.stderr.write(
-        `harness: cannot write the conversation record ${path}: ${err instanceof Error ? err.message : String(err)} — exiting, so the restart settles what it cut (ADR-0031)\n`,
+        `${logLine("harness", [
+          ["action", "record-fault"],
+          ["path", path],
+          ["error", err instanceof Error ? err.message : String(err)],
+          ["msg", "cannot write the conversation record: exiting, so the restart settles what it cut (ADR-0031)"],
+        ])}\n`,
       );
       process.exit(1);
     });
@@ -240,6 +263,16 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
     `${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId)}`;
   /** Set by the drain: the Harness is going away, and admits nothing more. */
   let draining = false;
+  const boot = deps.boot ?? harnessBoot();
+  // The Instance Harness holds no Workspace, so its Settlements carry no report (ADR-0087).
+  const report = deps.menuOnly ? undefined : deps.report;
+  const conversationOptions = {
+    sweepWaitMs: deps.sweepWaitMs,
+    boot,
+    ...(report
+      ? { report: () => report.current(), ...(report.turnEnded ? { turnEnded: () => report.turnEnded!() } : {}) }
+      : {}),
+  };
 
   /** A Conversation and its turn factory — new (`recorded` omitted) or rebuilt from its record. */
   const seat = (agentName: string, instanceId: string, recorded?: RecordedConversation): Conversation => {
@@ -267,8 +300,8 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
       keep,
     });
     created = recorded
-      ? Conversation.rebuilt(recorded, run, recorder, { sweepWaitMs: deps.sweepWaitMs })
-      : new Conversation(agentName, instanceId, run, recorder, { sweepWaitMs: deps.sweepWaitMs });
+      ? Conversation.rebuilt(recorded, run, recorder, conversationOptions)
+      : new Conversation(agentName, instanceId, run, recorder, conversationOptions);
     conversations.set(key(agentName, instanceId), created);
     return created;
   };
@@ -285,7 +318,12 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
         seat(recorded.agentName, recorded.instanceId, recorded);
       } catch (err) {
         (deps.bootOut ?? process.stderr).write(
-          `harness: conversation at ${dir} is unreadable, not rebuilt: ${err instanceof Error ? err.message : String(err)}\n`,
+          `${logLine("harness", [
+            ["action", "not-rebuilt"],
+            ["path", dir],
+            ["error", err instanceof Error ? err.message : String(err)],
+            ["msg", "the conversation's record is unreadable, so it is not rebuilt"],
+          ])}\n`,
         );
       }
     }
@@ -316,11 +354,13 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
       limit: kill.limit,
       ...(kill.processes === undefined ? {} : { processes: kill.processes }),
       ...(kill.processes === undefined || kill.cause === undefined ? {} : { cause: kill.cause }),
+      // The processes of a kill of the guard, for a person (ADR-0087); a kernel kill names none.
+      ...(kill.processes !== undefined || kill.top === undefined ? {} : { top: kill.top }),
     };
     // Kept first: a reader that sees the event on a stream can then always find it in the list.
     kills?.keep({ id, at: at.toISOString(), ...what, told: [] });
     for (const conversation of conversations.values()) {
-      conversation.reportMemoryLimit({ id, ...what });
+      conversation.reportMemoryLimit({ id, at: at.toISOString(), ...what });
     }
   });
   deps.memoryTold?.((seq, owner) => {
@@ -706,6 +746,22 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
       );
     }
     return c.json<MemoryKillsResponse>({ kills: kills.list() });
+  });
+
+  // The Workspace's figures (ADR-0087): the Orchestrator reads them once more before it deletes the
+  // Sandbox, as each Settlement carried them. A read changes nothing. The Instance Harness holds no
+  // Workspace, so it has no figures.
+  app.get("/report", async (c) => {
+    if (deps.menuOnly) {
+      return c.json(
+        { error: "this is the Instance Harness, which holds no Workspace — it has no report (ADR-0031)" },
+        403,
+      );
+    }
+    const answer: WorkspaceReport = report?.fresh
+      ? await report.fresh()
+      : (report?.current() ?? { at: new Date().toISOString() });
+    return c.json<WorkspaceReport>(answer);
   });
 
   // Registered after the handlers, so only methods the wire does not speak land here (the

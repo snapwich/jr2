@@ -147,8 +147,15 @@ export type AdmissionResponse = {
 export type SettlementOutcome = "completed" | "ended" | "failed" | "aborted";
 
 /** The error payload a `failed` or `aborted` Settlement carries. A `completed` or an `ended` one
- * carries none: nothing went wrong. */
-export type SettlementError = { type: string; message?: string };
+ * carries none: nothing went wrong. `provider`: the Turn failed on its model provider (ADR-0087). In
+ * jr2's engine it is set when the last answer ended in a provider error after the Harness's
+ * retries, and `limit` is true when that error is provider pressure (ADR-0064). In a guest harness
+ * it is set only when `proxy` counted a failed model call of the Turn, and `limit` is true when one
+ * of them was a 429 or a 529: the text of the Sandbox is never its source (ADR-0086). `boot`: on a
+ * `harness_restarted` Settlement that a rebuild settled, the id of the new Harness process, so the
+ * Orchestrator counts one restart once. The cut of a drain has no `boot`: the Harness that cuts is
+ * the one that stops. */
+export type SettlementError = { type: string; message?: string; provider?: { limit: boolean }; boot?: string };
 
 /** `SettlementError.type` for a swept Submission — continuity with what ADR-0024/0025 recorded. */
 export const SUBMISSION_ABORTED = "submission_aborted";
@@ -177,21 +184,36 @@ export const SUBMISSION_RUNAWAY = "runaway";
 export const SUBMISSION_HARNESS_RESTARTED = "harness_restarted";
 export const SUBMISSION_RESTARTED_MESSAGE = "Harness restarted before this Submission settled (ADR-0031)";
 
-/** What a Submission's model answers spent, summed over its assistant messages: the tokens as the
- * provider reported them, and the cost in US dollars that pi-ai computes from its catalog rates
+/** The Usage of a Submission, summed over its assistant messages: the tokens as the provider
+ * reported them, and the cost in US dollars that pi-ai computes from its catalog rates
  * (`usage.cost.total`). A model with no rates, as a `harness.provider` model is, costs 0. */
 export type SubmissionUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
 
+/** The figures of a Workspace that its Harness reports (ADR-0087): with each Settlement, and at
+ * `GET /report`. `at`: when the Harness made the report. `memory`: the highest memory use of the
+ * Sandbox's container that the guest agent's guard read, and that container's limit; absent when
+ * the guard reported no peak. It leaves out a User Container and Docker (ADR-0061, ADR-0085).
+ * `refusals`: `proxy`'s counts since its start `boot` (a random id that changes when `proxy`
+ * starts again): Egress list refusals apart from refused DNS queries, and the dial guard refusals
+ * of `proxy`; absent when `proxy` gave no count. Each figure only goes up within one `boot`. */
+export type WorkspaceReport = {
+  at: string;
+  memory?: { peakBytes: number; containerLimitBytes?: number };
+  refusals?: { boot: string; egress: number; dns: number; dialGuard: number };
+};
+
 /** One settled Submission, in the shape `?view=history`'s `settlements` reports — the asserted
  * contract (the mechanics/@kind tiers assert exact counts and outcomes). `usage` is additive: a
- * Submission carries it once a model answer reported its usage. One whose model never answered
- * carries none, and so does one lost with a restarted Harness, whose spend was lost with it
- * (ADR-0027). */
+ * Submission carries it once a model answer reported its Usage. One whose model never answered
+ * carries none, and so does one lost with a restarted Harness, whose Usage was lost with it
+ * (ADR-0027). `report`: the Workspace's figures as the Harness of a Sandbox held them when it
+ * settled the Submission (ADR-0087); the Instance Harness holds no Workspace and sends none. */
 export type Settlement = {
   submissionId: string;
   outcome: SettlementOutcome;
   error?: SettlementError;
   usage?: SubmissionUsage;
+  report?: WorkspaceReport;
 };
 
 /** A completed conversation message, as `?view=history`'s best-effort `messages` reports it. */
@@ -228,11 +250,17 @@ export type SubmissionSettledEvent = StreamChunk<"submission-settled"> & Settlem
  * (`1.9Gi`). */
 export type MemoryLimitEvent = StreamChunk<"memory-limit"> & {
   id: string;
+  /** When the kill happened (ISO), as `GET /memory-kills` has it: the event can come later than the
+   * kill, for example on a stream that is read again after the Orchestrator restarts. */
+  at: string;
   peak?: string;
   limit: string;
   processes?: number;
   /** Only with `processes`: why the kernel killed, where the guard could tell. */
   cause?: KillCause;
+  /** Only on a kill of the guard (with `peak`, never with `processes`): the processes that held
+   * the most memory when it killed, largest first (ADR-0087). For a person; no Agent reads it. */
+  top?: KilledProcess[];
 };
 
 /** One event on the durable stream (`GET ?offset=…&view=updates` → 200 JSON array). */
@@ -302,17 +330,32 @@ export type PodMemoryKill = {
   processes?: number;
   /** Only with `processes`: why the kernel killed, where the guard could tell. */
   cause?: KillCause;
+  /** Only on a kill of the guard (never with `processes`): the processes that held the most memory
+   * when it killed, largest first (ADR-0087). */
+  top?: KilledProcess[];
   told: LiveConversation[];
 };
+
+/** One process that a kill of the guard named (ADR-0087): its name (its program's file name, and its `comm`
+ * after a `:` when the two differ; data of the Sandbox: at most `MAX_PROCESS_NAME` bytes of JSON text) and the anonymous and shared memory it held, in
+ * bytes. */
+export type KilledProcess = { name: string; bytes: number };
+
+/** The most processes that one kill of the guard names. */
+export const MAX_TOP_PROCESSES = 5;
+/** The longest `name` of a `KilledProcess`, in bytes of JSON text, its quotes not counted. */
+export const MAX_PROCESS_NAME = 64;
 
 /** What `GET /memory-kills` answers (200): the newest kills, oldest first. */
 export type MemoryKillsResponse = { kills: PodMemoryKill[] };
 
 // The bounds of the list, the same on the two sides of the wire (ADR-0062). The Agent's uid can
 // write the file the list is read from, so the Harness keeps no kill, and no `told` entry, that the
-// Orchestrator drops. With these bounds the largest answer is 149,387 bytes, under the
-// Orchestrator's read of 256 KiB: 16 kernel kills of 216 bytes (a kill of the guard, with its
-// peak and no count or cause, is 208) and 32 `told` entries of 284 bytes each.
+// Orchestrator drops. With these bounds the largest answer is 157,467 bytes, under the
+// Orchestrator's read of 256 KiB: 16 kills of the guard of 721 bytes each — the peak, and a `top` of
+// `MAX_TOP_PROCESSES` processes, each with a name of `MAX_PROCESS_NAME` bytes of escaped JSON text
+// and a size of 16 digits (ADR-0087); a kernel kill, with its count and cause and no `top`, is 216 —
+// and 32 `told` entries of 284 bytes each.
 
 /** The most processes one kernel kill reports: far more than one spike ends. */
 export const MAX_KILLED_PROCESSES = 999;

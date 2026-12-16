@@ -67,9 +67,18 @@ export interface SnapshotStore {
    * Record a run whose live state could not be re-hydrated. An upsert: a row that was saved KEEPS
    * its snapshot and its idempotency key, because a lost dispatched run must keep answering its
    * key — a re-send from its caller would otherwise start a second run (ADR-0071). Only a run with
-   * no row before gets a row with no snapshot.
+   * no row before gets a row with no snapshot. With `snapshot`, the row gets that blob in the same
+   * write: a restore that marks a run lost records its Incident with it (ADR-0087).
    */
-  markLost(runId: string, reason: string): Promise<void>;
+  markLost(runId: string, reason: string, snapshot?: unknown): Promise<void>;
+  /**
+   * Change the blob of a run that this process no longer hosts (ADR-0065, ADR-0087): `fn` takes the
+   * saved blob and gives the new one, or undefined to write nothing. The read and the write are one
+   * step, so no save comes between them. For the figures and the Incidents of a run that come after
+   * its last save. The row's status, reason and times do not change. Answers whether it wrote: false
+   * for a run with no row or no blob.
+   */
+  amend(runId: string, fn: (snapshot: unknown) => unknown): Promise<boolean>;
   /**
    * Record a run this Orchestrator can no longer read (ADR-0030, ADR-0069) — refused, not resumed:
    * the Assembly its snapshot names is not on the volume, was published for another Kit version or
@@ -513,6 +522,11 @@ export class SqliteSnapshotStore implements SnapshotStore {
   }
 
   async save(runId: string, snapshot: unknown, status = "live"): Promise<void> {
+    this.write(runId, snapshot, status, null);
+  }
+
+  /** One statement that writes the row's blob, its status, its reason and its listing columns. */
+  private write(runId: string, snapshot: unknown, status: string, reason: string | null): void {
     const now = new Date().toISOString();
     const listing = listingOf(snapshot, now);
     // A blob with no `startedAt` keeps the start that the row has: its first save's time.
@@ -520,11 +534,11 @@ export class SqliteSnapshotStore implements SnapshotStore {
       .prepare(
         `INSERT INTO machine_snapshots
            (run_id, status, snapshot, reason, updated_at, dispatch_effect, dispatch_workflow, workflow, started_at, summary, listed_at)
-         VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(run_id) DO UPDATE SET
            status = excluded.status,
            snapshot = excluded.snapshot,
-           reason = NULL,
+           reason = excluded.reason,
            updated_at = excluded.updated_at,
            dispatch_effect = excluded.dispatch_effect,
            dispatch_workflow = excluded.dispatch_workflow,
@@ -537,6 +551,7 @@ export class SqliteSnapshotStore implements SnapshotStore {
         runId,
         status,
         JSON.stringify(snapshot),
+        reason,
         now,
         dispatchEffectOf(snapshot),
         dispatchWorkflowOf(snapshot),
@@ -622,7 +637,8 @@ export class SqliteSnapshotStore implements SnapshotStore {
     });
   }
 
-  async markLost(runId: string, reason: string): Promise<void> {
+  async markLost(runId: string, reason: string, snapshot?: unknown): Promise<void> {
+    if (snapshot !== undefined) return this.write(runId, snapshot, "lost", reason);
     this.db
       .prepare(
         `INSERT INTO machine_snapshots (run_id, status, snapshot, reason, updated_at)
@@ -634,6 +650,27 @@ export class SqliteSnapshotStore implements SnapshotStore {
            listed_at = CASE WHEN listed_at IS updated_at THEN excluded.updated_at ELSE listed_at END`,
       )
       .run(runId, reason, new Date().toISOString());
+  }
+
+  async amend(runId: string, fn: (snapshot: unknown) => unknown): Promise<boolean> {
+    // Each statement of this connection is synchronous, so no save of this process comes between the
+    // read and the write; the transaction keeps another connection out too.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare(`SELECT snapshot FROM machine_snapshots WHERE run_id = ?`).get(runId) as
+        | { snapshot: string | null }
+        | undefined;
+      const next = row?.snapshot == null ? undefined : fn(JSON.parse(row.snapshot));
+      if (next !== undefined) {
+        // The blob alone: the listing columns come from fields that an amend does not change.
+        this.db.prepare(`UPDATE machine_snapshots SET snapshot = ? WHERE run_id = ?`).run(JSON.stringify(next), runId);
+      }
+      this.db.exec("COMMIT");
+      return next !== undefined;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   /** An UPDATE, not an upsert: a drifted run is one we already have a snapshot for, and the whole

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -46,8 +47,17 @@ func TestRealCgroupLimit(t *testing.T) {
 	before := cg.Events()
 	var mu sync.Mutex
 	var kills []Kill
+	var added time.Duration
 	g := New(cg, Effects{
-		Agents:   func() []int { return Alive(AgentPids(cg.Procs(), os.Getpid())) },
+		Agents: func() []int { return Alive(AgentPids(cg.Procs(), os.Getpid())) },
+		Stop:   StopPids,
+		Top: func(pids []int) []Process {
+			// Stop is before Top: the added time is from the list to the kill, less the report.
+			start := time.Now()
+			top := Top("/proc", pids)
+			added = time.Since(start)
+			return top
+		},
 		Kill:     KillPids,
 		ClearShm: func() {},
 		Report: func(k Kill) <-chan struct{} {
@@ -78,8 +88,11 @@ func TestRealCgroupLimit(t *testing.T) {
 		t.Fatalf("kills %+v, limit %d", kills, limit)
 	}
 	after := cg.Events()
-	t.Logf("limit %s, peak %s, oom_kill %d -> %d, oom %d -> %d", FormatBytes(limit), FormatBytes(kills[0].Peak),
-		before.OomKill, after.OomKill, before.Oom, after.Oom)
+	t.Logf("limit %s, peak %s, oom_kill %d -> %d, oom %d -> %d, top %v (read in %v)", FormatBytes(limit),
+		FormatBytes(kills[0].Peak), before.OomKill, after.OomKill, before.Oom, after.Oom, kills[0].Top, added)
+	if len(kills[0].Top) != 1 || kills[0].Top[0].Bytes < kills[0].Peak/2 {
+		t.Fatalf("top %v: the hog, with most of the peak", kills[0].Top)
+	}
 	if after.OomKill != before.OomKill {
 		t.Fatalf("the kernel killed first: oom_kill %d -> %d", before.OomKill, after.OomKill)
 	}
@@ -159,5 +172,42 @@ func TestRealKernelKill(t *testing.T) {
 	defer mu.Unlock()
 	if len(kills) != 1 || kills[0].Processes != 1 || kills[0].Peak != 0 || kills[0].Cause != CauseLimit {
 		t.Fatalf("kills %+v, want one kernel kill of one process, at the limit", kills)
+	}
+}
+
+// TestTheAddedTimeOfTheKillPath measures what the top processes add to a kill of the guard
+// (ADR-0087): the SIGSTOP of each process and the read of their status in the real /proc, for 5
+// processes and for MaxRead. It needs no cgroup, so it runs in the unit gate. It fails when the
+// median time, SIGSTOP and read together, is more than 1 ms past ReadBudget, and logs the times:
+//
+//	go test ./internal/memguard -run TestTheAddedTimeOfTheKillPath -v
+func TestTheAddedTimeOfTheKillPath(t *testing.T) {
+	children := make([]int, 0, MaxRead)
+	for range MaxRead {
+		cmd := exec.Command("sleep", "60")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		children = append(children, cmd.Process.Pid)
+	}
+	for _, n := range []int{5, MaxRead} {
+		pids := children[:n]
+		times := make([]time.Duration, 0, 50)
+		for range 50 {
+			start := time.Now()
+			StopPids(pids)
+			top := Top("/proc", pids)
+			times = append(times, time.Since(start))
+			if len(top) == 0 || len(top) > MaxTop {
+				t.Fatalf("%d processes: top %v", n, top)
+			}
+		}
+		slices.Sort(times)
+		median, worst := times[len(times)/2], times[len(times)-1]
+		t.Logf("SIGSTOP and the read of %d processes: median %v, worst %v of 50", n, median, worst)
+		if median > ReadBudget+time.Millisecond {
+			t.Fatalf("%d processes: median %v, past the budget of %v", n, median, ReadBudget)
+		}
 	}
 }

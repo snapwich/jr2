@@ -42,6 +42,7 @@
 // the run binding (`hostStopping`), never a fact inferred here: process shutdown stops no actors
 // at all, and restore is a fresh process, so there is nothing to infer it from.
 
+import { orchestratorLine } from "./log.ts";
 import type { HarnessPinned } from "./harness-client.ts";
 import { fromCallback, type CallbackActorLogic } from "xstate";
 import {
@@ -66,7 +67,8 @@ import {
   type PodMemoryKill,
   type SteeringMessage,
 } from "./wire.ts";
-import type { AbortCause, KillCause } from "./wire.ts";
+import type { AbortCause, KillCause, KilledProcess, Settlement } from "./wire.ts";
+import { containerEndIncident, incidentKey, killIncident, restartIncidents, type Incident } from "./incidents.ts";
 
 /**
  * One admitted Submission — the durable re-attach handle (ADR-0016). The wire fields are
@@ -336,9 +338,11 @@ export interface AgentRunPort {
   admit(input: AgentRunInput, opts: AgentAdmitOptions): Promise<AgentAdmission>;
   /**
    * Follow an admitted submission until it settles. Resolving means the submission completed;
-   * rejecting means it settled failed/ended/aborted (or the conversation is gone).
+   * rejecting means it settled failed/ended/aborted (or the conversation is gone). It resolves with
+   * the Settlement when the port has it, and a rejection carries it as `settlement`: the actor gives
+   * its `report` and its error's facts to the run's record (ADR-0087).
    */
-  settle(admission: AgentAdmission, opts?: AgentSettleOptions): Promise<void>;
+  settle(admission: AgentAdmission, opts?: AgentSettleOptions): Promise<Settlement | void>;
   /**
    * Does the Harness still hold this conversation (ADR-0062)? Asked before a continued Turn whose
    * conversation was admitted before: a Harness that restarted between the Turns lost it with no
@@ -405,10 +409,15 @@ export type AgentAdmitOptions = {
 export type StreamedKill = {
   id: string;
   legacy?: true;
+  /** When the kill happened, as the Harness sent it; absent from an older Harness's event. */
+  at?: string;
   peak?: string;
   limit?: string;
   processes?: number;
   cause?: KillCause;
+  /** Only on a kill of the guard: the processes that held the most memory, largest first
+   * (ADR-0087). The run's record keeps them for a person; no notice names them. */
+  top?: KilledProcess[];
 };
 
 /** A kill read from the pod's list, as the port answers it: the wire's, but `peak` and `limit` are
@@ -429,6 +438,10 @@ const guardSource = (sandbox: string, id: string): string => `${sandbox}@guard:$
  * `sandbox` container ended, which names that one end. Both paths use it — the fault of a Turn the
  * kill ended, and the read before an admission — so the ledger's `seen` makes them one notice. */
 const kernelSource = (sandbox: string, at: string): string => `${sandbox}@${at}`;
+
+/** How long the read of the pod's restarts after a Settlement that says its Harness restarted may
+ * take (ADR-0087): the watch's count can trail the Settlement. */
+const RESTART_READ_MS = 2_000;
 
 /** How long the read of the pod's kills may take before it counts as none. */
 const MEMORY_KILLS_READ_MS = 5_000;
@@ -976,6 +989,89 @@ export function agentActorWith(
     // The Instance ID of the continued conversation this Turn rides — its epoch's spelling, which
     // the minted `instanceId` is. A fresh Turn has none.
     const conversationIid = (): string | undefined => (input.continuation ? instanceId : undefined);
+    // The run's record of what went wrong (ADR-0087). Each witness gives the key that the
+    // Incident's own facts make, so a second witness, or a replayed stream, adds nothing. The keys of
+    // a Sandbox's Incidents have its pod's UID, from the watch, or its name when the watch gave none.
+    // Nothing here changes what an Agent is told.
+    const podUid = (): string | undefined => heardRestarts?.sandboxUid;
+    const recordFound = (found: { key: string; incident: Incident } | undefined): void => {
+      if (found !== undefined) binding.incident?.(found.key, found.incident);
+    };
+    const recordKills = (kills: readonly ListedKill[]): void => {
+      if (noticeWorkspace === undefined) return;
+      for (const kill of kills) recordFound(killIncident(podUid() ?? noticeWorkspace, kill, noticeWorkspace));
+    };
+    const where = (): { workspace?: string; agent: string } => ({
+      ...(noticeWorkspace === undefined ? {} : { workspace: noticeWorkspace }),
+      agent: input.agentName,
+    });
+    // A Settlement that says its Harness restarted can come before the watch's count does
+    // (ADR-0021): the pod is read once, for a count above the Turn's mark, at most
+    // `RESTART_READ_MS`, and its restarts are recorded. The Workspace's own watch records the same keys.
+    const readRestarts = (): void => {
+      const port = binding.sandbox;
+      const name = noticeWorkspace;
+      const record = binding.incident;
+      if (port === undefined || name === undefined || record === undefined) return;
+      if (typeof port.harnessRestarts !== "function") return;
+      const mark = restartMark;
+      let done = false;
+      let unsubscribe = (): void => {};
+      const finish = (seen?: HarnessRestarts): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        unsubscribe();
+        if (seen === undefined) return;
+        const now = new Date().toISOString();
+        for (const r of restartIncidents(seen.custodianUid ?? name, seen, now, name)) record(r.key, r.incident);
+      };
+      const timer = setTimeout(() => finish(), RESTART_READ_MS);
+      timer.unref?.();
+      unsubscribe = port.harnessRestarts(name, (seen) => {
+        if (mark === undefined || seen.restartCount > mark) finish(seen);
+      });
+      if (done) unsubscribe();
+    };
+    // What a Settlement tells the record: its `report`, folded into its Sandbox's figures; an error
+    // of its model provider; a restart of its Harness. A Sandbox's report only: the Instance Harness
+    // has none.
+    const witnessSettlement = (settlement: Settlement | void | undefined, submissionId: string): void => {
+      if (typeof settlement !== "object" || settlement === null) return;
+      const id = typeof settlement.submissionId === "string" ? settlement.submissionId : submissionId;
+      if (settlement.report !== undefined && noticeWorkspace !== undefined) {
+        const uid = podUid();
+        binding.settled?.(
+          { workspace: noticeWorkspace, ...(uid === undefined ? {} : { sandboxUid: uid }) },
+          settlement.report,
+        );
+      }
+      const error = settlement.error;
+      const message = typeof error?.message === "string" ? { message: error.message } : {};
+      if (typeof error?.provider === "object" && error.provider !== null) {
+        binding.incident?.(incidentKey.providerError(id), {
+          kind: "provider-error",
+          at: new Date().toISOString(),
+          ...where(),
+          limit: error.provider.limit === true,
+          ...message,
+        });
+      }
+      if (settlement.outcome !== "failed" || error?.type !== SUBMISSION_HARNESS_RESTARTED) return;
+      if (sandbox === INSTANCE_HARNESS_SERVICE) {
+        // The Instance Harness is on no watch: its rebuilt stream is the witness, keyed by the new
+        // Harness's `boot`, or by the Submission it cut when the Settlement has none.
+        const boot = typeof error.boot === "string" ? error.boot : undefined;
+        binding.incident?.(incidentKey.instanceRestart(boot ?? id), {
+          kind: "harness-restart",
+          at: new Date().toISOString(),
+          agent: input.agentName,
+          harness: "instance",
+        });
+      } else readRestarts();
+    };
+    const settlementOf = (err: unknown): Settlement | undefined =>
+      typeof err === "object" && err !== null ? (err as { settlement?: Settlement }).settlement : undefined;
     // No `agent`: the notice names no Turn — what the pod's list says (below).
     // No `limit`: the sizes read were not sizes, and the notice says none.
     // `processes`: a kernel kill that the guard counted, which ended those processes alone, and
@@ -1006,6 +1102,22 @@ export function agentActorWith(
     // conversation's stream, or the pod's list, adds nothing.
     // The kill cut this Turn (D4 rule 2): its Agent's next Turn retries the broken work, and hears it.
     const onMemoryLimit = (kill: StreamedKill): void => {
+      // The record keeps a kill of the guard with the processes that held the most memory, for a
+      // person (ADR-0087), at the time the Harness gives for the kill: a stream can be read long
+      // after it (a restore reads it again). An event with no time, and a kernel kill that the guard
+      // counted, go to the pod's list, which the next admission and the read before the delete
+      // read. No `agent`: the guard killed the processes of every Agent in the Sandbox, and this
+      // Turn's Agent is only the first that heard it. The list names the Agent that it told.
+      if (noticeWorkspace !== undefined && kill.processes === undefined && kill.at !== undefined) {
+        binding.incident?.(incidentKey.memoryKill(podUid() ?? noticeWorkspace, kill.id), {
+          kind: "memory-kill",
+          at: kill.at,
+          workspace: noticeWorkspace,
+          ...(kill.peak === undefined ? {} : { peak: kill.peak }),
+          ...(kill.limit === undefined ? {} : { limit: kill.limit }),
+          ...(kill.top?.length ? { top: kill.top } : {}),
+        });
+      }
       if (stopped || noticeWorkspace === undefined) return;
       binding.raiseNotice?.(
         memoryLimit({
@@ -1066,6 +1178,7 @@ export function agentActorWith(
         const kill = await binding.sandbox?.memoryFault(noticeWorkspace, new Date(at)).catch(() => undefined);
         if (kill?.at === at) limit = kill.limit;
       }
+      recordFound(containerEndIncident(podUid() ?? noticeWorkspace, last!, noticeWorkspace, limit));
       binding.raiseNotice?.(
         {
           kind: "sandbox-restart",
@@ -1099,6 +1212,7 @@ export function agentActorWith(
       }
       // Could not tell: no mark — an empty list is not what was seen — so the clock is the mark.
       if (kills === undefined) return { ...none, known: false };
+      recordKills(kills);
       if (first) killMark = kills.at(-1)?.id ?? NO_KILLS;
       const newest = kills.at(-1);
       if (newest === undefined) return none;
@@ -1173,7 +1287,10 @@ export function agentActorWith(
             kills = undefined;
           }
           if (kills === undefined) scope.exceptPrefix = guard;
-          else applyTold(kills);
+          else {
+            recordKills(kills);
+            applyTold(kills);
+          }
         }
       }
       if (stopped || iid !== currentIid) return [];
@@ -1729,9 +1846,11 @@ export function agentActorWith(
         let nudges = 0;
         let rerolls = 0;
         for (;;) {
+          let settlement: Settlement | void;
           try {
-            await client.settle(admission, { signal: controller.signal, onMemoryLimit });
+            settlement = await client.settle(admission, { signal: controller.signal, onMemoryLimit });
           } catch (err) {
+            witnessSettlement(settlementOf(err), admission.submissionId);
             // The reroll gate closes on `signaled` like the nudge gate below: a delivered pick
             // means the workflow already holds this turn's signal, so replaying the identical
             // prompt would re-deliver it (a targetless pick keeps the actor alive through the
@@ -1746,9 +1865,25 @@ export function agentActorWith(
               admission = readmitted;
               continue;
             }
-            const reason = stopped || signaled ? undefined : runawayReason(err);
-            if (reason === undefined || input.continuation || input.prompt === undefined || rerolls >= runawayBudget)
-              throw err;
+            const runaway = runawayReason(err);
+            const reason = stopped || signaled ? undefined : runaway;
+            const reroll = !(
+              reason === undefined ||
+              input.continuation ||
+              input.prompt === undefined ||
+              rerolls >= runawayBudget
+            );
+            if (runaway !== undefined) {
+              const settled = settlementOf(err);
+              binding.incident?.(incidentKey.runaway(settled?.submissionId ?? admission.submissionId), {
+                kind: "runaway",
+                at: new Date().toISOString(),
+                ...where(),
+                reroll,
+                ...(typeof settled?.error?.message === "string" ? { message: settled.error.message } : {}),
+              });
+            }
+            if (!reroll) throw err;
             rerolls++;
             binding.telemetry?.({
               kind: "retry",
@@ -1764,6 +1899,7 @@ export function agentActorWith(
             admission = await admitTurn({ ...framed, attach: undefined, instanceId: currentIid });
             continue;
           }
+          witnessSettlement(settlement, admission.submissionId);
           // THE ASK-AGAIN RULE (ADR-0016): while the Turn is open, a model that stopped is asked again
           // once its Allowed picks are not empty — and never with an empty list. One rule, three
           // moments:
@@ -1872,8 +2008,15 @@ export function agentActorWith(
           const asked = Date.now();
           const loss = await binding.sandbox.lossVerdict(workspaceName, lossVerdictMs).catch(() => undefined);
           console.error(
-            `workspace ${workspaceName}: a Turn's fault waited ${Date.now() - asked} ms for the operator's verdict: ` +
-              (loss === undefined ? "none" : `${loss.reason}: ${loss.message}`),
+            orchestratorLine(
+              "loss-wait",
+              ["run", binding.runId],
+              ["workspace", workspaceName],
+              ["waited_ms", Date.now() - asked],
+              ["verdict", loss === undefined ? "none" : "lost"],
+              ["reason", loss?.reason],
+              ["msg", loss?.message],
+            ),
           );
           if (stopped) return;
           if (loss !== undefined) {
@@ -1881,6 +2024,16 @@ export function agentActorWith(
             if (stopped) return;
             lossWords = `\n  the Workspace is lost: ${loss.reason}: ${loss.message}`;
           }
+        }
+        if (kill !== undefined && noticeWorkspace !== undefined && kill.at !== undefined) {
+          recordFound(
+            containerEndIncident(
+              podUid() ?? noticeWorkspace,
+              { reason: OOM_KILLED, finishedAt: kill.at },
+              noticeWorkspace,
+              kill.limit,
+            ),
+          );
         }
         if (kill !== undefined && noticeWorkspace !== undefined) {
           // The kill cut this Turn (D4 rule 2): its Agent's next Turn retries the work, and hears it.

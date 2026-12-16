@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/dialguard"
+	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
 // maxConns bounds the connections of one connector at once: one call of git opens a few.
@@ -49,8 +50,8 @@ type Options struct {
 	// Exact says, for each host, whether the config names it exactly (ADR-0059): the push url's
 	// own host, or the Repo cache's address. nil is never.
 	Exact func(host string) bool
-	// Logf, when set, gets one line for each dial that the connector refuses.
-	Logf func(format string, args ...any)
+	// Log, when set, gets one log line (package logline) for each dial that the connector refuses.
+	Log func(line string)
 }
 
 // Connector is one connector, for one call.
@@ -132,8 +133,8 @@ func (c *Connector) refuse(words string) {
 		c.refused = append(c.refused, words)
 	}
 	c.mu.Unlock()
-	if c.opts.Logf != nil {
-		c.opts.Logf("the connector refused a dial: %s", words)
+	if c.opts.Log != nil {
+		c.opts.Log(logline.Line("connector", "action", "refuse", "error", words))
 	}
 }
 

@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/guest"
 	"github.com/snapwich/jr2/effector/internal/guestprobe"
+	"github.com/snapwich/jr2/effector/internal/logline"
 	"github.com/snapwich/jr2/effector/internal/reaper"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
@@ -45,27 +47,27 @@ func run() int {
 	}
 	cfg, err := guest.ConfigFromEnv(os.Getenv)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v\n", err)
+		logline.Write(os.Stderr, "guest", "action", "exit", "step", "config", "error", err)
 		return 1
 	}
 	// An fd that the container runtime left open is no program's: none goes past exec, from the
 	// image's git that SeatOf asks to each program of the Agent.
 	spawner.CloseOnExecInherited()
 	if err := guest.NotDumpable(); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v\n", err)
+		logline.Write(os.Stderr, "guest", "action", "exit", "step", "dumpable", "error", err)
 		return 1
 	}
 	// The probe's socket, bound before any program starts (package guestprobe, ADR-0063): the
 	// probe believes only pid 1 of this container, which is this process.
 	probeName, err := guestprobe.NameFrom(os.Getenv)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v\n", err)
+		logline.Write(os.Stderr, "guest", "action", "exit", "step", "probe", "error", err)
 		return 1
 	}
 	status, err := guestprobe.Listen(probeName)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v: another process of the pod holds it, so the probe "+
-			"could never pass (ADR-0063)\n", err)
+		logline.Write(os.Stderr, "guest", "action", "exit", "step", "probe", "error", err,
+			"msg", "another process of the pod holds it, so the probe could never pass (ADR-0063)")
 		return 1
 	}
 	// umask 002 before any process starts, so each process of the Agent inherits it: what an Agent
@@ -102,7 +104,7 @@ func run() int {
 	// The memory guard (ADR-0061, layer 4): from the start, with or without a call running. Its
 	// kills go to the Harness on the connection, and wait in a bounded list while none is live.
 	guest.StartGuard(guest.GuardConfigFromEnv(os.Getenv, pid1), kills, os.Getpid(), spared,
-		func(line string) { _, _ = fmt.Fprintf(os.Stderr, "guest agent: %s\n", line) }, ctx.Done())
+		func(line string) { _, _ = io.WriteString(os.Stderr, line+"\n") }, ctx.Done())
 	var loops sync.WaitGroup
 	if cfg.Effector != "" {
 		// The Effector's connection: the same frames, no event. Its spawns share the reaper of

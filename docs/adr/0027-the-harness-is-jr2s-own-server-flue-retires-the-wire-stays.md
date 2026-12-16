@@ -236,14 +236,25 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
     or no sweep came in time, or it was over before it started
     ([ADR-0026](0026-a-turn-that-is-over-is-never-prompted.md)). `failed` and `aborted` carry an error, `aborted` the
     type `{type: "submission_aborted"}` — continuity with what ADR-0024/0025 recorded. `completed` and `ended` carry
-    none: nothing went wrong. A Settlement also carries its Submission's `usage`: the input, output, cache-read and
-    cache-write tokens and the cost, summed over the Submission's model answers. The cost is pi-ai's, from its catalog
-    rates, so a `harness.provider` model with no rates costs 0. A Compaction summary's model call is not in it. The
-    field is optional. A Submission whose model never answered carries none, and so does one lost with a restarted
-    Harness, because its spend was lost with it. The reason is the `@model` tier
+    none: nothing went wrong. A Settlement also carries its Submission's Usage, as `usage`: the input, output,
+    cache-read and cache-write tokens and the cost, summed over the Submission's model answers. The cost is pi-ai's,
+    from its catalog rates, so a `harness.provider` model with no rates costs 0. A Compaction summary's model call is
+    not in it. The field is optional. A Submission whose model never answered carries none, and so does one lost with a
+    restarted Harness, because its Usage was lost with it. The reason is the `@model` tier
     ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)): it records the
     tokens and the cost of each trial, and the Settlement is the one place outside the pod that knows them. The
-    Orchestrator does not read it yet.
+    Orchestrator does not read `usage`. Three more optional fields are for the run's record
+    ([ADR-0087](0087-jr2-tells-what-it-does.md)), and the Orchestrator reads them. A field out of its shape is left out,
+    and the Settlement is kept: its outcome is what the Agent's Actor acts on.
+    - `report`: the Workspace's figures (its peak memory and the refusals of its `proxy`), on each Settlement of a
+      Sandbox's Harness. The Instance Harness holds no Workspace and sends none. `GET /report` gives the same report,
+      and the Instance Harness answers it with 403.
+    - `error.provider: { limit }`: the Turn failed on its model provider, and `limit` says whether that was provider
+      pressure. In a guest harness, only `proxy`'s count of the Turn's failed calls sets it
+      ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)).
+    - `error.boot`: on a `harness_restarted` Settlement that a rebuild settled, the id of the new Harness process, so
+      the Orchestrator counts one restart once. The cut of a drain has no `boot`: the Harness that cuts is the one that
+      stops.
   - **An unknown conversation is 404**, on both views. `POST` creates (that is admission), except an admission with
     `kept: true`, which is 404 (with `kept: false` in the body) on an unknown conversation and creates nothing
     ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)); abort answers `{aborted: false}`. This is

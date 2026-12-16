@@ -137,8 +137,10 @@ function keyDirWith(pem: string): string {
 
 /** The ports from the log. */
 async function portsOf(b: Booted) {
-  const keys = Number((await b.line(/GET \/keys on :(\d+)/))[1]);
-  const health = Number((await b.line(/\/healthz on 127\.0\.0\.1:(\d+)/))[1]);
+  const keys = Number((await b.line(/^jr2\.harness action=serve listener=keys route=\/keys port=(\d+)$/))[1]);
+  const health = Number(
+    (await b.line(/^jr2\.harness action=serve listener=health route=\/healthz host=127\.0\.0\.1 port=(\d+)$/))[1],
+  );
   return { keys, health };
 }
 
@@ -158,7 +160,9 @@ test("the Instance Harness: GET /keys alone on the keys port, /healthz on loopba
     JR2_ORCHESTRATOR_ADDR: "127.0.0.1:9443",
     JR2_KEY_DIR: keyDirWith(pem),
   });
-  const orchestratorPort = Number((await b.line(/serving the Orchestrator on :(\d+)/))[1]);
+  const orchestratorPort = Number(
+    (await b.line(/^jr2\.harness action=ready listener=orchestrator port=(\d+) tls=mutual$/))[1],
+  );
   const { keys, health } = await portsOf(b);
 
   // The sockets: the keys port and 8443 on each address, /healthz on loopback; nothing else, so no
@@ -208,10 +212,12 @@ for (const [what, value] of [
     });
     assert.equal(await b.exited, 1);
     assert.ok(
-      b.lines.some((l) => /^jr2 harness: JR2_ORCHESTRATOR_KEY is not set, or it is not 32 raw bytes/.test(l)),
+      b.lines.some((l) =>
+        /^jr2\.harness action=refuse error="JR2_ORCHESTRATOR_KEY is not set, or it is not 32 raw bytes/.test(l),
+      ),
       b.lines.join("\n"),
     );
-    assert.ok(!b.lines.some((l) => /GET \/keys on|serving/.test(l)), "nothing was served");
+    assert.ok(!b.lines.some((l) => /^jr2\.harness action=(serve|ready) /.test(l)), "nothing was served");
   });
 }
 
@@ -240,7 +246,7 @@ test("a Sandbox's Harness: its key and /keys first, then the guest agent, then 8
     JR2_KEY_DIR: mkdtempSync(join(tmpdir(), "jr2-cm-key-")),
     JR2_GUEST_VALUE: value,
   });
-  const guestPort = Number((await b.line(/waiting for the guest agent on :(\d+)/))[1]);
+  const guestPort = Number((await b.line(/^jr2\.harness action=wait listener=guest-agent port=(\d+) /))[1]);
   const { keys, health } = await portsOf(b);
 
   // Before the guest agent: the key is served, the Harness is not ready, and 8443 is not open.
@@ -266,7 +272,9 @@ test("a Sandbox's Harness: its key and /keys first, then the guest agent, then 8
     stdio: ["ignore", "ignore", "ignore"],
   });
   live.add(guest);
-  const orchestratorPort = Number((await b.line(/serving the Orchestrator on :(\d+)/))[1]);
+  const orchestratorPort = Number(
+    (await b.line(/^jr2\.harness action=ready listener=orchestrator port=(\d+) tls=mutual$/))[1],
+  );
   assert.deepEqual(proxySeen, ["DELETE /_jr2/guest-turns"], "the tokens were withdrawn before 8443 opened");
   assert.ok(proxyAnswered, "the Harness waited for proxy's answer before it opened 8443");
   assert.equal((await get(health, "/healthz")).status, 204);

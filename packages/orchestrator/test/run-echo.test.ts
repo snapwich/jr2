@@ -256,7 +256,10 @@ test("fire-and-forget: the echo target down costs one log line — the run is un
   // Log-and-continue, at most: ONE line for the whole attachment, not one per event.
   await waitFor(() => logged.mock.callCount() > 0);
   assert.equal(logged.mock.callCount(), 1);
-  assert.match(String(logged.mock.calls[0]?.arguments[0]), /echo to http:\/\/ws-.+failed \(log only/);
+  assert.match(
+    String(logged.mock.calls[0]?.arguments[0]),
+    /^jr2\.orchestrator action=echo-failed run=\S+ url=http:\/\/ws-\S+ error=.+ msg="log only: the run is unaffected"$/,
+  );
 });
 
 test("a host with no echo factory runs identically — the echo is a courtesy, never a dependency", async () => {

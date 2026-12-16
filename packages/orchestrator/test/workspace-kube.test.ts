@@ -480,7 +480,8 @@ test("Lost: the provision fails, and Continuity says which pod, its reason and i
     const seen: Continuity[] = [];
     const off = port.continuity(NAME, (c) => seen.push(c));
     await until(() => seen.length === 1);
-    assert.deepEqual(seen[0], { present: true });
+    // The Sandbox pod's UID rides each word: a loss's Incident is keyed by it (ADR-0087).
+    assert.deepEqual(seen[0], { present: true, uid: "uid-s" });
     api.setStatus("workspaces", NAME, {
       ...readyStatus(),
       phase: "Lost",
@@ -497,12 +498,13 @@ test("Lost: the provision fails, and Continuity says which pod, its reason and i
     assert.deepEqual(seen[1], {
       present: true,
       lost: { reason: "Evicted", message: `the sandbox pod ${NAME}: The node was low on resource: memory.` },
+      uid: "uid-s",
     });
     await assert.rejects(port.provision(NAME), /is Lost while it provisioned: Evicted/);
     assert.equal(await port.harnessKeys(NAME), undefined, "a Lost pair has no key");
     api.remove("workspaces", NAME);
     await until(() => seen.length === 3);
-    assert.deepEqual(seen[2], { present: false });
+    assert.deepEqual(seen[2], { present: false, uid: "uid-s" }, "gone: the last UID that the status showed");
     off();
   } finally {
     port.stop();
@@ -549,7 +551,8 @@ test("a restart of the harness container with its last end reaches harnessRestar
     const heard: HarnessRestarts[] = [];
     const off = port.harnessRestarts(NAME, (h) => heard.push(h));
     await until(() => heard.length === 1);
-    assert.deepEqual(heard[0], { restartCount: 0 });
+    // The two pods' UIDs key the Incidents of the restarts and of the kills (ADR-0087).
+    assert.deepEqual(heard[0], { restartCount: 0, custodianUid: "uid-c", sandboxUid: "uid-s" });
     const status = readyStatus();
     status.custodian.pod.containers[0] = ready("harness", 1, {
       reason: "Error",
@@ -569,6 +572,8 @@ test("a restart of the harness container with its last end reaches harnessRestar
       lastTerminated: { reason: "Error", exitCode: 137, finishedAt: "2026-12-05T10:00:00Z" },
       // The Sandbox's own end too: the actor's notice of a kernel kill reads it (ADR-0061, layer 5).
       sandboxLastTerminated: { reason: "OOMKilled", exitCode: 137, finishedAt: "2026-12-05T10:01:00Z" },
+      custodianUid: "uid-c",
+      sandboxUid: "uid-s",
     });
     const kill = await port.memoryFault(NAME, new Date("2026-12-05T09:59:00Z"));
     assert.match(kill?.reason ?? "", /^memory limit \(OOMKilled\)/);
@@ -938,6 +943,57 @@ test("a key read before the watch's first list is not known yet: an error before
     } finally {
       again.stop();
     }
+  } finally {
+    port.stop();
+  }
+});
+
+test("finalRead: the last report and the pod's kills over the mutual TLS, with the Sandbox pod's UID; a 403 is no report; the caller's signal ends it (ADR-0087)", async () => {
+  const pins = placementKey(KEY, NAME).publicKey;
+  const report = { at: "2026-12-14T10:00:00.000Z", memory: { peakBytes: 900, containerLimitBytes: 1000 } };
+  const kill = { id: "k-1", at: "2026-12-14T10:00:01.000Z", peak: "1.4Gi", limit: "1.5Gi", told: [] };
+  let reportStatus = 200;
+  let hang = false;
+  const harness = pinnedHarness(HARNESS, pins, (r, res) => {
+    if (hang) return void setTimeout(() => res.destroy(), 2_000).unref();
+    if (r.url === "/report") return json(res, reportStatus, reportStatus === 200 ? report : { error: "no report" });
+    if (r.url === "/memory-kills") return json(res, 200, { kills: [kill] });
+    json(res, 404, { error: "no route" });
+  });
+  const { api, port } = cluster({ connect: harness.connect });
+  try {
+    const open = new AbortController().signal;
+    await placed(api, port);
+    await port.provision(NAME);
+    assert.deepEqual(await port.finalRead!("ws-unknown", { signal: open }), {}, "a name that the watch does not hold");
+    assert.deepEqual(await port.finalRead!(NAME, { signal: open }), { sandboxUid: "uid-s", report, kills: [kill] });
+    assert.deepEqual(harness.requests.map((r) => r.url).sort(), ["/memory-kills", "/report"]);
+    assert.ok(
+      harness.requests.every((r) => r.authorization === undefined),
+      "the key is the credential, not a bearer",
+    );
+
+    // The Instance Harness answers 403, and a Harness from before the report 404: no report.
+    for (const status of [403, 404]) {
+      reportStatus = status;
+      assert.deepEqual(await port.finalRead!(NAME, { signal: open }), { sandboxUid: "uid-s", kills: [kill] });
+    }
+
+    // A Harness that never answers: the caller's signal ends the read, which gives what came.
+    hang = true;
+    const ended = new AbortController();
+    setTimeout(() => ended.abort(new Error("the final read took too long")), 50);
+    const started = Date.now();
+    assert.deepEqual(await port.finalRead!(NAME, { signal: ended.signal }), { sandboxUid: "uid-s" });
+    assert.ok(Date.now() - started < 1_000, "ended by the signal, not by the Harness");
+
+    // A Lost pair has no last report: nothing is read.
+    hang = false;
+    const asked = harness.requests.length;
+    api.setStatus("workspaces", NAME, { ...readyStatus(), phase: "Lost", lost: { pod: "sandbox", reason: "Evicted" } });
+    await until(() => port.custodianAddress(NAME) === undefined);
+    assert.deepEqual(await port.finalRead!(NAME, { signal: open }), {});
+    assert.equal(harness.requests.length, asked);
   } finally {
     port.stop();
   }

@@ -40,6 +40,7 @@
 // The hook log (snapshot-store.ts) keeps a line for each step after the verifier, and for a body
 // that is too large, for `runs.retain`, with the status that the rules give.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { createHash, createPublicKey, timingSafeEqual, verify as verifySignature } from "node:crypto";
 import type { Hook, HookKind, HookParts, HookRequest, Json, Signed, Unsigned } from "./hook-kinds/index.ts";
 import { hookParts, hookRequest, schemaFor, signatureBytes, signedBytes } from "./hook-kinds/door.ts";
@@ -150,7 +151,14 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
       const digest = secret === undefined ? undefined : opts.digests()[secret];
       if (digest === undefined) {
         // A fault of the deploy, not of the service: say it where the operator reads.
-        console.error(`hook ${name}: no digest for its secret "${secret}" — \`jr2 up\` places it (ADR-0078)`);
+        console.error(
+          orchestratorLine(
+            "hook-no-digest",
+            ["hook", name],
+            ["secret", secret],
+            ["msg", "no digest for the Hook's secret; `jr2 up` places it (ADR-0078)"],
+          ),
+        );
       }
       if (sent === null || digest === undefined || !sameHex(sha256(sent), digest)) {
         return refusal(401, "the delivery does not carry the Hook's token");
@@ -191,7 +199,13 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     }
     // `mac`: only the Instance Effector holds the secret (ADR-0068).
     if (!opts.mac) {
-      console.error(`hook ${name}: a mac Hook needs the Instance Effector, and this Orchestrator has none`);
+      console.error(
+        orchestratorLine(
+          "hook-no-effector",
+          ["hook", name],
+          ["msg", "a mac Hook needs the Instance Effector, and this Orchestrator has none"],
+        ),
+      );
       return refusal(503, "the Hook's signature cannot be checked now: no Instance Effector (ADR-0068)");
     }
     const secret = "secret" in parts.credential ? parts.credential.secret.secret : "";
@@ -199,7 +213,7 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     try {
       match = await opts.mac({ secret, alg: v.mac.alg, bytes, signature });
     } catch (err) {
-      console.error(`hook ${name}: the mac check failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.error(orchestratorLine("hook-mac-failed", ["hook", name], ["error", errorOf(err)]));
       return refusal(503, "the Hook's signature cannot be checked now: the Instance Effector did not answer");
     }
     return match ? req : refusal(401, "the delivery's signature does not match");
@@ -209,7 +223,7 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     try {
       opts.store.writeHookLine({ ...line, at: new Date(now()).toISOString() }, claimed);
     } catch (err) {
-      console.error(`hook ${line.hook}: the hook log was not written: ${err instanceof Error ? err.message : err}`);
+      console.error(orchestratorLine("hook-log-failed", ["hook", line.hook], ["error", errorOf(err)]));
     }
   };
 
@@ -269,7 +283,7 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
         envelope = kind.answer!(text, delivery);
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
-        console.error(`hook ${name}: the ${kind.id} kind's answer threw: ${error}`);
+        console.error(orchestratorLine("hook-answer-threw", ["hook", name], ["hook_kind", kind.id], ["error", error]));
         return { status: 200, body: text };
       }
       const then = envelope.then;

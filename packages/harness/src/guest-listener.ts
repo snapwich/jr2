@@ -21,6 +21,7 @@
 // One connection is live at a time: a new good connection replaces the live one, whose socket is
 // destroyed. Its open calls then fail, as when a spawner ends.
 
+import { logLine } from "./log-line.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { createSecureContext, TLSSocket } from "node:tls";
@@ -97,7 +98,15 @@ export class GuestListener {
       maxVersion: "TLSv1.3",
     });
     this.#server = createServer((raw) => this.#accept(raw));
-    this.#server.on("error", (err) => this.#log(`jr2 harness: the guest agent's listener failed: ${err.message}`));
+    this.#server.on("error", (err) =>
+      this.#log(
+        logLine("harness", [
+          ["action", "listener-failed"],
+          ["listener", "guest-agent"],
+          ["error", err.message],
+        ]),
+      ),
+    );
     this.listening = new Promise((resolve, reject) => {
       this.#server.once("error", reject);
       this.#server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => {
@@ -146,13 +155,23 @@ export class GuestListener {
       clearTimeout(timer);
     };
     raw.once("close", leave);
-    const refuse = (why: string) => {
-      if (pending) this.#log(`jr2 harness: a connection to the guest agent's listener was refused: ${why} (ADR-0084)`);
+    // `reason` is a word of the code, the same words as the Effector's listener for guest agents
+    // writes; `why` says it to a person.
+    const refuse = (reason: "hello" | "tls" | "value", why: string) => {
+      if (pending)
+        this.#log(
+          logLine("harness", [
+            ["action", "refuse"],
+            ["listener", "guest-agent"],
+            ["reason", reason],
+            ["msg", `a connection to the guest agent's listener was refused: ${why} (ADR-0084)`],
+          ]),
+        );
       leave();
       socket.destroy();
       raw.destroy();
     };
-    const timer = setTimeout(() => refuse("no hello in time"), this.#helloMs);
+    const timer = setTimeout(() => refuse("hello", "no hello in time"), this.#helloMs);
     timer.unref();
     const socket = new TLSSocket(raw, {
       isServer: true,
@@ -161,20 +180,20 @@ export class GuestListener {
       rejectUnauthorized: false,
     });
     socket.unref();
-    socket.on("error", () => refuse("a TLS error"));
+    socket.on("error", () => refuse("tls", "a TLS error"));
     let got = Buffer.alloc(0);
     const onData = (chunk: Buffer) => {
       if (!pending) return;
       const nl = chunk.indexOf(0x0a);
       const room = MAX_HELLO - got.length;
       if (nl < 0 || nl >= room) {
-        if (chunk.length >= room) return refuse("a hello longer than 256 bytes");
+        if (chunk.length >= room) return refuse("hello", "a hello longer than 256 bytes");
         got = Buffer.concat([got, chunk]);
         return;
       }
       const line = Buffer.concat([got, chunk.subarray(0, nl)]);
       const rest = Buffer.from(chunk.subarray(nl + 1));
-      if (!this.#good(line)) return refuse("a hello that is not this Sandbox's");
+      if (!this.#good(line)) return refuse("value", "a hello that is not this Sandbox's");
       socket.off("data", onData);
       socket.pause();
       leave();
@@ -205,7 +224,13 @@ export class GuestListener {
       if (this.#live === conn) this.#live = undefined;
     });
     if (old !== undefined) {
-      this.#log("jr2 harness: a new connection of the guest agent replaces the live one (ADR-0084)");
+      this.#log(
+        logLine("harness", [
+          ["action", "replace"],
+          ["listener", "guest-agent"],
+          ["msg", "a new connection of the guest agent replaces the live one (ADR-0084)"],
+        ]),
+      );
       old.socket.destroy();
       old.raw.destroy();
     }

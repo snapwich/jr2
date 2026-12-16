@@ -1228,7 +1228,8 @@ test("two reads of the same list save once: a raise that changes nothing is not 
     await tick();
     return counted;
   };
-  assert.equal(await windowOf(2), 1, "the first read raises the kill: one save");
+  // The kill's notice is one save, and its Incident in the run's record another (ADR-0087).
+  assert.equal(await windowOf(2), 2, "the first read raises the kill and records it: two saves");
   assert.equal(await windowOf(3), 0, "the same list again changes nothing: no save");
 });
 
@@ -1861,7 +1862,10 @@ test("a failing live-set statement logs once per failing streak and touches no r
   await host.close();
   const lines = errors.mock.calls.map((c) => String(c.arguments[0]));
   assert.equal(lines.length, 1, lines.join("\n"));
-  assert.match(lines[0]!, /live-set statement to http:\/\/harness\.invalid failed.*ECONNREFUSED/);
+  assert.match(
+    lines[0]!,
+    /^jr2\.orchestrator action=live-set-failed url=http:\/\/harness\.invalid error=.*ECONNREFUSED.* msg=/,
+  );
 });
 
 // --- Chart wrappers and named Charts (ADR-0070) ----------------------------------------------------
@@ -2049,7 +2053,11 @@ test("a snapshot save that fails is logged for its run, and never ends the proce
     await tick();
     assert.deepEqual(unhandled, [], "no rejection escapes the save");
     assert.ok(
-      logged.some((l) => l.includes(runId) && l.includes("not saved") && l.includes("Invalid string length")),
+      logged.some(
+        (l) =>
+          l.startsWith(`jr2.orchestrator action=save-failed run=${runId} error=`) &&
+          l.includes("Invalid string length"),
+      ),
       `the failed save is logged for its run (logged: ${JSON.stringify(logged)})`,
     );
   } finally {

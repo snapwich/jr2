@@ -99,7 +99,7 @@ as another, whatever it writes.
   gets that env, with jr2's additions to `PATH`, the umask and git's system level
   ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)), and with two changes:
   - The proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` and `NODE_USE_ENV_PROXY`, each in any
-    ASCII case) are removed, and the guest agent logs one line that names them: the Fence takes each connection to the
+    ASCII case) are removed, and the Harness logs one line that names them: the Fence takes each connection to the
     Custodian, so such a variable could only send a program's requests to a host that is not permitted.
   - git gets `safe.bareRepository=explicit`, because a commit can hold a bare repository whose config runs a program on
     a `git status` inside its folder (ADR-0080). The entry goes after the env's own `GIT_CONFIG_KEY_<n>` entries, so an

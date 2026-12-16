@@ -25,6 +25,7 @@
 // The model then reads the conversation's words without its tool traffic, which is enough to
 // continue a decision and says nothing false.
 
+import { logLine } from "./log-line.ts";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { uuidv7, type Api, type AssistantMessage, type Message, type Model, type Usage } from "@earendil-works/pi-ai";
@@ -145,7 +146,12 @@ export function openEnginePart(
   // fallback, and the pod log says so: the model reads its words without its tool traffic.
   if (history.length > 0) {
     say(
-      `harness: the engine part at ${dir} does not open (${opened.why}) — continuing from the record's messages (ADR-0031)`,
+      logLine("harness", [
+        ["action", "engine-part-reset"],
+        ["path", dir],
+        ["reason", opened.why],
+        ["msg", "the engine part does not open: continuing from the record's messages (ADR-0031)"],
+      ]),
     );
   }
   const header: Header = {

@@ -13,6 +13,7 @@
 // and keeps the unrunnable ones itself, with the reason, so that a Chart whose wrapper the Assembly
 // dropped still lists and is never deleted (ADR-0070: "it is someone else's").
 
+import { orchestratorLine } from "./log.ts";
 import { mkdir, readdir, readFile, realpath, rm, rmdir } from "node:fs/promises";
 import { join, sep } from "node:path";
 import type { AnyStateMachine } from "xstate";
@@ -85,9 +86,9 @@ export function chartNameFault(name: string): string | undefined {
  * Every `workflows/<wrapper>/<name>.chart.toml` of an Assembly root (ADR-0070), sorted. Only one
  * level below the flat `workflows/*.ts`; a directory whose name starts with `_` or `.` is a helper
  * directory and is not read. Any other file in a wrapper directory is ignored and named to
- * `warn` (default: `console.warn`), because a directory named after its wrapper holds nothing
- * else jr2 reads. A Chart file whose stem is not a Chart name is still returned: the door refuses
- * it by name.
+ * `ignored`, with a line for a person and the file's path (default: a line of the Orchestrator's
+ * log on stderr), because a directory named after its wrapper holds nothing else jr2 reads. A
+ * Chart file whose stem is not a Chart name is still returned: the door refuses it by name.
  *
  * `contexts` are the docker contexts the registered Machines name (`partsOf(...).images`, each
  * `dir`): jr2 reads those too, so a file that is in one, is one, or holds one is not named. A
@@ -96,7 +97,8 @@ export function chartNameFault(name: string): string | undefined {
  */
 export async function discoverChartFiles(
   root: string,
-  warn: (line: string) => void = (line) => console.warn(line),
+  ignored: (line: string, file: string) => void = (line, file) =>
+    console.warn(orchestratorLine("chart-ignore", ["file", file], ["msg", line])),
   contexts: Iterable<string> = [],
 ): Promise<Array<{ wrapper: string; name: string; file: string }>> {
   const workflows = join(root, "workflows");
@@ -113,9 +115,10 @@ export async function discoverChartFiles(
   // registered from it. Named, as a stray file in a wrapper's directory is.
   for (const e of entries) {
     if (e.isFile() && e.name.endsWith(CHART_FILE)) {
-      warn(
+      ignored(
         `workflows/${e.name}: ignored — a Chart file sits in workflows/<wrapper>/<name>${CHART_FILE}, ` +
           `below the Chart wrapper it runs under (ADR-0070)`,
+        `workflows/${e.name}`,
       );
     }
   }
@@ -127,9 +130,10 @@ export async function discoverChartFiles(
       if (f.endsWith(CHART_FILE) && f.length > CHART_FILE.length) {
         found.push({ wrapper, name: f.slice(0, -CHART_FILE.length), file: join(dir, f) });
       } else if (!read(wrapper, f)) {
-        warn(
+        ignored(
           `workflows/${wrapper}/${f}: ignored — a wrapper's directory holds Chart files ` +
             `(<name>${CHART_FILE}) and nothing else jr2 reads (ADR-0070)`,
+          `workflows/${wrapper}/${f}`,
         );
       }
     }
@@ -167,11 +171,11 @@ export type ChartFile = {
  * {@link discoverChartFiles} has it. */
 export async function readChartFiles(
   root: string,
-  warn?: (line: string) => void,
+  ignored?: (line: string, file: string) => void,
   contexts?: Iterable<string>,
 ): Promise<ChartFile[]> {
   const out: ChartFile[] = [];
-  for (const { wrapper, name, file } of await discoverChartFiles(root, warn, contexts)) {
+  for (const { wrapper, name, file } of await discoverChartFiles(root, ignored, contexts)) {
     out.push({ wrapper, name, path: `workflows/${wrapper}/${name}${CHART_FILE}`, text: await readFile(file, "utf8") });
   }
   return out;

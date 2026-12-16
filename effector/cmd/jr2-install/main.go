@@ -23,7 +23,7 @@
 // The Sandbox's CA is the env JR2_SANDBOX_CA: the PEM certificate that the operator read from the
 // Custodian's `proxy` (`GET :8081/keys`). Each input is checked: only PEM CERTIFICATE blocks that
 // parse, each file bounded in size. A value that fails a check ends the install with exit 1 and one
-// line, so the pod does not start with a trust that jr2 did not mean.
+// log line (package logline), so the pod does not start with a trust that jr2 did not mean.
 //
 // Each file is written to a temporary name and then renamed, so a restart of the init container
 // finds whole files only, and it never writes through a link that is in the volume.
@@ -39,6 +39,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
 // The paths of the image and of the pod. Variables, so that a test can give its own.
@@ -83,11 +85,12 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	system := getenv(EnvSystemCerts)
 	if system != "" && !filepath.IsAbs(system) {
-		_, _ = fmt.Fprintf(stderr, "jr2-install: %s must be an absolute path: got %q\n", EnvSystemCerts, system)
+		logline.Write(stderr, "install", "action", "exit", "step", "config", "env", EnvSystemCerts, "value", system,
+			"msg", "the value must be an absolute path")
 		return 2
 	}
 	if err := install(args[0], system, getenv(EnvSandboxCA), stdout); err != nil {
-		_, _ = fmt.Fprintf(stderr, "jr2-install: %v\n", err)
+		logline.Write(stderr, "install", "action", "exit", "step", "install", "error", err)
 		return 1
 	}
 	return 0
@@ -152,8 +155,9 @@ func install(dest, system, sandboxCA string, stdout io.Writer) error {
 			return err
 		}
 	}
-	_, _ = fmt.Fprintf(stdout, "jr2-install: %d files in %s; extra.crt %d and bundle.crt %d certificates\n",
-		n, dest, len(user)+len(ca), len(roots)+len(ca))
+	// The certificates are counted in each file: extra.crt and bundle.crt.
+	logline.Write(stdout, "install", "action", "install", "files", n, "folder", dest,
+		"extra_crt", len(user)+len(ca), "bundle_crt", len(roots)+len(ca))
 	return nil
 }
 

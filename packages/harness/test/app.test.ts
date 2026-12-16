@@ -525,6 +525,7 @@ test("a guard kill lands on the stream of every conversation whose Submission ru
   assert.deepEqual(more, []);
   assert.equal(onTester!.id, onCoder!.id);
   assert.equal(kept!.id, onCoder!.id);
+  assert.equal(onCoder!.at, kept!.at, "the event has the kill's time, as the list has it");
   assert.deepEqual(kept!.told, [], "no answer has reached a model yet");
   // The coder's call returns its verdict: now its conversation is told, and the list says so.
   told(1, { agent: "coder", instanceId: "i1" });
@@ -798,4 +799,55 @@ test("the Instance Harness refuses the attach: it has no /work (ADR-0031)", asyn
   const res = await app.request("/attach", attachInit({ slots: [SLOT] }));
   assert.equal(res.status, 403);
   assert.equal(runs, 0);
+});
+
+// ---- the Workspace's report (`GET /report`, ADR-0087) ------------------------------------------
+
+const DECIDER: AgentDefinition = { model: "faux/model", instructions: "decide", workspace: "none" };
+
+test("GET /report answers the Workspace's figures after one read; each Settlement of a Sandbox's Harness carries the cached report (ADR-0087)", async () => {
+  const cached = { at: "2026-12-14T10:00:00.000Z", memory: { peakBytes: 5 } };
+  const fresh = { ...cached, refusals: { boot: "p1", egress: 1, dns: 2, dialGuard: 3 } };
+  let ended = 0;
+  const { app, runs } = scripted({
+    report: { current: () => cached, turnEnded: () => void ended++, fresh: async () => fresh },
+  });
+  const res = await app.request("/report");
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), fresh);
+  await admit(app, "/agents/coder/i1");
+  await flush();
+  runs[0]!.resolve();
+  await flush();
+  const history = (await (await app.request("/agents/coder/i1?view=history")).json()) as { settlements: Settlement[] };
+  assert.deepEqual(history.settlements[0]!.report, cached);
+  assert.equal(ended, 1, "the run's end asked for new figures");
+});
+
+test("GET /report with no source of figures is a report with none (ADR-0087)", async () => {
+  const { app } = scripted();
+  const res = await app.request("/report");
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(body), ["at"]);
+  assert.ok(!Number.isNaN(Date.parse(String(body.at))));
+});
+
+test("the Instance Harness has no report: GET /report is 403, and its Settlements carry none (ADR-0087, ADR-0031)", async () => {
+  const { app, runs } = scripted({
+    menuOnly: true,
+    report: { current: () => ({ at: "2026-12-14T10:00:00.000Z", memory: { peakBytes: 5 } }) },
+  });
+  const res = await app.request("/report");
+  assert.equal(res.status, 403);
+  assert.match(((await res.json()) as { error: string }).error, /Instance Harness/);
+  await admit(app, "/agents/decider/i1", "go", DECIDER);
+  await flush();
+  runs[0]!.resolve();
+  await flush();
+  const history = (await (await app.request("/agents/decider/i1?view=history")).json()) as {
+    settlements: Settlement[];
+  };
+  assert.equal(history.settlements[0]!.outcome, "completed");
+  assert.equal(history.settlements[0]!.report, undefined);
 });

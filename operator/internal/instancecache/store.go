@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/snapwich/jr2/operator/internal/logline"
 )
 
 // The layout of the cache's volume:
@@ -195,7 +197,7 @@ func (s *Server) updateState(r Repo, change func(*State)) {
 func (s *Server) changeState(r Repo, create bool, change func(*State)) {
 	unlock, err := s.lockState(r.Key)
 	if err != nil {
-		s.log("lock the state of %s: %v", r.Key, err)
+		s.log(keyAction, "lock-state", keyRepo, r.Key, "error", err)
 		return
 	}
 	defer unlock()
@@ -211,7 +213,7 @@ func (s *Server) changeState(r Repo, create bool, change func(*State)) {
 	}
 	change(&st)
 	if err := s.writeState(st); err != nil {
-		s.log("write the state of %s: %v", r.Key, err)
+		s.log(keyAction, "write-state", keyRepo, r.Key, "error", err)
 	}
 }
 
@@ -446,7 +448,7 @@ func (s *Server) fetchRound(r Repo) error {
 		return err
 	}
 	if err := s.indexLFS(ctx, r.Key); err != nil {
-		s.log("index the LFS pointers of %s: %v", r.Key, err)
+		s.log(append([]any{keyAction, "index-lfs", keyRepo, r.Key}, logline.Parts("error", err.Error())...)...)
 	}
 	s.consolidate(ctx, r.Key)
 	return nil

@@ -21,6 +21,7 @@
 // memory, so the system prompt is the same bytes on each later Submission and the provider's
 // prefix cache holds (ADR-0029). A Harness restart loads it again.
 
+import { logLine } from "./log-line.ts";
 import { join, normalize, relative, sep } from "node:path";
 import type { ChildPolicy } from "./children.ts";
 import { loadThroughGuest } from "./project-context-guest.ts";
@@ -182,7 +183,12 @@ export function projectContexts(
     let text = "";
     if ("fault" in loaded) {
       log(
-        `jr2 harness: no project context from ${cwd}: its read through the guest agent failed: ${loaded.fault} (ADR-0062)`,
+        logLine("harness", [
+          ["action", "no-project-context"],
+          ["cwd", cwd],
+          ["error", loaded.fault],
+          ["msg", "its read through the guest agent failed (ADR-0062)"],
+        ]),
       );
     } else {
       text = projectContextText(loaded);

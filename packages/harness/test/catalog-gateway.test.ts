@@ -268,11 +268,22 @@ test("checkModel: a provider with no key in the env is a fault, and no call leav
   assert.equal(seen.length, 0);
 });
 
-test("preflightLine: one line per model, the reason on that line", () => {
-  assert.equal(preflightLine("a/b", { kind: "ok" }), "jr2.preflight model=a/b ok");
+test("preflightLine: one line per model, the reason on that line, in the log form", () => {
+  assert.equal(preflightLine("a/b", { kind: "ok" }), "jr2.preflight model=a/b result=ok");
   assert.equal(
     preflightLine("a/b", { kind: "fault", reason: "two\nlines" }),
-    "jr2.preflight model=a/b fault=two lines",
+    'jr2.preflight model=a/b result=fault reason="two lines"',
+  );
+  // A provider's words cannot make a verdict of their own.
+  assert.equal(
+    preflightLine("a/b", { kind: "fault", reason: "x\njr2.preflight model=a/b result=ok" }),
+    'jr2.preflight model=a/b result=fault reason="x jr2.preflight model=a/b result=ok"',
+  );
+  // A reason past the bound of one value is written in parts, so its end is in the line too.
+  const long = `${"a".repeat(300)}${"b".repeat(10)}`;
+  assert.equal(
+    preflightLine("a/b", { kind: "fault", reason: long }),
+    `jr2.preflight model=a/b result=fault reason=${"a".repeat(300)} reason2=bbbbbbbbbb`,
   );
 });
 
@@ -447,15 +458,15 @@ test("provider-preflight.ts: a config the Harness cannot run is each model's fau
   assert.deepEqual(
     lines.map((l) => l.split(" ").slice(0, 3).join(" ")),
     [
-      "jr2.preflight model=local/a start",
-      "jr2.preflight model=local/a fault=the",
-      "jr2.preflight model=local/b start",
-      "jr2.preflight model=local/b fault=the",
+      "jr2.preflight model=local/a result=start",
+      "jr2.preflight model=local/a result=fault",
+      "jr2.preflight model=local/b result=start",
+      "jr2.preflight model=local/b result=fault",
     ],
   );
   assert.match(
     lines[1]!,
-    /the Harness cannot run this config: provider "local" names api "ollama-native" — this Harness speaks: openai-completions/,
+    /reason="the Harness cannot run this config: provider \\"local\\" names api \\"ollama-native\\" \\u2014 this Harness speaks: openai-completions/,
   );
 });
 

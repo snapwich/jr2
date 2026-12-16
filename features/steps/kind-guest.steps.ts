@@ -293,7 +293,7 @@ Then(
 Then("the Harness logged that claude ended in the middle of the Turn", async function (this: E2EWorld) {
   const log = await harnessLog(this);
   assert.ok(
-    log.includes("jr2 harness: claude ended in the middle of a Turn of coder"),
+    log.includes("jr2.harness action=claude-ended agent=coder "),
     `the Harness's log names the end of claude:\n${log.slice(-4000)}`,
   );
 });
@@ -360,9 +360,12 @@ Then(
     }
     state.held = held;
     const log = await harnessLog(this);
-    assert.ok(!log.includes("a new one starts"), `the Harness did not start a new session:\n${log.slice(-4000)}`);
     assert.ok(
-      log.includes("was not in the Sandbox: the Harness put its copy back (ADR-0086)"),
+      !log.includes("jr2.harness action=session-gone "),
+      `the Harness did not start a new session:\n${log.slice(-4000)}`,
+    );
+    assert.ok(
+      log.includes("jr2.harness action=session-put-back "),
       `the Harness put its copy of the session back:\n${log.slice(-4000)}`,
     );
   },

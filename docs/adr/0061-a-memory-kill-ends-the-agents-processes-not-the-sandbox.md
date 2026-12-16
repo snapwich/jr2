@@ -34,20 +34,26 @@ Layers, each a backstop for the one before:
    ends one process and not the container (below), it then picks an Agent's process, not the guest agent. A person's
    shell from `jr2 workspace shell` gets the same mark (ADR-0076); a raw `kubectl exec` session has none.
 4. **The guest agent guards its own cgroup.** Every 10–20 ms it reads anon + shmem from `memory.stat` against
-   `memory.max` (never `memory.current`, which counts reclaimable page cache). Near the limit it kills all of the
-   Agent's processes, checks usage again, clears `/dev/shm`, and the running `bash` call returns
-   `killed: memory limit (peak X of Y); use fewer workers or a larger Size`. The Agent hears it in the same Turn and
-   conversation, and can retry smaller. The guard polls from the guest agent's start, not only during a call. A process
-   that an earlier Turn left running (a dev server, a watcher) can pass the limit while no Submission runs. For example,
-   the workflow waits at a human's Gate. Then no call returns the text. The guest agent reports each kill to the
-   Harness, which keeps the kills in a list for the Orchestrator to read, and a read removes nothing. A report is data
-   of the Sandbox, so the Harness takes at most 10 kills in 60 seconds from one guest agent: a flood of reports could
-   only push real kills out of the list. It drops the rest, says so once in its log, and logs their count with the first
-   report after those 60 seconds. The next Agent that works in that Workspace is told
-   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). The same poll reads the kernel's own count
-   of the processes that it killed for memory in the container (`oom_kill` in `memory.events`). A rise that no kill of
-   the guard explains is a kernel kill that the guard missed and that the guest agent lived through. It is reported as a
-   kill of the guard is, with the count of processes, its cause where the guard can tell it, and no peak (below).
+   `memory.max` (never `memory.current`, which counts reclaimable page cache). Near the limit it stops each of the
+   Agent's processes (SIGSTOP), reads the status of at most 64 of them for at most 5 ms to name the 5 that hold the most
+   memory, reports the kill, and then kills them all ([ADR-0087](0087-jr2-tells-what-it-does.md)). The stop and the read
+   add a median of 0.4 ms for 64 processes (measured on a development host). It checks usage again, clears `/dev/shm`,
+   and the running `bash` call returns `killed: memory limit (peak X of Y); use fewer workers or a larger Size`. The
+   Agent hears it in the same Turn and conversation, and can retry smaller. The guard polls from the guest agent's
+   start, not only during a call. A process that an earlier Turn left running (a dev server, a watcher) can pass the
+   limit while no Submission runs. For example, the workflow waits at a human's Gate. Then no call returns the text. The
+   guest agent reports each kill to the Harness, which keeps the kills in a list for the Orchestrator to read, and a
+   read removes nothing. A report is data of the Sandbox, so the Harness takes at most 10 kills in 60 seconds from one
+   guest agent: a flood of reports could only push real kills out of the list. It drops the rest, says so once in its
+   log, and logs their count with the first report after those 60 seconds. The next Agent that works in that Workspace
+   is told ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). The same poll reads the kernel's
+   own count of the processes that it killed for memory in the container (`oom_kill` in `memory.events`). A rise that no
+   kill of the guard explains is a kernel kill that the guard missed and that the guest agent lived through. It is
+   reported as a kill of the guard is, with the count of processes, its cause where the guard can tell it, and no peak
+   (below). The names of a kill of the guard are for a person who reads the run's record: the verdict does not name
+   them. The guard also keeps the most memory that it read, a peak that never goes down, and the guest agent sends it to
+   the Harness as a `memory-peak` frame: at the start of each connection, then when it passes the last one sent by 1/64
+   of the limit, at most once a second (ADR-0087).
 5. **The kernel's group kill is the last backstop, and it is a notice, not a fault.** Where the kernel ends the whole
    container, the guest agent ends with it, the kubelet starts the container again, and the new guest agent dials its
    Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The Harness sees that the guest agent
@@ -129,22 +135,23 @@ one Turn fails the Submission as an infra fault ([ADR-0016](0016-agent-turn-mech
   `kernel-noticed` measures that
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). The report comes
   about one second after the kill, so an open Turn can make one more model request before it hears it.
-- **What jr2 can name, and what it cannot.** jr2 names the count of processes, the limit, the cause where it can tell
-  it, the time, and the Turn whose Submission ran. It cannot name the process: the count does not say which one, and a
-  process that no call waits for (a dev server) is told only as a count. It names the container of the Sandbox Image
-  alone. In the guest the cgroup namespace of each container has its root at that container's own cgroup, so the guest
-  agent cannot read the count of the User Container (ADR-0005), and the kubelet reports nothing of a kill that does not
-  end a container. A kernel kill in the User Container is not reported: when no process of the Agent's mark is left, a
-  hog there ends at that container's own limit, and the guard's counts do not move (measured as above). Nor can jr2 name
-  which container used the memory of a kill for the Sandbox's memory. Each Working tool, each `command` Effect with no
-  secret and each stdio MCP server runs in the container of the Sandbox Image (ADR-0076), so the count covers each
-  process of the Agent. A container that Workspace code starts through the Sandbox's Docker daemon (ADR-0085) is not
-  such a process: it runs in the daemon's container, and a kernel kill there is not reported, as in a User Container.
-  Measured on jr2's RuntimeClass at a Size of 3 GiB with no split for the daemon: a container that Docker started
-  reached the daemon container's limit, the kernel killed its process there, the counts of the Agent's container did not
-  move, and the Agent read the exit 137 of its `docker run` (`docker inspect` gives `OOMKilled=true`). When an Agent's
-  process held 1.4 GiB at the same time, the guest ran out of memory first, the kernel killed the Agent's process, and
-  the kill was reported with the cause `sandbox`.
+- **What jr2 can name, and what it cannot.** A kill of the guard names its top processes for a person, on the run's
+  record (ADR-0087). A kernel kill names none. For it, jr2 names the count of processes, the limit, the cause where it
+  can tell it, the time, and the Turn whose Submission ran. It cannot name the process: the count does not say which
+  one, and a process that no call waits for (a dev server) is told only as a count. It names the container of the
+  Sandbox Image alone. In the guest the cgroup namespace of each container has its root at that container's own cgroup,
+  so the guest agent cannot read the count of the User Container (ADR-0005), and the kubelet reports nothing of a kill
+  that does not end a container. A kernel kill in the User Container is not reported: when no process of the Agent's
+  mark is left, a hog there ends at that container's own limit, and the guard's counts do not move (measured as above).
+  Nor can jr2 name which container used the memory of a kill for the Sandbox's memory. Each Working tool, each `command`
+  Effect with no secret and each stdio MCP server runs in the container of the Sandbox Image (ADR-0076), so the count
+  covers each process of the Agent. A container that Workspace code starts through the Sandbox's Docker daemon
+  (ADR-0085) is not such a process: it runs in the daemon's container, and a kernel kill there is not reported, as in a
+  User Container. Measured on jr2's RuntimeClass at a Size of 3 GiB with no split for the daemon: a container that
+  Docker started reached the daemon container's limit, the kernel killed its process there, the counts of the Agent's
+  container did not move, and the Agent read the exit 137 of its `docker run` (`docker inspect` gives `OOMKilled=true`).
+  When an Agent's process held 1.4 GiB at the same time, the guest ran out of memory first, the kernel killed the
+  Agent's process, and the kill was reported with the cause `sandbox`.
 - **A kill of the guest agent itself** ends the container, as on the node's kernel. On Kata the kubelet reports that end
   as `Error`, exit 137, not `OOMKilled` (measured on jr2's RuntimeClass with a container whose main process passed its
   limit). So the text of layer 5 reaches the calls that ran, and the notice names no cause.
@@ -214,4 +221,5 @@ cgroup replaces layer 4's polling.
 - A kernel kill of the container (layer 5) is read from the container's last end, which the status keeps until the
   container ends again. So two such kills before the next step boundary or admission are told as one, and a kernel kill
   that a later end of another kind replaces is told with no cause.
-- A memory kill is named in `jr2 status` and on the feed. It faults no Turn.
+- A memory kill is an Incident on the run's record, and `jr2 status` names it (ADR-0087). It is on the feed too. It
+  faults no Turn.

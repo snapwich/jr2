@@ -51,6 +51,7 @@ import (
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/httpkind"
 	"github.com/snapwich/jr2/effector/internal/kinds"
+	"github.com/snapwich/jr2/effector/internal/logline"
 	"github.com/snapwich/jr2/effector/internal/mackind"
 	"github.com/snapwich/jr2/effector/internal/mcpkind"
 	"github.com/snapwich/jr2/effector/internal/pushkind"
@@ -212,8 +213,10 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 	for name := range held {
 		names = append(names, name)
 	}
-	logger.Printf("jr2.effector ready placement=%s replica=%s secrets=%s targets=%d",
-		c.Placement, replica.Name, strings.Join(names, ","), len(config.Targets))
+	// The names in parts: a long list keeps each name.
+	ready := append([]any{"action", "ready", "placement", c.Placement, "replica", replica.Name},
+		logline.Parts("secrets", strings.Join(names, ","))...)
+	logger.Print(logline.Line("effector", append(ready, "targets", len(config.Targets))...))
 
 	sweep := time.NewTicker(time.Minute)
 	defer sweep.Stop()

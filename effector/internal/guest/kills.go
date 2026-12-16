@@ -23,6 +23,24 @@ type Kills struct {
 	dropped int
 	// live is the send of the live connection, and wake the sender's signal; nil while none is live.
 	live *liveSend
+	// peak is the guard's running peak (memguard.Guard.Peak); nil: no memory-peak frame is sent.
+	peak func() (peak, limit uint64)
+}
+
+// PeakEvery is the shortest time between two memory-peak frames on one connection (ADR-0087).
+var PeakEvery = time.Second
+
+// PeakStep is the part of the limit by which the peak must pass the last peak sent before the
+// next memory-peak frame: limit/64.
+const PeakStep = 64
+
+// SetPeak gives the list the guard's running peak: each connection then gets a memory-peak frame
+// at its start, and another each time the peak passed the last one sent by limit/PeakStep, at most
+// one each PeakEvery.
+func (k *Kills) SetPeak(peak func() (peak, limit uint64)) {
+	k.mu.Lock()
+	k.peak = peak
+	k.mu.Unlock()
 }
 
 type pendingKill struct {
@@ -87,35 +105,91 @@ func (k *Kills) Attach(send func(frame map[string]any) bool) func() {
 }
 
 // sender sends the kept kills on l until l stops or a send fails. A kill whose send failed stays
-// first in the list, for the next connection.
+// first in the list, for the next connection. It also sends the memory-peak frames of l: one after
+// the kills that waited, and then at most one each PeakEvery.
 func (k *Kills) sender(l *liveSend) {
+	// A tick of a quarter of PeakEvery: a rise is sent at most PeakEvery and a quarter after the
+	// last frame, and never sooner than PeakEvery after it.
+	tick := time.NewTicker(PeakEvery / 4)
+	defer tick.Stop()
+	var ps peakSent
+	first := true
 	for {
 		select {
 		case <-l.stop:
 			return
-		case <-l.wake:
-		}
-		for {
-			k.mu.Lock()
-			if len(k.kept) == 0 {
-				k.mu.Unlock()
-				break
-			}
-			p := k.kept[0]
-			dropped := k.dropped
-			k.mu.Unlock()
-			if !l.send(killFrame(p.kill, dropped)) {
+		case <-tick.C:
+			if !k.sendPeak(l, &ps, false) {
 				return
 			}
-			k.mu.Lock()
-			// Report may have dropped it while it was sent: then it is no longer first.
-			if len(k.kept) > 0 && k.kept[0].sent == p.sent {
-				k.kept = k.kept[1:]
-				close(p.sent)
-			}
-			k.dropped -= dropped
-			k.mu.Unlock()
+			continue
+		case <-l.wake:
 		}
+		if !k.sendKept(l) {
+			return
+		}
+		if first {
+			first = false
+			if !k.sendPeak(l, &ps, true) {
+				return
+			}
+		}
+	}
+}
+
+// peakSent is what one connection was last sent of the peak.
+type peakSent struct {
+	peak uint64
+	at   time.Time
+	any  bool
+}
+
+// sendPeak sends a memory-peak frame on l when the peak is known and, unless at is the start of
+// the connection, when it passed the last one sent by limit/PeakStep and PeakEvery has passed. It
+// gives false when the send failed.
+func (k *Kills) sendPeak(l *liveSend, ps *peakSent, start bool) bool {
+	k.mu.Lock()
+	read := k.peak
+	k.mu.Unlock()
+	if read == nil {
+		return true
+	}
+	peak, limit := read()
+	if peak == 0 {
+		return true
+	}
+	if !start && ps.any && (peak < ps.peak+limit/PeakStep || time.Since(ps.at) < PeakEvery) {
+		return true
+	}
+	if !l.send(map[string]any{"op": "memory-peak", "peakBytes": peak, "limitBytes": limit}) {
+		return false
+	}
+	*ps = peakSent{peak: peak, at: time.Now(), any: true}
+	return true
+}
+
+// sendKept sends the kept kills on l, oldest first. It gives false when a send failed.
+func (k *Kills) sendKept(l *liveSend) bool {
+	for {
+		k.mu.Lock()
+		if len(k.kept) == 0 {
+			k.mu.Unlock()
+			return true
+		}
+		p := k.kept[0]
+		dropped := k.dropped
+		k.mu.Unlock()
+		if !l.send(killFrame(p.kill, dropped)) {
+			return false
+		}
+		k.mu.Lock()
+		// Report may have dropped it while it was sent: then it is no longer first.
+		if len(k.kept) > 0 && k.kept[0].sent == p.sent {
+			k.kept = k.kept[1:]
+			close(p.sent)
+		}
+		k.dropped -= dropped
+		k.mu.Unlock()
 	}
 }
 
@@ -136,6 +210,14 @@ func killFrame(kill memguard.Kill, dropped int) map[string]any {
 		}
 	} else {
 		f["peakBytes"] = kill.Peak
+		// The top processes of a kill of the guard; a kernel kill names none (ADR-0061).
+		if len(kill.Top) > 0 {
+			top := make([]map[string]any, 0, len(kill.Top))
+			for _, p := range kill.Top {
+				top = append(top, map[string]any{"name": p.Name, "bytes": p.Bytes})
+			}
+			f["top"] = top
+		}
 	}
 	if dropped > 0 {
 		f["dropped"] = dropped
@@ -255,10 +337,13 @@ func StartGuard(cfg GuardConfig, kills *Kills, self int, spared *Spared, log fun
 	g := memguard.New(cg, memguard.Effects{
 		Agents:   func() []int { return memguard.Alive(spared.without(memguard.AgentPids(cg.Procs(), self))) },
 		Spared:   func() []int { return memguard.Alive(spared.only(memguard.AgentPids(cg.Procs(), self))) },
+		Stop:     memguard.StopPids,
+		Top:      func(pids []int) []memguard.Process { return memguard.Top("/proc", pids) },
 		Kill:     memguard.KillPids,
 		ClearShm: func() { memguard.ClearDir(cfg.Shm) },
 		Report:   kills.Report,
 		Log:      log,
 	}, nil)
+	kills.SetPeak(g.Peak)
 	go g.Run(stop)
 }

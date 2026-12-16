@@ -37,6 +37,8 @@
 // Submission `ended`; no cause otherwise, which settles it `aborted`. The outcome is worth having for
 // observability, though jr2 never reads it (the actor is stopped by then; see actor.ts).
 
+import { orchestratorLine } from "./log.ts";
+import type { LogPair } from "./log-line.ts";
 import { agentActorWith } from "./actor.ts";
 import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "./dial.ts";
 import { isKeyRefusal } from "./pinned-tls.ts";
@@ -88,12 +90,17 @@ import {
   MAX_KILLS_BODY,
   KILL_CAUSES,
   type KillCause,
+  type KilledProcess,
+  MAX_PROCESS_NAME,
+  MAX_TOP_PROCESSES,
   MAX_TOLD,
   type Notice,
   type SteeringMessage,
   type Settlement,
+  type SettlementError,
   type StreamEvent,
   type SubmissionSettledEvent,
+  type WorkspaceReport,
 } from "./wire.ts";
 
 /** The three-verb wire client (the injectable seam — structurally what `@flue/sdk`'s
@@ -136,8 +143,11 @@ export type HarnessClient = {
    * and reject with `SettlementFault` on `failed`/`ended`/`aborted`/404. `ended` is no fault, and no
    * live actor reads it: a Submission settles `ended` only after the Turn's own pick took the
    * Machine out of the Agent's state. That stopped the actor that waits on it (ADR-0024), and a
-   * stopped actor drops every rejection. A guard kill read on the way is handed to `onMemoryLimit` (ADR-0061). */
-  wait(admission: AgentAdmission, opts?: AgentSettleOptions): Promise<void>;
+   * stopped actor drops every rejection. A guard kill read on the way is handed to `onMemoryLimit` (ADR-0061).
+   * It resolves with the `completed` Settlement, so its `report` reaches the caller (ADR-0087); a
+   * rejection carries the Settlement on the `SettlementFault`. A `report`, an `error.provider` or an
+   * `error.boot` out of the wire's shape is dropped and said, and the Settlement is kept. */
+  wait(admission: AgentAdmission, opts?: AgentSettleOptions): Promise<Settlement>;
   /** `GET /agents/:name/:id?view=history`: does the Harness still hold this conversation? Only a
    * 404 says no (ADR-0027: a GET on an unknown conversation is 404); anything else — another
    * status, a transport failure — says yes, because unknown is never loss (ADR-0062). */
@@ -154,6 +164,12 @@ export type HarnessClient = {
    * Each fault is one line, said when it starts. A read that works says nothing, and the next fault
    * after it is said again. */
   memoryKills(opts?: { signal?: AbortSignal }): Promise<ListedKill[] | undefined>;
+  /** `GET /report`: the Workspace's last report (ADR-0087), checked by {@link workspaceReportOf}.
+   * Sent once. `undefined` when there is none to use: a 403 (the Instance Harness keeps no report),
+   * a 404 (a Harness from before the report), any other answer but a 200, an answer larger than
+   * `MAX_REPORT_BODY` or out of the report's shape, a transport failure, or the end of `signal`. It
+   * never rejects. */
+  report(opts?: { signal?: AbortSignal }): Promise<WorkspaceReport | undefined>;
   /** `POST /agents/:name/:id/abort`, with the body `{ cause, submissionId }` when a cause is given
    * (`AbortRequest`). The `{ aborted }` answer is dropped (ADR-0024). */
   abort(
@@ -192,8 +208,8 @@ export type HarnessClientOptions = {
    * reasoned from the mechanism alone, and cleared neither. Tests shrink it.
    */
   admitWindowMs?: number;
-  /** Where the routability line goes when an admission had to retry — see `routabilityLine`.
-   * Default `console.warn`; tests capture it. */
+  /** Where the client's log lines go: the routability line when an admission had to retry (see
+   * `routabilityLine`), and its `jr2.orchestrator` lines. Default `console.warn`; tests capture it. */
   log?: (line: string) => void;
 };
 
@@ -237,11 +253,16 @@ const killReadFaults = new Set<string>();
  * one URL per Sandbox this process ever read. */
 const badKillFaults = new Set<string>();
 
+/** The Harnesses whose Settlements held a field this process could not use (`report`,
+ * `error.provider`, `error.boot`), each said once until a clean Settlement. Per process, as
+ * `badKillFaults` is. */
+const badSettlementFaults = new Set<string>();
+
 /** Say once, until a clean read, that a Harness's kills held a field this process could not use. */
-function badKill(baseUrl: string, log: (line: string) => void, what: string): void {
+function badKill(baseUrl: string, log: (line: string) => void, what: string, ...facts: LogPair[]): void {
   if (badKillFaults.has(baseUrl)) return;
   badKillFaults.add(baseUrl);
-  log(`harness ${baseUrl}: ${what} (ADR-0062)`);
+  log(orchestratorLine("bad-kill", ["url", baseUrl], ...facts, ["msg", `${what} (ADR-0062)`]));
 }
 
 /** A size as the guard writes one (`1.9Gi`, `512Mi`), short. The Agent's uid can write the file
@@ -257,32 +278,98 @@ function isProcessCount(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_KILLED_PROCESSES;
 }
 
-/** The sizes, the count and the cause of one kill, as this process can use them: a kill of the
- * guard has a peak and a limit; a kernel kill that the guard counted has a count, a limit, no peak,
- * and a cause where the guard could tell it (`KILL_CAUSES`). What is not in its shape is left out:
- * the kill is kept, worded with less. */
+/** A whole count of bytes or of refusals: never negative, never past what a number holds exactly. */
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+/** A kill's `top`, checked (ADR-0087): at most `MAX_TOP_PROCESSES` processes, each a name within
+ * `MAX_PROCESS_NAME` and a whole count of bytes. The names are data of the Sandbox, so the list is
+ * kept whole or not at all. The Harness checks the same and more (the bytes of the escaped name, a
+ * bound on the size, no other field), so a list it keeps is one this process keeps. */
+function topOf(v: unknown): KilledProcess[] | undefined {
+  if (!Array.isArray(v) || v.length > MAX_TOP_PROCESSES) return undefined;
+  const top: KilledProcess[] = [];
+  for (const p of v) {
+    if (typeof p !== "object" || p === null || Array.isArray(p)) return undefined;
+    const { name, bytes } = p as Record<string, unknown>;
+    if (!fits(name, MAX_PROCESS_NAME) || !isCount(bytes)) return undefined;
+    top.push({ name, bytes });
+  }
+  return top;
+}
+
+/** The sizes, the count, the cause and the top processes of one kill, as this process can use
+ * them: a kill of the guard has a peak, a limit and, from a Harness of ADR-0087, its `top`; a kernel
+ * kill that the guard counted has a count, a limit, no peak, no `top`, and a cause where the guard
+ * could tell it (`KILL_CAUSES`). What is not in its shape is left out: the kill is kept, worded with
+ * less. */
 function killFacts(
   peak: unknown,
   limit: unknown,
   processes: unknown,
   cause: unknown,
-): { facts: { peak?: string; limit?: string; processes?: number; cause?: KillCause }; whole: boolean } {
+  top: unknown,
+): {
+  facts: { peak?: string; limit?: string; processes?: number; cause?: KillCause; top?: KilledProcess[] };
+  whole: boolean;
+} {
   const counted = isProcessCount(processes);
   const sized = counted ? peak === undefined && isSize(limit) : isSize(peak) && isSize(limit);
   const caused = counted && (KILL_CAUSES as readonly unknown[]).includes(cause);
+  // Only a kill of the guard names its processes: a `top` beside a count, or beside a count that is
+  // not one, is left out.
+  const listed = processes === undefined ? topOf(top) : undefined;
   const facts = {
     ...(sized ? { ...(counted ? {} : { peak: peak as string }), limit: limit as string } : {}),
     ...(counted ? { processes } : {}),
     ...(caused ? { cause: cause as KillCause } : {}),
+    ...(listed ? { top: listed } : {}),
   };
   // Sizes the pod left out are no fault; sizes it sent that are not sizes are, as is a count that
-  // is not one, or a cause that is not one of a kernel kill.
+  // is not one, a cause that is not one of a kernel kill, or a `top` that is not a guard kill's.
   const whole =
     (sized || (peak === undefined && limit === undefined)) &&
     (counted || processes === undefined) &&
-    (caused || cause === undefined);
+    (caused || cause === undefined) &&
+    (listed !== undefined || top === undefined);
   return { facts, whole };
 }
+
+/** A `boot` as the Harness and `proxy` write one: short, and only these characters (ADR-0087). */
+const BOOT = /^[A-Za-z0-9._:-]{1,64}$/;
+const isBoot = (v: unknown): v is string => typeof v === "string" && BOOT.test(v);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * A Workspace's report, checked (ADR-0087): a Settlement's `report` and the answer of `GET /report`.
+ * `at` is a time within `MAX_KILL_STAMP`; `memory`, when it is there, a whole peak in bytes and a
+ * limit above 0 or none; `refusals`, when it is there, a `boot` and three whole counts. Undefined
+ * when any part is out of that shape: a report is used whole or not at all. A field the wire does
+ * not name is left out, so a later Harness can add one.
+ */
+export function workspaceReportOf(v: unknown): WorkspaceReport | undefined {
+  if (!isRecord(v)) return undefined;
+  const { at, memory, refusals } = v;
+  if (!fits(at, MAX_KILL_STAMP) || Number.isNaN(Date.parse(at))) return undefined;
+  let mem: WorkspaceReport["memory"];
+  if (memory !== undefined) {
+    if (!isRecord(memory)) return undefined;
+    const { peakBytes, containerLimitBytes: limit } = memory;
+    if (!isCount(peakBytes)) return undefined;
+    if (limit !== undefined && !(isCount(limit) && limit > 0)) return undefined;
+    mem = { peakBytes, ...(limit === undefined ? {} : { containerLimitBytes: limit }) };
+  }
+  let ref: WorkspaceReport["refusals"];
+  if (refusals !== undefined) {
+    if (!isRecord(refusals)) return undefined;
+    const { boot, egress, dns, dialGuard } = refusals;
+    if (!isBoot(boot) || !isCount(egress) || !isCount(dns) || !isCount(dialGuard)) return undefined;
+    ref = { boot, egress, dns, dialGuard };
+  }
+  return { at, ...(mem ? { memory: mem } : {}), ...(ref ? { refusals: ref } : {}) };
+}
+
+/** The longest answer of `GET /report` that is read: a report is a few hundred bytes. */
+const MAX_REPORT_BODY = 16 * 1024;
 
 /** A string no longer than `max` characters. The bounds are the wire's (`wire.ts`), the same as
  * the Harness's: the Harness counts the bytes of the JSON text, which are never fewer, so a kill it
@@ -297,7 +384,7 @@ const fits = (v: unknown, max: number): v is string => typeof v === "string" && 
  * `told`. */
 function listedKill(value: unknown): ListedKill | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { id, at, peak, limit, processes, cause, told } = value as Record<string, unknown>;
+  const { id, at, peak, limit, processes, cause, top, told } = value as Record<string, unknown>;
   if (!fits(id, MAX_KILL_STAMP) || !fits(at, MAX_KILL_STAMP) || Number.isNaN(Date.parse(at))) return undefined;
   const conversations = (Array.isArray(told) ? told.slice(0, MAX_TOLD) : []).filter(
     (t): t is { agent: string; instanceId: string } =>
@@ -307,21 +394,22 @@ function listedKill(value: unknown): ListedKill | undefined {
     id,
     at,
     told: conversations.map(({ agent, instanceId }) => ({ agent, instanceId })),
-    ...killFacts(peak, limit, processes, cause).facts,
+    ...killFacts(peak, limit, processes, cause, top).facts,
   };
 }
 
 /** Whether a listed kill came through as the wire states it. */
 function whole(raw: unknown, kill: ListedKill | undefined): boolean {
   if (kill === undefined) return false;
-  const { peak, limit, processes, cause, told } = raw as {
+  const { peak, limit, processes, cause, top, told } = raw as {
     peak?: unknown;
     limit?: unknown;
     processes?: unknown;
     cause?: unknown;
+    top?: unknown;
     told?: unknown;
   };
-  if (!killFacts(peak, limit, processes, cause).whole) return false;
+  if (!killFacts(peak, limit, processes, cause, top).whole) return false;
   return Array.isArray(told) && Math.min(told.length, MAX_TOLD) === kill.told.length && told.length <= MAX_TOLD;
 }
 
@@ -533,16 +621,16 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
 
         for (const event of events) {
           if (event.type === "memory-limit") {
-            const { id, peak, limit, processes, cause, conversationId, position } = event;
+            const { id, at, peak, limit, processes, cause, top, conversationId, position } = event;
             // A size or a count that is not one is not put in a Briefing (the Agent's uid can write
             // the record): the kill is kept without it, and the fault is said. A stream event always
-            // has its limit.
-            const { facts, whole: shaped } = killFacts(peak, limit, processes, cause);
+            // has its limit. A `top` out of its shape is left out in the same way (ADR-0087).
+            const { facts, whole: shaped } = killFacts(peak, limit, processes, cause, top);
             if (!shaped || facts.limit === undefined)
               badKill(
                 baseUrl,
                 log,
-                "a memory kill on a stream has sizes that are not sizes, or a count or a cause that is not one — kept without them",
+                "a memory kill on a stream has sizes that are not sizes, or a count or a cause that is not one, or a top that is not a list of processes — kept without them",
               );
             // An older Harness's event has no id: keyed by its place on the stream, exactly as the
             // Orchestrator before raised it, so a replayed read is the same kill and it can never
@@ -550,12 +638,29 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
             const kill = fits(id, MAX_KILL_STAMP)
               ? { id }
               : { id: `${conversationId}@${position.batch}.${position.index}`, legacy: true as const };
-            opts?.onMemoryLimit?.({ ...kill, ...facts });
+            // The time of the kill, when the Harness sent one that is a time: an older Harness sent none.
+            const when = fits(at, MAX_KILL_STAMP) && !Number.isNaN(Date.parse(at)) ? { at } : {};
+            opts?.onMemoryLimit?.({ ...kill, ...when, ...facts });
             continue;
           }
           if (event.type !== "submission-settled" || event.submissionId !== admission.submissionId) continue;
-          if (event.outcome === "completed") return;
-          throw new SettlementFault(faultMessage(event), toSettlement(event));
+          const { settlement, dropped } = toSettlement(event);
+          // A field out of its shape is no reason to lose the Settlement: it is left out, and said
+          // once for the Harness until a Settlement comes through whole (ADR-0087).
+          if (dropped.length === 0) badSettlementFaults.delete(baseUrl);
+          else if (!badSettlementFaults.has(baseUrl)) {
+            badSettlementFaults.add(baseUrl);
+            log(
+              orchestratorLine(
+                "bad-settlement",
+                ["url", baseUrl],
+                ["fields", dropped.join(",")],
+                ["msg", "a Settlement's fields are not the wire's shape: left out, and the Settlement kept (ADR-0087)"],
+              ),
+            );
+          }
+          if (event.outcome === "completed") return settlement;
+          throw new SettlementFault(faultMessage(event), settlement);
         }
         if (nextOffset !== null) offset = nextOffset;
       }
@@ -621,6 +726,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
                   baseUrl,
                   log,
                   `${flawed} of its memory kills are not the wire's shape — those with no id or time, or with one outside the wire's bounds or a time that does not parse, are skipped, the others are kept without the fields that were wrong`,
+                  ["flawed", flawed],
                 );
               }
               return usable;
@@ -651,10 +757,32 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       if (!killReadFaults.has(baseUrl)) {
         killReadFaults.add(baseUrl);
         log(
-          `harness ${baseUrl}: cannot read its memory kills (${why}) — no notice from them now; the Harness keeps them, and the next admission reads again (ADR-0062)`,
+          orchestratorLine(
+            "kills-read-failed",
+            ["url", baseUrl],
+            ["error", why],
+            [
+              "msg",
+              "cannot read the Harness's memory kills: no notice from them now; the Harness keeps them, and the next admission reads again (ADR-0062)",
+            ],
+          ),
         );
       }
       return undefined;
+    },
+
+    async report(opts) {
+      try {
+        const res = await fetchImpl(new URL("/report", baseUrl).toString(), { signal: opts?.signal });
+        if (res.status !== 200 || Number(res.headers.get("content-length") ?? 0) > MAX_REPORT_BODY) {
+          await res.body?.cancel().catch(() => undefined);
+          return undefined;
+        }
+        const text = await res.text();
+        return text.length > MAX_REPORT_BODY ? undefined : workspaceReportOf(JSON.parse(text));
+      } catch {
+        return undefined;
+      }
     },
 
     async abort(agentName, instanceId, opts) {
@@ -728,8 +856,8 @@ export function harnessAgentRunPort(client: HarnessClient): AgentRunPort {
       });
     },
 
-    async settle(admission: AgentAdmission, opts?: AgentSettleOptions): Promise<void> {
-      await client.wait(admission, opts);
+    async settle(admission: AgentAdmission, opts?: AgentSettleOptions): Promise<Settlement> {
+      return await client.wait(admission, opts);
     },
 
     async holds(agentName: string, instanceId: string, opts?: { signal?: AbortSignal }): Promise<boolean> {
@@ -1256,10 +1384,31 @@ function faultMessage(settlement: Settlement): string {
   return detail ? `submission settled ${settlement.outcome}: ${detail}` : `submission settled ${settlement.outcome}`;
 }
 
-/** The Settlement fields alone, off the stream chunk's envelope. */
-function toSettlement(event: SubmissionSettledEvent): Settlement {
-  const { submissionId, outcome, error } = event;
-  return { submissionId, outcome, ...(error ? { error } : {}) };
+/** The Settlement fields alone, off the stream chunk's envelope, and the names of the fields that
+ * were left out because they were not the wire's shape: a `report` (`workspaceReportOf`), an
+ * `error.provider` that is not `{ limit: boolean }`, an `error.boot` that is not a boot (ADR-0087).
+ * The Settlement itself is always kept: its outcome is what the Agent actor acts on. */
+function toSettlement(event: SubmissionSettledEvent): { settlement: Settlement; dropped: string[] } {
+  const { submissionId, outcome, error, report } = event;
+  const dropped: string[] = [];
+  let kept: SettlementError | undefined;
+  if (error) {
+    const { provider, boot, ...rest } = error;
+    const limit = isRecord(provider) ? provider.limit : undefined;
+    if (provider !== undefined && typeof limit !== "boolean") dropped.push("error.provider");
+    if (boot !== undefined && !isBoot(boot)) dropped.push("error.boot");
+    kept = {
+      ...rest,
+      ...(typeof limit === "boolean" ? { provider: { limit } } : {}),
+      ...(isBoot(boot) ? { boot } : {}),
+    };
+  }
+  const checked = report === undefined ? undefined : workspaceReportOf(report);
+  if (report !== undefined && checked === undefined) dropped.push("report");
+  return {
+    settlement: { submissionId, outcome, ...(kept ? { error: kept } : {}), ...(checked ? { report: checked } : {}) },
+    dropped,
+  };
 }
 
 /** Best-effort error body for a non-OK answer (the wire's error shape is `{ error }`). */

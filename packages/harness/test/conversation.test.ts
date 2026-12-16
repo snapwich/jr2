@@ -13,6 +13,7 @@ import { runInNewContext } from "node:vm";
 import {
   Conversation,
   NO_SWEEP_MESSAGE,
+  ProviderError,
   SUBMISSION_CUT_MESSAGE,
   TURN_OVER,
   TurnOverError,
@@ -23,7 +24,13 @@ import { settleHoldMs } from "../src/claude-turn.ts";
 import { PROXY_DRAIN_MS, WITHDRAW_MS } from "../src/guest-turns.ts";
 import { conversationDir, readRecord, startRecord } from "../src/record.ts";
 import type { TurnDials } from "../src/spec.ts";
-import { SUBMISSION_ABORTED, type AdmissionRequest, type Settlement, type StreamEvent } from "../src/wire.ts";
+import {
+  SUBMISSION_ABORTED,
+  type AdmissionRequest,
+  type Settlement,
+  type StreamEvent,
+  type WorkspaceReport,
+} from "../src/wire.ts";
 
 type ScriptedRun = {
   message: string;
@@ -190,7 +197,10 @@ test("a memory kill while the Submission waits for its sweep is not put on the s
   const { submissionId } = admit("one");
   runs[0]!.resolve(TURN_OVER);
   await flush();
-  assert.equal(conversation.reportMemoryLimit({ id: "k-1", peak: "1.9Gi", limit: "2Gi" }), false);
+  assert.equal(
+    conversation.reportMemoryLimit({ id: "k-1", at: "2026-12-15T10:00:00.000Z", peak: "1.9Gi", limit: "2Gi" }),
+    false,
+  );
   conversation.abort("pick", submissionId);
 });
 
@@ -372,7 +382,7 @@ test("a Turn that was over before it started settles aborted, never failed (ADR-
 
 test("a guard kill lands on the stream of a conversation whose Submission is running, and no other (ADR-0062)", async () => {
   const { conversation, runs, admit } = scripted();
-  const kill = { id: "k-1", peak: "1.9Gi", limit: "2Gi" };
+  const kill = { id: "k-1", at: "2026-12-15T10:00:00.000Z", peak: "1.9Gi", limit: "2Gi" };
   // Idle: no Submission was running, and no wait could read it — nothing is appended.
   assert.equal(conversation.reportMemoryLimit(kill), false);
   assert.deepEqual(conversation.updatesView("0").events, []);
@@ -384,6 +394,7 @@ test("a guard kill lands on the stream of a conversation whose Submission is run
       conversationId: "iid-1",
       position: { batch: 0, index: 0 },
       id: "k-1",
+      at: "2026-12-15T10:00:00.000Z",
       peak: "1.9Gi",
       limit: "2Gi",
     },
@@ -400,7 +411,10 @@ test("a guard kill after the sweep settled the running Submission is not on its 
   conversation.abort();
   // The run still winds down — `active` stays set until it returns — but its Settlement is on the
   // stream, and the wait that followed it has stopped reading.
-  assert.equal(conversation.reportMemoryLimit({ id: "k-1", peak: "1.9Gi", limit: "2Gi" }), false);
+  assert.equal(
+    conversation.reportMemoryLimit({ id: "k-1", at: "2026-12-15T10:00:00.000Z", peak: "1.9Gi", limit: "2Gi" }),
+    false,
+  );
   assert.deepEqual(
     conversation.updatesView(offset).events.map((event) => event.type),
     ["submission-settled"],
@@ -574,4 +588,173 @@ test("the hold of a guest harness's Turn is longer than the grace and every try 
     { submissionId, outcome: "aborted", error: { type: SUBMISSION_ABORTED }, usage: h.usage },
   ]);
   h.end();
+});
+
+// ---- the Workspace's figures, and the errors of ADR-0087 ------------------------------------------
+
+/** A Conversation with a report and a count of the runs' ends, whose turns the test settles. */
+function reporting(report: () => WorkspaceReport) {
+  const runs: ScriptedRun[] = [];
+  const order: string[] = [];
+  const conversation = new Conversation(
+    "coder",
+    "iid-1",
+    (submission, signal) =>
+      new Promise<void | typeof TURN_OVER>((resolve, reject) =>
+        runs.push({ message: submission.message, submission, signal, resolve, reject }),
+      ),
+    undefined,
+    {
+      boot: "boot-1",
+      report: () => {
+        order.push("report");
+        return report();
+      },
+      turnEnded: () => void order.push("turnEnded"),
+    },
+  );
+  return { conversation, runs, order };
+}
+
+test("each Settlement carries the Workspace's report as it is when it settles, and each run's end asks for new figures first (ADR-0087)", async () => {
+  let n = 0;
+  const report = (): WorkspaceReport => ({
+    at: `2026-12-14T10:00:0${n}Z`,
+    memory: { peakBytes: 100 + n, containerLimitBytes: 1000 },
+    refusals: { boot: "p1", egress: n++, dns: 0, dialGuard: 0 },
+  });
+  const r = reporting(report);
+  r.conversation.admit({ message: "one", definition: CODER });
+  r.conversation.admit({ message: "two", definition: CODER });
+  r.conversation.admit({ message: "three", definition: CODER });
+  await flush();
+  r.runs[0]!.resolve();
+  await flush();
+  r.runs[1]!.reject(new Error("boom"));
+  await flush();
+  r.conversation.abort();
+  await flush();
+  const settled = r.conversation.historyView().settlements;
+  assert.deepEqual(
+    settled.map((x) => [x.outcome, x.report?.refusals?.egress]),
+    [
+      ["completed", 0],
+      ["failed", 1],
+      ["aborted", 2],
+    ],
+  );
+  assert.deepEqual(settled[0]!.report?.memory, { peakBytes: 100, containerLimitBytes: 1000 });
+  assert.deepEqual(r.order.slice(0, 2), ["turnEnded", "report"], "the run's end asks first; nothing waits for it");
+  // The stream carries the same report.
+  const streamed = r.conversation
+    .updatesView("0")
+    .events.filter((e) => e.type === "submission-settled")
+    .map((e) => (e.type === "submission-settled" ? e.report : undefined));
+  assert.deepEqual(
+    streamed,
+    settled.map((x) => x.report),
+  );
+});
+
+test("a report that throws, or a turnEnded that throws, never stops a Settlement (ADR-0087)", async () => {
+  const conversation = new Conversation("coder", "iid-1", async () => {}, undefined, {
+    report: () => {
+      throw new Error("no figures");
+    },
+    turnEnded: () => {
+      throw new Error("no proxy");
+    },
+  });
+  conversation.admit({ message: "one", definition: CODER });
+  await conversation.idle();
+  assert.deepEqual(
+    conversation.historyView().settlements.map((x) => [x.outcome, x.report]),
+    [["completed", undefined]],
+  );
+});
+
+test("a Conversation with no report (the Instance Harness) settles with none (ADR-0087)", async () => {
+  const conversation = new Conversation("decider", "iid-1", async () => {});
+  conversation.admit({ message: "one", definition: CODER });
+  await conversation.idle();
+  assert.equal(conversation.historyView().settlements[0]!.report, undefined);
+});
+
+test("a Turn that failed on its provider settles failed with `provider`, its limit as the turn says (ADR-0087)", async () => {
+  const { conversation, runs, admit } = scripted();
+  admit("one");
+  admit("two");
+  await flush();
+  runs[0]!.reject(new ProviderError("provider limit (fake/x): 429", true));
+  await flush();
+  runs[1]!.reject(new ProviderError("500 upstream", false));
+  await flush();
+  assert.deepEqual(
+    conversation.historyView().settlements.map((x) => x.error),
+    [
+      { type: "submission_failed", message: "provider limit (fake/x): 429", provider: { limit: true } },
+      { type: "submission_failed", message: "500 upstream", provider: { limit: false } },
+    ],
+  );
+});
+
+test("a plain failure has no `provider` (ADR-0087)", async () => {
+  const { conversation, runs, admit } = scripted();
+  admit("one");
+  await flush();
+  runs[0]!.reject(new Error("the Menu read failed"));
+  await flush();
+  assert.equal(conversation.historyView().settlements[0]!.error?.provider, undefined);
+});
+
+test("a rebuild's harness_restarted Settlement names the new Harness; a drain's cut names none, so two restarts never share a key (ADR-0087)", async () => {
+  // The Orchestrator's key of an Instance restart: `restart:instance:<boot>`, or the submissionId.
+  const key = (s: Settlement) => (s.error?.boot === undefined ? s.submissionId : `restart:instance:${s.error.boot}`);
+  const onPick = (boot: string) => {
+    let seat: SubmissionSeat | undefined;
+    const conversation = new Conversation(
+      "coder",
+      "iid-1",
+      (_submission, _signal, s) => {
+        seat = s;
+        return new Promise<void>(() => {});
+      },
+      undefined,
+      { boot },
+    );
+    return { conversation, waiting: () => seat!.waiting(true) };
+  };
+
+  // Restart 1: Harness a cuts a Submission on its pick; another conversation's Submission is lost.
+  const a = onPick("boot-a");
+  a.conversation.admit({ message: "go", definition: CODER });
+  await flush();
+  a.waiting();
+  await a.conversation.drain();
+  const cutA = a.conversation.historyView().settlements[0]!;
+  assert.deepEqual(cutA.error, { type: "harness_restarted", message: SUBMISSION_CUT_MESSAGE });
+
+  // Harness b rebuilds the lost one.
+  const rebuilt = Conversation.rebuilt(
+    { agentName: "coder", instanceId: "iid-1", admitted: ["s-2-a"], over: [], log: [], messages: [], settlements: [] },
+    async () => {},
+    undefined,
+    { boot: "boot-b" },
+  );
+  const rebuiltB = rebuilt.historyView().settlements[0]!;
+  assert.deepEqual(rebuiltB.error, {
+    type: "harness_restarted",
+    message: "Harness restarted before this Submission settled (ADR-0031)",
+    boot: "boot-b",
+  });
+
+  // Restart 2: Harness b cuts a Submission on its pick.
+  const b = onPick("boot-b");
+  b.conversation.admit({ message: "go", definition: CODER });
+  await flush();
+  b.waiting();
+  await b.conversation.drain();
+  const cutB = b.conversation.historyView().settlements[0]!;
+  assert.equal(cutB.error?.boot, undefined);
+  assert.notEqual(key(cutB), key(rebuiltB), "the second restart is not lost under the first one's key");
 });

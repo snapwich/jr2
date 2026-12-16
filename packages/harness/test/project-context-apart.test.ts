@@ -182,6 +182,6 @@ test("projectContexts through the guest agent: one load for each folder, and a f
   await sh(`mkdir -p ${bad} && head -c 300000 /dev/zero > ${join(bad, "AGENTS.md")}`);
   assert.equal(await of(bad, signal), "");
   assert.deepEqual(lines, [
-    `jr2 harness: no project context from ${bad}: its read through the guest agent failed: it read more than 262144 bytes (ADR-0062)`,
+    `jr2.harness action=no-project-context cwd=${bad} error="it read more than 262144 bytes" msg="its read through the guest agent failed (ADR-0062)"`,
   ]);
 });

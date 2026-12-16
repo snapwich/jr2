@@ -47,10 +47,12 @@ import { runSubmissionFor } from "./turn.ts";
 import { bySubmissionDefinition } from "./conversation.ts";
 import { runClaudeCodeSubmissionFor } from "./claude-turn.ts";
 import { guestTurnsAt, withdrawLeftTokens } from "./guest-turns.ts";
+import { refusalsReaderOf, WorkspaceReports } from "./workspace-report.ts";
 import { contextScopeOf } from "./project-context.ts";
 import { OutputFolder } from "./output-folder.ts";
 import { keepSendOver } from "./keep.ts";
 import { GuestListener, GuestTransport } from "./guest-listener.ts";
+import { logLine, type LogPair } from "./log-line.ts";
 import {
   custodianEnvOf,
   custodianPortsOf,
@@ -67,12 +69,16 @@ import type { KeyCert } from "./key-cert.ts";
 
 process.title = "jr2-harness";
 
-/** A start that cannot serve: said in the log and in the container's termination message, then
- * exit 1. */
-function refuse(line: string): never {
-  console.error(`jr2 harness: ${line}`);
+const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** A start that cannot serve: said in the log (`jr2.harness action=refuse`, with `facts`, the
+ * error and `msg`) and in the container's termination message (`what: error`; `what` is `msg`
+ * unless given), then exit 1. */
+function refuse(msg: string | undefined, err?: unknown, facts: readonly LogPair[] = [], what = msg): never {
+  const error = err === undefined ? undefined : said(err);
+  console.error(logLine("harness", [["action", "refuse"], ...facts, ["error", error], ["msg", msg]]));
   try {
-    writeFileSync("/dev/termination-log", line);
+    writeFileSync("/dev/termination-log", [what, error].filter((t) => t !== undefined).join(": "));
   } catch {
     // Not in a pod.
   }
@@ -85,7 +91,7 @@ try {
   cenv = custodianEnvOf(process.env)!;
   ports = custodianPortsOf(process.env);
 } catch (err) {
-  refuse(err instanceof Error ? err.message : String(err));
+  refuse(undefined, err);
 }
 const menuOnly = cenv.placement === INSTANCE_PLACEMENT;
 
@@ -94,26 +100,47 @@ let own: KeyCert;
 try {
   own = keptKey(cenv.keyDir, { make: !menuOnly });
 } catch (err) {
-  refuse(`the Harness has no key: ${err instanceof Error ? err.message : String(err)}`);
+  refuse("the Harness has no key", err);
 }
-console.error(`jr2 harness: placement ${cenv.placement}, key ${own.publicKey} (ADR-0058)`);
+console.error(
+  logLine("harness", [
+    ["action", "start"],
+    ["placement", cenv.placement],
+    ["key", own.publicKey],
+  ]),
+);
 
 let ready = false;
 const keysServed = await serveKeys(own.publicKey, { port: ports.keys }).catch((err: unknown) =>
-  refuse(`cannot serve the public key on :${ports.keys}: ${err instanceof Error ? err.message : String(err)}`),
+  refuse("cannot serve the public key", err, [["port", ports.keys]], `cannot serve the public key on :${ports.keys}`),
 );
-console.error(`jr2 harness: GET /keys on :${keysServed.address.port}`);
+console.error(
+  logLine("harness", [
+    ["action", "serve"],
+    ["listener", "keys"],
+    ["route", "/keys"],
+    ["port", keysServed.address.port],
+  ]),
+);
 const healthServed = await serveHealth(() => ready, { port: ports.health }).catch((err: unknown) =>
-  refuse(`cannot serve /healthz on loopback: ${err instanceof Error ? err.message : String(err)}`),
+  refuse("cannot serve /healthz on loopback", err),
 );
-console.error(`jr2 harness: /healthz on 127.0.0.1:${healthServed.address.port}`);
+console.error(
+  logLine("harness", [
+    ["action", "serve"],
+    ["listener", "health"],
+    ["route", "/healthz"],
+    ["host", "127.0.0.1"],
+    ["port", healthServed.address.port],
+  ]),
+);
 
 const harness = loadHarnessSpec(process.env);
 let loopback: string;
 try {
   loopback = proxyLoopbackOf(process.env);
 } catch (err) {
-  refuse(err instanceof Error ? err.message : String(err));
+  refuse(undefined, err);
 }
 // Every held secret's Stand-in (ADR-0059): `jr2-held-<NAME>` for each name of JR2_HELD_SECRETS. A
 // Stand-in is not a secret, so the Harness reads no file for it. The engine gets a model key's in
@@ -122,12 +149,14 @@ let standIns: Map<string, string>;
 try {
   standIns = heldStandIns(process.env);
 } catch (err) {
-  refuse(err instanceof Error ? err.message : String(err));
+  refuse(undefined, err);
 }
 for (const [name, value] of standIns) {
   if (isReservedEnv(name)) {
     refuse(
       `the held secret ${name} names a variable that is jr2's own (the Sandbox's env, the trust, the proxy, a loader such as LD_PRELOAD) — rename it (ADR-0059)`,
+      undefined,
+      [["secret", name]],
     );
   }
   process.env[name] = value;
@@ -156,9 +185,21 @@ if (!menuOnly) {
     log: (line) => console.error(line),
   });
   const guestAt = await listener.listening.catch((err: unknown) =>
-    refuse(`cannot listen for the guest agent on :${ports.guest}: ${err instanceof Error ? err.message : String(err)}`),
+    refuse(
+      "cannot listen for the guest agent",
+      err,
+      [["port", ports.guest]],
+      `cannot listen for the guest agent on :${ports.guest}`,
+    ),
   );
-  console.error(`jr2 harness: waiting for the guest agent on :${guestAt.port} (ADR-0084)`);
+  console.error(
+    logLine("harness", [
+      ["action", "wait"],
+      ["listener", "guest-agent"],
+      ["port", guestAt.port],
+      ["msg", "waiting for the guest agent (ADR-0084)"],
+    ]),
+  );
   try {
     children = await guestChildPolicy({
       transport: new GuestTransport(listener),
@@ -167,7 +208,7 @@ if (!menuOnly) {
       log: (line) => console.error(line),
     });
   } catch (err) {
-    refuse(`the guest agent did not give its env: ${err instanceof Error ? err.message : String(err)}`);
+    refuse("the guest agent did not give its env", err);
   }
   // pi's `bash` writes a long output in this process's TMPDIR before jr2 copies it into the
   // Sandbox's TMPDIR: a folder of this container alone.
@@ -176,7 +217,7 @@ if (!menuOnly) {
     makeOutputDir(outputDir);
     useOutputDir(outputDir);
   } catch (err) {
-    refuse(err instanceof Error ? err.message : String(err));
+    refuse(undefined, err);
   }
 }
 
@@ -206,6 +247,15 @@ const conversationKey = (agentName: string, instanceId: string) =>
 // said of its fetch. The attach and the cut clone and fetch over the Sandbox's network, with no
 // program of jr2's in the Sandbox.
 const landing = children ? landingOf(children, "/work", custodianCutPaths(fetchesReaderOf(loopback))) : undefined;
+// The Workspace's figures (ADR-0087): the guard's peak and `proxy`'s counts. The Instance Harness
+// holds no Workspace, so it has none.
+const reports = menuOnly
+  ? undefined
+  : new WorkspaceReports({
+      peak: () => guard?.peak(),
+      refusals: refusalsReaderOf(loopback),
+      log: (line) => console.error(line),
+    });
 const harnessWire = harnessServer({
   // Each Submission runs on the Turn that its definition names (ADR-0086): pi's in this Harness, or
   // a guest harness's in the Sandbox. The Instance Harness admits no guest harness (`checkAdmission`).
@@ -234,6 +284,7 @@ const harnessWire = harnessServer({
   },
   conversationFreed: (agentName, instanceId) => void mcpHost.end(conversationKey(agentName, instanceId)),
   ...(guard ? { memoryKills: (listener) => guard.onKill(listener), memoryTold: (teller) => guard.onTold(teller) } : {}),
+  ...(reports ? { report: reports } : {}),
   ...(children && landing
     ? {
         attach: attacher({
@@ -266,11 +317,21 @@ const served = await serveOrchestrator({
   fetch: (request) => harnessWire.app.fetch(request),
 }).catch((err: unknown) =>
   refuse(
-    `cannot serve the Orchestrator on :${ports.orchestrator}: ${err instanceof Error ? err.message : String(err)}`,
+    "cannot serve the Orchestrator",
+    err,
+    [["port", ports.orchestrator]],
+    `cannot serve the Orchestrator on :${ports.orchestrator}`,
   ),
 );
 ready = true;
-console.log(`jr2 harness serving the Orchestrator on :${served.address.port} (mutual TLS, ADR-0058)`);
+console.log(
+  logLine("harness", [
+    ["action", "ready"],
+    ["listener", "orchestrator"],
+    ["port", served.address.port],
+    ["tls", "mutual"],
+  ]),
+);
 
 // A rollout drains Turns (ADR-0031): the first signal stops admitting and exits 0 once every
 // admitted Submission has settled. A second is someone who will not wait.
@@ -280,7 +341,13 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     if (stopping) process.exit(0);
     stopping = true;
     ready = false;
-    console.log(`jr2 harness draining on ${signal}: admitting nothing, settling what it holds`);
+    console.log(
+      logLine("harness", [
+        ["action", "drain"],
+        ["signal", signal],
+        ["msg", "admitting nothing, settling what it holds"],
+      ]),
+    );
     void harnessWire
       .drain()
       .then(() => served.close())

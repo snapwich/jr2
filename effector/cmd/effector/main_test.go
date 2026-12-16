@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +28,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/dialguard"
+	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
 // The test binary doubles as the effector: re-executed with JR2_EFFECTOR_TEST_MAIN set, it runs
@@ -49,10 +50,9 @@ func TestMain(m *testing.M) {
 		if clone := os.Getenv("JR2_EFFECTOR_TEST_COMMAND_CLONE"); clone != "" {
 			commandCloneURL = func(string) (string, error) { return clone, nil }
 		}
-		logger := log.New(os.Stdout, "", 0)
+		logger := logline.Logger(os.Stdout)
 		if err := run(logger); err != nil {
-			logger.Printf("jr2.effector action=exit reason=%q", err.Error())
-			os.Exit(1)
+			exit(logger, err)
 		}
 		os.Exit(0)
 	}
@@ -234,6 +234,11 @@ func TestTheBinaryRunsAnHttpEffectAndScrubsItsAnswer(t *testing.T) {
 	if strings.Contains(e.out.String(), jiraSecret) {
 		t.Fatalf("the log holds the secret: %s", e.out.String())
 	}
+	// The ready line, in the log form (ADR-0068, ADR-0087).
+	ready := regexp.MustCompile(`(?m)^jr2\.effector action=ready placement=[a-z]+ replica=\S+ secrets=\S*\bjira\b\S* targets=\d+$`)
+	if !ready.MatchString(e.out.String()) {
+		t.Fatalf("no ready line in the log form: %s", e.out.String())
+	}
 }
 
 func TestSigtermFinishesTheEffectInFlightAndRefusesNewOnes(t *testing.T) {
@@ -409,8 +414,12 @@ func TestAnInstanceEffectorWithoutItsGivenKeyEndsBeforeItListens(t *testing.T) {
 	if err == nil || !strings.Contains(string(out), "the Instance Effector is given its key, and makes none") {
 		t.Fatalf("got %v: %s", err, out)
 	}
-	if strings.Contains(string(out), "jr2.effector ready") {
+	if strings.Contains(string(out), "jr2.effector action=ready") {
 		t.Fatalf("an Effector without its key said it was ready: %s", out)
+	}
+	// The exit line of main's exit(), in the log form (ADR-0068, ADR-0087).
+	if !regexp.MustCompile(`(?m)^jr2\.effector action=exit error="[^"\n]*the Instance Effector is given its key, and makes none`).Match(out) {
+		t.Fatalf("no exit line in the log form: %s", out)
 	}
 	if entries, _ := os.ReadDir(keyDir); len(entries) != 0 {
 		t.Fatalf("the Instance Effector made a key: %v", entries)

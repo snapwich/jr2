@@ -13,6 +13,7 @@
 //     INSIDE an HTTP 200; no other ERROR leaves the resourceVersion usable either.
 //   - anything else (the API server unreachable, a refused request) → back off, then resume.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { KubeError, type KubeClient, type KubeKind, type KubeObject } from "./kube-client.ts";
 
 /** The ask a watch makes (ADR-0063): the API server closes it well inside fetch's 300s body
@@ -111,7 +112,9 @@ export function watchKind<T extends KubeObject>(
         if (isBodyTimeout(err)) continue;
         // A 410 on the request itself (not inside the stream) is the same verdict as the event.
         if (err instanceof KubeError && err.status === 410) rv = undefined;
-        opts.log(`jr2: the ${opts.what} watch failed, retrying in ${backoff}ms: ${(err as Error).message}`);
+        opts.log(
+          orchestratorLine("watch-failed", ["watch", opts.what], ["retry_ms", backoff], ["error", errorOf(err)]),
+        );
         await sleep(backoff, controller.signal);
         backoff = Math.min(backoff * 2, 30_000);
       }

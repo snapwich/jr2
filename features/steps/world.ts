@@ -165,6 +165,9 @@ export class E2EWorld {
   private serverProc?: ChildProcess;
   /** The last boot's announce line, whole (ADR-0030 reports unresumed runs on it). */
   announced?: Announcement;
+  /** What the host-booted orchestrator wrote on stderr, each boot of this scenario in order: its
+   * run lines, the `jr2.incident` lines among them (ADR-0087). */
+  serverStderr = "";
   /** The door's answer to the last `publish()` (ADR-0069). */
   published?: PublishAnswer;
   /** The hash of each Assembly this scenario's publishes landed, in order, each once: the first is
@@ -944,13 +947,16 @@ export class E2EWorld {
       },
     });
     this.serverProc = proc;
-    proc.stderr?.on("data", () => {}); // drain so the pipe never blocks
-    // The entrypoint announces one JSON object per line; the `{ url }` line is the address.
+    proc.stderr?.on("data", (d: Buffer) => (this.serverStderr += d.toString()));
+    // The entrypoint announces one JSON object per line; the `{ url }` line is the address. Its
+    // other stdout lines are log lines (`jr2.orchestrator …`, ADR-0087): only a line that starts
+    // with `{` is an announcement.
     const announced = await new Promise<Announcement>((resolve, reject) => {
       let buf = "";
       proc.stdout!.on("data", (d: Buffer) => {
         buf += d.toString();
         for (const line of buf.split("\n").slice(0, -1)) {
+          if (!line.startsWith("{")) continue;
           try {
             const parsed = JSON.parse(line) as Announcement;
             if (parsed.url) return resolve(parsed);

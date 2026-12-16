@@ -9,7 +9,10 @@ package instancecache
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,5 +89,50 @@ func TestTheProgramPrintsOneJSONLineForEachRepo(t *testing.T) {
 	}
 	if code := Main([]string{"push"}, &out, &errs); code != 2 {
 		t.Fatalf("an unknown command exited %d", code)
+	}
+}
+
+// TestTheCachesLogLinesAreOfTheLogForm: the cache's pod writes each line in
+// the log form (ADR-0087), a panic's stack follows its line whole, and an
+// error of `probe`, `status` or `gc` stays a sentence for the person who
+// runs `jr2`.
+func TestTheCachesLogLinesAreOfTheLogForm(t *testing.T) {
+	dir := t.TempDir()
+	var out, errs bytes.Buffer
+	if code := Main([]string{"serve", "--cache-dir=" + dir, "--config=" + filepath.Join(dir, "none.json")}, &out,
+		&errs); code != 1 {
+		t.Fatalf("serve with no config exited %d", code)
+	}
+	if got := errs.String(); !strings.HasPrefix(got, "jr2.instance-cache action=exit step=config error=\"open ") ||
+		strings.Count(got, "\n") != 1 {
+		t.Fatalf("serve wrote %q", got)
+	}
+	errs.Reset()
+	if code := Main([]string{"status", "--cache-dir=" + dir, "--config=" + dir}, &out, &errs); code != 1 {
+		t.Fatalf("status with a folder for its config exited %d", code)
+	}
+	if got := errs.String(); !strings.HasPrefix(got, "instance-cache: ") {
+		t.Fatalf("status wrote %q", got)
+	}
+
+	var logged []string
+	s, err := NewServer(Options{CacheDir: t.TempDir(), ScratchDir: t.TempDir(), Logf: func(f string, a ...any) {
+		logged = append(logged, fmt.Sprintf(f, a...))
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	s.log("action", "lock-state", "key", "k1", "error", errors.New("no space\nleft"))
+	_, _ = logWriter{s}.Write([]byte("http: panic serving 10.0.0.1:5: boom\ngoroutine 7 [running]:\nmain.f()\n"))
+	// A panic's value with a newline stays in the line's value: only the stack follows it.
+	_, _ = logWriter{s}.Write([]byte("http: panic serving 10.0.0.1:5: a\njr2.incident kind=forged\ngoroutine 7 [running]:\nmain.f()\n"))
+	want := []string{
+		`jr2.instance-cache action=lock-state key=k1 error="no space\nleft"`,
+		"jr2.instance-cache action=http error=\"http: panic serving 10.0.0.1:5: boom\"\ngoroutine 7 [running]:\nmain.f()",
+		"jr2.instance-cache action=http error=\"http: panic serving 10.0.0.1:5: a\\njr2.incident kind=forged\"\ngoroutine 7 [running]:\nmain.f()",
+	}
+	if !slices.Equal(logged, want) {
+		t.Fatalf("logged %q", logged)
 	}
 }

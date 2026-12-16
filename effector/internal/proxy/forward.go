@@ -342,6 +342,7 @@ func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 	if len(s.rules.repos[hp]) > 0 && !s.rules.open[hp] && len(s.rules.bound[hp]) == 0 {
 		// The host is an Intercepted host for its Repos alone: no entry and no granted secret
 		// permits it (ADR-0053).
+		s.refusals.egress.Add(1)
 		s.refuse(w, label, port, http.StatusForbidden, "not-listed",
 			label+" is reached only for a fetch of a Repo of the Workspace; it is not on the Egress list")
 		return
@@ -365,6 +366,10 @@ func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 	raw, _, _ := strings.Cut(r.RequestURI, "?")
 	if raw == RouteFetches {
 		s.serveFetches(w, r)
+		return
+	}
+	if raw == RouteRefusals {
+		s.serveRefusals(w, r)
 		return
 	}
 	if raw == RouteGuestTurns || strings.HasPrefix(raw, RouteGuestTurns+"/") {
@@ -428,6 +433,7 @@ func (s *Server) serveTunnelHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	v, exact := s.rules.Decide(n, info.port)
 	if v != tunnel {
+		s.refusals.egress.Add(1)
 		s.refuse(w, n, port, http.StatusForbidden, "not-listed", n+" is not on the Egress list on port "+port)
 		return
 	}
@@ -506,6 +512,9 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 		ModifyResponse: func(res *http.Response) error {
 			c := res.Request.Context().Value(callKey{}).(*call)
 			c.setStatus(res.StatusCode)
+			if c.guest != nil {
+				c.guest.upstreamStatus(res.StatusCode)
+			}
 			if c.cache {
 				s.cacheAnswer(res, c)
 				return nil
@@ -544,6 +553,11 @@ func (s *Server) upstreamError(w http.ResponseWriter, r *http.Request, err error
 		return
 	}
 	if dialguard.IsRefused(err) {
+		s.refusals.dialGuard.Add(1)
+		if c.guest != nil {
+			// The call did not reach the provider (ADR-0087).
+			c.guest.failed = failedOther
+		}
 		c.setStatus(http.StatusForbidden)
 		s.log.Refuse("action", "refuse", "target", c.label, "reason", "guard")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -554,6 +568,11 @@ func (s *Server) upstreamError(w http.ResponseWriter, r *http.Request, err error
 	c.mu.Lock()
 	sent, tlsErr := c.sent, c.tlsErr
 	c.mu.Unlock()
+	if c.guest != nil {
+		// No answer came: the call failed on its way to the provider, or the provider did not
+		// answer (ADR-0087).
+		c.guest.failed = failedOther
+	}
 	c.setStatus(http.StatusBadGateway)
 	var text string
 	if !sent {

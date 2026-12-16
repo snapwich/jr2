@@ -41,15 +41,18 @@ guarded        each route below, opened by one scope of a Caller   run state + c
 
   `answer` alone opens a run's `gates` and their routing, and never its `context`: a person who answers a Gate reads the
   Gate's `meta`, which the author wrote for that person. So `GET /runs/:id` gives `read` the status and `answer` the
-  `gates`; with `answer` alone the answer is the run's observation (below) and its `gates`. `GET /runs` leaves out the
-  runs of the Workflows that the Caller may not read; it refuses no run, and refuses only a Caller with no `read` scope
-  at all (ADR-0078). `answer` can name single Gates of a Workflow (ADR-0078). Then the gate POST refuses another Gate of
-  that Workflow, and `GET /gates` (its entries are ADR-0011's) and the `gates` of `GET /runs/:id` list only the Gates
-  that the Caller may answer. Neither gives the run's `context`. `GET /runs/resolve` answers ids to a Caller with any
-  scope, for the Workflows of its scopes. `GET /whoami` answers any Caller. A route that no scope names stays the
-  Instance token's: the runtime Chart routes (`PUT` and `DELETE /workflows/:wrapper/charts/:name`), a Hook's log
-  (`GET /hooks/:name`, which can hold a payload's fields and a handler's words), and the Instance-token door on
-  `/agents/:iid/*` (ADR-0013) except the conversation route, which takes only a Harness's control credential
+  `gates`; with `answer` alone the answer is the run's observation (below) and its `gates`. The run's Incidents and the
+  figures of its Sandboxes (`incidents`, `incidentsDropped`, `workspaces`) are a part of the status, so only `read`
+  opens them: a process name, a reason and a message are data of a Sandbox, a provider or the cluster
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)). `GET /runs` leaves out the runs of the Workflows that the Caller may not
+  read; it refuses no run, and refuses only a Caller with no `read` scope at all (ADR-0078). `answer` can name single
+  Gates of a Workflow (ADR-0078). Then the gate POST refuses another Gate of that Workflow, and `GET /gates` (its
+  entries are ADR-0011's) and the `gates` of `GET /runs/:id` list only the Gates that the Caller may answer. Neither
+  gives the run's `context`. `GET /runs/resolve` answers ids to a Caller with any scope, for the Workflows of its
+  scopes. `GET /whoami` answers any Caller. A route that no scope names stays the Instance token's: the runtime Chart
+  routes (`PUT` and `DELETE /workflows/:wrapper/charts/:name`), a Hook's log (`GET /hooks/:name`, which can hold a
+  payload's fields and a handler's words), and the Instance-token door on `/agents/:iid/*` (ADR-0013) except the
+  conversation route, which takes only a Harness's control credential
   ([ADR-0023](0023-the-harness-prints-the-conversation.md)). `POST /hooks/:name` is outside the bands: the Hook's own
   verifier authenticates it ([ADR-0011](0011-workflow-defined-events.md)). The band is named for what it checks, not for
   a role — "operator" in this repo is the Kubernetes operator (ADR-0001).

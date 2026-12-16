@@ -29,17 +29,23 @@ const settlement: Mutual<client.Settlement, harness.Settlement> = agree;
 const outcome: Mutual<client.SettlementOutcome, harness.SettlementOutcome> = agree;
 const error: Mutual<client.SettlementError, harness.SettlementError> = agree;
 const usage: Mutual<client.SubmissionUsage, harness.SubmissionUsage> = agree;
+const report: Mutual<client.WorkspaceReport, harness.WorkspaceReport> = agree;
+const killedProcess: Mutual<client.KilledProcess, harness.KilledProcess> = agree;
 const abortCause: Mutual<client.AbortCause, harness.AbortCause> = agree;
 const abortRequest: Mutual<client.AbortRequest, harness.AbortRequest> = agree;
 const position: Mutual<client.StreamPosition, harness.StreamPosition> = agree;
 const appended: Mutual<client.MessageAppendedEvent, harness.MessageAppendedEvent> = agree;
 const settled: Mutual<client.SubmissionSettledEvent, harness.SubmissionSettledEvent> = agree;
 // One way only for the guard kill's event: the client also reads an older Harness's, with no `id`
-// (ADR-0062), so its view is wider by that field; everything this Harness sends, it reads.
+// (ADR-0062) and no `at` (ADR-0087), so its view is wider by those fields; everything this Harness
+// sends, it reads.
 type Reads<Server, Client> = [Server] extends [Client] ? true : false;
 const stream: Reads<harness.StreamEvent, client.StreamEvent> = true;
 const memoryLimit: Reads<harness.MemoryLimitEvent, client.MemoryLimitEvent> = true;
-const memoryLimitTail: Mutual<Omit<client.MemoryLimitEvent, "id">, Omit<harness.MemoryLimitEvent, "id">> = agree;
+const memoryLimitTail: Mutual<
+  Omit<client.MemoryLimitEvent, "id" | "at">,
+  Omit<harness.MemoryLimitEvent, "id" | "at">
+> = agree;
 const notice: Mutual<client.Notice, harness.Notice> = agree;
 const steering: Mutual<client.SteeringMessage, harness.SteeringMessage> = agree;
 const steeringAuthor: Mutual<client.SteeringAuthor, harness.SteeringAuthor> = agree;
@@ -88,6 +94,8 @@ test("the client's wire shapes and the Harness's are one contract", () => {
     outcome,
     error,
     usage,
+    report,
+    killedProcess,
     abortCause,
     abortRequest,
     position,
@@ -155,6 +163,9 @@ test("the bounds of the memory-kill list are the same on the two sides (ADR-0062
   assert.equal(client.MAX_KILLS_BODY, harness.MAX_KILLS_BODY);
   assert.equal(client.MAX_KILLED_PROCESSES, harness.MAX_KILLED_PROCESSES);
   assert.deepEqual(client.KILL_CAUSES, harness.KILL_CAUSES);
+  // The top processes of a guard kill (ADR-0087).
+  assert.equal(client.MAX_TOP_PROCESSES, harness.MAX_TOP_PROCESSES);
+  assert.equal(client.MAX_PROCESS_NAME, harness.MAX_PROCESS_NAME);
 });
 
 test("the Handoff's content type and bounds are the same on the two sides (ADR-0080)", () => {

@@ -368,12 +368,18 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   Neither tier of the user's env (`harness.env` and `harness.envFrom`, `sandbox.env` and `sandbox.envFrom`) may name one
   of these Secrets (ADR-0059's R13).
 
-- **The log is a contract.** `jr2.effector` lines: `ready placement=… secrets=<names> targets=N`,
-  `action=start effect=… kind=… method=… host=…` (a push and a command log `host=-`), `action=settle effect=… outcome=…`
-  (and `status=…` for an http response), `action=stop effect=…`, `action=stop-kept effect=…` (a stop of an Effect that
-  the Effector did not hold, kept), `action=drop effect=… reason=unread`, `action=drain`,
-  `action=drain-ended waiting=N`, and `action=exit reason=…` for a start that cannot serve. Never a value, a path, a
-  query, a header or a body.
+- **The log is a contract.** The Effector writes one `jr2.effector` line per decision on its stdout, in the log form of
+  [ADR-0087](0087-jr2-tells-what-it-does.md): `action=` first, then `key=value` pairs, and no date. The form is the
+  promise, and these lines are examples whose keys can grow:
+  `action=ready placement=… replica=… secrets=<names> targets=N` (a long list of names goes on in `secrets2=` and on),
+  `action=start effect=… effect_kind=… method=… host=…` (a push and a command log `host=-`; `kind=` is the head of a
+  line in the form, so the Effect's kind is `effect_kind=`), `action=settle effect=… outcome=…` (and `status=…` for an
+  http response), `action=stop effect=…`, `action=stop-kept effect=…` (a stop of an Effect that the Effector did not
+  hold, kept), `action=drop effect=… reason=unread`, `action=drain`, `action=drain-ended waiting=N`,
+  `action=mac secret=… alg=… match=…`, and `action=exit error=…` for a start that cannot serve. Its listener for guest
+  agents (ADR-0084) writes `action=refuse listener=guest-agent reason=… msg=…` for each connection that it refuses, with
+  the words of the Harness's listener for its guest agent, and `action=replace listener=guest-agent msg=…` when a new
+  connection of a guest agent replaces the live one. Never a value, a path, a query, a header or a body.
 
 ## Considered options
 

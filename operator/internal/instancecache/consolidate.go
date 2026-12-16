@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/snapwich/jr2/operator/internal/logline"
 )
 
 // The counts past which a Repo's bare repository is consolidated (ADR-0004).
@@ -48,7 +50,7 @@ func (s *Server) consolidate(ctx context.Context, key string) {
 	}
 	for _, args := range consolidation {
 		if _, err := s.git(ctx, dir, nil, args...); err != nil {
-			s.log("consolidate %s: %s failed: %v", key, args[0], err)
+			s.log(append([]any{keyAction, "consolidate", keyRepo, key, "step", args[0]}, logline.Parts("error", err.Error())...)...)
 			return
 		}
 	}

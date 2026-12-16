@@ -17,6 +17,7 @@ import {
   createHarnessClient,
   createLiveSetPush,
   harnessAgentRunPort,
+  workspaceReportOf,
 } from "../src/harness-client.ts";
 import type { AgentAdmission, AgentRunInput } from "../src/actor.ts";
 import type { AgentDefinition } from "../src/agent.ts";
@@ -748,6 +749,37 @@ test("a guard kill on the updates stream is handed to the settle's listener with
   assert.deepEqual(kills, [{ id: "k-4", peak: "1.8Gi", limit: "1920Mi" }]);
 });
 
+test("a guard kill on the updates stream carries the kill's time when the Harness sent one that is a time (ADR-0087)", async () => {
+  const event = (at: unknown, id: string) => ({
+    type: "memory-limit",
+    conversationId: "inst-1",
+    position: { batch: 4, index: 0 },
+    id,
+    at,
+    peak: "1.8Gi",
+    limit: "1920Mi",
+  });
+  const { fetch } = scriptedFetch([
+    () =>
+      streamResponse(
+        [
+          event("2026-12-15T10:00:00.000Z", "k-1"),
+          event("not a time", "k-2"),
+          event("9".repeat(200), "k-3"),
+          settledChunk("sub-1", "completed"),
+        ],
+        "5",
+      ),
+  ]);
+  const kills: unknown[] = [];
+  await client(fetch).wait(admission, { onMemoryLimit: (kill) => kills.push(kill) });
+  assert.deepEqual(kills, [
+    { id: "k-1", at: "2026-12-15T10:00:00.000Z", peak: "1.8Gi", limit: "1920Mi" },
+    { id: "k-2", peak: "1.8Gi", limit: "1920Mi" },
+    { id: "k-3", peak: "1.8Gi", limit: "1920Mi" },
+  ]);
+});
+
 test("memoryKills: the pod's guard kills, read with no authorization header; any other answer is `undefined`, said once per Harness (ADR-0062)", async () => {
   const kill = { id: "k-1", at: "2026-10-22T10:00:00.000Z", peak: "1.9Gi", limit: "2Gi", told: [] };
   const { calls, fetch } = scriptedFetch([() => new Response(JSON.stringify({ kills: [kill] }), { status: 200 })]);
@@ -778,7 +810,10 @@ test("memoryKills: the pod's guard kills, read with no authorization header; any
       assert.equal(await once.memoryKills(), undefined, `answer ${i}`);
     }
     assert.equal(lines.length, 1, `answer ${i}: ${lines.join(" | ")}`);
-    assert.match(lines[0]!, new RegExp(`harness ${baseUrl}: cannot read its memory kills`));
+    assert.match(
+      lines[0]!,
+      new RegExp(`^jr2\\.orchestrator action=kills-read-failed url=${baseUrl} error=\\S.* msg="cannot read`),
+    );
   }
 
   // The caller's timeout is none too; a local abandon is not — it propagates, as in every verb.
@@ -877,7 +912,10 @@ test("memoryKills: a kill with no id or time is skipped; bad sizes or told entri
     ]);
   }
   assert.equal(lines.length, 1, "said once");
-  assert.match(lines[0]!, /9 of its memory kills are not the wire's shape/);
+  assert.match(
+    lines[0]!,
+    /^jr2\.orchestrator action=bad-kill url=\S+ flawed=9 msg="9 of its memory kills are not the wire's shape/,
+  );
 });
 
 test("memoryKills: a kernel kill that the guard counted keeps its count and limit; a count that is not one, or a peak beside it, is left out and said (ADR-0061, ADR-0062)", async () => {
@@ -907,7 +945,10 @@ test("memoryKills: a kernel kill that the guard counted keeps its count and limi
     { id: "k-6", at, processes: 1, told: [] },
   ]);
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /4 of its memory kills are not the wire's shape/);
+  assert.match(
+    lines[0]!,
+    /^jr2\.orchestrator action=bad-kill url=\S+ flawed=4 msg="4 of its memory kills are not the wire's shape/,
+  );
 });
 
 test("a kernel kill on the updates stream is handed to the settle's listener with its count and no peak (ADR-0061)", async () => {
@@ -961,7 +1002,10 @@ test("memoryKills and the stream: a kernel kill keeps its cause; a cause that is
     { id: "k-4", at, peak: "1.9Gi", limit: "2Gi", told: [] },
   ]);
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /2 of its memory kills are not the wire's shape/);
+  assert.match(
+    lines[0]!,
+    /^jr2\.orchestrator action=bad-kill url=\S+ flawed=2 msg="2 of its memory kills are not the wire's shape/,
+  );
 
   const event = (id: string, cause: unknown) => ({
     type: "memory-limit",
@@ -1036,7 +1080,7 @@ test("a stream kill with no id — an older Harness — keeps the key it was rai
     { id: "inst-1@6.0", legacy: true, peak: "1.8Gi", limit: "1920Mi" },
   ]);
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /sizes that are not sizes/);
+  assert.match(lines[0]!, /^jr2\.orchestrator action=bad-kill url=\S+ msg=".*sizes that are not sizes/);
 });
 
 test("memoryKills: one line for each fault — said when it starts, and again only after a read that worked (ADR-0062)", async () => {
@@ -1115,4 +1159,269 @@ test("holds: 404 on the conversation says the Harness no longer has it; anything
     }) as typeof fetch,
   });
   assert.equal(await unreachable.holds("coder", "run/root/coder"), true);
+});
+
+// ---- The figures of a Workspace, and the facts of an Incident, on a Settlement (ADR-0087) -------
+
+const goodReport = {
+  at: "2026-12-14T10:00:00.000Z",
+  memory: { peakBytes: 1_900_000_000, containerLimitBytes: 2_147_483_648 },
+  refusals: { boot: "b-1", egress: 3, dns: 1, dialGuard: 0 },
+};
+
+test("a completed Settlement resolves with its report; a failed one carries its report, provider and boot (ADR-0087)", async () => {
+  const completed = scriptedFetch([
+    () => streamResponse([{ ...settledChunk("sub-1", "completed"), report: goodReport }], "1"),
+  ]);
+  assert.deepEqual(await client(completed.fetch).wait(admission), {
+    submissionId: "sub-1",
+    outcome: "completed",
+    report: goodReport,
+  });
+  // A Settlement with no report (the Instance Harness, an older Harness) has none.
+  const bare = scriptedFetch([() => streamResponse([settledChunk("sub-1", "completed")], "1")]);
+  assert.deepEqual(await client(bare.fetch).wait(admission), { submissionId: "sub-1", outcome: "completed" });
+
+  const failed = scriptedFetch([
+    () =>
+      streamResponse(
+        [
+          {
+            ...settledChunk("sub-1", "failed", { type: "submission_failed", message: "429" }),
+            error: { type: "submission_failed", message: "429", provider: { limit: true } },
+            report: { at: goodReport.at },
+          },
+        ],
+        "1",
+      ),
+  ]);
+  await assert.rejects(client(failed.fetch).wait(admission), (err: unknown) => {
+    assert.ok(err instanceof SettlementFault);
+    assert.deepEqual(err.settlement, {
+      submissionId: "sub-1",
+      outcome: "failed",
+      error: { type: "submission_failed", message: "429", provider: { limit: true } },
+      report: { at: goodReport.at },
+    });
+    return true;
+  });
+  const restarted = scriptedFetch([
+    () =>
+      streamResponse(
+        [settledChunk("sub-1", "failed", { type: "harness_restarted", message: "x", boot: "0123abcd" } as never)],
+        "1",
+      ),
+  ]);
+  await assert.rejects(client(restarted.fetch).wait(admission), (err: unknown) => {
+    assert.ok(err instanceof SettlementFault);
+    assert.deepEqual(err.settlement?.error, { type: "harness_restarted", message: "x", boot: "0123abcd" });
+    return true;
+  });
+  // The port's settle resolves with the Settlement too: the actor gives its report to the run's
+  // record (ADR-0087).
+  const port = harnessAgentRunPort(client(completed.fetch));
+  assert.equal((await port.settle(admission))?.report?.at, "2026-12-14T10:00:00.000Z");
+});
+
+test("a report, a provider or a boot out of the wire's shape is left out, the Settlement kept, and said once (ADR-0087)", async () => {
+  const lines: string[] = [];
+  const read = (chunk: unknown) =>
+    createHarnessClient({
+      baseUrl: "http://settled.test",
+      fetch: scriptedFetch([() => streamResponse([chunk], "1")]).fetch,
+      log: (line) => lines.push(line),
+    }).wait(admission);
+  const failedWith = (error: unknown, extra: Record<string, unknown> = {}) => ({
+    ...settledChunk("sub-1", "failed"),
+    error,
+    ...extra,
+  });
+  const fault = async (chunk: unknown) => {
+    try {
+      await read(chunk);
+    } catch (err) {
+      assert.ok(err instanceof SettlementFault);
+      return err.settlement;
+    }
+    assert.fail("the Settlement did not reject");
+  };
+
+  // The report is data of the Sandbox's Harness: a wrong one is no figure. The Settlement stays.
+  assert.deepEqual(await read({ ...settledChunk("sub-1", "completed"), report: { ...goodReport, at: "soon" } }), {
+    submissionId: "sub-1",
+    outcome: "completed",
+  });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /^jr2\.orchestrator action=bad-settlement url=http:\/\/settled.test fields=report msg=/);
+  // Said once until a Settlement comes through whole.
+  await read({ ...settledChunk("sub-1", "completed"), report: "x" });
+  assert.equal(lines.length, 1);
+  await read({ ...settledChunk("sub-1", "completed"), report: goodReport });
+  assert.deepEqual(
+    await fault(
+      failedWith(
+        { type: "submission_failed", message: "m", provider: { limit: "yes" }, boot: "not a boot!" },
+        { report: { at: goodReport.at, memory: { peakBytes: -1 } } },
+      ),
+    ),
+    { submissionId: "sub-1", outcome: "failed", error: { type: "submission_failed", message: "m" } },
+  );
+  assert.equal(lines.length, 2);
+  assert.match(
+    lines[1]!,
+    /^jr2\.orchestrator action=bad-settlement url=\S+ fields=error\.provider,error\.boot,report msg=/,
+  );
+  // A provider that is not an object, and a boot past its bound.
+  assert.deepEqual(await fault(failedWith({ type: "submission_failed", provider: true, boot: "b".repeat(65) })), {
+    submissionId: "sub-1",
+    outcome: "failed",
+    error: { type: "submission_failed" },
+  });
+  // `limit: false` is a value, not an absence.
+  assert.deepEqual(await fault(failedWith({ type: "submission_failed", provider: { limit: false, x: 1 } })), {
+    submissionId: "sub-1",
+    outcome: "failed",
+    error: { type: "submission_failed", provider: { limit: false } },
+  });
+});
+
+test("workspaceReportOf: a report is used whole or not at all; a field the wire does not name is left out (ADR-0087)", () => {
+  const { at } = goodReport;
+  assert.deepEqual(workspaceReportOf(goodReport), goodReport);
+  assert.deepEqual(workspaceReportOf({ at }), { at });
+  assert.deepEqual(workspaceReportOf({ at, memory: { peakBytes: 0 } }), { at, memory: { peakBytes: 0 } });
+  assert.deepEqual(
+    workspaceReportOf({ ...goodReport, later: 1, memory: { ...goodReport.memory, size: 2 } }),
+    goodReport,
+  );
+  for (const bad of [
+    undefined,
+    null,
+    [],
+    "report",
+    {},
+    { at: "not a time" },
+    { at: at + " ".repeat(64) },
+    { at, memory: null },
+    { at, memory: {} },
+    { at, memory: { peakBytes: 1.5 } },
+    { at, memory: { peakBytes: Number.MAX_SAFE_INTEGER + 1 } },
+    { at, memory: { peakBytes: "1Gi" } },
+    { at, memory: { peakBytes: 1, containerLimitBytes: 0 } },
+    { at, memory: { peakBytes: 1, containerLimitBytes: -5 } },
+    { at, refusals: [] },
+    { at, refusals: { ...goodReport.refusals, boot: "" } },
+    { at, refusals: { ...goodReport.refusals, boot: "a b" } },
+    { at, refusals: { ...goodReport.refusals, boot: "b".repeat(65) } },
+    { at, refusals: { ...goodReport.refusals, egress: -1 } },
+    { at, refusals: { ...goodReport.refusals, dns: undefined } },
+    { at, refusals: { ...goodReport.refusals, dialGuard: "0" } },
+  ]) {
+    assert.equal(workspaceReportOf(bad), undefined, JSON.stringify(bad));
+  }
+});
+
+const top = [
+  { name: "node", bytes: 1_200_000_000 },
+  { name: "esbuild", bytes: 300_000_000 },
+];
+
+test("a guard kill on a stream carries its top processes; a wrong top, or one beside a count, is left out and said (ADR-0087)", async () => {
+  const event = (fields: Record<string, unknown>, index: number) => ({
+    type: "memory-limit",
+    conversationId: "inst-1",
+    position: { batch: index, index: 0 },
+    limit: "2Gi",
+    ...fields,
+  });
+  const lines: string[] = [];
+  const kills: unknown[] = [];
+  const read = (events: unknown[], baseUrl: string) =>
+    createHarnessClient({
+      baseUrl,
+      fetch: scriptedFetch([() => streamResponse([...events, settledChunk("sub-1", "completed")], "9")]).fetch,
+      log: (line) => lines.push(line),
+    }).wait(admission, { onMemoryLimit: (kill) => kills.push(kill) });
+
+  await read([event({ id: "k-1", peak: "1.9Gi", top }, 1)], "http://top.test");
+  assert.deepEqual(kills, [{ id: "k-1", peak: "1.9Gi", limit: "2Gi", top }]);
+  assert.equal(lines.length, 0, "a whole kill is no fault");
+
+  kills.length = 0;
+  await read(
+    [
+      // A list longer than the wire's bound, a name past its bound, a size that is not whole, a
+      // process that is not one: each is left out whole, and the kill kept.
+      event({ id: "k-2", peak: "1.9Gi", top: Array.from({ length: 6 }, (_, i) => ({ name: `p${i}`, bytes: i })) }, 2),
+      event({ id: "k-3", peak: "1.9Gi", top: [{ name: "x".repeat(65), bytes: 1 }] }, 3),
+      event({ id: "k-4", peak: "1.9Gi", top: [{ name: "node", bytes: 1.5 }] }, 4),
+      event({ id: "k-5", peak: "1.9Gi", top: [...top, "node"] }, 5),
+      // A kernel kill names no processes.
+      event({ id: "k-6", processes: 2, top }, 6),
+    ],
+    "http://badtop.test",
+  );
+  assert.deepEqual(kills, [
+    { id: "k-2", peak: "1.9Gi", limit: "2Gi" },
+    { id: "k-3", peak: "1.9Gi", limit: "2Gi" },
+    { id: "k-4", peak: "1.9Gi", limit: "2Gi" },
+    { id: "k-5", peak: "1.9Gi", limit: "2Gi" },
+    { id: "k-6", limit: "2Gi", processes: 2 },
+  ]);
+  assert.equal(lines.length, 1, "said once");
+  assert.match(
+    lines[0]!,
+    /^jr2\.orchestrator action=bad-kill url=\S+ msg=".*or a top that is not a list of processes \\u2014 kept without them/,
+  );
+});
+
+test("memoryKills: a guard kill keeps its top processes; a wrong top, or one beside a count, is left out, the kill kept (ADR-0087)", async () => {
+  const at = "2026-12-14T10:00:00.000Z";
+  const guard = { id: "k-1", at, peak: "1.9Gi", limit: "2Gi", top, told: [] };
+  const sent = [
+    guard,
+    { ...guard, id: "k-2", top: [{ name: "node" }] },
+    { ...guard, id: "k-3", top: "node" },
+    { id: "k-4", at, limit: "2Gi", processes: 1, top, told: [] },
+  ];
+  const lines: string[] = [];
+  const read = createHarnessClient({
+    baseUrl: "http://listtop.test",
+    fetch: scriptedFetch([() => new Response(JSON.stringify({ kills: sent }), { status: 200 })]).fetch,
+    log: (line) => lines.push(line),
+  });
+  assert.deepEqual(await read.memoryKills(), [
+    guard,
+    { id: "k-2", at, peak: "1.9Gi", limit: "2Gi", told: [] },
+    { id: "k-3", at, peak: "1.9Gi", limit: "2Gi", told: [] },
+    { id: "k-4", at, limit: "2Gi", processes: 1, told: [] },
+  ]);
+  assert.equal(lines.length, 1);
+  assert.match(
+    lines[0]!,
+    /^jr2\.orchestrator action=bad-kill url=\S+ flawed=3 msg="3 of its memory kills are not the wire's shape/,
+  );
+});
+
+test("report: GET /report gives the checked report, and undefined for a 403, a 404, a wrong shape, an answer too large or a transport failure (ADR-0087)", async () => {
+  const report = { at: "2026-12-14T10:00:00.000Z", refusals: { boot: "b-1", egress: 3, dns: 1, dialGuard: 0 } };
+  const answer = (status: number, body: unknown) => () => Response.json(body, { status });
+  const ok = scriptedFetch([answer(200, { ...report, later: "a field the wire does not name" })]);
+  assert.deepEqual(await client(ok.fetch).report(), report);
+  assert.equal(ok.calls[0]!.url.pathname, "/report");
+  assert.equal(ok.calls.length, 1, "sent once");
+  for (const [what, fetchImpl] of [
+    ["403", answer(403, { error: "the Instance Harness keeps no report" })],
+    ["404", answer(404, { error: "not found" })],
+    ["a wrong shape", answer(200, { at: "not a time" })],
+    ["too large", () => new Response(JSON.stringify({ ...report, pad: "x".repeat(20_000) }), { status: 200 })],
+    [
+      "a transport failure",
+      () => {
+        throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+      },
+    ],
+  ] as const) {
+    assert.equal(await client(scriptedFetch([fetchImpl]).fetch).report(), undefined, what);
+  }
 });

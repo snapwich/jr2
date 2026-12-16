@@ -15,6 +15,7 @@
 //   <conversation dir>/record/keep.json       { sent, slot }: the last seq the Orchestrator took,
 //                                              and the slot the batches state (ADR-0076)
 
+import { logLine } from "./log-line.ts";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -253,7 +254,11 @@ export class ConversationKeeper {
       // the pod log still has it.
       this.refusedSaid = true;
       this.log(
-        `harness: the Orchestrator refused the kept conversation of ${this.instanceId}; its entries stay in the pod log only (ADR-0023)`,
+        logLine("harness", [
+          ["action", "keep-refused"],
+          ["instance_id", this.instanceId],
+          ["msg", "the Orchestrator refused the kept conversation: its entries stay in the pod log only (ADR-0023)"],
+        ]),
       );
     }
     this.failures = 0;

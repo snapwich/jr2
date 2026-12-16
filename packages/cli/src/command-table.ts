@@ -415,13 +415,14 @@ const TABLE = [
       "print a run's current status (read-through), or, when given none, the Instance: its held Assemblies, the Isolation case, the operator, the Instance Custodian and each Repo of its cache",
     lines: [
       "a failed run prints its reason beside the result: failed: <reason>",
+      "a run prints on stderr one incident: line for each Incident on its record, an incidents dropped: line when the bound dropped some, and one workspace line for the figures of each Sandbox",
       "bare status reads the cluster with your kube credentials, and the cache's Repos by kubectl exec of instance-cache status: kube RBAC is the gate",
     ],
     output: [
       { kind: "result", form: "status <runId>" },
       { kind: "report", form: "bare status" },
     ],
-    adrs: ["0009", "0051", "0073", "0085"],
+    adrs: ["0009", "0051", "0073", "0085", "0087"],
   },
   {
     verb: "watch",
