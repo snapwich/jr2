@@ -471,6 +471,13 @@ export const METRICS = [
     reader: "Overview: jr2 itself: Dial retries",
   },
   {
+    name: "jr2_dropped_spans",
+    type: "counter",
+    help: "Spans that the Orchestrator made and did not send: the buffer was full, the trace endpoint refused or rejected them, a publish removed the endpoint, the close could not send them, or a time of the span was not a number that can be sent.",
+    labels: [],
+    reader: "Overview: jr2 itself: Dropped spans",
+  },
+  {
     name: "jr2_http_responses",
     type: "counter",
     help: "Answers of the HTTP API (port 4000), by the class of their status.",
@@ -533,8 +540,29 @@ export const MAX_SERIES = 1000;
 /** The labels of one count, by name. A label that the metric does not have is ignored. */
 export type Labels = Partial<Record<LabelName, string>>;
 
-/** What a histogram keeps for an exemplar. It is kept and not written. */
-export type Exemplar = { runId?: string; traceId?: string };
+/** The exemplar of one observation: the run's id, and its trace id while the Orchestrator sends
+ * the run's spans. `at`: the time of the observation, in milliseconds since the epoch (default: the
+ * time of the observe). */
+export type Exemplar = { runId: string; traceId?: string; at?: number };
+
+/** The most code points of an exemplar's label names and values together (OpenMetrics). A longer
+ * exemplar is not kept. */
+export const MAX_EXEMPLAR_CHARS = 128;
+
+/** An exemplar as a bucket keeps it: its labels in the order of the text, the observed value and
+ * the time in milliseconds since the epoch. */
+export type KeptExemplar = { labels: ReadonlyArray<readonly [string, string]>; value: number; at: number };
+
+/** The labels of `exemplar` (`trace_id`, then `run_id`), or undefined when their names and values
+ * are more than {@link MAX_EXEMPLAR_CHARS} code points. */
+export function exemplarLabels(exemplar: Exemplar): Array<[string, string]> | undefined {
+  const labels: Array<[string, string]> = [];
+  if (exemplar.traceId) labels.push(["trace_id", exemplar.traceId]);
+  labels.push(["run_id", exemplar.runId]);
+  let chars = 0;
+  for (const [name, value] of labels) chars += Array.from(name).length + Array.from(value).length;
+  return chars > MAX_EXEMPLAR_CHARS ? undefined : labels;
+}
 
 /** One value that a level function gives at a scrape: of a gauge, or of a counter that a module of
  * the process keeps itself. Samples of the same series add up. */
@@ -547,7 +575,9 @@ export type LevelSource = () => Iterable<LevelSample>;
 export type Metrics = {
   /** The counter `name`. */
   counter(name: CounterName): { add(labels?: Labels, n?: number): void };
-  /** The histogram `name`. A value that is not finite, or is below 0, is not observed. */
+  /** The histogram `name`. A value that is not finite, or is below 0, is not observed. Each bucket
+   * keeps the exemplar of its last observation that had one, and the text writes it on the
+   * bucket's line. */
   histogram(name: HistogramName): { observe(labels: Labels, value: number, exemplar?: Exemplar): void };
   /** Add a function that gives levels at each scrape. */
   levels(source: LevelSource): void;
@@ -568,7 +598,7 @@ type HistogramSeries = {
   /** The count of observations in each bucket (not cumulative); the last is above every bound. */
   counts: number[];
   sum: number;
-  exemplars: Array<Exemplar | undefined>;
+  exemplars: Array<KeptExemplar | undefined>;
 };
 
 /** The value of each label of `def`, by the label rule. */
@@ -582,9 +612,10 @@ export function labelValues(def: MetricDef, labels: Labels | undefined): string[
 }
 
 /** Make the metrics of one Instance. `version`: the Kit version. `log` prints a line (default:
- * stderr). */
-export function createMetrics(opts: { version: string; log?: (line: string) => void }): Metrics {
+ * stderr). `now`: the time in milliseconds, for an exemplar with no `at` (default: `Date.now`). */
+export function createMetrics(opts: { version: string; log?: (line: string) => void; now?: () => number }): Metrics {
   const log = opts.log ?? ((line: string) => console.error(line));
+  const now = opts.now ?? Date.now;
   const counters = new Map<string, Map<string, CounterSeries>>();
   const histograms = new Map<string, Map<string, HistogramSeries>>();
   const sources: LevelSource[] = [];
@@ -662,7 +693,15 @@ export function createMetrics(opts: { version: string; log?: (line: string) => v
           if (at < 0) at = bounds.length;
           found.counts[at] = (found.counts[at] ?? 0) + 1;
           found.sum += value;
-          if (exemplar) found.exemplars[at] = exemplar;
+          const kept = exemplar ? exemplarLabels(exemplar) : undefined;
+          if (kept) {
+            const time = exemplar?.at;
+            found.exemplars[at] = {
+              labels: kept,
+              value,
+              at: time !== undefined && Number.isFinite(time) ? time : now(),
+            };
+          }
         },
       };
     },
@@ -752,7 +791,13 @@ export const OPENMETRICS_CONTENT_TYPE = "application/openmetrics-text; version=1
 export type WriterSeries = {
   counter(name: string): Array<{ values: string[]; value: number }>;
   gauge(name: string): Array<{ values: string[]; value: number }>;
-  histogram(name: string): Array<{ values: string[]; counts: number[]; sum: number }>;
+  /** `exemplars`: the exemplar of each bucket, in the order of `counts`. */
+  histogram(name: string): Array<{
+    values: string[];
+    counts: number[];
+    sum: number;
+    exemplars?: ReadonlyArray<KeptExemplar | undefined>;
+  }>;
   info(name: string): Array<{ values: string[]; value: number }>;
 };
 
@@ -760,7 +805,9 @@ export type WriterSeries = {
  * The OpenMetrics 1.0 text of `defs`, in their order: for each family its `# TYPE`, `# UNIT` (when
  * it has one) and `# HELP`, then its samples in the order of their label values, then `# EOF`. A
  * counter's sample is `<name>_total`; an info's is `<name>_info`; a histogram writes `_bucket` for
- * each bound and `+Inf`, then `_count` and `_sum`. No `_created` sample is written.
+ * each bound and `+Inf`, then `_count` and `_sum`. A `_bucket` line ends with the exemplar of its
+ * bucket when it has one: ` # {trace_id="…",run_id="…"} <value> <seconds since the epoch, 3
+ * decimals>`. No `_created` sample is written.
  */
 export function writeOpenMetrics(defs: readonly MetricDef[], series: WriterSeries): string {
   const lines: string[] = [];
@@ -776,12 +823,20 @@ export function writeOpenMetrics(defs: readonly MetricDef[], series: WriterSerie
       const bounds = def.buckets ?? [];
       for (const s of sorted(series.histogram(def.name))) {
         let cumulative = 0;
+        const exemplar = (i: number): string => {
+          const e = s.exemplars?.[i];
+          if (!e) return "";
+          const labels = e.labels.map(([name, value]) => `${name}="${escapeText(value)}"`).join(",");
+          return ` # {${labels}} ${canonicalNumber(e.value)} ${(e.at / 1000).toFixed(3)}`;
+        };
         bounds.forEach((bound, i) => {
           cumulative += s.counts[i] ?? 0;
-          lines.push(`${def.name}_bucket${pairs(s.values, [`le="${canonicalNumber(bound)}"`])} ${cumulative}`);
+          lines.push(
+            `${def.name}_bucket${pairs(s.values, [`le="${canonicalNumber(bound)}"`])} ${cumulative}${exemplar(i)}`,
+          );
         });
         cumulative += s.counts[bounds.length] ?? 0;
-        lines.push(`${def.name}_bucket${pairs(s.values, ['le="+Inf"'])} ${cumulative}`);
+        lines.push(`${def.name}_bucket${pairs(s.values, ['le="+Inf"'])} ${cumulative}${exemplar(bounds.length)}`);
         lines.push(`${def.name}_count${pairs(s.values)} ${cumulative}`);
         lines.push(`${def.name}_sum${pairs(s.values)} ${canonicalNumber(s.sum)}`);
       }

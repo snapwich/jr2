@@ -461,6 +461,8 @@ Feature: a workspace() run drives a real Sandbox on kind
     `/work`; the editor, a second Agent, joins both into report.txt; and a file-body `http` sends
     report.txt from the Workspace's Effector, its path relative to `/work`. Only one folder that every
     step shares makes the upload hold both lines.
+    The editor's `bash` call, which the real Harness keeps, is the span `tool bash` under the span of
+    the editor's Turn, in the trace that the scenario's collector gets (ADR-0087).
 
     Scenario: a command, two Agents and a file-body http share /work, and no Repo is attached
       Given the kind instance is serving
@@ -474,6 +476,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Agent in the Sandbox calls "edited" with summary "joined the notes"
       Then the upload holds the command's line and the writer's, and the command ran in the shared folder
       And the run's Sandbox is destroyed
+      And the collector gets the span "tool bash" under the span "turn editor" of the run
 
   Rule: a nested Workspace has a Sandbox of its own, and loses it when a Machine of the run stops it
     ADR-0012. The `nested` and `pooled` workflows invoke a child `workspace()` from a state of a parent

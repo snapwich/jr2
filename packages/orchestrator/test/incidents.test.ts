@@ -23,6 +23,10 @@ import {
   type WorkspaceEntry,
 } from "../src/incidents.ts";
 import type { WorkspaceReport } from "../src/wire.ts";
+import { traceIdOf } from "../src/trace.ts";
+
+/** The id of the trace of the run `run-1`, as its `jr2.incident` line names it. */
+const TRACE = traceIdOf("run-1");
 
 const at = "2026-12-14T10:00:00.000Z";
 const run = { runId: "run-1", workflow: "ticket" };
@@ -232,37 +236,40 @@ test("the line of each kind", () => {
           { name: "my proc", bytes: 1024 },
         ],
       },
-      `jr2.incident kind=memory-kill run=run-1 workflow=ticket at=${at} workspace=main agent=coder peak=1.9Gi limit=2Gi top1=node:1288490188 top2="my proc:1024"`,
+      `jr2.incident kind=memory-kill run=run-1 trace=${TRACE} workflow=ticket at=${at} workspace=main agent=coder peak=1.9Gi limit=2Gi top1=node:1288490188 top2="my proc:1024"`,
     ],
     [
       { kind: "kernel-kill", at, workspace: "main", processes: 3, cause: "sandbox" },
-      `jr2.incident kind=kernel-kill run=run-1 workflow=ticket at=${at} workspace=main processes=3 cause=sandbox`,
+      `jr2.incident kind=kernel-kill run=run-1 trace=${TRACE} workflow=ticket at=${at} workspace=main processes=3 cause=sandbox`,
     ],
     [
       { kind: "kernel-kill", at, workspace: "main", reason: "Error", exitCode: 137 },
-      `jr2.incident kind=kernel-kill run=run-1 workflow=ticket at=${at} workspace=main reason=Error exit=137`,
+      `jr2.incident kind=kernel-kill run=run-1 trace=${TRACE} workflow=ticket at=${at} workspace=main reason=Error exit=137`,
     ],
     [
       { kind: "sandbox-lost", at, workspace: "main", reason: "gone-at-restore", message: "pod not found" },
-      `jr2.incident kind=sandbox-lost run=run-1 workflow=ticket at=${at} workspace=main reason=gone-at-restore msg="pod not found"`,
+      `jr2.incident kind=sandbox-lost run=run-1 trace=${TRACE} workflow=ticket at=${at} workspace=main reason=gone-at-restore msg="pod not found"`,
     ],
     [
       { kind: "harness-restart", at, workspace: "main", reason: "OOMKilled", exitCode: 137 },
-      `jr2.incident kind=harness-restart run=run-1 workflow=ticket at=${at} workspace=main reason=OOMKilled exit=137`,
+      `jr2.incident kind=harness-restart run=run-1 trace=${TRACE} workflow=ticket at=${at} workspace=main reason=OOMKilled exit=137`,
     ],
     [
       { kind: "harness-restart", at, agent: "planner", harness: "instance" },
-      `jr2.incident kind=harness-restart run=run-1 workflow=ticket at=${at} agent=planner harness=instance`,
+      `jr2.incident kind=harness-restart run=run-1 trace=${TRACE} workflow=ticket at=${at} agent=planner harness=instance`,
     ],
     [
       { kind: "runaway", at, agent: "coder", reroll: true, message: "no pick" },
-      `jr2.incident kind=runaway run=run-1 workflow=ticket at=${at} agent=coder reroll=1 msg="no pick"`,
+      `jr2.incident kind=runaway run=run-1 trace=${TRACE} workflow=ticket at=${at} agent=coder reroll=1 msg="no pick"`,
     ],
     [
       { kind: "provider-error", at, agent: "coder", limit: false },
-      `jr2.incident kind=provider-error run=run-1 workflow=ticket at=${at} agent=coder limit=0`,
+      `jr2.incident kind=provider-error run=run-1 trace=${TRACE} workflow=ticket at=${at} agent=coder limit=0`,
     ],
-    [{ kind: "orchestrator-restart", at }, `jr2.incident kind=orchestrator-restart run=run-1 workflow=ticket at=${at}`],
+    [
+      { kind: "orchestrator-restart", at },
+      `jr2.incident kind=orchestrator-restart run=run-1 trace=${TRACE} workflow=ticket at=${at}`,
+    ],
   ];
   assert.deepEqual(new Set(lines.map(([i]) => i.kind)), new Set(INCIDENT_KINDS), "each kind has a line");
   for (const [incident, line] of lines) assert.equal(incidentLine(incident, run), line);
@@ -277,7 +284,10 @@ test("a name from a Sandbox cannot add a pair or a line, and a long message is c
     },
     run,
   );
-  assert.equal(line, `jr2.incident kind=memory-kill run=run-1 workflow=ticket at=${at} top1="x\\" kind=fake\\nnext:1"`);
+  assert.equal(
+    line,
+    `jr2.incident kind=memory-kill run=run-1 trace=${TRACE} workflow=ticket at=${at} top1="x\\" kind=fake\\nnext:1"`,
+  );
   const cut = incidentLine({ kind: "provider-error", at, limit: true, message: "m".repeat(400) }, run);
   assert.match(cut, / limit=1 cut=msg msg=m{300}$/);
 });
@@ -285,5 +295,7 @@ test("a name from a Sandbox cannot add a pair or a line, and a long message is c
 test("printIncident writes the line once", () => {
   const printed: string[] = [];
   printIncident({ kind: "orchestrator-restart", at }, run, (l) => printed.push(l));
-  assert.deepEqual(printed, [`jr2.incident kind=orchestrator-restart run=run-1 workflow=ticket at=${at}`]);
+  assert.deepEqual(printed, [
+    `jr2.incident kind=orchestrator-restart run=run-1 trace=${TRACE} workflow=ticket at=${at}`,
+  ]);
 });

@@ -50,3 +50,29 @@ test("names each label value that holds an id", () => {
   assert.deepEqual(valuesNaming(scrape, ["r-123"]), ['jr2_x_total{agent="r-123/root/coder"}']);
   assert.deepEqual(valuesNaming(scrape, ["r-999", ""]), []);
 });
+
+test("reads the exemplar of a bucket line apart from the sample's labels", () => {
+  const trace = "0b6e0c8e4f0b4c4e9a7a6a1f2d3c4b5a";
+  const run = "0b6e0c8e-4f0b-4c4e-9a7a-6a1f2d3c4b5a";
+  const scrape = readScrape(
+    [
+      `jr2_turn_duration_seconds_bucket{workflow="w",agent="coder",le="5.0"} 3 # {trace_id="${trace}",run_id="${run}"} 2.5 1765792800.123`,
+      'jr2_turn_duration_seconds_bucket{workflow="w",agent="coder",le="+Inf"} 4 # {run_id="r-1"} 12.0',
+      'jr2_turn_duration_seconds_count{workflow="w",agent="coder"} 4',
+      "# EOF",
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(scrape.samples[0], {
+    name: "jr2_turn_duration_seconds_bucket",
+    labels: { workflow: "w", agent: "coder", le: "5.0" },
+    value: 3,
+    exemplar: { labels: { trace_id: trace, run_id: run }, value: 2.5, time: 1765792800.123 },
+  });
+  assert.deepEqual(scrape.samples[1]!.exemplar, { labels: { run_id: "r-1" }, value: 12 });
+  assert.equal(scrape.samples[2]!.exemplar, undefined);
+  // The exemplar's run id is not a label value of the sample.
+  assert.deepEqual(valuesNaming(scrape, [run, "r-1"]), []);
+  assert.throws(() => readScrape('jr2_x_bucket{le="1.0"} 1 # run_id="r" 1\n# EOF\n'), /not an exemplar/);
+  assert.throws(() => readScrape('jr2_x_bucket{le="1.0"} 1 # {run_id="r"}\n# EOF\n'), /not an exemplar/);
+});

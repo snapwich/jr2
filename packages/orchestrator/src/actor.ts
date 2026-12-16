@@ -56,6 +56,7 @@ import type { AnyFramePath } from "./worktree.ts";
 import { ambientHandlesFor, type AmbientHandles } from "./ambient.ts";
 import type { HarnessRestarts, MemoryKill } from "./workspace.ts";
 import { INSTANCE_HARNESS_SERVICE } from "./names.ts";
+import { CLAUDE_CODE_TOOL_NAMES } from "./trace.ts";
 import { SENDER_KEY } from "@jr2/agent-protocol";
 import { agentAddress, agentSlot, continuedIid, allowedPicks, resolveAccepts, runBindingOf } from "./registration.ts";
 import type { RunBinding } from "./registration.ts";
@@ -71,7 +72,8 @@ import {
 import type { AbortCause, KillCause, KilledProcess, Settlement } from "./wire.ts";
 import { containerEndIncident, incidentKey, killIncident, restartIncidents, type Incident } from "./incidents.ts";
 import type { CHART_WORD, OTHER_WORD, TURN_END_CAUSES } from "./metrics.ts";
-import type { RunTapEvent, TurnLabels } from "./tap.ts";
+import type { RunTapEvent, TurnKeys, TurnLabels, TurnNames, TurnUsage } from "./tap.ts";
+import { checkUsage } from "./usage.ts";
 
 /**
  * One admitted Submission — the durable re-attach handle (ADR-0016). The wire fields are
@@ -465,6 +467,30 @@ const RESTART_READ_MS = 2_000;
 /** How long the read of a swept Submission's Settlement may take (ADR-0087). A guest harness's
  * Settlement waits at most 20 s for its Usage; jr2's engine settles a sweep in at most 2 s. */
 export const SWEPT_READ_MS = 25_000;
+
+/**
+ * The names of the Working tools that a Turn of `definition` can call, as its engine prints them
+ * in a kept entry (ADR-0087, the names of a tool call's span). jr2's engine gives the tools of the
+ * definition's `workspace` word (the Harness's `workingToolsFor`). A guest harness gives the fixed
+ * list of its own tools ({@link CLAUDE_CODE_TOOL_NAMES}).
+ */
+export function workingToolNames(definition: Pick<AgentDefinition, "workspace" | "guestHarness">): string[] {
+  if (definition.guestHarness !== undefined) return [...CLAUDE_CODE_TOOL_NAMES];
+  const workspace = definition.workspace ?? "write";
+  if (workspace === "none") return [];
+  if (workspace === "read") return ["read", "bash", "grep", "find"];
+  return ["read", "write", "edit", "bash", "grep", "find"];
+}
+
+/** The Usage of one Submission as a Turn's span reads it (ADR-0087): its Settlement's four token
+ * counts and cost, or `unknown` when it has no Usage in its shape. */
+function turnUsageOf(settlement: Settlement | "unknown"): TurnUsage {
+  if (settlement === "unknown") return "unknown";
+  const check = checkUsage(settlement.usage);
+  if (!check.ok || check.usage === undefined) return "unknown";
+  const { input, output, cacheRead, cacheWrite, cost } = check.usage;
+  return { input, output, cacheRead, cacheWrite, cost };
+}
 
 /**
  * The reads of swept Submissions' Settlements that go on after their Agent actor stopped
@@ -1031,6 +1057,16 @@ export function agentActorWith(
           ? input.agentName
           : ("other" satisfies typeof OTHER_WORD),
     };
+    // The keys of this Turn on each of its tap events (ADR-0087): the Turn ID, when the invocation
+    // has one, and the invocation's Instance ID, the key of its ledger entry.
+    const turnKeys: TurnKeys = { ...(input.turnId === undefined ? {} : { turnId: input.turnId }), key: instanceId };
+    // What this Turn can call, by the names that its engine prints (ADR-0087): its Working tools,
+    // its Menu's events and its MCP servers.
+    const turnNames: TurnNames = {
+      working: workingToolNames(definition),
+      menu: [...menu.keys()],
+      mcp: (definition.mcp ?? []).map((m) => m.server),
+    };
     // Tell the run's tap of a fact of this Turn. A count never throws to the Turn.
     const tell = (event: RunTapEvent): void => {
       try {
@@ -1170,12 +1206,20 @@ export function agentActorWith(
     // A continued Turn that stops before its first admission finds its predecessor's entry under
     // the same key, and that predecessor read it already.
     const own = new Set<string>(input.attach !== undefined ? [input.attach.submissionId] : []);
+    // Tell the tap that the Turn took a Notice of this kind (ADR-0087).
+    const tellNotice = (notice: Notice["kind"]): void =>
+      tell({ type: "turn-notice", at: Date.now(), notice, ...turnKeys, labels: turnLabels });
+    // Tell the tap that the read of one Submission's Usage ended (ADR-0087): counted, not known, or
+    // with nothing to count.
+    const tellUsage = (submissionId: string, usage: TurnUsage): void =>
+      tell({ type: "turn-usage", at: Date.now(), submissionId, usage, ...turnKeys, labels: turnLabels });
     // Count the Usage of one Submission on the run's record: its Settlement's, or not known. The
     // row is the Agent's slot name and the Turn's model. True when this call counted it.
     const count = (admission: AgentAdmission, settlement: Settlement | "unknown"): boolean => {
       if (binding.used === undefined || counted.has(admission.submissionId)) return false;
       counted.add(admission.submissionId);
-      binding.used(
+      // False: the record counted it as not known at the open of its read, and this count adds nothing.
+      const took = binding.used(
         instanceId,
         {
           ...admission,
@@ -1185,6 +1229,7 @@ export function agentActorWith(
         settlement,
         turnLabels,
       );
+      tellUsage(admission.submissionId, took === false ? "unknown" : turnUsageOf(settlement));
       return true;
     };
     // What a Settlement tells the record: the Usage of its Submission; its `report`, folded into its
@@ -1485,6 +1530,8 @@ export function agentActorWith(
     const boundaryHeard = (iid: string, ids: readonly string[]): number => {
       const held = boundary.get(iid);
       if (held === undefined) return 0;
+      // What each id that the read named said: the first notice that it stands for.
+      const said = ids.flatMap((id) => held.get(id)?.[0]?.raised.notice ?? []);
       const heard = ids.flatMap((id) => held.get(id) ?? []);
       for (const id of ids) held.delete(id);
       if (held.size === 0) boundary.delete(iid);
@@ -1493,6 +1540,8 @@ export function agentActorWith(
         heard.map((h) => h.id),
         iid,
       );
+      // The Turn took these Notices at its step boundary (ADR-0087): their kinds alone.
+      for (const notice of said) if (notice.kind !== "steering") tellNotice(notice.kind);
       const bucket = carriedBy.get(iid) ?? { heard: [], unheard: [], task: false, fresh: [] };
       bucket.heard.push(...heard.map((h) => h.raised));
       carriedBy.set(iid, bucket);
@@ -1625,6 +1674,8 @@ export function agentActorWith(
       admission = { ...admission, turnStarted: turnStarted.toISOString() };
       if (noticeWorkspace !== undefined && killMark !== undefined) admission = { ...admission, killMark };
       ledger(admission, taken.ids, taker);
+      // The Turn took these Notices (ADR-0087): their kinds alone, never a Steering message.
+      for (const notice of notices) tellNotice(notice.kind);
       const bucket = carriedBy.get(turn.instanceId) ?? { heard: [], unheard: [], task: false, fresh: [] };
       if (heard) {
         bucket.heard.push(...bucket.unheard);
@@ -1681,12 +1732,7 @@ export function agentActorWith(
       if (binding.hostStopping) return;
       // The Turn ended (ADR-0087): by its pick, by its fault, or aborted by anything else.
       const endCause: (typeof TURN_END_CAUSES)[number] = byPick ? "pick" : faulted ? "fault" : "aborted";
-      tell({
-        type: "turn-ended",
-        at: Date.now(),
-        startedAt: turnStarted.getTime(),
-        labels: { ...turnLabels, cause: endCause },
-      });
+      const endedAt = Date.now();
       // A step boundary's notices the Harness never acknowledged are pending again (ADR-0062).
       for (const iid of [...boundary.keys()]) releaseBoundary(iid);
       reraiseUnheard();
@@ -1706,7 +1752,17 @@ export function agentActorWith(
       const cause = byPick ? { cause: "pick" as const, ...(submissionId ? { submissionId } : {}) } : {};
       // The Settlement of the swept Submission is read on, after this stop (ADR-0087): first, so
       // that the read is open before the sweep settles it.
-      if (ledgered !== undefined && submissionId !== undefined && own.has(submissionId)) readSwept(ledgered);
+      const reading =
+        ledgered !== undefined && submissionId !== undefined && own.has(submissionId) && readSwept(ledgered);
+      // Told after the read opens, so the end names the Submission whose Usage is still read.
+      tell({
+        type: "turn-ended",
+        at: endedAt,
+        startedAt: turnStarted.getTime(),
+        ...(reading ? { pending: submissionId } : {}),
+        ...turnKeys,
+        labels: { ...turnLabels, cause: endCause },
+      });
       const aborting = client.abort(input.agentName, iid, cause).catch(() => {});
       pendingAborts.set(iid, aborting);
       void aborting.then(() => {
@@ -1721,21 +1777,23 @@ export function agentActorWith(
     // ends with none (its bound, a 404, a loss verdict) counts the Usage as not known. The record's
     // open list holds it until it counts, so a restore that cuts it counts it as not known. A
     // Submission counted already, here or by the ledger's mark, is not read, and nor is one that a
-    // read of this process holds open already (`openUsageRead` is false).
-    const readSwept = (ledgered: AgentAdmission): void => {
+    // read of this process holds open already (`openUsageRead` is not `opened`).
+    const readSwept = (ledgered: AgentAdmission): boolean => {
       const id = ledgered.submissionId;
-      if (binding.used === undefined || counted.has(id) || ledgered.usageCounted === id) return;
+      if (binding.used === undefined || counted.has(id) || ledgered.usageCounted === id) return false;
       const reads = sweptReadsOf(binding);
       const name = sandbox ?? "";
       if (reads.lost.has(name)) {
         count(ledgered, "unknown");
-        return;
+        return false;
       }
       // Past the open list's bound the read counts as not known at once, and is not made; nor is a
-      // read of a Submission that a read of this process holds already.
-      if (binding.openUsageRead?.(instanceId, id) === false) {
+      // read of a Submission that a read of this process holds already, which tells its own count.
+      const opened = binding.openUsageRead?.(instanceId, id) ?? "opened";
+      if (opened !== "opened") {
         counted.add(id);
-        return;
+        tellUsage(id, opened === "unknown" ? "unknown" : "none");
+        return false;
       }
       const ended = new AbortController();
       const done = (async () => {
@@ -1754,7 +1812,10 @@ export function agentActorWith(
         if (typeof settlement === "object" && settlement !== null) witnessSettlement(settlement, ledgered);
         else if (failed) count(ledgered, "unknown");
         // A port that resolves with no Settlement gives nothing to count.
-        else binding.closeUsageRead?.(instanceId, id);
+        else {
+          const closed = binding.closeUsageRead?.(instanceId, id);
+          tellUsage(id, closed === false ? "unknown" : "none");
+        }
       })().catch(() => {});
       let byName = reads.open.get(name);
       if (byName === undefined) reads.open.set(name, (byName = new Map()));
@@ -1764,6 +1825,7 @@ export function agentActorWith(
         open?.delete(done);
         if (open?.size === 0) reads.open.delete(name);
       });
+      return true;
     };
 
     // The Allowed picks NOW (ADR-0029), read as the surface reads them: one list for the surface,
@@ -2115,11 +2177,11 @@ export function agentActorWith(
               attempt: rerolls,
               reason: "runaway reroll",
             });
-            tell({ type: "turn-rerolled", labels: turnLabels });
             // Deterministically derived, so a reroll never mints identity (ADR-0016: minting
             // lives in the input mapper). Surface FIRST: the fresh conversation's menu dials
             // `/mcp/<currentIid>`, so its address must be live before the Harness can run it.
             currentIid = `${instanceId}-r${rerolls}`;
+            tell({ type: "turn-rerolled", at: Date.now(), conversation: currentIid, ...turnKeys, labels: turnLabels });
             registerSurface(currentIid);
             admission = await admitTurn({ ...framed, attach: undefined, instanceId: currentIid });
             continue;
@@ -2127,6 +2189,9 @@ export function agentActorWith(
           witnessSettlement(settlement, admission);
           // A port that resolves with no Settlement read the Submission to its end too: nothing is
           // left to read after a sweep.
+          if (!counted.has(admission.submissionId) && binding.used !== undefined) {
+            tellUsage(admission.submissionId, "none");
+          }
           counted.add(admission.submissionId);
           // THE ASK-AGAIN RULE (ADR-0016): while the Turn is open, a model that stopped is asked again
           // once its Allowed picks are not empty — and never with an empty list. One rule, three
@@ -2158,7 +2223,7 @@ export function agentActorWith(
             attempt: nudges,
             reason: woken ? "picks allowed again" : "no-signal nudge",
           });
-          tell({ type: woken ? "turn-woken" : "turn-nudged", labels: turnLabels });
+          tell({ type: woken ? "turn-woken" : "turn-nudged", at: Date.now(), ...turnKeys, labels: turnLabels });
           // The nudge and the wake ask the same conversation, so they say `kept`: the Harness can
           // lose it while the Turn waits (the Instance Harness's restart is on no watch), and a
           // Harness that keeps none then refuses, never seating an empty conversation whose model
@@ -2283,6 +2348,18 @@ export function agentActorWith(
 
     // The Turn is open (ADR-0087), until `abandon` ends or parks it. A nudge, a wake, a reroll and
     // a re-admit are Submissions of this same Turn.
+    tell({
+      type: "turn-started",
+      startedAt: turnStarted.getTime(),
+      restored: input.attach !== undefined,
+      conversation: currentIid,
+      model: input.model ?? definition.model,
+      names: turnNames,
+      // The Workspace whose Sandbox hosts the Turn: the Instance Harness is no Workspace.
+      ...(sandbox !== undefined && sandbox !== INSTANCE_HARNESS_SERVICE ? { workspace: sandbox } : {}),
+      ...turnKeys,
+      labels: turnLabels,
+    });
     binding.openTurns?.set(instanceId, turnLabels);
     // Stop (parent stopped the child) == abandon. Idempotent with an explicit CANCEL.
     return abandon;

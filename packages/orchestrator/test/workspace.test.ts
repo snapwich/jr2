@@ -33,6 +33,7 @@ import {
 } from "../src/workspace.ts";
 import { observe, RunHost, type WorkflowDef } from "../src/run-host.ts";
 import { createTap, type TapEvent } from "../src/tap.ts";
+import { fingerprintOf } from "../src/fingerprint.ts";
 import { pool, source, type PoolNextInput } from "../src/pool.ts";
 import { approveDef, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 
@@ -2907,4 +2908,232 @@ test("a Pool item id that holds `/` does not meet another Workspace's path (ADR-
   assert.ok([...sandbox.provisioned.keys()].includes(workspaceName(runId, "a/body/review")));
   assert.ok([...sandbox.provisioned.keys()].includes(workspaceName(runId, "a%2Fbody%2Freview")));
   await host.cancel(runId);
+});
+
+// --- The span of a Workspace's start and its wait for capacity (ADR-0087) -----------------------
+
+type StartedEvent = Extract<TapEvent, { type: "workspace-started" }>;
+type PlacedEvent = Extract<TapEvent, { type: "workspace-placed" }>;
+
+/** The start and Placing events that a tap hears. */
+function startsOf(tap: ReturnType<typeof createTap>): { started: StartedEvent[]; placed: PlacedEvent[] } {
+  const started: StartedEvent[] = [];
+  const placed: PlacedEvent[] = [];
+  tap.listen((e) => {
+    if (e.type === "workspace-started") started.push(e);
+    if (e.type === "workspace-placed") placed.push(e);
+  });
+  return { started, placed };
+}
+
+test("a Workspace's start ends once, ready, from its placement's start; its wait for capacity ends placed, under that start (ADR-0087)", async () => {
+  const sandbox = new FakeSandbox();
+  sandbox.holdPlacing = true;
+  const tap = createTap();
+  const seen = startsOf(tap);
+  const host = new RunHost({ store: await mkStore(), sandbox, tap });
+  host.register(wsDef());
+  const before = Date.now();
+  const { runId } = await host.start("ws");
+  await waitFor(() => sandbox.waiting === 1);
+  sandbox.waitFor(NODE);
+  await waitFor(() => host.status(runId)!.waiting.length === 1);
+  const since = Date.parse(host.status(runId)!.waiting[0]!.since);
+  sandbox.waitFor(QUOTA);
+  await waitFor(() => host.status(runId)!.waiting[0]?.on === "quota");
+  assert.equal(seen.placed.length, 0, "the wait is open: nothing is told");
+  sandbox.schedule();
+  await waitFor(() => host.gates(runId).length === 1);
+
+  const name = [...sandbox.provisioned.keys()][0]!;
+  assert.equal(seen.started.length, 1);
+  const started = seen.started[0]!;
+  assert.deepEqual(
+    { ...started, at: 0, startedAt: 0 },
+    { type: "workspace-started", at: 0, startedAt: 0, name, outcome: "ready", runId, labels: { workflow: "ws" } },
+  );
+  assert.ok(before <= started.startedAt && started.startedAt <= started.at, JSON.stringify(started));
+  assert.equal(seen.placed.length, 1);
+  const placed = seen.placed[0]!;
+  assert.deepEqual(
+    { ...placed, at: 0 },
+    {
+      type: "workspace-placed",
+      at: 0,
+      startedAt: since,
+      placementStartedAt: started.startedAt,
+      name,
+      on: "quota",
+      outcome: "placed",
+      runId,
+      labels: { workflow: "ws" },
+    },
+    "the wait's start is `since`, what it last waited on is `on`, and its parent's key is the placement's start",
+  );
+  assert.ok(placed.startedAt <= placed.at && placed.at <= started.at);
+  // The body started: the start is told, and the context holds it no longer.
+  const ctx = (await host.read(runId))?.context as Record<string, unknown> | undefined;
+  assert.equal(ctx?.placementStartedAt, undefined);
+  await host.cancel(runId);
+  assert.equal(seen.started.length, 1, "an end of the body is no end of the start");
+});
+
+test("a Workspace placed with no wait tells no wait; a restore in `running` tells no second start (ADR-0087)", async () => {
+  const store = await mkStore();
+  const sandbox = new FakeSandbox();
+  const firstTap = createTap();
+  const first = startsOf(firstTap);
+  const host1 = new RunHost({ store, sandbox, tap: firstTap });
+  host1.register(wsDef());
+  const { runId } = await host1.start("ws");
+  await waitFor(() => host1.gates(runId).length === 1);
+  assert.equal(first.started.length, 1);
+  assert.deepEqual(first.placed, []);
+  await host1.stop(runId);
+
+  const secondTap = createTap();
+  const second = startsOf(secondTap);
+  const host2 = new RunHost({ store, sandbox, tap: secondTap });
+  host2.register(wsDef());
+  await host2.restore();
+  await waitFor(() => host2.gates(runId).length === 1);
+  host2.sendToGate(runId, "hold", { type: "approve" });
+  await waitFor(() => host2.status(runId) === undefined);
+  assert.deepEqual(second.started, []);
+  assert.deepEqual(second.placed, []);
+});
+
+test("a restart in `placing` keeps the placement's start: the restored Workspace tells its start and its wait once, from the saved times (ADR-0087)", async () => {
+  const store = await mkStore();
+  const sandbox = new FakeSandbox();
+  sandbox.holdPlacing = true;
+  const firstTap = createTap();
+  const first = startsOf(firstTap);
+  const host1 = new RunHost({ store, sandbox, tap: firstTap });
+  host1.register(wsDef());
+  const { runId } = await host1.start("ws");
+  await waitFor(() => sandbox.waiting === 1);
+  sandbox.waitFor(NODE);
+  await waitFor(() => host1.status(runId)!.waiting.length === 1);
+  const since = Date.parse(host1.status(runId)!.waiting[0]!.since);
+  const saved = ((await host1.read(runId))?.context as { placementStartedAt?: number }).placementStartedAt;
+  assert.equal(typeof saved, "number", "the placement's start is in the saved context");
+  await host1.stop(runId);
+  assert.deepEqual(first.started, [], "the host's stop is not an end of the start");
+  assert.deepEqual(first.placed, [], "nor of the wait");
+
+  const secondTap = createTap();
+  const second = startsOf(secondTap);
+  const host2 = new RunHost({ store, sandbox, tap: secondTap });
+  host2.register(wsDef());
+  await host2.restore();
+  await waitFor(() => sandbox.waiting === 1);
+  sandbox.schedule();
+  await waitFor(() => host2.gates(runId).length === 1);
+  assert.equal(second.started.length, 1);
+  assert.equal(second.started[0]!.startedAt, saved);
+  assert.equal(second.started[0]!.outcome, "ready");
+  assert.equal(second.placed.length, 1);
+  assert.equal(second.placed[0]!.startedAt, since);
+  assert.equal(second.placed[0]!.placementStartedAt, saved);
+  assert.equal(second.placed[0]!.on, "node", "the last `on` is the saved wait's, when the watch said no new one");
+  await host2.cancel(runId);
+});
+
+test("a wait that fails ends the start `failed`; a cancel while it waits ends both `aborted` (ADR-0087)", async () => {
+  const sandbox = new FakeSandbox();
+  sandbox.holdPlacing = true;
+  const tap = createTap();
+  const seen = startsOf(tap);
+  const host = new RunHost({ store: await mkStore(), sandbox, tap });
+  host.register(wsDef());
+
+  const lost = await host.start("ws");
+  await waitFor(() => sandbox.waiting === 1);
+  sandbox.waitFor(NODE);
+  await waitFor(() => host.status(lost.runId)!.waiting.length === 1);
+  sandbox.loseWhilePlacing("Evicted");
+  await waitFor(() => seen.started.length === 1);
+  assert.deepEqual(
+    seen.placed.map((p) => [p.runId, p.outcome, p.on]),
+    [[lost.runId, "failed", "node"]],
+  );
+  assert.deepEqual(
+    seen.started.map((s) => [s.runId, s.outcome]),
+    [[lost.runId, "failed"]],
+  );
+
+  const cancelled = await host.start("ws");
+  await waitFor(() => sandbox.waiting === 1);
+  sandbox.waitFor(QUOTA);
+  await waitFor(() => host.status(cancelled.runId)!.waiting.length === 1);
+  await host.cancel(cancelled.runId);
+  await waitFor(() => seen.started.length === 2);
+  assert.deepEqual(
+    seen.placed.slice(1).map((p) => [p.runId, p.outcome, p.on]),
+    [[cancelled.runId, "aborted", "quota"]],
+  );
+  assert.deepEqual(
+    seen.started.slice(1).map((s) => [s.runId, s.outcome]),
+    [[cancelled.runId, "aborted"]],
+  );
+});
+
+test("a provision that fails ends the start `failed`, and tells no wait (ADR-0087)", async () => {
+  class FailingProvision extends FakeSandbox {
+    override async provision(name: string): Promise<{ endpoint: string }> {
+      this.calls.push(`provision:${name}`);
+      throw new Error("the pod never became Ready");
+    }
+  }
+  const tap = createTap();
+  const seen = startsOf(tap);
+  const host = new RunHost({ store: await mkStore(), sandbox: new FailingProvision(), tap });
+  host.register(wsDef());
+  const { runId } = await host.start("ws");
+  await waitFor(() => seen.started.length === 1);
+  assert.deepEqual(
+    seen.started.map((s) => [s.runId, s.outcome]),
+    [[runId, "failed"]],
+  );
+  assert.deepEqual(seen.placed, []);
+});
+
+test("a tap that throws to a Workspace changes nothing that it does (ADR-0087)", async () => {
+  const sandbox = new FakeSandbox();
+  sandbox.holdPlacing = true;
+  const host = new RunHost({
+    store: await mkStore(),
+    sandbox,
+    // Throws to the Workspace's own tap sites alone: the RunHost's sites are not under test here.
+    tap: {
+      emit: (e: TapEvent) => {
+        if (e.type.startsWith("workspace-")) throw new Error("a broken count");
+      },
+      listen: () => () => {},
+    },
+  });
+  host.register(wsDef());
+  const { runId } = await host.start("ws");
+  await waitFor(() => sandbox.waiting === 1);
+  sandbox.waitFor(NODE);
+  sandbox.schedule();
+  await waitFor(() => host.gates(runId).length === 1);
+  host.sendToGate(runId, "hold", { type: "approve" });
+  await waitFor(() => host.status(runId) === undefined);
+  assert.equal((await host.read(runId))?.status, "done");
+});
+
+test("the placement's start in the context and the action that tells the start change no Machine's fingerprint: the fingerprint hashes no context and no action (ADR-0030)", () => {
+  const shape = (context: Record<string, unknown>, actions: unknown[]) =>
+    setup({}).createMachine({
+      id: "w",
+      context,
+      initial: "a",
+      states: { a: { on: { GO: { target: "b", actions: actions as never } } }, b: {} },
+    });
+  assert.equal(
+    fingerprintOf(shape({}, [assign({})])),
+    fingerprintOf(shape({ placementStartedAt: 1 }, [() => {}, assign({ placementStartedAt: undefined })])),
+  );
 });

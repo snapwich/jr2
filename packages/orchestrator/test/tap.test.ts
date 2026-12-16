@@ -7,12 +7,15 @@ import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
 import { bindRunEvent, createTap, errorWord, httpClass, type TapEvent, type TapEventType } from "../src/tap.ts";
 import { countTap, FEEDS } from "../src/metrics-tap.ts";
+import { SPANS } from "../src/trace.ts";
 import { createMetrics, METRICS, type LevelSample, type MetricDef, type MetricName } from "../src/metrics.ts";
 import { RegistrationTable, type Registration } from "../src/registration.ts";
 
 const at = Date.parse("2026-12-15T10:00:00.000Z");
 const run = { runId: "run-1" };
 const w = { workflow: "ticket" };
+const turn = { turnId: "4c1d8b0e-2f6a-4b7e-9d3c-5a8f1e2b3c4d", key: "run-1/coder" };
+const usage = { input: 100, output: 20, cacheRead: 300, cacheWrite: 4, cost: 0.01 };
 
 /** One event of each member of the union. */
 const ONE_OF_EACH: { [T in TapEventType]: Extract<TapEvent, { type: T }> } = {
@@ -23,20 +26,65 @@ const ONE_OF_EACH: { [T in TapEventType]: Extract<TapEvent, { type: T }> } = {
     startedAt: at - 90_000,
     cost: 0.5,
     tokens: 12_000,
+    starter: "run",
+    dispatchedBy: { run: "run-0", effect: "effect-1", key: "item-7" },
+    usage: { ...usage, complete: true },
+    openReads: 0,
     ...run,
     labels: { ...w, status: "done" },
   },
+  "run-usage": { type: "run-usage", at, usage: { ...usage, complete: false }, openReads: 1, ...run, labels: w },
+  "state-changed": { type: "state-changed", at, state: "review, build.test", ...run, labels: w },
   "gate-answered": { type: "gate-answered", at, startedAt: at - 600_000, ...run, labels: { ...w, gate: "approve" } },
+  "gate-closed": {
+    type: "gate-closed",
+    at,
+    startedAt: at - 600_000,
+    gateId: "approve",
+    answer: { type: "approve", via: "jwt" },
+    ...run,
+    labels: { ...w, gate: "approve" },
+  },
+  "turn-started": {
+    type: "turn-started",
+    startedAt: at - 30_000,
+    restored: false,
+    conversation: "run-1/coder",
+    model: "anthropic/claude",
+    names: { working: ["bash", "read"], menu: ["done"], mcp: ["docs"] },
+    ...turn,
+    ...run,
+    labels: { ...w, agent: "coder" },
+  },
   "turn-ended": {
     type: "turn-ended",
     at,
     startedAt: at - 30_000,
+    pending: "sub-2",
+    ...turn,
     ...run,
     labels: { ...w, agent: "coder", cause: "pick" },
   },
-  "turn-nudged": { type: "turn-nudged", ...run, labels: { ...w, agent: "coder" } },
-  "turn-woken": { type: "turn-woken", ...run, labels: { ...w, agent: "coder" } },
-  "turn-rerolled": { type: "turn-rerolled", ...run, labels: { ...w, agent: "coder" } },
+  "turn-nudged": { type: "turn-nudged", at, ...turn, ...run, labels: { ...w, agent: "coder" } },
+  "turn-woken": { type: "turn-woken", at, ...turn, ...run, labels: { ...w, agent: "coder" } },
+  "turn-rerolled": {
+    type: "turn-rerolled",
+    at,
+    conversation: "run-1/coder-r1",
+    ...turn,
+    ...run,
+    labels: { ...w, agent: "coder" },
+  },
+  "turn-notice": { type: "turn-notice", at, notice: "memory-limit", ...turn, ...run, labels: { ...w, agent: "coder" } },
+  "turn-usage": {
+    type: "turn-usage",
+    at,
+    submissionId: "sub-1",
+    usage,
+    ...turn,
+    ...run,
+    labels: { ...w, agent: "coder" },
+  },
   settlement: { type: "settlement", ...run, labels: { ...w, agent: "coder", outcome: "ended", error: "none" } },
   usage: {
     type: "usage",
@@ -49,16 +97,51 @@ const ONE_OF_EACH: { [T in TapEventType]: Extract<TapEvent, { type: T }> } = {
     labels: { ...w, agent: "coder", model: "anthropic/claude" },
   },
   "usage-unknown": { type: "usage-unknown", count: 2, ...run, labels: w },
-  incident: { type: "incident", ...run, labels: { ...w, kind: "memory-kill" } },
+  incident: {
+    type: "incident",
+    at,
+    agent: "coder",
+    workspace: "run-1-dev",
+    ...run,
+    labels: { ...w, kind: "memory-kill" },
+  },
   refusals: { type: "refusals", egress: 2, dns: 0, dialGuard: 1, ...run, labels: w },
   "workspace-ready": { type: "workspace-ready", at, startedAt: at - 4_000, ...run, labels: w },
+  "workspace-started": {
+    type: "workspace-started",
+    at,
+    startedAt: at - 4_000,
+    name: "run-1-dev",
+    outcome: "ready",
+    ...run,
+    labels: w,
+  },
+  "workspace-placed": {
+    type: "workspace-placed",
+    at: at - 1_000,
+    startedAt: at - 3_000,
+    placementStartedAt: at - 4_000,
+    name: "run-1-dev",
+    on: "node",
+    outcome: "placed",
+    ...run,
+    labels: w,
+  },
   "workspace-peak": { type: "workspace-peak", ratio: 0.8, ...run, labels: w },
   "effect-ended": {
     type: "effect-ended",
     at,
     startedAt: at - 2_000,
+    effectId: "effect-2",
+    slot: "build",
     ...run,
     labels: { ...w, kind: "command", outcome: "exited" },
+  },
+  "kept-entries": {
+    type: "kept-entries",
+    runId: "run-1",
+    instanceId: "run-1/coder",
+    entries: [{ id: "e-1", seq: 1, at: "2026-12-15T10:00:01.000Z", kind: "bash" }],
   },
   "hook-delivery": { type: "hook-delivery", labels: { hook: "github", result: "delivered" } },
   "run-restored": { type: "run-restored", ...run, labels: { outcome: "lost" } },
@@ -101,9 +184,24 @@ test("a log that throws does not reach the caller of emit", () => {
   assert.doesNotThrow(() => tap.emit(ONE_OF_EACH["run-started"]));
 });
 
-test("bindRunEvent adds the run's id and its workflow label", () => {
-  const bound = bindRunEvent({ type: "turn-nudged", labels: { agent: "coder" } }, "run-9", "ticket");
-  assert.deepEqual(bound, { type: "turn-nudged", runId: "run-9", labels: { agent: "coder", workflow: "ticket" } });
+test("bindRunEvent adds the run's id and its workflow label, and `standing` for a standing run", () => {
+  const bound = bindRunEvent({ type: "turn-nudged", at, key: "inst-1", labels: { agent: "coder" } }, "run-9", "ticket");
+  assert.deepEqual(bound, {
+    type: "turn-nudged",
+    at,
+    key: "inst-1",
+    runId: "run-9",
+    labels: { agent: "coder", workflow: "ticket" },
+  });
+  const standing = bindRunEvent({ type: "state-changed", at, state: "live", labels: {} }, "run-9", "pool", true);
+  assert.deepEqual(standing, {
+    type: "state-changed",
+    at,
+    state: "live",
+    runId: "run-9",
+    labels: { workflow: "pool" },
+    standing: true,
+  });
 });
 
 test("httpClass and errorWord", () => {
@@ -114,6 +212,31 @@ test("httpClass and errorWord", () => {
   assert.equal(errorWord(undefined), "none");
   assert.equal(errorWord({ type: "" }), "none");
   assert.equal(errorWord({ type: "runaway" }), "runaway");
+});
+
+test("each member of the tap feeds a metric (FEEDS) or a span (SPANS names it)", () => {
+  const spanFeeds = new Set<TapEventType>(SPANS.flatMap((def) => [...def.from, ...def.events.flatMap((e) => e.from)]));
+  const metricFeeds = new Set<TapEventType>(
+    Object.values(FEEDS).flatMap((feed) => (typeof feed === "object" ? feed.events : [])),
+  );
+  for (const type of Object.keys(ONE_OF_EACH) as TapEventType[]) {
+    assert.ok(metricFeeds.has(type) || spanFeeds.has(type), `${type} feeds no metric and no span`);
+  }
+  // Each member that a span or a metric names is a member of the union.
+  for (const type of [...spanFeeds, ...metricFeeds]) assert.ok(type in ONE_OF_EACH, `${type} is not a member`);
+});
+
+test("a member that feeds only spans counts in no metric", () => {
+  for (const [type, event] of Object.entries(ONE_OF_EACH)) {
+    const named = Object.values(FEEDS).some(
+      (feed) => typeof feed === "object" && feed.events.includes(type as TapEventType),
+    );
+    if (named) continue;
+    const alone = createMetrics({ version: "v" });
+    const before = alone.text();
+    countTap(alone)(event);
+    assert.equal(alone.text(), before, `${type} counts in a metric that FEEDS does not name`);
+  }
 });
 
 test("each metric is fed: by an event of the tap, by a level, or by the Kit version", () => {
@@ -145,7 +268,7 @@ test("each metric is fed: by an event of the tap, by a level, or by the Kit vers
       const feed = FEEDS[name];
       return typeof feed === "object" && feed.events.includes(type as TapEventType);
     });
-    assert.ok(named.length > 0, `${type} feeds no metric`);
+    if (named.length === 0) continue;
     const after = alone.text();
     for (const name of named) assert.ok(fed(after, name).length > 0, `${type} does not feed ${name}`);
   }
@@ -186,12 +309,54 @@ test("a duration whose start is after its end, from another process's clock, cou
   const lines = metrics.text().split("\n");
   assert.ok(lines.includes('jr2_run_duration_seconds_sum{workflow="ticket",status="done"} 0.0'));
   assert.ok(lines.includes('jr2_run_duration_seconds_count{workflow="ticket",status="done"} 1'));
-  assert.ok(lines.includes('jr2_run_duration_seconds_bucket{workflow="ticket",status="done",le="1.0"} 1'));
+  assert.ok(
+    lines.includes(
+      'jr2_run_duration_seconds_bucket{workflow="ticket",status="done",le="1.0"} 1 # {run_id="run-1"} 0.0 1797328800.000',
+    ),
+  );
 });
 
-test("the registration table tells its watch of each delivery, after the registration took it", () => {
-  const delivered: string[] = [];
-  const table = new RegistrationTable({ delivered: (reg) => delivered.push(reg.id) });
+test("an observation's exemplar names its run, and its trace only while traces are on and the run is not standing", () => {
+  const id = "0b6e0c8e-4f0b-4c4e-9a7a-6a1f2d3c4b5a";
+  const ended = (standing: boolean): TapEvent => ({
+    type: "turn-ended",
+    at,
+    startedAt: at - 2_000,
+    key: "inst-1",
+    runId: id,
+    labels: { workflow: "ticket", agent: "coder", cause: "answered" },
+    ...(standing ? { standing: true as const } : {}),
+  });
+  const bucket = (text: string) =>
+    text.split("\n").find((l) => l.startsWith("jr2_turn_duration_seconds_bucket") && l.includes(" # {"));
+  let on = true;
+  const traced = createMetrics({ version: "v" });
+  countTap(traced, { traces: () => on })(ended(false));
+  assert.match(
+    bucket(traced.text())!,
+    / # \{trace_id="0b6e0c8e4f0b4c4e9a7a6a1f2d3c4b5a",run_id="[^"]+"\} 2\.0 1797328800\.000$/,
+  );
+  // Traces off: the run id alone.
+  on = false;
+  const off = createMetrics({ version: "v" });
+  countTap(off, { traces: () => on })(ended(false));
+  assert.match(bucket(off.text())!, / # \{run_id="0b6e0c8e-4f0b-4c4e-9a7a-6a1f2d3c4b5a"\} 2\.0 1797328800\.000$/);
+  // A standing run sends no span, so its exemplar names no trace.
+  on = true;
+  const standing = createMetrics({ version: "v" });
+  countTap(standing, { traces: () => on })(ended(true));
+  assert.match(bucket(standing.text())!, / # \{run_id="[^"]+"\} 2\.0 /);
+  // With no function, the run id alone.
+  const none = createMetrics({ version: "v" });
+  countTap(none)(ended(false));
+  assert.ok(!bucket(none.text())!.includes("trace_id"));
+});
+
+test("the registration table tells its watch of each delivery, with its type and Caller, after the registration took it", () => {
+  const delivered: unknown[] = [];
+  const table = new RegistrationTable({
+    delivered: (reg, type, caller) => delivered.push([reg.id, type, caller?.via]),
+  });
   const taken: unknown[] = [];
   const reg: Registration = {
     address: "run-1/gate/approve",
@@ -202,9 +367,9 @@ test("the registration table tells its watch of each delivery, after the registr
     deliver: (event) => taken.push(event),
   };
   table.register(reg);
-  table.deliver(reg.address, "approve", { ok: true });
+  table.deliver(reg.address, "approve", { ok: true }, { via: "jwt", name: "someone" });
   assert.throws(() => table.deliver(reg.address, "approve", { ok: "no" }));
   assert.throws(() => table.deliver(reg.address, "reject", {}));
-  assert.deepEqual(delivered, ["approve"]);
+  assert.deepEqual(delivered, [["approve", "approve", "jwt"]]);
   assert.equal(taken.length, 1);
 });

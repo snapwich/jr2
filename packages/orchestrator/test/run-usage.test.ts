@@ -157,8 +157,8 @@ test("the mark goes on the entry only when it is the counted Submission's: a con
 test("a second read of a Submission that a read of this process holds open is not made, and counts nothing (ADR-0087)", async () => {
   const { host, runId, binding } = await heldRun();
   binding.recordAdmission!(KEY, admissionOf("sub-1"));
-  assert.equal(binding.openUsageRead!(KEY, "sub-1"), true);
-  assert.equal(binding.openUsageRead!(KEY, "sub-1"), false, "the first read counts it");
+  assert.equal(binding.openUsageRead!(KEY, "sub-1"), "opened");
+  assert.equal(binding.openUsageRead!(KEY, "sub-1"), "held", "the first read counts it");
   // A later admission replaces the entry: the one read still counts `sub-1` once.
   binding.recordAdmission!(KEY, admissionOf("sub-3"));
   binding.used!(KEY, admissionOf("sub-1"), settled("sub-1", usageOf(10, 0, 0)));
@@ -171,9 +171,9 @@ test("a second read of a Submission that a read of this process holds open is no
 
 test("a read past the open list's bound counts as not known, and its ledger entry gets the mark: a later restore does not count it again (ADR-0087)", async () => {
   const { store, host, runId, binding } = await heldRun();
-  for (let i = 0; i < 64; i++) assert.equal(binding.openUsageRead!(`run/k${i}`, `s${i}`), true);
+  for (let i = 0; i < 64; i++) assert.equal(binding.openUsageRead!(`run/k${i}`, `s${i}`), "opened");
   binding.recordAdmission!(KEY, admissionOf("sub-1"));
-  assert.equal(binding.openUsageRead!(KEY, "sub-1"), false);
+  assert.equal(binding.openUsageRead!(KEY, "sub-1"), "unknown");
   assert.equal(host.status(runId)!.usage!.unknown, 1);
   await until(async () => (await blobOf(store, runId)).agents?.[KEY]?.usageCounted === "sub-1");
 });
@@ -216,7 +216,7 @@ test("the list shows the cost of a live row and of an ended row; amend writes th
   assert.equal(row.cost, 0);
   assert.equal("costComplete" in row, false);
   // A read that is open makes the cost a lower bound.
-  assert.equal(binding.openUsageRead!(KEY, "sub-2"), true);
+  assert.equal(binding.openUsageRead!(KEY, "sub-2"), "opened");
   row = (await host.history({ live: true, limit: 10 }, "all")).runs[0]!;
   assert.equal(row.costComplete, false);
   assert.equal(host.status(runId)!.usage!.complete, false);
@@ -286,8 +286,8 @@ test("a restore counts each read still open as not known (ADR-0087)", async () =
   const { store, host, runId, binding } = await heldRun();
   binding.recordAdmission!(KEY, admissionOf("sub-1"));
   binding.used!(KEY, admissionOf("sub-1"), settled("sub-1", usageOf(100, 10, 0.1)));
-  assert.equal(binding.openUsageRead!("run/a", "sub-a"), true);
-  assert.equal(binding.openUsageRead!("run/b", "sub-b"), true);
+  assert.equal(binding.openUsageRead!("run/a", "sub-a"), "opened");
+  assert.equal(binding.openUsageRead!("run/b", "sub-b"), "opened");
   // A read that ends with nothing to count leaves the list.
   binding.closeUsageRead!("run/b", "sub-b");
   await until(async () => (await blobOf(store, runId)).usage?.open?.length === 1);
@@ -311,7 +311,7 @@ test("a restore counts each read still open as not known (ADR-0087)", async () =
 
 test("the first restore closes the open reads of a run that ended, and only the first (ADR-0087)", async () => {
   const { store, host, held, runId, binding } = await heldRun();
-  assert.equal(binding.openUsageRead!(KEY, "sub-1"), true);
+  assert.equal(binding.openUsageRead!(KEY, "sub-1"), "opened");
   held.finish();
   await waitFor(() => host.status(runId) === undefined);
   assert.equal((await blobOf(store, runId)).usage?.open?.length, 1);
@@ -329,13 +329,13 @@ test("the first restore closes the open reads of a run that ended, and only the 
   const second = await hostB.start("held");
   await waitFor(() => heldC.binding() !== undefined);
   const bindingC = heldC.binding();
-  assert.equal(bindingC.openUsageRead!(KEY, "sub-2"), true);
+  assert.equal(bindingC.openUsageRead!(KEY, "sub-2"), "opened");
   heldC.finish();
   await waitFor(() => hostB.status(second.runId) === undefined);
   await hostB.restore();
   assert.equal((await blobOf(store, second.runId)).usage?.open?.length, 1);
   // A read that opens after the run's end opens on its saved record, and its count arrives there.
-  assert.equal(bindingC.openUsageRead!("run/late", "sub-3"), true);
+  assert.equal(bindingC.openUsageRead!("run/late", "sub-3"), "opened");
   await until(async () => (await blobOf(store, second.runId)).usage?.open?.length === 2);
   bindingC.used!("run/late", admissionOf("sub-3"), settled("sub-3", usageOf(4, 0, 0)));
   await until(async () => (await blobOf(store, second.runId)).usage?.open?.length === 1);
@@ -349,7 +349,7 @@ test("the first restore does not cut a read that this process holds: a run that 
   await waitFor(() => host.status(runId) === undefined);
   // The read opens after the end, in this process, and the first restore runs before it ends.
   binding.recordAdmission!(KEY, admissionOf("sub-1"));
-  assert.equal(binding.openUsageRead!(KEY, "sub-1"), true);
+  assert.equal(binding.openUsageRead!(KEY, "sub-1"), "opened");
   await until(async () => (await blobOf(store, runId)).usage?.open?.length === 1);
   await host.restore();
   assert.equal((await blobOf(store, runId)).usage?.open?.length, 1, "the read is held, not cut");
@@ -385,7 +385,7 @@ test("the first restore closes the open reads of each ended run, also after a sa
     host.register(held.def);
     const { runId } = await host.start("held");
     await waitFor(() => held.binding() !== undefined);
-    assert.equal(held.binding().openUsageRead!(KEY, `sub-${i}`), true);
+    assert.equal(held.binding().openUsageRead!(KEY, `sub-${i}`), "opened");
     held.finish();
     await waitFor(() => host.status(runId) === undefined);
     ids.push(runId);

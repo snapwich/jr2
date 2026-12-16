@@ -2,8 +2,9 @@
 // `FEEDS` says what feeds each metric of the table: an event of the tap, a level that the RunHost
 // gives, a level or a count that the process gives, or the Kit version.
 
-import type { Metrics, MetricName } from "./metrics.ts";
+import type { Exemplar, Metrics, MetricName } from "./metrics.ts";
 import type { TapEvent, TapEventType, TapListener } from "./tap.ts";
+import { traceIdOf } from "./trace.ts";
 
 /** What feeds a metric: the events of the tap that count in it, the RunHost's levels, the
  * process's levels (also the counts that a module keeps itself), or the Kit version. */
@@ -46,6 +47,7 @@ export const FEEDS: Readonly<Record<MetricName, Feed>> = {
   jr2_save_failures: { events: ["save-failed"] },
   jr2_kube_relists: "process-levels",
   jr2_dial_retries: "process-levels",
+  jr2_dropped_spans: "process-levels",
   jr2_http_responses: { events: ["http-response"] },
   jr2_state_volume_used_bytes: "process-levels",
   jr2_state_volume_size_bytes: "process-levels",
@@ -57,17 +59,38 @@ export const FEEDS: Readonly<Record<MetricName, Feed>> = {
  * run, Gate or Turn) can be on another clock. */
 const seconds = (from: number, to: number): number => Math.max(0, (to - from) / 1000);
 
-/** The listener that counts each event of the tap in `metrics`. */
-export function countTap(metrics: Metrics): TapListener {
+/** What the metrics listener asks of the process. `traces`: whether the Orchestrator sends spans
+ * now (the config sets `traces.endpoint`). Absent, no exemplar has a trace id. */
+export type CountTapOptions = { traces?: () => boolean };
+
+/** The exemplar of a run's event: its run id and the time of the event, and its trace id while
+ * spans are sent and the run is not a standing run (which sends no span). */
+function exemplarOf(event: TapEvent, opts: CountTapOptions): Exemplar | undefined {
+  if (!("runId" in event) || !event.runId) return undefined;
+  const at = "at" in event ? event.at : undefined;
+  const traced = !("standing" in event && event.standing) && opts.traces?.() === true;
+  return {
+    runId: event.runId,
+    ...(traced ? { traceId: traceIdOf(event.runId) } : {}),
+    ...(at !== undefined ? { at } : {}),
+  };
+}
+
+/** The listener that counts each event of the tap in `metrics`. Each observation of a histogram
+ * carries the exemplar of its run. */
+export function countTap(metrics: Metrics, opts: CountTapOptions = {}): TapListener {
   return (event: TapEvent): void => {
-    const exemplar = "runId" in event && event.runId ? { runId: event.runId } : undefined;
+    const exemplar = exemplarOf(event, opts);
     switch (event.type) {
       case "run-started":
         metrics.counter("jr2_runs_started").add(event.labels);
         return;
       case "run-ended": {
         metrics.counter("jr2_runs_ended").add(event.labels);
-        if (event.startedAt !== undefined) {
+        // A run that a restore ends lost or drifted carries its start for its span: this process
+        // did not run it, so its end has no duration.
+        const restored = event.labels.status === "lost" || event.labels.status === "drifted";
+        if (event.startedAt !== undefined && !restored) {
           metrics
             .histogram("jr2_run_duration_seconds")
             .observe(event.labels, seconds(event.startedAt, event.at), exemplar);
@@ -155,6 +178,17 @@ export function countTap(metrics: Metrics): TapListener {
         return;
       case "http-response":
         metrics.counter("jr2_http_responses").add(event.labels);
+        return;
+      // These feed spans only (trace.ts `SPANS`).
+      case "run-usage":
+      case "state-changed":
+      case "gate-closed":
+      case "turn-started":
+      case "turn-notice":
+      case "turn-usage":
+      case "workspace-started":
+      case "workspace-placed":
+      case "kept-entries":
         return;
       default: {
         const unmapped: never = event;

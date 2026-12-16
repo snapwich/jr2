@@ -7,6 +7,7 @@ import { Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { RunStatus } from "@jr2/cli";
+import { traceIdOf } from "@jr2/orchestrator/internal";
 import { kubectl, sandboxPodOf } from "./kind.steps.ts";
 import type { E2EWorld } from "./world.ts";
 
@@ -132,7 +133,7 @@ Then(
     assert.match(
       mine[0]!,
       new RegExp(
-        `^jr2\\.incident kind=memory-kill run=${escaped(this.runId!)} workflow=hogged at=\\S+ ` +
+        `^jr2\\.incident kind=memory-kill run=${escaped(this.runId!)} trace=${traceIdOf(this.runId!)} workflow=hogged at=\\S+ ` +
           `workspace=${escaped(sandbox.name)}( agent=coder)? peak=\\S+ limit=2Gi top1=${escaped(process)}(:[^ :]+)?:\\d+( |$)`,
       ),
     );

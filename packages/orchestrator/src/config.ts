@@ -952,6 +952,102 @@ export function checkMetrics(metrics: unknown, where: string): void {
   }
 }
 
+/**
+ * The Orchestrator's traces (ADR-0087). Set, the Orchestrator sends the spans of each run to
+ * `endpoint` as OTLP over HTTP in JSON: a run is one trace. It posts to `<endpoint>/v1/traces`, or
+ * to `endpoint` as it is when its path ends in `/v1/traces`. So the base URL of an OTLP/HTTP
+ * receiver (`http://tempo.monitoring:4318`) and its trace URL
+ * (`http://tempo.monitoring:4318/v1/traces`) both work. A URL with no port means port 80 for
+ * `http:` and 443 for `https:`, not 4318.
+ *
+ * Write the endpoint as a literal. The Orchestrator reads this file in its pod, where `.env` is
+ * absent, so a value that reads `process.env` is empty there and the config is refused.
+ *
+ * jr2 sends no header but the content type, and no key or token: a receiver that asks for one
+ * refuses each batch. An `https:` endpoint needs a certificate that the Orchestrator trusts: one of
+ * a public CA, or of the cluster's own CA. No `caBundle` of the config applies. In the cluster,
+ * `http:` is the usual form.
+ *
+ * What the trace store receives: run ids, Turn IDs, Instance IDs, effect ids, Workspace names,
+ * the names of the Machine (its Workflow, Agents, Gates and states, and the state names of a Chart
+ * as its planner wrote them), the id of a Pool's item (which the author's `itemId` gives), outcome
+ * words and Usage. Never
+ * the text of a conversation, a tool's arguments, a Steering message, an event's payload or a
+ * Caller's name. Give the endpoint the trust that you give the cluster's log store.
+ *
+ * The Orchestrator sends in the background: nothing of a run waits for a send. It keeps at most
+ * 2048 spans that wait. A span that it cannot send is lost and counted in `jr2_dropped_spans`. A
+ * publish that changes the endpoint takes effect at once; one that removes `traces` stops the sends.
+ *
+ * When the config loads, a bad field is refused: `<file> at traces.<field>: <problem>`.
+ *
+ * @example
+ * ```ts
+ * import { defineConfig } from "@jr2/orchestrator";
+ *
+ * export default defineConfig({ traces: { endpoint: "http://tempo.monitoring:4318" } });
+ * ```
+ */
+export type TracesConfig = {
+  /** The URL of an OTLP/HTTP receiver: `http:` or `https:`, with no user, no password, no query,
+   * no fragment, and not on a port to which `fetch` never connects (such as 6000). A literal;
+   * required. */
+  endpoint: string;
+};
+
+const TRACES_HINT = 'traces is { endpoint: "http://<host>:4318" }, a literal URL (ADR-0087)';
+
+/** The ports to which `fetch` refuses to connect (the "bad ports" of the WHATWG Fetch standard). An
+ * endpoint on one of them would fail each POST for the life of the process. */
+const FETCH_BAD_PORTS: ReadonlySet<number> = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110,
+  111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+  540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061,
+  6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
+/** `traces`' SHAPE (ADR-0087): `endpoint` an `http:` or `https:` URL with no user info, no query, no
+ * fragment and no port that `fetch` refuses. An endpoint that is absent or empty is refused: in the pod, a value that reads
+ * `process.env` is empty. */
+export function checkTraces(traces: unknown, where: string): void {
+  if (typeof traces !== "object" || traces === null || Array.isArray(traces)) {
+    throw new Error(`${where} at traces: expected an object — ${TRACES_HINT}`);
+  }
+  for (const key of Object.keys(traces)) {
+    if (key !== "endpoint") throw new Error(`${where} at traces.${key}: not a field — ${TRACES_HINT}`);
+  }
+  const { endpoint } = traces as { endpoint?: unknown };
+  if (typeof endpoint !== "string" || endpoint === "") {
+    throw new Error(
+      `${where} at traces.endpoint: expected a URL, got ${endpoint === "" ? '""' : typeof endpoint} — the ` +
+        `Orchestrator reads this file in its pod with no .env, so write the endpoint as a literal — ${TRACES_HINT}`,
+    );
+  }
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new Error(`${where} at traces.endpoint: ${JSON.stringify(endpoint)} is not a URL — ${TRACES_HINT}`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`${where} at traces.endpoint: ${JSON.stringify(endpoint)} is not an http: or https: URL`);
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error(
+      `${where} at traces.endpoint: the URL has a user or a password; jr2 sends no credential to the endpoint`,
+    );
+  }
+  if (url.search !== "" || url.hash !== "" || endpoint.includes("?") || endpoint.includes("#")) {
+    throw new Error(`${where} at traces.endpoint: ${JSON.stringify(endpoint)} has a query or a fragment`);
+  }
+  if (url.port !== "" && FETCH_BAD_PORTS.has(Number(url.port))) {
+    throw new Error(
+      `${where} at traces.endpoint: port ${url.port} is a port to which fetch never connects (a "bad port" of ` +
+        `the Fetch standard); give the collector another port, such as 4318`,
+    );
+  }
+}
+
 /** The labels of the ServiceMonitors that `jr2 up` writes (ADR-0087), or undefined when the config
  * asks for none. */
 export function serviceMonitorLabels(metrics: MetricsConfig | undefined): Readonly<Record<string, string>> | undefined {
@@ -1054,6 +1150,10 @@ export type JR2Config = {
   /** The ServiceMonitors that `jr2 up` writes for a Prometheus Operator. Default: none. The
    * Orchestrator serves its metrics on port 9464 with or without them. See {@link MetricsConfig}. */
   metrics?: MetricsConfig;
+  // A literal, not env: the Orchestrator reads it in its pod, where `.env` is absent (ADR-0087).
+  /** The OTLP/HTTP receiver to which the Orchestrator sends the spans of each run. Default: none;
+   * the Orchestrator sends no span. See {@link TracesConfig}. */
+  traces?: TracesConfig;
   // Deployment-varying — resolve from env (ADR-0019).
   /** The image registry prefix to which `jr2 up` pushes the images that it builds, such as
    * `registry.example.com/team`. It changes between deployments, so read it from `process.env`
@@ -1180,6 +1280,7 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.runs !== undefined) checkRuns(mod.default.runs, file);
   if (mod.default.egress !== undefined) checkEgress(mod.default.egress, file);
   if (mod.default.metrics !== undefined) checkMetrics(mod.default.metrics, file);
+  if (mod.default.traces !== undefined) checkTraces(mod.default.traces, file);
   return mod.default;
 }
 

@@ -20,12 +20,18 @@ end, what each Workflow costs, which Gates wait, how often the guard kills for m
 cluster that has a Prometheus reads such counts from each program that serves them, with no client of the program in the
 cluster.
 
+A count tells that runs are slow or costly, but not where the time of one run went: which Turn was long, which tool
+calls it made, how long a Workspace waited for capacity, how long a Gate stayed open. A cluster that has a trace store
+(Tempo, an OpenTelemetry Collector) shows the spans of one request as one tree in time, and it takes them over OTLP.
+
 The requirement: the run's record keeps each thing that went wrong under the run, once, with the facts that a person
 needs to diagnose it, for as long as jr2 keeps the run. It keeps the Usage of the run, by Agent and model, with each
 Submission counted once, and it says when that Usage is not complete. Each line that jr2 logs has one form, which a log
 store can read and which a value cannot break. The Orchestrator serves counts of what it does, which a cluster's
-Prometheus reads with no credential of jr2. No count names a run, and no label holds a value that an author did not
-write. What an Agent or a model reads does not change.
+Prometheus reads with no credential of jr2. No label names a run or holds a value that an author did not write; a
+histogram's bucket names the run of its last value, so that a person goes from a count to the run. When the config names
+a trace store, the Orchestrator sends it the spans of each run, and a span holds no text of a conversation. What an
+Agent or a model reads does not change, nothing is added to a Sandbox, and a slow trace store never holds a run.
 
 ## Decision
 
@@ -237,14 +243,17 @@ write. What an Agent or a model reads does not change.
   ([ADR-0014](0014-observation-is-open-run-state-is-not.md)). A process name, a reason and a message are data of a
   Sandbox, a provider or the cluster, as `context` can be. An Agent's name on a row of the Usage is the author's, or an
   Agent's in a Chart, and it is data too. The sums of the Usage and the counts of the Incidents, by names that an author
-  wrote, are on the metrics port with no token (below): a sum has no run id, no Caller, no text and no name that an
-  Agent made. A blob with none of the fields shows none of them. A cost is a sum of floats: a reader compares it with a
-  tolerance. With `read`, the Console's run page shows the selected run's record in the words of `jr2 status`: the Usage
-  total, with one line for each row and for `rest`; each Incident, with the line of the dropped ones; and each
-  Workspace's figures. Each name and text is a text node, with the same U+FFFD replacement as `jr2 status`. An ended run
-  sends no frame when its record changes ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). So while
-  the selected run is not live and its Usage is not complete or a Workspace's figures are not final, the page reads the
-  run again at each snapshot of the fleet (10 s), at most 12 times.
+  wrote, are on the metrics port with no token (below): a sum has no Caller, no text and no name that an Agent made, and
+  a run id is only in a bucket's exemplar. The trace store gets run ids and the Usage of each run and each Turn (Traces,
+  below), and no message, process name or Agent name from a Chart; the state names of a Chart, which its planner wrote,
+  are in the event `state` (Traces, below). A blob with none of the fields shows none of them. A cost is a sum of
+  floats: a reader compares it with a tolerance. With `read`, the Console's run page shows the selected run's record in
+  the words of `jr2 status`: the Usage total, with one line for each row and for `rest`; each Incident, with the line of
+  the dropped ones; and each Workspace's figures. Each name and text is a text node, with the same U+FFFD replacement as
+  `jr2 status`. An ended run sends no frame when its record changes
+  ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). So while the selected run is not live and its
+  Usage is not complete or a Workspace's figures are not final, the page reads the run again at each snapshot of the
+  fleet (10 s), at most 12 times.
 
 - **A provider error comes from a source that jr2 trusts.** A Settlement's error has `provider: { limit }` when the Turn
   failed on its model provider (ADR-0027). In jr2's engine, it is set when the last model answer ended in a provider
@@ -264,7 +273,7 @@ write. What an Agent or a model reads does not change.
   twice, and the record keeps the Incident once. The line is:
 
   ```text
-  jr2.incident kind=<kind> run=<run id> workflow=<workflow> at=<time> [workspace=] [agent=] <facts> [cut=] [msg=]
+  jr2.incident kind=<kind> run=<run id> trace=<trace id> workflow=<workflow> at=<time> [workspace=] [agent=] <facts> [cut=] [msg=]
   ```
 
   | Kind                   | Facts                                      |
@@ -278,7 +287,9 @@ write. What an Agent or a model reads does not change.
   | `orchestrator-restart` | none                                       |
 
   A fact that the Incident does not have is left out. `<bytes>` is a whole number of bytes. A name can hold `:`, so a
-  reader splits `top<n>` at its last `:`.
+  reader splits `top<n>` at its last `:`. `trace=` is the run's trace id (Traces, below), so that a log store links the
+  line to the run's trace. `trace=` is always there, because it is a function of the run id; with no `traces` endpoint,
+  or for a standing run, no trace has it.
 
 - **Every log line of jr2 has one form, and a value cannot add a pair or a line.** A log line is a line that a component
   of jr2 writes to its container's own output (stdout or stderr: the pod log) to tell a person what it did. A text that
@@ -456,11 +467,15 @@ write. What an Agent or a model reads does not change.
   scraper is in a namespace that jr2 cannot know. A NetworkPolicy only admits, so a second policy cannot narrow what
   jr2's policy admits. A cluster that must narrow it does so with a rule of its CNI that denies.
 
-  The port needs no token because what it serves needs none. A sum has no run id, no Caller and no text of a Sandbox, a
-  provider or a model. Its labels are names that an author wrote, and jr2's fixed words. The run's record, with its
+  The port needs no token because what it serves needs none. A sum has no Caller and no text of a Sandbox, a provider or
+  a model. Its labels are names that an author wrote, and jr2's fixed words. The only id on the port is in an exemplar:
+  the run id, and the trace id, of the last value of a histogram's bucket (below). A run id is open already: the open
+  observation of a Workflow names each live run by its id ([ADR-0014](0014-observation-is-open-run-state-is-not.md)). It
+  opens nothing: a read of a run's record, its context or its conversation asks for `read`. The run's record, with its
   messages, its process names and an Agent's name from a Chart, stays behind `read` (above). Whoever can reach port 9464
-  reads the sums of the Usage and the counts of the Incidents by Workflow, Agent and model. The port is not port 4000,
-  so a route that a person makes to the API (an ingress, a port-forward) does not take the metrics with it.
+  reads the sums of the Usage and the counts of the Incidents by Workflow, Agent and model, and the ids of the runs that
+  gave the last value of each bucket. The port is not port 4000, so a route that a person makes to the API (an ingress,
+  a port-forward) does not take the metrics with it.
 
 - **jr2 writes the text itself, from one table.** `METRICS` (`metrics.ts`) is the only source of each metric's name,
   type, unit, labels, fixed words, buckets, help text and reader. The registry, the writer and the Reference page
@@ -468,7 +483,17 @@ write. What an Agent or a model reads does not change.
   `<name>_total` and the info metric's is `<name>_info`. A histogram writes `_bucket` for each bound and `+Inf`, then
   `_count` and `_sum`. The writer writes no `_created` sample. A number is in Prometheus's canonical form (`1.0`,
   `1e+06`), so that the `le` that Prometheus keeps is the text that a query writes. A metric with a unit has a name that
-  ends in `_<unit>`. A histogram keeps a place for an exemplar of each bucket, and the writer writes none.
+  ends in `_<unit>`.
+
+- **A histogram's bucket names the run of its last value.** The registry keeps, for each bucket of each series, the
+  exemplar of the last value that fell in it: the run id, the value and its time. The writer puts it on that bucket's
+  `_bucket` line, in the OpenMetrics form `# {trace_id="…",run_id="…"} <value> <time>`, with the time in seconds and 3
+  decimals. A `_count` or a `_sum` line has no exemplar, and a counter has none. `run_id` is always there. `trace_id` is
+  the run's trace id (Traces, below), only while jr2 sends spans and the run is not a standing run, so that an exemplar
+  names a trace that jr2 sends; a span that is lost (`jr2_dropped_spans`) leaves its exemplar with no trace. The trace
+  id comes from the run id alone, so the metrics listener needs no state of the span builder. An exemplar whose label
+  names and values have more than 128 code points is left out, as OpenMetrics asks. A Prometheus keeps exemplars only
+  with its feature `exemplar-storage`; a Grafana data source links an exemplar to its trace by the label `trace_id`.
 
 - **No metric without a reader.** Each metric names, in the table, the panel or the alert that is to read it. A metric
   with no such reader is not added.
@@ -518,14 +543,15 @@ write. What an Agent or a model reads does not change.
   Orchestrator's own timer starts, so two scrapers read the same value.
 
 - **The metrics read jr2's events through one tap.** The tap is made with the Instance. A part of the Orchestrator emits
-  an event of a closed set on it, and the metrics are one listener that maps each event to its metrics. An emit is
-  synchronous and never throws to its caller. A listener that throws prints
-  `jr2.orchestrator action=tap-listener-failed` once. The run id rides the event for the exemplar, and is never a label.
-  Two counts of the process are kept in their own modules and read at the scrape: the re-lists of the watches of the
-  Kubernetes API, and the retries of a dial to a Harness (of the Agent's wire and of the attach; a retry of an exec is
-  not counted). The answers of the HTTP API are counted in one wrapper of the API listener, and an answer that throws
-  counts as `5xx`. A count never changes what jr2 does: it never throws, never awaits and never changes the order of the
-  code around it.
+  an event of a closed set on it. The metrics are one listener that maps each event to its metrics, and the span builder
+  is the other (Traces, below). Each member of the set feeds a metric or a span. An emit is synchronous and never throws
+  to its caller. A listener that throws prints `jr2.orchestrator action=tap-listener-failed` once. The run id rides the
+  event for the exemplar, and is never a label. Three counts of the process are kept in their own modules and read at
+  the scrape: the re-lists of the watches of the Kubernetes API, the retries of a dial to a Harness (of the Agent's wire
+  and of the attach; a retry of an exec is not counted), and the spans that the exporter lost (`jr2_dropped_spans`,
+  below). The answers of the HTTP API are counted in one wrapper of the API listener, and an answer that throws counts
+  as `5xx`. A count never changes what jr2 does: it never throws, never awaits and never changes the order of the code
+  around it.
 
 - **A fact of the run's record is counted after the write holds it.** A count of the Usage, a Settlement, a Submission
   that is not known, an Incident or a refusal is taken after the save holds it on the live path, and after the `amend`
@@ -562,6 +588,144 @@ write. What an Agent or a model reads does not change.
   - With it off, `up` reads no CRD. It reads the ServiceMonitor `jr2-orchestrator` of the namespace, and deletes it when
     it finds one, so that the option removed takes away what it wrote.
   - `jr2 down` deletes the Instance's namespace, and the ServiceMonitor `jr2-orchestrator` with it.
+
+### Traces
+
+- **With an endpoint in the config, the Orchestrator sends the spans of each run to a trace store.** The config is
+  `traces: { endpoint }`, a URL. jr2 posts the spans as OTLP over HTTP in JSON to `<endpoint>/v1/traces`, or to the URL
+  as it is when its path ends in `/v1/traces`. With no `traces`, jr2 makes no span and sends nothing. jr2 samples no
+  trace. The resource of each span has `service.name` `jr2`, `service.namespace`, the Instance's namespace, and
+  `service.version`, the Kit version.
+
+- **A run is one trace, and each id comes from the run id.** The trace id of a run is its run id with no dashes (a run
+  id is a UUID), so a person finds a run's trace from its run id with no search. An id that is not a UUID (the opaque
+  run id of a foreign starter) gives the first 16 bytes of its SHA-256. The id of a span is the first 8 bytes of the
+  SHA-256 of `<run id> <kind> <key>`, where the key is fixed by the kind: a Turn's Turn ID, a tool call's kept entry, an
+  Effect's id, a Gate's id and the time it opened, a Workspace's name and the start of its placement. So a span has the
+  same id before and after a restart, and a child names its parent with no saved id.
+
+- **The spans are of a run, a Turn, a tool call, a pick, an Incident, a Gate, an Effect and a Workspace's start.**
+
+  | Span              | Parent                           | From, to                                                                                    |
+  | ----------------- | -------------------------------- | ------------------------------------------------------------------------------------------- |
+  | `run <workflow>`  | none: the root of the trace      | the run's start; its end                                                                    |
+  | `turn <agent>`    | the run                          | the Turn's start; its end                                                                   |
+  | `tool <name>`     | the Turn                         | the call's kept entry; the first later entry that is not of its answer, else the Turn's end |
+  | `pick <event>`    | the Turn                         | the pick's kept entry; the entry of its answer                                              |
+  | `incident <kind>` | the Turn at its time, or the run | the Incident's time, with no length                                                         |
+  | `gate <gate>`     | the run                          | the Gate opens; it closes                                                                   |
+  | `effect <kind>`   | the run                          | the Effect's first intent; its settle or its abort                                          |
+  | `workspace start` | the run                          | the start of the placement; the start of the body                                           |
+  | `placing`         | the span `workspace start`       | the Sandbox waits for capacity; it is placed                                                |
+
+  `SPANS` (`trace.ts`) is the only source of each span's name, parent, times, attributes, events, links and status. The
+  span builder and the Reference page "Spans" read it, and a test checks each span that the builder makes against it.
+  Every span is INTERNAL. Its status is not set, or it is ERROR, with no message and with `error.type`, a fixed word: a
+  run that ends `failed`, `error`, `lost` or `drifted` (the status word); a Turn that ends with the cause `fault`; an
+  Effect whose outcome is a failure word (the word); a Workspace that did not start (`failed`, `aborted`); and each
+  Incident (its kind). An aborted Effect is not an error: its state exited, which a cancel or another branch of the
+  Machine does. A Machine's state is not a span: each change of the Machine's state is the event `state` on the root,
+  with the new leaf paths in `jr2.state`. A Turn's span has the events `nudge`, `wake`, `reroll`, `notice` (with the
+  Notice's kind only, never a Steering message) and `compaction` (jr2's engine only: a guest harness prints no
+  Compaction). A span keeps at most 128 events and counts the others in its dropped events.
+
+- **A span holds what a log line of jr2 holds, and no text of a conversation.** A span's name holds a label value of a
+  metric (above) or a fixed word, so a trace store has few names. An attribute holds an id that jr2 made (a run id, a
+  Turn ID, an Instance ID, an Effect's id, a Workspace's name), a name of the Machine as its label gives it, an outcome
+  word, or Usage. Two values are not of these kinds: `jr2.dispatch.key`, the id of a Pool's item, which the author's
+  `itemId` gives from the item; and `jr2.state`, which holds the state names of a Chart as its planner wrote them. A
+  text value is cut to 256 characters. A span never holds the text of a conversation, a tool's arguments, a Steering
+  message, an event's payload or a Caller's name. A Gate's span has `jr2.gate.via` (`token`, `jwt`, `hook`: how the
+  Caller that answered first proved who it is) and `jr2.gate.answer` (the type of that answer, only when the Gate's
+  label is not `chart` or `other`). A Gate that its look or the Machine closed has neither.
+
+- **A tool call's span comes from the kept conversation, and it does not measure the call.** The Orchestrator keeps the
+  entries that each Harness sends of its conversation ([ADR-0023](0023-the-harness-prints-the-conversation.md)). An
+  entry whose kind is not a text, a prompt, a thought, a Compaction or a line of jr2's own, and is not a pick's answer,
+  is a call. Its span's name comes from the names that the Turn knows at its start: a Working tool gives `tool <name>`,
+  a tool of a known MCP server gives `tool <server>/<tool>`, an event of the Agent's Menu gives `pick <event>` (a pick
+  is not a tool; `pick chart` for an Agent that a Chart made), and each other call gives `tool other`, so a name that a
+  model made up is never a span's name. For a guest harness, jr2 holds one fixed list of the tool names of the pinned
+  `claude` (Claude Code), and gives it as the Turn's Working tools; a name outside that list is `tool other`. The span
+  starts at the entry's time, which is when the model's answer asked for the call. A pick ends at the entry of its
+  answer. Another call ends at the first later entry of its conversation that is not of its own answer, else at the
+  Turn's end, and both times are put inside the Turn's. Entries that the Harness printed at most 50 ms after one another
+  are of one answer, so the calls of one answer end together: at the answer of a pick of that answer, or at the model's
+  next answer. The span holds the run of the answer's calls and, most times, the model's next answer. A tool call's true
+  run time is not known: the Harness would have to send the end of each call, and the Harness does not change for
+  traces. The span has no `gen_ai.*` name, because its time is not the tool's run time. An entry that comes more than 60
+  s after its Turn's end makes no span.
+
+- **A Turn's span and a run's root wait for their Usage.** The Usage of a Turn's last Submission is often counted after
+  the Turn ends, by the read after a sweep (above), and a run's after the run ends. The span of a Turn goes when the
+  Turn has ended, no read of its Submissions is open, and 5 s have passed, at most 30 s after the end. The root goes
+  when no read of Usage is open on the run's record, at most 30 s after the end. A span that goes at the bound has
+  `jr2.usage.complete` false, and so has a root whose run's end carried no Usage (a run that a restore ended lost or
+  drifted). A Turn that a restore attached again has `jr2.usage.complete` false too: its Usage before the restart is on
+  the run's record, not on its span. The root has the Usage of the run's record and its status, so a trace store lists
+  the runs with their cost.
+
+- **An Incident is a span of its own, with no length.** Its parent is the Turn of its Agent and Workspace whose time
+  holds the Incident's time, else that Agent's newest Turn in that Workspace, else the root. A Turn on the Instance
+  Harness has no Workspace, and an Incident can have none: then the match is on the Agent's label alone. An Incident
+  whose Agent opened no Turn in this process (a memory kill that a read after a restart finds, for example) names no
+  Agent, and its parent is the root. It goes at once.
+
+- **Gates, Effects and Workspaces.** A Gate's span goes when the Gate closes, with the time that it opened, which the
+  run's record keeps. A Gate that hears only Hooks has no span. An Effect's span starts at its first intent row: a
+  `push` and a credentialed `command` keep the time of their first intent when the row is written again, so
+  `jr2_effect_duration_seconds` of those kinds also starts there. An Effect that ends with no intent row has a span with
+  no length. The start of a Workspace's placement is saved in its wrapper's context, so a span that ends after a restart
+  has its true start.
+
+- **A standing run sends no span.** It sends no root, no Gate, no Effect and no event: a standing run lives for as long
+  as its Pool, and one trace of it would grow with no end. Each worker of its Pool is a trace of its own. A run that a
+  `dispatch` Effect started has a link to the span of that Effect in the starter's trace, with `jr2.starter.run` and,
+  for a Pool's worker, `jr2.dispatch.key`. So the link of a worker of a standing Pool names a trace with no span, and
+  `jr2.starter.run` finds the workers of one standing run. A foreign dispatch gives the same link from the starter's
+  opaque run id.
+
+- **Each span comes from the event of its end.** The end event of a span carries its start and its keys, so the builder
+  holds no span that has not ended, except a run's events, a Turn's events and its open tool calls. It listens only
+  while an endpoint is set. A publish that sets the endpoint gets each span that ends after it; a Turn that was open
+  then has a span with no model, with the Instance ID of its invocation and with `jr2.usage.complete` false, and it has
+  no tool spans, no pick spans and no `compaction` events: the builder did not hear its start, so it does not know the
+  names that the Turn can call. A restore tells no span again. A restart loses the events that an open span held, and a
+  span that waited for its Usage at a crash is lost. At the Instance's close, the builder sends each span that waits,
+  with what it knows.
+
+- **The sends never hold a run.** The exporter keeps a buffer of 2048 spans. A batch of at most 256 goes every 2 s, or
+  when 256 wait, one POST at a time, with a bound of 10 s. A POST that answers 429, 502, 503 or 504, or that fails on
+  the network or at its bound, is tried again with a backoff of up to 30 s; every other answer drops its batch, because
+  it would fail each time. A span that comes to a full buffer is dropped. `jr2_dropped_spans` counts every span that is
+  lost: at a full buffer, in a dropped batch, in the `rejectedSpans` of a partial success, when a publish removes the
+  endpoint, and at a close that cannot send. One line, `jr2.orchestrator action=spans-dropped`, says when a streak of
+  drops starts, and one, `action=spans-resumed`, says when the sends work again. A defect in the span builder, in its
+  send or in the exporter prints `trace-builder-failed`, `trace-send-failed` or `spans-failed` once each, as
+  `tap-listener-failed` is printed. Nothing of a run waits for the builder or for a send, and a tap site never throws or
+  awaits. A publish that changes the endpoint sends the later spans to the new one. At the Instance's close, after the
+  run host closes, the exporter ends the POST in flight and sends what waits in batches, one at a time, within 2 s; what
+  is left at 2 s is dropped and counted. In a backoff, a span that comes does not move the retry.
+
+- **The endpoint has no credential, and the trace store is as trusted as the cluster's log store.** jr2 sends no header
+  but the content type, and no key. The trace store gets run ids, Turn IDs, Instance IDs, state names, the names of the
+  Machine and the Usage of each run and Turn, with no token of jr2's. That is right: the log lines of jr2 already hold
+  ids and names of these kinds, and the cluster's log store also holds each Agent's conversation
+  ([ADR-0014](0014-observation-is-open-run-state-is-not.md)), which a span never holds. So the trace store needs no
+  guard that the log store does not have. The endpoint is a literal in `jr2.config.ts`: the Orchestrator reads the
+  config in its pod, where no `.env` is. With `traces` set, the config refuses an endpoint that is absent, empty, not an
+  `http:` or `https:` URL, or a URL with a user, a password, a query or a fragment. It also refuses a port that the
+  Fetch standard calls bad, because `fetch` refuses it. An `https:` endpoint needs a certificate that the Orchestrator
+  trusts: one of a public CA, or of the cluster's own CA; no `caBundle` of the config applies. In the cluster, `http:`
+  to a Service is the usual form. The Orchestrator's egress is open (its NetworkPolicy admits only), so it reaches a
+  collector in each namespace.
+
+- **The `gen_ai.*` names follow OpenTelemetry, and `jr2.*` is the promise.** A Turn's span also has the names of
+  OpenTelemetry's GenAI conventions that fit it: `gen_ai.operation.name` (`invoke_agent`), `gen_ai.agent.name`,
+  `gen_ai.provider.name` and `gen_ai.request.model` (the two parts of the model specifier), `gen_ai.conversation.id`
+  (the Instance ID), and the token counts. `gen_ai.usage.input_tokens` is input, cache read and cache write together, as
+  the conventions ask. These conventions are in development and can change, and jr2 follows them. The `jr2.*` names are
+  the names that jr2 keeps. No other span has a `gen_ai.*` name.
 
 ## Considered options
 
@@ -610,9 +774,12 @@ write. What an Agent or a model reads does not change.
   Rejected: a scrape would read the store, which can be slow, and a scrape never waits. The store keeps only the runs of
   `runs.retain`, so such a total goes down when a run ages out, and a counter must never go down. A counter in memory
   that starts at 0 is what `rate()` expects.
-- **A metrics library** (prom-client, the OpenTelemetry SDK). Rejected: a library keeps a registry of its own, with the
-  names and the help of each metric, so the table would no longer be the one source of the Reference page. It would also
-  be one more dependency of the Kit image, to write a text form of a few rules.
+- **A metrics library** (prom-client, the OpenTelemetry SDK), **or the OpenTelemetry SDK for the spans.** Rejected: a
+  library keeps a registry of its own, with the names and the help of each metric, so the table would no longer be the
+  one source of the Reference page. The SDK's tracer, processor and exporter would hold the spans' names, their batch
+  and their retry in a config of their own, beside `SPANS`, and a span would be made where the code runs, not from the
+  tap's events. Each would also be one more dependency of the Kit image, to write a text form of a few rules and an OTLP
+  JSON body of one shape.
 - **A `/metrics` on each Custodian.** Rejected: the Orchestrator alone serves an Instance's metrics. The facts of a
   Custodian that a person needs come to the Orchestrator on the report of each Settlement (above), or stay in its log. A
   scraper of each Custodian would need a policy that admits it to a Custodian, which admits the Orchestrator alone
@@ -622,6 +789,32 @@ write. What an Agent or a model reads does not change.
   writes. A merge happens only when an author chooses the word as a name, and the Reference page says so.
 - **A metric of the series that the bound dropped.** Rejected: nothing would read it, and a dropped series is a defect
   of the label rule, which one line in the log tells.
+
+- **A span for each state of the Machine.** Rejected: a Machine with parallel states and child Machines would give many
+  spans that overlap, with no Turn or Effect under them, and a state's time is the time between two events of the root.
+  The event `state` holds the same fact as one line of the root.
+- **The GenAI names as the promise.** Rejected: OpenTelemetry's GenAI conventions are in development, and their names
+  changed while jr2 was written (`gen_ai.system` became `gen_ai.provider.name`). A query that a person writes must not
+  break when a draft changes, so `jr2.*` is the promise and the GenAI names are added beside it.
+- **A trace context on the wire** (a `traceparent` on each Turn, each admit and each Effect, so that the Harness, the
+  Custodian and a guest harness make spans below a tool call). Rejected: the Harness, the Custodian and the images would
+  change, and a header that a program in the Sandbox could see is a sign of mediation. The Orchestrator already has the
+  events and the kept entries of each run. The cost is stated above: no span below a tool call, and no true run time of
+  a call.
+- **A key for the trace endpoint.** Rejected: a key would be a secret in the config, and it would guard the writes to
+  the store, not who reads it. The trace store is as trusted as the cluster's log store (above).
+- **Sampling in jr2.** Rejected: a collector between jr2 and the store can sample, with rules that the cluster's owner
+  chooses, and jr2 would need a config of rules and a choice of what each kept trace holds.
+- **An Incident as an event on its Turn's span.** Rejected: the read before the delete finds a memory kill after its
+  Turn and its run ended, and a span that went cannot change. A span of its own goes at once, under the Turn of its
+  time.
+- **A timeline in the Console**, from timed events in jr2's store. Rejected: the trace store shows a run in time, and
+  jr2's store would keep a timed event of each step of each run for `runs.retain`. The run's record keeps the facts that
+  a person diagnoses, not the times.
+- **A builder that always listens, or that is told the open spans again at a publish or a restore.** Rejected: each span
+  but a tool call comes from its end event, which carries its start and its keys, so a builder that starts late loses
+  only the tool calls of a Turn that was open. A builder that always listens would hold the state of each run with no
+  reader, and a re-tell would add a path to the run host for each kind of span.
 
 ## Consequences
 
@@ -636,7 +829,13 @@ write. What an Agent or a model reads does not change.
 - A person or a log store reads each line of jr2 by its keys, with one parser. A reader of a line matches its keys, not
   its words.
 - Whoever can reach port 9464 of the Orchestrator reads the sums of the Usage and the counts of the Incidents, by the
-  names of the Workflows, Agents and models. A Prometheus scrapes it with no credential of jr2.
+  names of the Workflows, Agents and models, and the run id of the last value of each histogram's bucket. A Prometheus
+  scrapes it with no credential of jr2.
+- With `traces`, the trace store holds run ids, Instance IDs, state names and the Usage of each run and Turn, for as
+  long as it keeps them, and whoever can read it reads them. jr2 does not guard it.
+- A span is sent when it ends, so a Turn's span comes 5 s to 30 s after its end, and the root up to 30 s after the run.
+  The span of the last tool call of an answer holds the model's next answer, not the call alone.
+- A slow or absent trace store costs only spans: `jr2_dropped_spans` counts them.
 - After a restart of the Orchestrator, each count starts at 0 again, and `increase()` does not see the first count of a
   new series.
 - With `metrics.serviceMonitor`, `jr2 up` refuses a cluster that has no ServiceMonitor CRD.

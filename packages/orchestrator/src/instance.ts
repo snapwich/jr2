@@ -34,6 +34,8 @@ import type { JR2Config } from "./config.ts";
 import { KIT_VERSION, loadConfig, retainMs, STATE_VOLUME_DEFAULT } from "./config.ts";
 import { createMetrics, type LevelSample } from "./metrics.ts";
 import { countTap } from "./metrics-tap.ts";
+import { createTraceExporter } from "./trace-export.ts";
+import { createTraceBuilder, type TraceBuilder } from "./trace-tap.ts";
 import { listenMetrics, METRICS_PATH } from "./metrics-listener.ts";
 import { createTap, httpClass } from "./tap.ts";
 import { kubeRelists } from "./kube-watch.ts";
@@ -219,6 +221,9 @@ export type InstanceOptions = {
   hookPost?: HookPost;
   /** The port of the metrics listener (ADR-0087). Default 0: a port that the kernel gives. */
   metricsPort?: number;
+  /** The `fetch` with which the trace exporter posts to the config's `traces.endpoint` (ADR-0087).
+   * Default: the global `fetch`. A test injects its own. */
+  traceFetch?: typeof fetch;
 };
 
 /** What one restore did with the runs it found persisted (ADR-0007, ADR-0030). */
@@ -426,7 +431,48 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
   // the metrics count it; the levels are read at each scrape.
   const tap = createTap();
   const metrics = createMetrics({ version: KIT_VERSION });
-  tap.listen(countTap(metrics));
+  // The traces (ADR-0087): the exporter is always made; the span builder listens to the tap only
+  // while the config sets `traces.endpoint` (`useTraces`, at the boot and at each publish).
+  const exporter = createTraceExporter({
+    resource: {
+      version: KIT_VERSION,
+      ...(opts.orchestratorName !== undefined ? { namespace: opts.orchestratorName } : {}),
+    },
+    ...(opts.traceFetch ? { fetch: opts.traceFetch } : {}),
+  });
+  let tracing: { builder: TraceBuilder; unlisten: () => void } | undefined;
+  /** Send the spans to `endpoint`, or send none. A new endpoint keeps the builder and the spans that
+   * wait. With none, the builder stops listening and gives the spans that wait to the exporter,
+   * which counts them as lost. */
+  const useTraces = (endpoint: string | undefined): void => {
+    if (endpoint === undefined) {
+      if (tracing) {
+        tracing.unlisten();
+        tracing.builder.close();
+        tracing = undefined;
+      }
+      exporter.setEndpoint(undefined);
+      return;
+    }
+    exporter.setEndpoint(endpoint);
+    if (!tracing) {
+      const builder = createTraceBuilder({ send: (span) => exporter.add(span) });
+      tracing = { builder, unlisten: tap.listen(builder.listen) };
+    }
+  };
+  /** Stop the spans at the close: the builder first, so that the spans that wait reach the
+   * exporter's last send. */
+  const closeTraces = async (): Promise<void> => {
+    tracing?.unlisten();
+    tracing?.builder.close();
+    tracing = undefined;
+    await exporter.close();
+  };
+  closeOnThrow.push(closeTraces);
+  // An exemplar names its run's trace only while spans are sent.
+  tap.listen(countTap(metrics, { traces: () => tracing !== undefined }));
+  // The kept entries of each conversation (no text) feed the spans of tool calls and picks.
+  conversations.onAppended((appended) => tap.emit({ type: "kept-entries", ...appended }));
 
   const host = new RunHost({
     store,
@@ -475,6 +521,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
       { metric: "jr2_kube_relists", value: kubeRelists() },
       { metric: "jr2_dial_retries", value: harnessDialRetries() },
       { metric: "jr2_dial_retries", value: attachDialRetries() },
+      { metric: "jr2_dropped_spans", value: exporter.dropped() },
     ];
     if (volume !== undefined) {
       const used = volume.used();
@@ -539,8 +586,9 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
   if (current) {
     const booted = current;
     currentConfig = await loadConfig(booted.root);
-    // The models that the Usage metrics name (ADR-0087).
+    // The models that the Usage metrics name, and the trace endpoint (ADR-0087).
     host.useConfig(currentConfig);
+    useTraces(currentConfig?.traces?.endpoint);
     const loaded = await importAssembly(booted.hash, booted.root);
     swap(loaded, await readChartFiles(booted.root, undefined, contextDirsOf(loaded)), booted);
   } else {
@@ -604,6 +652,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
           unrunnable = swap(workflows, files, next);
           currentConfig = config;
           host.useConfig(config);
+          useTraces(config?.traces?.endpoint);
           // The Machines the walk imported are this hash's, so a run restored inside it later
           // (the next boot is a new process; this is for the same one) needs no second import.
           imported.set(next.hash, Promise.resolve(workflows));
@@ -899,6 +948,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
       await forHarnesses?.close();
       await forMetrics.close();
       lag.stop();
+      await closeTraces();
       await store.close();
       conversations.close();
     },

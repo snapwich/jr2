@@ -297,24 +297,46 @@ test("a count or an observation that is not a finite number of 0 or more counts 
   assert.deepEqual(samples(text, "jr2_turn_duration_seconds"), []);
 });
 
-test("a histogram writes cumulative buckets, and keeps an exemplar that it does not write", () => {
-  const metrics = createMetrics({ version: "v" });
+test("a histogram writes cumulative buckets, and each bucket's line ends with the exemplar of its last observation", () => {
+  const metrics = createMetrics({ version: "v", now: () => 1_765_792_800_000 });
   const h = metrics.histogram("jr2_workspace_peak_memory_ratio");
-  h.observe({ workflow: "w" }, 0.3, { runId: "run-1" });
+  const trace = "0b6e0c8e4f0b4c4e9a7a6a1f2d3c4b5a";
+  h.observe({ workflow: "w" }, 0.2, { runId: "run-0", at: 1_765_792_700_000 });
+  h.observe({ workflow: "w" }, 0.3, { runId: "run-1", traceId: trace, at: 1_765_792_800_123 });
   h.observe({ workflow: "w" }, 1.2, { runId: "run-2" });
+  h.observe({ workflow: "w" }, 0.05);
   const text = metrics.text();
   assert.deepEqual(samples(text, "jr2_workspace_peak_memory_ratio"), [
-    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.1"} 0',
-    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.25"} 0',
-    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.5"} 1',
-    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.75"} 1',
-    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.9"} 1',
-    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="1.0"} 1',
-    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="+Inf"} 2',
-    'jr2_workspace_peak_memory_ratio_count{workflow="w"} 2',
-    'jr2_workspace_peak_memory_ratio_sum{workflow="w"} 1.5',
+    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.1"} 1',
+    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.25"} 2 # {run_id="run-0"} 0.2 1765792700.000',
+    `jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.5"} 3 # {trace_id="${trace}",run_id="run-1"} 0.3 1765792800.123`,
+    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.75"} 3',
+    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.9"} 3',
+    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="1.0"} 3',
+    'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="+Inf"} 4 # {run_id="run-2"} 1.2 1765792800.000',
+    'jr2_workspace_peak_memory_ratio_count{workflow="w"} 4',
+    'jr2_workspace_peak_memory_ratio_sum{workflow="w"} 1.75',
   ]);
-  assert.ok(!text.includes("run-1") && !text.includes(" # {"));
+  // No `_count` or `_sum` line and no other family carries an exemplar.
+  for (const line of text.split("\n")) if (line.includes(" # {")) assert.match(line, /_bucket\{/);
+});
+
+test("an exemplar is the OpenMetrics form; the last of a bucket wins; one over 128 code points is not kept", () => {
+  const metrics = createMetrics({ version: "v" });
+  const h = metrics.histogram("jr2_workspace_peak_memory_ratio");
+  h.observe({ workflow: "w" }, 0.3, { runId: "run-a", at: 1_000 });
+  h.observe({ workflow: "w" }, 0.4, { runId: "run-b", at: 2_000 });
+  // `trace_id` + 32 + `run_id` + 88 = 134 code points: over the bound, so run-b's stays.
+  h.observe({ workflow: "w" }, 0.45, { runId: "r".repeat(88), traceId: "a".repeat(32), at: 3_000 });
+  // 120 code points with no trace id: kept.
+  h.observe({ workflow: "x" }, 0.3, { runId: "é".repeat(122), at: 4_000 });
+  const lines = metrics.text().split("\n");
+  const bucket = lines.find((l) => l.startsWith('jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.5"}'));
+  assert.equal(bucket, 'jr2_workspace_peak_memory_ratio_bucket{workflow="w",le="0.5"} 3 # {run_id="run-b"} 0.4 2.000');
+  assert.ok(lines.some((l) => l.includes(`run_id="${"é".repeat(122)}"`)));
+  // A strict parse of each exemplar: labels, a number, a time in seconds with 3 decimals.
+  const form = /^\S+\{[^}]*\} \d+ # \{(?:trace_id="[0-9a-f]{32}",)?run_id="(?:[^"\\]|\\.)*"\} \S+ \d+\.\d{3}$/u;
+  for (const line of lines) if (line.includes(" # {")) assert.match(line, form);
 });
 
 test("a metric keeps at most MAX_SERIES series, and its first drop prints one line", () => {

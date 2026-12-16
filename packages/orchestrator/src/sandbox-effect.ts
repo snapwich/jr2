@@ -734,16 +734,21 @@ async function drive<I, O>(
       return undefined;
     }
   };
-  const intent = (pinned?: string): EffectRow => ({
-    state: "intent",
-    kind: spec.kind,
-    slot,
-    placement: "sandbox",
-    sandbox: ambient.sandbox,
-    idempotent: spec.idempotent,
-    ...(pinned ? { pinned } : {}),
-    at: now(),
-  });
+  // The intent row keeps the time it was first written, as a dispatch's does: the row that names the
+  // pinned commit is the same intent, and the Effect's time runs from its start.
+  const intent = (pinned?: string): EffectRow => {
+    const prior = binding?.effectRow?.(id);
+    return {
+      state: "intent",
+      kind: spec.kind,
+      slot,
+      placement: "sandbox",
+      sandbox: ambient.sandbox,
+      idempotent: spec.idempotent,
+      ...(pinned ? { pinned } : {}),
+      at: prior?.state === "intent" ? prior.at : now(),
+    };
+  };
   /** Not found where it was: the restore rule of the kind. */
   const notFound = async (pinned: string | undefined, why: string): Promise<void> => {
     if (spec.repeatsPinned && pinned) {

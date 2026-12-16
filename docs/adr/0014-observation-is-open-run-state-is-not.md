@@ -93,8 +93,17 @@ guarded        each route below, opened by one scope of a Caller   run state + c
 - **The API is a cluster Service** (ADR-0019), so "open" means open to whoever can reach it — in-cluster peers, a
   port-forward, or an ingress — deliberately, since what is open is structure plus lit states. Anything that would
   embarrass a user if seen belongs in the guarded band, and that is where it is. The metrics port is open in the same
-  way, and it serves sums: no run id, no Caller and no text, and a label is a name that an author wrote or a fixed word
-  of jr2 (ADR-0087). A sum of the Usage by Workflow, Agent and model is thus open to whoever can reach that port.
+  way, and it serves sums: no Caller and no text, and a label is a name that an author wrote or a fixed word of jr2
+  (ADR-0087). A sum of the Usage by Workflow, Agent and model is thus open to whoever can reach that port. A histogram's
+  bucket line also names the run id of its last value, and its trace id: an id that the observation feed already shows,
+  which opens nothing without `read`.
+- **The trace store is outside the bands too (ADR-0087).** When the config names a trace endpoint, the Orchestrator
+  sends it the spans of each run with no token of jr2's: run ids, Turn IDs, Instance IDs, state names, the names of the
+  Machine, the id of a Pool's item that started a run, and the Usage of each run and Turn. The Instance ID is kept out
+  of the observation feed above, and it is in a span, as it is in the log lines of jr2: a trace store is a store of the
+  cluster's owner, as trusted as its log store, not a page that whoever reaches the API can load. A span holds no
+  `context`, no `fault` text, no text of a conversation and no Caller's name, so what the guarded band keeps stays
+  there.
 - **The CLI is unaffected.** It holds the Instance token from the in-cluster Secret (ADR-0019), which has every scope,
   and reads the guarded routes, as before.
 - **A Caller without kube credentials is ADR-0078's:** a named token, a JWT, or a browser login. The band split holds

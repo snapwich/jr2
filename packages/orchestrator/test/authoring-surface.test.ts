@@ -98,6 +98,7 @@ const SURFACE_TYPES = [
   "SourceReply",
   "SourceVerdict",
   "ThinkingLevel",
+  "TracesConfig",
   "UserContainer",
   "Workspaced",
   "WorktreeFound",

@@ -41,7 +41,7 @@ only) and the tutorial facts.
 
 A change is not done until the docs agree with it:
 
-- **The Reference is generated** by `docs:build`: the CLI, config, HTTP API, Metrics, Authoring surface,
+- **The Reference is generated** by `docs:build`: the CLI, config, HTTP API, Metrics, Spans, Authoring surface,
   `@jr2/machines`, the glossary and the ADRs. To change it, change its source (the TSDoc, GLOSSARY.md, an ADR), not a
   page.
 - **The hand-written pages are not checked against the code.** When a change alters what a page says (a name, a default,

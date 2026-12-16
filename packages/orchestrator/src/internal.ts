@@ -101,6 +101,10 @@ export * from "./metrics.ts";
 export * from "./metrics-tap.ts";
 export * from "./metrics-listener.ts";
 export * from "./tap.ts";
+// The spans (ADR-0087): the ids and the table that the Reference page reads.
+export * from "./trace.ts";
+// The encoder of the OTLP body, which the features' collector test reads (ADR-0087).
+export { encodeSpans, type TraceResource } from "./trace-export.ts";
 export * from "./http.ts";
 export * from "./harness-client.ts";
 export * from "./stub-harness.ts";

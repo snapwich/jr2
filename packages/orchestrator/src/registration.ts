@@ -445,8 +445,9 @@ export type RegistrationWatch = {
   opened?: (reg: Registration) => void;
   closed?: (reg: Registration) => void;
   /** The table delivered one event to `reg`: called once for each delivery, after the
-   * registration took it. A delivery that the table refuses is not one. */
-  delivered?: (reg: Registration) => void;
+   * registration took it. A delivery that the table refuses is not one. `type`: the delivered
+   * event's name. `caller`: the Caller that gave it to a Gate, when one did. */
+  delivered?: (reg: Registration, type: string, caller?: SenderCaller) => void;
 };
 
 export class RegistrationTable {
@@ -538,7 +539,7 @@ export class RegistrationTable {
       );
     }
     reg.deliver(event);
-    this.watch.delivered?.(reg);
+    this.watch.delivered?.(reg, def.name, caller);
   }
 }
 
@@ -598,6 +599,9 @@ export type DispatchStart =
 export type FinalRead = { report?: WorkspaceReport; kills?: PodMemoryKill[]; sandboxUid?: string };
 
 /** What a callback actor needs from its host: run identity, the table, and the host's ports. */
+/** How the open of a read of Usage ended (`RunBinding.openUsageRead`). */
+export type UsageReadOpen = "opened" | "unknown" | "held";
+
 export type RunBinding = {
   runId: string;
   workflow: string;
@@ -792,22 +796,31 @@ export type RunBinding = {
    * has the mark `usageCounted` of its `submissionId` adds nothing. The mark is set only when the
    * entry under `key` is this Submission's. The read of the Submission, when it is on the open list,
    * leaves the list in the same save. `labels`: the labels of the Agent's Turn (ADR-0087), which
-   * the metrics count the Submission under. Absent outside a RunHost: nothing is counted.
+   * the metrics count the Submission under. Absent outside a RunHost: nothing is counted. False
+   * when the record counted the Submission as not known already, at the open of its read on the
+   * saved record of an ended run (`openUsageRead`): then the Settlement adds nothing.
    */
-  used?: (key: string, admission: AgentAdmission, settlement: Settlement | "unknown", labels?: TurnLabels) => void;
+  used?: (
+    key: string,
+    admission: AgentAdmission,
+    settlement: Settlement | "unknown",
+    labels?: TurnLabels,
+  ) => boolean | void;
   /**
    * Put a read of a Settlement that goes on after its Agent actor stopped on the record's open
-   * list (ADR-0087), saved at once: a restore counts each read still on it as not known. False when
-   * the read counts as not known already (the list is at its bound), or when a read of this process
-   * holds the same Submission open already: then its caller makes no read and must not count it
-   * with `used`. Absent outside a RunHost.
+   * list (ADR-0087), saved at once: a restore counts each read still on it as not known. `opened`:
+   * the read is on the list. `unknown`: the list of a live run is at its bound, and the record
+   * counts the Submission as not known at once. `held`: a read of this process holds the same
+   * Submission open already, and that read counts it. With `unknown` or `held`, its caller makes
+   * no read and must not count it with `used`. Absent outside a RunHost.
    */
-  openUsageRead?: (key: string, submissionId: string) => boolean;
+  openUsageRead?: (key: string, submissionId: string) => UsageReadOpen;
   /**
    * Take a read off the record's open list with no count (ADR-0087). `used` takes it off itself;
-   * this is for a read that ends with nothing to count. Absent outside a RunHost.
+   * this is for a read that ends with nothing to count. Absent outside a RunHost. False when the
+   * record counted the Submission as not known already, at the open of its read (as `used`).
    */
-  closeUsageRead?: (key: string, submissionId: string) => void;
+  closeUsageRead?: (key: string, submissionId: string) => boolean | void;
   /**
    * Surface absorbed-retry telemetry on the run feed (ADR-0016): attempts are observable, but
    * as `{ child, attempt }` — state-key-class data, never iids (ADR-0014's line holds on the

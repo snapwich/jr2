@@ -55,6 +55,7 @@ import { LOOKUP_TOOL, orderLookupTool, startFakeMcp, type FakeMcp } from "./fake
 import { suiteOf, takeProfileLock } from "../lib/model-lock.ts";
 import { guestHarnessOf, guestSkipLine, type GuestHarnessName } from "../lib/model-guest.ts";
 import type { InstalledKit } from "./dist-kit.ts";
+import { startCollector, type Collector } from "../lib/otlp-collector.ts";
 
 /** The `jr2` bin (the `.js` shim that type-erases the kit's `.ts` sources), resolved from this
  * file's location. */
@@ -71,6 +72,10 @@ const ECHO_SERVICE = "echo";
 /** @kind: the name of the scripted Anthropic model's Service (`modelService`, ADR-0086). */
 const ANTHROPIC_SERVICE = "anthropic";
 const MCP_SERVICE = "mcp";
+/** @kind: the name of the trace collector's Service (`modelService`, ADR-0087). The kind config's
+ * `traces.endpoint` is the literal `http://traces`, which a pod of the scenario's namespace resolves
+ * to this Service, on port 80. */
+const TRACES_SERVICE = "traces";
 /** Base for per-scenario temp instances; gitignored. */
 const TMP_BASE = fileURLToPath(new URL("../.tmp/", import.meta.url));
 /**
@@ -266,6 +271,10 @@ export class E2EWorld {
   /** @kind and @model: the fake remote MCP server this scenario's pods reach (ADR-0079), on the
    * host. See `fake-mcp.ts`. */
   mcp?: FakeMcp;
+  /** The OTLP collector that this scenario's Orchestrator sends its spans to (ADR-0087): on the
+   * host for each @kind scenario (`setupKind`), or for a host-booted scenario that a step gives one
+   * (`traces.steps.ts`). */
+  traces?: Collector;
   /** @kind: the values of the two secrets of the fake MCP server, `MCP_A_KEY` and `MCP_B_KEY`, by
    * name. The config binds each to the server's host in `authorization`, and two servers of the
    * `mcp` block, `lookup-a` and `lookup-b`, name one each (ADR-0079, ADR-0059). */
@@ -451,6 +460,14 @@ export class E2EWorld {
     };
     this.extraEnv.JR2_E2E_HARNESS_ENV = this.envMarks.E2E_HARNESS_ENV!;
     this.extraEnv.JR2_E2E_SANDBOX_ENV = this.envMarks.E2E_SANDBOX_ENV!;
+    // The trace collector (ADR-0087): the kind config sends spans to `http://traces`, a plain
+    // Service of the scenario's namespace on port 80, whose one endpoint is this collector. Each
+    // scenario has its own, so the Orchestrator of each scenario sends to the test process.
+    const traces = await startCollector({ host: "0.0.0.0" });
+    this.traces = traces;
+    this.closers.push(() => traces.close());
+    this.modelEndpoint.ports[TRACES_SERVICE] = traces.port;
+    this.modelEndpoint.plain = [TRACES_SERVICE];
   }
 
   /** @kind @docker: the kind tier's setup, on the Instance with Docker access (ADR-0085). */
@@ -460,8 +477,8 @@ export class E2EWorld {
   }
 
   /**
-   * @kind: the names of this host's servers in the scenario's namespace (ADR-0084): `model`, `echo`
-   * and `mcp`, each a Service with no selector and an EndpointSlice whose one endpoint is this host,
+   * @kind: the names of this host's servers in the scenario's namespace (ADR-0084): `model`, `echo`,
+   * `mcp` and `traces`, each a Service with no selector and an EndpointSlice whose one endpoint is this host,
    * at that server's port, as the chat Hook's follow-up host is made (`kind-hooks.steps.ts`). Port
    * 443 (port 80 for a Service in `plain`), so a url names no port. Applied before each `jr2 up`,
    * because the converge's check pod calls the model and the MCP server by their names; the

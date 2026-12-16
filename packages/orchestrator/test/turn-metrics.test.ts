@@ -78,7 +78,7 @@ function turn(
     workflow: "test",
     table: new RegistrationTable(),
     recordAdmission: (iid, admission) => (ledger[iid] = admission),
-    used: (_key, _admission, _settlement, labels) => used.push(labels),
+    used: (_key, _admission, _settlement, labels) => void used.push(labels),
     tap: (event) => events.push(event),
     openTurns,
     ...opts.extra,
@@ -89,6 +89,10 @@ function turn(
 }
 
 const ofType = (events: RunTapEvent[], type: RunTapEvent["type"]) => events.filter((e) => e.type === type);
+/** The events of one type as a metric reads them: the type and the labels. The fields that a span
+ * reads are in turn-trace.test.ts. */
+const countedOf = (events: RunTapEvent[], type: RunTapEvent["type"]) =>
+  ofType(events, type).map((e) => ({ type: e.type, labels: e.labels }));
 
 test("a Turn is open from its start to its end, and its end counts once with its cause and its duration", async () => {
   const mock = new MockFlueClient();
@@ -158,10 +162,10 @@ test("a nudge and a reroll are the same Turn: each is told once, and one Turn st
   await tick();
   mock.faultSettled(SUBMISSION_RUNAWAY, "repeated an identical tool call 4 times");
   await tick();
-  assert.deepEqual(ofType(events, "turn-rerolled"), [{ type: "turn-rerolled", labels: { agent: "coder" } }]);
+  assert.deepEqual(countedOf(events, "turn-rerolled"), [{ type: "turn-rerolled", labels: { agent: "coder" } }]);
   mock.complete();
   await tick();
-  assert.deepEqual(ofType(events, "turn-nudged"), [{ type: "turn-nudged", labels: { agent: "coder" } }]);
+  assert.deepEqual(countedOf(events, "turn-nudged"), [{ type: "turn-nudged", labels: { agent: "coder" } }]);
   assert.equal(openTurns.size, 1, "a reroll and a nudge open no second Turn");
   actor.send({ type: "CANCEL_RUN" });
   await tick();
@@ -178,7 +182,7 @@ test("a wake is told as a wake, not as a nudge", async () => {
   assert.deepEqual(ofType(events, "turn-woken"), [], "no pick is Allowed: the Turn waits");
   actor.send({ type: "OPEN" });
   await tick();
-  assert.deepEqual(ofType(events, "turn-woken"), [{ type: "turn-woken", labels: { agent: "coder" } }]);
+  assert.deepEqual(countedOf(events, "turn-woken"), [{ type: "turn-woken", labels: { agent: "coder" } }]);
   assert.deepEqual(ofType(events, "turn-nudged"), []);
   actor.send({ type: "CANCEL_RUN" });
   await tick();

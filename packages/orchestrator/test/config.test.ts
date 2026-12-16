@@ -22,6 +22,7 @@ import { join } from "node:path";
 import {
   KIT_VERSION,
   checkMetrics,
+  checkTraces,
   defineConfig,
   gitTokenSecretName,
   isSshUrl,
@@ -494,6 +495,52 @@ test("loadConfig checks metrics (ADR-0087): serviceMonitor is a boolean or { lab
   ];
   for (const [metrics, expected] of refused) {
     assert.throws(() => checkMetrics(metrics, "f"), expected, JSON.stringify(metrics));
+  }
+});
+
+test("loadConfig checks traces (ADR-0087): endpoint is a literal http: or https: URL with no credential, query or fragment", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  const config = { traces: { endpoint: "http://tempo.monitoring:4318" } };
+  await writeFile(join(dir, "jr2.config.ts"), `export default ${JSON.stringify(config)};\n`);
+  assert.deepEqual(await loadConfig(dir), config);
+  // In the pod, an endpoint that reads `.env` is absent: the load refuses it, and says why.
+  const bad = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  await writeFile(
+    join(bad, "jr2.config.ts"),
+    `export default { traces: { endpoint: process.env.JR2_NO_SUCH_VAR } };\n`,
+  );
+  await assert.rejects(
+    loadConfig(bad),
+    /jr2\.config\.ts at traces\.endpoint: expected a URL, got undefined — the Orchestrator reads this file in its pod with no \.env/,
+  );
+
+  for (const ok of [
+    { endpoint: "http://traces" },
+    { endpoint: "https://otlp.example.com/v1/traces" },
+    { endpoint: "http://alloy:4318/otlp/" },
+  ]) {
+    checkTraces(ok, "f");
+  }
+  const refused: Array<[unknown, RegExp]> = [
+    [true, /f at traces: expected an object/],
+    [[], /f at traces: expected an object/],
+    [{}, /f at traces\.endpoint: expected a URL, got undefined/],
+    [{ endpoint: "" }, /f at traces\.endpoint: expected a URL, got ""/],
+    [{ endpoint: 4318 }, /f at traces\.endpoint: expected a URL, got number/],
+    [{ endpoint: "http://c", headers: { authorization: "x" } }, /f at traces\.headers: not a field/],
+    [{ endpoint: "tempo:4318" }, /is not an http: or https: URL/],
+    [{ endpoint: "grpc://tempo:4317" }, /is not an http: or https: URL/],
+    [{ endpoint: "not a url" }, /f at traces\.endpoint: "not a url" is not a URL/],
+    [{ endpoint: "http://u:p@tempo:4318" }, /has a user or a password; jr2 sends no credential/],
+    [{ endpoint: "http://tempo:4318/?x=1" }, /has a query or a fragment/],
+    [{ endpoint: "http://tempo:4318/#x" }, /has a query or a fragment/],
+    [{ endpoint: "http://tempo:4318/?" }, /has a query or a fragment/],
+    // A port to which fetch never connects: each POST would fail for the life of the process.
+    [{ endpoint: "http://collector:6000" }, /port 6000 is a port to which fetch never connects/],
+    [{ endpoint: "https://collector:10080/otlp" }, /port 10080 is a port to which fetch never connects/],
+  ];
+  for (const [traces, expected] of refused) {
+    assert.throws(() => checkTraces(traces, "f"), expected, JSON.stringify(traces));
   }
 });
 

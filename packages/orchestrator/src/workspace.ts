@@ -78,6 +78,7 @@ import {
 import type { HarnessPinned } from "./harness-transport.ts";
 import { actorPath, runBindingOf, type AnyActorSystem, type FinalRead, type RunBinding } from "./registration.ts";
 import { containerEndIncident, incidentKey, restartIncidents } from "./incidents.ts";
+import type { PlacingOutcome, WorkspaceStartOutcome } from "./tap.ts";
 import { sweptReadsDone, sweptReadsLost } from "./actor.ts";
 import { assertSize, assertUserSeat, userSeatOf, type Size, type UserContainer } from "./size.ts";
 import { assertDockerAccess, dockerSeatOf, type DockerDaemon } from "./docker.ts";
@@ -554,6 +555,71 @@ function tellReady(wrapper: AnyActorRef, system: AnyActorSystem): void {
   }
 }
 
+/** The Workspaces whose start this process told (ADR-0087): a start ends once. */
+const startsTold = new WeakSet<AnyActorRef>();
+
+/** Tell the run's tap that a Workspace's start ended (ADR-0087): from the placement's start that
+ * its context holds to now, with how it ended. A context with no start tells nothing: a Workspace
+ * saved before its context held the start, or one whose start was told already (the transition to
+ * `running` clears it). A count never throws to the Workspace. */
+function tellStarted(
+  wrapper: AnyActorRef,
+  system: AnyActorSystem,
+  context: WsContext | undefined,
+  outcome: WorkspaceStartOutcome,
+): void {
+  try {
+    const startedAt = context?.placementStartedAt;
+    if (context === undefined || startedAt === undefined || startsTold.has(wrapper)) return;
+    startsTold.add(wrapper);
+    runBindingOf(system).tap?.({
+      type: "workspace-started",
+      at: Date.now(),
+      startedAt,
+      name: context.sandbox,
+      outcome,
+      labels: {},
+    });
+  } catch {
+    // A count changes nothing that the Workspace does.
+  }
+}
+
+/** The arguments of a step of a Workspace's start (`place`, `provision`, `attach`). */
+type StartStepArgs<O, I> = Parameters<Parameters<typeof fromPromise<O, I>>[0]>[0];
+
+/**
+ * A step of a Workspace's start: `work`, which also tells the start's end when the step ends it
+ * (ADR-0087). A step that fails ends it `failed`; a stop of the step ends it `aborted`, at the stop.
+ * The host's stop is not an end: a restore runs the step again. A step that succeeds tells nothing:
+ * the transition to `running` tells the start's end.
+ */
+function startStep<O, I>(work: (args: StartStepArgs<O, I>) => Promise<O>) {
+  return fromPromise<O, I>(async (args) => {
+    const { self, system, signal } = args;
+    const wrapper = self._parent;
+    if (wrapper === undefined) return work(args);
+    const end = (outcome: WorkspaceStartOutcome): void => {
+      try {
+        if (runBindingOf(system).hostStopping) return;
+      } catch {
+        return;
+      }
+      tellStarted(wrapper, system, (wrapper.getSnapshot() as { context?: WsContext } | undefined)?.context, outcome);
+    };
+    const onAbort = () => end("aborted");
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await work(args);
+    } catch (err) {
+      if (!signal.aborted) end("failed");
+      throw err;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  });
+}
+
 /** What names a Workspace's Sandbox, as each of its actors takes it as input. */
 type WsKey = { wsId: string; sandbox: string };
 const wsKeyOf = (ctx: WsContext): WsKey => ({ wsId: ctx.wsId, sandbox: ctx.sandbox });
@@ -598,6 +664,9 @@ type WsContext = {
   /** The body's Failure (ADR-0073), as plain data: kept while `failing` destroys, so a restore
    * there sends the same Failure up. */
   failure?: FailureInput;
+  /** When the placement started, in milliseconds since the epoch (ADR-0087): persisted, so the span
+   * of the Workspace's start keeps its start across a restart. Cleared when the body starts. */
+  placementStartedAt?: number;
 };
 
 /**
@@ -1514,7 +1583,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
    * delete of this name is not done, the write waits for it, so the delete does not remove the
    * Sandbox written here.
    */
-  const place = fromPromise<
+  const place = startStep<
     { bindings: Record<string, ResolvedBinding>; runInput: Record<string, unknown> },
     WsKey & { runInput: Record<string, unknown> }
   >(async ({ input, self, system, signal }) => {
@@ -1564,9 +1633,39 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
       }
       wrapper?.send({ type: "workspace.waiting", wait: { ...wait, since } });
     };
+    // The end of the wait for capacity (ADR-0087), on each path: from `since`, with what it last
+    // waited on, under the span of the Workspace's start. A wait that never opened tells nothing,
+    // nor does the host's stop: a restore waits on. A count never throws to the Workspace.
+    const tellPlaced = (outcome: PlacingOutcome): void => {
+      try {
+        const ctx = (wrapper?.getSnapshot() as { context?: WsContext } | undefined)?.context;
+        const from = since ?? ctx?.wait?.since;
+        const on = heard?.on ?? ctx?.wait?.on;
+        const placementStartedAt = ctx?.placementStartedAt;
+        if (from === undefined || on === undefined || placementStartedAt === undefined) return;
+        if (binding.hostStopping) return;
+        const startedAt = Date.parse(from);
+        if (!Number.isFinite(startedAt)) return;
+        binding.tap?.({
+          type: "workspace-placed",
+          at: Date.now(),
+          startedAt,
+          placementStartedAt,
+          name,
+          on,
+          outcome,
+          labels: {},
+        });
+      } catch {
+        // A count changes nothing that the Workspace does.
+      }
+    };
     // A Sandbox of the same name that the host deletes goes first.
     await binding.sandboxDeleting?.(name);
-    if (signal.aborted) throw signal.reason;
+    if (signal.aborted) {
+      tellPlaced("aborted");
+      throw signal.reason;
+    }
     // This placement is a new Sandbox: the loss verdict of an earlier one of the name, which no
     // delete forgot (a re-invoke after a defect holds the name), is not its verdict (ADR-0087).
     binding.sweptReads?.lost.delete(name);
@@ -1614,6 +1713,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     try {
       await placed;
     } catch (err) {
+      tellPlaced(signal.aborted ? "aborted" : "failed");
       // An abort is the listener's to delete; a failure of the wait itself is deleted here.
       if (!signal.aborted && !binding.hostStopping) await port.destroy(name).catch(() => {});
       throw err;
@@ -1627,15 +1727,16 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         openedAt !== undefined ? Math.round(performance.now() - openedAt) : Math.max(0, Date.now() - Date.parse(since));
       binding.marker?.({ kind: "placed", child, since, after });
     }
+    tellPlaced(signal.aborted ? "aborted" : "placed");
     return { bindings, runInput };
   });
 
   /** `provisioning`: the placed pod's Ready, under the port's budget, which starts here (ADR-0064). */
-  const provision = fromPromise<{ endpoint: string }, WsKey>(async ({ input, system }) =>
+  const provision = startStep<{ endpoint: string }, WsKey>(async ({ input, system }) =>
     sandboxOf(system).provision(input.sandbox),
   );
 
-  const attach = fromPromise<
+  const attach = startStep<
     { repos: Record<string, string>; bases?: Record<string, string>; stale?: Record<string, string> },
     WsKey & { bindings: Record<string, ResolvedBinding> }
   >(async ({ input, system, signal }) => {
@@ -1854,12 +1955,14 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     id: "workspace",
     context: ({ input, self }: { input: unknown; self: AnyActorRef }): WsContext => {
       // A fresh Workspace: its placement starts now, in this process (a restore makes no context).
-      placementStarts.set(self, Date.now());
+      const placementStartedAt = Date.now();
+      placementStarts.set(self, placementStartedAt);
       const wsId = workspaceId(self);
       return {
         runInput: (input ?? {}) as Record<string, unknown>,
         wsId,
         sandbox: workspaceName(runBindingOf(self.system).runId, wsId),
+        placementStartedAt,
       };
     },
     initial: "placing",
@@ -1921,41 +2024,51 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
             }),
             onDone: {
               target: "running",
-              actions: assign({
-                handles: ({ context, event, system }): MechanismHandles => {
-                  const ctx = context as WsContext;
-                  const out = (
-                    event as unknown as {
-                      output: { repos: Record<string, string>; bases?: Record<string, string> };
-                    }
-                  ).output;
-                  return {
-                    endpoint: ctx.endpoint!,
-                    // Derived, not remembered: the same function every port operation names the CR
-                    // with, so the Sandbox the registrar publishes — and the Agent actor records on its
-                    // registration — is the one the Custodian's token is scoped to, by construction
-                    // (ADR-0013).
-                    sandbox: ctx.sandbox,
-                    repos: out.repos,
-                    // Each slot's Binding url: where a push goes, and the Repo cache its import
-                    // borrows from (ADR-0051, ADR-0067).
-                    ...(ctx.bindings
-                      ? { bindings: Object.fromEntries(Object.entries(ctx.bindings).map(([s, b]) => [s, b.url])) }
-                      : {}),
-                    // Each slot's base: what the attach put `default/` on, sent with every cut.
-                    ...(out.bases ? { bases: out.bases } : {}),
-                    // Each slot's Binding base, from the run's own Binding: the push's LFS server
-                    // is read at it (ADR-0051, ADR-0067), so nothing in the pod can choose it.
-                    ...(ctx.bindings && Object.values(ctx.bindings).some((b) => b.ref !== undefined)
-                      ? {
-                          bindingBases: Object.fromEntries(
-                            Object.entries(ctx.bindings).flatMap(([s, b]) => (b.ref !== undefined ? [[s, b.ref]] : [])),
-                          ),
-                        }
-                      : {}),
-                  };
-                },
-              }),
+              actions: [
+                // The Workspace's start ended: its body starts now (ADR-0087). Told on this
+                // transition, which a restore does not run again, and before the assign below
+                // clears the start.
+                ({ context, self, system }) =>
+                  tellStarted(self, system as AnyActorSystem, context as unknown as WsContext, "ready"),
+                assign({
+                  handles: ({ context, event, system }): MechanismHandles => {
+                    const ctx = context as WsContext;
+                    const out = (
+                      event as unknown as {
+                        output: { repos: Record<string, string>; bases?: Record<string, string> };
+                      }
+                    ).output;
+                    return {
+                      endpoint: ctx.endpoint!,
+                      // Derived, not remembered: the same function every port operation names the CR
+                      // with, so the Sandbox the registrar publishes — and the Agent actor records on its
+                      // registration — is the one the Custodian's token is scoped to, by construction
+                      // (ADR-0013).
+                      sandbox: ctx.sandbox,
+                      repos: out.repos,
+                      // Each slot's Binding url: where a push goes, and the Repo cache its import
+                      // borrows from (ADR-0051, ADR-0067).
+                      ...(ctx.bindings
+                        ? { bindings: Object.fromEntries(Object.entries(ctx.bindings).map(([s, b]) => [s, b.url])) }
+                        : {}),
+                      // Each slot's base: what the attach put `default/` on, sent with every cut.
+                      ...(out.bases ? { bases: out.bases } : {}),
+                      // Each slot's Binding base, from the run's own Binding: the push's LFS server
+                      // is read at it (ADR-0051, ADR-0067), so nothing in the pod can choose it.
+                      ...(ctx.bindings && Object.values(ctx.bindings).some((b) => b.ref !== undefined)
+                        ? {
+                            bindingBases: Object.fromEntries(
+                              Object.entries(ctx.bindings).flatMap(([s, b]) =>
+                                b.ref !== undefined ? [[s, b.ref]] : [],
+                              ),
+                            ),
+                          }
+                        : {}),
+                    };
+                  },
+                  placementStartedAt: undefined,
+                }),
+              ],
             },
           },
           leaseInvoke(false),

@@ -13,6 +13,7 @@
 // has none, and gives a new value. No function changes its input.
 
 import { logLine, type LogPair } from "./log-line.ts";
+import { traceIdOf } from "./trace.ts";
 import type { KillCause, KilledProcess, PodMemoryKill, WorkspaceReport } from "./wire.ts";
 
 /** Each kind of Incident. */
@@ -451,11 +452,13 @@ export function runView(
 }
 
 /** The `jr2.incident` line of `incident` in the run `run` of the Workflow `workflow`:
- * `jr2.incident kind= run= workflow= at= [workspace=] [agent=] <facts> [cut=] [msg=]`. */
+ * `jr2.incident kind= run= trace= workflow= at= [workspace=] [agent=] <facts> [cut=] [msg=]`.
+ * `trace` is the id of the run's trace (`traceIdOf`). */
 export function incidentLine(incident: Incident, run: { runId: string; workflow: string }): string {
   const head: LogPair[] = [
     ["kind", incident.kind],
     ["run", run.runId],
+    ["trace", traceIdOf(run.runId)],
     ["workflow", run.workflow],
     ["at", incident.at],
     ["workspace", incident.workspace],

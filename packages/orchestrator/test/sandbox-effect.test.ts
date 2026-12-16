@@ -224,6 +224,28 @@ test("a push: the start names the Workspace's repositories and Binding; the pinn
   assert.equal("syncReason" in result, false);
 });
 
+test("a push: the intent row that names the pinned commit keeps the time of the first intent, so the Effect's time runs from its start (ADR-0087)", async () => {
+  const fake = new FakeEffector(["sandbox"]);
+  let release!: () => void;
+  fake.startsHeld = new Promise<void>((r) => (release = r));
+  const rig = await started(pushWith(port(fake), {}, new FakeSync().factory) as AnyEffect);
+  const pushRow = async () => Object.values(await ledger(rig.store, rig.runId)).find((r) => r.kind === "push");
+  await until(async () => (await pushRow())?.state === "intent");
+  const first = (await pushRow())!;
+  assert.equal("pinned" in first, false, "the start's answer is held: no commit is pinned yet");
+  await new Promise((r) => setTimeout(r, 20));
+  release();
+  await until(async () => {
+    const row = await pushRow();
+    return row !== undefined && "pinned" in row;
+  });
+  const pinned = (await pushRow())!;
+  assert.equal((pinned as { pinned?: string }).pinned, fake.tip);
+  assert.equal(pinned.at, first.at);
+  fake.settle(pushed("b".repeat(40)));
+  await waitFor(() => rig.host.status(rig.runId)?.value === "done");
+});
+
 test("a push sends the run's Binding base, where the LFS server is read from `.lfsconfig`, and never the base that the pod's attach reported (ADR-0051, ADR-0067)", async () => {
   const fake = new FakeEffector(["sandbox"]);
   // `bases` is what the attach in the pod answered; `bindingBases` is the run's own Binding.

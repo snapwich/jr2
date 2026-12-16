@@ -135,6 +135,11 @@ export default defineConfig({
   // a cluster with no CRD. Every other scenario converges with the option off. In-cluster this reads
   // undefined, which is safe: the Orchestrator reads nothing of `metrics`.
   ...(process.env.JR2_E2E_SERVICE_MONITOR ? { metrics: { serviceMonitor: true } } : {}),
+  // The trace endpoint (ADR-0087): a literal, because the Orchestrator reads this file in its pod,
+  // where no env of the host is. `traces` is a Service of each scenario's namespace with no
+  // selector, on port 80, whose one endpoint is the collector of that scenario in the test process
+  // (`steps/world.ts`, `modelService`).
+  traces: { endpoint: "http://traces" },
   // Three Hooks (ADR-0078). Two have a `mac` verifier, which the Instance Effector checks
   // (ADR-0068): `forge` (GitHub) and `chat`, Slack's protocol with a follow-up host the tier can
   // serve (`workflows/_chat.ts`). `jr2 up` writes `chat`'s `posts` host into the Effector's fence.

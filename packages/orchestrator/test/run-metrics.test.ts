@@ -166,8 +166,10 @@ test("the workflow label: a Workflow's name, a file Chart's full name, a runtime
 test("the RunHost wires the binding's tap: each fact gets the run's id and its workflow label (ADR-0087)", async () => {
   const { binding, runId, of } = await heldRun();
   assert.ok(binding.openTurns instanceof Map);
-  binding.tap!({ type: "turn-nudged", labels: CODER });
-  assert.deepEqual(of("turn-nudged"), [{ type: "turn-nudged", runId, labels: { agent: "coder", workflow: "held" } }]);
+  binding.tap!({ type: "turn-nudged", at: 5, key: "inst-1", labels: CODER });
+  assert.deepEqual(of("turn-nudged"), [
+    { type: "turn-nudged", at: 5, key: "inst-1", runId, labels: { agent: "coder", workflow: "held" } },
+  ]);
 });
 
 // --- Usage and Settlements (M2, M3, M4) ------------------------------------------------------
@@ -265,7 +267,7 @@ test("an amend that fails counts nothing (ADR-0087)", async (t) => {
   await until(() => said.filter((l) => l.includes("record-failed")).length === 3);
   // Each failed write counts as a failed save of the record, and nothing else.
   assert.deepEqual(
-    events.map((e) => [e.type, e.labels]),
+    events.map((e) => [e.type, "labels" in e ? e.labels : undefined]),
     [
       ["save-failed", { kind: "record" }],
       ["save-failed", { kind: "record" }],
@@ -298,8 +300,8 @@ test("each Submission counted as not known on a live run counts once: unknown, n
 
 test("a read past the open list's bound counts as not known: on a live run and on an ended one (ADR-0087)", async () => {
   const { host, held, binding, runId, of } = await heldRun();
-  for (let i = 0; i < 64; i++) assert.equal(binding.openUsageRead!(`run/k${i}`, `s${i}`), true);
-  assert.equal(binding.openUsageRead!("run/live", "late"), false);
+  for (let i = 0; i < 64; i++) assert.equal(binding.openUsageRead!(`run/k${i}`, `s${i}`), "opened");
+  assert.equal(binding.openUsageRead!("run/live", "late"), "unknown");
   assert.deepEqual(
     of("usage-unknown").map((e) => e.count),
     [1],
@@ -307,11 +309,11 @@ test("a read past the open list's bound counts as not known: on a live run and o
   held.finish();
   await waitFor(() => host.status(runId) === undefined);
   // The ended run's saved list is at its bound too: the amend counts the read as not known.
-  assert.equal(binding.openUsageRead!("run/ended", "later"), true);
+  assert.equal(binding.openUsageRead!("run/ended", "later"), "opened");
   await until(() => of("usage-unknown").length === 2);
   assert.equal(of("usage-unknown")[1]!.labels.workflow, "held");
-  // Its own read then counts nothing.
-  binding.used!("run/ended", admissionOf("later"), settled("later", usageOf(1, 0, 0)), CODER);
+  // Its own read then counts nothing, and says so, so that the Turn's span counts it as not known.
+  assert.equal(binding.used!("run/ended", admissionOf("later"), settled("later", usageOf(1, 0, 0)), CODER), false);
   await settle();
   assert.equal(of("usage-unknown").length, 2);
   assert.equal(of("usage").length, 0);
@@ -319,7 +321,7 @@ test("a read past the open list's bound counts as not known: on a live run and o
 
 test("an open on an ended run whose amend rolls back does not drop the read's own count (ADR-0087)", async (t) => {
   const { store, host, held, binding, runId, of } = await heldRun();
-  for (let i = 0; i < 64; i++) assert.equal(binding.openUsageRead!(`run/k${i}`, `s${i}`), true);
+  for (let i = 0; i < 64; i++) assert.equal(binding.openUsageRead!(`run/k${i}`, `s${i}`), "opened");
   held.finish();
   await waitFor(() => host.status(runId) === undefined);
   // The change runs on the list at its bound, then the write throws and rolls back.
@@ -328,20 +330,20 @@ test("an open on an ended run whose amend rolls back does not drop the read's ow
     throw new Error("disk full");
   });
   const said = errors(t);
-  assert.equal(binding.openUsageRead!("run/ended", "later"), true);
+  assert.equal(binding.openUsageRead!("run/ended", "later"), "opened");
   await until(() => said.some((l) => l.includes("usage-record-failed")));
   mocked.mock.restore();
   assert.equal(of("usage-unknown").length, 0, "the rolled-back write counted nothing");
   // The read's own count is then the one count of the Submission.
-  binding.used!("run/ended", admissionOf("later"), settled("later", usageOf(1, 0, 0)), CODER);
+  assert.equal(binding.used!("run/ended", admissionOf("later"), settled("later", usageOf(1, 0, 0)), CODER), true);
   await until(() => of("usage").length === 1);
   assert.equal(of("settlement").length, 1);
 });
 
 test("a re-attach counts each open read as not known once; a second restore in the process (a publish) adds nothing (ADR-0087)", async () => {
   const first = await heldRun();
-  assert.equal(first.binding.openUsageRead!("run/a", "sub-a"), true);
-  assert.equal(first.binding.openUsageRead!("run/b", "sub-b"), true);
+  assert.equal(first.binding.openUsageRead!("run/a", "sub-a"), "opened");
+  assert.equal(first.binding.openUsageRead!("run/b", "sub-b"), "opened");
   await until(async () => (await first.store.load(first.runId))?.snapshot !== undefined);
   await first.host.stop(first.runId);
 
@@ -368,7 +370,7 @@ test("a re-attach counts each open read as not known once; a second restore in t
 test("a run that a restore marks lost counts its open reads and its uncounted Turns as not known, after the mark (ADR-0087)", async () => {
   const first = await heldRun();
   first.binding.recordAdmission!(KEY, admissionOf("sub-1"));
-  assert.equal(first.binding.openUsageRead!("run/a", "sub-a"), true);
+  assert.equal(first.binding.openUsageRead!("run/a", "sub-a"), "opened");
   await until(async () => {
     const blob = (await first.store.load(first.runId))?.snapshot as { usage?: { open?: unknown[] } } | undefined;
     return blob?.usage?.open?.length === 1;
@@ -385,7 +387,7 @@ test("a run that a restore marks lost counts its open reads and its uncounted Tu
   );
   // A restore that fails to mark counts nothing.
   const second = await heldRun({ store: first.store });
-  assert.equal(second.binding.openUsageRead!("run/a", "sub-a"), true);
+  assert.equal(second.binding.openUsageRead!("run/a", "sub-a"), "opened");
   await second.host.stop(second.runId);
   const u = tapped();
   const failing = new RunHost({ store: first.store, tap: u.tap });
@@ -403,7 +405,7 @@ test("a run that a restore marks lost counts its open reads and its uncounted Tu
 
 test("the first restore counts the open reads of a run that ended as not known, after the amend (ADR-0087)", async () => {
   const { store, host, held, binding, runId } = await heldRun();
-  assert.equal(binding.openUsageRead!(KEY, "sub-1"), true);
+  assert.equal(binding.openUsageRead!(KEY, "sub-1"), "opened");
   held.finish();
   await waitFor(() => host.status(runId) === undefined);
   const t = tapped();

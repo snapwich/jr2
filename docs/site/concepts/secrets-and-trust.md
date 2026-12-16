@@ -331,9 +331,16 @@ when you close the tab. [Open the Console](../guides/open-the-console.md) tells 
 or an ingress. The names of the states and the types of the Emits are open.
 
 The [metrics](../reference/metrics.md) are outside these bands. The Orchestrator serves them on a port of their own,
-9464, with no token. A metric is a sum: it names no run, no Caller and no text of a run. Its labels are names that an
-author wrote, such as a Workflow, an Agent and a model, and fixed words of jr2. Thus each caller that can reach port
-9464 can read the cost of each Workflow and the count of each kind of [Incident](../reference/glossary.md#incident).
+9464, with no token. A metric is a sum: it names no Caller and no text of a run. Its labels are names that an author
+wrote, such as a Workflow, an Agent and a model, and fixed words of jr2. The bucket line of a histogram also names the
+run that gave its last value, by its run id. Thus each caller that can reach port 9464 can read the cost of each
+Workflow, the count of each kind of [Incident](../reference/glossary.md#incident), and some run ids.
+
+When `traces.endpoint` is set, the Orchestrator sends the [spans](../reference/spans.md) of each run to that endpoint,
+with no token. A span holds run ids, Instance IDs, the names of states, Agents and Gates, the id of the Pool item that
+started a run, and the Usage of each run and Turn. The name of a state of a Chart is the name that its planner wrote. It
+holds no text of a conversation and no name of a Caller. Each person who can read your trace store can read these spans.
+Give the trace store the same trust as your log store.
 
 The Harness writes each Agent's conversation to its container log. The log has the prompts, the model's text and
 thinking, its tool calls and the answers to its picks. It does not write the results of the Working tools or of the MCP

@@ -117,7 +117,7 @@ export const CUSTODIAN_ORCHESTRATOR_PORTS = [8443, 8444] as const;
  * - the Orchestrator admits the Custodians of its namespace to its listener for Harnesses, and no other pod. Its API
  *   port stays open, as it is with no policy: the CLI's port-forward, an ingress (`--url`) and a foreign dispatch
  *   (ADR-0071) reach it there. Its metrics port is open too, because the scraper is in another namespace (ADR-0087).
- *   Its egress stays open: it dials the API server and each Custodian.
+ *   Its egress stays open: it dials the API server, each Custodian and the trace endpoint of the config.
  *
  * Every selector is a label of the Instance's own pods in this namespace, never an address.
  */

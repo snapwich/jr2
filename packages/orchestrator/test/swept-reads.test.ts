@@ -18,7 +18,13 @@ import {
   type AgentRunOptions,
 } from "../src/actor.ts";
 import { agent } from "../src/harness-client.ts";
-import { bindRun, RegistrationTable, type FinalRead, type RunBinding } from "../src/registration.ts";
+import {
+  bindRun,
+  RegistrationTable,
+  type FinalRead,
+  type RunBinding,
+  type UsageReadOpen,
+} from "../src/registration.ts";
 import { RunHost, type WorkflowDef } from "../src/run-host.ts";
 import { jr2Setup } from "../src/setup.ts";
 import { workspace, type Continuity, type MemoryKill, type SandboxPort } from "../src/workspace.ts";
@@ -55,7 +61,7 @@ function rig(
   const ledger = new Map<string, AgentAdmission>();
   const calls: string[] = [];
   const used: Used[] = [];
-  let opened = true;
+  let opened: UsageReadOpen = "opened";
   const binding: RunBinding = {
     runId: "run-1",
     workflow: "test",
@@ -95,7 +101,7 @@ function rig(
     calls,
     used,
     refuseOpen: () => {
-      opened = false;
+      opened = "unknown";
     },
   };
 }
@@ -199,7 +205,7 @@ test("a continued Turn that stops before its first admission does not read its p
     recordAdmission: (iid, admission) => void ledger.set(iid, admission),
     admissionOf: (iid) => ledger.get(iid),
     used: (key, admission, settlement) => void used.push({ key, admission, settlement }),
-    openUsageRead: () => true,
+    openUsageRead: () => "opened",
     closeUsageRead: () => {},
   };
   // Three Turns of one conversation: each one under the same key, and each Turn after the first

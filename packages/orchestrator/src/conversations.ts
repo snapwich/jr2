@@ -73,10 +73,22 @@ type ConversationRow = {
 /** The listener of one conversation's new entries (the SSE follow). */
 type EntryListener = (entries: ConversationEntry[]) => void;
 
+/** What the store tells of one batch of new kept entries (ADR-0087): the conversation's run and
+ * Instance ID, and each new entry's id, place, time and kind. Never its text. */
+export type AppendedEntries = {
+  runId: string;
+  instanceId: string;
+  entries: Array<Pick<ConversationEntry, "id" | "seq" | "at" | "kind">>;
+};
+
+/** The listener of every conversation's new entries (`onAppended`). */
+export type AppendedListener = (appended: AppendedEntries) => void;
+
 export class ConversationStore {
   private readonly db: DatabaseSync;
   private readonly capBytes: number;
   private readonly listeners = new Map<string, Set<EntryListener>>();
+  private readonly appended = new Set<AppendedListener>();
   /** Set by the guard: the volume is past its last bound, and no entry is kept (ADR-0065). */
   #full = false;
 
@@ -195,7 +207,10 @@ export class ConversationStore {
       this.db.exec("ROLLBACK");
       throw err;
     }
-    if (added.length > 0) for (const listener of this.listeners.get(instanceId) ?? []) listener(added);
+    if (added.length > 0) {
+      this.tellAppended(row.run_id, instanceId, added);
+      for (const listener of this.listeners.get(instanceId) ?? []) listener(added);
+    }
     return { kept, cut: row.cut === 1 };
   }
 
@@ -235,6 +250,26 @@ export class ConversationStore {
     const query = this.db.prepare(`SELECT 1 FROM conversations WHERE run_id = ? AND swept IS NOT NULL LIMIT 1`);
     for (const runId of runIds) if (query.get(runId)) swept.add(runId);
     return swept;
+  }
+
+  /** Hear the new entries of every conversation, with no text (ADR-0087): an entry that the store
+   * kept already is never told again. A listener that throws changes nothing that the store does.
+   * Returns the removal. */
+  onAppended(listener: AppendedListener): () => void {
+    this.appended.add(listener);
+    return () => void this.appended.delete(listener);
+  }
+
+  private tellAppended(runId: string, instanceId: string, added: readonly ConversationEntry[]): void {
+    if (this.appended.size === 0) return;
+    const entries = added.map(({ id, seq, at, kind }) => ({ id, seq, at, kind }));
+    for (const listener of this.appended) {
+      try {
+        listener({ runId, instanceId, entries });
+      } catch {
+        // The entries are kept: a listener's failure is its own.
+      }
+    }
   }
 
   /** Hear the new entries of one conversation. Returns the unsubscribe. */

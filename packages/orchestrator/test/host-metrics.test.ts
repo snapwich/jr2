@@ -114,6 +114,7 @@ test("a run counts its start and its end once, with its time; a registered Workf
     runId,
     at: 1_004_000,
     startedAt: 1_000_000,
+    openReads: 0,
     labels: { workflow: "review", status: "done" },
   });
   assert.equal(ended[0]!.cost, undefined, "no counted Usage: no cost");
@@ -418,30 +419,32 @@ const settledRow = (output: unknown, kind: EffectRow["kind"] = "http"): EffectRo
 const abortedRow: EffectRow = { state: "aborted", kind: "dispatch", slot: "s", at: "2026-12-15T10:00:01.000Z" };
 
 test("an Effect ends from its intent with its outcome word and its duration", () => {
-  assert.deepEqual(effectEnded(intent, settledRow({ outcome: "response", status: 200 }), 0), {
+  assert.deepEqual(effectEnded(intent, settledRow({ outcome: "response", status: 200 }), 0, "fx-1"), {
     type: "effect-ended",
     at: Date.parse("2026-12-15T10:00:02.500Z"),
     startedAt: Date.parse("2026-12-15T10:00:00.000Z"),
+    effectId: "fx-1",
+    slot: "s",
     labels: { kind: "http", outcome: "response" },
   });
-  assert.deepEqual(effectEnded({ ...intent, kind: "dispatch" } as EffectRow, abortedRow, 0)?.labels, {
+  assert.deepEqual(effectEnded({ ...intent, kind: "dispatch" } as EffectRow, abortedRow, 0, "fx-1")?.labels, {
     kind: "dispatch",
     outcome: "aborted",
   });
 });
 
 test("an Effect that ends with no intent has no duration; an output with no outcome word is `other`", () => {
-  const refused = effectEnded(undefined, settledRow({ outcome: "refused" }, "command"), 0);
+  const refused = effectEnded(undefined, settledRow({ outcome: "refused" }, "command"), 0, "fx-1");
   assert.equal(refused?.type, "effect-ended");
   assert.equal("startedAt" in refused!, false);
   assert.deepEqual(refused?.labels, { kind: "command", outcome: "refused" });
-  assert.equal(effectEnded(intent, settledRow({ status: 1 }), 0)?.labels.outcome, "other");
+  assert.equal(effectEnded(intent, settledRow({ status: 1 }), 0, "fx-1")?.labels.outcome, "other");
 });
 
 test("a second end row and a rewrite of a settled row are no end; an intent is no end", () => {
-  assert.equal(effectEnded(abortedRow, settledRow({ outcome: "unknown" }, "dispatch"), 0), undefined);
-  assert.equal(effectEnded(settledRow({ outcome: "pushed" }), settledRow({ outcome: "pushed" }), 0), undefined);
-  assert.equal(effectEnded(undefined, intent, 0), undefined);
+  assert.equal(effectEnded(abortedRow, settledRow({ outcome: "unknown" }, "dispatch"), 0, "fx-1"), undefined);
+  assert.equal(effectEnded(settledRow({ outcome: "pushed" }), settledRow({ outcome: "pushed" }), 0, "fx-1"), undefined);
+  assert.equal(effectEnded(undefined, intent, 0, "fx-1"), undefined);
 });
 
 test("the binding's ledger write counts an Effect's end once, under the run's label", async () => {
@@ -602,11 +605,12 @@ test("a restore counts each outcome, and a run that it marks lost or drifted end
   assert.deepEqual(outcome(kept.runId), ["reattached"]);
   assert.deepEqual(outcome(gone.runId), ["lost"]);
   assert.deepEqual(outcome(changed.runId), ["drifted"]);
+  // Each carries its saved start, for its span; the metrics give it no duration.
   assert.deepEqual(
-    of("run-ended").map((e) => [e.runId, e.labels.workflow, e.labels.status, e.startedAt]),
+    of("run-ended").map((e) => [e.runId, e.labels.workflow, e.labels.status, typeof e.startedAt]),
     [
-      [gone.runId, "gone", "lost", undefined],
-      [changed.runId, "changed", "drifted", undefined],
+      [gone.runId, "gone", "lost", "number"],
+      [changed.runId, "changed", "drifted", "number"],
     ],
   );
   assert.deepEqual(of("run-started"), [], "a restore starts no run");

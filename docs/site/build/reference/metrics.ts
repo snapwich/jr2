@@ -106,6 +106,7 @@ export function renderMetrics(ctx: RefContext): string {
   const intro = [
     `The metrics of an Instance (${adrLinks(ctx, ["0087"], METRICS_PAGE, METRICS_FILE)}). The Orchestrator serves them at ${code(`GET ${METRICS_PATH}`)} on its port ${METRICS_PORT}, which the Service ${code("jr2-orchestrator")} names ${code("metrics")}. The text is OpenMetrics 1.0. The port asks for no token, and the Orchestrator's NetworkPolicy admits it from each source. ${code("jr2 up")} writes a ServiceMonitor for the Prometheus Operator only when the config sets ${code("metrics.serviceMonitor")}.`,
     `A query names a sample, not the family. A counter's sample is the family name and ${code("_total")}. A histogram's samples are ${code("_bucket")}, ${code("_count")} and ${code("_sum")}. The info metric's sample is ${code("_info")}, with the value 1.`,
+    `The ${code("_bucket")} line of a histogram carries an exemplar of the last value that fell in that bucket: ${code('# {trace_id="…",run_id="…"} <value> <time>')}, with the time in seconds. ${code("run_id")} is the id of the run that gave the value. ${code("trace_id")} is the [trace id](spans.md) of that run, only while ${code("traces.endpoint")} is set and the run is not a standing run. An exemplar whose names and values have more than 128 characters is left out. A ${code("_count")} or ${code("_sum")} line has no exemplar. A Prometheus keeps exemplars only when its feature ${code("exemplar-storage")} is on.`,
   ];
   const counts = [
     "## Counts",

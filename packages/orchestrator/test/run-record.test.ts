@@ -27,6 +27,7 @@ import { SqliteSnapshotStore, type SnapshotStore } from "../src/snapshot-store.t
 import { workspace, type Continuity, type HarnessRestarts, type SandboxPort } from "../src/workspace.ts";
 import type { PodMemoryKill, WorkspaceReport } from "../src/wire.ts";
 import { approveDef, mkStore, waitFor } from "./_fixtures.ts";
+import { traceIdOf } from "../src/trace.ts";
 
 /** A Machine whose one actor hands the test the run's binding, and ends the run on `finish()`. */
 function heldDef(name = "held"): { def: WorkflowDef; binding: () => RunBinding; finish: () => void } {
@@ -109,7 +110,12 @@ test("each kind is kept once, saved at the write, and prints one line through th
 
   assert.equal(out.lines.length, INCIDENT_KINDS.length, out.lines.join("\n"));
   for (const [n, kind] of INCIDENT_KINDS.entries()) {
-    assert.ok(out.lines[n]!.startsWith(`jr2.incident kind=${kind} run=${runId} workflow=held at=${AT}`), out.lines[n]!);
+    assert.ok(
+      out.lines[n]!.startsWith(
+        `jr2.incident kind=${kind} run=${runId} trace=${traceIdOf(runId)} workflow=held at=${AT}`,
+      ),
+      out.lines[n]!,
+    );
   }
   assert.match(out.lines[0]!, / workspace=ws-1 agent=coder peak=1\.2Gi limit=1\.5Gi top1=node:1288490188$/);
   assert.match(out.lines[4]!, / reroll=1 msg="too many turns"$/);
@@ -212,7 +218,9 @@ test("a restore adds nothing that the run has, and adds one orchestrator-restart
   assert.equal(out.lines.length, 2, out.lines.join("\n"));
   assert.match(
     out.lines[1]!,
-    new RegExp(`^jr2\\.incident kind=orchestrator-restart run=${runId} workflow=held at=\\S+$`),
+    new RegExp(
+      `^jr2\\.incident kind=orchestrator-restart run=${runId} trace=${traceIdOf(runId)} workflow=held at=\\S+$`,
+    ),
   );
 
   // A second restore of the run by the same Orchestrator is the same boot: nothing more.
@@ -261,7 +269,7 @@ test("a run that a restore marks lost gets its sandbox-lost Incident in the same
   assert.match(
     out.lines[0]!,
     new RegExp(
-      `^jr2\\.incident kind=sandbox-lost run=${runId} workflow=held at=\\S+ reason=gone-at-restore msg="reconcile: live world absent"$`,
+      `^jr2\\.incident kind=sandbox-lost run=${runId} trace=${traceIdOf(runId)} workflow=held at=\\S+ reason=gone-at-restore msg="reconcile: live world absent"$`,
     ),
   );
   const read = await hostB.read(runId);
