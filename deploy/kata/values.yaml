@@ -36,9 +36,16 @@ customRuntimes:
       # - `reconnect_timeout_ms`: how long the runtime dials the agent of a new guest before it fails the pod's start.
       #   The runtime takes at least 10 s. Measured on kind x86-64, ten pods at a time on a busy node: at 10 s, 8 of
       #   729 starts failed there; at 30 s, none of 543, and 9 guests answered after more than 10 s (at most 14 s).
+      # - `kernel_params`: the two parameters of the base configuration, and `systemd.mask=chrony.service`. The value
+      #   of a drop-in replaces the value of the base, so the two parameters are here too: read the base's line again
+      #   at each new version of Kata. The guest image of Kata 4.3.1 (Ubuntu) starts chrony with Ubuntu's NTP pools. In
+      #   a Sandbox each DNS query of chrony gets the resolver's refusal, and `proxy` counts it as a refusal of the
+      #   Sandbox (ADR-0087). Measured on kind x86-64: 10 DNS refusals at the start of a Sandbox whose Agent asked for
+      #   no name, and 140 after 8 hours; with the mask, none. The guest's clock is kvm-clock, which follows the node's.
       dropIn: |
         [hypervisor.qemu]
         overhead_memory = 448
+        kernel_params = "cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1 systemd.mask=chrony.service"
 
         [runtime]
         disable_guest_seccomp = false

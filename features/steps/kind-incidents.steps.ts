@@ -143,7 +143,7 @@ Then(
 );
 
 Then(
-  "the run's record keeps the Workspace's figures, final, with a peak above zero and at most the container's limit",
+  "the run's record keeps the Workspace's figures, final, with a peak above zero and at most the container's limit, and no refusal",
   { timeout: FINAL_MS + 60_000 },
   async function (this: E2EWorld): Promise<void> {
     const sandbox = sandboxOf.get(this);
@@ -163,6 +163,12 @@ Then(
     assert.ok(
       f.peakBytes !== undefined && f.peakBytes > 0 && f.peakBytes <= HOGGED_LIMIT_BYTES,
       `the peak is above 0 and at most the container's limit: ${f.peakBytes}`,
+    );
+    // The Agent asked for no name and opened no connection, and the guest's own services ask for none (ADR-0085).
+    assert.deepEqual(
+      { egress: f.egressRefusals, dns: f.dnsRefusals, dialGuard: f.dialGuardRefusals },
+      { egress: 0, dns: 0, dialGuard: 0 },
+      `a Sandbox whose Agent asked for nothing outside has no refusal: ${JSON.stringify(f)}`,
     );
   },
 );

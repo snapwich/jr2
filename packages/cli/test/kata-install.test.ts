@@ -376,6 +376,12 @@ test("the shipped manifest: each object carries jr2's annotation, each image is 
   assert.match(dropIn, /\[runtime\][^[]*disable_guest_seccomp = false/);
   assert.match(dropIn, /\[runtime\][^[]*emptydir_mode = "block-plain"/);
   assert.match(dropIn, /\[hypervisor\.qemu\][^[]*overhead_memory = \d+/);
+  // The guest's time service does not run: its DNS queries would count as refusals of the Sandbox (ADR-0085). The
+  // value replaces the base's, so the base's two parameters are in it.
+  assert.match(
+    dropIn,
+    /\[hypervisor\.qemu\][^[]*kernel_params = "cgroup_no_v1=all systemd\.unified_cgroup_hierarchy=1 systemd\.mask=chrony\.service"/,
+  );
   // The cleanup is the pre-delete dispatcher alone; the install ends with its dispatcher.
   assert.deepEqual(
     (m.cleanup as Json[]).map((o) => o.metadata.name),

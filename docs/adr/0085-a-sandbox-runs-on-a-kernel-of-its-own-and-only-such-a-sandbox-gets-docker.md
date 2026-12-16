@@ -51,10 +51,14 @@ cluster that cannot give that boundary.
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)).
 - **jr2's handler is a custom runtime of kata-deploy, named `kata-jr2`.** Its base is the `qemu-runtime-rs`
   configuration, and its drop-in sets `emptydir_mode = "block-plain"`, `disable_guest_seccomp = false`, a measured
-  `overhead_memory` and a measured `reconnect_timeout_ms` (below). Its RuntimeClass `kata-jr2` has a measured
-  `overhead.podFixed` and the scheduling `nodeSelector` above. Only Sandboxes, Command pods, the pod of the Fence's
-  check and the trial pod of `jr2 up` and of `jr2 cluster init` run on this RuntimeClass. A Custodian, the Instance
-  Custodian and the kit's own pods run no Workspace code
+  `overhead_memory` and a measured `reconnect_timeout_ms` (below), and the kernel parameter
+  `systemd.mask=chrony.service`. The guest image of Kata starts chrony with public NTP pools. In a Sandbox each DNS
+  query of chrony gets the resolver's refusal, and jr2 would count it as a refusal of the Sandbox
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)): 10 at the start of a Sandbox whose Agent asked for no name, and more
+  with time. With the parameter, chrony does not start, and the guest's clock is kvm-clock, which follows the clock of
+  the node. Its RuntimeClass `kata-jr2` has a measured `overhead.podFixed` and the scheduling `nodeSelector` above. Only
+  Sandboxes, Command pods, the pod of the Fence's check and the trial pod of `jr2 up` and of `jr2 cluster init` run on
+  this RuntimeClass. A Custodian, the Instance Custodian and the kit's own pods run no Workspace code
   ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)), and they are regular containers.
 - **Kata with jr2's handler is the one VM runtime that jr2 has measured, and the one that `jr2 up` selects.** The VM
   runtime of a managed cluster (EKS and AKS each have one) is not tested: jr2's trial needs a block device for each

@@ -1097,8 +1097,9 @@ Feature: a workspace() run drives a real Sandbox on kind
     Sandbox, the Agent, the peak, the limit and the processes, prints one `jr2.incident` line for it, and `jr2 status`
     prints an `incident:` line. Each Settlement carries the Workspace's report: the peak of the container of the Sandbox
     Image and its limit. Before the Sandbox's delete the Orchestrator reads the report once more and marks the figures
-    final, so a person who reads the run after it ended sees what its Sandbox used. At the kit Size (the `hogged`
-    workflow), with the hog of the memory guard Rule.
+    final, so a person who reads the run after it ended sees what its Sandbox used. The figures count the refusals of
+    `proxy` too. The Agent of this run asks for nothing outside, and the guest's own services ask for no name
+    (ADR-0085), so each count is 0. At the kit Size (the `hogged` workflow), with the hog of the memory guard Rule.
 
     Scenario: the hog's process is named in the run's record, its line and jr2 status, and the peak is final after the run
       Given the kind instance is serving
@@ -1111,7 +1112,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the orchestrator printed one memory-kill Incident line for the run, with the hog's process "node"
       When the Agent in the Sandbox calls "finish" with summary "ok"
       Then the run's status shows "done"
-      And the run's record keeps the Workspace's figures, final, with a peak above zero and at most the container's limit
+      And the run's record keeps the Workspace's figures, final, with a peak above zero and at most the container's limit, and no refusal
       And `jr2 status` prints the Workspace's final figures
 
   @kvm
