@@ -119,7 +119,8 @@ credentials, and open a shell in the `sandbox` container of a Sandbox pod, or a 
 ## The Orchestrator
 
 The Orchestrator is one pod for each Instance (`replicas: 1`), with the Service `jr2-orchestrator`. The Service has the
-HTTP API on port 4000, and on port 9443 the listener where each Harness reads the Menus and sends the picks. The
+HTTP API on port 4000, and on port 9443 the listener where each Harness reads the Menus and sends the picks. On port
+9464 it serves the [metrics](../reference/metrics.md) of the Instance, at `GET /metrics`, with no token. The
 Orchestrator hosts all the [Workflows](../reference/glossary.md#workflow) of the Instance and many runs of each
 Workflow. It keeps the snapshot of each run on its own volume, so a run continues after a restart. It also keeps there
 the conversation of each Agent, which each Harness sends during the Turn. [Durable runs](durable-runs.md) tells how, and

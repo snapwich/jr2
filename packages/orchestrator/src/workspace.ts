@@ -534,6 +534,26 @@ export function workspaceId(wrapper: AnyActorRef): string {
   return path.join("/") || wrapper.id;
 }
 
+/** When the placement of each Workspace that this process placed started, by its wrapper (ADR-0087).
+ * A restored Workspace has no entry: its placement started in another process, or a restore
+ * placed it again. */
+const placementStarts = new WeakMap<AnyActorRef, number>();
+
+/** Tell the run's tap that a Workspace that this process placed is ready, once (ADR-0087). A count
+ * never throws to the Workspace. The registrar that calls it runs in `running`, which only
+ * `attaching` enters and which leaves only for `teardown` or `failing`: so a wrapper calls it once,
+ * and the delete below keeps it once also if a later change of the Machine enters `running` again. */
+function tellReady(wrapper: AnyActorRef, system: AnyActorSystem): void {
+  const startedAt = placementStarts.get(wrapper);
+  if (startedAt === undefined) return;
+  placementStarts.delete(wrapper);
+  try {
+    runBindingOf(system).tap?.({ type: "workspace-ready", at: Date.now(), startedAt, labels: {} });
+  } catch {
+    // A count changes nothing that the Workspace does.
+  }
+}
+
 /** What names a Workspace's Sandbox, as each of its actors takes it as input. */
 type WsKey = { wsId: string; sandbox: string };
 const wsKeyOf = (ctx: WsContext): WsKey => ({ wsId: ctx.wsId, sandbox: ctx.sandbox });
@@ -1696,6 +1716,8 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
   const registrar = fromCallback<{ type: string }, { handles: MechanismHandles }>(({ input, self, system }) => {
     const wrapperRef = self._parent;
     if (!wrapperRef) return;
+    // The Workspace is ready: its body starts now (ADR-0087).
+    tellReady(wrapperRef, system as AnyActorSystem);
     const disposeHandles = registerAmbientHandles(wrapperRef, input.handles);
     const detachEcho = runBindingOf(system as AnyActorSystem).echo?.(input.handles.endpoint, input.handles.sandbox);
     return () => {
@@ -1831,6 +1853,8 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
   }).createMachine({
     id: "workspace",
     context: ({ input, self }: { input: unknown; self: AnyActorRef }): WsContext => {
+      // A fresh Workspace: its placement starts now, in this process (a restore makes no context).
+      placementStarts.set(self, Date.now());
       const wsId = workspaceId(self);
       return {
         runInput: (input ?? {}) as Record<string, unknown>,

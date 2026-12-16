@@ -130,6 +130,11 @@ export default defineConfig({
   // One named Caller token (ADR-0078): `jr2 up` makes its value in a Secret of its own and gives the
   // Orchestrator only the digest. The Callers Rule reads it, sends it and rotates it.
   callers: { tokens: { ci: { may: { read: "all" } } } },
+  // The ServiceMonitors (ADR-0087), for the one scenario that sets `JR2_E2E_SERVICE_MONITOR`: that
+  // scenario applies the CRD of the Prometheus Operator first, because `jr2 up` refuses the option on
+  // a cluster with no CRD. Every other scenario converges with the option off. In-cluster this reads
+  // undefined, which is safe: the Orchestrator reads nothing of `metrics`.
+  ...(process.env.JR2_E2E_SERVICE_MONITOR ? { metrics: { serviceMonitor: true } } : {}),
   // Three Hooks (ADR-0078). Two have a `mac` verifier, which the Instance Effector checks
   // (ADR-0068): `forge` (GitHub) and `chat`, Slack's protocol with a follow-up host the tier can
   // serve (`workflows/_chat.ts`). `jr2 up` writes `chat`'s `posts` host into the Effector's fence.

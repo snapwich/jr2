@@ -39,6 +39,8 @@ defineConfig({
 defineConfig({ harness: { provider: { id: "v", api: "a", baseUrl: "u", models: { m: { contextWindows: 1 } } } } });
 // @ts-expect-error `manages` is not an operator key (`manage` is)
 defineConfig({ operator: { manages: false } });
+// @ts-expect-error `label` is not a ServiceMonitor key (`labels` is)
+defineConfig({ metrics: { serviceMonitor: { label: { release: "prometheus" } } } });
 
 // 3. Seats that no longer exist.
 // @ts-expect-error `images` is gone — `jr2 up` resolves every image ref itself (ADR-0038)
@@ -75,6 +77,7 @@ const full: JR2Config = defineConfig({
   kitRegistry: "reg.example.com/kit",
   platforms: ["linux/arm64"] as const,
   operator: { manage: false },
+  metrics: { serviceMonitor: { labels: { release: "prometheus" } } },
 });
 
 test("defineConfig hands the literal back unchanged — the checks above are the compiler's, not the runtime's", () => {

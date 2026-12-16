@@ -22,6 +22,16 @@ export const WATCH_TIMEOUT_SECONDS = 240;
 
 // --- one kind's list and watch -----------------------------------------------------------------------
 
+/** The lists that the watches of this process made after their first list (ADR-0087). */
+let relists = 0;
+
+/** How many times a watch of this process listed again after its first list (ADR-0087): a resume
+ * that the API server refused, or an `ERROR` in a stream. A count of the process, which the
+ * metrics read at each scrape. */
+export function kubeRelists(): number {
+  return relists;
+}
+
 export type KindWatch<T extends KubeObject> = {
   cache: Map<string, T>;
   readonly listed: boolean;
@@ -59,6 +69,7 @@ export function watchKind<T extends KubeObject>(
     }
     const first = !state.listed;
     state.listed = true;
+    if (!first) relists++;
     if (first) opts.synced();
     for (const name of new Set([...before.keys(), ...cache.keys()])) {
       if (first || before.get(name)?.metadata?.resourceVersion !== cache.get(name)?.metadata?.resourceVersion) {

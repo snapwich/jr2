@@ -346,6 +346,50 @@ export function foldReport(
   return [...list, entry].slice(-MAX_WORKSPACES);
 }
 
+/** The refusals of each reason that a Custodian counted. */
+export type RefusalCounts = { egress: number; dns: number; dialGuard: number };
+
+/** How many more refusals `report` gives than the record `entries` holds before it is folded in
+ * (`foldReport`), each 0 or more. A report is a running count of one boot of `proxy`, so the growth
+ * of a reason is the report's count less the largest count of that boot in any entry of the same
+ * Workspace: a second entry of one Sandbox (a report with no `sandboxUid`, then one with it) gives
+ * no second count. A report that `foldReport` does not count, and a boot that an entry of the same
+ * Workspace folded, give 0. So does a report of a Workspace that has no entry while the list is
+ * full ({@link MAX_WORKSPACES}): its entry may be one that the list dropped, whose count was
+ * counted. So past that bound, the first report of a Sandbox counts nothing, and its later
+ * reports count their growth. */
+export function refusalsAdded(
+  entries: WorkspaceEntry[] | undefined,
+  where: { workspace: string; sandboxUid?: string },
+  report: WorkspaceReport,
+): RefusalCounts {
+  const none: RefusalCounts = { egress: 0, dns: 0, dialGuard: 0 };
+  const counts = report.refusals;
+  if (!counts) return none;
+  const list = entries ?? [];
+  const target = list.find((e) => e.workspace === where.workspace && e.sandboxUid === where.sandboxUid);
+  if (!foldBoot(target?.boots ?? [], target?.folded ?? [], counts)) return none;
+  const same = list.filter((e) => e.workspace === where.workspace);
+  // A full list may have dropped this Workspace's entry (`foldReport`): its running count may
+  // be counted already, and a count must never be too high. Its next report counts the growth.
+  if (same.length === 0 && list.length >= MAX_WORKSPACES) return none;
+  if (same.some((e) => e.folded?.includes(counts.boot))) return none;
+  const growth = (key: keyof RefusalCounts) => {
+    const most = Math.max(0, ...same.map((e) => e.boots?.find((b) => b.boot === counts.boot)?.[key] ?? 0));
+    return Math.max(0, counts[key] - most);
+  };
+  return { egress: growth("egress"), dns: growth("dns"), dialGuard: growth("dialGuard") };
+}
+
+/** The peak memory of a Sandbox as a part of the limit of the Sandbox Image's container, or
+ * undefined when the figures do not have both or the limit is not above 0. */
+export function peakRatio(figures: WorkspaceFigures | undefined): number | undefined {
+  const peak = figures?.peakBytes;
+  const limit = figures?.containerLimitBytes;
+  if (peak === undefined || limit === undefined || !(limit > 0)) return undefined;
+  return peak / limit;
+}
+
 /** The boots with `counts` folded in, or undefined when the report is not counted. */
 function foldBoot(
   boots: BootCounts[],

@@ -43,6 +43,7 @@ import { invokingMachine, vocabularyOf } from "./vocabulary.ts";
 import { notTaken, senderText, takesNow, type NotTakenWriting } from "./party.ts";
 import { restOf } from "./rest.ts";
 import type { RunStatus } from "./run-host.ts";
+import type { RunTapEvent, TurnLabels } from "./tap.ts";
 
 /** xstate doesn't export its internal AnyActorSystem; this matches what actors receive. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -438,11 +439,14 @@ export function agentAddress(instanceId: string): string {
   return `agent/${instanceId}`;
 }
 
-/** What the run host hears of the table: a surface that opens, and one that closes. A Gate's
- * `openedAt` is recorded here (ADR-0011). */
+/** What the run host hears of the table: a surface that opens, one that closes, and each delivery.
+ * A Gate's `openedAt` is recorded here (ADR-0011). */
 export type RegistrationWatch = {
   opened?: (reg: Registration) => void;
   closed?: (reg: Registration) => void;
+  /** The table delivered one event to `reg`: called once for each delivery, after the
+   * registration took it. A delivery that the table refuses is not one. */
+  delivered?: (reg: Registration) => void;
 };
 
 export class RegistrationTable {
@@ -534,6 +538,7 @@ export class RegistrationTable {
       );
     }
     reg.deliver(event);
+    this.watch.delivered?.(reg);
   }
 }
 
@@ -786,9 +791,10 @@ export type RunBinding = {
    * `"unknown"` add 1 to the count of Submissions whose Usage is not known. A Submission whose entry
    * has the mark `usageCounted` of its `submissionId` adds nothing. The mark is set only when the
    * entry under `key` is this Submission's. The read of the Submission, when it is on the open list,
-   * leaves the list in the same save. Absent outside a RunHost: nothing is counted.
+   * leaves the list in the same save. `labels`: the labels of the Agent's Turn (ADR-0087), which
+   * the metrics count the Submission under. Absent outside a RunHost: nothing is counted.
    */
-  used?: (key: string, admission: AgentAdmission, settlement: Settlement | "unknown") => void;
+  used?: (key: string, admission: AgentAdmission, settlement: Settlement | "unknown", labels?: TurnLabels) => void;
   /**
    * Put a read of a Settlement that goes on after its Agent actor stopped on the record's open
    * list (ADR-0087), saved at once: a restore counts each read still on it as not known. False when
@@ -808,6 +814,17 @@ export type RunBinding = {
    * open feed).
    */
   telemetry?: (event: RetryTelemetry) => void;
+  /**
+   * Tell the Instance's tap of a fact of this run (ADR-0087): the RunHost adds the run's id and its
+   * `workflow` label. Never throws, never awaits. Absent outside a RunHost: nothing is counted.
+   */
+  tap?: (event: RunTapEvent) => void;
+  /**
+   * The Turns of this run that are open now (ADR-0087), by the Instance ID of each Turn's
+   * invocation, with the labels of its Agent. The Agent's Actor adds a Turn at its open and removes
+   * it at its end and at a park; the metrics read it at each scrape. Absent outside a RunHost.
+   */
+  openTurns?: Map<string, TurnLabels>;
   /**
    * Put a Turn marker on the run's feed (ADR-0023): an Agent turn reports its admission and its
    * settlement pick, so the run's narrative can name what a Turn hosted elsewhere decided.

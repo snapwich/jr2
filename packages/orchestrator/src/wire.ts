@@ -21,6 +21,8 @@
  * Runaway), `aborted` (something else ended the Turn, no sweep came in time, or it was over before
  * it started — ADR-0026). */
 export type SettlementOutcome = "completed" | "ended" | "failed" | "aborted";
+/** Each {@link SettlementOutcome}. */
+export const SETTLEMENT_OUTCOMES: readonly SettlementOutcome[] = ["completed", "ended", "failed", "aborted"];
 
 /** The error payload a `failed` or `aborted` Settlement carries. A `completed` or an `ended` one
  * carries none. `provider`: the Turn failed on its model provider, and `limit` says whether it was
@@ -53,6 +55,10 @@ export const SUBMISSION_RUNAWAY = "runaway";
  * restarted (ADR-0031): the rebuilt stream settles it `failed`, so a re-attached `wait` reads a
  * Settlement, not a 404. The Agent actor switches on this type, never on the message's prose. */
 export const SUBMISSION_HARNESS_RESTARTED = "harness_restarted";
+
+/** `SettlementError.type` for a Submission whose turn threw (a provider failure after its retries,
+ * the Menu's connect or list failed). The Harness writes it. */
+export const SUBMISSION_FAILED = "submission_failed";
 
 /** Usage as numbers: the tokens as the provider reported them (`input`, `output`, and the tokens
  * read from and written to its cache), and `cost`, the cost in US dollars that the Harness computed

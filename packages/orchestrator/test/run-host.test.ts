@@ -390,9 +390,12 @@ test("the admission is ledgered host-side and persisted beside the snapshot (ADR
       endpoint: "http://harness.invalid",
       slot: "root/coder",
       turnId,
+      // The Turn's start rides it: a restore measures the Turn from it (ADR-0087).
+      turnStarted: (agents?.[iid] as { turnStarted?: unknown } | undefined)?.turnStarted,
     },
     "the durable handle rides RunBlob.agents",
   );
+  assert.equal(typeof (agents?.[iid] as { turnStarted?: unknown } | undefined)?.turnStarted, "string");
 });
 
 test("a burned conversation rides the RunBlob, and a restored run still avoids it (ADR-0057)", async () => {
@@ -473,6 +476,7 @@ test("a second host restores an in-flight run and re-attaches by persisted admis
         endpoint: "http://harness.invalid",
         slot: "root/coder",
         turnId: clientsA.get(instanceId)!.admitted!.turnId,
+        turnStarted: (reattachedClient!.settled[0] as { turnStarted?: string } | undefined)?.turnStarted,
       },
     ],
     "settlement follows the PERSISTED admission",

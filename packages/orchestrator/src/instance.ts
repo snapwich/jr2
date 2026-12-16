@@ -31,7 +31,14 @@ import { INSTANCE_HARNESS_SERVICE } from "./names.ts";
 import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "./placement-key.ts";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import type { JR2Config } from "./config.ts";
-import { loadConfig, retainMs, STATE_VOLUME_DEFAULT } from "./config.ts";
+import { KIT_VERSION, loadConfig, retainMs, STATE_VOLUME_DEFAULT } from "./config.ts";
+import { createMetrics, type LevelSample } from "./metrics.ts";
+import { countTap } from "./metrics-tap.ts";
+import { listenMetrics, METRICS_PATH } from "./metrics-listener.ts";
+import { createTap, httpClass } from "./tap.ts";
+import { kubeRelists } from "./kube-watch.ts";
+import { attachDialRetries } from "./workspace-kube.ts";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { statSync } from "node:fs";
 import {
   bytesUnder,
@@ -68,7 +75,7 @@ import { pathToFileURL } from "node:url";
 import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import type { AnyStateMachine } from "xstate";
-import { createEchoPush, createLiveSetPush } from "./harness-client.ts";
+import { createEchoPush, createLiveSetPush, harnessDialRetries } from "./harness-client.ts";
 import { harnessWireOf, type HarnessPinned } from "./harness-transport.ts";
 import { createApp } from "./http.ts";
 import { RunHost } from "./run-host.ts";
@@ -210,6 +217,8 @@ export type InstanceOptions = {
    * `instanceEffector` and `instanceEffectorKey` are set, else none, so a follow-up fails and the hook
    * log says so. A test injects its own. */
   hookPost?: HookPost;
+  /** The port of the metrics listener (ADR-0087). Default 0: a port that the kernel gives. */
+  metricsPort?: number;
 };
 
 /** What one restore did with the runs it found persisted (ADR-0007, ADR-0030). */
@@ -271,6 +280,10 @@ export type RunningInstance = {
   admit: AssemblyDoor["admit"];
   /** The address of the listener for Harnesses (ADR-0058), when `harnessKeys` was given. */
   harnessListener?: AddressInfo;
+  /** The URL of the metrics (ADR-0087): `GET` answers the OpenMetrics text. */
+  metricsUrl: string;
+  /** The address of the metrics listener. */
+  metricsListener: AddressInfo;
   /** Stop the HTTP server and close the store. */
   close: () => Promise<void>;
 };
@@ -281,8 +294,51 @@ const SWEEP_EVERY_MS = 60 * 60 * 1000;
 /** How often the space guard looks at the state volume between two sweeps (ADR-0065). */
 const GUARD_EVERY_MS = 60 * 1000;
 
+/** The window of the event-loop lag (ADR-0087). */
+export const LAG_WINDOW_MS = 15_000;
+/** How often the lag's histogram samples the loop. A sample is this interval plus the lag. */
+const LAG_RESOLUTION_MS = 10;
+
+/**
+ * Measure the event loop's lag (ADR-0087): `read` gives the mean lag in seconds of the last full
+ * window of `windowMs`, or `undefined` before the first window ends. The window is reset by a
+ * timer of its own that holds no process alive, not by a scrape, so two scrapers read the same
+ * figure. `stop` ends the measure.
+ */
+export function watchEventLoopLag(windowMs = LAG_WINDOW_MS): { read(): number | undefined; stop(): void } {
+  const delays = monitorEventLoopDelay({ resolution: LAG_RESOLUTION_MS });
+  delays.enable();
+  let last: number | undefined;
+  const timer = setInterval(() => {
+    // A window with no sample (the loop was blocked all of it) keeps the last figure.
+    if (delays.count > 0) last = Math.max(0, delays.mean / 1e9 - LAG_RESOLUTION_MS / 1e3);
+    delays.reset();
+  }, windowMs);
+  timer.unref();
+  return {
+    read: () => last,
+    stop: () => {
+      clearInterval(timer);
+      delays.disable();
+    },
+  };
+}
+
 /** Boot an instance folder into a running orchestrator (discover → restore → serve). */
 export async function startInstance(opts: InstanceOptions): Promise<RunningInstance> {
+  // What a step of the boot opened that a later step's throw must close.
+  const closeOnThrow: Array<() => Promise<void>> = [];
+  try {
+    return await bootInstance(opts, closeOnThrow);
+  } catch (err) {
+    for (const close of closeOnThrow) await close().catch(() => undefined);
+    throw err;
+  }
+}
+
+/** The steps of `startInstance`. A step that opens what a later throw must close pushes its close
+ * on `closeOnThrow`. */
+async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Promise<void>>): Promise<RunningInstance> {
   const hostname = opts.hostname ?? "127.0.0.1";
 
   // 1. Durable store. Default sqlite needs its parent dir to exist before `DatabaseSync` opens it.
@@ -366,8 +422,15 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     return { name: blob.workflow, machine: found.machine, provide: () => ({}), assembly: blob.assembly };
   };
 
+  // The tap and the metrics (ADR-0087): the host and the process tell the tap what they do, and
+  // the metrics count it; the levels are read at each scrape.
+  const tap = createTap();
+  const metrics = createMetrics({ version: KIT_VERSION });
+  tap.listen(countTap(metrics));
+
   const host = new RunHost({
     store,
+    tap,
     reconcile: opts.reconcile,
     resolveDef,
     sandbox: opts.sandbox,
@@ -399,6 +462,35 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     // the HTTP door does (ADR-0071). The registry is built after the host; this runs only at a start.
     unrunnableChart: (name): string | undefined => charts.get(name)?.unrunnable,
   });
+
+  // The metrics listener (ADR-0087) answers from here on: before discovery, the restore and a
+  // publish.
+  // The figures of the state volume, from the space guard's first measure on (below).
+  let volume: { used: () => number; size: () => number } | undefined;
+  // The event-loop lag, by a window of the Orchestrator's own timer.
+  const lag = watchEventLoopLag();
+  closeOnThrow.push(async () => lag.stop());
+  const processLevels = (): LevelSample[] => {
+    const samples: LevelSample[] = [
+      { metric: "jr2_kube_relists", value: kubeRelists() },
+      { metric: "jr2_dial_retries", value: harnessDialRetries() },
+      { metric: "jr2_dial_retries", value: attachDialRetries() },
+    ];
+    if (volume !== undefined) {
+      const used = volume.used();
+      const size = volume.size();
+      if (Number.isFinite(used)) samples.push({ metric: "jr2_state_volume_used_bytes", value: used });
+      if (Number.isFinite(size)) samples.push({ metric: "jr2_state_volume_size_bytes", value: size });
+    }
+    const seconds = lag.read();
+    if (seconds !== undefined) samples.push({ metric: "jr2_event_loop_lag_seconds", value: seconds });
+    return samples;
+  };
+  metrics.levels(() => host.levels());
+  metrics.workflows(() => host.workflowLabels());
+  metrics.levels(() => processLevels());
+  const forMetrics = await listenMetrics({ text: () => metrics.text(), port: opts.metricsPort ?? 0, hostname });
+  closeOnThrow.push(() => forMetrics.close());
 
   // The named Charts (ADR-0070). The runtime ones are read from the volume now, and admitted when
   // the first Assembly binds; with none current, every one waits unrunnable ("not in the current
@@ -447,6 +539,8 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
   if (current) {
     const booted = current;
     currentConfig = await loadConfig(booted.root);
+    // The models that the Usage metrics name (ADR-0087).
+    host.useConfig(currentConfig);
     const loaded = await importAssembly(booted.hash, booted.root);
     swap(loaded, await readChartFiles(booted.root, undefined, contextDirsOf(loaded)), booted);
   } else {
@@ -509,6 +603,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
           // that fails is marked unrunnable, kept on the volume, and named in the publish's answer.
           unrunnable = swap(workflows, files, next);
           currentConfig = config;
+          host.useConfig(config);
           // The Machines the walk imported are this hash's, so a run restored inside it later
           // (the next boot is a new process; this is for the same one) needs no second import.
           imported.set(next.hash, Promise.resolve(workflows));
@@ -594,8 +689,18 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
       }
     }, 0);
   let otherBytes = 0;
+  // What the guard measures: the bytes of the files on the volume, and the space that it has.
+  const spaceUsed = (): number => otherBytes + dbBytes();
+  const spaceSize = (): number =>
+    Math.min(
+      fileSystemBytes(stateDir),
+      quantityBytes(opts.stateVolume ?? currentConfig?.runs?.volume ?? STATE_VOLUME_DEFAULT) ??
+        Number.POSITIVE_INFINITY,
+    );
   const measureOthers = () => {
     otherBytes = Math.max(0, bytesUnder(stateDir) - dbBytes());
+    // The metrics read the volume from its first measure on (ADR-0087).
+    volume ??= { used: spaceUsed, size: spaceSize };
   };
   let guarding = false;
   const guard = async (): Promise<void> => {
@@ -604,13 +709,8 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     try {
       await guardSpace({
         conversations,
-        used: () => otherBytes + dbBytes(),
-        capacity: () =>
-          Math.min(
-            fileSystemBytes(stateDir),
-            quantityBytes(opts.stateVolume ?? currentConfig?.runs?.volume ?? STATE_VOLUME_DEFAULT) ??
-              Number.POSITIVE_INFINITY,
-          ),
+        used: spaceUsed,
+        capacity: spaceSize,
         isLive: (runId) => host.runIsLive(runId),
         onSwept: (runId) =>
           console.log(
@@ -720,6 +820,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     digests: () => opts.hookDigests?.() ?? {},
     ...(hookMac ? { mac: hookMac } : {}),
     ...(hookPost ? { post: hookPost } : {}),
+    tap,
   });
   const app = createApp(host, auth, {
     charts,
@@ -733,7 +834,14 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
         .filter((i) => i.login === true)
         .map((i) => ({ issuer: i.issuer, clientId: i.audience })),
   });
-  const server = serve({ fetch: app.fetch, port: opts.port ?? 0, hostname });
+  // Each answer of the API listener is counted by its class (ADR-0087); a throw is a 5xx. The
+  // listener for Harnesses calls `app.fetch` itself, so its answers are not counted.
+  const answered = (status: number) => tap.emit({ type: "http-response", labels: { class: httpClass(status) } });
+  const server = serve({
+    fetch: countedFetch(app.fetch, answered),
+    port: opts.port ?? 0,
+    hostname,
+  });
   const port = await new Promise<number>((resolve) => {
     server.once("listening", () => resolve((server.address() as AddressInfo).port));
   });
@@ -777,6 +885,8 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     collected,
     admit: door.admit,
     ...(harnessAddress ? { harnessListener: harnessAddress } : {}),
+    metricsUrl: `http://${hostname}:${forMetrics.address.port}${METRICS_PATH}`,
+    metricsListener: forMetrics.address,
     close: async () => {
       // Before `server.close()`, not after: it waits for in-flight requests, and an observation
       // feed is in-flight until its watcher goes away. `host.close()` is what makes them go away.
@@ -787,6 +897,8 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
       await host.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await forHarnesses?.close();
+      await forMetrics.close();
+      lag.stop();
       await store.close();
       conversations.close();
     },
@@ -1053,4 +1165,26 @@ export async function defaultImageContext(dir: string): Promise<string | undefin
     `the Instance's \`images/default\` has no Dockerfile (${join(imageDir, "Dockerfile")}) — that directory IS ` +
       "a build context (ADR-0037), and it is the Sandbox Image every `workspace()` that names none falls back to.",
   );
+}
+
+/**
+ * `fetch`, with the status of each answer given to `answered` (ADR-0087). A throw counts as a 500,
+ * as the server then answers 500, and goes on to the server.
+ *
+ * @internal
+ */
+export function countedFetch<A extends unknown[]>(
+  fetch: (request: Request, ...rest: A) => Response | Promise<Response>,
+  answered: (status: number) => void,
+): (request: Request, ...rest: A) => Promise<Response> {
+  return async (request, ...rest) => {
+    try {
+      const response = await fetch(request, ...rest);
+      answered(response.status);
+      return response;
+    } catch (err) {
+      answered(500);
+      throw err;
+    }
+  };
 }

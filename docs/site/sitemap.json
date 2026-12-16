@@ -399,6 +399,11 @@
           "source": "generated"
         },
         {
+          "slug": "reference/metrics",
+          "title": "Metrics",
+          "source": "generated"
+        },
+        {
           "slug": "reference/glossary",
           "title": "Glossary",
           "source": "generated"

@@ -130,8 +130,23 @@ export function countUsage(
   where: { agent: string; model?: string },
   usage: SubmissionUsage | undefined,
 ): UsageRecord {
+  return countSubmission(record, where, usage).record;
+}
+
+/** One part of a Submission that the record counted: the model of its row (a model specifier, or
+ * `OTHER_MODEL`) and its Usage. A part that went to `rest` keeps its model here. */
+export type CountedPart = { model: string } & ModelUsage;
+
+/** {@link countUsage}, and the parts that it counted: one for each model of the Submission. No part
+ * when the Submission counted as not known. */
+export function countSubmission(
+  record: UsageRecord | undefined,
+  where: { agent: string; model?: string },
+  usage: SubmissionUsage | undefined,
+): { record: UsageRecord; counted: CountedPart[] } {
+  const unknown = () => ({ record: countUnknown(record), counted: [] });
   const check = checkUsage(usage);
-  if (!check.ok || check.usage === undefined) return countUnknown(record);
+  if (!check.ok || check.usage === undefined) return unknown();
   const known = check.usage;
   const agent = cutText(typeof where.agent === "string" ? where.agent : "", MAX_USAGE_NAME_BYTES);
   const parts = new Map<string, ModelUsage>();
@@ -160,8 +175,17 @@ export function countUsage(
     }
   }
   if (toRest && rest) rest = { ...rest, submissions: rest.submissions + 1 };
-  if (!rows.every(finite) || (rest && !finite(rest)) || !finite(total(rows, rest))) return countUnknown(record);
-  return { ...now, rows, ...(rest ? { rest } : {}) };
+  if (!rows.every(finite) || (rest && !finite(rest)) || !finite(total(rows, rest))) return unknown();
+  return {
+    record: { ...now, rows, ...(rest ? { rest } : {}) },
+    counted: [...parts].map(([model, part]) => ({ model, ...part })),
+  };
+}
+
+/** How many more Submissions `after` counts as not known than `before`: 0 or more. Each value is
+ * read as `readUsage` reads it, so a value out of its shape counts 0. */
+export function unknownAdded(before: unknown, after: unknown): number {
+  return Math.max(0, (readUsage(after)?.unknown ?? 0) - (readUsage(before)?.unknown ?? 0));
 }
 
 /** Counts one Submission whose Usage is not known: 1 more in `unknown`. */

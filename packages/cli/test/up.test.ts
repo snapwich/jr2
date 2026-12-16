@@ -475,6 +475,17 @@ class FakeCluster implements KubeAdmin {
     if (opts.kind === "pod" && opts.selector === "jr2.dev/role=sandbox,jr2.dev/pair") return this.sandboxPods as T[];
     if (opts.kind === "pod" && opts.selector === "jr2.dev/role=custodian,jr2.dev/pair")
       return this.custodianPods as T[];
+    // The Prometheus Operator's ServiceMonitor CRD (ADR-0087): absent by default, as on a kind cluster.
+    if (
+      opts.kind === "customresourcedefinition" &&
+      opts.fieldSelector === "metadata.name=servicemonitors.monitoring.coreos.com"
+    ) {
+      if (this.listFails.has("customresourcedefinition")) {
+        throw new Error("customresourcedefinitions.apiextensions.k8s.io is forbidden: cannot list resource");
+      }
+      const crd = this.objects.get("/customresourcedefinition/servicemonitors.monitoring.coreos.com");
+      return (crd ? [crd] : []) as T[];
+    }
     if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
       const crd = this.objects.get("/customresourcedefinition/sandboxes.agents.x-k8s.io");
       return (crd ? [crd] : []) as T[];
@@ -2506,7 +2517,7 @@ test("a bound Repo is narrated as the Repo cache's to clone; each token git.cred
   );
   assert.deepEqual(
     podSpec.containers[0].env.map((e: { name: string }) => e.name),
-    ["JR2_NAMESPACE", "NODE_EXTRA_CA_CERTS", "JR2_STATE_VOLUME", "JR2_HARNESS_LISTENER_PORT"],
+    ["JR2_NAMESPACE", "NODE_EXTRA_CA_CERTS", "JR2_STATE_VOLUME", "JR2_HARNESS_LISTENER_PORT", "JR2_METRICS_PORT"],
   );
   assert.equal(
     podSpec.containers[0].env.find((e: { name: string }) => e.name === "JR2_HARNESS_LISTENER_PORT").value,
@@ -6383,7 +6394,12 @@ test("the Fence's namespace policies: default deny for Workspace code and for ea
                 from: [{ podSelector: { matchLabels: { "jr2.dev/role": "custodian" } } }],
                 ports: [{ protocol: "TCP", port: 9443 }],
               },
-              { ports: [{ protocol: "TCP", port: 4000 }] },
+              {
+                ports: [
+                  { protocol: "TCP", port: 4000 },
+                  { protocol: "TCP", port: 9464 },
+                ],
+              },
             ],
           },
         },
@@ -6405,17 +6421,22 @@ test("the Fence's namespace policies: default deny for Workspace code and for ea
   }
 });
 
-test("the Orchestrator's listener for Harnesses: port 9443 on its container and its Service, with its env (ADR-0058)", async () => {
+test("the Orchestrator's listeners: port 9443 for Harnesses and port 9464 for metrics on its container and its Service, with their env (ADR-0058, ADR-0087)", async () => {
   const w = mkWorld(await fullInstance());
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   const container = deploymentOf(w).spec.template.spec.containers[0];
   assert.deepEqual(container.ports, [
     { name: "api", containerPort: 4000 },
     { name: "harnesses", containerPort: 9443 },
+    { name: "metrics", containerPort: 9464 },
   ]);
   assert.deepEqual(
     container.env.find((e: { name: string }) => e.name === "JR2_HARNESS_LISTENER_PORT"),
     { name: "JR2_HARNESS_LISTENER_PORT", value: "9443" },
+  );
+  assert.deepEqual(
+    container.env.find((e: { name: string }) => e.name === "JR2_METRICS_PORT"),
+    { name: "JR2_METRICS_PORT", value: "9464" },
   );
   const service = appliedObjects(w).get("Service/jr2-orchestrator")!;
   assert.deepEqual(
@@ -6423,8 +6444,15 @@ test("the Orchestrator's listener for Harnesses: port 9443 on its container and 
     [
       ["api", 4000, 4000],
       ["harnesses", 9443, 9443],
+      ["metrics", 9464, 9464],
     ],
   );
+  // The Service's own label, which its ServiceMonitor selects (ADR-0087): no other Service of the namespace has it.
+  assert.deepEqual(service.metadata.labels, {
+    "jr2.dev/instance": "myinst",
+    "app.kubernetes.io/managed-by": "jr2",
+    app: "jr2-orchestrator",
+  });
   // The Fence is NetworkPolicy (ADR-0084): no range, no segment and no case in the env.
   for (const name of ["JR2_FENCE_RANGE", "JR2_FENCE_SEGMENT", "JR2_ISOLATION_CASE"]) {
     assert.ok(!container.env.some((e: { name: string }) => e.name === name), `${name} is not set`);
@@ -7496,4 +7524,176 @@ test("the rates of a `harness.provider` model ride in the Harness's config, and 
   assert.deepEqual(json.provider.models["model-x"], { contextWindow: 32768, rates });
   assert.deepEqual(json.provider.models["model-y"], { maxTokens: 512 }, "a model with no rates has none");
   assert.equal(json.provider.apiKey, undefined);
+});
+
+// --- the ServiceMonitors (ADR-0087): written on request, after the Instance's List; the CRD read before any apply --
+
+/** A world whose cluster has the Prometheus Operator's ServiceMonitor CRD. */
+function withMonitorCrd(w: World): World {
+  w.kube.set("", "customresourcedefinition", "servicemonitors.monitoring.coreos.com", {});
+  return w;
+}
+
+/** The ServiceMonitors that this converge applied, by `<namespace>/<name>`, with the index of their apply. */
+function monitorsOf(w: World): Map<string, { at: number; item: Record<string, any> }> {
+  return new Map(
+    appliedItems(w)
+      .filter(({ item }) => item.kind === "ServiceMonitor")
+      .map((a) => [`${a.item.metadata.namespace}/${a.item.metadata.name}`, a]),
+  );
+}
+
+test("metrics.serviceMonitor: jr2 up writes the Orchestrator's ServiceMonitor and the operator's, with the user's labels, as their own List after the Instance's (ADR-0087)", async () => {
+  const config = `export default { name: "myinst", metrics: { serviceMonitor: { labels: { release: "prometheus" } } } };\n`;
+  const w = withMonitorCrd(mkWorld(await mkInstance(config)));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const monitors = monitorsOf(w);
+  assert.deepEqual([...monitors.keys()], ["myinst/jr2-orchestrator", "jr2-system/jr2-operator"]);
+  assert.deepEqual(monitors.get("myinst/jr2-orchestrator")!.item, {
+    apiVersion: "monitoring.coreos.com/v1",
+    kind: "ServiceMonitor",
+    metadata: {
+      name: "jr2-orchestrator",
+      namespace: "myinst",
+      labels: { release: "prometheus", "jr2.dev/instance": "myinst", "app.kubernetes.io/managed-by": "jr2" },
+    },
+    spec: {
+      selector: { matchLabels: { app: "jr2-orchestrator", "jr2.dev/instance": "myinst" } },
+      endpoints: [{ port: "metrics", path: "/metrics", scheme: "http" }],
+    },
+  });
+  // The stock endpoint of the operator's metrics, and no Instance label: the operator is one for each cluster.
+  assert.deepEqual(monitors.get("jr2-system/jr2-operator")!.item, {
+    apiVersion: "monitoring.coreos.com/v1",
+    kind: "ServiceMonitor",
+    metadata: {
+      name: "jr2-operator",
+      namespace: "jr2-system",
+      labels: { release: "prometheus", "app.kubernetes.io/managed-by": "jr2" },
+    },
+    spec: {
+      selector: { matchLabels: { "control-plane": "controller-manager", "app.kubernetes.io/name": "operator" } },
+      endpoints: [
+        {
+          port: "https",
+          path: "/metrics",
+          scheme: "https",
+          bearerTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
+          tlsConfig: { insecureSkipVerify: true },
+        },
+      ],
+    },
+  });
+  // The selector finds the Orchestrator's Service, and the endpoint names its port.
+  const service = appliedObjects(w).get("Service/jr2-orchestrator")!;
+  for (const [k, v] of Object.entries(monitors.get("myinst/jr2-orchestrator")!.item.spec.selector.matchLabels)) {
+    assert.equal(service.metadata.labels[k], v, k);
+  }
+  assert.ok(service.spec.ports.some((p: { name: string }) => p.name === "metrics"));
+  // One List, applied after the Instance's List, never inside it: a cluster with no CRD must accept that one.
+  const { at } = monitors.get("myinst/jr2-orchestrator")!;
+  assert.equal(monitors.get("jr2-system/jr2-operator")!.at, at, "one apply");
+  assert.ok(at > w.kube.applied.findIndex(isInstanceList), "after the Instance's List");
+  assert.ok(!w.kube.applied.find(isInstanceList)!.includes("ServiceMonitor"));
+  assert.match(w.err.join(""), /metrics: applying the ServiceMonitor jr2-orchestrator and jr2-system\/jr2-operator/);
+  assert.ok(!w.kube.deleted.some((d) => d.includes("servicemonitor")), "nothing of the ServiceMonitors is deleted");
+
+  // `true` is the same with no label of the user's.
+  const plain = withMonitorCrd(
+    mkWorld(await mkInstance(`export default { name: "myinst", metrics: { serviceMonitor: true } };\n`)),
+  );
+  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join(""));
+  assert.deepEqual(monitorsOf(plain).get("jr2-system/jr2-operator")!.item.metadata.labels, {
+    "app.kubernetes.io/managed-by": "jr2",
+  });
+});
+
+test("metrics.serviceMonitor: the ServiceMonitors are applied after the publish, so a refusal of their apply leaves the Instance and its Assembly in place (ADR-0087, ADR-0019)", async () => {
+  const config = `export default { name: "myinst", metrics: { serviceMonitor: true } };\n`;
+  const w = withMonitorCrd(mkWorld(await mkInstance(config)));
+  const apply = w.kube.apply.bind(w.kube);
+  let putsAtApply: number | undefined;
+  w.kube.apply = (async (opts: Parameters<typeof apply>[0]) => {
+    if (opts.manifest.includes('"kind":"ServiceMonitor"')) {
+      putsAtApply = w.orchestrator.puts.length;
+      throw new Error("servicemonitors.monitoring.coreos.com is forbidden");
+    }
+    return apply(opts);
+  }) as typeof w.kube.apply;
+  await assert.rejects(up(["--yes"], w.io), /servicemonitors\.monitoring\.coreos\.com is forbidden/);
+  assert.equal(putsAtApply, 1, "the Assembly was published before the ServiceMonitors' apply");
+  assert.ok(w.kube.applied.some(isInstanceList), "the Instance's List was applied");
+});
+
+test("metrics.serviceMonitor with operator.manage: false: only the Orchestrator's ServiceMonitor, and one line that the operator's is the cluster admin's (ADR-0087)", async () => {
+  const config = `export default { name: "myinst", operator: { manage: false }, metrics: { serviceMonitor: true } };\n`;
+  const w = withMonitorCrd(mkWorld(await mkInstance(config)));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual([...monitorsOf(w).keys()], ["myinst/jr2-orchestrator"]);
+  const said = w.err.join("");
+  assert.match(said, /metrics: applying the ServiceMonitor jr2-orchestrator\n/);
+  assert.equal(
+    said.match(/the operator's ServiceMonitor is the cluster admin's \(operator\.manage: false\)/g)?.length,
+    1,
+  );
+  assert.ok(!w.kube.applied.some((m) => m.includes('"namespace":"jr2-system"')), "nothing is written in jr2-system");
+});
+
+test("metrics.serviceMonitor on a cluster with no ServiceMonitor CRD: jr2 up refuses in one line and applies nothing (ADR-0087)", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst", metrics: { serviceMonitor: true } };\n`));
+  assert.equal(await up(["--yes"], w.io), 1);
+  const refusals = w.err
+    .join("")
+    .split("\n")
+    .filter((l) => l.startsWith("refusing:"));
+  assert.deepEqual(refusals, [
+    "refusing: metrics.serviceMonitor is set, and kind-test has no CRD servicemonitors.monitoring.coreos.com. " +
+      "Install the Prometheus Operator (or its CRDs) first, or remove metrics.serviceMonitor from jr2.config.ts " +
+      "(ADR-0087). Nothing was applied.",
+  ]);
+  assert.deepEqual(w.kube.applied, [], "nothing is applied");
+  assert.deepEqual(w.kube.created, [], "nothing is created");
+});
+
+test("metrics.serviceMonitor: a CRD read that fails is an error that names the right it needs, not an absent CRD, and applies nothing (ADR-0087)", async () => {
+  const w = withMonitorCrd(
+    mkWorld(await mkInstance(`export default { name: "myinst", metrics: { serviceMonitor: true } };\n`)),
+  );
+  w.kube.listFails.add("customresourcedefinition");
+  assert.equal(await up(["--yes"], w.io), 1);
+  const said = w.err.join("");
+  assert.match(
+    said,
+    /refusing: cannot read the CRD servicemonitors\.monitoring\.coreos\.com \(customresourcedefinitions\.apiextensions\.k8s\.io is forbidden: cannot list resource\)\. metrics\.serviceMonitor needs `list` on customresourcedefinitions, a cluster-scoped right, for the person who runs jr2 up \(ADR-0087\)\. Nothing was applied\./,
+  );
+  assert.doesNotMatch(said, /has no CRD/);
+  assert.deepEqual(w.kube.applied, []);
+});
+
+test("with no metrics.serviceMonitor, jr2 up deletes the Orchestrator's ServiceMonitor that it finds, never the operator's, and reads no CRD (ADR-0087)", async () => {
+  // One that an earlier converge wrote, and the operator's, which another Instance can have asked for.
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  w.kube.set("myinst", "servicemonitors.monitoring.coreos.com", "jr2-orchestrator", {});
+  w.kube.set("jr2-system", "servicemonitors.monitoring.coreos.com", "jr2-operator", {});
+  const reads: string[] = [];
+  const list = w.kube.listJson.bind(w.kube);
+  w.kube.listJson = (async (opts: Parameters<typeof list>[0]) => {
+    reads.push(`${opts.kind} ${opts.fieldSelector ?? ""}`);
+    return list(opts);
+  }) as typeof w.kube.listJson;
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const monitorDeletes = w.kube.deleted.filter((d) => d.includes("servicemonitors"));
+  assert.deepEqual(monitorDeletes, ["myinst/servicemonitors.monitoring.coreos.com/jr2-orchestrator"]);
+  assert.match(
+    w.err.join(""),
+    /metrics: deleted the ServiceMonitor jr2-orchestrator — metrics\.serviceMonitor is not set/,
+  );
+  assert.ok(!reads.some((r) => r.includes("servicemonitors")), "no CRD read");
+  assert.equal(monitorsOf(w).size, 0, "no ServiceMonitor is applied");
+
+  // None to find: nothing is deleted, and no line.
+  const none = mkWorld(await mkInstance(`export default { name: "myinst", metrics: { serviceMonitor: false } };\n`));
+  assert.equal(await up(["--yes"], none.io), 0, none.err.join(""));
+  assert.ok(!none.kube.deleted.some((d) => d.includes("servicemonitors")));
+  assert.doesNotMatch(none.err.join(""), /ServiceMonitor/);
 });

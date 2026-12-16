@@ -40,7 +40,9 @@ The layers of `up`:
   leaves it. The operator composes each Sandbox and its Custodian from an Instance's Workspace object and converged
   ConfigMap, so the versions of the two CRDs and the shape of that ConfigMap are the skew contract between an Instance
   and a newer operator. `operator.manage: false` skips the layer to run the controller loop in the foreground (kit
-  development); `up` then writes no object in `jr2-system` (ADR-0051, ADR-0085).
+  development); `up` then writes no object in `jr2-system` (ADR-0051, ADR-0085). With `metrics.serviceMonitor`, the
+  layer also has the operator's ServiceMonitor, which only `jr2 down --all` deletes
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)).
 - **The lifecycle controller** (per-cluster, shared): agent-sandbox (ADR-0001), from the core manifest of its pinned
   release that the CLI ships: the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and
   metrics Service, a ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's
@@ -72,8 +74,11 @@ The layers of `up`:
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)). A kit upgrade rolls the
-  image; a Machine edit publishes an Assembly and rolls nothing. Hashing the instance _folder_ instead — where deps
-  appear only as version ranges — is what let `up` skip work it needed. `--force` publishes against an unchanged hash.
+  image; a Machine edit publishes an Assembly and rolls nothing. Its Service `jr2-orchestrator` has three ports: `api`
+  (4000), `harnesses` (9443, the listener for Harnesses) and `metrics` (9464, ADR-0087). With `metrics.serviceMonitor`,
+  `up` also writes a ServiceMonitor for that Service, and it refuses a cluster that has no ServiceMonitor CRD. Hashing
+  the instance _folder_ instead — where deps appear only as version ranges — is what let `up` skip work it needed.
+  `--force` publishes against an unchanged hash.
 - **The kit's other images**: no image is built for an Agent (ADR-0018). The three containers of a Custodian, the init
   container that carries the guest agent, the cache and the stock Sandbox Image are Kit images, resolved like the
   operator's (checkout-built or published, ADR-0038/0044). The guest agent reaches each Sandbox as a volume that is
@@ -111,7 +116,8 @@ The layers of `up`:
   personal key never enters a cluster silently: only by that explicit, warned choice.
 - **The Fence**: `up` writes NetworkPolicies in the Instance's namespace and nothing else: the policy that denies all
   traffic of each Sandbox and Command pod, before the first such pod, and the policies of the Instance's own pods
-  (ADR-0084). The operator writes the policy of each pair. Then `up` checks the Fence with one short pod, made as a
+  (ADR-0084). The Orchestrator's policy admits its ports 4000 and 9464 from each source, and 9443 from the Custodians
+  (ADR-0087). The operator writes the policy of each pair. Then `up` checks the Fence with one short pod, made as a
   Sandbox is, and refuses to converge while it does not hold: a cluster whose CNI enforces no NetworkPolicy, or enforces
   it only some time after a pod starts, fails that check, and the refusal names the CNI as the likely cause. `up`
   installs no CNI and no part of one. ADR-0084 states what the check proves and what it cannot see.
@@ -233,13 +239,16 @@ The layers of `up`:
     is not `globalThis.fetch`, so the check passes them none and does not replace the global one. For them only the
     final error counts: a 429 followed by a retry that never answers fails the check, where for the other apis it is
     busy. A second call that runs out does not change the verdict of the first.
-  - **The order.** The checks run before `up` writes an object that the Orchestrator, the operator or a Custodian reads.
-    Only these come before them, in this order: the namespace, its label and its Pod Security level; the admission
-    policy of Docker access with its binding (ADR-0085); the PriorityClasses; the policy that denies all traffic of each
-    Sandbox; the images that `up` builds and delivers; the trial pod of the Isolation case and the check of the Fence,
-    each with objects of its own (ADR-0084, ADR-0085). The operator (its CRDs, RBAC and Deployment, its label and its
-    rollout), agent-sandbox and jr2's policy of it, a deploy key and the wait for its registration (ADR-0047), the trust
-    bundle, each Secret of values, the converged ConfigMap and the instance List come after every check passes.
+  - **The order.** With `metrics.serviceMonitor`, the read of the ServiceMonitor CRD comes before the first apply, so
+    `up` applies nothing to a cluster that has no such CRD (ADR-0087). The checks run before `up` writes an object that
+    the Orchestrator, the operator or a Custodian reads. Only these come before them, in this order: the namespace, its
+    label and its Pod Security level; the admission policy of Docker access with its binding (ADR-0085); the
+    PriorityClasses; the policy that denies all traffic of each Sandbox; the images that `up` builds and delivers; the
+    trial pod of the Isolation case and the check of the Fence, each with objects of its own (ADR-0084, ADR-0085). The
+    operator (its CRDs, RBAC and Deployment, its label and its rollout), agent-sandbox and jr2's policy of it, a deploy
+    key and the wait for its registration (ADR-0047), the trust bundle, each Secret of values, the converged ConfigMap
+    and the instance List come after every check passes. The ServiceMonitors come after the publish of the Assembly, as
+    a List of their own, so a refusal of their apply leaves the Instance and its Assembly in place.
   - **When a check fails.** The converge stops. `up` applied only the items above and the check pod with its own
     objects, and it deleted the check pod and its objects. It also deleted the leftovers of earlier runs (below). The
     admission policy of Docker access stays. The operator, agent-sandbox, the Orchestrator, its Assembly and every pod
@@ -284,15 +293,16 @@ The layers of `up`:
     Custodian's gives for calls out, and admits nothing in.
 
 **`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
-takes the operator too, with its CRDs, and jr2's admission policies with their bindings, also when the agent-sandbox is
-another owner's. It takes the agent-sandbox that jr2 installed (the namespace `agent-sandbox-system` with the
-controller's leader-election Lease, the ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`) only while
-no Sandbox CR exists in a namespace without the label `jr2.dev/instance`. A delete of the CRD deletes each Sandbox of
-each owner at once, with its pod (measured on kind, 2026-11-29), and a Sandbox with no controller runs on with nothing
-to delete it at its shutdown time (measured on kind: a Sandbox of another owner stayed `Running` after the controller
-went, 2026-11-29). So while such a Sandbox exists, or when the list fails, the CRD and the controller stay, and `down`
-names what it kept, why, and the commands that remove it. It never removes an agent-sandbox of another owner. `down`
-changes no node, as `up` changes none: what `jr2 cluster init` installed stays until `jr2 cluster remove`.
+takes the operator too, with its CRDs and its namespace `jr2-system` (and so the operator's ServiceMonitor), and jr2's
+admission policies with their bindings, also when the agent-sandbox is another owner's. It takes the agent-sandbox that
+jr2 installed (the namespace `agent-sandbox-system` with the controller's leader-election Lease, the ClusterRole and its
+binding, and the CRD `sandboxes.agents.x-k8s.io`) only while no Sandbox CR exists in a namespace without the label
+`jr2.dev/instance`. A delete of the CRD deletes each Sandbox of each owner at once, with its pod (measured on kind,
+2026-11-29), and a Sandbox with no controller runs on with nothing to delete it at its shutdown time (measured on kind:
+a Sandbox of another owner stayed `Running` after the controller went, 2026-11-29). So while such a Sandbox exists, or
+when the list fails, the CRD and the controller stay, and `down` names what it kept, why, and the commands that remove
+it. It never removes an agent-sandbox of another owner. `down` changes no node, as `up` changes none: what
+`jr2 cluster init` installed stays until `jr2 cluster remove`.
 
 ## `jr2 cluster init` prepares the nodes, for a person who may change them
 

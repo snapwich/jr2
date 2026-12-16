@@ -330,6 +330,11 @@ when you close the tab. [Open the Console](../guides/open-the-console.md) tells 
 "Open" means open to each caller that can reach the Service of the Orchestrator: a port forward, a pod in the cluster,
 or an ingress. The names of the states and the types of the Emits are open.
 
+The [metrics](../reference/metrics.md) are outside these bands. The Orchestrator serves them on a port of their own,
+9464, with no token. A metric is a sum: it names no run, no Caller and no text of a run. Its labels are names that an
+author wrote, such as a Workflow, an Agent and a model, and fixed words of jr2. Thus each caller that can reach port
+9464 can read the cost of each Workflow and the count of each kind of [Incident](../reference/glossary.md#incident).
+
 The Harness writes each Agent's conversation to its container log. The log has the prompts, the model's text and
 thinking, its tool calls and the answers to its picks. It does not write the results of the Working tools or of the MCP
 tools. Each person who can read the pod logs of the namespace can read these conversations.

@@ -95,6 +95,12 @@ export * from "./run-host.ts";
 export { INCIDENT_KINDS, type Incident, type IncidentKind, type WorkspaceFigures } from "./incidents.ts";
 // The Usage of a run as `RunStatus` shows it (ADR-0087): the CLI's mirror and the Console read it.
 export { OTHER_MODEL, type ModelUsage, type RunUsage, type UsageRest, type UsageRow } from "./usage.ts";
+// The metrics (ADR-0087): the table that the Reference page and the dashboards' test read, the
+// registry, the writer, the tap and the listener.
+export * from "./metrics.ts";
+export * from "./metrics-tap.ts";
+export * from "./metrics-listener.ts";
+export * from "./tap.ts";
 export * from "./http.ts";
 export * from "./harness-client.ts";
 export * from "./stub-harness.ts";

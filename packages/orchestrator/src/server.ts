@@ -40,6 +40,8 @@
 //                      mutual TLS. Absent: a call to the Instance Harness faults (KeyRefusal).
 //   JR2_HARNESS_LISTENER_PORT  the port of the listener for Harnesses (ADR-0058). Default 9443 in a
 //                      pod (KUBERNETES_SERVICE_HOST set), else a port the kernel gives.
+//   JR2_METRICS_PORT    the port of the metrics listener (ADR-0087). The Deployment sets 9464;
+//                      absent, a port the kernel gives.
 //   JR2_NAMESPACE       the pod's own namespace (Deployment fieldRef) — presence = "deployed":
 //                      Sandboxes are driven in it, and the Custodians' route home is Service DNS.
 //
@@ -47,7 +49,7 @@
 // Instance's cache learns of a Repo from the first fetch that a Custodian's `proxy` sends it
 // (ADR-0051, ADR-0053), and the Orchestrator has no way to it.
 //
-// The first stdout line is one JSON object `{ url, workflows, assembly, kitVersion }` — the
+// The first stdout line is one JSON object `{ url, metrics, workflows, assembly, kitVersion }` — the
 // discovery seam a fixture (or a human tailing pod logs) parses instead of racing the socket.
 // `assembly` is the current Assembly's hash, or `null` with `assemblyError` saying why when the
 // volume named one this process cannot load. The line also names the runs the boot did not resume
@@ -102,6 +104,11 @@ export type ServerMainOptions = {
 export async function serverMain(opts: ServerMainOptions): Promise<RunningInstance> {
   const { env } = opts;
   const port = env.PORT !== undefined ? Number(env.PORT) : 4000;
+  const metricsText = env.JR2_METRICS_PORT;
+  const metricsPort = metricsText !== undefined ? (/^\d{1,5}$/.test(metricsText) ? Number(metricsText) : -1) : 0;
+  if (metricsPort < 0 || metricsPort > 65535) {
+    throw new Error(`JR2_METRICS_PORT is ${JSON.stringify(env.JR2_METRICS_PORT)}: it must be a port, 0 to 65535`);
+  }
   const signingKey =
     env.JR2_SIGNING_KEY !== undefined ? Buffer.from(env.JR2_SIGNING_KEY, "base64") : await loadSigningKey(opts.dir);
 
@@ -214,6 +221,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     dir: opts.dir,
     assembly: resolved,
     port,
+    metricsPort,
     hostname: env.HOST ?? "0.0.0.0",
     ...(env.JR2_STATE_VOLUME ? { stateVolume: env.JR2_STATE_VOLUME } : {}),
     instanceToken,
@@ -317,6 +325,8 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   opts.announce(
     JSON.stringify({
       url: inst.url,
+      // Where the metrics are (ADR-0087).
+      metrics: inst.metricsUrl,
       workflows: inst.workflows,
       // Which Assembly this process serves (ADR-0069), and the Kit version it accepts at the door.
       assembly: inst.assembly?.hash ?? null,

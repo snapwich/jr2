@@ -41,3 +41,7 @@ packages/cli/manifests/kata/kata-deploy.json
 # Generated from the core manifest of the agent-sandbox release by `just agent-sandbox-manifest`
 # (deploy/agent-sandbox/render.py). Reformatting it makes the next render show a spurious diff.
 packages/cli/manifests/agent-sandbox/agent-sandbox.json
+
+# The ServiceMonitor CRD of a pinned prometheus-operator release, as the release has it (the @kind metrics scenario
+# applies it). Reformatting it makes it differ from the release's file.
+features/fixtures/servicemonitor-crd.yaml

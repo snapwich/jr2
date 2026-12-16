@@ -32,6 +32,7 @@ import {
   type Workspaced,
 } from "../src/workspace.ts";
 import { observe, RunHost, type WorkflowDef } from "../src/run-host.ts";
+import { createTap, type TapEvent } from "../src/tap.ts";
 import { pool, source, type PoolNextInput } from "../src/pool.ts";
 import { approveDef, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 
@@ -348,6 +349,41 @@ test("restore-reconcile: Sandbox present → the body resumes parked, nothing is
   second.sendToGate(runId, "hold", { type: "approve" });
   await waitFor(() => second.status(runId) === undefined);
   assert.equal((await second.read(runId))?.status, "done");
+});
+
+test("a Workspace that this process placed tells its time to ready once; a restored one does not (ADR-0087)", async () => {
+  const store = await mkStore();
+  const sandbox = new FakeSandbox();
+  const readyOf = (tap: ReturnType<typeof createTap>) => {
+    const ready: TapEvent[] = [];
+    tap.listen((e) => void (e.type === "workspace-ready" && ready.push(e)));
+    return ready;
+  };
+  const firstTap = createTap();
+  const firstReady = readyOf(firstTap);
+  const first = new RunHost({ store, sandbox, tap: firstTap });
+  first.register(wsDef());
+  const before = Date.now();
+  const { runId } = await first.start("ws");
+  await waitFor(() => first.gates(runId).length === 1);
+  assert.equal(firstReady.length, 1);
+  const ready = firstReady[0] as Extract<TapEvent, { type: "workspace-ready" }>;
+  assert.equal(ready.runId, runId);
+  assert.equal(ready.labels.workflow, "ws");
+  assert.ok(before <= ready.startedAt && ready.startedAt <= ready.at, JSON.stringify(ready));
+  await first.stop(runId);
+
+  // The restored Workspace's placement started in another process: it has no time to ready here.
+  const secondTap = createTap();
+  const secondReady = readyOf(secondTap);
+  const second = new RunHost({ store, sandbox, tap: secondTap });
+  second.register(wsDef());
+  await second.restore();
+  await waitFor(() => second.gates(runId).length === 1);
+  second.sendToGate(runId, "hold", { type: "approve" });
+  await waitFor(() => second.status(runId) === undefined);
+  assert.deepEqual(secondReady, []);
+  assert.equal(firstReady.length, 1, "the first host told it once");
 });
 
 /** A body under a Workspace with no Repo Slot (ADR-0051): it parks on a gate, then answers with

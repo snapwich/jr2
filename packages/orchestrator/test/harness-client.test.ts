@@ -17,6 +17,7 @@ import {
   createHarnessClient,
   createLiveSetPush,
   harnessAgentRunPort,
+  harnessDialRetries,
   workspaceReportOf,
 } from "../src/harness-client.ts";
 import type { AgentAdmission, AgentRunInput } from "../src/actor.ts";
@@ -345,9 +346,13 @@ test("a draining Harness's 503 is re-sent — it queued nothing, and its replace
     log: (line) => lines.push(line),
   });
 
+  const before = harnessDialRetries();
   const adm = await measured.send("coder", "inst-1", { message: "do the thing", definition: coder });
 
   assert.equal(calls.length, 3, "the drain's 503, then the gap before the replacement, then the replacement");
+  // Each rung after the first dial is a dial retry of the process (ADR-0087). The count is the
+  // process's, so another test's ladder can add to it too.
+  assert.ok(harnessDialRetries() - before >= 2, String(harnessDialRetries() - before));
   assert.deepEqual(adm, admission);
   assert.match(lines[0]!, /attempts=3 .* last=ECONNREFUSED/);
 });

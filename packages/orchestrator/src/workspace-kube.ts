@@ -273,6 +273,15 @@ export function placingWaitIn(view: WorkspaceView): PlacingWait | undefined {
   return undefined;
 }
 
+/** The rungs of this process's attach ladders that waited to dial again (ADR-0087). */
+let attachRetries = 0;
+
+/** How many times an attach of this process waited to dial its Sandbox's Harness again
+ * (ADR-0087). A count of the process, which the metrics read at each scrape. */
+export function attachDialRetries(): number {
+  return attachRetries;
+}
+
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
@@ -528,6 +537,7 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
                 : `Sandbox "${name}": the attach got no answer from its Harness at ${endpoint}: ${transportDetail(err)}`,
           );
         }
+        attachRetries++;
         await sleep(backoff, signal);
         backoff = Math.min(backoff * 2, 5_000);
         continue;

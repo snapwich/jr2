@@ -45,18 +45,20 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   figures of its Sandboxes and its Usage (`incidents`, `incidentsDropped`, `workspaces`, `usage`) are a part of the
   status, so only `read` opens them: a process name, a reason and a message are data of a Sandbox, a provider or the
   cluster, and a name on a row of the Usage is data of the author or of an Agent
-  ([ADR-0087](0087-jr2-tells-what-it-does.md)). `GET /runs` leaves out the runs of the Workflows that the Caller may not
-  read; it refuses no run, and refuses only a Caller with no `read` scope at all (ADR-0078). `answer` can name single
-  Gates of a Workflow (ADR-0078). Then the gate POST refuses another Gate of that Workflow, and `GET /gates` (its
-  entries are ADR-0011's) and the `gates` of `GET /runs/:id` list only the Gates that the Caller may answer. Neither
-  gives the run's `context`. `GET /runs/resolve` answers ids to a Caller with any scope, for the Workflows of its
-  scopes. `GET /whoami` answers any Caller. A route that no scope names stays the Instance token's: the runtime Chart
-  routes (`PUT` and `DELETE /workflows/:wrapper/charts/:name`), a Hook's log (`GET /hooks/:name`, which can hold a
-  payload's fields and a handler's words), and the Instance-token door on `/agents/:iid/*` (ADR-0013) except the
-  conversation route, which takes only a Harness's control credential
-  ([ADR-0023](0023-the-harness-prints-the-conversation.md)). `POST /hooks/:name` is outside the bands: the Hook's own
-  verifier authenticates it ([ADR-0011](0011-workflow-defined-events.md)). The band is named for what it checks, not for
-  a role — "operator" in this repo is the Kubernetes operator (ADR-0001).
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)). Their sums, by names that an author wrote, are on the metrics port
+  (below). `GET /runs` leaves out the runs of the Workflows that the Caller may not read; it refuses no run, and refuses
+  only a Caller with no `read` scope at all (ADR-0078). `answer` can name single Gates of a Workflow (ADR-0078). Then
+  the gate POST refuses another Gate of that Workflow, and `GET /gates` (its entries are ADR-0011's) and the `gates` of
+  `GET /runs/:id` list only the Gates that the Caller may answer. Neither gives the run's `context`. `GET /runs/resolve`
+  answers ids to a Caller with any scope, for the Workflows of its scopes. `GET /whoami` answers any Caller. A route
+  that no scope names stays the Instance token's: the runtime Chart routes (`PUT` and
+  `DELETE /workflows/:wrapper/charts/:name`), a Hook's log (`GET /hooks/:name`, which can hold a payload's fields and a
+  handler's words), and the Instance-token door on `/agents/:iid/*` (ADR-0013) except the conversation route, which
+  takes only a Harness's control credential ([ADR-0023](0023-the-harness-prints-the-conversation.md)).
+  `POST /hooks/:name` is outside the bands: the Hook's own verifier authenticates it
+  ([ADR-0011](0011-workflow-defined-events.md)). `/metrics` is not a route of this surface: the Orchestrator serves it
+  on a port of its own, 9464, with no token (ADR-0087). The band is named for what it checks, not for a role —
+  "operator" in this repo is the Kubernetes operator (ADR-0001).
 
 - **The observer gets a PROJECTION, not a credential.** `RunObservation` is
   `{ runId, workflow, status, value, children }` — identity, and where in the Machine the run is. What is absent is the
@@ -90,7 +92,9 @@ guarded        each route below, opened by one scope of a Caller   run state + c
 - **`auth.test.ts` holds the band.** A request that a Harness signed gets **403** on a run read and **403** on CANCEL.
 - **The API is a cluster Service** (ADR-0019), so "open" means open to whoever can reach it — in-cluster peers, a
   port-forward, or an ingress — deliberately, since what is open is structure plus lit states. Anything that would
-  embarrass a user if seen belongs in the guarded band, and that is where it is.
+  embarrass a user if seen belongs in the guarded band, and that is where it is. The metrics port is open in the same
+  way, and it serves sums: no run id, no Caller and no text, and a label is a name that an author wrote or a fixed word
+  of jr2 (ADR-0087). A sum of the Usage by Workflow, Agent and model is thus open to whoever can reach that port.
 - **The CLI is unaffected.** It holds the Instance token from the in-cluster Secret (ADR-0019), which has every scope,
   and reads the guarded routes, as before.
 - **A Caller without kube credentials is ADR-0078's:** a named token, a JWT, or a browser login. The band split holds

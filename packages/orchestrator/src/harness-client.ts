@@ -499,14 +499,14 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
             { cause: err },
           );
         }
-        await sleep(jittered(backoffMs), signal);
+        await retryRung(backoffMs, signal);
         backoffMs = Math.min(backoffMs * 2, backoffMaxMs);
         continue;
       }
       if (res.status === DRAINING && Date.now() < deadline) {
         lastCode = `HTTP${DRAINING}`;
         await res.body?.cancel();
-        await sleep(jittered(backoffMs), signal);
+        await retryRung(backoffMs, signal);
         backoffMs = Math.min(backoffMs * 2, backoffMaxMs);
         continue;
       }
@@ -614,7 +614,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
           if (err instanceof SettlementFault) throw err;
           // A refused key is refused on each retry (ADR-0058): `wait` does not park the Turn.
           if (isKeyRefusal(err)) throw keyFault(`stream read of submission "${admission.submissionId}"`, baseUrl, err);
-          await sleep(jittered(backoffMs), signal);
+          await retryRung(backoffMs, signal);
           backoffMs = Math.min(backoffMs * 2, backoffMaxMs);
           continue;
         }
@@ -688,7 +688,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         }
         if (!again || opts?.signal === undefined) return true;
         try {
-          await sleep(jittered(backoffMs), opts.signal);
+          await retryRung(backoffMs, opts.signal);
         } catch (err) {
           if (opts.signal.aborted && !isTimeout(opts.signal.reason)) throw err;
           return true;
@@ -745,7 +745,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         }
         if (!again || opts?.signal === undefined) break;
         try {
-          await sleep(jittered(backoffMs), opts?.signal);
+          await retryRung(backoffMs, opts?.signal);
         } catch (err) {
           if (opts?.signal?.aborted && !isTimeout(opts.signal.reason)) throw err;
           why = "the read's time ran out";
@@ -1440,6 +1440,22 @@ async function errorDetail(res: Response): Promise<string> {
  */
 function jittered(ms: number): number {
   return ms / 2 + Math.random() * (ms / 2);
+}
+
+/** The rungs of this process's Agent wire ladders that waited to dial again (ADR-0087). */
+let dialRetries = 0;
+
+/** How many times a ladder of the Agent wire of this process waited to dial its Harness again: an
+ * admission, a stream read, a `holds` or a kills read (ADR-0087). A count of the process, which
+ * the metrics read at each scrape. */
+export function harnessDialRetries(): number {
+  return dialRetries;
+}
+
+/** One rung of a ladder: count it, then wait the jittered `backoffMs`. */
+function retryRung(backoffMs: number, signal?: AbortSignal): Promise<void> {
+  dialRetries++;
+  return sleep(jittered(backoffMs), signal);
 }
 
 /** An abortable pause — the reconnect backoff. Rejects with the signal's reason, untranslated. */

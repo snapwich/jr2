@@ -21,12 +21,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   KIT_VERSION,
+  checkMetrics,
   defineConfig,
   gitTokenSecretName,
   isSshUrl,
   loadConfig,
   matchCredential,
   mcpTimeoutMs,
+  serviceMonitorLabels,
 } from "../src/config.ts";
 
 test("KIT_VERSION is the package's own version — npm version == image tag, one release train", () => {
@@ -441,4 +443,66 @@ test("an MCP server's timeout resolves to milliseconds, 60 s by default", () => 
   assert.equal(mcpTimeoutMs("0s"), undefined);
   assert.equal(mcpTimeoutMs("0.0004s"), undefined, "rounds to 0 ms, which the Harness refuses");
   assert.equal(mcpTimeoutMs("0.001s"), 1);
+});
+
+test("loadConfig checks metrics (ADR-0087): serviceMonitor is a boolean or { labels }, each label one that Kubernetes accepts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  const config = { metrics: { serviceMonitor: { labels: { release: "prometheus", "example.com/team": "" } } } };
+  await writeFile(join(dir, "jr2.config.ts"), `export default ${JSON.stringify(config)};\n`);
+  assert.deepEqual(await loadConfig(dir), config);
+  const bad = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  await writeFile(join(bad, "jr2.config.ts"), `export default ${JSON.stringify({ metrics: { monitor: true } })};\n`);
+  await assert.rejects(
+    loadConfig(bad),
+    /jr2\.config\.ts at metrics\.monitor: not a field — metrics is \{ serviceMonitor/,
+  );
+
+  for (const ok of [{}, { serviceMonitor: true }, { serviceMonitor: false }, { serviceMonitor: { labels: {} } }]) {
+    checkMetrics(ok, "f");
+  }
+  const refused: Array<[unknown, RegExp]> = [
+    [true, /f at metrics: expected an object/],
+    [[], /f at metrics: expected an object/],
+    [{ serviceMonitor: "yes" }, /f at metrics\.serviceMonitor: expected true, false or \{ labels \}/],
+    [{ serviceMonitor: { labels: { a: "b" }, port: 1 } }, /f at metrics\.serviceMonitor\.port: not a field/],
+    [{ serviceMonitor: {} }, /f at metrics\.serviceMonitor\.labels: expected an object/],
+    [{ serviceMonitor: { labels: ["release"] } }, /f at metrics\.serviceMonitor\.labels: expected an object/],
+    [{ serviceMonitor: { labels: { "-release": "x" } } }, /"-release" is not a label key: its name is not 1 to 63/],
+    [{ serviceMonitor: { labels: { ["a".repeat(64)]: "x" } } }, /is not a label key: its name is not 1 to 63/],
+    [
+      { serviceMonitor: { labels: { "Example.com/team": "x" } } },
+      /is not a label key: its prefix is not a DNS subdomain/,
+    ],
+    [{ serviceMonitor: { labels: { "/team": "x" } } }, /is not a label key: its prefix is not a DNS subdomain/],
+    [
+      { serviceMonitor: { labels: { "jr2.dev/instance": "x" } } },
+      /at metrics\.serviceMonitor\.labels: "jr2\.dev\/instance" is a key that jr2 writes on its ServiceMonitors; use another key/,
+    ],
+    [
+      { serviceMonitor: { labels: { "app.kubernetes.io/managed-by": "helm" } } },
+      /"app\.kubernetes\.io\/managed-by" is a key that jr2 writes on its ServiceMonitors; use another key/,
+    ],
+    [
+      { serviceMonitor: { labels: { release: "prom etheus" } } },
+      /at metrics\.serviceMonitor\.labels\.release: "prom etheus" is not a label value/,
+    ],
+    [{ serviceMonitor: { labels: { release: "x".repeat(64) } } }, /is not a label value/],
+    [
+      { serviceMonitor: { labels: { release: 1 } } },
+      /at metrics\.serviceMonitor\.labels\.release: 1 is not a label value/,
+    ],
+  ];
+  for (const [metrics, expected] of refused) {
+    assert.throws(() => checkMetrics(metrics, "f"), expected, JSON.stringify(metrics));
+  }
+});
+
+test("serviceMonitorLabels: undefined when the config asks for no ServiceMonitor, else its labels (ADR-0087)", () => {
+  assert.equal(serviceMonitorLabels(undefined), undefined);
+  assert.equal(serviceMonitorLabels({}), undefined);
+  assert.equal(serviceMonitorLabels({ serviceMonitor: false }), undefined);
+  assert.deepEqual(serviceMonitorLabels({ serviceMonitor: true }), {});
+  assert.deepEqual(serviceMonitorLabels({ serviceMonitor: { labels: { release: "prometheus" } } }), {
+    release: "prometheus",
+  });
 });

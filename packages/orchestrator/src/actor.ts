@@ -70,6 +70,8 @@ import {
 } from "./wire.ts";
 import type { AbortCause, KillCause, KilledProcess, Settlement } from "./wire.ts";
 import { containerEndIncident, incidentKey, killIncident, restartIncidents, type Incident } from "./incidents.ts";
+import type { CHART_WORD, OTHER_WORD, TURN_END_CAUSES } from "./metrics.ts";
+import type { RunTapEvent, TurnLabels } from "./tap.ts";
 
 /**
  * One admitted Submission — the durable re-attach handle (ADR-0016). The wire fields are
@@ -108,9 +110,10 @@ export type AgentAdmission = {
    */
   harnessRestarts?: number;
   /**
-   * When this admission's Turn started — stamped by the ACTOR on every admission of a Turn in a
-   * Workspace, so a restore reads back the real start, not the restore's: a kernel kill is held against it
-   * (ADR-0061), and a guard kill too when the Turn's first read of the pod's kills failed.
+   * When this admission's Turn started — stamped by the ACTOR on every admission of a Turn, so a
+   * restore reads back the real start, not the restore's: a kernel kill is held against it
+   * (ADR-0061), a guard kill too when the Turn's first read of the pod's kills failed, and the
+   * Turn's duration is measured from it (ADR-0087).
    */
   turnStarted?: string;
   /**
@@ -770,6 +773,30 @@ function frameCwd(
   );
 }
 
+/** The logic of each Agent that a Chart minted (ADR-0070). Its name is text of the Chart, not a
+ * name that an author wrote in code, so its metrics count it under the label `chart` (ADR-0087). */
+const chartMinted = new WeakSet<object>();
+
+/**
+ * Mark an Agent's logic as one that a Chart minted (ADR-0070): the metrics of its Turns count under
+ * the `agent` label `chart`, not under its name (ADR-0087). Returns the same logic.
+ *
+ * @internal
+ */
+export function markChartAgent<L extends object>(logic: L): L {
+  chartMinted.add(logic);
+  return logic;
+}
+
+/**
+ * Whether a Chart minted this Agent's logic ({@link markChartAgent}).
+ *
+ * @internal
+ */
+export function isChartAgent(logic: unknown): boolean {
+  return typeof logic === "object" && logic !== null && chartMinted.has(logic);
+}
+
 /** One Agent slot's logic: the run-lifecycle actor closed over ONE definition and BRANDED with it
  * (ADR-0049). The brand is the whole resolution mechanism — the actor reads its definition off its
  * own closure, `jr2Setup` recognizes the slot by `isAgent`, and a `.provide()` that swaps the slot
@@ -992,6 +1019,28 @@ export function agentActorWith(
     // naming the fault is a courtesy, the fault itself lands either way.
     // Read back on a restore: the start is the Turn's, not this process's.
     const turnStarted = input.attach?.turnStarted ? new Date(input.attach.turnStarted) : new Date();
+    // The labels of this Turn's metrics (ADR-0087): the Agent's name in its Machine, or `chart`
+    // for an Agent that a Chart minted. The name counts only when it is the slot key that the
+    // invoking Machine started the Agent by, a literal of that Machine (jr2Setup writes the key):
+    // a plain `setup()` Machine can pass an `agentName` that the run computed, which counts as
+    // `other`.
+    const turnLabels: TurnLabels = {
+      agent: isChartAgent(logic)
+        ? ("chart" satisfies typeof CHART_WORD)
+        : self.src === input.agentName
+          ? input.agentName
+          : ("other" satisfies typeof OTHER_WORD),
+    };
+    // Tell the run's tap of a fact of this Turn. A count never throws to the Turn.
+    const tell = (event: RunTapEvent): void => {
+      try {
+        binding.tap?.(event);
+      } catch {
+        // A count changes nothing that the Turn does.
+      }
+    };
+    // Set by `fault()`: the Turn ended with its `agent.fault`.
+    let faulted = false;
     const memoryFault = (name: string): Promise<MemoryKill | undefined> =>
       binding.sandbox?.memoryFault(name, turnStarted).catch(() => undefined) ?? Promise.resolve(undefined);
     // Replaced after a Harness restart that cut the Turn while its state was busy: the cut aborted it.
@@ -1134,6 +1183,7 @@ export function agentActorWith(
           model: admission.model ?? input.model ?? definition.model,
         },
         settlement,
+        turnLabels,
       );
       return true;
     };
@@ -1571,14 +1621,9 @@ export function agentActorWith(
       // The Turn's task rides every ledgered admission: a restore drops `prompt`.
       const task = input.prompt ?? input.attach?.task;
       if (task !== undefined) admission = { ...admission, task };
-      // A Turn in a Workspace keeps its start and its kill mark across a restore.
-      if (noticeWorkspace !== undefined) {
-        admission = {
-          ...admission,
-          turnStarted: turnStarted.toISOString(),
-          ...(killMark === undefined ? {} : { killMark }),
-        };
-      }
+      // Every Turn keeps its start across a restore; a Turn in a Workspace keeps its kill mark too.
+      admission = { ...admission, turnStarted: turnStarted.toISOString() };
+      if (noticeWorkspace !== undefined && killMark !== undefined) admission = { ...admission, killMark };
       ledger(admission, taken.ids, taker);
       const bucket = carriedBy.get(turn.instanceId) ?? { heard: [], unheard: [], task: false, fresh: [] };
       if (heard) {
@@ -1627,11 +1672,21 @@ export function agentActorWith(
       for (const dispose of disposers.splice(0)) dispose();
       // Stop consuming the stream. The remote end of the turn is the next paragraph.
       controller.abort();
+      // The Turn is not open now: it ended, or the host parked it (ADR-0087).
+      if (binding.openTurns?.get(instanceId) === turnLabels) binding.openTurns.delete(instanceId);
       // A turn ends with the state that asked for it (ADR-0024) — whatever ended the invocation:
       // the Agent's own pick settling the state, an `after:` timeout, an ancestor transition, a
       // Pool cancelling a child. The one exception is the host stopping the run for its own
       // reasons, which ADR-0007's restore re-attaches to.
       if (binding.hostStopping) return;
+      // The Turn ended (ADR-0087): by its pick, by its fault, or aborted by anything else.
+      const endCause: (typeof TURN_END_CAUSES)[number] = byPick ? "pick" : faulted ? "fault" : "aborted";
+      tell({
+        type: "turn-ended",
+        at: Date.now(),
+        startedAt: turnStarted.getTime(),
+        labels: { ...turnLabels, cause: endCause },
+      });
       // A step boundary's notices the Harness never acknowledged are pending again (ADR-0062).
       for (const iid of [...boundary.keys()]) releaseBoundary(iid);
       reraiseUnheard();
@@ -1955,6 +2010,7 @@ export function agentActorWith(
     void (async () => {
       const fault = (reason: string, opts: { conversationKept?: boolean } = {}) => {
         if (stopped) return;
+        faulted = true;
         // Burn the conversation before the fault lands (ADR-0057): the state the fault routes to
         // may invoke this Agent again in the same macrostep, and its mapper must already read the
         // bumped epoch. Continuations only — a fresh invocation mints its own conversation, so
@@ -2059,6 +2115,7 @@ export function agentActorWith(
               attempt: rerolls,
               reason: "runaway reroll",
             });
+            tell({ type: "turn-rerolled", labels: turnLabels });
             // Deterministically derived, so a reroll never mints identity (ADR-0016: minting
             // lives in the input mapper). Surface FIRST: the fresh conversation's menu dials
             // `/mcp/<currentIid>`, so its address must be live before the Harness can run it.
@@ -2101,6 +2158,7 @@ export function agentActorWith(
             attempt: nudges,
             reason: woken ? "picks allowed again" : "no-signal nudge",
           });
+          tell({ type: woken ? "turn-woken" : "turn-nudged", labels: turnLabels });
           // The nudge and the wake ask the same conversation, so they say `kept`: the Harness can
           // lose it while the Turn waits (the Instance Harness's restart is on no watch), and a
           // Harness that keeps none then refuses, never seating an empty conversation whose model
@@ -2223,6 +2281,9 @@ export function agentActorWith(
       }
     })();
 
+    // The Turn is open (ADR-0087), until `abandon` ends or parks it. A nudge, a wake, a reroll and
+    // a re-admit are Submissions of this same Turn.
+    binding.openTurns?.set(instanceId, turnLabels);
     // Stop (parent stopped the child) == abandon. Idempotent with an explicit CANCEL.
     return abandon;
   });

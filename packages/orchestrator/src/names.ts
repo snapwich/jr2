@@ -5,6 +5,10 @@
 /** The orchestrator's Deployment + Service name; the Service targets `ORCHESTRATOR_PORT`. */
 export const ORCHESTRATOR_SERVICE = "jr2-orchestrator";
 export const ORCHESTRATOR_PORT = 4000;
+/** The port of the Orchestrator's metrics (ADR-0087): `GET /metrics`, plain HTTP with no token.
+ * The Deployment sets `JR2_METRICS_PORT` to it; the container port and the Service port are named
+ * `metrics`. */
+export const METRICS_PORT = 9464;
 
 /** The instance-owned Secret: Instance token + signing key (+ orchestrator-side creds). */
 export const INSTANCE_SECRET = "jr2-instance";

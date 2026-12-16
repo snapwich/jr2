@@ -118,6 +118,7 @@ import {
   CA_CONFIGMAP,
   namedExtraModels,
   type GuestHarnessSpec,
+  serviceMonitorLabels,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
 import { checkFence, fenceRefusal } from "../fence-check.ts";
@@ -234,6 +235,14 @@ import { guestHarnessNotice } from "../guest-harness.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
 import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
 import { applyOperatorBoundary } from "../operator-boundary.ts";
+import {
+  hasServiceMonitorCrd,
+  noServiceMonitorCrdRefusal,
+  OPERATOR_MONITOR,
+  ORCHESTRATOR_MONITOR,
+  removeOrchestratorMonitor,
+  serviceMonitorObjects,
+} from "../service-monitor.ts";
 import {
   convergeKata,
   KATA_RUNTIME_CLASS,
@@ -472,6 +481,24 @@ export async function up(args: string[], io: Io): Promise<number> {
     return 1;
   }
   if (volumePlan.line) activity(io, volumePlan.line);
+
+  // --- the ServiceMonitors (ADR-0087): the CRD before anything is applied -----------------------------
+  // Only when the config asks for them: a converge with no `metrics.serviceMonitor` reads no CRD, so it needs no
+  // cluster-scoped right for them.
+  const monitorLabels = serviceMonitorLabels(config.metrics);
+  if (monitorLabels !== undefined) {
+    let crd: boolean;
+    try {
+      crd = await hasServiceMonitorCrd(kube, ctx);
+    } catch (err) {
+      activity(io, `refusing: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    if (!crd) {
+      activity(io, `refusing: ${noServiceMonitorCrdRefusal(context)}`);
+      return 1;
+    }
+  }
 
   // --- the nodes (ADR-0045, ADR-0052, ADR-0085): one read for the platforms and the Sandbox nodes --------
   // `jr2 up` changes no node (ADR-0019): it reads the nodes, and later finds the Isolation case on the Sandbox nodes
@@ -1887,6 +1914,33 @@ export async function up(args: string[], io: Io): Promise<number> {
     mounts: mountedDigests((JSON.parse(instanceList) as { items: KubeObject[] }).items),
   });
   if (!published) return 1;
+
+  // --- the ServiceMonitors (ADR-0087): after the publish, as their own List ------------------------------
+  // After the Instance's List, whose Service they select, and after the publish: a ServiceMonitor is optional, so a
+  // refusal of its apply stops the converge only when the Instance and its Assembly are in place. A cluster with no
+  // such CRD refused above. The operator's goes only with the operator that this converge manages, and a
+  // converge never deletes it: another Instance can have asked for it.
+  if (monitorLabels !== undefined) {
+    const operatorMonitor = config.operator?.manage !== false;
+    activity(
+      io,
+      `metrics: applying the ServiceMonitor ${ORCHESTRATOR_MONITOR}` +
+        (operatorMonitor ? ` and ${OPERATOR_NAMESPACE}/${OPERATOR_MONITOR}` : ""),
+    );
+    await kube.apply({
+      manifest: serviceMonitorObjects({ name, namespace, labels: monitorLabels, operator: operatorMonitor }),
+      ...ctx,
+    });
+    if (!operatorMonitor) {
+      activity(
+        io,
+        `metrics: the operator's ServiceMonitor is the cluster admin's (operator.manage: false); jr2 up writes none ` +
+          `in ${OPERATOR_NAMESPACE}`,
+      );
+    }
+  } else if (await removeOrchestratorMonitor(kube, { namespace, ...ctx })) {
+    activity(io, `metrics: deleted the ServiceMonitor ${ORCHESTRATOR_MONITOR} — metrics.serviceMonitor is not set`);
+  }
 
   await reportOlderWorkspaces(io, kube, namespace, ctx, converged, assemblyImages);
   await sweepAfterConverge(io, { build, kube, context, ctx, converged, previous });

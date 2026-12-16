@@ -14,7 +14,14 @@ import { workspaceHeldPod } from "../src/held-secrets.ts";
 import { neverDelivered } from "../src/dial.ts";
 import { effectorTarget } from "../src/instance.ts";
 import { isKeyRefusal, pinnedFetch } from "../src/pinned-tls.ts";
-import { harnessUrlOf, KeyUnknown, kubeWorkspaces, type KubeWorkspacesOptions } from "../src/workspace-kube.ts";
+import {
+  attachDialRetries,
+  harnessUrlOf,
+  KeyUnknown,
+  kubeWorkspaces,
+  type KubeWorkspacesOptions,
+} from "../src/workspace-kube.ts";
+import { PassThrough, type Duplex } from "node:stream";
 import { MAX_STATUS_TEXT, statusText, workspaceObject, workspaceView } from "../src/workspace-object.ts";
 import type { Continuity, HarnessRestarts, PlaceRequest, PlacingWait } from "../src/workspace.ts";
 import { fakeKube, type FakeKube } from "./_fake-kube.ts";
@@ -803,6 +810,33 @@ test("the Harness's key of the status reaches the mutual TLS of the attach: no b
     } finally {
       port2.stop();
     }
+  } finally {
+    port.stop();
+  }
+});
+
+test("an attach that dials its Harness again counts a dial retry of the process (ADR-0087)", async () => {
+  const pins = placementKey(KEY, NAME).publicKey;
+  const harness = pinnedHarness(HARNESS, pins, (_r, res) =>
+    json(res, 200, { repos: { app: "/work/app" }, bases: { app: "main" } }),
+  );
+  let dials = 0;
+  // The first dial is refused before a byte is sent, as a Service with no backend yet refuses it.
+  const connect = (): Duplex => {
+    if (dials++ > 0) return harness.connect();
+    const refused = new PassThrough();
+    setImmediate(() => refused.destroy(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })));
+    return refused;
+  };
+  const { api, port } = cluster({ connect });
+  try {
+    await placed(api, port);
+    await port.provision(NAME);
+    const before = attachDialRetries();
+    const out = await port.attach({ name: NAME, repos: [{ slot: "app", url: "https://github.com/acme/app.git" }] });
+    assert.deepEqual(out, { repos: { app: "/work/app" }, bases: { app: "main" } });
+    assert.equal(dials, 2);
+    assert.ok(attachDialRetries() - before >= 1, String(attachDialRetries() - before));
   } finally {
     port.stop();
   }

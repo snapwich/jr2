@@ -15,10 +15,17 @@ Harness's conversation.
 A cluster that keeps its pod logs in a log store keeps the rest. There a person finds the lines of each component of jr2
 by their facts, and a store can read a line by its facts only when the line has a form that it knows.
 
+A person who keeps an Instance running also wants to see it across runs and over time: how many runs start and how they
+end, what each Workflow costs, which Gates wait, how often the guard kills for memory, whether jr2 itself is well. A
+cluster that has a Prometheus reads such counts from each program that serves them, with no client of the program in the
+cluster.
+
 The requirement: the run's record keeps each thing that went wrong under the run, once, with the facts that a person
 needs to diagnose it, for as long as jr2 keeps the run. It keeps the Usage of the run, by Agent and model, with each
 Submission counted once, and it says when that Usage is not complete. Each line that jr2 logs has one form, which a log
-store can read and which a value cannot break. What an Agent or a model reads does not change.
+store can read and which a value cannot break. The Orchestrator serves counts of what it does, which a cluster's
+Prometheus reads with no credential of jr2. No count names a run, and no label holds a value that an author did not
+write. What an Agent or a model reads does not change.
 
 ## Decision
 
@@ -229,14 +236,15 @@ store can read and which a value cannot break. What an Agent or a model reads do
   Caller and the open observation get none of them: `observe()` does not carry them
   ([ADR-0014](0014-observation-is-open-run-state-is-not.md)). A process name, a reason and a message are data of a
   Sandbox, a provider or the cluster, as `context` can be. An Agent's name on a row of the Usage is the author's, or an
-  Agent's in a Chart, and it is data too. A blob with none of the fields shows none of them. A cost is a sum of floats:
-  a reader compares it with a tolerance. With `read`, the Console's run page shows the selected run's record in the
-  words of `jr2 status`: the Usage total, with one line for each row and for `rest`; each Incident, with the line of the
-  dropped ones; and each Workspace's figures. Each name and text is a text node, with the same U+FFFD replacement as
-  `jr2 status`. An ended run sends no frame when its record changes
-  ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). So while the selected run is not live and its
-  Usage is not complete or a Workspace's figures are not final, the page reads the run again at each snapshot of the
-  fleet (10 s), at most 12 times.
+  Agent's in a Chart, and it is data too. The sums of the Usage and the counts of the Incidents, by names that an author
+  wrote, are on the metrics port with no token (below): a sum has no run id, no Caller, no text and no name that an
+  Agent made. A blob with none of the fields shows none of them. A cost is a sum of floats: a reader compares it with a
+  tolerance. With `read`, the Console's run page shows the selected run's record in the words of `jr2 status`: the Usage
+  total, with one line for each row and for `rest`; each Incident, with the line of the dropped ones; and each
+  Workspace's figures. Each name and text is a text node, with the same U+FFFD replacement as `jr2 status`. An ended run
+  sends no frame when its record changes ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). So while
+  the selected run is not live and its Usage is not complete or a Workspace's figures are not final, the page reads the
+  run again at each snapshot of the fleet (10 s), at most 12 times.
 
 - **A provider error comes from a source that jr2 trusts.** A Settlement's error has `provider: { limit }` when the Turn
   failed on its model provider (ADR-0027). In jr2's engine, it is set when the last model answer ended in a provider
@@ -435,6 +443,126 @@ store can read and which a value cannot break. What an Agent or a model reads do
     after the stop) is not on the ledger. The sweep settles it, and no read counts it, also not as not known.
   - The Usage of the model calls of `jr2 up`'s provider check is in no run.
 
+### Metrics
+
+- **The Orchestrator serves its metrics on a port of its own, with no token.** The port is 9464. `GET /metrics` answers
+  the metrics in OpenMetrics 1.0 text (`application/openmetrics-text; version=1.0.0; charset=utf-8`). Another path
+  answers 404, and another method on `/metrics` answers 405. The env `JR2_METRICS_PORT` sets the port: the Deployment
+  sets 9464, and with no env the port is 0, a free port, as in a test. The listener starts before the restore and before
+  an Assembly is published, so a scrape answers while the Orchestrator has no Assembly. It closes with the Instance. The
+  announce line gives its URL as `metrics`. `jr2 up` names the port `metrics` on the Orchestrator's container and on its
+  Service `jr2-orchestrator`, beside `api` (4000) and `harnesses` (9443). The Service has the label
+  `app: jr2-orchestrator`. The Orchestrator's NetworkPolicy admits TCP 9464 from each source, as it admits port 4000: a
+  scraper is in a namespace that jr2 cannot know. A NetworkPolicy only admits, so a second policy cannot narrow what
+  jr2's policy admits. A cluster that must narrow it does so with a rule of its CNI that denies.
+
+  The port needs no token because what it serves needs none. A sum has no run id, no Caller and no text of a Sandbox, a
+  provider or a model. Its labels are names that an author wrote, and jr2's fixed words. The run's record, with its
+  messages, its process names and an Agent's name from a Chart, stays behind `read` (above). Whoever can reach port 9464
+  reads the sums of the Usage and the counts of the Incidents by Workflow, Agent and model. The port is not port 4000,
+  so a route that a person makes to the API (an ingress, a port-forward) does not take the metrics with it.
+
+- **jr2 writes the text itself, from one table.** `METRICS` (`metrics.ts`) is the only source of each metric's name,
+  type, unit, labels, fixed words, buckets, help text and reader. The registry, the writer and the Reference page
+  "Metrics" read it, and the page lists each metric with the sample names that a query uses. A counter's sample is
+  `<name>_total` and the info metric's is `<name>_info`. A histogram writes `_bucket` for each bound and `+Inf`, then
+  `_count` and `_sum`. The writer writes no `_created` sample. A number is in Prometheus's canonical form (`1.0`,
+  `1e+06`), so that the `le` that Prometheus keeps is the text that a query writes. A metric with a unit has a name that
+  ends in `_<unit>`. A histogram keeps a place for an exemplar of each bucket, and the writer writes none.
+
+- **No metric without a reader.** Each metric names, in the table, the panel or the alert that is to read it. A metric
+  with no such reader is not added.
+
+- **The label rule.** The value of a label is a name that an author wrote in code or in the config, or one of jr2's
+  fixed words. It is never an id, a host, a Caller's name, a path or a name made while a run runs. A label is a name
+  label or it has fixed words:
+  - `workflow`: the registered Workflow. A run of a Chart from a file counts under the Chart's name, `<wrapper>/<name>`:
+    an author wrote the file. A run of a runtime Chart counts under its Chart wrapper's name: an Agent or a Caller wrote
+    the Chart. Where only the run's saved name is at hand (an amend, a restore), the full name counts when the registry
+    holds it as a Chart from a file or a plain Workflow, and the wrapper's name counts otherwise. A run with no blob
+    counts as `unknown`.
+  - `agent`: the Agent's name in its Machine (its slot name), never its slot path or its Instance ID. An Agent that a
+    Chart made counts as `chart`, also in a Chart from a file. An Agent that a Chart lends, and a Pool's worker, keep
+    their names. The name counts only when it is the slot key that the invoking Machine starts the Agent by: a plain
+    `setup()` Machine can pass an `agentName` that the run computes, and that Agent counts as `other`.
+  - `gate`: the Gate's name in its Machine: the `gate` of its invoke's input when the Machine gives it as a literal
+    string (the name that `jr2 gates` prints), else its invoke id (ADR-0078's name). A Gate that the Machine does not
+    invoke by a literal id, such as a Gate that `spawnChild` starts with an id that the run computes, counts as `other`.
+    A Gate in a Chart's Open body counts as `chart`. A Gate with no event of its own (a Pool's Source Gate) is not
+    counted as open or as answered.
+  - `model`: a model of the current Assembly: a model that an Agent of a registered Workflow names, a model of a guest
+    harness's `extraModels`, or a model of `harness.provider`. The set is made again at each publish. Another model
+    counts as `other`.
+  - `hook`: a name of the config's `hooks`. A delivery to another name counts as `unknown`.
+  - `version`: the Kit version. It is the one value that comes from the Kit and not from an author.
+  - Each other label (`kind`, `status`, `outcome`, `reason`, `cause`, `error`, `state`, `class`, `result`) has a list of
+    fixed words on its metric. A list comes from the constant of jr2's code that holds the words, where one exists (the
+    ended statuses, the Incident kinds, the Effect kinds), so the list and the code cannot drift. A value that is not in
+    the list counts as `other`.
+
+  A name label with no name counts as `unknown`. The fixed words `chart`, `other`, `unknown` and `none` are plain words.
+  jr2 refuses no name, so an author's name that is the same as a fixed word counts in the series of that word. The
+  Reference page says so. A metric keeps at most 1000 series. Past that, a new series is not kept, and the Orchestrator
+  prints `jr2.orchestrator action=metrics-series-bound metric=<name>` once for that metric: the bound guards against a
+  defect of the rule.
+
+- **A count starts at 0 in each process, and a level is read at the scrape.** A count is kept in memory. Nothing is read
+  from the run store to fill it, so after a restart a total is the total since that start, and `rate()` reads it right.
+  A series starts at its first count, so `increase()` does not see the first count of a new series. These series are 0
+  from the start: each counter with no label, and each label set of a counter whose labels all have fixed words. For
+  each Workflow that is registered now, `jr2_runs_started`, `jr2_runs_ended` (each status) and `jr2_incidents` (each
+  kind) are 0 until they count. These zeros are written at the scrape and not kept: a Workflow that a publish drops
+  loses them, and they do not count toward the bound of 1000 series. A level is read from what the Orchestrator holds
+  when a scrape comes, and a scrape never awaits the store: `jr2_standing_workflows` counts the standing Workflows that
+  the run host holds in memory. The lag of the event loop is the mean of the last full window of 15 s, which the
+  Orchestrator's own timer starts, so two scrapers read the same value.
+
+- **The metrics read jr2's events through one tap.** The tap is made with the Instance. A part of the Orchestrator emits
+  an event of a closed set on it, and the metrics are one listener that maps each event to its metrics. An emit is
+  synchronous and never throws to its caller. A listener that throws prints
+  `jr2.orchestrator action=tap-listener-failed` once. The run id rides the event for the exemplar, and is never a label.
+  Two counts of the process are kept in their own modules and read at the scrape: the re-lists of the watches of the
+  Kubernetes API, and the retries of a dial to a Harness (of the Agent's wire and of the attach; a retry of an exec is
+  not counted). The answers of the HTTP API are counted in one wrapper of the API listener, and an answer that throws
+  counts as `5xx`. A count never changes what jr2 does: it never throws, never awaits and never changes the order of the
+  code around it.
+
+- **A fact of the run's record is counted after the write holds it.** A count of the Usage, a Settlement, a Submission
+  that is not known, an Incident or a refusal is taken after the save holds it on the live path, and after the `amend`
+  wrote on the path of an ended run, never inside the change. So an amend that rolls back counts nothing, and a replay
+  that the record refuses counts nothing. The Usage counters count the parts that the record counted, with the labels of
+  the Settlement's Agent and model, so a part past the bound of 64 rows keeps its labels. A Settlement counts once,
+  where its Usage counts. A Submission that is not known counts as the growth of the record's `unknown`, by `workflow`
+  alone: on some paths the record has no Agent. A refusal counts as the growth of each `boot` of each Sandbox, against
+  the largest count of that boot that the run holds. A run's end counts once, at its save, and also when a restore marks
+  it `lost` or `drifted`.
+
+- **A Turn is counted from its open to its end.** A nudge, a wake, a reroll and a new admission are in the same Turn. A
+  Turn that the Orchestrator's stop parks has not ended: a restore re-attaches it, with its true start. A Turn ends by
+  `pick`, `aborted` (something else ended it) or `fault`.
+
+- **`jr2 up` writes a ServiceMonitor only when the config asks.** `metrics.serviceMonitor` is `true`, or `{ labels }`:
+  the labels by which the cluster's Prometheus selects a ServiceMonitor (a default kube-prometheus-stack selects by
+  `release`).
+  - With it on, the preflight of `up` reads the CRD `servicemonitors.monitoring.coreos.com` before the first apply. With
+    no such CRD, `up` refuses and applies nothing. A read that fails is an error that names the right that `up` needs.
+    `up` writes the ServiceMonitor `jr2-orchestrator` in the Instance's namespace: it selects the Service by
+    `app: jr2-orchestrator` and `jr2.dev/instance`, with the port `metrics`, the path `/metrics` and `scheme: http`. The
+    ServiceMonitors are applied as a List of their own, after the Instance's List and after the publish of the Assembly,
+    so a refusal of their apply leaves the Instance and its Assembly in place.
+  - When this converge manages the operator, `up` also writes the ServiceMonitor `jr2-operator` in `jr2-system`, for the
+    operator's stock metrics endpoint: the port `https`, `scheme: https`, the scraper's own `bearerTokenFile` and
+    `tlsConfig.insecureSkipVerify: true`, with the stock selector. Its labels are `app.kubernetes.io/managed-by: jr2`
+    and the config's `labels`, never `jr2.dev/instance`: one operator serves each Instance of the cluster, so the labels
+    of the last converge are on it. A converge never deletes it; `jr2 down --all` deletes it with the namespace
+    `jr2-system`. The operator answers a scraper whose identity may `get` the URL `/metrics` that is not a resource, and
+    refuses (403) any other: bind the Prometheus ServiceAccount to the ClusterRole `jr2-metrics-reader`, which the
+    operator's manifest has, or give it that right in a role of its own. With `operator.manage: false`, `up` writes no
+    object in `jr2-system`, and one line says that the operator's ServiceMonitor is the cluster admin's.
+  - With it off, `up` reads no CRD. It reads the ServiceMonitor `jr2-orchestrator` of the namespace, and deletes it when
+    it finds one, so that the option removed takes away what it wrote.
+  - `jr2 down` deletes the Instance's namespace, and the ServiceMonitor `jr2-orchestrator` with it.
+
 ## Considered options
 
 - **A client of a log store in the Kit**, to which jr2 sends each Incident. Rejected: a container's own output (stdout
@@ -472,6 +600,29 @@ store can read and which a value cannot break. What an Agent or a model reads do
   already reads each Settlement and keeps its report and its provider error. A second reader would need a second place
   that keeps them, and the Actor's own read after its stop keeps one place.
 
+- **A `/metrics` on port 4000, or behind a scope.** Rejected: port 4000 is the API, and a person routes it to Callers
+  with an ingress or a port-forward, so the metrics would go with each such route. Behind a scope, a Prometheus would
+  need a Caller token that jr2 makes, gives and rotates, and a sum holds nothing that needs one.
+- **A ServiceMonitor whenever the CRD exists.** Rejected: the CRD tells that the Prometheus Operator is installed, not
+  that its Prometheus selects jr2's object, or that the cluster's owner wants jr2 to be scraped. `up` writes an object
+  for a Prometheus only when the config asks, and refuses when it cannot write it.
+- **Totals read from the run store.** A total over the runs that the store keeps would not start at 0 at a restart.
+  Rejected: a scrape would read the store, which can be slow, and a scrape never waits. The store keeps only the runs of
+  `runs.retain`, so such a total goes down when a run ages out, and a counter must never go down. A counter in memory
+  that starts at 0 is what `rate()` expects.
+- **A metrics library** (prom-client, the OpenTelemetry SDK). Rejected: a library keeps a registry of its own, with the
+  names and the help of each metric, so the table would no longer be the one source of the Reference page. It would also
+  be one more dependency of the Kit image, to write a text form of a few rules.
+- **A `/metrics` on each Custodian.** Rejected: the Orchestrator alone serves an Instance's metrics. The facts of a
+  Custodian that a person needs come to the Orchestrator on the report of each Settlement (above), or stay in its log. A
+  scraper of each Custodian would need a policy that admits it to a Custodian, which admits the Orchestrator alone
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and the Harness and the Custodian would change.
+- **Fixed words that an author cannot write** (`_chart`, `_unknown`), **or a refusal of a name that is a fixed word.**
+  Rejected: a refusal breaks an author's Machine for a count, and a word with a mark is in each query that a person
+  writes. A merge happens only when an author chooses the word as a name, and the Reference page says so.
+- **A metric of the series that the bound dropped.** Rejected: nothing would read it, and a dropped series is a defect
+  of the label rule, which one line in the log tells.
+
 ## Consequences
 
 - A person reads what went wrong under a run in `jr2 status`, `GET /runs/:id` and the Console's run page, for as long as
@@ -484,5 +635,11 @@ store can read and which a value cannot break. What an Agent or a model reads do
 - A restore prints a `jr2.incident kind=orchestrator-restart` line for each run that it re-attaches.
 - A person or a log store reads each line of jr2 by its keys, with one parser. A reader of a line matches its keys, not
   its words.
+- Whoever can reach port 9464 of the Orchestrator reads the sums of the Usage and the counts of the Incidents, by the
+  names of the Workflows, Agents and models. A Prometheus scrapes it with no credential of jr2.
+- After a restart of the Orchestrator, each count starts at 0 again, and `increase()` does not see the first count of a
+  new series.
+- With `metrics.serviceMonitor`, `jr2 up` refuses a cluster that has no ServiceMonitor CRD.
+- A count adds no save and no wait to what it counts.
 - The guard stops the Agent's processes for at most the time of its read before it kills them. A stopped process can
   hold a lock that a spared process needs for that time.

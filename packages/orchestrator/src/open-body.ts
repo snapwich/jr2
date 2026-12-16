@@ -49,6 +49,7 @@ import { inputShapeOf, isEffect, oneOfHolds, type Duration, type InputShape } fr
 import { handoffShapeFault } from "./handoff.ts";
 import { fail, FAILURE_GUARD, failureGuard } from "./fail.ts";
 import { agent } from "./harness-client.ts";
+import { markChartAgent } from "./actor.ts";
 import { SENT_BY } from "./party.ts";
 import { composesSandbox, sandboxPartsOf, wrapperBodyOf } from "./parts.ts";
 import { isGateSlot } from "./gate.ts";
@@ -1062,7 +1063,8 @@ export function compileChart(
   const mint = options.mintAgent ?? ((_slot: string, definition: AgentDefinition) => agent(definition));
   const minted = mapValues(admitted.agents, (def) => def);
   const actors: Record<string, UnknownActorLogic> = chartActors(lent.actors);
-  for (const [slot, def] of Object.entries(minted)) actors[slot] = checkedAgent(slot, mint(slot, def));
+  // Each Agent the Chart mints is marked: its metrics count it as `chart` (ADR-0087).
+  for (const [slot, def] of Object.entries(minted)) actors[slot] = checkedAgent(slot, markChartAgent(mint(slot, def)));
   // The kit's Part that fails the run, where the body lends it (ADR-0073): no slot of the wrapper's.
   if (decl.lends.fail === true) actors.fail = fail();
   // The slots an invoke runs an Agent Turn in: the lent Agents and the Chart's own.

@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import ts from "typescript";
 import * as surface from "@jr2/orchestrator";
-import { HTTP_ROUTES } from "@jr2/orchestrator/internal";
+import { HTTP_ROUTES, METRICS, type MetricDef } from "@jr2/orchestrator/internal";
 import { COMMANDS, nameOf } from "../../../packages/cli/src/command-table.ts";
 import { generateReference, referenceContext, REPO } from "../build/build.ts";
 import { commandAnchor } from "../build/reference/cli.ts";
@@ -291,6 +291,29 @@ test("each HTTP_ROUTES row is on the HTTP page, and each type it names is define
     assert.ok(text.includes(`<a id="${m[1]}">`), `#${m[1]} is not on the page`);
   for (const name of ["RunStatus", "GateView", "MachineDoc", "AgentSurfaceView"])
     assert.ok(text.includes(`\n### \`${name}\`\n`), name);
+});
+
+test("each METRICS row is on the Metrics page, with its sample names, its unit and the fixed words of each label", () => {
+  const text = page("reference/metrics");
+  const suffixes = { counter: ["_total"], info: ["_info"], histogram: ["_bucket", "_count", "_sum"], gauge: [""] };
+  for (const def of METRICS as readonly MetricDef[]) {
+    const at = text.indexOf(`\n### \`${def.name}\`\n`);
+    assert.ok(at > 0, `${def.name} has no entry`);
+    const next = text.indexOf("\n### ", at + 1);
+    const entry = text.slice(at, next < 0 ? undefined : next);
+    assert.ok(entry.includes(def.help), `${def.name}: its help`);
+    assert.ok(entry.includes(`- Type: ${def.type}\n`), `${def.name}: its type`);
+    for (const s of suffixes[def.type]) assert.ok(entry.includes(`\`${def.name}${s}\``), `${def.name}${s}`);
+    if (def.unit) assert.ok(entry.includes(`- Unit: ${def.unit}\n`), `${def.name}: its unit`);
+    for (const label of def.labels) {
+      assert.ok(entry.includes(`\`${label}\``), `${def.name}: the label ${label}`);
+      for (const word of def.words?.[label] ?? [])
+        assert.ok(entry.includes(`\`${word}\``), `${def.name}: the word ${word} of ${label}`);
+    }
+  }
+  assert.match(text, /starts at 0 each time that the Orchestrator starts/);
+  assert.match(text, /A series starts at its first count/);
+  assert.match(text, /counts in the same series as the word/);
 });
 
 test("each JR2Config field, nested, is on a config page, and keeps its anchor on the contents page", () => {

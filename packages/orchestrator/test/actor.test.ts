@@ -137,9 +137,14 @@ test("admits the run over a port built from input.endpoint and ledgers the admis
     slot: "root/coder",
     // The Turn's task rides the ledger: a restore drops `prompt` (ADR-0062).
     task: "do the thing",
+    // Its start rides it too: a restore measures the Turn from it (ADR-0087).
+    turnStarted: ledger["inst-42"]?.turnStarted,
   });
+  assert.equal(typeof ledger["inst-42"]?.turnStarted, "string");
   // …and the actor is now following that admission to settlement.
-  assert.deepEqual(mock.settled, [{ ...mock.minted, task: "do the thing" }]);
+  assert.deepEqual(mock.settled, [
+    { ...mock.minted, task: "do the thing", turnStarted: ledger["inst-42"]?.turnStarted },
+  ]);
 });
 
 test("input.attach (set by the host on restore) re-attaches without re-admitting", async () => {
@@ -1082,6 +1087,7 @@ test("no-signal: a completed turn with no menu call is re-prompted on the SAME i
       model: "test/model",
       endpoint: "http://sandbox-7.harness.local:8080",
       slot: "root/coder",
+      turnStarted: ledger["inst-42"]?.turnStarted,
     },
     "the nudge's admission is ledgered like any other",
   );
@@ -1266,6 +1272,7 @@ test("runaway: a FRESH turn is rerolled ONCE — fresh conversation, IDENTICAL p
     slot: "root/coder",
     // The Turn's task rides the ledger: a restore drops `prompt` (ADR-0062).
     task: "do the thing",
+    turnStarted: ledger["inst-42"]?.turnStarted,
   });
   assert.equal(ledger["inst-42-r1"], undefined);
   // …and the reroll's surface is live at the DERIVED address: its conversation's Menu reads

@@ -50,7 +50,7 @@ import { isAgent } from "./agent.ts";
 import { isEffect } from "./effect.ts";
 import type { AnyFramePath, FramePath, WorktreePath, WorktreeReady } from "./worktree.ts";
 import { effectChecks, refuseUnroutedOutcome } from "./effect-checks.ts";
-import { isGateInvoke } from "./gate-brand.ts";
+import { isGateInvoke, markAuthoredGateInput } from "./gate-brand.ts";
 import { isGateSlot, plainGate, settlesOnItsOwn, type PlainGate } from "./gate.ts";
 import { attachLent, isOpenBody, openBodyDeclarationOf, type LentParts } from "./open-body.ts";
 import { refuseInlineParts } from "./parts.ts";
@@ -1221,10 +1221,10 @@ function wrapAgentInput(orig: unknown, derived: string[], agentName: string, men
 
 /** Wrap a gate invoke input: append the derived accepted set. */
 function wrapGateInput(orig: unknown, derived: string[]) {
-  return (args: InputArgs): Record<string, unknown> => {
+  return markAuthoredGateInput((args: InputArgs): Record<string, unknown> => {
     const consumer = resolveInput(orig, args);
     return { ...consumer, accepts: (consumer.accepts as readonly string[] | undefined) ?? derived };
-  };
+  }, orig);
 }
 
 /**

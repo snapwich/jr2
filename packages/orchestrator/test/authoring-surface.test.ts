@@ -87,6 +87,7 @@ const SURFACE_TYPES = [
   "McpRemoteServer",
   "McpServer",
   "McpStdioServer",
+  "MetricsConfig",
   "OpenBodyDeclaration",
   "OpenBodyOutput",
   "PoolNextInput",

@@ -1,0 +1,52 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { hasSample, readScrape, sampleSum, valuesNaming } from "./openmetrics.ts";
+
+const TEXT = [
+  "# TYPE jr2_runs_started counter",
+  "# HELP jr2_runs_started Runs started.",
+  'jr2_runs_started_total{workflow="guarded"} 1',
+  'jr2_runs_started_total{workflow="ping"} 0',
+  "# TYPE jr2_kube_relists counter",
+  "jr2_kube_relists_total 0",
+  "# TYPE jr2_gate_open_seconds histogram",
+  'jr2_gate_open_seconds_bucket{workflow="intake",gate="finish",le="+Inf"} 1',
+  'jr2_usage_cost_usd_total{workflow="a\\"b",agent="c\\\\d",model="e\\nf"} 4.5e-04',
+  "# EOF",
+  "",
+].join("\n");
+
+test("reads each sample with its labels and value, and the end mark", () => {
+  const scrape = readScrape(TEXT);
+  assert.equal(scrape.eof, true);
+  assert.equal(scrape.samples.length, 5);
+  assert.deepEqual(scrape.samples[0], { name: "jr2_runs_started_total", labels: { workflow: "guarded" }, value: 1 });
+  assert.deepEqual(scrape.samples[2], { name: "jr2_kube_relists_total", labels: {}, value: 0 });
+  assert.deepEqual(scrape.samples[3]!.labels, { workflow: "intake", gate: "finish", le: "+Inf" });
+  assert.deepEqual(scrape.samples[4]!.labels, { workflow: 'a"b', agent: "c\\d", model: "e\nf" });
+  assert.equal(scrape.samples[4]!.value, 0.00045);
+});
+
+test("a text with no end mark is read as such", () => {
+  assert.equal(readScrape("jr2_kube_relists_total 0\n").eof, false);
+  assert.equal(readScrape("# EOF").eof, false, "the end mark ends with a newline");
+});
+
+test("a line that is not a sample throws", () => {
+  assert.throws(() => readScrape('jr2_x{workflow="a" 1\n# EOF\n'), /not a sample line/);
+});
+
+test("sums and finds samples by name and labels", () => {
+  const scrape = readScrape(TEXT);
+  assert.equal(sampleSum(scrape, "jr2_runs_started_total"), 1);
+  assert.equal(sampleSum(scrape, "jr2_runs_started_total", { workflow: "ping" }), 0);
+  assert.equal(sampleSum(scrape, "jr2_absent_total"), 0);
+  assert.equal(hasSample(scrape, "jr2_runs_started_total", { workflow: "ping" }), true);
+  assert.equal(hasSample(scrape, "jr2_runs_started_total", { workflow: "other" }), false);
+});
+
+test("names each label value that holds an id", () => {
+  const scrape = readScrape('jr2_x_total{workflow="w",agent="r-123/root/coder"} 1\n# EOF\n');
+  assert.deepEqual(valuesNaming(scrape, ["r-123"]), ['jr2_x_total{agent="r-123/root/coder"}']);
+  assert.deepEqual(valuesNaming(scrape, ["r-999", ""]), []);
+});

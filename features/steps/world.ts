@@ -139,6 +139,8 @@ export type Announcement = {
    * (ADR-0069). */
   waiting?: string[];
   collected?: string[];
+  /** The URL of the metrics port's `/metrics` (ADR-0087): a port of its own, not the API's. */
+  metrics?: string;
 };
 
 /** What the door answered one `world.publish()` (ADR-0069): the status, the hash the fixture
@@ -331,6 +333,12 @@ export class E2EWorld {
   readonly closers: Array<() => Promise<void>> = [];
   /** @kind: the run's feed as the Orchestrator sent it, from `recordFeed` on (SSE frames, raw). */
   feed = "";
+
+  /** @kind: add a variable to the env of each later `jr2` command of this scenario, such as a switch
+   * that the kind instance's config reads (`JR2_E2E_SERVICE_MONITOR`). */
+  setCliEnv(name: string, value: string): void {
+    this.extraEnv[name] = value;
+  }
 
   /** Allocate a fresh, isolated instance folder. Called from the `Before` hook. */
   async setup(): Promise<void> {
@@ -947,6 +955,8 @@ export class E2EWorld {
         ...this.sealedEnv(),
         PORT: "0",
         HOST: "127.0.0.1",
+        // The metrics port (ADR-0087) on an ephemeral port too: the announce line gives its URL.
+        JR2_METRICS_PORT: "0",
         JR2_INSTANCE_TOKEN: this.token,
         JR2_PUBLISH_TOKEN: this.publishToken,
         // The named Callers' digests (ADR-0078), as `jr2 up` mounts them.

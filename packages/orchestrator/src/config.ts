@@ -837,6 +837,129 @@ export const RUNS_RETAIN_MIN_MS = 3_600_000;
 /** The size of a new state volume claim when the config sets no `runs.volume` (ADR-0065). */
 export const STATE_VOLUME_DEFAULT = "5Gi";
 
+/**
+ * The Orchestrator's metrics (ADR-0087). The Orchestrator always serves its metrics at
+ * `GET /metrics` on port 9464, plain HTTP with no token, in OpenMetrics text. The Service port and
+ * the container port are named `metrics`, and the Orchestrator's NetworkPolicy admits the port from
+ * each source. This key only tells `jr2 up` to write the objects that a Prometheus Operator reads.
+ * When the config loads, a bad field is refused: `<file> at metrics.<field>: <problem>`.
+ *
+ * @example
+ * ```ts
+ * import { defineConfig } from "@jr2/orchestrator";
+ *
+ * export default defineConfig({ metrics: { serviceMonitor: { labels: { release: "prometheus" } } } });
+ * ```
+ */
+export type MetricsConfig = {
+  /** `true`, or the labels by which the cluster's Prometheus selects a ServiceMonitor, such as
+   * `{ labels: { release: "prometheus" } }` for kube-prometheus-stack. A label key or value must be
+   * one that Kubernetes accepts, and a key of jr2's own (`app.kubernetes.io/managed-by`, or a key
+   * with the prefix `jr2.dev/`) is refused.
+   *
+   * Set, `jr2 up` first reads the CRD `servicemonitors.monitoring.coreos.com`. When the cluster has
+   * no such CRD, `jr2 up` refuses and applies nothing. Then, after the Instance's objects and its Assembly, it writes
+   * two ServiceMonitors with these labels. The first is `jr2-orchestrator` in the Instance's
+   * namespace: it selects the Orchestrator's Service and scrapes its port `metrics` over `http`. The
+   * second is `jr2-operator` in `jr2-system`: it scrapes the operator's port `https` with the
+   * scraper's own ServiceAccount token. The operator answers that token only when its identity may
+   * `get` the URL `/metrics` that is not a resource: bind the Prometheus ServiceAccount to the
+   * ClusterRole `jr2-metrics-reader`, which the operator's manifest has, or the operator's target is
+   * down (403). `jr2 up` writes the second only when it manages the operator
+   * (`operator.manage` is not `false`). The operator is one for each cluster, so the labels of the
+   * last converge of any Instance win on it. A converge never deletes it: `jr2 down --all` removes
+   * it with `jr2-system`. With `operator.manage: false`, the operator's ServiceMonitor is the
+   * cluster admin's.
+   *
+   * The person who runs `jr2 up` needs `list` on `customresourcedefinitions` (cluster-scoped), and
+   * `get`, `create` and `patch` on `servicemonitors.monitoring.coreos.com` in the Instance's
+   * namespace, and also in `jr2-system` when `jr2 up` manages the operator.
+   *
+   * Unset or `false`, `jr2 up` reads no CRD. It deletes the ServiceMonitor `jr2-orchestrator` of the
+   * Instance's namespace when it finds one, which needs `get` and `delete` on
+   * `servicemonitors.monitoring.coreos.com` there. `jr2 down` removes it with the namespace.
+   * Default: `false`. */
+  serviceMonitor?: boolean | { labels: Readonly<Record<string, string>> };
+};
+
+const METRICS_HINT = 'metrics is { serviceMonitor?: true | { labels: { release: "prometheus" } } } (ADR-0087)';
+// The forms that Kubernetes accepts for a label (its `IsQualifiedName` and `IsValidLabelValue`).
+const LABEL_NAME = /^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/;
+const LABEL_PREFIX = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
+
+/** Why Kubernetes refuses `key` as a label key, or undefined when it accepts it. */
+function labelKeyProblem(key: string): string | undefined {
+  const slash = key.lastIndexOf("/");
+  const prefix = slash < 0 ? undefined : key.slice(0, slash);
+  const name = slash < 0 ? key : key.slice(slash + 1);
+  if (prefix !== undefined && (prefix.length > 253 || !LABEL_PREFIX.test(prefix))) {
+    return "its prefix is not a DNS subdomain of at most 253 characters";
+  }
+  if (name.length > 63 || !LABEL_NAME.test(name)) {
+    return "its name is not 1 to 63 characters of [A-Za-z0-9-_.] that start and end with a letter or a digit";
+  }
+  return undefined;
+}
+
+/** A key that jr2 writes on its ServiceMonitors (ADR-0087): `app.kubernetes.io/managed-by`, or a key
+ * with the prefix `jr2.dev/`. */
+const isJr2LabelKey = (key: string): boolean => key.startsWith("jr2.dev/") || key === "app.kubernetes.io/managed-by";
+
+/** `metrics`' SHAPE (ADR-0087): `serviceMonitor` a boolean, or `{ labels }` with label keys and
+ * values that Kubernetes accepts. */
+export function checkMetrics(metrics: unknown, where: string): void {
+  if (typeof metrics !== "object" || metrics === null || Array.isArray(metrics)) {
+    throw new Error(`${where} at metrics: expected an object — ${METRICS_HINT}`);
+  }
+  for (const key of Object.keys(metrics)) {
+    if (key !== "serviceMonitor") throw new Error(`${where} at metrics.${key}: not a field — ${METRICS_HINT}`);
+  }
+  const { serviceMonitor } = metrics as { serviceMonitor?: unknown };
+  if (serviceMonitor === undefined || typeof serviceMonitor === "boolean") return;
+  if (typeof serviceMonitor !== "object" || serviceMonitor === null || Array.isArray(serviceMonitor)) {
+    throw new Error(`${where} at metrics.serviceMonitor: expected true, false or { labels } — ${METRICS_HINT}`);
+  }
+  for (const key of Object.keys(serviceMonitor)) {
+    if (key !== "labels") {
+      throw new Error(`${where} at metrics.serviceMonitor.${key}: not a field — ${METRICS_HINT}`);
+    }
+  }
+  const { labels } = serviceMonitor as { labels?: unknown };
+  if (typeof labels !== "object" || labels === null || Array.isArray(labels)) {
+    throw new Error(
+      `${where} at metrics.serviceMonitor.labels: expected an object of label keys and values — ${METRICS_HINT}`,
+    );
+  }
+  for (const [key, value] of Object.entries(labels)) {
+    const problem = labelKeyProblem(key);
+    if (problem !== undefined) {
+      throw new Error(
+        `${where} at metrics.serviceMonitor.labels: ${JSON.stringify(key)} is not a label key: ${problem}`,
+      );
+    }
+    if (isJr2LabelKey(key)) {
+      throw new Error(
+        `${where} at metrics.serviceMonitor.labels: ${JSON.stringify(key)} is a key that jr2 writes on its ` +
+          "ServiceMonitors; use another key",
+      );
+    }
+    if (typeof value !== "string" || value.length > 63 || (value !== "" && !LABEL_NAME.test(value))) {
+      throw new Error(
+        `${where} at metrics.serviceMonitor.labels.${key}: ${JSON.stringify(value)} is not a label value — at most 63 ` +
+          "characters of [A-Za-z0-9-_.] that start and end with a letter or a digit, or empty",
+      );
+    }
+  }
+}
+
+/** The labels of the ServiceMonitors that `jr2 up` writes (ADR-0087), or undefined when the config
+ * asks for none. */
+export function serviceMonitorLabels(metrics: MetricsConfig | undefined): Readonly<Record<string, string>> | undefined {
+  const sm = metrics?.serviceMonitor;
+  if (sm === undefined || sm === false) return undefined;
+  return sm === true ? {} : sm.labels;
+}
+
 /** How long an ended run is kept, in milliseconds: `runs.retain`, or the default. The config load
  * refuses a bad value, so here a bad one reads as the default. */
 export function retainMs(runs: RunsConfig | undefined): number {
@@ -927,6 +1050,10 @@ export type JR2Config = {
   // The history (ADR-0065): how long an ended run is kept, and the volume that keeps it.
   /** How long ended runs are kept, and the volume size. Default: `{ retain: "30d", volume: "5Gi" }`. */
   runs?: RunsConfig;
+  // The metrics port is always on (ADR-0087); this key only asks `jr2 up` for the ServiceMonitors.
+  /** The ServiceMonitors that `jr2 up` writes for a Prometheus Operator. Default: none. The
+   * Orchestrator serves its metrics on port 9464 with or without them. See {@link MetricsConfig}. */
+  metrics?: MetricsConfig;
   // Deployment-varying — resolve from env (ADR-0019).
   /** The image registry prefix to which `jr2 up` pushes the images that it builds, such as
    * `registry.example.com/team`. It changes between deployments, so read it from `process.env`
@@ -1052,6 +1179,7 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.mcp !== undefined) checkMcp(mod.default.mcp, mod.default.secrets ?? [], file);
   if (mod.default.runs !== undefined) checkRuns(mod.default.runs, file);
   if (mod.default.egress !== undefined) checkEgress(mod.default.egress, file);
+  if (mod.default.metrics !== undefined) checkMetrics(mod.default.metrics, file);
   return mod.default;
 }
 
