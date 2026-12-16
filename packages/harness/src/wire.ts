@@ -184,10 +184,21 @@ export const SUBMISSION_RUNAWAY = "runaway";
 export const SUBMISSION_HARNESS_RESTARTED = "harness_restarted";
 export const SUBMISSION_RESTARTED_MESSAGE = "Harness restarted before this Submission settled (ADR-0031)";
 
-/** The Usage of a Submission, summed over its assistant messages: the tokens as the provider
- * reported them, and the cost in US dollars that pi-ai computes from its catalog rates
- * (`usage.cost.total`). A model with no rates, as a `harness.provider` model is, costs 0. */
-export type SubmissionUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+/** Usage as numbers: the tokens as the provider reported them (`input`, `output`, and the tokens
+ * read from and written to its cache), and `cost`, the cost in US dollars that the Harness computes
+ * from the model's rates: for jr2's engine, pi-ai's `usage.cost.total`, from its catalog or from
+ * the `rates` of a `harness.provider` model; for a guest harness, `priceGuestUsage`. A model with
+ * no rates costs 0. */
+export type ModelUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+
+/** The Usage of a Submission, summed over its model calls (for jr2's engine, also the summary call
+ * of a Compaction). `byModel`: the same Usage, split by model. Each key is the model specifier
+ * (`<provider>/<model id>`) of a model that the Turn was admitted with, or the fixed word `other`
+ * for each other model; at most 8 keys. A model specifier always has a `/`, so `other` is never a
+ * real model. When `byModel` is present, the Orchestrator reads only `byModel`, and the fields
+ * above are its sum; when it is absent, the Orchestrator counts the fields under the model of the
+ * Turn's admission. */
+export type SubmissionUsage = ModelUsage & { byModel?: Record<string, ModelUsage> };
 
 /** The figures of a Workspace that its Harness reports (ADR-0087): with each Settlement, and at
  * `GET /report`. `at`: when the Harness made the report. `memory`: the highest memory use of the
@@ -203,11 +214,17 @@ export type WorkspaceReport = {
 };
 
 /** One settled Submission, in the shape `?view=history`'s `settlements` reports — the asserted
- * contract (the mechanics/@kind tiers assert exact counts and outcomes). `usage` is additive: a
- * Submission carries it once a model answer reported its Usage. One whose model never answered
- * carries none, and so does one lost with a restarted Harness, whose Usage was lost with it
- * (ADR-0027). `report`: the Workspace's figures as the Harness of a Sandbox held them when it
- * settled the Submission (ADR-0087); the Instance Harness holds no Workspace and sends none. */
+ * contract (the mechanics/@kind tiers assert exact counts and outcomes). `usage`: present means
+ * known, absent means not known. The Harness sends it, with zeros when no model answered (also for
+ * a Submission that never ran), on each Settlement whose Usage it holds whole. It leaves `usage`
+ * out only when the Usage is lost: a Submission that a restarted Harness rebuilt (ADR-0027), a
+ * Submission of jr2's engine whose run did not end within `ENGINE_SETTLE_HOLD_MS` of its sweep, and
+ * a guest harness's Turn whose Usage did not come in time or whose withdraw failed. A `usage` that
+ * is present holds what the providers reported: an answer that a sweep, a cut or a provider error
+ * ended adds only what came before the end, and an attempt that the engine retried adds nothing
+ * (ADR-0087). `report`: the
+ * Workspace's figures as the Harness of a Sandbox held them when it settled the Submission
+ * (ADR-0087); the Instance Harness holds no Workspace and sends none. */
 export type Settlement = {
   submissionId: string;
   outcome: SettlementOutcome;

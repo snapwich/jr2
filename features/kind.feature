@@ -41,6 +41,12 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's status shows "done"
       And the run's body settled as "finished"
       And the run's Sandbox is destroyed
+      # The Usage of the Turn's one answer, priced by the model's `rates`, is on the record after
+      # the Sandbox is deleted: the delete waits for the read of the swept Submission (ADR-0087).
+      And the run's Usage is already complete, with the rows:
+        | agent | model        | in  | out | cost    | submissions |
+        | coder | fake/model-x | 100 | 10  | 0.00045 | 1           |
+      And `jr2 runs` gives the run a cost of 0.00045
 
   Rule: a per-run Repo passes the credentials fence or is refused
     ADR-0051. A bound slot is code the instance typechecked and deployed; a PER-RUN slot is a

@@ -904,6 +904,40 @@ test("a Sandbox Harness restart the watch sees while a pick is outstanding: no f
   assert.equal(rig.host.status(rig.runId)?.status, "active");
 });
 
+test("the Submission that a Harness restart cut, which the watch saw, counts as not known before the re-admission; the re-admitted one counts on its own (ADR-0087)", async () => {
+  const listeners = new Set<(seen: HarnessRestarts) => void>();
+  let seen: HarnessRestarts = { restartCount: 0 };
+  const port = {
+    harnessRestarts: (_name: string, listener: (seen: HarnessRestarts) => void) => {
+      listeners.add(listener);
+      queueMicrotask(() => listeners.has(listener) && listener(seen));
+      return () => listeners.delete(listener);
+    },
+    memoryFault: async () => undefined,
+  } as unknown as SandboxPort;
+  const rig = await started(undefined, port);
+  await new Promise((r) => setTimeout(r, 5));
+  rig.host.sendToAgent(rig.iid, { type: "run_tests" });
+  seen = { restartCount: 1, lastTerminated: { reason: "Error", exitCode: 137, finishedAt: "2026-10-06T10:00:00Z" } };
+  for (const l of listeners) l(seen);
+  await waitFor(() => rig.host.status(rig.runId)?.usage?.unknown === 1);
+  assert.equal(rig.coder.admits.length, 1, "counted before the re-admission");
+  rig.tests.settle("green");
+  await waitFor(() => rig.coder.admits.length === 2);
+  rig.coder.complete({
+    submissionId: "sub-2",
+    outcome: "completed",
+    usage: { input: 4, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0 },
+  });
+  await waitFor(() => rig.host.status(rig.runId)?.usage?.input === 4);
+  const usage = rig.host.status(rig.runId)!.usage!;
+  assert.equal(usage.unknown, 1);
+  assert.deepEqual(
+    usage.by.map((r) => [r.agent, r.submissions]),
+    [["coder", 1]],
+  );
+});
+
 test("a timer with no target holds nothing: the pick is answered at once, and the timer's assign opens the guarded picks later", async () => {
   const revise = ev("revise");
   const submit = ev("submit");

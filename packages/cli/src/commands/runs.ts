@@ -9,6 +9,8 @@
 // capacity — why it waits is `jr2 status <runId>`'s `waiting`. A run with none has no `placing` key.
 // A dispatched run (ADR-0071) carries `dispatchedBy`, as the Orchestrator sends it: the run that
 // started it, the caller's slot and the chain's depth, so the chain reads off the listing.
+// A run carries its `cost` (ADR-0087) when it has counted a Submission, also when the cost is 0,
+// and `costComplete: false` while its Usage is not complete: the cost is then a lower bound.
 //
 // The Workflows that a run can start are `jr2 workflows`, not this verb.
 

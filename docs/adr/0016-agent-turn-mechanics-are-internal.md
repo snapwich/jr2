@@ -50,6 +50,14 @@ restored the Turn onto the earlier Turn's Submission. The Turn then followed a s
 prompt was never sent. A plain `setup()` Machine that passes finalized input mints no Turn ID, and the key alone
 decides.
 
+The actor also stamps on each admission that it ledgers the Agent's name (`agent`) and the Turn's resolved model
+(`model`), so that the run's record can count the Submission's Usage under that Agent and model after the actor stopped
+or after a restore ([ADR-0087](0087-jr2-tells-what-it-does.md)). When the Usage of the admission's Submission is
+counted, the run host sets `usageCounted` to that Submission's `submissionId`, in the same save as the count. The mark
+counts only while the entry's `submissionId` is the counted one, because a continued Turn replaces the entry. When a
+re-attach to a marked admission reads the Settlement again, it adds nothing, so a replay of the stream counts each
+Submission once. An entry from before the mark has no `model`, and its Usage counts under the model `other`.
+
 ## Retries and nudges are absorbed; the workflow sees one terminal `agent.fault` (deletes the retry bookkeeping)
 
 Two fault classes, deliberately not one knob ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)

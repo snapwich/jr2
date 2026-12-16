@@ -102,10 +102,15 @@ it, or `not-delivered` when its Machine instance ended first.
 jr2 status 7058
 ```
 
+<!-- output: not run -->
+
 ```text
 → context <context> / namespace <namespace>
 {"runId":"7058fde8-4c32-4513-82f0-e6c095d8707b","workflow":"notes",…,"steering":[{"id":"c46a31f0-db82-4d80-b7f1-8908c2d9b121","agent":"root/writer","author":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"text":"Put the breaking change first.","at":"2026-11-06T20:56:33.005Z","outcome":"heard"},{"id":"f788b1f6-2b93-44be-a54e-e91f83685493","agent":"root/writer","author":{"kind":"machine","from":{"party":"agent","id":"reviewer"}},"text":"The release notes are well-structured, but I suggest a change for clarity in the **Notifications** section:\n\n\"Real-time notifications are now **persisted** across device logins.\"\n\n\"Persisted\" is technical jargon referring to data storage. If the intended meaning is that notifications appear on different devices, \"**synchronized**\" (or \"synced\") is the standard and clearer term for users.\n\nSuggested edit: \"Real-time notifications are now **synchronized** across devices.\"","at":"2026-11-06T20:57:35.442Z","outcome":"heard"}],…}
 started by: token/instance on behalf of kubernetes-admin
+usage: 18342 in, 2210 out, 0 cache read, 0 cache write, $0.0000
+usage: writer on local/qwen3.6-35b-a3b: 10514 in, 1460 out, 0 cache read, 0 cache write, $0.0000, 3 Submissions
+usage: reviewer on local/qwen3.6-35b-a3b: 7828 in, 750 out, 0 cache read, 0 cache write, $0.0000, 2 Submissions
 ```
 
 The model reads the message after the notices of the Turn and before its Allowed picks. The Harness tells the model that

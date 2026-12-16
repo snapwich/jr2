@@ -26,6 +26,8 @@ const SUMMARY_FIELDS = new Set([
   "placing",
   "dispatchedBy",
   "swept",
+  "cost",
+  "costComplete",
 ]);
 
 /** The page that the last HTTP read of `GET /runs` answered, by scenario. */

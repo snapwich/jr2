@@ -279,13 +279,32 @@ export const KIT_VERSION = (
 // Token limits for one model — the Harness's provider-registration options, keyed per model
 // because limits are properties of the MODEL, not the endpoint (agents pick models per definition,
 // ADR-0018).
-/** The token limits of one model of a custom provider. */
+/** The token limits and the rates of one model of a custom provider. */
 export type HarnessProviderModel = {
   /** The model's context window, in tokens (vLLM: `max_model_len`). Default: the provider's
    * `contextWindow`. */
   contextWindow?: number;
   /** The most output tokens in one completion. Default: the provider's `maxTokens`. */
   maxTokens?: number;
+  /** What the model costs, for the cost in the Usage of each run. Default: none, and the model
+   * costs 0. */
+  rates?: ModelRates;
+};
+
+/** The rates of one model of `harness.provider.models`, in US dollars for each million tokens. The
+ * Harness computes the cost of each model call of jr2's engine from them; the Orchestrator only
+ * adds the costs. They apply only to a model of `harness.provider`: a model of the catalog costs
+ * what the engine's catalog says. Each rate is a finite number of 0 or more, else the config is
+ * refused: `harness.provider.models.<id>.rates.<field>: expected a finite number of 0 or more`. */
+export type ModelRates = {
+  /** The rate of the input tokens. */
+  input: number;
+  /** The rate of the output tokens. */
+  output: number;
+  /** The rate of the input tokens that the provider read from its cache. Default: 0. */
+  cacheRead?: number;
+  /** The rate of the input tokens that the provider wrote to its cache. Default: 0. */
+  cacheWrite?: number;
 };
 
 /** The wire protocols the Harness speaks for a custom provider (`harness.provider.api`, ADR-0018) —
@@ -337,8 +356,8 @@ export type HarnessProvider = {
   maxTokens?: number;
   // Committable model properties, not deployment-varying: whichever model an Agent definition names
   // resolves its own entry.
-  /** Token limits for each model, keyed by the model id after the provider prefix: the key for
-   * `vllm/Qwen/Qwen3-32B` is `"Qwen/Qwen3-32B"`. A limit set here wins over the provider's. */
+  /** Token limits and rates for each model, keyed by the model id after the provider prefix: the key
+   * for `vllm/Qwen/Qwen3-32B` is `"Qwen/Qwen3-32B"`. A limit set here wins over the provider's. */
   models?: Record<string, HarnessProviderModel>;
 };
 
@@ -1384,12 +1403,20 @@ function checkSecrets(secrets: unknown, where: string): void {
   }
 }
 
-/** `harness.catalog`'s SHAPE (ADR-0059) — by provider id and field, the `checkGit` style. */
+/** `harness.catalog`'s SHAPE (ADR-0059) — by provider id and field, the `checkGit` style — and the
+ * `rates` of each model of `harness.provider.models` (`checkRates`). */
 function checkHarness(harness: unknown, where: string): void {
   if (typeof harness !== "object" || harness === null || Array.isArray(harness)) {
     throw new Error(`${where} at harness: expected an object`);
   }
-  const { catalog } = harness as { catalog?: unknown };
+  const { catalog, provider } = harness as { catalog?: unknown; provider?: unknown };
+  const models = isObject(provider) ? provider.models : undefined;
+  if (isObject(models)) {
+    for (const [id, model] of Object.entries(models)) {
+      if (isObject(model) && model.rates !== undefined)
+        checkRates(model.rates, `${where} at harness.provider.models.${id}.rates`);
+    }
+  }
   if (catalog !== undefined) {
     if (typeof catalog !== "object" || catalog === null || Array.isArray(catalog)) {
       throw new Error(`${where} at harness.catalog: expected an object keyed by catalog provider id — ${CATALOG_HINT}`);
@@ -1407,6 +1434,28 @@ function checkHarness(harness: unknown, where: string): void {
 const SECRET_HINT =
   "an entry is { name, value? | valueFrom?: { secretKeyRef: { name, key } }, hosts?, headers?, paths?, scheme? } (ADR-0059, ADR-0068)";
 const CATALOG_HINT = "an entry is <provider id>: { baseUrl } (ADR-0059)";
+
+const RATE_FIELDS = ["input", "output", "cacheRead", "cacheWrite"] as const;
+const RATES_HINT = "rates is { input, output, cacheRead?, cacheWrite? }, in US dollars for each million tokens";
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** One model's `rates` (`ModelRates`): an object of the four fields only, with `input` and
+ * `output`, and each rate a finite number of 0 or more. `at` is the path of `rates`. */
+function checkRates(rates: unknown, at: string): void {
+  if (!isObject(rates)) throw new Error(`${at}: expected an object — ${RATES_HINT}`);
+  for (const key of Object.keys(rates)) {
+    if (!(RATE_FIELDS as readonly string[]).includes(key)) throw new Error(`${at}.${key}: not a rate — ${RATES_HINT}`);
+  }
+  for (const field of RATE_FIELDS) {
+    const rate = rates[field];
+    if (rate === undefined && (field === "cacheRead" || field === "cacheWrite")) continue;
+    if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0) {
+      throw new Error(`${at}.${field}: expected a finite number of 0 or more — ${RATES_HINT}`);
+    }
+  }
+}
 
 /** `sandbox.resources`' SHAPE (ADR-0060), checked at load by field — `requests`, or any key beside
  * the two limits, is refused naming itself (`sandbox.resources.requests`). */

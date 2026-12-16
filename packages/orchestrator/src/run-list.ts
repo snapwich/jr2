@@ -30,6 +30,14 @@ export type RunSummary = {
   dispatchedBy?: DispatchedBy;
   /** The space guard deleted the run's kept conversations (ADR-0065); the row stays. */
   swept?: "conversation swept: no space";
+  /** The cost of the run's Usage (ADR-0087), in US dollars: the sum of the costs that the Harnesses
+   * reported for its counted Submissions. Present when the run has a counted Submission, also when
+   * the sum is 0. A sum of floats: compare it with a tolerance. */
+  cost?: number;
+  /** False when the run's Usage is not complete (ADR-0087): a read of a Settlement is open, or a
+   * Submission's Usage is not known, so `cost` is a lower bound or absent. Absent when the Usage is
+   * complete. */
+  costComplete?: false;
 };
 
 /** A page of the listing: the runs, and the cursor of the next page when there is one. */

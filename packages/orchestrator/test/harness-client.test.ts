@@ -1285,6 +1285,51 @@ test("a report, a provider or a boot out of the wire's shape is left out, the Se
   });
 });
 
+test("a Settlement's usage is kept when it is in its shape, and a bad one is left out as a whole and said (ADR-0087)", async () => {
+  const lines: string[] = [];
+  const read = (chunk: unknown) =>
+    createHarnessClient({
+      baseUrl: "http://usage.test",
+      fetch: scriptedFetch([() => streamResponse([chunk], "1")]).fetch,
+      log: (line) => lines.push(line),
+    }).wait(admission);
+  const usage = { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0.00045 };
+  const byModel = { "openai/model-x": usage };
+  // A known Usage, with its split by model, rides on the Settlement; a field the wire does not name
+  // is left out.
+  assert.deepEqual(await read({ ...settledChunk("sub-1", "completed"), usage: { ...usage, byModel, later: 1 } }), {
+    submissionId: "sub-1",
+    outcome: "completed",
+    usage: { ...usage, byModel },
+  });
+  // Zeros are a known Usage, not an absent one.
+  const zeros = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  assert.deepEqual((await read({ ...settledChunk("sub-1", "completed"), usage: zeros })).usage, zeros);
+  assert.equal(lines.length, 0);
+  // A number that is not finite, or below 0, refuses the whole usage: the Submission's Usage is not
+  // known, and the Settlement is kept.
+  assert.deepEqual(await read({ ...settledChunk("sub-1", "completed"), usage: { ...usage, cost: -1 } }), {
+    submissionId: "sub-1",
+    outcome: "completed",
+  });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /^jr2\.orchestrator action=bad-settlement url=http:\/\/usage.test fields=usage\.cost msg=/);
+  await read({ ...settledChunk("sub-1", "completed"), usage });
+  const many = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`openai/m${i}`, usage]));
+  assert.deepEqual(await read({ ...settledChunk("sub-1", "completed"), usage: { ...usage, byModel: many } }), {
+    submissionId: "sub-1",
+    outcome: "completed",
+  });
+  assert.equal(lines.length, 2);
+  assert.match(lines[1]!, /fields=usage\.byModel msg=/);
+  await read({ ...settledChunk("sub-1", "completed"), usage });
+  assert.deepEqual(await read({ ...settledChunk("sub-1", "completed"), usage: { ...usage, input: Infinity } }), {
+    submissionId: "sub-1",
+    outcome: "completed",
+  });
+  assert.match(lines[2]!, /fields=usage\.input msg=/);
+});
+
 test("workspaceReportOf: a report is used whole or not at all; a field the wire does not name is left out (ADR-0087)", () => {
   const { at } = goodReport;
   assert.deepEqual(workspaceReportOf(goodReport), goodReport);

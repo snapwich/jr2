@@ -139,6 +139,13 @@ test("a Submission in flight at the restart settles failed on the rebuilt stream
     (await history(after.app, path)).settlements.map((s) => s.outcome),
     ["completed", "failed", "failed"],
   );
+  // The Usage of a rebuilt Submission was lost with the process: its Settlement carries no `usage`,
+  // so the Orchestrator counts it as not known. The one that settled before keeps its zeros.
+  assert.deepEqual(
+    (await history(after.app, path)).settlements.map((s) => "usage" in s),
+    [true, false, false],
+  );
+  assert.ok(settled.every((e) => !("usage" in e)));
 
   // The next Submission continues the conversation, with a Submission id of its own.
   const next = await admitted(after.app, path, "four");

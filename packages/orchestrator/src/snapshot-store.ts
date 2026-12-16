@@ -6,10 +6,12 @@
 // Machine's next side effect runs. `markLost` records a run whose live state could not be
 // re-hydrated (e.g. its flue handle is gone), keeping any snapshot the row had; a non-live row
 // lives for `runs.retain`, then `sweep` deletes it. `ended` lists the non-live rows for
-// `GET /runs` off columns that `save` copies out of the blob, so a listing parses no snapshot.
+// `GET /runs` off columns that `save` copies out of the blob (and `amend`, the summary), so a
+// listing parses no snapshot.
 
 import { DatabaseSync } from "node:sqlite";
 import type { StoredSnapshot } from "./durability.ts";
+import { readUsage, usageCost } from "./usage.ts";
 
 export interface SnapshotStore {
   init(): Promise<void>;
@@ -74,11 +76,18 @@ export interface SnapshotStore {
   /**
    * Change the blob of a run that this process no longer hosts (ADR-0065, ADR-0087): `fn` takes the
    * saved blob and gives the new one, or undefined to write nothing. The read and the write are one
-   * step, so no save comes between them. For the figures and the Incidents of a run that come after
-   * its last save. The row's status, reason and times do not change. Answers whether it wrote: false
-   * for a run with no row or no blob.
+   * step, so no save comes between them. For the figures, the Incidents and the Usage of a run that
+   * come after its last save. The `summary` column is written again from the new blob, so the
+   * listing shows its cost. The row's status, reason and times, and `listed_at`, do not change.
+   * Answers whether it wrote: false for a run with no row or no blob.
    */
   amend(runId: string, fn: (snapshot: unknown) => unknown): Promise<boolean>;
+  /**
+   * The runs that are not live and whose summary says that their Usage is not complete
+   * (`costComplete: false`, ADR-0087): the rows that can hold a read of a Settlement that a process
+   * left open. Read off the `summary` column, never by parsing a snapshot.
+   */
+  incompleteUsage(): Promise<string[]>;
   /**
    * Record a run this Orchestrator can no longer read (ADR-0030, ADR-0069) — refused, not resumed:
    * the Assembly its snapshot names is not on the volume, was published for another Kit version or
@@ -88,9 +97,11 @@ export interface SnapshotStore {
    * unreadable by this Orchestrator, and it is the one a human most needs to inspect. Nulling it
    * would also hide the run entirely: `read()` returns undefined for a null blob, so
    * `jr2 status <id>` would answer `no run` — a refusal indistinguishable from a run that never
-   * existed. It keeps the row's idempotency key too (ADR-0071).
+   * existed. It keeps the row's idempotency key too (ADR-0071). With `snapshot`, the row gets that
+   * blob in the same write: a restore that marks a run drifted counts the Usage that no read will
+   * count with it (ADR-0087).
    */
-  markDrifted(runId: string, reason: string): Promise<void>;
+  markDrifted(runId: string, reason: string, snapshot?: unknown): Promise<void>;
   /**
    * Claim a Hook's delivery for the fan-in (ADR-0011): when the hook log holds no delivery of this
    * Hook with this id OR this digest, it writes a `pending` line and answers the line's id, which
@@ -222,15 +233,22 @@ export type EndedRow = {
   startedBy?: unknown;
   assembly?: string;
   dispatchedBy?: unknown;
+  /** The cost of the run's Usage (ADR-0087), when it has a counted Submission. */
+  cost?: number;
+  /** False when the run's Usage is not complete (ADR-0087). */
+  costComplete?: false;
 };
 
-/** The part of a blob that a listing shows (ADR-0009), copied into the `summary` column by `save`. */
+/** The part of a blob that a listing shows (ADR-0009), copied into the `summary` column by `save`
+ * and by `amend`. */
 type RowSummary = {
   startedBy?: unknown;
   assembly?: string;
   dispatchedBy?: unknown;
   failure?: string;
   fault?: string;
+  cost?: number;
+  costComplete?: false;
 };
 
 /** The listing fields of a blob: its Workflow (null when it names none), its start, and the
@@ -248,6 +266,8 @@ function listingOf(
     ...(blob.dispatchedBy !== undefined ? { dispatchedBy: blob.dispatchedBy } : {}),
     ...(text(failure?.reason) !== undefined ? { failure: text(failure?.reason) } : {}),
     ...(text(blob.fault) !== undefined ? { fault: text(blob.fault) } : {}),
+    // The Usage's cost (ADR-0087): `readUsage` reads a blob of any age.
+    ...usageCost(readUsage(blob.usage)),
   };
   return {
     workflow: text(blob.workflow) ?? null,
@@ -633,6 +653,8 @@ export class SqliteSnapshotStore implements SnapshotStore {
         ...(summary.startedBy !== undefined ? { startedBy: summary.startedBy } : {}),
         ...(summary.assembly !== undefined ? { assembly: summary.assembly } : {}),
         ...(summary.dispatchedBy !== undefined ? { dispatchedBy: summary.dispatchedBy } : {}),
+        ...(typeof summary.cost === "number" && Number.isFinite(summary.cost) ? { cost: summary.cost } : {}),
+        ...(summary.costComplete === false ? { costComplete: false as const } : {}),
       };
     });
   }
@@ -662,8 +684,13 @@ export class SqliteSnapshotStore implements SnapshotStore {
         | undefined;
       const next = row?.snapshot == null ? undefined : fn(JSON.parse(row.snapshot));
       if (next !== undefined) {
-        // The blob alone: the listing columns come from fields that an amend does not change.
-        this.db.prepare(`UPDATE machine_snapshots SET snapshot = ? WHERE run_id = ?`).run(JSON.stringify(next), runId);
+        // The blob and its summary: an amend can change the Usage, whose cost the listing shows
+        // (ADR-0087). The Workflow and the start do not change, and `listed_at` stays, so the row
+        // is as current as before.
+        const { summary } = listingOf(next, new Date().toISOString());
+        this.db
+          .prepare(`UPDATE machine_snapshots SET snapshot = ?, summary = ? WHERE run_id = ?`)
+          .run(JSON.stringify(next), summary, runId);
       }
       this.db.exec("COMMIT");
       return next !== undefined;
@@ -673,9 +700,25 @@ export class SqliteSnapshotStore implements SnapshotStore {
     }
   }
 
+  async incompleteUsage(): Promise<string[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT run_id FROM machine_snapshots
+         WHERE status != 'live' AND snapshot IS NOT NULL AND instr(summary, '"costComplete":false') > 0`,
+      )
+      .all() as Array<{ run_id: string }>;
+    return rows.map((r) => r.run_id);
+  }
+
   /** An UPDATE, not an upsert: a drifted run is one we already have a snapshot for, and the whole
    * point is to keep it. A row that is not there is not a drifted run — nothing to record. */
-  async markDrifted(runId: string, reason: string): Promise<void> {
+  async markDrifted(runId: string, reason: string, snapshot?: unknown): Promise<void> {
+    if (snapshot !== undefined) {
+      // Only a row that is there: the blob of a drifted run is the one that it has.
+      const row = this.db.prepare(`SELECT 1 FROM machine_snapshots WHERE run_id = ?`).get(runId);
+      if (row !== undefined) this.write(runId, snapshot, "drifted", reason);
+      return;
+    }
     const now = new Date().toISOString();
     this.db
       .prepare(

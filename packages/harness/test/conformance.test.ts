@@ -30,7 +30,7 @@ import { noticeText, TEXT_IS_NOT_A_PICK_LINE } from "../src/briefing.ts";
 import { menuToolName } from "../src/menu-tools.ts";
 import { admissionFault, modelsFor } from "../src/provider.ts";
 import type { AgentDefinition, HarnessSpec } from "../src/spec.ts";
-import { runSubmissionFor } from "../src/turn.ts";
+import { ENGINE_SETTLE_HOLD_MS, runSubmissionFor } from "../src/turn.ts";
 import { WorkspaceReports } from "../src/workspace-report.ts";
 import { formatBytes, KillBoard } from "../src/kill-board.ts";
 import type { HistoryView, MemoryKillsResponse, Notice, Settlement, StreamEvent } from "../src/wire.ts";
@@ -158,6 +158,9 @@ let openRouterApp: Hono;
  * (ADR-0059): a Turn on a catalog model that runs through the Anthropic adapter. */
 let gatewayApp: Hono;
 let anthropicGateway: AnthropicGateway;
+/** A catalog gateway whose answer stops after its `message_start`, which reports 3 input tokens. */
+let stallGateway: AnthropicGateway;
+let stallApp: Hono;
 /** Small enough that the cut lands near the tail of a scripted transcript. */
 const KEEP_RECENT = 12;
 /** What each conversation printed (ADR-0023) — the pod log, keyed by iid. */
@@ -186,6 +189,8 @@ before(async () => {
       // `model-unlimited` declares neither limit: its Turns must send none (`unlimitedPayload`).
       models: {
         "model-x": {},
+        // US dollars for each million tokens: pi-ai prices each answer of this model with them.
+        "model-rated": { rates: { input: 3, output: 15 } },
         "model-zero": { contextWindow: 0, maxTokens: 8192 },
         "model-unlimited": { contextWindow: 0, maxTokens: 0 },
       },
@@ -302,6 +307,9 @@ before(async () => {
   anthropicGateway = await startAnthropicGateway();
   const gatewayModels = modelsFor({ ...harness, catalog: { anthropic: { baseUrl: anthropicGateway.url } } }, {});
   gatewayApp = serverWith(undefined, undefined, gatewayModels).app;
+  stallGateway = await startAnthropicGateway("stall");
+  const stallModels = modelsFor({ ...harness, catalog: { anthropic: { baseUrl: stallGateway.url } } }, {});
+  stallApp = serverWith(undefined, undefined, stallModels).app;
   apart = await apartChildren();
   apartApp = appWith({ children: apart.children });
   process.on("unhandledRejection", onRejection);
@@ -327,6 +335,7 @@ after(async () => {
   await (sandbox as FakeOrchestrator | undefined)?.close();
   await (provider as FakeProvider | undefined)?.close();
   await (anthropicGateway as AnthropicGateway | undefined)?.close();
+  await (stallGateway as AnthropicGateway | undefined)?.close();
 });
 
 function conversationPath(iid: string, agent = AGENT): string {
@@ -1950,14 +1959,58 @@ test("a settlement carries the summed usage of its Submission's model answers, o
   assert.equal(settlement.outcome, "completed");
   assert.equal(provider.calls.length, 2, "two model answers");
   // pi-ai's input is the prompt less its cache read and cache write; the rig's model has no rates.
-  const usage = { input: 40 + 50, output: 20 + 30, cacheRead: 60 + 90, cacheWrite: 10, cost: 0 };
+  // `byModel` has one key: the model as the Turn named it.
+  const sum = { input: 40 + 50, output: 20 + 30, cacheRead: 60 + 90, cacheWrite: 10, cost: 0 };
+  const usage = { ...sum, byModel: { "fake/model-x": sum } };
   assert.deepEqual(settlement.usage, usage);
   assert.deepEqual((await history(iid)).settlements.at(-1)?.usage, usage, "the history view carries the same sum");
 
   // The next Submission's settlement carries its own answers only.
   provider.reset([{ text: "Again." }]);
   const next = await admit(iid, "Once more.");
-  assert.deepEqual((await settled(iid, next)).usage, { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0 });
+  const again = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  assert.deepEqual((await settled(iid, next)).usage, { ...again, byModel: { "fake/model-x": again } });
+});
+
+test("a `harness.provider` model with `rates` costs what its rates say: pi-ai prices each answer (ADR-0018, ADR-0087)", async () => {
+  provider.reset([{ text: "Done.", usage: { prompt_tokens: 100, completion_tokens: 10 } }]);
+  sandbox.reset(surfaceWith("review_verdict"));
+  const iid = "conf/usage-rates";
+  const settlement = await settled(iid, await admit(iid, "Spend.", { model: "fake/model-rated" }));
+  assert.equal(settlement.outcome, "completed");
+  // 100 input tokens at $3 and 10 output tokens at $15, each for a million tokens: $0.00045.
+  assert.equal(settlement.usage?.input, 100);
+  assert.equal(settlement.usage?.output, 10);
+  assert.ok(Math.abs((settlement.usage?.cost ?? 0) - 0.00045) < 1e-12, String(settlement.usage?.cost));
+  assert.deepEqual(Object.keys(settlement.usage?.byModel ?? {}), ["fake/model-rated"]);
+  assert.ok(Math.abs((settlement.usage?.byModel?.["fake/model-rated"]?.cost ?? 0) - 0.00045) < 1e-12);
+});
+
+test("a sweep while a model answer streams: the Settlement waits for the run's end, and carries what the provider reported before the cut (ADR-0087)", async () => {
+  sandbox.reset(surfaceWith("review_verdict"));
+  const iid = "conf/usage-swept-stream";
+  const before = stallGateway.seen.length;
+  // A catalog provider's key comes from the ambient env (`modelsFor`).
+  const saved = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = "x";
+  try {
+    const admission = await admit(iid, "one", { model: "anthropic/claude-sonnet-5-5" }, AGENT, stallApp);
+    // The answer started: its `message_start` reported the input tokens, and nothing more comes.
+    for (const end = Date.now() + 10_000; stallGateway.seen.length === before && Date.now() < end; ) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(await sweep(stallApp, iid), { aborted: true });
+    const settlement = await settled(iid, admission, AGENT, stallApp);
+    assert.equal(settlement.outcome, "aborted");
+    assert.equal(settlement.usage?.input, 3, JSON.stringify(settlement));
+    assert.equal(settlement.usage?.output, 0);
+    assert.ok((settlement.usage?.cost ?? 0) > 0, "priced at the catalog's rates");
+    assert.deepEqual(Object.keys(settlement.usage?.byModel ?? {}), ["anthropic/claude-sonnet-5-5"]);
+  } finally {
+    if (saved === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = saved;
+  }
 });
 
 test('a provider that refuses the load is named: the failed settlement reads "provider limit" (ADR-0064)', async () => {
@@ -1975,7 +2028,11 @@ test('a provider that refuses the load is named: the failed settlement reads "pr
   assert.equal(limited.error?.type, "submission_failed", "an infra fault, not a new class (ADR-0016)");
   assert.match(limited.error?.message ?? "", /^provider limit \(fake\/model-x\): 429\b.*Rate limit reached/);
   assert.deepEqual(limited.error?.provider, { limit: true }, "the provider's, and its pressure (ADR-0087)");
-  assert.equal(limited.usage, undefined, "no model answer, no usage");
+  assert.deepEqual(
+    limited.usage,
+    { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+    "no model answer: zeros",
+  );
 
   const quota = await settled(iid, await admit(iid, "two"));
   assert.equal(quota.outcome, "failed");
@@ -2143,6 +2200,10 @@ test("a turn compacts MID-flight: the cut lands between two requests of ONE Subm
 
   assert.equal(provider.summaries.length, 1, "one cut, one summarizer call");
   assert.equal(provider.calls.length, 6, "the summarizer is not a scripted request: the turn ran its script");
+  // The summary's model call is in the Submission's Usage: 10 input and 5 output tokens, as each
+  // scripted answer has, beside the six requests (ADR-0036).
+  assert.equal(settlement.usage?.input, 5 * 10 + 190_000 + 10);
+  assert.equal(settlement.usage?.output, 6 * 5 + 5);
   // MID-flight: the summary was fetched AFTER the request that crossed and BEFORE the next one.
   assert.ok(
     provider.calls[3]!.seq < provider.summaries[0]!.seq && provider.summaries[0]!.seq < provider.calls[4]!.seq,
@@ -2837,15 +2898,22 @@ test("a stopping Harness cuts at once a Turn that waits only on its pick's answe
 
   const started = performance.now();
   await before.drain();
-  // The poll never answers, so a drain that waits for the answer never ends. A generous bound
-  // separates the two and lets a loaded host be slow.
-  assert.ok(performance.now() - started < 10_000, "cut at once: no grace period for a pick's answer");
+  // The poll never answers, so a drain that waits for the answer never ends. The cut releases the
+  // engine's hold on the Settlement at once (ADR-0087), so the drain does not wait for that hold
+  // either.
+  assert.ok(
+    performance.now() - started < ENGINE_SETTLE_HOLD_MS,
+    "cut at once: no grace period for a pick's answer, and no hold of the Settlement",
+  );
   const settlement = await settled(iid, admission, DECISIONER, before.app);
   assert.deepEqual(
     { outcome: settlement.outcome, type: settlement.error?.type },
     { outcome: "failed", type: "harness_restarted" },
     "settled as a restart: the Orchestrator re-admits it, and raises no agent.fault",
   );
+  // The one model answer reported its Usage before the cut: the Settlement carries it.
+  const answered = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  assert.deepEqual(settlement.usage, { ...answered, byModel: { "fake/model-x": answered } });
   await until(() => sandbox.pollsGone() === 1, "the poll to end unanswered, so its answer stays unread");
   assert.equal(provider.calls.length, 1, "the model was asked nothing after the cut");
 
@@ -3570,6 +3638,50 @@ test("jr2 is not pi: a request names no attribution, even to a base URL that pi-
   assert.equal(headers["http-referer"], undefined);
   assert.equal(headers["x-openrouter-title"], undefined);
   assert.equal(headers["x-title"], undefined);
+});
+
+test("the Usage of a summary that an abort ended is not counted: the Settlement holds only the answers (ADR-0036, ADR-0087)", async () => {
+  // The summary reports its Usage, then stalls; the sweep ends the run while it waits. The run
+  // appends no summary, and its Usage is not in the Submission's.
+  provider.reset([
+    { toolCall: { id: "call_1", name: "bash", args: '{"command":"echo a"}' } },
+    { toolCall: { id: "call_2", name: "bash", args: '{"command":"echo b"}' }, usage: { prompt_tokens: 190_000 } },
+    { text: "Unreached." },
+  ]);
+  provider.summarize({ stall: true, usageBeforeStall: true, usage: { prompt_tokens: 7_000, completion_tokens: 700 } });
+  sandbox.reset(surfaceWith("review_verdict"));
+  const iid = "conf/compact-aborted-usage";
+  const admission = await admit(iid, "Review the diff.", undefined, AGENT, compactApp);
+  await until(() => provider.summaries.length === 1 && provider.stalled(), "the summary to stall");
+  await compactApp.request(`${conversationPath(iid)}/abort`, { method: "POST" });
+  const settlement = await settled(iid, admission, AGENT, compactApp);
+  provider.summarize({});
+  assert.equal(settlement.outcome, "aborted");
+  assert.equal(provider.calls.length, 2, "the request after the cut was never made");
+  // The two answers only: 10 and 190000 in, 5 and 5 out.
+  assert.equal(settlement.usage?.input, 10 + 190_000);
+  assert.equal(settlement.usage?.output, 5 + 5);
+});
+
+test("the Usage of a summary that failed is not counted: the Settlement holds only the answers (ADR-0036, ADR-0087)", async () => {
+  provider.reset([
+    { toolCall: { id: "call_1", name: "bash", args: '{"command":"echo a"}' } },
+    { toolCall: { id: "call_2", name: "bash", args: '{"command":"echo b"}' }, usage: { prompt_tokens: 190_000 } },
+    { text: "Unreached." },
+  ]);
+  provider.summarize({ status: 500 });
+  sandbox.reset(surfaceWith("review_verdict"));
+  const iid = "conf/compact-failed-usage";
+  const settlement = await settled(
+    iid,
+    await admit(iid, "Review the diff.", undefined, AGENT, compactApp),
+    AGENT,
+    compactApp,
+  );
+  provider.summarize({});
+  assert.equal(settlement.outcome, "failed");
+  assert.equal(settlement.usage?.input, 10 + 190_000);
+  assert.equal(settlement.usage?.output, 5 + 5);
 });
 
 test("an abort that lands after the step boundary asks for no summary, and the run ends (I-10)", async () => {

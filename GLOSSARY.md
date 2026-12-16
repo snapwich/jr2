@@ -279,8 +279,10 @@ ended, and the Turn's sweep says it. It is what the history view reports for eac
 _Avoid_: result, status
 
 **Usage**:
-What the model answers of a Submission cost: the tokens that the provider counted, and their cost in US dollars at the
-model's rates. A model with no rates has a cost of 0. The Usage of a run is the sum of the Usage of its Submissions.
+What the model calls of a Submission cost: the tokens that the provider reported, or that `proxy` counted for a guest
+harness, and their cost in US dollars at the model's rates. A model with no rates has a cost of 0. The Usage of a run is
+the sum of the Usage of its Submissions, by Agent and model; it is not complete while the Usage of one of them is not
+known.
 _Avoid_: spend (a secret is spent), cost (one part of Usage), billing
 
 **Sweep**:

@@ -31,6 +31,7 @@ import type { EngineTool } from "../src/engine.ts";
 import {
   guestTurnsAt,
   newGuestTurn,
+  OTHER_MODEL,
   priceGuestUsage,
   PROXY_DRAIN_MS,
   usageOf,
@@ -249,6 +250,37 @@ test("the usage is priced from the catalog, per model, and a Turn with no reques
   );
   assert.equal(cut?.input, 1_000_000);
   assert.ok(Math.abs(cut!.cost - sonnet.cost.input) < 1e-9);
+});
+
+test("the usage by model: each id under the specifier of the Turn's model with that id, each other id under `other` at no cost, and the fields are the sum (ADR-0086)", () => {
+  const sonnet = resolveModel(models, "anthropic/claude-sonnet-5-5");
+  const haiku = resolveModel(models, "anthropic/claude-haiku-5-5");
+  const u = priceGuestUsage(
+    {
+      "claude-sonnet-5-5": { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, requests: 1 },
+      "claude-haiku-5-5": { input: 0, output: 1_000_000, cacheRead: 0, cacheWrite: 0, requests: 1 },
+      "not-admitted-a": { input: 5, output: 1, cacheRead: 0, cacheWrite: 0, requests: 1 },
+      "not-admitted-b": { input: 7, output: 2, cacheRead: 0, cacheWrite: 0, requests: 1 },
+    },
+    // A Turn's models repeat (`modelsOf`): the key is the same.
+    [sonnet, haiku, sonnet],
+  )!;
+  assert.deepEqual(Object.keys(u.byModel ?? {}), [
+    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-haiku-5-5",
+    OTHER_MODEL,
+  ]);
+  assert.deepEqual(u.byModel?.[OTHER_MODEL], { input: 12, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0 });
+  assert.equal(u.byModel?.["anthropic/claude-sonnet-5-5"]?.cost, sonnet.cost.input);
+  assert.equal(u.byModel?.["anthropic/claude-haiku-5-5"]?.cost, haiku.cost.output);
+  const entries = Object.values(u.byModel ?? {});
+  for (const field of ["input", "output", "cacheRead", "cacheWrite", "cost"] as const) {
+    assert.equal(
+      u[field],
+      entries.reduce((sum, entry) => sum + entry[field], 0),
+      field,
+    );
+  }
 });
 
 // ─── the version range ──────────────────────────────────────────────────────
@@ -642,6 +674,7 @@ test("a conversation runs each Submission on the Turn that its definition names,
     waiting: () => {},
     cut: new AbortController().signal,
     spent: () => {},
+    lost: () => {},
     holdSettlement: () => () => {},
   };
   const sig = new AbortController().signal;

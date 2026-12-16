@@ -54,9 +54,18 @@ export const SUBMISSION_RUNAWAY = "runaway";
  * Settlement, not a 404. The Agent actor switches on this type, never on the message's prose. */
 export const SUBMISSION_HARNESS_RESTARTED = "harness_restarted";
 
-/** The Usage of a Submission, summed over its model answers: tokens, and the cost in US dollars
- * from the model's catalog rates (0 for a model with no rates). */
-export type SubmissionUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+/** Usage as numbers: the tokens as the provider reported them (`input`, `output`, and the tokens
+ * read from and written to its cache), and `cost`, the cost in US dollars that the Harness computed
+ * from the model's rates (0 for a model with no rates). */
+export type ModelUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+
+/** The Usage of a Submission, summed over its model calls. `byModel`: the same Usage, split by
+ * model. Each key is the model specifier (`<provider>/<model id>`) of a model that the Turn was
+ * admitted with, or the fixed word `other` for each other model; at most 8 keys. A model specifier
+ * always has a `/`, so `other` is never a real model. When `byModel` is present, the Orchestrator
+ * reads only `byModel`, and the fields above are its sum; when it is absent, the Orchestrator
+ * counts the fields under the model of the Turn's admission. */
+export type SubmissionUsage = ModelUsage & { byModel?: Record<string, ModelUsage> };
 
 /** The figures of a Workspace that its Harness reports (ADR-0087), with each Settlement and at
  * `GET /report`. `at`: when the Harness made the report. `memory`: the highest memory use of the
@@ -71,9 +80,16 @@ export type WorkspaceReport = {
   refusals?: { boot: string; egress: number; dns: number; dialGuard: number };
 };
 
-/** One settled Submission, in the shape `?view=history`'s `settlements` reports. `usage` is absent
- * when no model answer reported one, or when the Submission was lost with a restarted Harness. The
- * Orchestrator does not read it yet: the @model tier records it per trial (ADR-0066). `report`: the
+/** One settled Submission, in the shape `?view=history`'s `settlements` reports. `usage`: present
+ * means known, absent means not known. The Harness sends it, with zeros when no model answered
+ * (also for a Submission that never ran), on each Settlement whose Usage it holds whole. It leaves
+ * `usage` out only when the Usage is lost: a Submission that a restarted Harness rebuilt, a
+ * Submission of jr2's engine whose run did not end within 2 s of its sweep, and a guest harness's
+ * Turn whose Usage did not come in time or whose withdraw failed. A `usage` that is present holds
+ * what the providers reported: an answer that a sweep, a cut or a provider error ended adds only
+ * what came before the end, and an attempt that the engine retried adds nothing. The Orchestrator
+ * adds a known `usage` to the run's record and counts an absent one as not known (`usage.ts`); the
+ * @model tier also records it for each trial (ADR-0066). `report`: the
  * Workspace's figures as the Harness of a Sandbox held them when it settled (ADR-0087); the
  * Instance Harness sends none, and one out of its shape is dropped (`harness-client.ts`). */
 export type Settlement = {

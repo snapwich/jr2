@@ -188,11 +188,11 @@ exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
 ## Read the memory after a run
 
 Run [`jr2 status`](../reference/cli.md#status) with the run id. It also reads a run that ended. On stderr, it prints one
-line for each [Incident](../reference/glossary.md#incident) of the run, such as a memory kill, and one line for each
-Sandbox of the run. `<sandbox>` is the name of the Sandbox, as in the `NAME` column of
-[`jr2 workspace ls`](../reference/cli.md#workspace-ls). `<agent>` is the first Agent whose `bash` call got the text of
-the kill. When no call got it (for example, the guest agent stopped a process while the run waited at a Gate), the line
-has no `(<agent>)`:
+line for each [Incident](../reference/glossary.md#incident) of the run, such as a memory kill, one line for each Sandbox
+of the run, and then the [Usage](../reference/glossary.md#usage) of the run. `<sandbox>` is the name of the Sandbox, as
+in the `NAME` column of [`jr2 workspace ls`](../reference/cli.md#workspace-ls). `<agent>` is the first Agent whose
+`bash` call got the text of the kill. When no call got it (for example, the guest agent stopped a process while the run
+waited at a Gate), the line has no `(<agent>)`:
 
 ```sh
 jr2 status <run id>
@@ -204,6 +204,7 @@ jr2 status <run id>
 …
 incident: memory-kill in <sandbox> (<agent>): peak 1.9Gi of 2Gi; top node:MainThread 1.2Gi, esbuild 300Mi, bash:build.sh 4Mi
 workspace <sandbox>: peak 1.9Gi of 2Gi (sandbox container), 0 Egress list refusals, 0 DNS refusals, 0 dial guard refusals of proxy
+usage: <in> in, <out> out, <cache read> cache read, <cache write> cache write, $<cost>
 ```
 
 After a stop by the guest agent, the `incident:` line names the processes that held the most memory, largest first, at

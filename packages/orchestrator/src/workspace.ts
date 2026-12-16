@@ -78,6 +78,7 @@ import {
 import type { HarnessPinned } from "./harness-transport.ts";
 import { actorPath, runBindingOf, type AnyActorSystem, type FinalRead, type RunBinding } from "./registration.ts";
 import { containerEndIncident, incidentKey, restartIncidents } from "./incidents.ts";
+import { sweptReadsDone, sweptReadsLost } from "./actor.ts";
 import { assertSize, assertUserSeat, userSeatOf, type Size, type UserContainer } from "./size.ts";
 import { assertDockerAccess, dockerSeatOf, type DockerDaemon } from "./docker.ts";
 import { parseEgressList, type EgressEntry } from "./egress.ts";
@@ -1546,6 +1547,9 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     // A Sandbox of the same name that the host deletes goes first.
     await binding.sandboxDeleting?.(name);
     if (signal.aborted) throw signal.reason;
+    // This placement is a new Sandbox: the loss verdict of an earlier one of the name, which no
+    // delete forgot (a re-invoke after a defect holds the name), is not its verdict (ADR-0087).
+    binding.sweptReads?.lost.delete(name);
     const placed = port.place(
       {
         name,
@@ -1799,11 +1803,13 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     };
   });
 
-  // The read before the delete (ADR-0087): bounded, and it never holds the delete past its bound.
+  // The reads of the Settlements of the Sandbox's swept Submissions, then the read before the
+  // delete (ADR-0087): each bounded, and neither holds the delete past its bound. A Sandbox with a
+  // loss verdict does not wait for its reads.
   const destroy = fromPromise<void, WsKey>(async ({ input, system }) => {
-    await runBindingOf(system)
-      .final?.(input.sandbox)
-      .catch(() => {});
+    const binding = runBindingOf(system);
+    await sweptReadsDone(binding, input.sandbox);
+    await binding.final?.(input.sandbox).catch(() => {});
     return sandboxOf(system).destroy(input.sandbox);
   });
 
@@ -2056,6 +2062,8 @@ function witnessPods(port: SandboxPort, binding: RunBinding, name: string): () =
  * (it went away while the Orchestrator was down), so then the key is the Sandbox's name with the id
  * of this start: a later Sandbox of the same name is seen, and has its UID. */
 function recordLoss(binding: RunBinding, name: string, uid: string | undefined, loss: SandboxLoss): void {
+  // The reads of its swept Submissions' Settlements end now: the pod is gone (ADR-0087).
+  sweptReadsLost(binding, name);
   binding.incident?.(incidentKey.sandboxLost(uid ?? `${name}@${binding.boot ?? "unknown"}`), {
     kind: "sandbox-lost",
     at: new Date().toISOString(),

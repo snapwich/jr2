@@ -41,9 +41,10 @@ guarded        each route below, opened by one scope of a Caller   run state + c
 
   `answer` alone opens a run's `gates` and their routing, and never its `context`: a person who answers a Gate reads the
   Gate's `meta`, which the author wrote for that person. So `GET /runs/:id` gives `read` the status and `answer` the
-  `gates`; with `answer` alone the answer is the run's observation (below) and its `gates`. The run's Incidents and the
-  figures of its Sandboxes (`incidents`, `incidentsDropped`, `workspaces`) are a part of the status, so only `read`
-  opens them: a process name, a reason and a message are data of a Sandbox, a provider or the cluster
+  `gates`; with `answer` alone the answer is the run's observation (below) and its `gates`. The run's Incidents, the
+  figures of its Sandboxes and its Usage (`incidents`, `incidentsDropped`, `workspaces`, `usage`) are a part of the
+  status, so only `read` opens them: a process name, a reason and a message are data of a Sandbox, a provider or the
+  cluster, and a name on a row of the Usage is data of the author or of an Agent
   ([ADR-0087](0087-jr2-tells-what-it-does.md)). `GET /runs` leaves out the runs of the Workflows that the Caller may not
   read; it refuses no run, and refuses only a Caller with no `read` scope at all (ADR-0078). `answer` can name single
   Gates of a Workflow (ADR-0078). Then the gate POST refuses another Gate of that Workflow, and `GET /gates` (its

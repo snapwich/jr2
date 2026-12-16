@@ -53,11 +53,13 @@ recover, finish — are exercised only one scripted tool call at a time.
 - **Scored, not asserted.** A claim is N trials per cell (thinking off and on are cells, set through the Dial), and a
   cell fails only below the floor written in its scenario. Every run writes a scorecard,
   `features/.tmp/model-scorecard.json`, keyed by `<id>--<model>` (the profile's id and its model id) and cell. A floor
-  answers "is this claim broken now?"; the window (below) answers "has this cell moved?". Each cell also records what
-  its trials spent: the tokens and the cost summed off each trial's Settlements
+  answers "is this claim broken now?"; the window (below) answers "has this cell moved?". Each cell also records the
+  Usage of its trials: the tokens and the cost summed off each trial's Settlements
   ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), in the scorecard and as one line of
-  `features/.tmp/model-usage.jsonl`, and the tier prints the cell's cost beside the cost of the month so far. A trial
-  whose usage cannot be read records that, and never fails.
+  `features/.tmp/model-usage.jsonl`, and the tier prints the cell's cost beside the cost of the month so far. The tier
+  reads the Settlements off the Harness, not off the run's record ([ADR-0087](0087-jr2-tells-what-it-does.md)). A
+  Settlement whose model never answered carries zeros, so a trial whose model never answered records $0. A trial with no
+  Settlement that carries a Usage records that its usage was not read, and never fails.
 - **A floor is set from a false-fail rate, and it is the same for every claim of 10: 7.** A claim that a model obeys 95%
   of the time falls below 7 of 10 about once in a thousand runs, so the 20 claims of the tier fail a correct change
   about once in fifty runs. The known regressions are large (below): 0 of 10 and 4 of 10 fall below 7 in each run. A

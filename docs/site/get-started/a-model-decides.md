@@ -185,6 +185,8 @@ request that says what to change and how to tell that it is done is clear, and t
 example, this run started with the request
 `Add a --version flag to the CLI. It prints the installed version and exits.`:
 
+<!-- output: not run -->
+
 ```text
 …
 → context kind-jr2 / namespace my-instance
@@ -211,11 +213,14 @@ jr2 status <run id>
 [`jr2 status`](../reference/cli.md#status) prints the status of the run as one line of JSON. The Gate is in `gates`, at
 the end:
 
+<!-- output: not run -->
+
 ```text
 …
 → context kind-jr2 / namespace my-instance
-{"runId":"f40a189e-b554-4310-b6e5-3b92c74e414e","workflow":"triage","instanceId":"6a6fb1c4-d6d8-4867-a51b-693c0772cc7b","startedAt":"2026-11-06T19:23:30.814Z","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"status":"active","value":"clarify","context":{"request":"People keep asking what version they are running.","exchange":[{"question":"Where should the version number be displayed to users (e.g., a specific command like `--version`, an 'About' screen, or a startup log message)?"}]},"children":[],"waiting":[],"held":[],"assembly":"9ff0a4d3c5da","gates":[{"gate":"clarify","path":["clarify"],"accepts":[{"name":"answer","description":"Answer the triager's question. It triages the request again with the answer in hand.","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"info":{"type":"string","description":"The answer, in prose."}},"required":["info"],"additionalProperties":false}}],"acceptsNow":["answer"],"meta":{"question":"Where should the version number be displayed to users (e.g., a specific command like `--version`, an 'About' screen, or a startup log message)?"}}]}
+{"runId":"f40a189e-b554-4310-b6e5-3b92c74e414e","workflow":"triage","instanceId":"6a6fb1c4-d6d8-4867-a51b-693c0772cc7b","startedAt":"2026-11-06T19:23:30.814Z","startedBy":{"kind":"caller","via":"token","name":"instance","onBehalfOf":"kubernetes-admin"},"status":"active","value":"clarify","context":{"request":"People keep asking what version they are running.","exchange":[{"question":"Where should the version number be displayed to users (e.g., a specific command like `--version`, an 'About' screen, or a startup log message)?"}]},"children":[],"waiting":[],"held":[],"assembly":"9ff0a4d3c5da","usage":{"input":3180,"output":412,"cacheRead":0,"cacheWrite":0,"cost":0,"complete":true,"by":[{"agent":"triager","model":"local/qwen3.6-35b-a3b","input":3180,"output":412,"cacheRead":0,"cacheWrite":0,"cost":0,"submissions":1}]},"gates":[{"gate":"clarify","path":["clarify"],"accepts":[{"name":"answer","description":"Answer the triager's question. It triages the request again with the answer in hand.","input":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"info":{"type":"string","description":"The answer, in prose."}},"required":["info"],"additionalProperties":false}}],"acceptsNow":["answer"],"meta":{"question":"Where should the version number be displayed to users (e.g., a specific command like `--version`, an 'About' screen, or a startup log message)?"}}]}
 started by: token/instance on behalf of kubernetes-admin
+usage: 3180 in, 412 out, 0 cache read, 0 cache write, $0.0000
 ```
 
 The `question` is in the words of the model, so your question is different. Your instance id is different too. The Gate
@@ -239,6 +244,8 @@ delivered answer to gate "clarify" on f40a189e-b554-4310-b6e5-3b92c74e414e
 
 The run goes back to `triaging`, and the Agent reads your answer. Look at the first terminal. When the Agent picks
 `accept`, the run ends, and `jr2 run` prints the last status:
+
+<!-- output: not run -->
 
 ```text
 …

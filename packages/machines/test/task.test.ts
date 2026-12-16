@@ -52,17 +52,43 @@ class MockPort implements AgentRunPort {
   definitions: AgentDefinition[] = [];
   private seq = 0;
   private readonly settles = new Map<string, (err: unknown) => void>();
+  /** The Submissions that a sweep (`abort`) settled, the conversation of each admitted
+   * Submission, and the open reads of each swept Submission's Settlement that the actor makes after
+   * its stop (ADR-0087). A sweep settles each Submission of its conversation, whatever its cause, as
+   * a real Harness does, so each such read resolves with no Settlement. */
+  private readonly sweptIds = new Set<string>();
+  private readonly conversationOf = new Map<string, string>();
+  private readonly sweptReads = new Map<string, Array<() => void>>();
 
   admit(input: AgentRunInput, opts: AgentAdmitOptions): Promise<AgentAdmission> {
     this.admits.push(input);
     this.definitions.push(opts.definition);
     const n = ++this.seq;
+    this.conversationOf.set(`s-${n}`, input.instanceId);
     return Promise.resolve({ streamUrl: `http://mock/${input.instanceId}`, offset: `o-${n}`, submissionId: `s-${n}` });
   }
-  settle(admission: AgentAdmission): Promise<void> {
-    return new Promise((_resolve, reject) => this.settles.set(admission.submissionId, reject));
+  settle(
+    admission: AgentAdmission,
+    opts?: { signal?: AbortSignal; onMemoryLimit?: (kill: never) => void },
+  ): Promise<void> {
+    const id = admission.submissionId;
+    // Only the read of a swept Submission's Settlement has no guard-kill listener.
+    if (opts?.onMemoryLimit === undefined) {
+      if (this.sweptIds.has(id)) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        this.sweptReads.set(id, [...(this.sweptReads.get(id) ?? []), resolve]);
+        opts?.signal?.addEventListener("abort", () => reject(opts.signal?.reason), { once: true });
+      });
+    }
+    return new Promise((_resolve, reject) => this.settles.set(id, reject));
   }
-  abort(): Promise<void> {
+  abort(_agentName: string, instanceId: string): Promise<void> {
+    for (const [id, conversation] of this.conversationOf) {
+      if (conversation !== instanceId) continue;
+      this.sweptIds.add(id);
+      for (const resolve of this.sweptReads.get(id) ?? []) resolve();
+      this.sweptReads.delete(id);
+    }
     return Promise.resolve();
   }
   holds(): Promise<boolean> {

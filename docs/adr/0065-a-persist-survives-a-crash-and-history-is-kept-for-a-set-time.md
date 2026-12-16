@@ -30,9 +30,11 @@ upserts cost 0.04 ms (1 KB) and 0.18 ms (100 KB). A run's blob is about 1 KB; a 
   them as one of its pairs — and its bundle only while it is its Repo Slot's newest push and its sync did not finish —
   one bundle per Repo Slot at most. An outstanding pick's hold is the one place tails accumulate: its `chain` keeps
   every reply since the pick whole until the pick is answered, then it is dropped (ADR-0067). The blob also keeps the
-  run's Incidents and the figures of its Sandboxes, each with a bound ([ADR-0087](0087-jr2-tells-what-it-does.md)). The
-  read before a Sandbox's delete can come after the run's last save, so the store has `amend`: one read and one write of
-  a run's blob in one transaction, which changes no other column of the row (not its status, its reason or its time).
+  run's Incidents, the figures of its Sandboxes and its Usage, each with a bound
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)). The read before a Sandbox's delete and the read of a swept Submission's
+  Settlement can come after the run's last save, so the store has `amend`: one read and one write of a run's blob in one
+  transaction. It writes the row's `summary` column again from the new blob, so that `GET /runs` lists the run's cost,
+  and it changes no other column of the row (not its status, its reason or its times).
 - **`restore()` reads live rows only.** The store answers `WHERE status = 'live'`; terminal rows are not parsed at boot.
 - **A finished run's row lives for `runs.retain`, 30 days by default.** `runs: { retain: "30d", volume: "5Gi" }` in
   `jr2.config.ts` sets it. `retain` is a duration of at least `1h`, with no upper limit, and the config load refuses a

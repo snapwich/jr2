@@ -28,7 +28,7 @@ import type { HarnessPinned } from "./harness-client.ts";
 import { getStateNodes } from "xstate";
 import type { ActorSystem, AnyActorRef, AnyEventObject, AnyMachineSnapshot, AnyStateMachine } from "xstate";
 import { SENDER_KEY, type EventDef, type Sender } from "@jr2/agent-protocol";
-import type { AgentAdmission } from "./actor.ts";
+import type { AgentAdmission, SweptReads } from "./actor.ts";
 import type { CallerRecord } from "./callers.ts";
 import type { AnyHandler, GateSlotParts } from "./gate.ts";
 import type { EffectMarker, EffectRow } from "./effect.ts";
@@ -36,7 +36,7 @@ import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
 import type { CommandPods } from "./command-kube.ts";
 import type { LedgerBody, NoticeScope, RaiseOptions, TakenNotices } from "./notices.ts";
 import type { AnswerSeat } from "./pick.ts";
-import type { Notice, PickAnswer, PodMemoryKill, WorkspaceReport } from "./wire.ts";
+import type { Notice, PickAnswer, PodMemoryKill, Settlement, WorkspaceReport } from "./wire.ts";
 import type { Incident } from "./incidents.ts";
 import type { SandboxPort } from "./workspace.ts";
 import { invokingMachine, vocabularyOf } from "./vocabulary.ts";
@@ -776,6 +776,33 @@ export type RunBinding = {
    */
   final?: (name: string) => Promise<void>;
   /**
+   * Count the Usage of one Submission of this run on its record (ADR-0087), in one save with the
+   * ledger's mark and the open list. `key`: the key of the Submission's entry in the admission
+   * ledger (the invocation's Instance ID). `admission`: the Submission's admission; its `agent` and
+   * `model` name the row, and when it has neither, they are read off the ledger entry under `key`
+   * when that entry is the same Submission. `settlement`: the Settlement that was read, or
+   * `"unknown"` when none came (its read ended at its bound, the conversation or its Harness is
+   * gone, a restart cut it). A Settlement with a `usage` adds it; one with no `usage` and
+   * `"unknown"` add 1 to the count of Submissions whose Usage is not known. A Submission whose entry
+   * has the mark `usageCounted` of its `submissionId` adds nothing. The mark is set only when the
+   * entry under `key` is this Submission's. The read of the Submission, when it is on the open list,
+   * leaves the list in the same save. Absent outside a RunHost: nothing is counted.
+   */
+  used?: (key: string, admission: AgentAdmission, settlement: Settlement | "unknown") => void;
+  /**
+   * Put a read of a Settlement that goes on after its Agent actor stopped on the record's open
+   * list (ADR-0087), saved at once: a restore counts each read still on it as not known. False when
+   * the read counts as not known already (the list is at its bound), or when a read of this process
+   * holds the same Submission open already: then its caller makes no read and must not count it
+   * with `used`. Absent outside a RunHost.
+   */
+  openUsageRead?: (key: string, submissionId: string) => boolean;
+  /**
+   * Take a read off the record's open list with no count (ADR-0087). `used` takes it off itself;
+   * this is for a read that ends with nothing to count. Absent outside a RunHost.
+   */
+  closeUsageRead?: (key: string, submissionId: string) => void;
+  /**
    * Surface absorbed-retry telemetry on the run feed (ADR-0016): attempts are observable, but
    * as `{ child, attempt }` — state-key-class data, never iids (ADR-0014's line holds on the
    * open feed).
@@ -865,6 +892,12 @@ export type RunBinding = {
    * one the host remembered to equip.
    */
   pendingAborts?: Map<string, Promise<void>>;
+  /**
+   * The reads of swept Submissions' Settlements that go on after their Agent actor stopped, by
+   * Sandbox, and the Sandboxes with a loss verdict (ADR-0087). A Workspace's delete waits for the
+   * reads of its Sandbox first. Made on demand by the Agent's Actor, as `pendingAborts` is.
+   */
+  sweptReads?: SweptReads;
   /**
    * A named Chart of the run's own Workflow, by its short name (ADR-0070, D-C): what an Open body
    * whose input is `{ chart: { name } }` binds. The host resolves it among the Charts of the

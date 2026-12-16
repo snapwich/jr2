@@ -32,6 +32,9 @@ export type Turn = {
   /** Several tool calls in ONE assistant message — the engine runs them by the order rule, in this order (ADR-0027). */
   toolCalls?: Array<{ id: string; name: string; args?: string }>;
   stall?: boolean;
+  /** With `stall`: report `usage` in a chunk of its own before the stall, as a provider that streams
+   * its usage first does, so an answer that an abort ends has a Usage. */
+  usageBeforeStall?: boolean;
   /** End the stream after what came before, with no finish and no `[DONE]` — a provider that
    * fails mid-stream. pi ends the message with stopReason `error` and keeps its partial content. */
   broken?: boolean;
@@ -83,7 +86,7 @@ export type FakeProvider = {
    * would shift every later turn and quietly break the exact-count assertions. */
   summaries: RecordedCall[];
   /** What any summarization request answers with. `status` is the compaction-failure lever. */
-  summarize: (answer: { text?: string; status?: number; stall?: boolean }) => void;
+  summarize: (answer: Pick<Turn, "text" | "status" | "stall" | "usageBeforeStall" | "usage">) => void;
   /** True while a scripted response is deliberately holding its socket open. */
   stalled: () => boolean;
   /** Rearm for the next scenario: forget recorded calls, swap the script. */
@@ -100,7 +103,7 @@ export async function startFakeProvider(initialScript: Turn[] = []): Promise<Fak
   let script = initialScript;
   const calls: RecordedCall[] = [];
   const summaries: RecordedCall[] = [];
-  let summaryAnswer: { text?: string; status?: number; stall?: boolean } = {};
+  let summaryAnswer: Pick<Turn, "text" | "status" | "stall" | "usageBeforeStall" | "usage"> = {};
   let seq = 0;
   let stalling = 0;
 
@@ -161,6 +164,11 @@ export async function startFakeProvider(initialScript: Turn[] = []): Promise<Fak
         frame({ tool_calls: [{ index, function: { arguments: call.args ?? "{}" } }] });
       }
       if (turn.stall) {
+        if (turn.usageBeforeStall) {
+          res.write(
+            `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: "model-x", choices: [], usage })}\n\n`,
+          );
+        }
         stalling += 1;
         const keepalive = setInterval(() => res.write(": keepalive\n\n"), 5000);
         res.on("close", () => {

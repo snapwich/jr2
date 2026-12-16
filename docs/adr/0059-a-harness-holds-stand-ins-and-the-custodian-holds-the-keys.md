@@ -31,9 +31,8 @@ Sandbox hold Stand-ins.
     the counts of its refusals since it started (`GET /_jr2/refusals`, [ADR-0087](0087-jr2-tells-what-it-does.md)).
 
   So Workspace code that knows the Stand-in of a model key gains nothing by it. A call that code in `/work` makes to a
-  model is then outside each Turn's Settlement, the usage that jr2 records
-  ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)) and each ceiling on
-  spend, only when the author grants the key on purpose.
+  model is then outside each Turn's Settlement and the Usage that the run's record holds
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)) only when the author grants the key on purpose.
 
 - **`proxy` is jr2's own program, and it is small.** It is one static Go program on Go's standard library (`net/http`,
   `crypto/tls`), with no other dependency, no shell, and no git. No Workspace code runs in it, and it is the one
@@ -121,8 +120,8 @@ Sandbox hold Stand-ins.
   model can spend, and no sum of counts can wrap. The count of such a call is high and never low; only its input is not
   known when the cut comes before the provider gives it. That is the usage of the Turn's Settlement. A count of tokens
   is not usage. The token is in the Sandbox, so Workspace code can read it and call the model while that Turn is open
-  (ADR-0076): what it spends is counted on that Turn and stops with it. The answer to the withdraw also gives `failed`,
-  the count of the Turn's calls that failed upstream (ADR-0087).
+  (ADR-0076): the Usage of its calls is counted on that Turn and stops with it. The answer to the withdraw also gives
+  `failed`, the count of the Turn's calls that failed upstream (ADR-0087).
 - **The name decides, and `proxy` dials it.** On a port that the Sandbox reaches, `proxy` takes a connection's target
   from the connection itself: the TLS name, or on port 80 the `Host` header, lowercased and without a trailing dot
   (ADR-0084). The Egress list decides which targets the Sandbox may reach, and `proxy` refuses all others. An

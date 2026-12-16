@@ -205,6 +205,46 @@ test("loadConfig checks secrets and harness.catalog by SHAPE — in-cluster, whe
   await assert.rejects(() => write(`{ secrets: {} }`), /at secrets: expected an array/);
 });
 
+test("loadConfig checks the rates of each model of harness.provider.models, by the path of the key", async () => {
+  const write = async (rates: string) => {
+    const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+    const provider = `{ id: "vllm", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1", models: { "Qwen/Qwen3-32B": { contextWindow: 32768, rates: ${rates} } } }`;
+    await writeFile(join(d, "jr2.config.ts"), `export default { harness: { provider: ${provider} } };\n`);
+    return loadConfig(d);
+  };
+  const loaded = await write(`{ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 }`);
+  assert.deepEqual(loaded?.harness?.provider?.models?.["Qwen/Qwen3-32B"]?.rates, {
+    input: 3,
+    output: 15,
+    cacheRead: 0.3,
+    cacheWrite: 0,
+  });
+  // The two cache rates are optional; input and output are not.
+  assert.ok(await write(`{ input: 0, output: 0 }`));
+  const at = /at harness\.provider\.models\.Qwen\/Qwen3-32B\.rates/;
+  for (const [rates, path] of [
+    [`{ input: -1, output: 15 }`, /\.rates\.input: expected a finite number of 0 or more/],
+    [`{ input: 3, output: Infinity }`, /\.rates\.output: expected a finite number of 0 or more/],
+    [`{ input: 3, output: NaN }`, /\.rates\.output: expected a finite number/],
+    [`{ input: "3", output: 15 }`, /\.rates\.input: expected a finite number/],
+    [`{ output: 15 }`, /\.rates\.input: expected a finite number/],
+    [`{ input: 3, output: 15, cacheRead: -0.1 }`, /\.rates\.cacheRead: expected a finite number/],
+    [`{ input: 3, output: 15, cache_read: 1 }`, /\.rates\.cache_read: not a rate/],
+    [`3`, /\.rates: expected an object/],
+    [`[3, 15]`, /\.rates: expected an object/],
+  ] as const) {
+    await assert.rejects(() => write(rates), at, rates);
+    await assert.rejects(() => write(rates), path, rates);
+  }
+  // A model with no rates, and a provider with no models, load as before.
+  const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  await writeFile(
+    join(d, "jr2.config.ts"),
+    `export default { harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "http://x", models: { m: { maxTokens: 10 } } } } };\n`,
+  );
+  assert.ok(await loadConfig(d));
+});
+
 test("loadConfig refuses sandbox.resources beyond the two limits, and a mis-shaped priorityClasses, by field (ADR-0060)", async () => {
   const load = async (body: string) => {
     const d = await mkdtemp(join(tmpdir(), "jr2-config-"));

@@ -23,7 +23,7 @@
 import { logLine } from "./log-line.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { SubmissionUsage } from "./wire.ts";
+import type { ModelUsage, SubmissionUsage } from "./wire.ts";
 
 /** The route of `proxy`'s loopback listener for the Turns of a guest harness. */
 export const GUEST_TURNS_ROUTE = "/_jr2/guest-turns";
@@ -233,32 +233,51 @@ export function withdrawnOf(body: unknown): GuestTurnWithdrawn {
   return { byModel, failed: { limit, other } };
 }
 
+/** The key of `byModel` for a model id that is not one of the Turn's models (`SubmissionUsage`). */
+export const OTHER_MODEL = "other";
+
 /**
  * A Turn's usage in the Settlement's shape: the tokens of each model summed, and the cost priced
- * from the catalog's rates of that model (US dollars per million tokens). A model id that is not
- * among `models` (no Turn admits one, so `proxy` cannot count one) costs 0. Undefined when `proxy`
- * counted no request and no token: a Submission whose model never answered carries no usage. A
- * stream that was cut after its `message_start` has tokens and no finished request, and it counts.
+ * from the catalog's rates of that model (US dollars per million tokens). `byModel` holds the same
+ * Usage by model: each id of one of `models` under that model's specifier (`<provider>/<id>`), and
+ * each other id under `other`, at a cost of 0 (no Turn admits one, so `proxy` cannot count one).
+ * The fields are the sum of the entries of `byModel`. Undefined when `proxy` counted no request and
+ * no token: the Settlement then carries zeros. A stream that was cut after its `message_start` has
+ * tokens and no finished request, and it counts.
  */
 export function priceGuestUsage(byModel: GuestTurnUsage, models: readonly Model<Api>[]): SubmissionUsage | undefined {
   let requests = 0;
-  const sum: SubmissionUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  const split: Record<string, ModelUsage> = {};
   for (const [id, u] of Object.entries(byModel)) {
     requests += u.requests;
+    const model = models.find((m) => m.id === id);
+    const rate = model?.cost;
+    const cost = rate
+      ? (u.input * rate.input +
+          u.output * rate.output +
+          u.cacheRead * rate.cacheRead +
+          u.cacheWrite * rate.cacheWrite) /
+        1_000_000
+      : 0;
+    const key = model ? `${model.provider}/${model.id}` : OTHER_MODEL;
+    const before = split[key] ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+    split[key] = {
+      input: before.input + u.input,
+      output: before.output + u.output,
+      cacheRead: before.cacheRead + u.cacheRead,
+      cacheWrite: before.cacheWrite + u.cacheWrite,
+      cost: before.cost + cost,
+    };
+  }
+  const sum: SubmissionUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  for (const u of Object.values(split)) {
     sum.input += u.input;
     sum.output += u.output;
     sum.cacheRead += u.cacheRead;
     sum.cacheWrite += u.cacheWrite;
-    const rate = models.find((m) => m.id === id)?.cost;
-    if (rate) {
-      sum.cost +=
-        (u.input * rate.input +
-          u.output * rate.output +
-          u.cacheRead * rate.cacheRead +
-          u.cacheWrite * rate.cacheWrite) /
-        1_000_000;
-    }
+    sum.cost += u.cost;
   }
   const tokens = sum.input + sum.output + sum.cacheRead + sum.cacheWrite;
-  return requests > 0 || tokens > 0 ? sum : undefined;
+  if (requests === 0 && tokens === 0) return undefined;
+  return { ...sum, byModel: split };
 }

@@ -131,6 +131,8 @@ Run [`jr2 status`](../reference/cli.md#status):
 jr2 status <run id>
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 → context kind-jr2 / namespace my-instance
@@ -200,6 +202,8 @@ how.
 
 When the last worker finishes and no issue is ready, the run ends. In the first terminal, `jr2 run` prints the last
 state of the Pool, then the status of the run as JSON:
+
+<!-- output: not run -->
 
 ```text
 …

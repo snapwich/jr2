@@ -237,8 +237,8 @@ Then("gate {string} is gone", async function (this: E2EWorld, gateId: string): P
 
 /**
  * What the HARNESS says became of the Agent's turn (ADR-0024). The Orchestrator cannot answer this
- * — it aborts from an already-stopped actor and never observes the settlement — so the claim is
- * checked where it is true: the stub Harness's own conversation history, over its own wire.
+ * — it aborts from an already-stopped actor and does not act on the settlement (it reads it only
+ * for the Usage) — so the claim is checked where it is true: the stub Harness's own conversation history, over its own wire.
  */
 Then(
   "the stub Harness reports the Agent's turn settled as {string}",

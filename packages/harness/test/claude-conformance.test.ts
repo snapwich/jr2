@@ -80,6 +80,8 @@ const withdrawnAt = new Map<string, number>();
 let withdrawDelayMs = 0;
 /** The `failed` of the fake `proxy`'s answer to a withdraw: the Turn's calls that failed upstream. */
 let withdrawFailed: { limit: number; other: number } | undefined;
+/** The fake `proxy` refuses each withdraw with a 404, so the withdraw fails at once. */
+let withdrawRefused = false;
 let proxyServer: Server;
 let loopback: string;
 
@@ -100,7 +102,7 @@ before(async () => {
       const m = /^\/_jr2\/guest-turns\/(.+)$/.exec(req.url ?? "");
       if (req.method === "DELETE" && m) {
         const id = decodeURIComponent(m[1]!);
-        if (!registered.some((r) => r.id === id) || withdrawn.includes(id)) {
+        if (withdrawRefused || !registered.some((r) => r.id === id) || withdrawn.includes(id)) {
           res.writeHead(404).end("{}");
           return;
         }
@@ -221,10 +223,15 @@ function rig(
   const spent: SubmissionUsage[] = [];
   /** The bound of each hold of the Settlement. */
   const holds: number[] = [];
+  /** How many times a Turn said that its Usage was lost. */
+  const lost = { count: 0 };
   const seat = (): SubmissionSeat => ({
     waiting: () => {},
     cut: new AbortController().signal,
     spent: (u) => spent.push(u),
+    lost: () => {
+      lost.count++;
+    },
     holdSettlement: (boundMs) => (holds.push(boundMs), () => {}),
   });
   const entries = (): LogEntry[] =>
@@ -251,6 +258,7 @@ function rig(
     seat,
     spent,
     holds,
+    lost,
     entries,
     printed,
     history,
@@ -302,6 +310,11 @@ test("a Menu pick ends the Turn: the guest harness stops at the step boundary wi
   const u = r.spent[0]!;
   assert.deepEqual([u.input, u.output, u.cacheRead, u.cacheWrite], [1300, 250, 5000, 100]);
   assert.ok(u.cost > 0);
+  // By model: each id that proxy counted, under the specifier of the Turn's model with that id.
+  assert.deepEqual(Object.keys(u.byModel ?? {}).sort(), ["anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-5"]);
+  assert.equal(u.byModel?.["anthropic/claude-sonnet-5-5"]?.input, 1000);
+  assert.equal(u.byModel?.["anthropic/claude-haiku-5-5"]?.input, 300);
+  assert.equal(r.lost.count, 0);
 
   // The process: the flags and the env of ADR-0086.
   const start = entries.find((e) => e.kind === "start")!;
@@ -875,6 +888,30 @@ test("through a Conversation: a failed Turn whose calls proxy counted as failed 
     } finally {
       withdrawFailed = undefined;
     }
+  }
+});
+
+test("a withdraw that fails: the Turn says that its Usage was lost, and its Settlement carries no usage (ADR-0086, ADR-0087)", async () => {
+  sandbox.reset(surface);
+  withdrawRefused = true;
+  try {
+    const answers = [{ tools: [{ name: "mcp__jr2__finish", input: { summary: "done" } }] }];
+    const direct = rig(answers);
+    await direct.run(direct.admission("Finish it."), new AbortController().signal, direct.seat());
+    assert.equal(direct.lost.count, 1);
+    assert.equal(direct.spent.length, 0);
+    assert.ok(direct.harnessLog.some((line) => line.includes("withdraw-failed")));
+
+    sandbox.reset(surface);
+    const r = rig(answers);
+    const conversation = new Conversation(AGENT, surface.instanceId, r.run, undefined, { sweepWaitMs: 50 });
+    conversation.admit(r.admission("Finish it."));
+    await conversation.idle();
+    const [settlement] = conversation.historyView().settlements;
+    assert.ok(settlement);
+    assert.equal("usage" in settlement, false, JSON.stringify(settlement));
+  } finally {
+    withdrawRefused = false;
   }
 });
 

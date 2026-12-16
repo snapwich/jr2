@@ -274,10 +274,11 @@ export function addUsage(a: Usage, b: Usage): Usage {
 export const tokensOf = (u: Usage): number => u.input + u.output + u.cacheRead + u.cacheWrite;
 
 /**
- * What a trial's model answers spent: the sum of the usage of every settlement its evidence kept,
- * from the last history view of each conversation and from its stream, each Submission once. A
- * settlement with no usage adds nothing (its model never answered, or it was lost with a restarted
- * Harness). `undefined` when no kept settlement carries a usage: the trial's usage was not read.
+ * The Usage of a trial: the sum of the usage of every settlement its evidence kept, from the last
+ * history view of each conversation and from its stream, each Submission once. A settlement whose
+ * model never answered, or that never ran, carries zeros (ADR-0027). A settlement with no usage
+ * adds nothing: its Usage was lost (a restarted Harness, for example). `undefined` when no kept
+ * settlement carries a usage: the trial's usage was not read.
  */
 export function trialUsage(
   views: ReadonlyMap<string, string>,

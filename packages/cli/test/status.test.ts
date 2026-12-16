@@ -13,7 +13,9 @@ import {
   incidentLines,
   incidentsDroppedActivity,
   memorySize,
+  money,
   renderInstanceStatus,
+  usageLines,
   workspaceLines,
   worktreeLines,
 } from "../src/commands/status.ts";
@@ -395,6 +397,153 @@ test("an Orchestrator that sends none of the new fields gives the same output as
   assert.equal(code, 0);
   assert.equal(out, `${JSON.stringify(s)}\n`);
   assert.equal(err, "→ http://test\n", "no line but the target's");
+});
+
+/** The Usage of one row: an Agent on a model. */
+const row = (agent: string, model: string, n: number, cost: number, submissions = 1) => ({
+  agent,
+  model,
+  input: n,
+  output: n / 10,
+  cacheRead: 0,
+  cacheWrite: 0,
+  cost,
+  submissions,
+});
+
+test("a complete Usage of one row is one `usage:` line with the tokens and the cost", () => {
+  const r = row("coder", "vllm/model-x", 100, 0.00045);
+  assert.deepEqual(usageLines({ usage: { ...r, complete: true, by: [r] } }), [
+    "usage: 100 in, 10 out, 0 cache read, 0 cache write, $0.0005",
+  ]);
+  assert.deepEqual(usageLines({ usage: undefined }), [], "a run with no Usage prints no line");
+});
+
+test("a Usage that is not complete prints `at least` and the count of the Submissions not known", () => {
+  const r = row("coder", "vllm/model-x", 100, 0.5);
+  const base = { ...r, cacheRead: 7, cacheWrite: 3, by: [r] };
+  assert.deepEqual(usageLines({ usage: { ...base, complete: false, unknown: 2 } }), [
+    "usage: 100 in, 10 out, 7 cache read, 3 cache write, at least $0.5000 (2 Submissions not known)",
+  ]);
+  assert.deepEqual(usageLines({ usage: { ...base, complete: false, unknown: 1 } }), [
+    "usage: 100 in, 10 out, 7 cache read, 3 cache write, at least $0.5000 (1 Submission not known)",
+  ]);
+  // A read of a Settlement is open, and no Submission is not known yet.
+  assert.deepEqual(usageLines({ usage: { ...base, complete: false } }), [
+    "usage: 100 in, 10 out, 7 cache read, 3 cache write, at least $0.5000 (a Settlement is not read yet)",
+  ]);
+  // Nothing counted, and one Submission not known: the sum is zeros and a lower bound.
+  assert.deepEqual(
+    usageLines({
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, complete: false, unknown: 1, by: [] },
+    }),
+    ["usage: 0 in, 0 out, 0 cache read, 0 cache write, at least $0.0000 (1 Submission not known)"],
+  );
+});
+
+test("a run with several rows prints one line for each row, and the rest as `other Agents`", () => {
+  const a = row("planner", "anthropic/claude-sonnet-5-5", 1000, 0.012, 2);
+  const b = row("coder", "vllm/model-x", 500, 0, 3);
+  const c = row("coder", "other", 10, 0.00001);
+  const rest = { input: 40, output: 4, cacheRead: 0, cacheWrite: 0, cost: 0.002, submissions: 1 };
+  const sum = { input: 1550, output: 155, cacheRead: 0, cacheWrite: 0, cost: 0.01401 };
+  assert.deepEqual(usageLines({ usage: { ...sum, complete: true, by: [a, b, c], rest } }), [
+    "usage: 1550 in, 155 out, 0 cache read, 0 cache write, $0.0140",
+    "usage: planner on anthropic/claude-sonnet-5-5: 1000 in, 100 out, 0 cache read, 0 cache write, $0.0120, 2 Submissions",
+    "usage: coder on vllm/model-x: 500 in, 50 out, 0 cache read, 0 cache write, $0.0000, 3 Submissions",
+    "usage: coder on other: 10 in, 1 out, 0 cache read, 0 cache write, <$0.0001, 1 Submission",
+    "usage: other Agents: 40 in, 4 out, 0 cache read, 0 cache write, $0.0020, 1 Submission",
+  ]);
+  // The rest prints even beside one row.
+  assert.equal(usageLines({ usage: { ...sum, complete: true, by: [a], rest } }).length, 3);
+});
+
+test("a cost of 0 prints `$0.0000`; a cost above 0 that rounds to 0 prints `<$0.0001`", () => {
+  assert.equal(money(0), "$0.0000");
+  assert.equal(money(0.00004), "<$0.0001");
+  assert.equal(money(Number.MIN_VALUE), "<$0.0001");
+  assert.equal(money(0.00045), "$0.0005", "a half rounds up, also when the float is a little below it");
+  assert.equal(money(0.00045000000000000004), "$0.0005");
+  assert.equal(money(0.00015), "$0.0002");
+  assert.equal(money(0.00044999), "$0.0004");
+  assert.equal(money(12.3), "$12.3000");
+  assert.equal(money(-1), "$?");
+  assert.equal(money(Number.NaN), "$?");
+  assert.equal(money("1"), "$?");
+  const r = row("coder", "vllm/model-x", 1, 0.00004);
+  assert.deepEqual(usageLines({ usage: { ...r, complete: true, by: [r] } }), [
+    "usage: 1 in, 0 out, 0 cache read, 0 cache write, <$0.0001",
+  ]);
+  // A lower bound that rounds to 0 is not `at least <$0.0001`.
+  assert.deepEqual(usageLines({ usage: { ...r, complete: false, unknown: 1, by: [r] } }), [
+    "usage: 1 in, 0 out, 0 cache read, 0 cache write, more than $0 (1 Submission not known)",
+  ]);
+});
+
+test("a large cost and a large count print all their digits, with no exponent", () => {
+  assert.equal(money(12.3456), "$12.3456");
+  // A float this large holds no exact ten-thousandths: the digits are the float's, never an exponent.
+  assert.match(money(1e21), /^\$1000000000000000\d{6}\.\d{4}$/);
+  assert.equal(money(1e17), "$100000000000000000.0000");
+  const r = row("coder", "vllm/model-x", 1e21, 0);
+  assert.deepEqual(usageLines({ usage: { ...r, complete: true, by: [r] } }), [
+    "usage: 1000000000000000000000 in, 100000000000000000000 out, 0 cache read, 0 cache write, $0.0000",
+  ]);
+});
+
+test("a cost on the record is a sum of floats: the line rounds it, and a reader compares it with a tolerance", () => {
+  // 100 tokens in at $3 and 10 out at $15 for each million tokens.
+  const cost = (100 * 3) / 1e6 + (10 * 15) / 1e6;
+  assert.ok(Math.abs(cost - 0.00045) < 1e-12);
+  const r = row("coder", "vllm/model-x", 100, cost);
+  assert.match(usageLines({ usage: { ...r, complete: true, by: [r] } })[0]!, /, \$0\.0005$/);
+});
+
+test("a hostile Agent or model name on a row cannot forge a line or reorder it", () => {
+  const hostile = "coder\nusage: 0 in\u001b[2J\r\u202e\u2066\u0085";
+  const a = row(hostile, `vllm/${hostile}`, 1, 0);
+  const b = row("b", "vllm/m", 1, 0);
+  const lines = usageLines({ usage: { ...a, complete: true, by: [a, b] } });
+  assert.equal(lines.length, 3);
+  for (const line of lines) {
+    assert.doesNotMatch(line, /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/, line);
+  }
+  assert.match(lines[1]!, /^usage: coder\ufffdusage: 0 in\ufffd\[2J\ufffd\ufffd\ufffd\ufffd on vllm\/coder\ufffd/);
+});
+
+test("a `usage` out of its shape prints `?`, never a throw", () => {
+  const usage = {
+    input: "1",
+    output: -0,
+    cacheRead: Infinity,
+    cost: 1,
+    complete: true,
+    by: [null, 3, row("a", "m", 1, 0)],
+  };
+  assert.deepEqual(usageLines({ usage } as never), ["usage: ? in, 0 out, ? cache read, ? cache write, $1.0000"]);
+});
+
+test("`jr2 status <run>` prints the `usage:` lines last on stderr, and the result carries `usage`", async () => {
+  const runId = "0b9c2f3e-1111-4222-8333-44445555bbbb";
+  const r = row("coder", "vllm/model-x", 100, 0.00045);
+  const s: RunStatus = {
+    runId,
+    workflow: "w",
+    instanceId: "i",
+    status: "done",
+    value: "x",
+    context: {},
+    workspaces: [{ workspace: "build", at, final: true }],
+    usage: { ...r, complete: true, by: [r] },
+  };
+  const { code, out, err } = await statusOf(runId, s);
+  assert.equal(code, 0);
+  assert.deepEqual((JSON.parse(out) as RunStatus).usage, s.usage);
+  assert.deepEqual(err.split("\n").filter(Boolean), [
+    "→ http://test",
+    "workspace build: no peak reported, no refusals reported",
+    "usage: 100 in, 10 out, 0 cache read, 0 cache write, $0.0005",
+  ]);
 });
 
 /** `jr2 status <runId>` against an Orchestrator that answers the run's read with `s`. */

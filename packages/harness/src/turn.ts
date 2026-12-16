@@ -30,6 +30,7 @@ import type {
   ModelThinkingLevel,
   ToolCall,
   ToolResultMessage,
+  Usage,
   UserMessage,
 } from "@earendil-works/pi-ai";
 import { afterCut, between, ToldPicks } from "./between-steps.ts";
@@ -226,12 +227,25 @@ function isFailureShell(message: AssistantMessage): boolean {
   return u.input === 0 && u.output === 0 && u.cacheRead === 0 && u.cacheWrite === 0 && u.totalTokens === 0;
 }
 
-/** One model answer's usage in the Settlement's shape: its tokens, and the cost pi-ai computed
- * from the model's catalog rates. */
-function usageOf(message: AssistantMessage): SubmissionUsage {
-  const u = message.usage;
-  return { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, cost: u.cost.total };
+/** One model call's usage in the Settlement's shape: its tokens, and the cost pi-ai computed from
+ * the model's rates (its catalog's, or the `rates` of a `harness.provider` model). `byModel` has one
+ * key, `specifier`: the model as the Turn named it. A Submission of jr2's engine runs on one model,
+ * its summary call of a Compaction too. */
+function usageOf(u: Usage, specifier: string): SubmissionUsage {
+  const usage = {
+    input: u.input,
+    output: u.output,
+    cacheRead: u.cacheRead,
+    cacheWrite: u.cacheWrite,
+    cost: u.cost.total,
+  };
+  return { ...usage, byModel: { [specifier]: { ...usage } } };
 }
+
+/** How long the Settlement of a swept Submission of jr2's engine waits for its run to end
+ * (`SubmissionSeat.holdSettlement`), so that the answer that the sweep cut is counted as far as the
+ * provider reported it. An aborted run ends in milliseconds as a rule. */
+export const ENGINE_SETTLE_HOLD_MS = 2_000;
 
 /**
  * The messages the provider gets (the `convertToLlm` hook), from the loop's: the cut picks settled
@@ -436,6 +450,8 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
               },
             });
             if (!cut) return undefined;
+            // The summary's model calls are in the Usage of the Submission that compacted (ADR-0036).
+            if (cut.usage) work.seat?.spent(usageOf(cut.usage, current.definition.model));
             printLines(out, deps.agentName, deps.instanceId, [
               renderCompaction(cut.tokensBefore, cut.tokensAfter, current.model.contextWindow),
             ]);
@@ -611,7 +627,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
           turn.answerPick = undefined;
           // What the model answer spent: the Submission's Settlement carries the sum (ADR-0027).
           // A failure shell is no model answer, so it adds no usage.
-          if (!isFailureShell(event.message)) work.seat?.spent(usageOf(event.message));
+          if (!isFailureShell(event.message)) work.seat?.spent(usageOf(event.message.usage, current.definition.model));
         }
         const entry = historyMessage(event.message);
         if (entry) deps.appendMessage(entry);
@@ -667,14 +683,26 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
       const { prompt, reserved } = turnPrompt(submission, read, definition, current.briefings);
       turn.prompt = prompt;
       if (reserved.length > 0) unacked.set(prompt, reserved);
-      await engine.run({
-        model,
-        thinkingLevel,
-        systemPrompt,
-        tools,
-        context,
-        prompt,
-      });
+      // A sweep that comes while the engine runs waits for the run's end, at most
+      // `ENGINE_SETTLE_HOLD_MS`, so its Settlement carries the Usage of the answer that it cut. The
+      // cut of a drain releases the hold at once: a cut run parks, and a drain must not wait.
+      const release = seat?.holdSettlement(ENGINE_SETTLE_HOLD_MS);
+      const onCut = (): void => release?.();
+      seat?.cut.addEventListener("abort", onCut, { once: true });
+      if (seat?.cut.aborted) onCut();
+      try {
+        await engine.run({
+          model,
+          thinkingLevel,
+          systemPrompt,
+          tools,
+          context,
+          prompt,
+        });
+      } finally {
+        seat?.cut.removeEventListener("abort", onCut);
+        release?.();
+      }
       results.flush();
       // The calls the run never started (ADR-0027): an abort or a trip ended it between two calls of
       // its last model answer, and the engine runs no later call and gives it no result. Each gets

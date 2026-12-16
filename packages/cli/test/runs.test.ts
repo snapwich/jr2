@@ -106,3 +106,32 @@ test("`jr2 runs` prints a dispatched run's `dispatchedBy` as sent, and a plain r
   assert.deepEqual(dispatched!.dispatchedBy, by);
   assert.equal("dispatchedBy" in plain!, false);
 });
+
+// Each run carries its cost (ADR-0087), as the Orchestrator sends it.
+
+test("`jr2 runs` prints each run's `cost` and `costComplete` as sent; a run with no Usage has neither", async () => {
+  const fetch: Io["fetch"] = async (url) =>
+    new URL(url).pathname === "/runs"
+      ? Response.json({
+          runs: [
+            { ...R1, cost: 0.00045 },
+            { ...R1, runId: "r2", cost: 0, costComplete: false },
+            { ...R1, runId: "r3", costComplete: false },
+            { ...R1, runId: "r4" },
+          ],
+        })
+      : Response.json([]);
+  const { io, out } = mkIo(fetch);
+  assert.equal(await main(["runs"], io), 0);
+  const listed = JSON.parse(out()) as Array<{ runId: string; cost?: number; costComplete?: false }>;
+  assert.deepEqual(
+    listed.map((r) => [r.runId, r.cost, r.costComplete]),
+    [
+      ["r1", 0.00045, undefined],
+      ["r2", 0, false],
+      ["r3", undefined, false],
+      ["r4", undefined, undefined],
+    ],
+  );
+  assert.ok(!("cost" in listed[3]!) && !("costComplete" in listed[3]!));
+});

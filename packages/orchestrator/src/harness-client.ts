@@ -38,6 +38,7 @@
 // observability, though jr2 never reads it (the actor is stopped by then; see actor.ts).
 
 import { orchestratorLine } from "./log.ts";
+import { checkUsage } from "./usage.ts";
 import type { LogPair } from "./log-line.ts";
 import { agentActorWith } from "./actor.ts";
 import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "./dial.ts";
@@ -1386,8 +1387,10 @@ function faultMessage(settlement: Settlement): string {
 
 /** The Settlement fields alone, off the stream chunk's envelope, and the names of the fields that
  * were left out because they were not the wire's shape: a `report` (`workspaceReportOf`), an
- * `error.provider` that is not `{ limit: boolean }`, an `error.boot` that is not a boot (ADR-0087).
- * The Settlement itself is always kept: its outcome is what the Agent actor acts on. */
+ * `error.provider` that is not `{ limit: boolean }`, an `error.boot` that is not a boot, a `usage`
+ * that `checkUsage` refuses (ADR-0087). A refused `usage` is left out as a whole, so the
+ * Submission's Usage is not known. The Settlement itself is always kept: its outcome is what the
+ * Agent actor acts on. */
 function toSettlement(event: SubmissionSettledEvent): { settlement: Settlement; dropped: string[] } {
   const { submissionId, outcome, error, report } = event;
   const dropped: string[] = [];
@@ -1405,8 +1408,16 @@ function toSettlement(event: SubmissionSettledEvent): { settlement: Settlement; 
   }
   const checked = report === undefined ? undefined : workspaceReportOf(report);
   if (report !== undefined && checked === undefined) dropped.push("report");
+  const usage = checkUsage(event.usage);
+  if (!usage.ok) dropped.push(usage.reason);
   return {
-    settlement: { submissionId, outcome, ...(kept ? { error: kept } : {}), ...(checked ? { report: checked } : {}) },
+    settlement: {
+      submissionId,
+      outcome,
+      ...(kept ? { error: kept } : {}),
+      ...(checked ? { report: checked } : {}),
+      ...(usage.ok && usage.usage ? { usage: usage.usage } : {}),
+    },
     dropped,
   };
 }

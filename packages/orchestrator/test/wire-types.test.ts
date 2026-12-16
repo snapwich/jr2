@@ -29,6 +29,7 @@ const settlement: Mutual<client.Settlement, harness.Settlement> = agree;
 const outcome: Mutual<client.SettlementOutcome, harness.SettlementOutcome> = agree;
 const error: Mutual<client.SettlementError, harness.SettlementError> = agree;
 const usage: Mutual<client.SubmissionUsage, harness.SubmissionUsage> = agree;
+const modelUsage: Mutual<client.ModelUsage, harness.ModelUsage> = agree;
 const report: Mutual<client.WorkspaceReport, harness.WorkspaceReport> = agree;
 const killedProcess: Mutual<client.KilledProcess, harness.KilledProcess> = agree;
 const abortCause: Mutual<client.AbortCause, harness.AbortCause> = agree;
@@ -94,6 +95,7 @@ test("the client's wire shapes and the Harness's are one contract", () => {
     outcome,
     error,
     usage,
+    modelUsage,
     report,
     killedProcess,
     abortCause,

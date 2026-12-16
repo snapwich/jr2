@@ -7,12 +7,18 @@ Custodian's log goes away with its pod. The memory guard acts on a kill
 to its machine ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)), but a Notice is for the Agent,
 and it says only what an Agent can use.
 
+A person also wants to know what a run cost: the tokens of each model and their cost in US dollars. The Harness knows
+the Usage of each Submission and sends it on the Submission's Settlement
+([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), and a Settlement goes away with the
+Harness's conversation.
+
 A cluster that keeps its pod logs in a log store keeps the rest. There a person finds the lines of each component of jr2
 by their facts, and a store can read a line by its facts only when the line has a form that it knows.
 
 The requirement: the run's record keeps each thing that went wrong under the run, once, with the facts that a person
-needs to diagnose it, for as long as jr2 keeps the run. Each line that jr2 logs has one form, which a log store can read
-and which a value cannot break. What an Agent or a model reads does not change.
+needs to diagnose it, for as long as jr2 keeps the run. It keeps the Usage of the run, by Agent and model, with each
+Submission counted once, and it says when that Usage is not complete. Each line that jr2 logs has one form, which a log
+store can read and which a value cannot break. What an Agent or a model reads does not change.
 
 ## Decision
 
@@ -140,19 +146,97 @@ and which a value cannot break. What an Agent or a model reads does not change.
   figures can thus come up to 2 s after `jr2 run` returns. A run that ends with a fault keeps its Sandboxes
   ([ADR-0012](0012-workspace-wrapper-machine.md)), so they get no such read.
 
+- **The Harness prices, and the Orchestrator adds up.** The cost of each model call is the Harness's: jr2's engine
+  prices at pi's catalog rates at the pin, or at the `rates` of a `harness.provider` model
+  ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)), and a guest harness at the catalog
+  rates of each model that `proxy` counted
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)). A
+  model with no rates costs 0. The Orchestrator reads no rate. It adds the `usage` of each Settlement of the run's
+  Agents to the run's record, as rows by Agent and model. The Agent of a row is its slot name, the name in its Machine:
+  two Agents of one name in two Machines of a run share a row. The model of a row comes from the Settlement's
+  `usage.byModel` when it has one, and then the record reads only `byModel`. A key of `byModel` is kept when its
+  provider is the provider of the model that the Turn was admitted with, and each other key is counted under the model
+  `other`. A model specifier has a `/`, so `other` is never a real model. A `usage` with no `byModel` counts under the
+  admitted model, which the admission ledger keeps beside the Agent's name
+  ([ADR-0016](0016-agent-turn-mechanics-are-internal.md)). The Orchestrator checks a `usage` as it comes off the wire:
+  each number is finite and 0 or more, and `byModel` has at most 8 keys of at most 200 bytes. A `usage` out of its shape
+  is dropped whole, counts as not known, and is named in the `fields=` of the `bad-settlement` line. A run counts only
+  the Usage of its own Agents, not of the runs that it dispatched, and jr2 sets no ceiling on it.
+
+- **Each Submission is counted once.** The count is where the Agent's Actor reads each Settlement. When the count is
+  saved, the admission ledger's entry of the Submission gets a mark, `usageCounted`, in the same save as the sum. A
+  replay of the stream after a restore reads the Settlement again and adds nothing. The mark holds only while the entry
+  is of the counted Submission: a continued Turn replaces the entry, and its new Submission is counted on its own.
+
+- **The Usage of a Submission is known or not known.** A Settlement with `usage` is known, also with zeros (a model that
+  never answered, a Submission that never ran). One with no `usage` is not known: the Harness lost it (ADR-0027). A
+  Submission is also not known when its Settlement was not read: a read that its bound ended, a conversation or a
+  Harness that is gone (404), a refused key, a Harness restart that the watch saw cut the read, and a Sandbox with a
+  loss verdict. The record counts each such Submission in `unknown`, and the run's Usage is then not complete: its sum
+  is a lower bound.
+
+- **The Settlement of a swept Submission is read after the sweep.** A Turn ends at the Agent's pick, a cancel, a timeout
+  or a transition of the parent, and that stops the Agent's Actor, often before the Settlement of its last Submission
+  comes (ADR-0024). So the Actor's sweep starts one more read of that Settlement, from the admission's offset, with the
+  Actor's own client, bounded at 25 s (a guest harness's Settlement can wait 20 s). Its Settlement is counted, and its
+  report and provider error are kept, as for each other Settlement. It never holds the Machine. The read is made only
+  when the Submission is not counted yet, when the Actor admitted or re-attached it (a continued Turn that stops before
+  its first admission finds its predecessor's entry, which its predecessor reads), when no read of the process holds it
+  already, and not when the Orchestrator itself is stopping: then the restore re-attaches the Agent and reads it.
+  - **An open read is on the record.** The record lists each read that is open (`open`, by the ledger's key and the
+    Submission), and the save that counts the read removes it. The run's Usage is not complete while the list is not
+    empty. A restore in another process counts each read that is still on the list as not known. A restore in the same
+    process (a publish) keeps a read that the process still holds, and that read counts when it ends. At the first
+    restore of a process, each run that was not live when the restore began and has an open read that the process does
+    not hold gets those reads counted as not known, so an ended run is not left not complete. A read that starts after
+    its run's last save (a Failure or a defect saves the end before it stops the Agents, and a run can end with two
+    Agents in their Turns) goes on the open list of the saved blob with `amend`, and counts there.
+  - **A restore that does not re-attach counts what no read will.** When a restore marks a run `lost` or `drifted`, the
+    last Submission of each ledger entry that is not counted and not on the open list was in flight at the stop, and no
+    read will count it. Each counts as not known, and its entry gets the mark, in the same write as the verdict. A read
+    past the open list's bound also marks its entry, so that a Submission is never counted as not known twice.
+  - **The delete of a Sandbox waits for its reads.** Before the read before the delete, the Orchestrator waits for the
+    open reads of the Sandbox's swept Submissions, at most 25 s in all. So the end of a Workspace, the end of the run,
+    the answer to a cancel and the delete of a stopped run can wait up to 25 s more. A Sandbox with a loss verdict does
+    not wait: its open reads end, and a later read of it is not made. Each such Submission counts as not known. The
+    Instance Harness is not deleted, and its reads end in their own time.
+  - **A read can end after the run.** A run whose read is open is saved without that Submission, with its Usage not
+    complete. When the read ends, the record writes its Usage into the run's saved blob with `amend`, which also writes
+    the row's listing again ([ADR-0065](0065-a-persist-survives-a-crash-and-history-is-kept-for-a-set-time.md)).
+    `jr2 run` does not wait for the reads: the status that it prints can show `complete: false`.
+
+  A save of the Usage that fails prints `jr2.orchestrator action=usage-record-failed`, with `run=` and `error=`. A
+  failed save of one run does not stop the saves of the other runs. At a restore, a failed read of the runs whose Usage
+  is not complete prints the same line with `error=` only.
+
 - **The record has bounds.** A run keeps the last 50 Incidents that it recorded. Past that, the first recorded is
   dropped: its kind is counted in `incidentsDropped`, and its key is kept, with the last 200 such keys, so that a late
   witness of it adds nothing. It keeps the highest restart of the last 50 Custodian pods that restarted. A run keeps the
   figures of its newest 50 Sandboxes. A `reason` or a `message` is cut to 1024 bytes, at a code point. A kill names at
   most 5 processes. A standing Pool's run keeps only the newest of each, as any run does
   ([ADR-0017](0017-pool-over-a-source-port.md)). Measured at every bound, the record adds about 239 KB to a run's blob,
-  and about 751 KB when each text is of control characters, which JSON writes in 6 bytes each.
+  and about 751 KB when each text is of control characters, which JSON writes in 6 bytes each. The Usage keeps at most
+  64 rows of Agent and model; the Usage of each row past the bound is added to `rest`, one sum for all of them. It keeps
+  at most 64 open reads; a read past the bound counts as not known at once. An Agent's name and a model on a row are cut
+  to 200 bytes. Measured at every bound, the Usage adds about 56 KB to a run's blob, and about 180 KB when each name is
+  of control characters.
 
-- **The record is behind `read`.** `GET /runs/:id` gives a Caller with the `read` scope `incidents`, `incidentsDropped`
-  and `workspaces` in the run's status, and its feed (`GET /runs/:id/events`) carries them. An `answer`-only Caller and
-  the open observation get none of them: `observe()` does not carry them
+- **The record is behind `read`.** `GET /runs/:id` gives a Caller with the `read` scope `incidents`, `incidentsDropped`,
+  `workspaces` and `usage` in the run's status, and its feed (`GET /runs/:id/events`) carries them. `usage` is the sum
+  (`input`, `output`, `cacheRead`, `cacheWrite`, `cost`), `complete`, `unknown` when above 0, `by` (the rows, in the
+  order that each was first counted) and `rest`. `GET /runs`, which also needs `read`, gives each row `cost` when the
+  run has a counted Submission, also at 0, and `costComplete: false` when its Usage is not complete. An `answer`-only
+  Caller and the open observation get none of them: `observe()` does not carry them
   ([ADR-0014](0014-observation-is-open-run-state-is-not.md)). A process name, a reason and a message are data of a
-  Sandbox, a provider or the cluster, as `context` can be. A blob with none of the fields shows none of them.
+  Sandbox, a provider or the cluster, as `context` can be. An Agent's name on a row of the Usage is the author's, or an
+  Agent's in a Chart, and it is data too. A blob with none of the fields shows none of them. A cost is a sum of floats:
+  a reader compares it with a tolerance. With `read`, the Console's run page shows the selected run's record in the
+  words of `jr2 status`: the Usage total, with one line for each row and for `rest`; each Incident, with the line of the
+  dropped ones; and each Workspace's figures. Each name and text is a text node, with the same U+FFFD replacement as
+  `jr2 status`. An ended run sends no frame when its record changes
+  ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). So while the selected run is not live and its
+  Usage is not complete or a Workspace's figures are not final, the page reads the run again at each snapshot of the
+  fleet (10 s), at most 12 times.
 
 - **A provider error comes from a source that jr2 trusts.** A Settlement's error has `provider: { limit }` when the Turn
   failed on its model provider (ADR-0027). In jr2's engine, it is set when the last model answer ended in a provider
@@ -293,9 +377,20 @@ and which a value cannot break. What an Agent or a model reads does not change.
 - **`jr2 status` shows the record to a person.** After the lines that it prints already, `jr2 status <run>` prints on
   stderr one `incident:` line for each Incident, in the order that the record holds them, one `incidents dropped:` line
   when the bound dropped some, and one `workspace` line for each Sandbox's figures, with `not final` until the read
-  before the delete came. Each name and text on these lines is data: it is cut at 300 characters, and each control
-  character, line separator and direction override becomes U+FFFD. The JSON on stdout is the run's status, with the
-  fields above.
+  before the delete came. Then it prints the run's Usage, when the run has one:
+
+  ```text
+  usage: <input> in, <output> out, <cache read> cache read, <cache write> cache write, $<cost>
+  ```
+
+  The cost has 4 decimals, a half rounded up; a cost above 0 that rounds to 0 is `<$0.0001`. When the Usage is not
+  complete, the cost is `at least $<cost>` (`more than $0` for a cost that rounds to 0), followed by
+  `(<n> Submission(s) not known)`, or by `(a Settlement is not read yet)` while only a read is open. When the run has
+  more than one row, or a `rest`, one line follows for each row,
+  `usage: <agent> on <model>: <parts>, <n> Submission(s)`, and one for the rest,
+  `usage: other Agents: <parts>, <n> Submission(s)`. Each name and text on these lines is data: it is cut at 300
+  characters, and each control character, line separator and direction override becomes U+FFFD. The JSON on stdout is
+  the run's status, with the fields above.
 
 - **What the record does not hold.**
   - A kernel kill names no process and has no peak.
@@ -325,6 +420,20 @@ and which a value cannot break. What an Agent or a model reads does not change.
     comes late (the list or the read before the delete) can put an older Incident after a newer one.
   - When the 200 kept keys of dropped Incidents are full, the oldest key is forgotten, and a late witness of that
     Incident can add it again.
+  - The Usage of a Compaction summary that failed or that an abort ended is not counted, and the Usage stays complete
+    ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)).
+  - An answer that a sweep, a cut or a provider error ended (an error status, a dropped connection) counts only what the
+    provider reported before the end. An `openai-completions` provider reports its usage in its last chunk, so such an
+    answer adds nothing, and its Settlement (`failed`, with `usage`) reads as known. The engine keeps only the last
+    attempt of a request that it retried, so the Usage of each earlier attempt is not counted. A guest call that a cut
+    ended counts its `max_tokens` as its output
+    ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), so its output can be too high.
+  - A Submission whose run ended and that waits for its sweep is kept by the Harness only by its id. When the Harness
+    restarts in that wait, the Submission's Usage is lost and counts as not known.
+  - When a swept run of jr2's engine does not end within 2 s, its Settlement has no `usage`, and it counts as not known.
+  - A Submission that the Harness admitted while the Agent's Actor stopped (the admit was in flight, or its answer came
+    after the stop) is not on the ledger. The sweep settles it, and no read counts it, also not as not known.
+  - The Usage of the model calls of `jr2 up`'s provider check is in no run.
 
 ## Considered options
 
@@ -350,11 +459,28 @@ and which a value cannot break. What an Agent or a model reads does not change.
   loss and its second restart the keys of the first, and they would be lost. The name is in a key only when no witness
   gave a UID.
 
+- **The Orchestrator prices from the config.** The Orchestrator would read the rates of each model and price the tokens
+  of each Settlement. Rejected: the Harness already prices each call (pi's catalog for jr2's engine and for a guest
+  harness), and a second price list in the Orchestrator would have to agree with the catalog at the pin. With `rates` on
+  a `harness.provider` model, one place prices: the Harness.
+- **One sum for each Submission, with no split by model.** Rejected: a guest harness calls a second, cheaper model for
+  its own small requests, and one sum would count those calls under the Turn's model. `byModel` puts each under its own
+  model.
+- **A run's Usage with the Usage of the runs that it dispatched.** Rejected: each dispatched run has its own record, and
+  a sum over them would count one Submission in two runs. A reader who wants the sum adds the runs.
+- **The run host reads a swept Submission's Settlement with a Harness client of its own.** Rejected: the Agent's Actor
+  already reads each Settlement and keeps its report and its provider error. A second reader would need a second place
+  that keeps them, and the Actor's own read after its stop keeps one place.
+
 ## Consequences
 
-- A person reads what went wrong under a run in `jr2 status` and `GET /runs/:id`, for as long as jr2 keeps the run.
+- A person reads what went wrong under a run in `jr2 status`, `GET /runs/:id` and the Console's run page, for as long as
+  jr2 keeps the run.
 - What an Agent and a model read does not change, so this decision runs no `@model` tier.
-- Each new Incident of a live run is one more save of its blob.
+- Each new Incident of a live run is one more save of its blob, and so is each counted Submission and each read that
+  opens after a sweep.
+- The delete of a Sandbox, and so the end of a run with a Workspace and the answer to a cancel, can wait up to 25 s for
+  the Settlements of its swept Submissions.
 - A restore prints a `jr2.incident kind=orchestrator-restart` line for each run that it re-attaches.
 - A person or a log store reads each line of jr2 by its keys, with one parser. A reader of a line matches its keys, not
   its words.

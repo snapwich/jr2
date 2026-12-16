@@ -167,6 +167,25 @@ Feature: The Console in a real browser
       Then the rail lists the ended runs of "ping" under their heading
       And the rail shows the run as "done"
 
+  Rule: the run page shows the run's record: its Usage, its Incidents and its Workspaces' figures
+    ADR-0087: with `read`, the run page shows the Usage of the selected run (the sum, then one
+    line for each Agent and model), in the words of `jr2 status`. The stub Harness settles the
+    swept Turn with the Usage that the scenario scripts. This tier has no Sandbox, so a
+    Workspace's figures are proved in console-store.test.ts.
+
+    Scenario: a run's Usage shows on the run page, by Agent and model
+      Given a fresh instance
+      And the instance also has the "review" workflow
+      And the orchestrator is serving
+      And the stub harness settles each swept Turn with 100 in, 10 out and a cost of 0.00045
+      And I start the "review" workflow against the stub harness
+      And the agent calls "request_review" with summary "PR up"
+      When I open the Console at "/workflows/review"
+      And I enter the Instance token
+      And I select that run in the rail
+      Then the run page shows the Usage "100 in, 10 out, 0 cache read, 0 cache write, $0.0005"
+      And the run page shows the Usage row "coder on stub/model: 100 in, 10 out, 0 cache read, 0 cache write, $0.0005, 1 Submission"
+
   Rule: the bottom drawer shows an Agent's conversation
     ADR-0023, ADR-0032: closed, the bottom drawer is a tab for each Agent slot of the selected run,
     with a dot while a Turn is open. Open, it shows the slot's kept conversation, and follows it.

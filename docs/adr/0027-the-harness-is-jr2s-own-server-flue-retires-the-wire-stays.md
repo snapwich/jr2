@@ -237,15 +237,26 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
     ([ADR-0026](0026-a-turn-that-is-over-is-never-prompted.md)). `failed` and `aborted` carry an error, `aborted` the
     type `{type: "submission_aborted"}` — continuity with what ADR-0024/0025 recorded. `completed` and `ended` carry
     none: nothing went wrong. A Settlement also carries its Submission's Usage, as `usage`: the input, output,
-    cache-read and cache-write tokens and the cost, summed over the Submission's model answers. The cost is pi-ai's,
-    from its catalog rates, so a `harness.provider` model with no rates costs 0. A Compaction summary's model call is
-    not in it. The field is optional. A Submission whose model never answered carries none, and so does one lost with a
-    restarted Harness, because its Usage was lost with it. The reason is the `@model` tier
-    ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)): it records the
-    tokens and the cost of each trial, and the Settlement is the one place outside the pod that knows them. The
-    Orchestrator does not read `usage`. Three more optional fields are for the run's record
-    ([ADR-0087](0087-jr2-tells-what-it-does.md)), and the Orchestrator reads them. A field out of its shape is left out,
-    and the Settlement is kept: its outcome is what the Agent's Actor acts on.
+    cache-read and cache-write tokens and the cost, summed over the Submission's model calls, a Compaction summary's
+    call included ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md)). In jr2's engine the cost is pi-ai's,
+    from its catalog rates or from the `rates` of a `harness.provider` model
+    ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)); a model with no rates costs 0.
+    `usage.byModel` splits the same Usage by model, with the model specifier as the key, when the Usage is not zero;
+    jr2's engine sends one key, the model that the Turn named. `usage` present means that the Usage is known: a
+    Submission whose model never answered, or that never ran, carries zeros. `usage` is absent only when the Usage is
+    lost: a Submission lost with a restarted Harness, a guest harness's Turn whose usage did not come in time or whose
+    withdraw failed
+    ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)),
+    and a Submission of jr2's engine whose run did not end within 2 s of its sweep. A sweep while jr2's engine runs
+    holds the Settlement until the engine's run ends, at most 2 s, so that the answer that the sweep cut counts as far
+    as the provider reported it; the cut of a drain releases the hold at once. An answer that a cut ended has only the
+    usage that the provider sent before the cut: an `openai-completions` provider sends it in its last chunk, so such an
+    answer adds none. The Orchestrator adds each `usage` to the run's record and counts an absent one as not known
+    ([ADR-0087](0087-jr2-tells-what-it-does.md)), and the `@model` tier records it for each trial
+    ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). Three more
+    optional fields are for the run's record ([ADR-0087](0087-jr2-tells-what-it-does.md)), and the Orchestrator reads
+    them. A field out of its shape is left out, and the Settlement is kept: its outcome is what the Agent's Actor acts
+    on.
     - `report`: the Workspace's figures (its peak memory and the refusals of its `proxy`), on each Settlement of a
       Sandbox's Harness. The Instance Harness holds no Workspace and sends none. `GET /report` gives the same report,
       and the Instance Harness answers it with 403.

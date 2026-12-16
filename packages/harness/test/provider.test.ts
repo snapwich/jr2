@@ -73,6 +73,22 @@ test("resolveModel: limits pass through per-model → provider-level → 0", () 
   assert.equal(limitless.maxTokens, 0);
 });
 
+test("resolveModel: a custom model's cost is its own `rates`, else 0 (ADR-0018, ADR-0087)", () => {
+  const rated = modelsFor(
+    {
+      provider: {
+        ...vllm.provider!,
+        models: { rated: { rates: { input: 3, output: 15, cacheRead: 0.3 } }, plain: {} },
+      },
+    },
+    {},
+  );
+  assert.deepEqual(resolveModel(rated, "vllm/rated").cost, { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 });
+  const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  assert.deepEqual(resolveModel(rated, "vllm/plain").cost, none);
+  assert.deepEqual(resolveModel(rated, "vllm/unlisted").cost, none);
+});
+
 test("resolveModel: an id the custom provider did not list synthesizes against its endpoint", () => {
   const model = resolveModel(modelsFor(vllm, {}), "vllm/unlisted-model");
   assert.equal(model.baseUrl, "http://llm.lan:8000/v1");

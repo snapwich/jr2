@@ -33,9 +33,11 @@ presents a credential; the page never ships with one.
   its name, the name that jr2 shows, and its scopes for each Workflow. It renders a control only where a scope opens its
   route: the start form with `start` for that Workflow, Gate cards with `answer`, cancel with `cancel`, a run's full
   state with `read`, and the Steering box with `steer`. The page re-fetches a run on a frame only for a Caller with
-  `answer` or `read` on its Workflow. The nav shows who the page acts as: the name that jr2 shows, else `<via>/<name>`,
-  with the scopes in its title, and a sign-out button in place of the field. The server still checks each request
-  (ADR-0014); the page hides a control so that a person does not meet a 403, not as a guard.
+  `answer` or `read` on its Workflow. With `read`, it also reads an ended selected run again at a snapshot of the fleet
+  while its record waits for a fact that comes after its end ([ADR-0087](0087-jr2-tells-what-it-does.md)). The nav shows
+  who the page acts as: the name that jr2 shows, else `<via>/<name>`, with the scopes in its title, and a sign-out
+  button in place of the field. The server still checks each request (ADR-0014); the page hides a control so that a
+  person does not meet a 403, not as a guard.
 - **The credential lives in `sessionStorage`** — survives a reload, dies with the tab, never a cookie (no ambient
   credential, no CSRF surface). A typed token and a login's JWT live there alike. A later 401 (an expired JWT, a rotated
   token) drops the UI back to observer mode rather than failing per widget.

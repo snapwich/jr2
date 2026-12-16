@@ -51,6 +51,8 @@ import {
   emptyStore,
   failureReason,
   machineDocSource,
+  recordOf,
+  rereadSelected,
   may,
   selectedDocSource,
   selectedRunDrift,
@@ -352,7 +354,7 @@ function refreshInbox(): void {
   })();
 }
 
-// ---- Run details: waits, picks, failure, starter (frame-triggered — ADR-0064, ADR-0024) ---------
+// ---- Run details: waits, picks, failure, starter, record (frame-triggered) ----------------------
 
 /** Per-run re-fetch serials — fetch bookkeeping like `docs`, not belief. The browser runs these
  *  requests on parallel connections, so answers can land out of ORDER, and an older answer folded
@@ -361,10 +363,12 @@ function refreshInbox(): void {
 const runFetchSerial = new Map<string, number>();
 
 /** Re-read one run's status off the guarded surface: why its Workspaces in `placing` wait
- *  (ADR-0064), its outstanding picks (ADR-0024), its Failure's reason (ADR-0073) and who started it
- *  (ADR-0078), each folded as its own frame. Called for the selected run only, on its selection and
- *  on every frame that touches it: a Workspace enters and leaves `placing` with a frame. For an ended run that the page does not
- *  watch, the same answer is its last status (ADR-0032). */
+ *  (ADR-0064), its outstanding picks (ADR-0024), its Failure's reason (ADR-0073), who started it
+ *  (ADR-0078) and its record (ADR-0087), each folded as its own frame. Called for the selected run
+ *  only, on its selection and on every frame that touches it: a Workspace enters and leaves
+ *  `placing` with a frame. For an ended run that the page does not watch, the same answer is its
+ *  last status (ADR-0032). An ended run sends no frame, so a snapshot reads it again while its
+ *  record waits for a late fact (`rereadEnded`). */
 async function readRun(runId: string, workflow: string): Promise<void> {
   // Observer mode, or a Caller that may not read this Workflow: the server would refuse the read,
   // so the page does not make it (ADR-0032).
@@ -403,16 +407,18 @@ async function readRun(runId: string, workflow: string): Promise<void> {
       },
     });
   }
-  // The reason of a run that ended `failed` (ADR-0073), and who started the run (ADR-0078).
+  // The reason of a run that ended `failed` (ADR-0073), who started the run (ADR-0078), and what
+  // its record holds: its Usage, its Incidents and its Workspaces' figures (ADR-0087).
   dispatch({ kind: "failure", runId, reason: failureReason(body) });
   dispatch({ kind: "starter", runId, startedBy: body.startedBy ?? null });
+  dispatch({ kind: "record", runId, record: recordOf(body) });
 }
 
 /** {@link readRun}, one read for each run at a time: status frames come on every save. */
 const refreshRun = coalesced(readRun);
 
-/** Read the selected run's details. The Console shows waits, picks, a failure and a starter for the
- *  selected run only, so it reads no other run's. */
+/** Read the selected run's details. The Console shows waits, picks, a failure, a starter and the
+ *  record for the selected run only, so it reads no other run's. */
 function readSelected(): void {
   const id = store.selectedRunId;
   if (!id || !store.workflow) return;
@@ -920,10 +926,24 @@ function connectFeed(name: string): void {
 // ---- Fleet snapshots ----------------------------------------------------------------------------
 // The unselected workflows have no feed — never more than one EventSource. They get REST snapshots
 // (`GET /workflows/:name/runs`) on an interval and on tab focus, folded through the same reducer.
-// Each round reads the inbox once more (it is fleet-wide), the Assembly, and the selection's ended
-// runs and conversations.
+// Each round reads the inbox once more (it is fleet-wide), the Assembly, the selection's ended
+// runs and conversations, and an ended selected run whose record is not whole yet.
 
 const SNAPSHOT_MS = 10_000;
+
+/** How many times a snapshot read the selected run again since it was selected: fetch bookkeeping,
+ *  like the serials. `rereadSelected` stops at its limit. */
+let rereads: { runId: string | null; n: number } = { runId: null, n: 0 };
+
+/** Read the selected run again when it ended and its record still waits for a fact that comes after
+ *  the end: the Usage of a swept Submission, or a Workspace's final figures (ADR-0087). An ended run
+ *  sends no frame when its record changes. */
+function rereadEnded(): void {
+  if (rereads.runId !== store.selectedRunId) rereads = { runId: store.selectedRunId, n: 0 };
+  if (!rereadSelected(store, rereads.n)) return;
+  rereads.n++;
+  readSelected();
+}
 
 async function snapshotWorkflow(name: string): Promise<void> {
   try {
@@ -947,6 +967,7 @@ async function snapshotFleet(): Promise<void> {
   refreshInbox();
   if (store.workflow) void refreshHistory(store.workflow);
   if (store.selectedRunId) void refreshTalk(store.selectedRunId);
+  rereadEnded();
   for (const name of store.workflows) {
     if (name === store.workflow) continue; // the selection's feed is fresher than any snapshot
     await snapshotWorkflow(name);

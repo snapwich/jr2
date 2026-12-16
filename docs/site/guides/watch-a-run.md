@@ -59,7 +59,10 @@ Workflows that a run can start. To read the state and the context of a run, use 
 [Workspace](../reference/glossary.md#workspace) that waits for capacity also has `placing`: the path of each such
 Workspace in the run. `jr2 status` tells why it waits. A run that a `dispatch` [Effect](../reference/glossary.md#effect)
 started has `dispatchedBy`: the run that started it, the slot of the Effect, the id of the Effect (`effect`), and its
-`depth` in the chain. [Start a run from a run](start-a-run-from-a-run.md) shows it.
+`depth` in the chain. [Start a run from a run](start-a-run-from-a-run.md) shows it. A run that has counted the Usage of
+a Submission has `cost`: the cost of its [Usage](../reference/glossary.md#usage) in US dollars, also when it is 0.
+`costComplete: false` tells that the Usage of the run is not complete, so `cost` is a lower bound, or is absent when jr2
+knows no Usage of the run yet.
 
 ## List the runs that ended
 
@@ -113,6 +116,7 @@ The status is a [`RunStatus`](../reference/http-api.md#type-runstatus), with the
 | `incidents`        | Each [Incident](../reference/glossary.md#incident) of the run, in the order that jr2 recorded them: its `kind`, when it happened (`at`), its Workspace and Agent when jr2 knows them, and the facts of its kind. jr2 keeps the last 50 that it recorded. |
 | `incidentsDropped` | How many Incidents of each kind jr2 did not keep, when the run had more than 50.                                                                                                                                                                         |
 | `workspaces`       | The figures of each Sandbox of the run: its peak memory against the limit of its `sandbox` container, and the refusals of its `proxy`. `final` when jr2 read them before it deleted the Sandbox.                                                         |
+| `usage`            | The [Usage](../reference/glossary.md#usage) of the run: the tokens and the cost of its model calls, `complete`, and `by`, the Usage of each Agent on each model. [Read what a run cost](#read-what-a-run-cost) tells its fields.                         |
 
 `jr2 status` also prints on stderr who started the run, from `startedBy`: `started by: <via>/<name>`, then the name that
 jr2 shows and `on behalf of <party>` when the [Caller](../reference/glossary.md#caller) gave them. For a run that a
@@ -150,6 +154,46 @@ a memory kill.
 
 `jr2 status` with no run id does not read a run. It prints the current Assembly, each Assembly that a live run holds,
 and the [Repos](../reference/glossary.md#repo) of the Instance.
+
+## Read what a run cost
+
+For a run whose Agents ran a model, `jr2 status` also prints its [Usage](../reference/glossary.md#usage) on stderr, as
+the last lines. A run with two Agents prints a line for the run, then one line for each Agent on each model:
+
+<!-- output: not run -->
+
+```text
+usage: 18342 in, 2210 out, 0 cache read, 0 cache write, $0.0000
+usage: writer on local/qwen3.6-35b-a3b: 10514 in, 1460 out, 0 cache read, 0 cache write, $0.0000, 3 Submissions
+usage: reviewer on local/qwen3.6-35b-a3b: 7828 in, 750 out, 0 cache read, 0 cache write, $0.0000, 2 Submissions
+```
+
+The first line counts the input tokens, the output tokens, the tokens that the provider read from its cache and wrote to
+it, and the cost in US dollars, with 4 decimals. A cost above 0 that rounds to 0 is `<$0.0001`. A run with one Agent on
+one model prints only the first line. The model's provider reports the tokens. The cost is at the rates of the model:
+[Use a local model](use-a-local-model.md#give-the-model-its-rates) tells how to give rates to a model of your own
+endpoint. A model with no rates costs `$0.0000`, and its tokens are still counted.
+
+jr2 counts the Usage of each Submission when the Submission ends, once, also after a restart of the Orchestrator. When
+jr2 does not know the Usage of a Submission, the cost is a lower bound, and the first line says `at least`:
+
+<!-- output: not run -->
+
+```text
+usage: 52310 in, 4120 out, 0 cache read, 0 cache write, at least $0.0729 (1 Submission not known)
+```
+
+A Submission is not known when its Usage was lost: the Harness restarted under it, its Sandbox was lost, or jr2 could
+not read how it ended. `(a Settlement is not read yet)` tells that jr2 still reads the end of a Submission. The end of a
+Workspace waits for that read, at most 25 seconds. A Submission of an Agent that runs on the Instance Custodian can be
+read after the run ended, so read the run again a little later.
+
+In the JSON, `usage` holds the same Usage: `input`, `output`, `cacheRead`, `cacheWrite` and `cost` for the run;
+`complete`, which is `false` when the cost is a lower bound; `unknown`, the number of Submissions that are not known;
+and `by`, one entry for each Agent and model, with its `agent`, its `model` and its number of `submissions`. jr2 keeps
+64 entries. The Usage of each Agent and model after them is in `rest`, and `jr2 status` prints it as
+`usage: other Agents: …`. The cost is a sum of numbers with decimals, so compare it with a small tolerance, not for
+equality.
 
 ## Follow a run
 
@@ -229,6 +273,10 @@ and `read` scopes for the Workflow ([Open the Console](open-the-console.md) give
   [Failure](../reference/glossary.md#failure): `failed: <reason>`, as `jr2 status` shows it. With no token, the rail
   shows only the status `failed`, in orange.
 - For the run that you selected, the Console shows who started it, such as `started by token/ci`.
+- For the run that you selected, the Console shows its record, in the words of `jr2 status`: the total of its Usage,
+  with one line for each Agent and model; its Incidents; and the figures of each Workspace. While an ended run's Usage
+  is not complete, or a figure of a Workspace is not final, the Console reads the run again every 10 s, at most 12
+  times.
 - The Fleet rail lists the ended runs of the Workflow under its live runs. The bottom drawer shows the conversation of
   each Agent slot of the run that you selected ([Open the Console](open-the-console.md#read-a-conversation)).
 

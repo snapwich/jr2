@@ -130,6 +130,8 @@ test("admits the run over a port built from input.endpoint and ledgers the admis
     ...mock.minted,
     instanceId: "inst-42",
     agent: "coder",
+    // The Turn's model, as the Orchestrator resolved it: the run's Usage is counted under it (ADR-0087).
+    model: "test/model",
     endpoint: "http://sandbox-7.harness.local:8080",
     // The slot rides it too: the kept conversation's route checks it (ADR-0023, ADR-0076).
     slot: "root/coder",
@@ -1077,6 +1079,7 @@ test("no-signal: a completed turn with no menu call is re-prompted on the SAME i
       task: "do the thing",
       instanceId: "inst-42",
       agent: "coder",
+      model: "test/model",
       endpoint: "http://sandbox-7.harness.local:8080",
       slot: "root/coder",
     },
@@ -1257,6 +1260,7 @@ test("runaway: a FRESH turn is rerolled ONCE — fresh conversation, IDENTICAL p
     ...mock.minted,
     instanceId: "inst-42-r1",
     agent: "coder",
+    model: "test/model",
     endpoint: "http://sandbox-7.harness.local:8080",
     // The slot rides it too: the kept conversation's route checks it (ADR-0023, ADR-0076).
     slot: "root/coder",

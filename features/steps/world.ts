@@ -46,6 +46,7 @@ import {
   startStubHarness,
   type Admission,
   type RunningStubHarness,
+  type StubScript,
 } from "@jr2/orchestrator/internal";
 import type { Browser, Page } from "playwright";
 import { startFakeProvider, type FakeProvider } from "./fake-provider.ts";
@@ -703,6 +704,13 @@ export class E2EWorld {
   async stubHarnessUrl(): Promise<string> {
     this.stub ??= await startStubHarness();
     return this.stub.url;
+  }
+
+  /** Set what the stub Harness settles at each sweep from now on: the Usage of the Submission that
+   * runs, and the delay before it writes the Settlement (ADR-0087). Starts the stub if needed. */
+  async scriptStub(script: StubScript): Promise<void> {
+    await this.stubHarnessUrl();
+    this.stub!.settleWith(script);
   }
 
   /** What the stub has been asked to run so far: one entry per admitted Turn, carrying the slot

@@ -400,7 +400,8 @@ guest harness has the same Frame, the same Briefing, the same Steering messages 
 The `thinkingLevel` Dial sets the effort of the guest harness.
 
 The guest harness holds no model key. For each Turn, the Harness gives it a token of that Turn only, and `proxy` in the
-Custodian puts the key in place of it. `proxy` also counts the tokens of the Turn.
+Custodian puts the key in place of it. `proxy` also counts the tokens of the Turn, by model, and that count is the
+[Usage](../reference/glossary.md#usage) of the Turn in the record of the run.
 
 A guest harness has a cost in trust. It runs beside [Workspace code](../reference/glossary.md#workspace-code), as the
 same user. While its Turn is open, Workspace code can act as the Agent. It can deliver a pick of the Turn's Allowed

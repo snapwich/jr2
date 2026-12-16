@@ -215,13 +215,16 @@ model reads the prompt again in place of the Allowed picks:
 When `claude` ends a second time in the same Turn, the Turn fails, and the run gets
 [`agent.fault`](../reference/mechanism-events.md#agent-fault).
 
-## What a Turn spends
+## A Turn's Usage
 
 `proxy` counts the tokens of each model request of the Turn: the requests of the conversation, of each subagent, and of
-Claude Code's own small requests. The Harness prices the count from the catalog, and records it with the Turn. The count
-comes from `proxy`, not from Claude Code. When the withdraw of the Turn's token cuts a model answer, `proxy` counts the
-output of that answer as its `max_tokens`. When the cut comes before the usage of the answer, `proxy` does not know its
-input, and does not count it.
+Claude Code's own small requests. The count comes from `proxy`, not from Claude Code. The Harness prices the count of
+each model from the catalog, and gives it with the end of each Submission, one entry for each model. jr2 adds it to the
+[Usage](../reference/glossary.md#usage) of the run, by Agent and model, so the requests to the cheaper model have a line
+of their own in `jr2 status` ([Read what a run cost](watch-a-run.md#read-what-a-run-cost)). When the withdraw of the
+Turn's token cuts a model answer, `proxy` counts the output of that answer as its `max_tokens`. When the cut comes
+before the usage of the answer, `proxy` does not know its input, and does not count it. When the Usage of a Turn does
+not come in time, jr2 counts its Submission as not known, and the cost of the run is a lower bound.
 
 ## Read the conversation
 

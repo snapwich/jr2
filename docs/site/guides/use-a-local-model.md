@@ -53,7 +53,8 @@ The fields of [`harness.provider`](../reference/config.md#harness-provider) do t
 - `id` is the first part of each model name. An Agent names this model as `local/qwen3.6-35b-a3b`.
 - `api` is the wire protocol. `"openai-completions"` is the only value.
 - `baseUrl` is the endpoint. It changes from one computer to the next, so `jr2.config.ts` reads it from `.env`.
-- `models` holds the token limits of each model. Its key is the name that the endpoint gives for `GET /v1/models`.
+- `models` holds the token limits of each model, and its rates when you give them (below). Its key is the name that the
+  endpoint gives for `GET /v1/models`.
 
 Set `contextWindow` to the context of the server: `-c` for llama.cpp, `--max-model-len` for vLLM. A limit that nothing
 sets is 0. Then [Compaction](../reference/glossary.md#compaction) has no context budget.
@@ -65,6 +66,22 @@ The endpoint needs no entry on the [Egress list](../reference/glossary.md#egress
 address, unless the config names that target exactly. `baseUrl` names it exactly, so the Custodian calls it. No code in
 a Sandbox can reach the endpoint. An address is never an entry of an Egress list
 ([Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox)).
+
+## Give the model its rates
+
+jr2 counts the tokens of each model call in the [Usage](../reference/glossary.md#usage) of the run, and the cost of the
+tokens at the rates of the model. A model of the custom provider has no rates, so its cost is 0. To give it a cost, add
+`rates` to the model in `models`, beside its token limits: `rates: { input: 0.2, output: 0.8 }`. Each rate is in US
+dollars for each million tokens:
+
+- `input` and `output`: the input tokens and the output tokens. They are necessary.
+- `cacheRead` and `cacheWrite`: the tokens that the endpoint read from its cache and wrote to it. Each is 0 when you do
+  not give it.
+
+A rate is a number of 0 or more. `jr2 up` refuses another value, and names the key, such as
+`harness.provider.models.qwen3.6-35b-a3b.rates.output`. `rates` is only for a model of `harness.provider`. A model of a
+hosted provider costs what the model catalog of jr2 says, and `rates` does not change it. `jr2 status` prints the Usage
+of a run: [Read what a run cost](watch-a-run.md#read-what-a-run-cost).
 
 ## Name the model in an Agent
 

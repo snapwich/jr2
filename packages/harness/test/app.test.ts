@@ -94,6 +94,9 @@ test("long-poll: parks, then 204 with the same headers on timeout", async () => 
   assert.equal(res.headers.get("stream-up-to-date"), "true");
 });
 
+/** The `usage` of a Settlement whose model never answered: known, and zero. */
+const ZEROS = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+
 test("long-poll: a settlement wakes a parked poll before the timeout", async () => {
   const { app, runs } = scripted({ longPollMs: 5_000 });
   const admission = await admit(app, "/agents/coder/i1");
@@ -110,6 +113,7 @@ test("long-poll: a settlement wakes a parked poll before the timeout", async () 
       position: { batch: 0, index: 0 },
       submissionId: admission.submissionId,
       outcome: "completed",
+      usage: ZEROS,
     },
   ]);
   assert.equal(res.headers.get("stream-next-offset"), "1");
@@ -139,6 +143,7 @@ test("abort: sweeps active + queued, history settles all aborted in admission or
       submissionId,
       outcome: "aborted",
       error: { type: "submission_aborted" },
+      usage: ZEROS,
     })),
   );
 });
@@ -193,7 +198,11 @@ test("a conversation admits again after an abort: the next Submission runs and c
   const history = (await (await app.request("/agents/coder/i1?view=history")).json()) as {
     settlements: Settlement[];
   };
-  assert.deepEqual(history.settlements.at(-1), { submissionId: next.submissionId, outcome: "completed" });
+  assert.deepEqual(history.settlements.at(-1), {
+    submissionId: next.submissionId,
+    outcome: "completed",
+    usage: ZEROS,
+  });
 });
 
 test("unknown conversation: GET is 404 on both views — the documented stub divergence", async () => {

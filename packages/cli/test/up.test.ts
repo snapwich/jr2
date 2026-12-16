@@ -39,6 +39,7 @@ import {
 } from "../src/commands/up.ts";
 import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
 import {
+  harnessConfigJson,
   instanceObjects,
   stateVolumePlan,
   trustObject,
@@ -7475,4 +7476,24 @@ test("--skip-provider-preflight says that the models of each guest harness were 
     w.err.join(""),
     /the models of the guest harness of "coder" of workflow "coding" were not resolved or checked, and the Harness refuses a Turn whose models a guest harness cannot use, at its admission/,
   );
+});
+
+// The rates of a model of `harness.provider` (ADR-0087) reach the Harness in `JR2_HARNESS_JSON`, with
+// the model's token limits: the Harness gives them to its engine as the model's cost.
+test("the rates of a `harness.provider` model ride in the Harness's config, and its key does not", () => {
+  const rates = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+  const json = JSON.parse(
+    harnessConfigJson({
+      provider: {
+        id: "vllm",
+        api: "openai-completions",
+        baseUrl: "https://llm.example",
+        apiKey: "sk-not-in-the-configmap",
+        models: { "model-x": { contextWindow: 32768, rates }, "model-y": { maxTokens: 512 } },
+      },
+    }),
+  ) as { provider: { models: Record<string, { rates?: unknown }>; apiKey?: unknown } };
+  assert.deepEqual(json.provider.models["model-x"], { contextWindow: 32768, rates });
+  assert.deepEqual(json.provider.models["model-y"], { maxTokens: 512 }, "a model with no rates has none");
+  assert.equal(json.provider.apiKey, undefined);
 });

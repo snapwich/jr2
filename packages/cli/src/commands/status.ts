@@ -43,6 +43,12 @@
 // figures: its peak, its refusals, and `not final` while the read before its delete has not come.
 // Each name and text of these lines is data of a Sandbox, a provider or the cluster, printed on one
 // line with no control character.
+//
+// A run says last what its Submissions used (ADR-0087): one `usage:` line with the tokens and the
+// cost of the run, `at least` before the cost while the Usage is not complete, and why it is not.
+// A run with more than one row (Agent and model) also prints one `usage:` line for each row, and
+// one `usage: other Agents:` line for the Usage past the bound of the rows. A run with no Usage on
+// its record prints no `usage:` line.
 
 import { basename } from "node:path";
 import {
@@ -52,7 +58,7 @@ import {
   type CallerRecord,
   type StandingView,
 } from "@jr2/orchestrator/internal";
-import { JR2Client, type FetchLike, type Incident, type RunStatus, workflowPath } from "../client.ts";
+import { JR2Client, type FetchLike, type Incident, type ModelUsage, type RunStatus, workflowPath } from "../client.ts";
 import { readClusterReport, renderClusterReport, type ClusterReport } from "../instance-report.ts";
 import { resolveRoot, resolveTarget, targetOptions } from "../instance.ts";
 import { kubectlAdmin, kubectlKube, ORCHESTRATOR_PORT, ORCHESTRATOR_SERVICE } from "../kube.ts";
@@ -93,6 +99,7 @@ export async function status(args: string[], io: Io): Promise<number> {
       ...incidentLines(s),
       incidentsDroppedActivity(s),
       ...workspaceLines(s),
+      ...usageLines(s),
     ];
     for (const note of notes) if (note) activity(io, note);
     return 0;
@@ -219,8 +226,9 @@ export function memorySize(bytes: number): string {
   return `${Math.round(bytes / 2 ** 20)}Mi`;
 }
 
-/** A count of the record, as a whole number, or `?`. */
-const count = (n: unknown): string => (typeof n === "number" && Number.isFinite(n) ? String(Math.trunc(n)) : "?");
+/** A count of the record, as a whole number with all its digits (no exponent), or `?`. */
+const count = (n: unknown): string =>
+  typeof n === "number" && Number.isFinite(n) ? BigInt(Math.trunc(n)).toString() : "?";
 
 /** A count of the record with its noun: the singular for 1, else the plural. */
 const counted = (n: unknown, one: string, many: string): string => {
@@ -312,6 +320,69 @@ export function workspaceLines(s: Pick<RunStatus, "workspaces">): string[] {
         : "no refusals reported";
     return `workspace ${shownText(w.workspace)}: ${memory}, ${refusals}${w.final === true ? "" : ", not final"}`;
   });
+}
+
+/** A cost in US dollars as `jr2 status` prints it: `$` and 4 decimals (`$0.0005`), a half rounded
+ * up. A cost above 0 that rounds to 0 is `<$0.0001`. A value that is not a finite number of 0 or
+ * more is `$?`. */
+export function money(cost: unknown): string {
+  if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) return "$?";
+  // A cost is a sum of floats: 0.00045 is a little below 4.5 ten-thousandths. The step to 15
+  // significant digits removes that error before the round, so a half rounds up.
+  const tenThousandths = Math.round(Number((cost * 1e4).toPrecision(15)));
+  if (cost > 0 && tenThousandths === 0) return "<$0.0001";
+  // The text comes from the whole number of ten-thousandths, with no division: a division adds
+  // float noise, and `toFixed` writes an exponent from 1e21.
+  const digits = BigInt(tenThousandths).toString().padStart(5, "0");
+  return `$${digits.slice(0, -4)}.${digits.slice(-4)}`;
+}
+
+/** The tokens and the cost of one part of a run's Usage, as the parts of a `usage:` line. When the
+ * Usage is not complete the cost is a lower bound: `at least $<cost>`, or `more than $0` for a cost
+ * above 0 that rounds to 0. */
+function usageParts(u: Partial<ModelUsage>, complete = true): string {
+  const shown = money(u.cost);
+  const cost = complete ? shown : shown === "<$0.0001" ? "more than $0" : `at least ${shown}`;
+  return (
+    `${count(u.input)} in, ${count(u.output)} out, ` +
+    `${count(u.cacheRead)} cache read, ${count(u.cacheWrite)} cache write, ${cost}`
+  );
+}
+
+/**
+ * The `usage:` lines (ADR-0087). The first line is the sum of the run: its tokens in, out, read from
+ * the provider's cache and written to it, and its cost. While the Usage is not complete, the cost is
+ * a lower bound (`at least`), and the line says why: `(<n> Submissions not known)`, or, when no
+ * Submission is not known, `(a Settlement is not read yet)`. When the run has more than one row, one
+ * line follows for each row, `usage: <Agent> on <model>: …`, in the order of the record, with its
+ * count of Submissions; then `usage: other Agents: …` for the Usage past the bound of the rows. No
+ * line for a run with no Usage on its record.
+ */
+export function usageLines(s: Pick<RunStatus, "usage">): string[] {
+  const u = s.usage;
+  if (u === null || typeof u !== "object") return [];
+  const complete = u.complete === true;
+  const unknown = typeof u.unknown === "number" && Number.isFinite(u.unknown) && u.unknown > 0 ? u.unknown : 0;
+  const why = complete
+    ? ""
+    : unknown > 0
+      ? ` (${counted(unknown, "Submission", "Submissions")} not known)`
+      : " (a Settlement is not read yet)";
+  const lines = [`usage: ${usageParts(u, complete)}${why}`];
+  const rows = Array.isArray(u.by) ? u.by.filter((r) => r !== null && typeof r === "object") : [];
+  const rest = u.rest !== null && typeof u.rest === "object" ? u.rest : undefined;
+  if (rows.length > 1 || rest !== undefined) {
+    for (const r of rows) {
+      lines.push(
+        `usage: ${shownText(r.agent)} on ${shownText(r.model)}: ${usageParts(r)}, ` +
+          counted(r.submissions, "Submission", "Submissions"),
+      );
+    }
+    if (rest !== undefined) {
+      lines.push(`usage: other Agents: ${usageParts(rest)}, ${counted(rest.submissions, "Submission", "Submissions")}`);
+    }
+  }
+  return lines;
 }
 
 /** The `dispatched by:` line for a run a `dispatch` Effect started (ADR-0071), or undefined for a

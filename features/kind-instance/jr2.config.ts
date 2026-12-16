@@ -179,8 +179,10 @@ export default defineConfig({
       apiKey: process.env.JR2_FAKE_PROVIDER_KEY,
       // Committed, not deployment-varying: a CUSTOM provider id has no catalog entry, so unset
       // limits resolve to 0 and Compaction is left with no context budget to reason about
-      // (ADR-0036). These are properties of the model, and this model is ours.
-      models: { "model-x": { contextWindow: 200_000, maxTokens: 4096 } },
+      // (ADR-0036). These are properties of the model, and this model is ours. Its `rates` (US
+      // dollars for each million tokens) price each answer: the scripted model reports 100 tokens
+      // in and 10 out for each streamed answer, so one answer costs $0.00045 (ADR-0087).
+      models: { "model-x": { contextWindow: 200_000, maxTokens: 4096, rates: { input: 3, output: 15 } } },
     },
     // pi's catalog provider `anthropic` moved to the scripted Anthropic Messages model (ADR-0059,
     // ADR-0086): the model of each Agent whose guest harness is Claude Code

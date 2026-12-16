@@ -19,6 +19,7 @@ import {
   type DispatchedBy,
   type GateInboxEntry,
   type MachineDoc,
+  type ModelUsage,
   type PlacingMarker,
   type RunChild,
   type RunPage,
@@ -26,7 +27,10 @@ import {
   type RunStarter,
   type RunWaiting,
   type Scopes,
+  type RunUsage,
   type ShownStatus,
+  type UsageRest,
+  type UsageRow,
   type WorkspaceFigures,
 } from "@jr2/orchestrator/internal";
 import { parseSSE } from "./sse.ts";
@@ -35,7 +39,17 @@ import { parseSSE } from "./sse.ts";
  * list; `since` a duration back from now or an ISO-8601 time; `cursor` a page's `next`. */
 export type RunsQuery = { status?: string; workflow?: string; since?: string; cursor?: string; limit?: number };
 
-export type { Incident, IncidentKind, RunPage, RunSummary, WorkspaceFigures };
+export type {
+  Incident,
+  IncidentKind,
+  ModelUsage,
+  RunPage,
+  RunSummary,
+  RunUsage,
+  UsageRest,
+  UsageRow,
+  WorkspaceFigures,
+};
 
 /** A run's current observable state — mirrors the orchestrator's `RunStatus` (run-host.ts). */
 export type RunStatus = {
@@ -94,6 +108,11 @@ export type RunStatus = {
   /** The figures of each Sandbox of the run's Workspaces, as their Harnesses reported them
    * (ADR-0087). */
   workspaces?: WorkspaceFigures[];
+  /** The Usage of the run (ADR-0087): the tokens and the cost of its counted Submissions, by Agent
+   * and model. `complete` is false while a Submission's Usage is not known or a read of a
+   * Settlement is open. Absent when the run has counted no Submission and knows of none, and from an
+   * Orchestrator older than this field. */
+  usage?: RunUsage;
 };
 
 /** A request's Caller, as `GET /whoami` gives it (ADR-0078): how jr2 knows it, its name, the name

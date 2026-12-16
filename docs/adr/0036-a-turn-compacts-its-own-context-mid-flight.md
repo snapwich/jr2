@@ -88,7 +88,10 @@ by a summary plus a retained tail.
   failure beats walking into an overflow that surfaces as truncation. The failure words are pi's
   (`Summarization failed: …`). **An aborted summary appends nothing.** pi fails a summary that ended `error` or
   `length`, but stores one that an abort ended; when the run's signal aborted, the Harness throws and appends no
-  compaction entry.
+  compaction entry. **The summary's Usage is in the Usage of the Submission that compacted**
+  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), under the Turn's own model, so a
+  run's Usage holds it ([ADR-0087](0087-jr2-tells-what-it-does.md)). Only a summary that the Harness keeps is counted:
+  the Usage of a summary that failed or that an abort ended is not counted.
 - **jr2 gives the summarizer a focus of its own.** pi adds `compact`'s `customInstructions` to its summary prompts as
   "Additional focus". jr2's text (`SUMMARY_FOCUS`, `compaction.ts`) tells the summarizer that the conversation is one
   Turn of an Agent in a workflow, and to keep, in their own words when they are short: the task of the Turn; each
