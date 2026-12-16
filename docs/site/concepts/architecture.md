@@ -121,10 +121,12 @@ credentials, and open a shell in the `sandbox` container of a Sandbox pod, or a 
 The Orchestrator is one pod for each Instance (`replicas: 1`), with the Service `jr2-orchestrator`. The Service has the
 HTTP API on port 4000, and on port 9443 the listener where each Harness reads the Menus and sends the picks. On port
 9464 it serves the [metrics](../reference/metrics.md) of the Instance, at `GET /metrics`, with no token. When the config
-sets `traces.endpoint`, it sends the [spans](../reference/spans.md) of each run to that trace store. The Orchestrator
-hosts all the [Workflows](../reference/glossary.md#workflow) of the Instance and many runs of each Workflow. It keeps
-the snapshot of each run on its own volume, so a run continues after a restart. It also keeps there the conversation of
-each Agent, which each Harness sends during the Turn. [Durable runs](durable-runs.md) tells how, and for how long.
+sets `traces.endpoint`, it sends the [spans](../reference/spans.md) of each run to that trace store.
+[See an Instance in Grafana](../guides/see-an-instance-in-grafana.md) and
+[Follow a run in a trace](../guides/follow-a-run-in-a-trace.md) tell how to read them. The Orchestrator hosts all the
+[Workflows](../reference/glossary.md#workflow) of the Instance and many runs of each Workflow. It keeps the snapshot of
+each run on its own volume, so a run continues after a restart. It also keeps there the conversation of each Agent,
+which each Harness sends during the Turn. [Durable runs](durable-runs.md) tells how, and for how long.
 
 The pod runs the `jr2-orchestrator` Kit image, which holds no code of yours. The Orchestrator loads your Workflows and
 your config from the Assembly that `jr2 up` publishes to it, and it keeps each Assembly on its volume.
@@ -347,6 +349,7 @@ An upload from the Sandbox gets 403. A `push` uploads its large files with the p
 - [Open the Console](../guides/open-the-console.md)
 - [Look inside a Sandbox](../guides/look-inside-a-sandbox.md)
 - [Watch a run](../guides/watch-a-run.md)
+- [Send the logs to a log store](../guides/send-the-logs-to-a-log-store.md)
 - [Workspaces](workspaces.md), [Secrets and trust](secrets-and-trust.md) and [Converge](converge.md)
 - The [HTTP API](../reference/http-api.md) and the [`operator`](../reference/config.md#operator) and
   [`sandbox`](../reference/config.md#sandbox) fields of `jr2.config.ts`

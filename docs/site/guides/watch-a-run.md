@@ -195,6 +195,9 @@ and `by`, one entry for each Agent and model, with its `agent`, its `model` and 
 `usage: other Agents: …`. The cost is a sum of numbers with decimals, so compare it with a small tolerance, not for
 equality.
 
+To see the cost of all the runs over time, by Workflow, Agent and model, load the Usage dashboard into Grafana:
+[See an Instance in Grafana](see-an-instance-in-grafana.md) tells how.
+
 ## Follow a run
 
 Run [`jr2 watch`](../reference/cli.md#watch). It prints the state now, then each change, until the run ends. It prints
@@ -346,7 +349,8 @@ Console shows it.
 
 The [Harness](../reference/glossary.md#harness) that runs an Agent's Turn also prints the conversation to the log of its
 container, `harness`. The lines have the form that `jr2 logs` prints. Read them with `kubectl logs`. Add `-f` to follow
-them. A cluster that sends its pod logs to a log store keeps them there for as long as that store keeps them.
+them. A cluster that sends its pod logs to a log store keeps them there for as long as that store keeps them:
+[Send the logs to a log store](send-the-logs-to-a-log-store.md) tells how.
 
 For a [Menu](../reference/glossary.md#menu)-only Agent, an Agent with `workspace: "none"`, read the log of the
 [Instance Harness](../reference/glossary.md#instance-harness). It is the `harness` container of the
@@ -442,3 +446,6 @@ cluster, decide who can read the pod logs.
 - [Architecture](../concepts/architecture.md): the Harness and the Instance Harness.
 - [Read a conversation](read-a-conversation.md)
 - [Look inside a Sandbox](look-inside-a-sandbox.md)
+- [See an Instance in Grafana](see-an-instance-in-grafana.md)
+- [Follow a run in a trace](follow-a-run-in-a-trace.md)
+- [Send the logs to a log store](send-the-logs-to-a-log-store.md)

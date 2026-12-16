@@ -120,7 +120,9 @@ Then(
     const sandbox = sandboxOf.get(this);
     assert.ok(sandbox, "the record's step read the Sandbox first");
     const log = await kubectl(this, ["logs", "--tail=-1", "deployment/jr2-orchestrator"]);
-    const mine = log.split("\n").filter((l) => l.startsWith(`jr2.incident kind=memory-kill run=${this.runId} `));
+    const mine = log
+      .split("\n")
+      .filter((l) => l.startsWith(`jr2.incident level=warn kind=memory-kill run=${this.runId} `));
     assert.equal(
       mine.length,
       1,
@@ -133,7 +135,7 @@ Then(
     assert.match(
       mine[0]!,
       new RegExp(
-        `^jr2\\.incident kind=memory-kill run=${escaped(this.runId!)} trace=${traceIdOf(this.runId!)} workflow=hogged at=\\S+ ` +
+        `^jr2\\.incident level=warn kind=memory-kill run=${escaped(this.runId!)} trace_id=${traceIdOf(this.runId!)} workflow=hogged at=\\S+ ` +
           `workspace=${escaped(sandbox.name)}( agent=coder)? peak=\\S+ limit=2Gi top1=${escaped(process)}(:[^ :]+)?:\\d+( |$)`,
       ),
     );

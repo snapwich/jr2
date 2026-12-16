@@ -295,7 +295,12 @@ test("each HTTP_ROUTES row is on the HTTP page, and each type it names is define
 
 test("each METRICS row is on the Metrics page, with its sample names, its unit and the fixed words of each label", () => {
   const text = page("reference/metrics");
-  const suffixes = { counter: ["_total"], info: ["_info"], histogram: ["_bucket", "_count", "_sum"], gauge: [""] };
+  const suffixes = {
+    counter: ["_total", "_created"],
+    info: ["_info"],
+    histogram: ["_bucket", "_count", "_sum", "_created"],
+    gauge: [""],
+  };
   for (const def of METRICS as readonly MetricDef[]) {
     const at = text.indexOf(`\n### \`${def.name}\`\n`);
     assert.ok(at > 0, `${def.name} has no entry`);
@@ -312,7 +317,7 @@ test("each METRICS row is on the Metrics page, with its sample names, its unit a
     }
   }
   assert.match(text, /starts at 0 each time that the Orchestrator starts/);
-  assert.match(text, /A series starts at its first count/);
+  assert.match(text, /Each series of a counter and of a histogram has a `_created` sample/);
   assert.match(text, /counts in the same series as the word/);
   assert.match(
     text,

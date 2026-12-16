@@ -1,5 +1,5 @@
 // The metrics (ADR-0087): the table, the label rule of the registry, the zeros at the start, the
-// bound on series, the levels, and the OpenMetrics text.
+// bound on series, the levels, the `_created` samples, and the OpenMetrics text.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,8 +14,10 @@ import {
   METRICS,
   NAME_LABELS,
   RESTORE_OUTCOMES,
+  RUN_DURATION_BUCKETS,
   SAVE_KINDS,
   writeOpenMetrics,
+  ZEROED_FOR_WORKFLOW,
   type MetricDef,
 } from "../src/metrics.ts";
 import { ENDED_STATUSES } from "../src/run-list.ts";
@@ -32,9 +34,17 @@ function sampleNames(def: MetricDef): string[] {
   return [def.name];
 }
 
-/** The lines of `text` that are samples of the family `name` (not its metadata). */
+/** The lines of `text` that are samples of the family `name` (not its metadata), with no `_created`
+ * line. */
 function samples(text: string, name: string): string[] {
-  return text.split("\n").filter((line) => !line.startsWith("#") && line.startsWith(name));
+  return text
+    .split("\n")
+    .filter((line) => !line.startsWith("#") && line.startsWith(name) && !line.startsWith(`${name}_created`));
+}
+
+/** The `_created` lines of the family `name`. */
+function created(text: string, name: string): string[] {
+  return text.split("\n").filter((line) => line.startsWith(`${name}_created`));
 }
 
 test("the table: unique names with the prefix, no reserved suffix, and no name that is another family's sample", () => {
@@ -155,19 +165,21 @@ test("the writer gives the OpenMetrics text of each kind of family", () => {
     counter: (name) =>
       name === "jr2_things"
         ? [
-            { values: ['b"\\\n'], value: 2 },
-            { values: ["a"], value: 0 },
+            { values: ['b"\\\n'], value: 2, created: 1_765_792_800_500 },
+            { values: ["a"], value: 0, created: 1_765_792_800_000 },
           ]
         : [{ values: [], value: 0.25 }],
     gauge: (name) => (name === "jr2_level" ? [{ values: ["a"], value: 3 }] : []),
-    histogram: () => [{ values: ["w"], counts: [1, 0, 2, 1], sum: 12.5 }],
+    histogram: () => [{ values: ["w"], counts: [1, 0, 2, 1], sum: 12.5, created: 1_765_792_801_234 }],
     info: () => [{ values: ["0.11.0"], value: 1 }],
   });
   const expected = [
     "# TYPE jr2_things counter",
     '# HELP jr2_things Things with \\"quotes\\".',
     'jr2_things_total{workflow="a"} 0.0',
+    'jr2_things_created{workflow="a"} 1765792800.000',
     'jr2_things_total{workflow="b\\"\\\\\\n"} 2.0',
+    'jr2_things_created{workflow="b\\"\\\\\\n"} 1765792800.500',
     "# TYPE jr2_spent_usd counter",
     "# UNIT jr2_spent_usd usd",
     "# HELP jr2_spent_usd Money.",
@@ -184,6 +196,7 @@ test("the writer gives the OpenMetrics text of each kind of family", () => {
     'jr2_wait_seconds_bucket{workflow="w",le="+Inf"} 4',
     'jr2_wait_seconds_count{workflow="w"} 4',
     'jr2_wait_seconds_sum{workflow="w"} 12.5',
+    'jr2_wait_seconds_created{workflow="w"} 1765792801.234',
     "# TYPE jr2_kit info",
     "# HELP jr2_kit The version.",
     'jr2_kit_info{version="0.11.0"} 1',
@@ -221,7 +234,33 @@ test("the registry starts at 0 each counter with no label and each label set of 
   );
 });
 
-test("a Workflow registered now has its runs and Incidents at 0, once", () => {
+test("the zeros of a Workflow: each counter whose labels are workflow and at most one label of fixed words", () => {
+  const qualifies = (def: MetricDef): boolean => {
+    const others = def.labels.filter((label) => label !== "workflow");
+    return (
+      def.type === "counter" &&
+      def.labels.includes("workflow") &&
+      others.length <= 1 &&
+      others.every((label) => def.words?.[label])
+    );
+  };
+  assert.deepEqual(
+    ZEROED_FOR_WORKFLOW,
+    table.filter(qualifies).map((d) => d.name),
+  );
+  // jr2_effects_ended has two labels of fixed words: 5 kinds x 15 outcomes = 75 series a Workflow.
+  const effects = table.find((d) => d.name === "jr2_effects_ended")!;
+  assert.ok(!ZEROED_FOR_WORKFLOW.includes("jr2_effects_ended") && effects.labels.length === 3);
+  // The series of one Workflow: 1 + 6 statuses + 1 + 7 Incident kinds + 3 refusal reasons = 18.
+  const metrics = createMetrics({ version: "v" });
+  metrics.workflows(() => ["ticket"]);
+  const text = metrics.text();
+  const zeros = ZEROED_FOR_WORKFLOW.flatMap((name) => samples(text, name));
+  assert.equal(zeros.length, 18);
+  assert.ok(zeros.every((l) => l.includes('workflow="ticket"') && l.endsWith(" 0.0")));
+});
+
+test("a Workflow registered now has its counts at 0, once", () => {
   const metrics = createMetrics({ version: "v" });
   metrics.counter("jr2_runs_started").add({ workflow: "ticket" });
   metrics.workflows(() => ["ticket", "ticket"]);
@@ -230,6 +269,14 @@ test("a Workflow registered now has its runs and Incidents at 0, once", () => {
   assert.equal(samples(text, "jr2_runs_ended").length, ENDED_STATUSES.length);
   assert.ok(samples(text, "jr2_runs_ended").every((l) => l.endsWith(" 0.0")));
   assert.equal(samples(text, "jr2_incidents").length, INCIDENT_KINDS.length);
+  assert.deepEqual(samples(text, "jr2_usage_unknown_submissions"), [
+    'jr2_usage_unknown_submissions_total{workflow="ticket"} 0.0',
+  ]);
+  assert.deepEqual(samples(text, "jr2_custodian_refusals"), [
+    'jr2_custodian_refusals_total{workflow="ticket",reason="dial_guard"} 0.0',
+    'jr2_custodian_refusals_total{workflow="ticket",reason="dns"} 0.0',
+    'jr2_custodian_refusals_total{workflow="ticket",reason="egress"} 0.0',
+  ]);
 });
 
 test("the zeros of many Workflows never meet the bound, and a Workflow that is dropped loses them", () => {
@@ -372,6 +419,111 @@ test("levels are read at each scrape, add up by series, and a source that throws
   // A count that a module keeps itself is read at the scrape, beside its 0.
   assert.deepEqual(samples(text, "jr2_kube_relists"), ["jr2_kube_relists_total 3.0"]);
   assert.deepEqual(lines, ["jr2.orchestrator action=metrics-level-failed error=broken"]);
+});
+
+test("a series' _created is the time of its first count, and a later count does not change it", () => {
+  let clock = 1_765_792_800_000;
+  const metrics = createMetrics({ version: "v", now: () => clock });
+  const runs = metrics.counter("jr2_runs_started");
+  const turns = metrics.histogram("jr2_turn_duration_seconds");
+  clock = 1_765_792_860_250;
+  runs.add({ workflow: "ticket" });
+  turns.observe({ workflow: "ticket", agent: "coder" }, 12);
+  clock = 1_765_792_900_000;
+  runs.add({ workflow: "ticket" });
+  turns.observe({ workflow: "ticket", agent: "coder" }, 30);
+  const text = metrics.text();
+  assert.deepEqual(created(text, "jr2_runs_started"), ['jr2_runs_started_created{workflow="ticket"} 1765792860.250']);
+  assert.deepEqual(created(text, "jr2_turn_duration_seconds"), [
+    'jr2_turn_duration_seconds_created{workflow="ticket",agent="coder"} 1765792860.250',
+  ]);
+});
+
+test("two series of one metric have their own _created", () => {
+  let clock = 1_000_000;
+  const metrics = createMetrics({ version: "v", now: () => clock });
+  const runs = metrics.counter("jr2_runs_started");
+  clock = 2_000_000;
+  runs.add({ workflow: "b" });
+  clock = 3_500_000;
+  runs.add({ workflow: "a" });
+  const h = metrics.histogram("jr2_run_duration_seconds");
+  clock = 4_000_000;
+  h.observe({ workflow: "a", status: "done" }, 1);
+  clock = 5_000_000;
+  h.observe({ workflow: "a", status: "failed" }, 1);
+  const text = metrics.text();
+  assert.deepEqual(created(text, "jr2_runs_started"), [
+    'jr2_runs_started_created{workflow="a"} 3500.000',
+    'jr2_runs_started_created{workflow="b"} 2000.000',
+  ]);
+  assert.deepEqual(created(text, "jr2_run_duration_seconds"), [
+    'jr2_run_duration_seconds_created{workflow="a",status="done"} 4000.000',
+    'jr2_run_duration_seconds_created{workflow="a",status="failed"} 5000.000',
+  ]);
+});
+
+test("a series that is not kept has the registry's _created; a kept series has its own", () => {
+  let clock = 1_000_000;
+  const metrics = createMetrics({ version: "v", now: () => clock });
+  clock = 9_000_000;
+  metrics.workflows(() => ["ticket"]);
+  metrics.levels(() => [{ metric: "jr2_dial_retries", value: 2 }]);
+  metrics.counter("jr2_incidents").add({ workflow: "ticket", kind: "runaway" });
+  const text = metrics.text();
+  // A zero of a registered Workflow: the registry's time.
+  assert.ok(created(text, "jr2_runs_started").includes('jr2_runs_started_created{workflow="ticket"} 1000.000'));
+  assert.ok(
+    created(text, "jr2_incidents").includes('jr2_incidents_created{workflow="ticket",kind="memory-kill"} 1000.000'),
+  );
+  // The zero that a count made a kept series: the time of the count.
+  assert.ok(
+    created(text, "jr2_incidents").includes('jr2_incidents_created{workflow="ticket",kind="runaway"} 9000.000'),
+  );
+  // A counter with no label and a label set of fixed words: kept from the start, at the registry's time.
+  assert.deepEqual(created(text, "jr2_dial_retries"), ["jr2_dial_retries_created 1000.000"]);
+  assert.equal(created(text, "jr2_http_responses").length, HTTP_CLASSES.length);
+  assert.ok(created(text, "jr2_http_responses").every((l) => l.endsWith(" 1000.000")));
+  // A gauge and the info metric have no _created.
+  assert.deepEqual(created(text, "jr2_runs_live"), []);
+  assert.deepEqual(created(text, "jr2_kit"), []);
+});
+
+test("a family's lines: each counter series' _total then its _created; a histogram's _created after its _sum", () => {
+  const metrics = createMetrics({ version: "v", now: () => 1_000 });
+  metrics.counter("jr2_runs_started").add({ workflow: "a" });
+  metrics.counter("jr2_runs_started").add({ workflow: "b" });
+  metrics.histogram("jr2_run_duration_seconds").observe({ workflow: "a", status: "done" }, 3);
+  const lines = metrics.text().split("\n");
+  const of = (name: string) => lines.filter((l) => l.startsWith(name));
+  assert.deepEqual(of("jr2_runs_started"), [
+    'jr2_runs_started_total{workflow="a"} 1.0',
+    'jr2_runs_started_created{workflow="a"} 1.000',
+    'jr2_runs_started_total{workflow="b"} 1.0',
+    'jr2_runs_started_created{workflow="b"} 1.000',
+  ]);
+  const run = of("jr2_run_duration_seconds");
+  assert.deepEqual(run.slice(-3), [
+    'jr2_run_duration_seconds_count{workflow="a",status="done"} 1',
+    'jr2_run_duration_seconds_sum{workflow="a",status="done"} 3.0',
+    'jr2_run_duration_seconds_created{workflow="a",status="done"} 1.000',
+  ]);
+  assert.equal(run.filter((l) => l.includes("_created")).length, 1, "one _created a series, not one a bucket");
+  // The strict form of a _created line: a sample name, labels, and seconds with 3 decimals.
+  for (const line of lines)
+    if (line.includes("_created")) assert.match(line, /^jr2_[a-z0-9_]+_created(\{[^}]*\})? \d+\.\d{3}$/);
+});
+
+test("a run's duration has buckets up to 1 week; a Turn's stop at 4 hours", () => {
+  assert.deepEqual(RUN_DURATION_BUCKETS, [1, 5, 15, 60, 300, 900, 3600, 14400, 86400, 604800]);
+  const def = (name: string) => table.find((d) => d.name === name)!;
+  assert.deepEqual(def("jr2_run_duration_seconds").buckets, RUN_DURATION_BUCKETS);
+  assert.equal(def("jr2_turn_duration_seconds").buckets?.at(-1), 14400);
+  const metrics = createMetrics({ version: "v" });
+  metrics.histogram("jr2_run_duration_seconds").observe({ workflow: "w", status: "done" }, 2 * 86400);
+  const text = metrics.text();
+  assert.ok(text.includes('jr2_run_duration_seconds_bucket{workflow="w",status="done",le="86400.0"} 0\n'));
+  assert.ok(text.includes('jr2_run_duration_seconds_bucket{workflow="w",status="done",le="604800.0"} 1'));
 });
 
 test("importing the module does nothing: no listener and no timer", async () => {

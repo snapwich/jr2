@@ -275,6 +275,8 @@ The first link in `## Read next` is the Concept in this table. A Guide can link 
 | `move-from-kind-to-a-shared-cluster`, `mirror-the-kit-images`, `upgrade-the-kit-version` | `concepts/converge`               |
 | `clean-up`, `fix-a-failed-converge`, `iterate-on-a-machine-on-kind`                      | `concepts/converge`               |
 | `watch-a-run`, `cancel-a-run`                                                            | `concepts/durable-runs`           |
+| `follow-a-run-in-a-trace`                                                                | `concepts/durable-runs`           |
+| `send-the-logs-to-a-log-store`, `see-an-instance-in-grafana`                             | `concepts/architecture`           |
 
 ### Citations
 

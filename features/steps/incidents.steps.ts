@@ -58,7 +58,7 @@ Then(
     assert.ok(this.runId, "a runId was carried from a prior step");
     const all = this.serverStderr.split("\n").filter((l) => l.startsWith("jr2.incident "));
     const line = new RegExp(
-      `^jr2\\.incident kind=${escaped(kind)} run=${escaped(this.runId)} trace=${traceIdOf(this.runId)} workflow=\\S+ at=\\d{4}-\\d\\d-\\d\\dT\\S+$`,
+      `^jr2\\.incident level=warn kind=${escaped(kind)} run=${escaped(this.runId)} trace_id=${traceIdOf(this.runId)} workflow=\\S+ at=\\d{4}-\\d\\d-\\d\\dT\\S+$`,
     );
     const mine = all.filter((l) => l.includes(` run=${this.runId} `));
     assert.equal(mine.length, n, `the orchestrator's incident lines:\n${all.join("\n")}`);

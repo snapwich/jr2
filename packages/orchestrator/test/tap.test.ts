@@ -149,11 +149,18 @@ const ONE_OF_EACH: { [T in TapEventType]: Extract<TapEvent, { type: T }> } = {
   "http-response": { type: "http-response", labels: { class: "2xx" } },
 };
 
-/** The sample lines of the family `name` whose value is not 0. */
+/** The sample lines of the family `name` whose value is not 0, with no `_created` line. */
 function fed(text: string, name: string): string[] {
   return text
     .split("\n")
-    .filter((l) => !l.startsWith("#") && l.startsWith(name) && !/ 0(\.0)?$/.test(l) && !l.includes('le="'));
+    .filter(
+      (l) =>
+        !l.startsWith("#") &&
+        l.startsWith(name) &&
+        !l.startsWith(`${name}_created`) &&
+        !/ 0(\.0)?$/.test(l) &&
+        !l.includes('le="'),
+    );
 }
 
 test("emit with no listener does nothing, and a listener that throws is caught and printed once", () => {

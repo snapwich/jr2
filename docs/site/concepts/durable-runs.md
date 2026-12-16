@@ -84,7 +84,7 @@ A run that the Orchestrator does not continue gets one of these results:
 The Orchestrator prints the ids of these runs on the line that it writes when it starts. That line does not name a run
 that it continued. Each run that it continued gets an `orchestrator-restart`
 [Incident](../reference/glossary.md#incident) on its record, which `jr2 status` shows, and the Orchestrator prints a
-`jr2.incident kind=orchestrator-restart` line for it on stderr
+`jr2.incident level=warn kind=orchestrator-restart` line for it on stderr
 ([ADR-0087](../reference/decisions/0087-jr2-tells-what-it-does.md)).
 
 ## Machine shape and drift

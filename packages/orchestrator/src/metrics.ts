@@ -6,8 +6,9 @@
 // the registry writes a value that is not in its label's word list as `other`, and an absent or empty
 // name as `unknown`.
 //
-// A count is kept in memory and starts at 0 in each process. A level has no stored value: a function
-// gives it at each scrape, and a scrape never awaits. jr2 writes the text itself; it uses no metrics
+// A count is kept in memory and starts at 0 in each process. Each series of a counter and of a
+// histogram keeps the time that it was made, which the writer gives as its `_created` sample. A level
+// has no stored value: a function gives it at each scrape, and a scrape never awaits. jr2 writes the text itself; it uses no metrics
 // library. This module does nothing when it is imported.
 
 import type { RestoreOutcome } from "./instance.ts";
@@ -165,8 +166,10 @@ void sameWords;
 
 // --- Buckets ----------------------------------------------------------------------------------------
 
-/** The duration of a run and of a Turn, in seconds. */
+/** The duration of a Turn, in seconds. */
 export const LONG_DURATION_BUCKETS = [1, 5, 15, 60, 300, 900, 3600, 14400] as const;
+/** The duration of a run, in seconds: up to 1 week, because a run that waits at a Gate can last days. */
+export const RUN_DURATION_BUCKETS = [1, 5, 15, 60, 300, 900, 3600, 14400, 86400, 604800] as const;
 /** The duration of an Effect and of a Workspace to ready, in seconds. */
 export const SHORT_DURATION_BUCKETS = [0.5, 1, 2.5, 5, 10, 30, 60, 300, 900] as const;
 /** The time that a Gate is open, in seconds. */
@@ -181,7 +184,7 @@ export const RATIO_BUCKETS = [0.1, 0.25, 0.5, 0.75, 0.9, 1] as const;
 // --- The table -----------------------------------------------------------------------------------------
 
 const BY_WORKFLOW = "Overview: By Workflow";
-const BY_AGENT = "Usage: By Workflow, Agent and model";
+const BY_AGENT = "Usage: By Workflow and Agent";
 
 /** Every metric of an Instance, in the order that the writer writes them. */
 export const METRICS = [
@@ -199,7 +202,7 @@ export const METRICS = [
     help: "Runs that ended, by status. A run that a restore marks lost or drifted is counted too.",
     labels: ["workflow", "status"],
     words: { status: ENDED_STATUSES },
-    reader: "Overview: Part done; Overview: Runs ended by status",
+    reader: `Overview: Part done; Overview: Runs ended by status; ${BY_WORKFLOW}`,
   },
   {
     name: "jr2_runs_live",
@@ -215,7 +218,7 @@ export const METRICS = [
     unit: "seconds",
     labels: ["workflow", "status"],
     words: { status: ENDED_STATUSES },
-    buckets: LONG_DURATION_BUCKETS,
+    buckets: RUN_DURATION_BUCKETS,
     reader: BY_WORKFLOW,
   },
   {
@@ -257,7 +260,7 @@ export const METRICS = [
     help: "The time since the oldest open Gate opened, or 0 when no Gate is open.",
     unit: "seconds",
     labels: [],
-    reader: "Overview: Oldest open Gate; alert: a Gate open too long",
+    reader: "Overview: Oldest open Gate; alert: Jr2GateOpenTooLong",
   },
   {
     name: "jr2_gate_open_seconds",
@@ -275,7 +278,7 @@ export const METRICS = [
     help: "Turns that ended: by their own pick, because something else ended them, or by a fault.",
     labels: ["workflow", "agent", "cause"],
     words: { cause: TURN_END_CAUSES },
-    reader: `${BY_AGENT}; Reliability: Turns ended by cause`,
+    reader: `${BY_AGENT}; Reliability: Turns ended by cause; Reliability: Turns ended by a fault`,
   },
   {
     name: "jr2_settlements",
@@ -337,7 +340,7 @@ export const METRICS = [
     unit: "tokens",
     labels: ["workflow", "agent", "model", "kind"],
     words: { kind: TOKEN_KINDS },
-    reader: "Usage: Tokens by kind; Usage: Cache part",
+    reader: "Usage: Tokens; Usage: Tokens by kind; Usage: Cache part; Usage: By Workflow, Agent and model",
   },
   {
     name: "jr2_usage_cost_usd",
@@ -345,7 +348,8 @@ export const METRICS = [
     help: "The cost of the Usage that the run's record counted, in US dollars.",
     unit: "usd",
     labels: ["workflow", "agent", "model"],
-    reader: "Overview: Cost; Usage: Cost by Workflow; Usage: Cost by model",
+    reader:
+      "Overview: Cost; Usage: Cost; Usage: Cost by Workflow; Usage: Cost by model; Usage: By Workflow, Agent and model",
   },
   // Workspaces
   {
@@ -354,7 +358,7 @@ export const METRICS = [
     help: "Incidents that the run's record added, by kind.",
     labels: ["workflow", "kind"],
     words: { kind: INCIDENT_KINDS },
-    reader: "Reliability: Incidents by kind",
+    reader: "Reliability: Incidents by kind; Reliability: Incidents; Reliability: Memory kills",
   },
   {
     name: "jr2_custodian_refusals",
@@ -394,7 +398,7 @@ export const METRICS = [
     unit: "ratio",
     labels: ["workflow"],
     buckets: RATIO_BUCKETS,
-    reader: "Reliability: Peak memory",
+    reader: "Reliability: Peak memory; Reliability: Workspaces above 90% of their limit",
   },
   // Effects
   {
@@ -446,7 +450,7 @@ export const METRICS = [
     help: "Runs that a restore found, by what it did with them.",
     labels: ["outcome"],
     words: { outcome: RESTORE_OUTCOMES },
-    reader: "Overview: jr2 itself: Restored runs",
+    reader: "Overview: Restored runs",
   },
   {
     name: "jr2_save_failures",
@@ -454,28 +458,28 @@ export const METRICS = [
     help: "Saves that failed: a run's save, or a write of its record.",
     labels: ["kind"],
     words: { kind: SAVE_KINDS },
-    reader: "Overview: jr2 itself: Failed saves",
+    reader: "Overview: Failed saves",
   },
   {
     name: "jr2_kube_relists",
     type: "counter",
     help: "Watches of the Kubernetes API that had to list again after their first list.",
     labels: [],
-    reader: "Overview: jr2 itself: Watch re-lists",
+    reader: "Overview: Watch re-lists",
   },
   {
     name: "jr2_dial_retries",
     type: "counter",
     help: "Dials to a Harness that were tried again, on the Agent's wire and at the attach. A retry of an exec is not counted.",
     labels: [],
-    reader: "Overview: jr2 itself: Dial retries",
+    reader: "Overview: Dial retries",
   },
   {
     name: "jr2_dropped_spans",
     type: "counter",
     help: "Spans that the Orchestrator made and did not send: the buffer was full, the trace endpoint refused or rejected them, a publish removed the endpoint, the close could not send them, or a time of the span was not a number that can be sent.",
     labels: [],
-    reader: "Overview: jr2 itself: Dropped spans",
+    reader: "Overview: Dropped spans",
   },
   {
     name: "jr2_http_responses",
@@ -483,7 +487,7 @@ export const METRICS = [
     help: "Answers of the HTTP API (port 4000), by the class of their status.",
     labels: ["class"],
     words: { class: HTTP_CLASSES },
-    reader: "Overview: jr2 itself: API answers",
+    reader: "Overview: API answers",
   },
   {
     name: "jr2_state_volume_used_bytes",
@@ -491,7 +495,7 @@ export const METRICS = [
     help: "The bytes that jr2's files use on the state volume: the files of the stores as of the scrape, and the other files as of the last sweep, at most an hour old.",
     unit: "bytes",
     labels: [],
-    reader: "Overview: jr2 itself: State volume; alert: state volume above 80%",
+    reader: "Overview: State volume; alert: Jr2StateVolumeAlmostFull",
   },
   {
     name: "jr2_state_volume_size_bytes",
@@ -499,7 +503,7 @@ export const METRICS = [
     help: "The size of the state volume in bytes.",
     unit: "bytes",
     labels: [],
-    reader: "Overview: jr2 itself: State volume; alert: state volume above 80%",
+    reader: "Overview: State volume; alert: Jr2StateVolumeAlmostFull",
   },
   {
     name: "jr2_event_loop_lag_seconds",
@@ -507,14 +511,14 @@ export const METRICS = [
     help: "The mean lag of the Orchestrator's event loop in the last full window of 15 seconds.",
     unit: "seconds",
     labels: [],
-    reader: "Overview: jr2 itself: Event-loop lag",
+    reader: "Overview: Event-loop lag",
   },
   {
     name: "jr2_kit",
     type: "info",
     help: "The Kit version of this Orchestrator.",
     labels: ["version"],
-    reader: "Overview: jr2 itself: Version",
+    reader: "Overview: Version",
   },
 ] as const satisfies readonly MetricDef[];
 
@@ -528,9 +532,17 @@ export type GaugeName = Extract<Def, { type: "gauge" }>["name"];
 /** The name of a histogram. */
 export type HistogramName = Extract<Def, { type: "histogram" }>["name"];
 
-/** The metrics that are 0 for each Workflow registered now, for each fixed word of their other label
- * (`Metrics.workflows`). */
-export const ZEROED_FOR_WORKFLOW: readonly CounterName[] = ["jr2_runs_started", "jr2_runs_ended", "jr2_incidents"];
+/** The counters that are 0 for each Workflow registered now, for each fixed word of their other label
+ * (`Metrics.workflows`): each counter whose labels are `workflow` alone, or `workflow` and one label of
+ * fixed words. `jr2_effects_ended` is not here: its two labels of fixed words give 75 series for each
+ * Workflow, and most pairs of an Effect kind and an outcome never happen. */
+export const ZEROED_FOR_WORKFLOW: readonly CounterName[] = [
+  "jr2_runs_started",
+  "jr2_runs_ended",
+  "jr2_usage_unknown_submissions",
+  "jr2_incidents",
+  "jr2_custodian_refusals",
+];
 
 /** The most series of one metric. A new series past it is not kept. */
 export const MAX_SERIES = 1000;
@@ -584,7 +596,8 @@ export type Metrics = {
   /** Add a function that gives the labels of the Workflows that are registered now. At each scrape,
    * each of {@link ZEROED_FOR_WORKFLOW} writes 0 for each of them that it has no count of. The
    * zeros are not kept: a Workflow that a publish drops loses them, and they never meet the bound
-   * of the series. It must not throw; a throw loses the zeros of that scrape. */
+   * of the series. A zero's `_created` is the time that the registry was made. It must not throw; a
+   * throw loses the zeros of that scrape. */
   workflows(source: () => Iterable<string>): void;
   /** The OpenMetrics text of every metric now. */
   text(): string;
@@ -592,9 +605,11 @@ export type Metrics = {
 
 const BY_NAME: ReadonlyMap<string, MetricDef> = new Map(METRICS.map((def) => [def.name, def]));
 
-type CounterSeries = { values: string[]; value: number };
+/** `created`: when the series was made, in milliseconds since the epoch. */
+type CounterSeries = { values: string[]; value: number; created: number };
 type HistogramSeries = {
   values: string[];
+  created: number;
   /** The count of observations in each bucket (not cumulative); the last is above every bound. */
   counts: number[];
   sum: number;
@@ -612,10 +627,16 @@ export function labelValues(def: MetricDef, labels: Labels | undefined): string[
 }
 
 /** Make the metrics of one Instance. `version`: the Kit version. `log` prints a line (default:
- * stderr). `now`: the time in milliseconds, for an exemplar with no `at` (default: `Date.now`). */
+ * stderr). `now`: the time in milliseconds, for the time that a series is made and for an exemplar
+ * with no `at` (default: `Date.now`).
+ *
+ * A series that the registry keeps is made at its first count or observation, and its `_created` is
+ * that time. A series that is not kept (a zero of {@link ZEROED_FOR_WORKFLOW}, a count that a level
+ * source gives) has the time that the registry was made: its count began then. */
 export function createMetrics(opts: { version: string; log?: (line: string) => void; now?: () => number }): Metrics {
   const log = opts.log ?? ((line: string) => console.error(line));
   const now = opts.now ?? Date.now;
+  const born = now();
   const counters = new Map<string, Map<string, CounterSeries>>();
   const histograms = new Map<string, Map<string, HistogramSeries>>();
   const sources: LevelSource[] = [];
@@ -648,18 +669,20 @@ export function createMetrics(opts: { version: string; log?: (line: string) => v
     if (!series) all.set(name, (series = new Map()));
     return series;
   };
-  const addCounter = (def: MetricDef, values: string[], n: number): void => {
+  const addCounter = (def: MetricDef, values: string[], n: number, at?: number): void => {
     const series = seriesOf(counters, def.name);
     const key = JSON.stringify(values);
     const found = series.get(key);
     if (found) found.value += n;
-    else if (!atBound(def.name, series.size)) series.set(key, { values, value: n });
+    else if (!atBound(def.name, series.size)) series.set(key, { values, value: n, created: at ?? now() });
   };
 
+  // Each counter with no label, and each label set of a counter whose labels all have fixed words,
+  // is kept from the start, with the registry's time.
   for (const def of METRICS as readonly MetricDef[]) {
     if (def.type !== "counter") continue;
     if (def.labels.every((name) => def.words?.[name])) {
-      for (const values of product(def.labels.map((name) => def.words![name]!))) addCounter(def, values, 0);
+      for (const values of product(def.labels.map((name) => def.words![name]!))) addCounter(def, values, 0, born);
     }
   }
 
@@ -686,7 +709,7 @@ export function createMetrics(opts: { version: string; log?: (line: string) => v
           let found = series.get(key);
           if (!found) {
             if (atBound(def.name, series.size)) return;
-            found = { values, counts: new Array(bounds.length + 1).fill(0), sum: 0, exemplars: [] };
+            found = { values, created: now(), counts: new Array(bounds.length + 1).fill(0), sum: 0, exemplars: [] };
             series.set(key, found);
           }
           let at = bounds.findIndex((bound) => value <= bound);
@@ -724,13 +747,13 @@ export function createMetrics(opts: { version: string; log?: (line: string) => v
             const key = JSON.stringify(values);
             const found = series.get(key);
             if (found) found.value += sample.value;
-            else if (!atBound(def.name, series.size)) series.set(key, { values, value: sample.value });
+            else if (!atBound(def.name, series.size)) series.set(key, { values, value: sample.value, created: born });
           }
         } catch (err) {
           failed(source, err);
         }
       }
-      // The zeros of the Workflows registered now (M10), where no series is kept.
+      // The zeros of the Workflows registered now, where no series is kept.
       const workflows = new Set<string>();
       for (const source of workflowSources) {
         try {
@@ -747,12 +770,12 @@ export function createMetrics(opts: { version: string; log?: (line: string) => v
           const lists = def.labels.map((label) => (label === "workflow" ? [workflow] : (def.words?.[label] ?? [])));
           for (const words of product(lists)) {
             const values = labelValues(def, Object.fromEntries(def.labels.map((label, i) => [label, words[i]])));
-            series.set(JSON.stringify(values), { values, value: 0 });
+            series.set(JSON.stringify(values), { values, value: 0, created: born });
           }
         }
       }
       return writeOpenMetrics(METRICS, {
-        counter: (name) => merge(zeros.get(name), counters.get(name), read.get(name)),
+        counter: (name) => merge(counters.get(name), zeros.get(name), read.get(name)),
         gauge: (name) => [...(read.get(name)?.values() ?? [])],
         histogram: (name) => [...(histograms.get(name)?.values() ?? [])],
         info: () => [{ values: [opts.version || UNKNOWN_WORD], value: 1 }],
@@ -761,15 +784,16 @@ export function createMetrics(opts: { version: string; log?: (line: string) => v
   };
 }
 
-/** The series of each part (the zeros, the counters, the levels' samples) of one metric, with the
- * values of the same series added. */
+/** The series of each part (the kept counters, then the zeros and the levels' samples) of one
+ * metric, with the values of the same series added. A series has the `created` of its first part:
+ * the kept series' own time where there is one. */
 function merge(...parts: Array<Map<string, CounterSeries> | undefined>) {
   const all = new Map<string, CounterSeries>();
   for (const part of parts) {
     for (const [key, series] of part ?? []) {
       const found = all.get(key);
       if (found) found.value += series.value;
-      else all.set(key, { values: series.values, value: series.value });
+      else all.set(key, { values: series.values, value: series.value, created: series.created });
     }
   }
   return [...all.values()];
@@ -787,13 +811,15 @@ function product(lists: ReadonlyArray<readonly string[]>): string[][] {
 /** The content type of the OpenMetrics text. */
 export const OPENMETRICS_CONTENT_TYPE = "application/openmetrics-text; version=1.0.0; charset=utf-8";
 
-/** The series of one metric, as the writer reads them. */
+/** The series of one metric, as the writer reads them. `created`: when a series of a counter or a
+ * histogram was made, in milliseconds since the epoch; the writer gives it as the `_created` sample. */
 export type WriterSeries = {
-  counter(name: string): Array<{ values: string[]; value: number }>;
+  counter(name: string): Array<{ values: string[]; value: number; created?: number }>;
   gauge(name: string): Array<{ values: string[]; value: number }>;
   /** `exemplars`: the exemplar of each bucket, in the order of `counts`. */
   histogram(name: string): Array<{
     values: string[];
+    created?: number;
     counts: number[];
     sum: number;
     exemplars?: ReadonlyArray<KeptExemplar | undefined>;
@@ -805,9 +831,10 @@ export type WriterSeries = {
  * The OpenMetrics 1.0 text of `defs`, in their order: for each family its `# TYPE`, `# UNIT` (when
  * it has one) and `# HELP`, then its samples in the order of their label values, then `# EOF`. A
  * counter's sample is `<name>_total`; an info's is `<name>_info`; a histogram writes `_bucket` for
- * each bound and `+Inf`, then `_count` and `_sum`. A `_bucket` line ends with the exemplar of its
- * bucket when it has one: ` # {trace_id="…",run_id="…"} <value> <seconds since the epoch, 3
- * decimals>`. No `_created` sample is written.
+ * each bound and `+Inf`, then `_count` and `_sum`. A series of a counter or a histogram that has a
+ * `created` time then writes `<name>_created`, in seconds since the epoch with 3 decimals, after its
+ * last sample. A `_bucket` line ends with the exemplar of its bucket when it has one:
+ * ` # {trace_id="…",run_id="…"} <value> <seconds since the epoch, 3 decimals>`.
  */
 export function writeOpenMetrics(defs: readonly MetricDef[], series: WriterSeries): string {
   const lines: string[] = [];
@@ -839,6 +866,7 @@ export function writeOpenMetrics(defs: readonly MetricDef[], series: WriterSerie
         lines.push(`${def.name}_bucket${pairs(s.values, ['le="+Inf"'])} ${cumulative}${exemplar(bounds.length)}`);
         lines.push(`${def.name}_count${pairs(s.values)} ${cumulative}`);
         lines.push(`${def.name}_sum${pairs(s.values)} ${canonicalNumber(s.sum)}`);
+        if (s.created !== undefined) lines.push(createdLine(def.name, pairs(s.values), s.created));
       }
       continue;
     }
@@ -846,12 +874,23 @@ export function writeOpenMetrics(defs: readonly MetricDef[], series: WriterSerie
       for (const s of sorted(series.info(def.name))) lines.push(`${def.name}_info${pairs(s.values)} 1`);
       continue;
     }
-    const suffix = def.type === "counter" ? "_total" : "";
-    const of = def.type === "counter" ? series.counter(def.name) : series.gauge(def.name);
-    for (const s of sorted(of)) lines.push(`${def.name}${suffix}${pairs(s.values)} ${canonicalNumber(s.value)}`);
+    if (def.type === "counter") {
+      for (const s of sorted(series.counter(def.name))) {
+        lines.push(`${def.name}_total${pairs(s.values)} ${canonicalNumber(s.value)}`);
+        if (s.created !== undefined) lines.push(createdLine(def.name, pairs(s.values), s.created));
+      }
+      continue;
+    }
+    for (const s of sorted(series.gauge(def.name)))
+      lines.push(`${def.name}${pairs(s.values)} ${canonicalNumber(s.value)}`);
   }
   lines.push("# EOF");
   return `${lines.join("\n")}\n`;
+}
+
+/** The `_created` line of one series: the time in milliseconds, written in seconds with 3 decimals. */
+function createdLine(name: string, labels: string, created: number): string {
+  return `${name}_created${labels} ${(created / 1000).toFixed(3)}`;
 }
 
 function sorted<S extends { values: string[] }>(series: readonly S[]): S[] {

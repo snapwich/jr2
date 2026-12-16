@@ -1,6 +1,6 @@
 // A reader of the OpenMetrics text that the Orchestrator serves on its metrics port (ADR-0087), for
 // the steps that scrape it. It reads the samples, their exemplars and the end mark only: what a step
-// asserts.
+// asserts. A `_created` line of a counter or a histogram is a sample of its own name.
 
 /** The exemplar at the end of a sample line: its labels, its value, and its time in seconds since
  * the epoch when the line has one. */

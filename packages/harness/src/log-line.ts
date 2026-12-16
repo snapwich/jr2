@@ -1,12 +1,12 @@
 // The log form of jr2 (ADR-0087): one line is a family and key=value pairs, and nothing else.
 //
-//   jr2.<family> [action=|kind=] [run=] <facts> [cut=] [msg=]
+//   jr2.<family> [level=] [action=|kind=] [run=] <facts> [cut=] [msg=]
 //
 // 1. A line starts `jr2.<family>`. A family matches `[a-z][a-z0-9-]*`.
 // 2. Then only `key=value` pairs, one space apart. No bare words and no timestamp.
 // 3. A key matches `[a-z][a-z0-9_]*` and comes once at most.
-// 4. The order: `action=` or `kind=` when the line has one, then `run=`, then the facts, then
-//    `cut=`, then `msg=`.
+// 4. The order: `level=` when the line has one, then `action=` or `kind=` when the line has one,
+//    then `run=`, then the facts, then `cut=`, then `msg=`.
 // 5. A value is bare only if it is not empty and matches `[A-Za-z0-9._:/@+,*-]+`. Each other value
 //    goes in double quotes.
 // 6. In quotes: `\"`, `\\`, `\n`, `\r`, `\t`, and `\uXXXX` (lower-case hex) for each other code
@@ -56,10 +56,14 @@ export function logLine(family: string, pairs: readonly LogPair[]): string {
     seen.add(key);
   }
   const present = pairs.filter((p) => p[1] !== undefined);
+  const headAt = present[0]?.[0] === "level" ? 1 : 0;
+  const runAt = present[headAt] && HEADS.has(present[headAt][0]) ? headAt + 1 : headAt;
   present.forEach(([key], i) => {
-    if (HEADS.has(key) && i !== 0) throw new Error(`log line jr2.${family}: ${key}= must come first`);
-    if (key === "run" && i !== (present[0] && HEADS.has(present[0][0]) ? 1 : 0))
-      throw new Error(`log line jr2.${family}: run= must come after action= or kind=, or first`);
+    if (key === "level" && i !== 0) throw new Error(`log line jr2.${family}: level= must come first`);
+    if (HEADS.has(key) && i !== headAt)
+      throw new Error(`log line jr2.${family}: ${key}= must come first, or after level=`);
+    if (key === "run" && i !== runAt)
+      throw new Error(`log line jr2.${family}: run= must come after level=, action= or kind=, or first`);
     if (key === "msg" && i !== present.length - 1) throw new Error(`log line jr2.${family}: msg= must come last`);
   });
 

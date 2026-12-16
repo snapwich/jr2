@@ -112,7 +112,7 @@ test("each kind is kept once, saved at the write, and prints one line through th
   for (const [n, kind] of INCIDENT_KINDS.entries()) {
     assert.ok(
       out.lines[n]!.startsWith(
-        `jr2.incident kind=${kind} run=${runId} trace=${traceIdOf(runId)} workflow=held at=${AT}`,
+        `jr2.incident level=warn kind=${kind} run=${runId} trace_id=${traceIdOf(runId)} workflow=held at=${AT}`,
       ),
       out.lines[n]!,
     );
@@ -219,7 +219,7 @@ test("a restore adds nothing that the run has, and adds one orchestrator-restart
   assert.match(
     out.lines[1]!,
     new RegExp(
-      `^jr2\\.incident kind=orchestrator-restart run=${runId} trace=${traceIdOf(runId)} workflow=held at=\\S+$`,
+      `^jr2\\.incident level=warn kind=orchestrator-restart run=${runId} trace_id=${traceIdOf(runId)} workflow=held at=\\S+$`,
     ),
   );
 
@@ -269,7 +269,7 @@ test("a run that a restore marks lost gets its sandbox-lost Incident in the same
   assert.match(
     out.lines[0]!,
     new RegExp(
-      `^jr2\\.incident kind=sandbox-lost run=${runId} trace=${traceIdOf(runId)} workflow=held at=\\S+ reason=gone-at-restore msg="reconcile: live world absent"$`,
+      `^jr2\\.incident level=warn kind=sandbox-lost run=${runId} trace_id=${traceIdOf(runId)} workflow=held at=\\S+ reason=gone-at-restore msg="reconcile: live world absent"$`,
     ),
   );
   const read = await hostB.read(runId);
@@ -441,7 +441,7 @@ test("final after a cancel: the read comes before the delete, and lands in the e
   const kept = (await blobOf(store, runId)).incidents?.kept.map((i) => i.key);
   assert.deepEqual(kept, [`kernel:uid-9:${AT}`, "guard:uid-9:k1"]);
   assert.equal(out.lines.length, 2);
-  assert.match(out.lines[1]!, /^jr2\.incident kind=memory-kill .* top1=node:1400000000$/);
+  assert.match(out.lines[1]!, /^jr2\.incident level=warn kind=memory-kill .* top1=node:1400000000$/);
 
   // The same read again (a restore redoes the delete) adds no Incident and prints nothing.
   await host.readFinal(runId, name);

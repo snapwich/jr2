@@ -273,7 +273,7 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   twice, and the record keeps the Incident once. The line is:
 
   ```text
-  jr2.incident kind=<kind> run=<run id> trace=<trace id> workflow=<workflow> at=<time> [workspace=] [agent=] <facts> [cut=] [msg=]
+  jr2.incident level=warn kind=<kind> run=<run id> trace_id=<trace id> workflow=<workflow> at=<time> [workspace=] [agent=] <facts> [cut=] [msg=]
   ```
 
   | Kind                   | Facts                                      |
@@ -287,9 +287,13 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   | `orchestrator-restart` | none                                       |
 
   A fact that the Incident does not have is left out. `<bytes>` is a whole number of bytes. A name can hold `:`, so a
-  reader splits `top<n>` at its last `:`. `trace=` is the run's trace id (Traces, below), so that a log store links the
-  line to the run's trace. `trace=` is always there, because it is a function of the run id; with no `traces` endpoint,
-  or for a standing run, no trace has it.
+  reader splits `top<n>` at its last `:`. `trace_id=` is the run's trace id (Traces, below), so that a log store links
+  the line to the run's trace; it has the name of the exemplar's label. `trace_id=` is always there, because it is a
+  function of the run id; with no `traces` endpoint, or for a standing run, no trace has it.
+
+  `level=warn` is on the Incident line only. A log store's reader takes the level of a line that has no `level=` from a
+  search of the line for level words, and Grafana read the key `trace=` of this line as the level "trace". An Incident
+  is a warning: a fact of the run's world that jr2 handled, not a fault of jr2.
 
 - **Every log line of jr2 has one form, and a value cannot add a pair or a line.** A log line is a line that a component
   of jr2 writes to its container's own output (stdout or stderr: the pod log) to tell a person what it did. A text that
@@ -298,7 +302,8 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   1. A line starts `jr2.<family>`. A family matches `[a-z][a-z0-9-]*`.
   2. Then only `key=value` pairs, one space apart. No bare words and no date: the container runtime stamps each line.
   3. A key matches `[a-z][a-z0-9_]*` and comes once at most.
-  4. The order: `action=` or `kind=` when the line has one, then `run=`, then the facts, then `cut=`, then `msg=`.
+  4. The order: `level=` when the line has one, then `action=` or `kind=` when the line has one, then `run=`, then the
+     facts, then `cut=`, then `msg=`.
   5. A value is bare only if it is not empty and matches `[A-Za-z0-9._:/@+,*-]+`. Each other value goes in double
      quotes.
   6. In quotes: `\"`, `\\`, `\n`, `\r`, `\t`, and `\uXXXX`, in lower-case hex, for each other code point outside
@@ -325,11 +330,12 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 
 - **A line says what happened in fixed words, and each fact is its own key.** `action=` is a short word of jr2's code
   that names what happened (`ready`, `refuse`, `restore-failed`), never data. An Incident's line has `kind=` in its
-  place. A fact has the key that jr2 already uses for it elsewhere: `run`, `workspace`, `agent`, `effect`, `target`,
-  `reason`, `status`. The message of an error is `error=`. Prose for a person, where a line keeps some, is `msg=`, last.
-  One event is one line. A start that cannot serve is `action=exit error=…`, with `step=` before `error=` when the
-  program names the step that failed (`config`, `start`, `listen`, `serve` and others). The form is the promise, and the
-  keys of each line are examples: a line can get a key, and a reader that reads a line by its keys keeps working.
+  place, after `level=warn`. A fact has the key that jr2 already uses for it elsewhere: `run`, `workspace`, `agent`,
+  `effect`, `target`, `reason`, `status`. The message of an error is `error=`. Prose for a person, where a line keeps
+  some, is `msg=`, last. One event is one line. A start that cannot serve is `action=exit error=…`, with `step=` before
+  `error=` when the program names the step that failed (`config`, `start`, `listen`, `serve` and others). The form is
+  the promise, and the keys of each line are examples: a line can get a key, and a reader that reads a line by its keys
+  keeps working.
 
 - **Each component writes its own family.** The form does not choose the stream: each family is on the streams of the
   table, and a reader of one stream reads only that stream.
@@ -481,9 +487,26 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   type, unit, labels, fixed words, buckets, help text and reader. The registry, the writer and the Reference page
   "Metrics" read it, and the page lists each metric with the sample names that a query uses. A counter's sample is
   `<name>_total` and the info metric's is `<name>_info`. A histogram writes `_bucket` for each bound and `+Inf`, then
-  `_count` and `_sum`. The writer writes no `_created` sample. A number is in Prometheus's canonical form (`1.0`,
-  `1e+06`), so that the `le` that Prometheus keeps is the text that a query writes. A metric with a unit has a name that
-  ends in `_<unit>`.
+  `_count` and `_sum`. A number is in Prometheus's canonical form (`1.0`, `1e+06`), so that the `le` that Prometheus
+  keeps is the text that a query writes. A metric with a unit has a name that ends in `_<unit>`. A run's duration has
+  buckets up to 1 week (604800 s), because a run that waits at a Gate can last days; a Turn's duration stops at 4 hours.
+  Each metric has its own list.
+
+- **Each series of a counter and of a histogram tells when it was made.** After the last sample of each series, the
+  writer writes `<name>_created`, with the series' labels and its time in seconds with 3 decimals: after `_total`, or
+  after `_count` and `_sum`, one line for each series and not for each bucket. A gauge and the info metric have none. A
+  series that the registry keeps is made at its first count or observation, so its `_created` is the time of that event,
+  and a later event does not change it. A series that is not kept (a zero of a registered Workflow, below, and a count
+  that a module of the process gives at the scrape) and a series that is kept from the start have the time that the
+  registry was made: their counts began then. When a count makes a kept series of a zero, its `_created` becomes the
+  time of that count. The time is the series' own, not the start of the process: Prometheus reads `_created` as the
+  start of the series and stores a sample of 0 at that time, so `increase()` counts the first value of a new series. A 0
+  at the start of the process would be outside a short window. Prometheus reads `_created` so only with its feature
+  `created-timestamp-zero-ingestion`. Without it, Prometheus stores each `_created` line as one more series (one for
+  each series of a counter and of a histogram), and `increase()` loses the first value of each new series. Remote write
+  1.0 does not carry a start time (2.0 does): a collector that scrapes jr2 and sends by remote write 1.0 loses it, and a
+  Prometheus that scrapes jr2 itself keeps it. Measured on Prometheus 3.17 at a 30 s scrape: with the feature,
+  `increase()` read 2.02 for 2 events in a new series; without it, 1.02.
 
 - **A histogram's bucket names the run of its last value.** The registry keeps, for each bucket of each series, the
   exemplar of the last value that fell in it: the run id, the value and its time. The writer puts it on that bucket's
@@ -495,8 +518,10 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   names and values have more than 128 code points is left out, as OpenMetrics asks. A Prometheus keeps exemplars only
   with its feature `exemplar-storage`; a Grafana data source links an exemplar to its trace by the label `trace_id`.
 
-- **No metric without a reader.** Each metric names, in the table, the panel or the alert that is to read it. A metric
-  with no such reader is not added.
+- **No metric without a reader.** Each metric names, in the table, the panel of a shipped dashboard
+  (`<Dashboard>: <panel title>`) or the example alert (`alert: <name>`) that reads it (Dashboards and alerts, below). A
+  test holds the rule: the panel or the alert exists and its query uses the metric, and each metric is on a panel. A
+  metric with no such reader is not added.
 
 - **The label rule.** The value of a label is a name that an author wrote in code or in the config, or one of jr2's
   fixed words. It is never an id, a host, a Caller's name, a path or a name made while a run runs. A label is a name
@@ -533,14 +558,18 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 
 - **A count starts at 0 in each process, and a level is read at the scrape.** A count is kept in memory. Nothing is read
   from the run store to fill it, so after a restart a total is the total since that start, and `rate()` reads it right.
-  A series starts at its first count, so `increase()` does not see the first count of a new series. These series are 0
-  from the start: each counter with no label, and each label set of a counter whose labels all have fixed words. For
-  each Workflow that is registered now, `jr2_runs_started`, `jr2_runs_ended` (each status) and `jr2_incidents` (each
-  kind) are 0 until they count. These zeros are written at the scrape and not kept: a Workflow that a publish drops
-  loses them, and they do not count toward the bound of 1000 series. A level is read from what the Orchestrator holds
-  when a scrape comes, and a scrape never awaits the store: `jr2_standing_workflows` counts the standing Workflows that
-  the run host holds in memory. The lag of the event loop is the mean of the last full window of 15 s, which the
-  Orchestrator's own timer starts, so two scrapers read the same value.
+  A series starts at its first count, and its `_created` (above) lets a Prometheus that reads it count that first count
+  in `increase()`. These series are 0 from the start: each counter with no label, and each label set of a counter whose
+  labels all have fixed words. For each Workflow that is registered now, each counter whose labels are `workflow` alone
+  or `workflow` and one label of fixed words is 0 until it counts: `jr2_runs_started`, `jr2_runs_ended` (each status),
+  `jr2_usage_unknown_submissions`, `jr2_incidents` (each kind) and `jr2_custodian_refusals` (each reason), 18 series for
+  each Workflow. `jr2_effects_ended` has two labels of fixed words, 75 pairs of kind and outcome, and most pairs never
+  happen, so it has no zeros. A counter with a name label besides `workflow` (`agent`, `model`, `gate`) cannot know its
+  values before they count. These zeros are written at the scrape and not kept: a Workflow that a publish drops loses
+  them, and they do not count toward the bound of 1000 series. A level is read from what the Orchestrator holds when a
+  scrape comes, and a scrape never awaits the store: `jr2_standing_workflows` counts the standing Workflows that the run
+  host holds in memory. The lag of the event loop is the mean of the last full window of 15 s, which the Orchestrator's
+  own timer starts, so two scrapers read the same value.
 
 - **The metrics read jr2's events through one tap.** The tap is made with the Instance. A part of the Orchestrator emits
   an event of a closed set on it. The metrics are one listener that maps each event to its metrics, and the span builder
@@ -727,6 +756,53 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   the conventions ask. These conventions are in development and can change, and jr2 follows them. The `jr2.*` names are
   the names that jr2 keeps. No other span has a `gen_ai.*` name.
 
+### Dashboards and alerts
+
+- **The Kit ships three Grafana dashboards as files, and `jr2 up` writes no object for them.** They are
+  `jr2-overview.json`, `jr2-usage.json` and `jr2-reliability.json`, in the folder `dashboards/` of `@jr2/orchestrator`.
+  Overview tells what runs now, what waits for a person, how runs end and whether jr2 itself is well. Usage tells what
+  the runs use, by Workflow, Agent and model, and whether the count is complete. Reliability tells what went wrong under
+  the runs and how long their parts take. A person loads the files into Grafana by the Grafana sidecar's ConfigMap label
+  or by an import. The guide "See an Instance in Grafana" tells both.
+- **The files are generated, and a test holds them to the metrics.** One module of TypeScript for each dashboard, in
+  `src/dashboards/`, gives its panels as data, and `pnpm --filter @jr2/orchestrator dashboards` writes the JSON with a
+  stable key order. The JSON files are committed, and a test fails when a file is not what its source gives. The test
+  also reads each query and each expr of the example alerts: each `jr2_*` name is a sample of `METRICS` for its type,
+  each sample of a counter or a histogram is read through `increase()` or `rate()`, each selector of a dashboard has
+  `namespace="$namespace"` (and `workflow=~"$workflow"` where the metric has the label), each label and each fixed word
+  is one of the metric's, an `le` is a bound of the metric's buckets, and each attribute of a TraceQL query is one that
+  jr2 sets, in a query that selects the Instance. The checks are regular expressions, not a parser. The test file says
+  what they cannot see, and a test holds them to the defects that they must find.
+- **A dashboard selects one Instance by `namespace`.** Each data source is a variable (`prometheus`, and `tempo` or
+  `loki` on a dashboard that needs it), so a dashboard asks for no data source at its load. `namespace` lists the
+  namespaces of `jr2_kit_info` and takes one value. `workflow` lists the Workflows of `jr2_runs_started_total`, with
+  All. A link by the tag `jr2` joins the three dashboards and keeps the time range and the variables. A panel that needs
+  a trace store or a log store is empty without it, and the others work.
+- **A bar counts each interval exactly.** A bar and a cell of a heatmap read each series' value less its last value
+  before the interval: `(S - last_over_time(S[1h] offset $__interval) >= 0) or S`. So a bar is a whole number, each
+  event is in one bar, and the bars add up to the count of the time range. The form does not depend on the scrape
+  interval. A series that is new in the interval, or that went down (a new process), counts its whole value. A time of
+  more than 1 hour with no scrape shows a series' whole count in the first bar after it. A tile and a table read
+  `increase()` over the whole time range, which the `_created` samples make right for a new series. A tile of a count
+  gives 0 while the counter has no series.
+- **Alerts are three examples, and `jr2 up` writes no PrometheusRule.** The guide gives one PrometheusRule file:
+  `Jr2OrchestratorDown` (no target of the Orchestrator is up), `Jr2StateVolumeAlmostFull` (the state volume is more than
+  80% full) and `Jr2GateOpenTooLong` (a Gate is open for more than one day). When to wake a person is the cluster's
+  owner's choice.
+
+### The log store
+
+- **A log store reads the pod logs, and jr2 has no client of one.** The guide "Send the logs to a log store" gives a
+  worked Alloy and Loki setup. The stream labels are the namespace, the container, `app` and the pod label
+  `jr2.dev/role`. The run (`jr2.dev/run`, and `run=` of a line), the Workspace, the pair and the pod are structured
+  metadata, never a label: a label that names a run would make a stream for each run.
+- **jr2 writes no Kubernetes Event of its own.** The Events of the kubelet and the scheduler about jr2's pods are the
+  cluster's, and the guide collects them for the namespace. An Incident is on the run's record and on its `jr2.incident`
+  line.
+- **The log store decides who reads a conversation, and for how long.** A conversation line can hold a person's words
+  and what a Repo holds. The store's own access rules and retention apply to it, not `runs.retain`. The guide shows how
+  to drop the conversation lines before the store.
+
 ## Considered options
 
 - **A client of a log store in the Kit**, to which jr2 sends each Incident. Rejected: a container's own output (stdout
@@ -816,6 +892,24 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   only the tool calls of a Turn that was open. A builder that always listens would hold the state of each run with no
   reader, and a re-tell would add a path to the run host for each kind of span.
 
+- **`jr2 up` writes the dashboards and the alerts** (a ConfigMap with the sidecar's label, a PrometheusRule). Rejected:
+  how a cluster loads a dashboard (a sidecar and its label, an operator of Grafana, a GitOps repo) and when it wakes a
+  person are the cluster owner's choices, and `up` would need the CRD or the label of each. A file that the person loads
+  fits each way.
+- **Dashboard JSON written by hand.** Rejected: a test could read the JSON, but one panel's form would be copied into
+  each panel, and a change of the form would be a change of each copy. The source gives each kind of panel one form.
+- **A bar that reads `increase()` over each interval, or over `$__rate_interval`.** Rejected: `increase()` extends the
+  change in its window to the window's edges, so it loses a step between two windows and multiplies a step in a window.
+  Measured at a 30 s scrape and bars of 2 minutes, 1 event in 4 was in no bar and each other read 1.33. The wider
+  `$__rate_interval` makes the windows of two bars overlap, and it read each event as 1.25.
+- **A zero at a series' first scrape**, in place of `_created`: the registry would write 0 for a new series at the first
+  scrape after its first count, and the count at the next. Rejected: a scrape would change what the next scrape returns.
+  A `curl` of the port, a second scraper or a scrape that failed takes the zero, and the count is false for one
+  interval.
+- **No `_created`.** Rejected: `increase()` loses the first value of each new series. A restore's counts (each
+  `orchestrator-restart` Incident, each run that it marks `lost` or `drifted`) come before the first scrape of a new
+  process, because `instance.ts` runs the restore at the boot, so each is the first value of a new series.
+
 ## Consequences
 
 - A person reads what went wrong under a run in `jr2 status`, `GET /runs/:id` and the Console's run page, for as long as
@@ -825,7 +919,7 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   opens after a sweep.
 - The delete of a Sandbox, and so the end of a run with a Workspace and the answer to a cancel, can wait up to 25 s for
   the Settlements of its swept Submissions.
-- A restore prints a `jr2.incident kind=orchestrator-restart` line for each run that it re-attaches.
+- A restore prints a `jr2.incident level=warn kind=orchestrator-restart` line for each run that it re-attaches.
 - A person or a log store reads each line of jr2 by its keys, with one parser. A reader of a line matches its keys, not
   its words.
 - Whoever can reach port 9464 of the Orchestrator reads the sums of the Usage and the counts of the Incidents, by the
@@ -836,9 +930,13 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 - A span is sent when it ends, so a Turn's span comes 5 s to 30 s after its end, and the root up to 30 s after the run.
   The span of the last tool call of an answer holds the model's next answer, not the call alone.
 - A slow or absent trace store costs only spans: `jr2_dropped_spans` counts them.
-- After a restart of the Orchestrator, each count starts at 0 again, and `increase()` does not see the first count of a
-  new series.
+- After a restart of the Orchestrator, each count starts at 0 again. A Prometheus with
+  `created-timestamp-zero-ingestion` counts the first value of each new series; without it, `increase()` loses that
+  value, and Prometheus stores one more series for each series of a counter and of a histogram.
 - With `metrics.serviceMonitor`, `jr2 up` refuses a cluster that has no ServiceMonitor CRD.
+- A new metric needs a panel in the same change (an example alert can read it too), and a change of a metric's name,
+  labels or words changes the dashboards' source and their JSON.
+- A person loads the dashboards and the alerts again after an update of the Kit: `jr2 up` does not change them.
 - A count adds no save and no wait to what it counts.
 - The guard stops the Agent's processes for at most the time of its read before it kills them. A stopped process can
   hold a lock that a spared process needs for that time.

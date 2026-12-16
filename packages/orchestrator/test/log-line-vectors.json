@@ -314,6 +314,26 @@
       "line": "jr2.proxy action=ready run=r via=dns"
     },
     {
+      "name": "level comes first, then kind, then run",
+      "family": "incident",
+      "pairs": [
+        ["level", "warn"],
+        ["kind", "runaway"],
+        ["run", "r"],
+        ["trace_id", "abc"]
+      ],
+      "line": "jr2.incident level=warn kind=runaway run=r trace_id=abc"
+    },
+    {
+      "name": "run comes after level when there is no action or kind",
+      "family": "t",
+      "pairs": [
+        ["level", "warn"],
+        ["run", "r"]
+      ],
+      "line": "jr2.t level=warn run=r"
+    },
+    {
       "name": "a key with digits and an underscore",
       "family": "t-2",
       "pairs": [
@@ -376,6 +396,32 @@
       "family": "t",
       "pairs": [
         ["a", "1"],
+        ["kind", "k"]
+      ]
+    },
+    {
+      "name": "level after kind",
+      "family": "t",
+      "pairs": [
+        ["kind", "k"],
+        ["level", "warn"]
+      ]
+    },
+    {
+      "name": "kind after level and a fact",
+      "family": "t",
+      "pairs": [
+        ["level", "warn"],
+        ["a", "1"],
+        ["kind", "k"]
+      ]
+    },
+    {
+      "name": "run before kind after level",
+      "family": "t",
+      "pairs": [
+        ["level", "warn"],
+        ["run", "r"],
         ["kind", "k"]
       ]
     },

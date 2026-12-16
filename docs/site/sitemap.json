@@ -177,6 +177,21 @@
               "source": "page"
             },
             {
+              "slug": "guides/see-an-instance-in-grafana",
+              "title": "See an Instance in Grafana",
+              "source": "page"
+            },
+            {
+              "slug": "guides/follow-a-run-in-a-trace",
+              "title": "Follow a run in a trace",
+              "source": "page"
+            },
+            {
+              "slug": "guides/send-the-logs-to-a-log-store",
+              "title": "Send the logs to a log store",
+              "source": "page"
+            },
+            {
               "slug": "guides/look-inside-a-sandbox",
               "title": "Look inside a Sandbox",
               "source": "page"

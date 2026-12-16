@@ -7,15 +7,15 @@ SPDX-License-Identifier: MIT
 // Package logline makes the log lines of jr2 in the log form (ADR-0087): one line is a family and
 // key=value pairs, and nothing else.
 //
-//	jr2.<family> [action=|kind=] [run=] <facts> [cut=] [msg=]
+//	jr2.<family> [level=] [action=|kind=] [run=] <facts> [cut=] [msg=]
 //
 // The rules:
 //
 //  1. A line starts `jr2.<family>`. A family matches `[a-z][a-z0-9-]*`.
 //  2. Then only `key=value` pairs, one space apart. No bare words and no timestamp.
 //  3. A key matches `[a-z][a-z0-9_]*` and comes once at most.
-//  4. The order: `action=` or `kind=` when the line has one, then `run=`, then the facts, then
-//     `cut=`, then `msg=`.
+//  4. The order: `level=` when the line has one, then `action=` or `kind=` when the line has one,
+//     then `run=`, then the facts, then `cut=`, then `msg=`.
 //  5. A value is bare only if it is not empty and matches `[A-Za-z0-9._:/@+,*-]+`. Each other value
 //     goes in double quotes.
 //  6. In quotes: `\"`, `\\`, `\n`, `\r`, `\t`, and `\uXXXX` (lower-case hex) for each other code
@@ -93,16 +93,23 @@ func Line(family string, kv ...any) string {
 			present = append(present, pair{key, b})
 		}
 	}
-	runAt := 0
-	if len(present) > 0 && isHead(present[0].key) {
-		runAt = 1
+	headAt := 0
+	if len(present) > 0 && present[0].key == "level" {
+		headAt = 1
+	}
+	runAt := headAt
+	if len(present) > headAt && isHead(present[headAt].key) {
+		runAt = headAt + 1
 	}
 	for i, p := range present {
-		if isHead(p.key) && i != 0 {
-			panic(fmt.Sprintf("log line jr2.%s: %s= must come first", family, p.key))
+		if p.key == "level" && i != 0 {
+			panic(fmt.Sprintf("log line jr2.%s: level= must come first", family))
+		}
+		if isHead(p.key) && i != headAt {
+			panic(fmt.Sprintf("log line jr2.%s: %s= must come first, or after level=", family, p.key))
 		}
 		if p.key == "run" && i != runAt {
-			panic(fmt.Sprintf("log line jr2.%s: run= must come after action= or kind=, or first", family))
+			panic(fmt.Sprintf("log line jr2.%s: run= must come after level=, action= or kind=, or first", family))
 		}
 		if p.key == "msg" && i != len(present)-1 {
 			panic(fmt.Sprintf("log line jr2.%s: msg= must come last", family))

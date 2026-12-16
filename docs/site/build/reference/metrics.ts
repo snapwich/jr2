@@ -1,6 +1,6 @@
 // The Metrics page (ADR-0072, ADR-0087), from `METRICS`: each metric of an Instance in the order of
-// the table, with the sample names that a query uses, its type, its unit, its labels with their
-// fixed words, and its help text. The rules that hold for every metric (counts at a restart, the
+// the table, with the sample names that a query uses and its `_created` sample, its type, its unit,
+// its labels with their fixed words, and its help text. The rules that hold for every metric (counts at a restart, the
 // zeros, the label rule) come once, before the metrics.
 
 import {
@@ -63,6 +63,11 @@ function labelsText(def: MetricDef): string {
     .join("; ");
 }
 
+/** The `_created` sample of a metric: a counter and a histogram have one; a gauge and an info do not. */
+export function createdSample(def: Pick<MetricDef, "name" | "type">): string | undefined {
+  return def.type === "counter" || def.type === "histogram" ? `${def.name}_created` : undefined;
+}
+
 /** When the series of a metric have a value of 0 before their first count. */
 function zerosText(def: MetricDef): string | undefined {
   if (def.type !== "counter") return undefined;
@@ -75,17 +80,33 @@ function zerosText(def: MetricDef): string | undefined {
   return undefined;
 }
 
+/** Where a person reads the metric: each panel of a shipped dashboard and each example alert of its `reader`. */
+function readerText(def: MetricDef): string {
+  return def.reader
+    .split("; ")
+    .map((part) => {
+      const alert = /^alert: (.+)$/.exec(part);
+      if (alert) return `the example alert ${code(alert[1]!)}`;
+      const panel = /^([^:]+): (.+)$/.exec(part);
+      return panel ? `the panel "${panel[2]}" of the ${panel[1]} dashboard` : part;
+    })
+    .join("; ");
+}
+
 function renderMetric(def: MetricDef): string {
   const rows: [string, string][] = [
     ["Type", def.type],
     ["Samples", sampleNames(def).map(code).join(", ")],
   ];
+  const created = createdSample(def);
+  if (created) rows.push(["Created", `${code(created)}, the time that each series was made`]);
   if (def.unit) rows.push(["Unit", def.unit]);
   rows.push(["Labels", labelsText(def)]);
   if (def.buckets)
     rows.push(["Buckets", [...def.buckets.map(canonicalNumber), "+Inf"].map((b) => code(`le="${b}"`)).join(", ")]);
   const zeros = zerosText(def);
   if (zeros) rows.push(["Starts at 0", zeros]);
+  rows.push(["Shown on", readerText(def)]);
   return `${anchor(metricAnchor(def))}\n\n### ${code(def.name)}\n\n${def.help}\n\n${rows.map(([k, v]) => `- ${k}: ${v}`).join("\n")}`;
 }
 
@@ -107,13 +128,14 @@ export function renderMetrics(ctx: RefContext): string {
     `The metrics of an Instance (${adrLinks(ctx, ["0087"], METRICS_PAGE, METRICS_FILE)}). The Orchestrator serves them at ${code(`GET ${METRICS_PATH}`)} on its port ${METRICS_PORT}, which the Service ${code("jr2-orchestrator")} names ${code("metrics")}. The text is OpenMetrics 1.0. The port asks for no token, and the Orchestrator's NetworkPolicy admits it from each source. ${code("jr2 up")} writes a ServiceMonitor for the Prometheus Operator only when the config sets ${code("metrics.serviceMonitor")}.`,
     `A query names a sample, not the family. A counter's sample is the family name and ${code("_total")}. A histogram's samples are ${code("_bucket")}, ${code("_count")} and ${code("_sum")}. The info metric's sample is ${code("_info")}, with the value 1.`,
     `The ${code("_bucket")} line of a histogram carries an exemplar of the last value that fell in that bucket: ${code('# {trace_id="…",run_id="…"} <value> <time>')}, with the time in seconds. ${code("run_id")} is the id of the run that gave the value. ${code("trace_id")} is the [trace id](spans.md) of that run, only while ${code("traces.endpoint")} is set and the run is not a standing run. An exemplar whose names and values have more than 128 characters is left out. A ${code("_count")} or ${code("_sum")} line has no exemplar. A Prometheus keeps exemplars only when its feature ${code("exemplar-storage")} is on.`,
+    `The Kit ships three Grafana dashboards that read these metrics, and each metric below names its panel or its example alert in "Shown on". [See an Instance in Grafana](../guides/see-an-instance-in-grafana.md) tells how to scrape the metrics, load the dashboards and add the alerts.`,
   ];
   const counts = [
     "## Counts",
     [
       "- A count is kept in the memory of the Orchestrator, and it starts at 0 each time that the Orchestrator starts. Thus a total is the total since that start. Use `rate()` or `increase()` across a restart.",
       "- A level (a gauge) is read from what the Orchestrator holds at each scrape. It is not kept.",
-      '- A series starts at its first count. Thus `increase()` does not see the first count of a series that was not there before. The series that start at 0 have the line "Starts at 0" below.',
+      `- Each series of a counter and of a histogram has a ${code("_created")} sample: the time, in seconds, that the series was made. A series is made at its first count, so a Prometheus that reads ${code("_created")} counts the first value of a new series in ${code("increase()")}. Prometheus reads it only with its feature ${code("created-timestamp-zero-ingestion")}. Without the feature, Prometheus keeps each ${code("_created")} sample as one more series, and ${code("increase()")} does not see the first count of a new series. The series that start at 0 have the line "Starts at 0" below. Such a series with no count yet has the start of the Orchestrator as its ${code("_created")}.`,
       `- A metric keeps at most ${MAX_SERIES} series. A count of a new series past that is lost, and the Orchestrator prints ${code("jr2.orchestrator action=metrics-series-bound metric=<name>")} one time for that metric.`,
     ].join("\n"),
   ].join("\n\n");

@@ -1,0 +1,19 @@
+# A Grafana data source provisioning file. The derived field makes the trace_id= of each
+# jr2.incident line a link to the run's trace, in the data source with the uid "tempo".
+apiVersion: 1
+
+datasources:
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki.monitoring:3100
+    jsonData:
+      derivedFields:
+        - name: Trace
+          matcherType: regex
+          matcherRegex: "trace_id=(\\w+)"
+          # $$ is one $: Grafana reads $ in a provisioning file as the start of an env var.
+          url: "$${__value.raw}"
+          datasourceUid: tempo
+          urlDisplayLabel: Open the trace

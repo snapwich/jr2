@@ -27,6 +27,27 @@ test("reads each sample with its labels and value, and the end mark", () => {
   assert.equal(scrape.samples[4]!.value, 0.00045);
 });
 
+test("a _created sample is a sample of its own, which a sum of the _total samples does not read", () => {
+  const scrape = readScrape(
+    [
+      "# TYPE jr2_runs_started counter",
+      'jr2_runs_started_total{workflow="ping"} 2.0',
+      'jr2_runs_started_created{workflow="ping"} 1765792800.123',
+      "# TYPE jr2_run_duration_seconds histogram",
+      'jr2_run_duration_seconds_bucket{workflow="ping",status="done",le="+Inf"} 1',
+      'jr2_run_duration_seconds_count{workflow="ping",status="done"} 1',
+      'jr2_run_duration_seconds_sum{workflow="ping",status="done"} 3.0',
+      'jr2_run_duration_seconds_created{workflow="ping",status="done"} 1765792800.500',
+      "# EOF",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(sampleSum(scrape, "jr2_runs_started_total", { workflow: "ping" }), 2);
+  assert.equal(sampleSum(scrape, "jr2_runs_started_created", { workflow: "ping" }), 1765792800.123);
+  assert.equal(sampleSum(scrape, "jr2_run_duration_seconds_count"), 1);
+  assert.equal(sampleSum(scrape, "jr2_run_duration_seconds_created"), 1765792800.5);
+});
+
 test("a text with no end mark is read as such", () => {
   assert.equal(readScrape("jr2_kube_relists_total 0\n").eof, false);
   assert.equal(readScrape("# EOF").eof, false, "the end mark ends with a newline");

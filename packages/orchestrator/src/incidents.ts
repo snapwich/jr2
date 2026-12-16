@@ -452,13 +452,16 @@ export function runView(
 }
 
 /** The `jr2.incident` line of `incident` in the run `run` of the Workflow `workflow`:
- * `jr2.incident kind= run= trace= workflow= at= [workspace=] [agent=] <facts> [cut=] [msg=]`.
- * `trace` is the id of the run's trace (`traceIdOf`). */
+ * `jr2.incident level=warn kind= run= trace_id= workflow= at= [workspace=] [agent=] <facts> [cut=] [msg=]`.
+ * `level=warn` is on this line only: a log store reads the level of a line with no `level=` from a
+ * search for level words, and an Incident is a warning: a fact of the run's world that jr2 handled.
+ * `trace_id` is the id of the run's trace (`traceIdOf`). */
 export function incidentLine(incident: Incident, run: { runId: string; workflow: string }): string {
   const head: LogPair[] = [
+    ["level", "warn"],
     ["kind", incident.kind],
     ["run", run.runId],
-    ["trace", traceIdOf(run.runId)],
+    ["trace_id", traceIdOf(run.runId)],
     ["workflow", run.workflow],
     ["at", incident.at],
     ["workspace", incident.workspace],

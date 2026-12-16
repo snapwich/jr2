@@ -1,0 +1,13 @@
+# Values for the Helm chart grafana/alloy: one Alloy 1 process, in the namespace monitoring.
+# It reads config.alloy from the ConfigMap alloy-jr2.
+controller:
+  # loki.source.kubernetes reads the logs through the Kubernetes API, so one replica reads
+  # the pods of all the nodes.
+  type: deployment
+  replicas: 1
+
+alloy:
+  configMap:
+    create: false
+    name: alloy-jr2
+    key: config.alloy

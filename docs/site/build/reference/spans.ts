@@ -67,6 +67,7 @@ export function renderSpans(ctx: RefContext): string {
     `The spans of a run (${adrLinks(ctx, ["0087"], SPANS_PAGE, SPANS_FILE)}). When ${code("traces.endpoint")} in [${code("jr2.config.ts")}](config.md) names a URL, the Orchestrator sends the spans of each run to it, as OTLP over HTTP in JSON. With no endpoint, it sends nothing.`,
     `A run is one trace. The trace id of a run is its run id with no dashes: the run ${code(EXAMPLE_RUN)} has the trace id ${code(traceIdOf(EXAMPLE_RUN))}. Thus you find the trace of a run from its run id, with no search. The id of each span comes from the run id, the span's kind and the key of the span below. A span has the same id after a restart of the Orchestrator.`,
     `Every span has the span kind ${code("INTERNAL")}. The status of a span is not set, or it is ${code("ERROR")} with no message. A span with the status ${code("ERROR")} has the attribute ${code("error.type")}, a fixed word. The resource of each span has ${code("service.name")} ${code("jr2")}, ${code("service.namespace")}, the namespace of the Instance, and ${code("service.version")}, the Kit version.`,
+    `[Follow a run in a trace](../guides/follow-a-run-in-a-trace.md) tells how to send the spans to Tempo, find the trace of a run and read it.`,
   ];
   const holds = [
     "## What a span holds",
