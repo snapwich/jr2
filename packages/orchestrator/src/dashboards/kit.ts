@@ -571,7 +571,12 @@ export function table(
       ],
       options: { showHeader: true, cellHeight: "sm", footer: { show: false } },
       fieldConfig: {
-        defaults: { custom: { align: "auto", filterable: true, cellOptions: { type: "auto" } }, noValue: "-" },
+        defaults: {
+          custom: { align: "auto", filterable: true, cellOptions: { type: "auto" } },
+          noValue: "-",
+          // A part whose divisor is 0 (a Workflow with no run in the time range) is not a number: show it as no value.
+          mappings: [{ type: "special", options: { match: "nan", result: { text: "-" } } }],
+        },
         overrides: o.columns.map((c) => ({
           matcher: { id: "byName", options: c.name },
           properties: [

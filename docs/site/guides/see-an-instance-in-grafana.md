@@ -42,8 +42,6 @@ Then run [`jr2 up`](../reference/cli.md#up):
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 metrics: applying the ServiceMonitor jr2-orchestrator and jr2-system/jr2-operator
@@ -59,7 +57,9 @@ Service, and the label `namespace`:
 | `jr2-operator`     | `jr2-system`   | The port `https` of the operator's Service, with the scraper's own token | `jr2-controller-manager-metrics-service` |
 
 The operator answers the scrape only when the ServiceAccount of Prometheus can `get` the URL `/metrics`. The ClusterRole
-`jr2-metrics-reader` of the operator's manifest gives this right. Find the ServiceAccount of Prometheus:
+`jr2-metrics-reader` of the operator's manifest gives this right. The Prometheus of kube-prometheus-stack has this right
+from the ClusterRole of its chart: with it, the two commands that follow are not necessary. For another Prometheus, find
+its ServiceAccount:
 
 ```sh
 kubectl -n monitoring get prometheus -o jsonpath='{.items[0].spec.serviceAccountName}'
@@ -70,8 +70,6 @@ Then bind it to the ClusterRole. Replace `<prometheus service account>` with the
 ```sh
 kubectl create clusterrolebinding jr2-metrics-reader-prometheus --clusterrole=jr2-metrics-reader --serviceaccount=monitoring:<prometheus service account>
 ```
-
-<!-- output: not run -->
 
 ```text
 clusterrolebinding.rbac.authorization.k8s.io/jr2-metrics-reader-prometheus created
@@ -142,8 +140,6 @@ The sidecar of the Grafana chart loads each ConfigMap with the label `grafana_da
 makes one ConfigMap for each file:
 
 <<< @/examples/guides/see-an-instance-in-grafana/load-dashboards.sh
-
-<!-- output: not run -->
 
 ```text
 configmap/jr2-overview serverside-applied
@@ -228,8 +224,6 @@ Apply the file:
 ```sh
 kubectl apply -f jr2-alerts.yaml
 ```
-
-<!-- output: not run -->
 
 ```text
 prometheusrule.monitoring.coreos.com/jr2-alerts created

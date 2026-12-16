@@ -726,6 +726,17 @@
             },
             "filterable": true
           },
+          "mappings": [
+            {
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "-"
+                }
+              },
+              "type": "special"
+            }
+          ],
           "noValue": "-"
         },
         "overrides": [

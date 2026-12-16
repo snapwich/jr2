@@ -83,7 +83,8 @@ This config reads the logs of the pods in `my-instance` and `jr2-system`, and th
 - `discovery.relabel` makes the fields of the table above from the pod labels.
 - `loki.source.kubernetes` reads the logs through the Kubernetes API. Thus one Alloy reads the pods of all the nodes.
 - `loki.process` copies the run id of the lines of the Orchestrator and of the Instance Harness to `run`. Then it moves
-  `run`, `workspace`, `pair` and `pod` to structured metadata, and removes them from the labels.
+  `run`, `workspace`, `pair` and `pod` to structured metadata, and removes them from the labels. It also removes the
+  label `instance` of `loki.source.kubernetes`, which names the pod.
 - `loki.source.kubernetes_events` reads the Events of the namespace, with the label `job="jr2-events"`.
 
 Put the config in a ConfigMap in the namespace of Alloy:
@@ -91,8 +92,6 @@ Put the config in a ConfigMap in the namespace of Alloy:
 ```sh
 kubectl -n monitoring create configmap alloy-jr2 --from-file=config.alloy
 ```
-
-<!-- output: not run -->
 
 ```text
 configmap/alloy-jr2 created

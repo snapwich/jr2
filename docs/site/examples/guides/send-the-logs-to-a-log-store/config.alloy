@@ -104,8 +104,10 @@ loki.process "jr2_pods" {
     }
   }
 
+  // loki.source.kubernetes gives each stream the label instance, <namespace>/<pod>:<container>, which has a new
+  // value for each pod. The pod is in the structured metadata, so remove it.
   stage.label_drop {
-    values = ["run", "workspace", "pair", "pod"]
+    values = ["run", "workspace", "pair", "pod", "instance"]
   }
 }
 

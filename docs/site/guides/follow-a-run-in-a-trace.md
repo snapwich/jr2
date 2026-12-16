@@ -161,8 +161,6 @@ or does not answer, a span that comes to a full buffer is lost. A batch that the
 [`jr2_dropped_spans`](../reference/metrics.md#metric-jr2-dropped-spans) counts each lost span. The Orchestrator also
 prints one line when the losses start, and one when the sends work again:
 
-<!-- output: not run -->
-
 ```text
 jr2.orchestrator action=spans-dropped reason=full spans=1
 jr2.orchestrator action=spans-resumed dropped=37
