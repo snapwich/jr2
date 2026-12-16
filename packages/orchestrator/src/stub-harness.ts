@@ -1,44 +1,55 @@
-// The wire-compatible stub Harness (ADR-0011: dev stubbing happens at the wire, not in the
-// actor). The e2e world hosts this on localhost so workspace-less test workflows can run without a
-// data plane: an endpoint is just a URL, so the Agent actor keeps ONE code path and cannot tell it is
-// talking to a fake. Semantics: ADMIT the agent (accept the prompt, mint an admission), hold
-// the durable stream open, and never act — the Machine parks exactly as it would against a
-// silent real Harness, and e2e drives it by playing the agent against `/mcp/<iid>` instead.
+// The wire-compatible stub Harness (ADR-0011: dev stubbing happens at the wire, not in the actor).
+// The e2e world hosts it on localhost, so a workflow with no Workspace runs with no data plane. An
+// endpoint is only a URL: the Agent actor has ONE code path and cannot tell that the Harness is a
+// stub. The stub admits a Turn and records the admission. It never acts for an Agent: e2e plays the
+// Agent against `/mcp/<iid>` (ADR-0031), and the Machine parks as it parks against a real Harness
+// that is silent.
 //
-// Wire (ADR-0027 — the normative model of the conversation endpoints; `@jr2/harness` serves it for
-// real), and the pod's memory kills, which a stub never has (ADR-0062):
-//   POST /agents/:name/:id  {message, cwd?, definition, model?, thinkingLevel?, notices?, steering?, kept?} → 200 { streamUrl, offset, submissionId }
-//     (`message` and `cwd` are the Turn's Frame — what it is about and where it works, ADR-0057;
-//     `kept` admits as any POST does, because the stub keeps every conversation — the real Harness
-//     answers 404 when it keeps none, ADR-0062)
-//   GET  /agents/:name/:id?offset=…[&view=updates] → 200 `[]` + Stream-Next-Offset/Up-To-Date
-//   GET  /agents/:name/:id?…&live=long-poll        → parked; 204 + same headers on timeout
-//   POST /agents/:name/:id/abort  [{cause?}]       → 200 { aborted }
-//   GET  /agents/:name/:id?view=history            → 200 { …, settlements }
-//   GET  /memory-kills                             → 200 { kills: [] }
-// (the client's `wait(admission)` long-polls `streamUrl?view=updates` from the admission offset;
-// an empty stream parks it — exactly the "admitted, never settles" semantics the mechanics tier
-// needs.) The client then re-polls calmly at the long-poll cadence. `close()` severs parked polls.
+// The wire (ADR-0027; `@jr2/harness` serves it for real). The stub keeps a log of chunks for each
+// conversation; an offset is an index into that log, as the real Harness's offset is.
+//   POST /agents/:name/:id  {message, cwd?, definition, model?, thinkingLevel?, notices?, steering?, kept?}
+//        → 200 { streamUrl, offset, submissionId }. `offset` is the end of the log at the admission.
+//        (`message` and `cwd` are the Turn's Frame, ADR-0057. `kept` admits as any POST does: the stub
+//        keeps every conversation.)
+//   GET  /agents/:name/:id?offset=…[&view=updates]  → 200, the chunks from `offset` to the end of the
+//        log, with `stream-next-offset` (the end of the log) and `stream-up-to-date: true`.
+//   GET  /agents/:name/:id?…&live=long-poll         → the same answer at once when the log has a chunk
+//        at or after `offset`; otherwise parked until a chunk comes, or 204 with the same headers
+//        after `longPollMs`.
+//   POST /agents/:name/:id/abort  [{cause?, submissionId?}] → 200 { aborted }
+//   GET  /agents/:name/:id?view=history             → 200 { …, settlements }
+//   GET  /memory-kills                              → 200 { kills: [] } (a stub runs no process, ADR-0062)
 //
-// A stub submission therefore ends one way: the sweep, when the state that asked for the turn stops
-// waiting (ADR-0024). Its outcome follows the sweep's cause, as the real Harness's does: `ended` for
-// the running Submission when the Turn's own pick ended it (`cause: "pick"`), `aborted` for every
-// other Submission and every other end. That is what `history`'s `settlements` carries, and it is
-// the only place a black-box test can see a turn end — the run itself is untouched by an abort.
+// A stub Submission ends in one way only: the sweep (ADR-0024). The abort settles each Submission
+// of the conversation that is not settled, in admission order, as the real Harness does: the
+// running one (the first) `ended` when the cause is `pick` and names its id, else `aborted`; each one
+// queued behind it `aborted`. An `aborted` Settlement has the error `submission_aborted`. Each
+// Settlement goes on the stream as a `submission-settled` chunk, and into the history view's
+// `settlements`, with a Usage: the running Submission gets the scripted Usage (zeros when no script
+// gives one), and each queued Submission gets zeros, because it never ran. The Usage of the
+// running Submission is the script at the time of the abort. With `settleDelayMs`, the chunks and
+// the history entries come that long after the abort; the abort answers at once.
 //
-// This can later grow scriptable behavior or be swapped for a real local Harness without
-// touching actor code — it is only a different URL.
-//
-// The stub is INERT, with no seam for an agent to act through, and that is now the whole of it.
-// The `onAdmit` hook this once carried had exactly one consumer — the containerized dev Harness
-// image — and that image is gone (ADR-0038): the @kind tier runs the REAL `@jr2/harness` in the pod
-// against a scripted model, so nothing needs the stub to originate tool calls any more. What
-// survives is this tier's job (ADR-0031): the socket-free mechanics tier reaches the stub by
-// explicit run-input `endpoint`, the Machine parks, and e2e plays the agent from outside.
+// What a reader sees. The actor of a Turn is stopped before the sweep, so the stub's Settlement is
+// read by a `wait` that starts at the admission's offset: it reads every chunk after the admission
+// and takes the one with its own `submissionId`. A second Submission of the conversation is
+// admitted at the end of the log, after the first one's chunk when the first one settled before it,
+// and before that chunk when the chunk is still to come; `wait` skips a chunk of another
+// Submission. A `wait` that starts again at the admission's offset (an actor attached again after a
+// restore) reads the same chunk again. A Submission that is never swept is never settled, and its
+// `wait` parks.
 
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
-import type { Notice, SteeringMessage } from "./wire.ts";
+import {
+  STREAM_NEXT_OFFSET_HEADER,
+  SUBMISSION_ABORTED,
+  type ModelUsage,
+  type Notice,
+  type SteeringMessage,
+  type SubmissionSettledEvent,
+  type SubmissionUsage,
+} from "./wire.ts";
 
 /** One admission of an Agent: which slot, which durable exchange, this Turn's FRAME (the prompt
  * and where it works — ADR-0057), the DEFINITION the Machine's slot carried here (ADR-0049), and
@@ -62,11 +73,23 @@ export type Admission = {
   steering?: SteeringMessage[];
 };
 
-/** One settled submission, in the shape `history()` reports it. The stub settles submissions for
- * exactly one reason — an abort (ADR-0024) — so `outcome` is one of the two a sweep gives. */
-export type StubSettlement = { submissionId: string; outcome: "ended" | "aborted" };
+/** One settled Submission, in the shape that `history()` reports it. The stub settles a Submission
+ * only at an abort (ADR-0024), so `outcome` is one of the two that a sweep gives. `error` is
+ * `submission_aborted` on an `aborted` one and absent on an `ended` one. */
+export type StubSettlement = {
+  submissionId: string;
+  outcome: "ended" | "aborted";
+  error?: { type: typeof SUBMISSION_ABORTED };
+  usage: SubmissionUsage;
+};
 
-export type StubHarnessOptions = {
+/** What the stub's Settlements carry. `usage`: the Usage of the running Submission at an abort;
+ * absent, zeros. A queued Submission always gets zeros. `settleDelayMs`: how long after an abort
+ * the Settlements go on the stream and into the history view; absent or 0, before the abort
+ * answers. */
+export type StubScript = { usage?: SubmissionUsage; settleDelayMs?: number };
+
+export type StubHarnessOptions = StubScript & {
   /** Listen port. Default 0 → ephemeral (read back from `url`). */
   port?: number;
   /** Listen hostname. Default `127.0.0.1`. */
@@ -80,26 +103,84 @@ export type RunningStubHarness = {
   url: string;
   /** Admissions seen so far (assertable in tests: which agents were admitted, with what). */
   admissions: Admission[];
+  /** Set the script for each abort from now on. It replaces the whole script: a field that is
+   * absent goes back to its default (zeros, no delay). */
+  settleWith: (script: StubScript) => void;
   close: () => Promise<void>;
 };
+
+/** The Usage of a Submission that no model answered. */
+const ZERO_USAGE: ModelUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 
 const AGENT_PATH = /^\/agents\/([^/]+)\/([^/]+)$/;
 const ABORT_PATH = /^\/agents\/([^/]+)\/([^/]+)\/abort$/;
 
-/** Start the stub Harness. Never acts: admit → hold the stream open → answer polls "empty". */
+/** The log of one conversation's stream, and the long-polls parked on it. */
+type Conversation = { log: SubmissionSettledEvent[]; waiters: Set<() => void> };
+
+/** Start the stub Harness. It never acts: it admits, holds the stream open, and settles at an
+ * abort. */
 export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<RunningStubHarness> {
   const hostname = opts.hostname ?? "127.0.0.1";
   const longPollMs = opts.longPollMs ?? 25_000;
   const admissions: RunningStubHarness["admissions"] = [];
+  let script: StubScript = { usage: opts.usage, settleDelayMs: opts.settleDelayMs };
   let submissionSeq = 0;
 
-  // Per-instance submission bookkeeping — the little that abort needs to mean anything (ADR-0024).
-  // A stub submission never settles on its own (that IS its semantics), so "unsettled" is simply
-  // "admitted and not yet aborted", and an abort sweeps ALL of them: the running Submission AND
-  // everything queued behind it (ADR-0024/0027).
+  // A stub Submission never settles on its own, so "not settled" is "admitted and not yet swept".
+  // An abort sweeps all of them: the running Submission and each one queued behind it (ADR-0024).
   const unsettled = new Map<string, string[]>();
   const settlements = new Map<string, StubSettlement[]>();
+  const conversations = new Map<string, Conversation>();
   const key = (agentName: string, instanceId: string) => `${agentName}/${instanceId}`;
+  const conversationOf = (k: string): Conversation => {
+    let c = conversations.get(k);
+    if (!c) conversations.set(k, (c = { log: [], waiters: new Set() }));
+    return c;
+  };
+
+  // Settlements that wait for `settleDelayMs`; close() clears them.
+  const delayed = new Set<NodeJS.Timeout>();
+
+  /** Put the Settlements on the conversation's stream and into its history, and wake the parked
+   * long-polls. */
+  const settle = (k: string, instanceId: string, settled: StubSettlement[]) => {
+    const c = conversationOf(k);
+    for (const s of settled) {
+      c.log.push({
+        type: "submission-settled",
+        conversationId: instanceId,
+        position: { batch: c.log.length, index: 0 },
+        ...s,
+      });
+    }
+    settlements.set(k, [...(settlements.get(k) ?? []), ...settled]);
+    const woken = [...c.waiters];
+    c.waiters.clear();
+    for (const wake of woken) wake();
+  };
+
+  /** The chunks from `offset` to the end of the log. An offset that does not parse reads from the
+   * start, as the real Harness reads it. */
+  const updates = (c: Conversation | undefined, offset: string | null) => {
+    const log = c?.log ?? [];
+    const n = Number.parseInt(offset ?? "", 10);
+    const from = Number.isInteger(n) && n >= 0 ? Math.min(n, log.length) : 0;
+    return {
+      events: log.slice(from),
+      headers: { [STREAM_NEXT_OFFSET_HEADER]: String(log.length), "stream-up-to-date": "true" },
+    };
+  };
+
+  const answer = (res: ServerResponse, view: ReturnType<typeof updates>, status: 200 | 204) => {
+    if (status === 204) {
+      res.writeHead(204, view.headers);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json", ...view.headers });
+    res.end(JSON.stringify(view.events));
+  };
 
   // Parked long-polls hold sockets open; close() must sever them or it hangs on graceful close.
   const sockets = new Set<Socket>();
@@ -107,13 +188,8 @@ export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<R
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://stub");
 
-    // End every in-flight and queued submission for one instance (`agents.abort` — ADR-0024).
-    // Answers `{ aborted }`: whether there was anything to end, exactly as the real Harness
-    // does for an idle instance. Settlement is recorded here rather than pushed on the stream, because nothing is
-    // listening — the actor that asked for the turn is already stopped. The body's cause decides the
-    // running Submission's outcome, the first unsettled one (`AbortRequest`): `ended` for `pick` with
-    // that Submission's id; no body, another id, or any other cause, `aborted`. What is queued
-    // behind it never ran: `aborted`.
+    // End every Submission of one conversation that is not settled (`agents.abort`, ADR-0024).
+    // Answers `{ aborted }`: whether there was anything to end, as the real Harness does.
     const aborting = req.method === "POST" && ABORT_PATH.exec(url.pathname);
     if (aborting) {
       const [, agentName, instanceId] = aborting as unknown as [string, string, string];
@@ -121,17 +197,25 @@ export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<R
       req.on("data", (chunk: Buffer) => (body += chunk));
       req.on("end", () => {
         const sent = safeParse(body) as { cause?: unknown; submissionId?: unknown } | undefined;
-        const k = key(decodeURIComponent(agentName), decodeURIComponent(instanceId));
+        const id = decodeURIComponent(instanceId);
+        const k = key(decodeURIComponent(agentName), id);
         const ended = unsettled.get(k)?.splice(0) ?? [];
         const byPick = sent?.cause === "pick" && sent.submissionId === ended[0];
-        const settled = settlements.get(k) ?? [];
-        settled.push(
-          ...ended.map((submissionId, i) => ({
-            submissionId,
-            outcome: byPick && i === 0 ? ("ended" as const) : ("aborted" as const),
-          })),
-        );
-        settlements.set(k, settled);
+        const settled: StubSettlement[] = ended.map((submissionId, i) => ({
+          submissionId,
+          ...(byPick && i === 0
+            ? { outcome: "ended" as const }
+            : { outcome: "aborted" as const, error: { type: SUBMISSION_ABORTED } }),
+          usage: i === 0 ? { ...(script.usage ?? ZERO_USAGE) } : { ...ZERO_USAGE },
+        }));
+        const delayMs = script.settleDelayMs ?? 0;
+        if (settled.length > 0 && delayMs > 0) {
+          const timer = setTimeout(() => {
+            delayed.delete(timer);
+            settle(k, id, settled);
+          }, delayMs);
+          delayed.add(timer);
+        } else if (settled.length > 0) settle(k, id, settled);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ aborted: ended.length > 0 }));
       });
@@ -153,9 +237,10 @@ export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<R
       return;
     }
     const [, agentName, instanceId] = match as unknown as [string, string, string];
+    const k = key(decodeURIComponent(agentName), decodeURIComponent(instanceId));
 
     if (req.method === "POST") {
-      // Admission: accept the prompt and mint the durable handle. That is all — nothing acts.
+      // Admission: accept the prompt and mint the durable handle. Nothing acts.
       let body = "";
       req.on("data", (chunk: Buffer) => (body += chunk));
       req.on("end", () => {
@@ -185,13 +270,12 @@ export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<R
         };
         admissions.push(admission);
         const submissionId = `stub-${++submissionSeq}`;
-        const k = key(admission.agentName, admission.instanceId);
         unsettled.set(k, [...(unsettled.get(k) ?? []), submissionId]);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
             streamUrl: `http://${hostname}:${port}${url.pathname}`,
-            offset: "0_0",
+            offset: String(conversationOf(k).log.length),
             submissionId,
           }),
         );
@@ -201,15 +285,14 @@ export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<R
 
     if (req.method === "GET" && url.searchParams.get("view") === "history") {
       // The conversation snapshot (`agents.history`). Messages are not modeled — the stub has no
-      // model — but SETTLEMENTS are, because `settlements[].outcome` is how a turn's end is
-      // observed from outside (ADR-0024) and what the @kind tier asserts.
-      const k = key(decodeURIComponent(agentName), decodeURIComponent(instanceId));
+      // model — but SETTLEMENTS are: `settlements[].outcome` is how a Turn's end is seen from
+      // outside (ADR-0024), and `settlements[].usage` is the Usage that the stream carried.
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
           v: 1,
           conversationId: decodeURIComponent(instanceId),
-          offset: "0_0",
+          offset: String(conversations.get(k)?.log.length ?? 0),
           messages: [],
           settlements: settlements.get(k) ?? [],
         }),
@@ -218,20 +301,29 @@ export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<R
     }
 
     if (req.method === "GET") {
-      // Durable-stream read. The stream never carries anything: a catch-up read answers
-      // "empty, up to date" immediately; a live long-poll parks until timeout, then 204s.
-      const offset = url.searchParams.get("offset") ?? "0_0";
-      const headers = { "stream-next-offset": offset, "stream-up-to-date": "true" };
-      if (url.searchParams.get("live") === "long-poll") {
-        const timer = setTimeout(() => {
-          res.writeHead(204, headers);
-          res.end();
-        }, longPollMs);
-        req.on("close", () => clearTimeout(timer));
+      // A read of the stream. A catch-up read answers at once. A live long-poll answers at once
+      // when there is a chunk to give; otherwise it parks until a Settlement comes or the poll
+      // times out (204).
+      const offset = url.searchParams.get("offset");
+      const now = updates(conversations.get(k), offset);
+      if (url.searchParams.get("live") !== "long-poll" || now.events.length > 0) {
+        answer(res, now, 200);
         return;
       }
-      res.writeHead(200, { "content-type": "application/json", ...headers });
-      res.end("[]");
+      const c = conversationOf(k);
+      const wake = () => {
+        clearTimeout(timer);
+        answer(res, updates(c, offset), 200);
+      };
+      const timer = setTimeout(() => {
+        c.waiters.delete(wake);
+        answer(res, updates(c, offset), 204);
+      }, longPollMs);
+      c.waiters.add(wake);
+      req.on("close", () => {
+        clearTimeout(timer);
+        c.waiters.delete(wake);
+      });
       return;
     }
 
@@ -251,8 +343,13 @@ export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<R
   return {
     url: `http://${hostname}:${port}`,
     admissions,
+    settleWith: (next) => {
+      script = { usage: next.usage, settleDelayMs: next.settleDelayMs };
+    },
     close: () =>
       new Promise<void>((resolve, reject) => {
+        for (const timer of delayed) clearTimeout(timer);
+        delayed.clear();
         server.close((err) => (err ? reject(err) : resolve()));
         for (const socket of sockets) socket.destroy(); // sever parked long-polls
       }),

@@ -130,6 +130,16 @@ export default defineConfig({
   // One named Caller token (ADR-0078): `jr2 up` makes its value in a Secret of its own and gives the
   // Orchestrator only the digest. The Callers Rule reads it, sends it and rotates it.
   callers: { tokens: { ci: { may: { read: "all" } } } },
+  // The ServiceMonitors (ADR-0087), for the one scenario that sets `JR2_E2E_SERVICE_MONITOR`: that
+  // scenario applies the CRD of the Prometheus Operator first, because `jr2 up` refuses the option on
+  // a cluster with no CRD. Every other scenario converges with the option off. In-cluster this reads
+  // undefined, which is safe: the Orchestrator reads nothing of `metrics`.
+  ...(process.env.JR2_E2E_SERVICE_MONITOR ? { metrics: { serviceMonitor: true } } : {}),
+  // The trace endpoint (ADR-0087): a literal, because the Orchestrator reads this file in its pod,
+  // where no env of the host is. `traces` is a Service of each scenario's namespace with no
+  // selector, on port 80, whose one endpoint is the collector of that scenario in the test process
+  // (`steps/world.ts`, `modelService`).
+  traces: { endpoint: "http://traces" },
   // Three Hooks (ADR-0078). Two have a `mac` verifier, which the Instance Effector checks
   // (ADR-0068): `forge` (GitHub) and `chat`, Slack's protocol with a follow-up host the tier can
   // serve (`workflows/_chat.ts`). `jr2 up` writes `chat`'s `posts` host into the Effector's fence.
@@ -179,8 +189,10 @@ export default defineConfig({
       apiKey: process.env.JR2_FAKE_PROVIDER_KEY,
       // Committed, not deployment-varying: a CUSTOM provider id has no catalog entry, so unset
       // limits resolve to 0 and Compaction is left with no context budget to reason about
-      // (ADR-0036). These are properties of the model, and this model is ours.
-      models: { "model-x": { contextWindow: 200_000, maxTokens: 4096 } },
+      // (ADR-0036). These are properties of the model, and this model is ours. Its `rates` (US
+      // dollars for each million tokens) price each answer: the scripted model reports 100 tokens
+      // in and 10 out for each streamed answer, so one answer costs $0.00045 (ADR-0087).
+      models: { "model-x": { contextWindow: 200_000, maxTokens: 4096, rates: { input: 3, output: 15 } } },
     },
     // pi's catalog provider `anthropic` moved to the scripted Anthropic Messages model (ADR-0059,
     // ADR-0086): the model of each Agent whose guest harness is Claude Code

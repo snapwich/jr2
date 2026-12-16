@@ -28,6 +28,8 @@
 //     until the run takes the event that `until` gives. `look: "none"` for a Gate that hears a
 //     command. `look: open` for a packaged Machine, which its composer binds with `customize()`.
 
+import { errorOf, orchestratorLine } from "./log.ts";
+import type { LogPair } from "./log-line.ts";
 import {
   createActor,
   fromCallback,
@@ -483,7 +485,8 @@ function startLook(
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reading: { stop: () => void } | undefined;
-  const log = (what: string): void => console.error(`run ${reg.runId}: gate ${reg.id}: look: ${what}`);
+  const failed = (reason: string, ...facts: LogPair[]): void =>
+    console.error(orchestratorLine("look-failed", ["run", reg.runId], ["gate", reg.id], ["reason", reason], ...facts));
   const again = (): void => {
     if (stopped) return;
     timer = setTimeout(read, every);
@@ -496,20 +499,28 @@ function startLook(
     try {
       event = look.until(output, meta);
     } catch (err) {
-      log(`until threw: ${(err as Error).message}`);
+      failed("until-threw", ["error", errorOf(err)]);
       return again();
     }
     if (event === undefined) return again();
     const type = (event as { type?: unknown } | null)?.type;
     if (typeof type !== "string" || !reg.hooked?.delivers.includes(type)) {
-      log(`until gave ${JSON.stringify(type)}, which is not in the Gate's delivers`);
+      failed(
+        "not-delivered",
+        ["event", JSON.stringify(type) ?? "undefined"],
+        ["msg", "until gave an event that is not in the Gate's delivers"],
+      );
       return again();
     }
     const { type: _type, ...payload } = event as Record<string, unknown>;
     const def = reg.defs.get(type);
     const parsed = def?.input.safeParse(payload);
     if (!def || !parsed?.success) {
-      log(`until gave "${type}", which the Gate does not accept now or whose payload its def refuses`);
+      failed(
+        "not-accepted",
+        ["event", type],
+        ["msg", "until gave an event that the Gate does not accept now, or whose payload its def refuses"],
+      );
       return again();
     }
     // Asked as `jr2 send` asks (ADR-0013): would the run take it from this Gate now? A level that the
@@ -525,7 +536,7 @@ function startLook(
       binding?.table.deliver(reg.address, type, payload);
     } catch (err) {
       stopped = false;
-      log(`the run did not take "${type}": ${(err as Error).message}`);
+      failed("not-taken", ["event", type], ["error", errorOf(err)]);
       return again();
     }
   };
@@ -536,7 +547,7 @@ function startLook(
     try {
       input = look.input(meta);
     } catch (err) {
-      log(`input threw: ${(err as Error).message}`);
+      failed("input-threw", ["error", errorOf(err)]);
       return again();
     }
     const actor = createActor(look.read, { input, parent: self, id: "look" });
@@ -553,7 +564,7 @@ function startLook(
         if (done) return;
         done = true;
         reading = undefined;
-        log(`the read failed: ${(err as Error)?.message ?? String(err)}`);
+        failed("read-failed", ["error", errorOf(err)]);
         again();
       },
     });

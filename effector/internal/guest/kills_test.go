@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -246,7 +247,8 @@ func TestTheGuardSparesAGuestHarnessAndKillsItsDescendants(t *testing.T) {
 	r.othersKilled()
 	// The killed processes' memory is free.
 	r.write("memory.stat", "anon 0\nshmem 0\n")
-	if line := r.log(); !strings.Contains(line, "killed the Agent's processes and cleared") {
+	if line := r.log(); !strings.HasPrefix(line, "jr2.guest action=memory-kill ") ||
+		!strings.Contains(line, " killed=agents msg=\"killed: memory limit: killed the Agent's processes and cleared") {
 		t.Fatalf("the guard said %q", line)
 	}
 	_ = unreaped.Wait()
@@ -273,7 +275,7 @@ func TestTheGuardKillsAGuestHarnessThatHoldsTheMemory(t *testing.T) {
 	if e := r.next("h", "exit"); e["signal"] != "SIGKILL" {
 		t.Fatalf("the guest harness: %v", e)
 	}
-	if line := r.log(); !strings.Contains(line, "killed the Agent's processes and its guest harness") {
+	if line := r.log(); !strings.Contains(line, " killed=agents,guest-harness msg=\"killed: memory limit: killed the Agent's processes and its guest harness") {
 		t.Fatalf("the guard said %q", line)
 	}
 	r.stop()
@@ -462,5 +464,247 @@ func TestSparedCountsEachMark(t *testing.T) {
 	var none *Spared
 	if got := none.without([]int{3}); len(got) != 1 {
 		t.Fatal("a nil set spares a pid")
+	}
+}
+
+// A kill of the guard carries its top processes; a kernel kill carries none, even when the Kill
+// has some; a kill with none read has no `top` (ADR-0087).
+func TestTheTopProcessesOfAKillOfTheGuard(t *testing.T) {
+	top := []memguard.Process{{Name: "node", Bytes: 900}, {Name: "sh", Bytes: 4}}
+	g := killFrame(memguard.Kill{Peak: 5, Limit: 10, Top: top, At: time.Now()}, 0)
+	want := []map[string]any{{"name": "node", "bytes": uint64(900)}, {"name": "sh", "bytes": uint64(4)}}
+	if got, _ := g["top"].([]map[string]any); len(got) != 2 || got[0]["name"] != want[0]["name"] ||
+		got[0]["bytes"] != want[0]["bytes"] || got[1]["name"] != want[1]["name"] {
+		t.Fatalf("guard kill frame %v", g)
+	}
+	b, err := json.Marshal(g)
+	if err != nil || !strings.Contains(string(b), `"top":[{"bytes":900,"name":"node"},{"bytes":4,"name":"sh"}]`) {
+		t.Fatalf("on the wire: %s %v", b, err)
+	}
+	if _, ok := killFrame(memguard.Kill{Limit: 10, Processes: 1, Top: top, At: time.Now()}, 0)["top"]; ok {
+		t.Fatal("a kernel kill names no process")
+	}
+	if _, ok := killFrame(memguard.Kill{Peak: 5, Limit: 10, At: time.Now()}, 0)["top"]; ok {
+		t.Fatal("a kill whose processes could not be read has no top")
+	}
+}
+
+// peakSource is a running peak that the test moves.
+type peakSource struct {
+	mu          sync.Mutex
+	peak, limit uint64
+}
+
+func (p *peakSource) read() (uint64, uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.peak, p.limit
+}
+func (p *peakSource) set(peak uint64) { p.mu.Lock(); p.peak = peak; p.mu.Unlock() }
+
+// framesOf attaches a connection that records its frames.
+func framesOf(t *testing.T, k *Kills) (frames chan map[string]any, detach func()) {
+	frames = make(chan map[string]any, 256)
+	d := k.Attach(func(f map[string]any) bool { frames <- f; return true })
+	var once sync.Once
+	detach = func() { once.Do(d) }
+	t.Cleanup(detach)
+	return frames, detach
+}
+
+func nextFrame(t *testing.T, frames chan map[string]any, within time.Duration) map[string]any {
+	t.Helper()
+	select {
+	case f := <-frames:
+		return f
+	case <-time.After(within):
+		return nil
+	}
+}
+
+// Each connection gets the peak at its start, after the kills that waited; then a frame each time
+// the peak passed the last one sent by limit/64, at most one each PeakEvery.
+func TestThePeakFramesAtTheStartAndAtEachStep(t *testing.T) {
+	old := PeakEvery
+	PeakEvery = 200 * time.Millisecond
+	t.Cleanup(func() { PeakEvery = old })
+	const limit = 64 << 20
+	src := &peakSource{peak: 10 << 20, limit: limit}
+	k := NewKills()
+	k.SetPeak(src.read)
+	k.Report(guardKill(3))
+	frames, detach := framesOf(t, k)
+	if f := nextFrame(t, frames, 5*time.Second); f["op"] != "memory-kill" {
+		t.Fatalf("first frame %v: the kill that waited goes first", f)
+	}
+	f := nextFrame(t, frames, 5*time.Second)
+	if f["op"] != "memory-peak" || f["peakBytes"] != uint64(10<<20) || f["limitBytes"] != uint64(limit) || len(f) != 3 {
+		t.Fatalf("second frame %v", f)
+	}
+	// A rise smaller than limit/64 (1 MiB) is not sent.
+	src.set(10<<20 + 1<<19)
+	if f := nextFrame(t, frames, 3*PeakEvery); f != nil {
+		t.Fatalf("frame %v for a rise below limit/64", f)
+	}
+	// A rise of limit/64 is.
+	src.set(11 << 20)
+	f = nextFrame(t, frames, 5*time.Second)
+	if f["op"] != "memory-peak" || f["peakBytes"] != uint64(11<<20) {
+		t.Fatalf("frame %v", f)
+	}
+	// Rises at each poll: at most one frame each PeakEvery.
+	stop := make(chan struct{})
+	go func() {
+		for i := uint64(12); ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				src.set(i << 20)
+			}
+		}
+	}()
+	var at []time.Time
+	for len(at) < 4 {
+		if f := nextFrame(t, frames, 5*time.Second); f == nil || f["op"] != "memory-peak" {
+			t.Fatalf("frame %v", f)
+		}
+		at = append(at, time.Now())
+	}
+	close(stop)
+	for i := 1; i < len(at); i++ {
+		if d := at[i].Sub(at[i-1]); d < PeakEvery-20*time.Millisecond {
+			t.Fatalf("two peak frames %v apart, want at least %v", d, PeakEvery)
+		}
+	}
+	// A new connection gets the peak at its start again.
+	detach()
+	frames2, _ := framesOf(t, k)
+	if f := nextFrame(t, frames2, 5*time.Second); f["op"] != "memory-peak" {
+		t.Fatalf("first frame of a new connection %v", f)
+	}
+}
+
+// No peak read yet (no limit), or no source: no frame.
+func TestNoPeakFrameBeforeAPeak(t *testing.T) {
+	old := PeakEvery
+	PeakEvery = 40 * time.Millisecond
+	t.Cleanup(func() { PeakEvery = old })
+	src := &peakSource{}
+	k := NewKills()
+	k.SetPeak(src.read)
+	frames, _ := framesOf(t, k)
+	if f := nextFrame(t, frames, 5*PeakEvery); f != nil {
+		t.Fatalf("frame %v before the guard read a peak", f)
+	}
+	src.set(1)
+	src.mu.Lock()
+	src.limit = 1 << 30
+	src.mu.Unlock()
+	if f := nextFrame(t, frames, 5*time.Second); f["op"] != "memory-peak" || f["peakBytes"] != uint64(1) {
+		t.Fatalf("frame %v: the first peak goes at once, whatever its size", f)
+	}
+	k2 := NewKills()
+	frames2, _ := framesOf(t, k2)
+	if f := nextFrame(t, frames2, 5*PeakEvery); f != nil {
+		t.Fatalf("frame %v with no source", f)
+	}
+}
+
+// Peak frames at each tick do not hold a kill: a kill reported between them is sent at once.
+func TestPeakFramesDoNotHoldAKill(t *testing.T) {
+	old := PeakEvery
+	PeakEvery = 4 * time.Millisecond
+	t.Cleanup(func() { PeakEvery = old })
+	src := &peakSource{peak: 1, limit: 64}
+	k := NewKills()
+	k.SetPeak(src.read)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for i := uint64(2); ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				src.set(i)
+			}
+		}
+	}()
+	frames, _ := framesOf(t, k)
+	for i := range 60 {
+		done := k.Report(guardKill(uint64(1000 + i)))
+		select {
+		case <-done:
+		case <-time.After(memguard.ReportWait):
+			t.Fatalf("kill %d was not on the wire within ReportWait", i)
+		}
+	}
+	kills, peaks := 0, 0
+	for kills < 60 {
+		f := nextFrame(t, frames, 5*time.Second)
+		if f == nil {
+			break
+		}
+		switch f["op"] {
+		case "memory-kill":
+			kills++
+		case "memory-peak":
+			peaks++
+		}
+	}
+	if kills != 60 || peaks == 0 {
+		t.Fatalf("%d kills and %d peaks on the wire", kills, peaks)
+	}
+}
+
+// StartGuard names the killed child, and gives the list its running peak.
+func TestStartGuardNamesTheKilledProcessAndKeepsThePeak(t *testing.T) {
+	dir := t.TempDir()
+	shm, cg := filepath.Join(dir, "shm"), filepath.Join(dir, "cg")
+	for _, d := range []string{shm, cg} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child := exec.Command("sleep", "60")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill() }()
+	for name, text := range map[string]string{
+		"cgroup.procs": "1\n" + strconv.Itoa(os.Getpid()) + "\n" + strconv.Itoa(child.Process.Pid) + "\n",
+		"memory.stat":  "anon 2040109465\nshmem 0\n",
+		"memory.max":   "2147483648\n",
+	} {
+		if err := os.WriteFile(filepath.Join(cg, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kills := NewKills()
+	stop := make(chan struct{})
+	defer close(stop)
+	StartGuard(GuardConfig{Cgroup: cg, Shm: shm}, kills, os.Getpid(), nil, func(string) {}, stop)
+	_ = child.Wait()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kills.mu.Lock()
+		kept := append([]pendingKill(nil), kills.kept...)
+		read := kills.peak
+		kills.mu.Unlock()
+		if len(kept) == 1 {
+			top := kept[0].kill.Top
+			if len(top) != 1 || top[0].Name != "sleep" {
+				t.Fatalf("top %v: the killed child, by its name", top)
+			}
+			if peak, limit := read(); peak != 2040109465 || limit != 2147483648 {
+				t.Fatalf("peak %d of %d", peak, limit)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("kept %d kills", len(kept))
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

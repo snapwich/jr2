@@ -530,11 +530,11 @@ export function unlimitedPayload(model: Model<Api>, next?: PayloadHook): Payload
 }
 
 /** One custom-provider Model. Limits resolve per-model → provider-level → 0 (the order
- * `HarnessProvider` documents); `reasoning: true` because the spec carries no reasoning flag and
- * `false` would silently swallow a definition's `thinkingLevel` before the endpoint ever saw it
- * (an `off` default still sends nothing). */
+ * `HarnessProvider` documents); the cost is the model's own `rates`, else 0; `reasoning: true`
+ * because the spec carries no reasoning flag and `false` would silently swallow a definition's
+ * `thinkingLevel` before the endpoint ever saw it (an `off` default still sends nothing). */
 function customModel(spec: ProviderSpec, id: string): Model<Api> {
-  const limits = spec.models?.[id];
+  const own = spec.models?.[id];
   return {
     id,
     name: id,
@@ -543,9 +543,16 @@ function customModel(spec: ProviderSpec, id: string): Model<Api> {
     baseUrl: spec.baseUrl,
     reasoning: true,
     input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: limits?.contextWindow ?? spec.contextWindow ?? 0,
-    maxTokens: limits?.maxTokens ?? spec.maxTokens ?? 0,
+    // pi-ai prices each answer with these rates (US dollars for each million tokens). A model with
+    // no `rates` costs 0.
+    cost: {
+      input: own?.rates?.input ?? 0,
+      output: own?.rates?.output ?? 0,
+      cacheRead: own?.rates?.cacheRead ?? 0,
+      cacheWrite: own?.rates?.cacheWrite ?? 0,
+    },
+    contextWindow: own?.contextWindow ?? spec.contextWindow ?? 0,
+    maxTokens: own?.maxTokens ?? spec.maxTokens ?? 0,
     // A self-hosted OpenAI-compatible server renders the model's own chat template, which knows
     // `system` and not OpenAI's `developer` — pi would send `developer` for a reasoning model.
     // `supportsStrictMode` keeps `"strict": false` on each tool, as pi 0.82.1 sent it: a vLLM chat

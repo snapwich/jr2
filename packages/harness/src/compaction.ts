@@ -14,7 +14,7 @@
 // (ADR-0024). jr2 gives the summarizer one text of its own (`SUMMARY_FOCUS`), and after the cut the
 // caller can state the Turn part again as the newest message (`CompactionSeat.restate`).
 
-import type { Api, Message, Model, Models, ModelThinkingLevel, RetryPolicy } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, Models, ModelThinkingLevel, RetryPolicy, Usage } from "@earendil-works/pi-ai";
 import type { EngineMessage } from "./engine.ts";
 import {
   compact,
@@ -129,13 +129,15 @@ export function contextTokens(chain: ReturnType<typeof sessionChain>, systemProm
   return fromUsage ? tokens : tokens + Math.ceil(systemPrompt.length / 4);
 }
 
-/** A cut that was taken: the rebuilt context to send, the message that `restate` added to it, and
- * the two numbers the log line reports. */
+/** A cut that was taken: the rebuilt context to send, the message that `restate` added to it, the
+ * two numbers the log line reports, and the Usage of the summary's model calls as pi gives it
+ * (absent when pi gives none). The Submission that compacted carries that Usage (ADR-0036). */
 export type Cut = {
   messages: EngineMessage[];
   restated?: Message;
   tokensBefore: number;
   tokensAfter: number;
+  usage?: Usage;
 };
 
 /**
@@ -196,6 +198,7 @@ export async function compactIfOver(seat: CompactionSeat): Promise<Cut | undefin
   return {
     messages: rebuilt,
     ...(restated ? { restated } : {}),
+    ...(result.usage ? { usage: result.usage } : {}),
     tokensBefore: result.tokensBefore,
     // The character heuristic of the context that remains. Mixed units against `tokensBefore` (a
     // provider number) — the line reports the size of what remains, and a reader needs the order of

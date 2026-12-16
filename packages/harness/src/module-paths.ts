@@ -26,19 +26,34 @@ export function ownLibNode(execPath: string = process.execPath): string {
  * which the domain cannot write (ADR-0076). */
 export const TRUSTED_MODULE_ROOTS: readonly string[] = ["/opt/jr2", "/run/jr2"];
 
+/** The folders of `paths` outside `roots` (and not node's own), from which a bare require() can
+ * load a module. */
+export function outsideModulePaths(
+  paths: readonly string[],
+  roots: readonly string[] = TRUSTED_MODULE_ROOTS,
+  own: string = ownLibNode(),
+): string[] {
+  return paths.filter((p) => p !== own && !roots.some((root) => p === root || p.startsWith(`${root}/`)));
+}
+
+/** What a fault of the module paths means, and what to do. */
+export function modulePathsRemedy(roots: readonly string[] = TRUSTED_MODULE_ROOTS): string {
+  return (
+    `outside ${roots.join(" and ")}: a module that the Agent's code puts there would run in the Harness ` +
+    "process. Start the Harness with HOME=/run/jr2/home and no NODE_PATH, as the Harness image's ENV gives " +
+    "them (ADR-0076)"
+  );
+}
+
 /** Why `paths` let a bare require() load a module from a folder outside `roots`, or undefined. */
 export function globalPathsFault(
   paths: readonly string[],
   roots: readonly string[] = TRUSTED_MODULE_ROOTS,
   own: string = ownLibNode(),
 ): string | undefined {
-  const outside = paths.filter((p) => p !== own && !roots.some((root) => p === root || p.startsWith(`${root}/`)));
+  const outside = outsideModulePaths(paths, roots, own);
   if (outside.length === 0) return undefined;
-  return (
-    `node looks for modules in ${outside.join(", ")}, outside ${roots.join(" and ")}: a module that the ` +
-    "Agent's code puts there would run in the Harness process. Start the Harness with " +
-    "HOME=/run/jr2/home and no NODE_PATH, as the Harness image's ENV gives them (ADR-0076)"
-  );
+  return `node looks for modules in ${outside.join(", ")}, ${modulePathsRemedy(roots)}`;
 }
 
 /** This process's `Module.globalPaths`. */

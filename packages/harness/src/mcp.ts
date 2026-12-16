@@ -18,6 +18,7 @@
 // and a restart. A `listChanged` notice is not read. jr2 declares no client capability, so a server
 // that asks for input gets no answer from a person, and the call fails with jr2's text.
 
+import { logLine, type LogPair } from "./log-line.ts";
 import {
   McpClient,
   McpConnectionClosedError,
@@ -225,9 +226,9 @@ class Servers {
     return Object.hasOwn(servers, server) ? servers[server] : undefined;
   }
 
-  /** Write one line of what the host does not offer. */
-  log(line: string): void {
-    this.say(`jr2 harness: ${line}`);
+  /** Write one line of what the host does not offer: `jr2.harness` with these pairs. */
+  log(pairs: readonly LogPair[]): void {
+    this.say(logLine("harness", pairs));
   }
 
   /** The remote server's one connection for this Harness, opened when there is none. */
@@ -280,8 +281,18 @@ class Servers {
     let said = 0;
     client.onError((err) => {
       said++;
-      if (said <= SAID_ERRORS) this.log(`the MCP server ${server}: ${cut(err.message, 1024)}`);
-      if (said === SAID_ERRORS) this.log(`the MCP server ${server}: jr2 says no more of its errors on this connection`);
+      if (said <= SAID_ERRORS)
+        this.log([
+          ["action", "mcp-error"],
+          ["server", server],
+          ["error", err.message],
+        ]);
+      if (said === SAID_ERRORS)
+        this.log([
+          ["action", "mcp-error"],
+          ["server", server],
+          ["msg", "jr2 says no more of its errors on this connection"],
+        ]);
     });
     await deadline(client.connect(transport), spec.timeoutMs, signal, () => void client.close().catch(() => {}));
     return conn;
@@ -369,10 +380,13 @@ class Conversation implements McpConversation {
       for (const tool of byName.values()) {
         const name = mcpToolName(server.name, tool.name);
         if (!MCP_TOOL_NAME.test(name)) {
-          this.servers.log(
-            `the MCP server ${server.name} lists the tool ${JSON.stringify(tool.name)}, and ${JSON.stringify(name)} ` +
-              `does not match ${MCP_TOOL_NAME.source}: the tool is not offered (ADR-0079)`,
-          );
+          this.servers.log([
+            ["action", "tool-not-offered"],
+            ["server", server.name],
+            ["tool", tool.name],
+            ["name", name],
+            ["msg", `the name does not match ${MCP_TOOL_NAME.source}: the tool is not offered (ADR-0079)`],
+          ]);
           continue;
         }
         out.push(declaration(server.name, tool));
@@ -381,10 +395,12 @@ class Conversation implements McpConversation {
       for (const name of new Set(server.tools)) {
         const tool = byName.get(name);
         if (tool === undefined) {
-          this.servers.log(
-            `the MCP server ${server.name} does not list the allowed tool ${JSON.stringify(name)}: it is not offered ` +
-              "(ADR-0079)",
-          );
+          this.servers.log([
+            ["action", "tool-not-offered"],
+            ["server", server.name],
+            ["tool", name],
+            ["msg", "the server does not list the allowed tool: it is not offered (ADR-0079)"],
+          ]);
           continue;
         }
         out.push(declaration(server.name, tool));

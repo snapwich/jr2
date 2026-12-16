@@ -1,0 +1,22 @@
+# Values for the Helm chart tempo of https://grafana-community.github.io/helm-charts: one Tempo 3
+# process, in the namespace monitoring.
+# The Service is tempo.monitoring. jr2 sends to port 4318, and Grafana reads from port 3200.
+fullnameOverride: tempo
+
+tempo:
+  server:
+    http_listen_port: 3200
+  # Keep each trace for 7 days. A trace holds run ids and the Usage of each run.
+  retention: 168h
+  # jr2 sends OTLP over HTTP to port 4318. Helm merges this map with the chart's own receivers,
+  # and those stay on.
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: "0.0.0.0:4318"
+
+# Keep the traces on a volume, so that a restart of Tempo does not lose them.
+persistence:
+  enabled: true
+  size: 10Gi

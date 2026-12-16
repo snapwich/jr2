@@ -61,6 +61,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/guestprobe"
+	"github.com/snapwich/jr2/effector/internal/logline"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
 
@@ -267,11 +268,13 @@ func loop(ctx context.Context, cfg Config, who string, opts spawner.Options, std
 		if ctx.Err() != nil {
 			return
 		}
-		why := "the connection ended"
-		if err != nil {
-			why = err.Error()
+		// A connection that ended with no error has reason=ended; one that failed has its error=.
+		var reason any
+		if err == nil {
+			reason = "ended"
 		}
-		_, _ = fmt.Fprintf(stderr, "guest agent: %s; dials %s again in %s\n", why, cfg.Harness, backoff)
+		logline.Write(stderr, "guest", "action", "redial", "addr", cfg.Harness, "wait", backoff,
+			"reason", reason, "error", err)
 		select {
 		case <-ctx.Done():
 			return
@@ -309,18 +312,8 @@ func once(ctx context.Context, cfg Config, who string, opts spawner.Options, std
 		live.Store(true)
 		defer live.Store(false)
 	}
-	spawner.ServeWith(conn, conn, prefixed{stderr}, opts)
+	spawner.ServeWith(conn, conn, stderr, opts)
 	return time.Since(born), nil
-}
-
-// prefixed says the spawner's words as the guest agent's.
-type prefixed struct{ w io.Writer }
-
-func (p prefixed) Write(b []byte) (int, error) {
-	if _, err := fmt.Fprintf(p.w, "guest agent: %s", b); err != nil {
-		return 0, err
-	}
-	return len(b), nil
 }
 
 const prSetDumpable = 4

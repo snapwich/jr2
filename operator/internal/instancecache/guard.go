@@ -310,7 +310,7 @@ const connectorConns = 16
 type connector struct {
 	ln     net.Listener
 	policy dialPolicy
-	logf   func(string, ...any)
+	log    func(kv ...any)
 	wg     sync.WaitGroup
 	slots  chan struct{}
 	mu     sync.Mutex
@@ -318,12 +318,12 @@ type connector struct {
 	closed bool
 }
 
-func startConnector(p dialPolicy, logf func(string, ...any)) (*connector, error) {
+func startConnector(p dialPolicy, log func(kv ...any)) (*connector, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	c := &connector{ln: ln, policy: p, logf: logf, slots: make(chan struct{}, connectorConns),
+	c := &connector{ln: ln, policy: p, log: log, slots: make(chan struct{}, connectorConns),
 		conns: map[net.Conn]struct{}{}}
 	c.wg.Go(c.accept)
 	return c, nil
@@ -378,7 +378,7 @@ func (c *connector) accept() {
 			defer func() { <-c.slots }()
 			defer func() {
 				if v := recover(); v != nil {
-					c.logf("the connector panicked: %v", v)
+					c.log(keyAction, "panic", "where", "connector", "error", fmt.Sprint(v))
 				}
 			}()
 			if c.track(conn) {
@@ -419,7 +419,7 @@ func (c *connector) serve(conn net.Conn) {
 		cancel()
 	}
 	if err != nil {
-		c.logf("the connector refused a dial: %v", err)
+		c.log(keyAction, "refuse", "where", "connector", "error", err)
 		_, _ = fmt.Fprintf(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
 	}

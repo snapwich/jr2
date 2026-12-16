@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { serverMain } from "../src/server.ts";
 import { kubeClient } from "../src/kube-client.ts";
 import { fakeKube, type FakeCall, type FakeKube } from "./_fake-kube.ts";
@@ -62,6 +64,39 @@ test("boots the instance from env and announces its address and its current Asse
     await inst.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("the announce line names the metrics URL; JR2_METRICS_PORT moves it, and a value that is no port stops the start (ADR-0087)", async () => {
+  const dir = await scratchInstance("server-metrics");
+  const lines: string[] = [];
+  const inst = await boot(dir, {}, { announce: (line) => lines.push(line) });
+  try {
+    const parsed = JSON.parse(lines[0]!) as { metrics: string };
+    assert.equal(parsed.metrics, inst.metricsUrl);
+    assert.match(parsed.metrics, /^http:\/\/127\.0\.0\.1:\d+\/metrics$/);
+    const scrape = await fetch(parsed.metrics);
+    assert.equal(scrape.status, 200);
+    assert.ok((await scrape.text()).endsWith("# EOF\n"));
+  } finally {
+    await inst.close();
+  }
+  // A port that the kernel gives, named in env as a test names it, is the port that it listens on.
+  const free = await new Promise<number>((resolve) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const port = (s.address() as AddressInfo).port;
+      s.close(() => resolve(port));
+    });
+  });
+  const moved = await boot(dir, { JR2_METRICS_PORT: String(free) });
+  try {
+    assert.equal(moved.metricsListener.port, free);
+  } finally {
+    await moved.close();
+  }
+  for (const value of ["metrics", "", " 9464 ", "0x10", "1e3", "-1", "65536"]) {
+    await assert.rejects(boot(dir, { JR2_METRICS_PORT: value }), /JR2_METRICS_PORT/, JSON.stringify(value));
+  }
+  await rm(dir, { recursive: true, force: true });
 });
 
 test("the announce line names the runs the boot did not resume and the Assemblies it collected, and no `waiting` (ADR-0030, ADR-0069)", async () => {

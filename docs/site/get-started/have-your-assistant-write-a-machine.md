@@ -240,7 +240,9 @@ jr2 status <run id>
 [`jr2 status`](../reference/cli.md#status) prints the status of the run as one line of JSON. Its `gates` list holds the
 Gate of `review`. Its `gate` is `body.review`. Give that value to `--gate`. The `meta` of the Gate gives the coder's
 `summary`, the `branch` and the `worktree`. After the JSON, `jr2 status` prints who started the run, then one line for
-each Worktree that the run cut:
+each Worktree that the run cut, and the last line gives the [Usage](../reference/glossary.md#usage) of the run:
+
+<!-- output: not run -->
 
 ```text
 …
@@ -248,6 +250,7 @@ each Worktree that the run cut:
 {…,"gates":[{"gate":"body.review",…,"meta":{"summary":"Fixed the failing \"trims the name\" test in docs/site/tutorial/greet: greet() now trims the found name, so `greet([\" ada \"])` outputs \"hello, ada\" instead of leaking whitespace. All 6 tests in `node --test` pass; change is one line in src/greet.js only, committed on branch jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637.","branch":"jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637","worktree":"/work/target/fix"}}]}
 started by: token/instance on behalf of kubernetes-admin
 worktree: /work/target/fix (target), branch jr2/fix-08fbf63a-08ec-4183-b171-1545d0f3c637
+usage: 51377 in, 4102 out, 0 cache read, 0 cache write, $0.0000
 ```
 
 The `summary` is in the words of the model, so your summary is different.
@@ -269,6 +272,8 @@ delivered approve to gate "body.review" on acf5b873-fb73-4633-bff3-949b534c4ed3
 The run goes to `pushing`, and the push Effect pushes the branch. Then the run ends, and jr2 removes the
 [Sandbox](../reference/glossary.md#sandbox). In the first terminal, `jr2 run` prints its last line, then the final
 status as one line of JSON:
+
+<!-- output: not run -->
 
 ```text
 …

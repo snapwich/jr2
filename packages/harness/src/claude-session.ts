@@ -17,6 +17,7 @@
 //   <conversation dir>/engine/claude-code/state.json        { sessionId }
 //   <conversation dir>/engine/claude-code/<session-id>.jsonl the copy
 
+import { logLine } from "./log-line.ts";
 import { createHash } from "node:crypto";
 import {
   createReadStream,
@@ -105,7 +106,12 @@ export class ClaudeSession {
       // The engine part is on the record's volume: a write that fails is the record's fault.
       if (this.#fault) this.#fault(err, file);
       this.#log(
-        `the Harness did not keep the guest harness's session id ${sessionId}: ${err instanceof Error ? err.message : String(err)} (ADR-0086)`,
+        logLine("harness", [
+          ["action", "session-not-kept"],
+          ["session", sessionId],
+          ["error", err instanceof Error ? err.message : String(err)],
+          ["msg", "the Harness did not keep the guest harness's session id (ADR-0086)"],
+        ]),
       );
     }
   }
@@ -140,8 +146,21 @@ export class ClaudeSession {
       }
       this.#log(
         code === TOO_LARGE
-          ? `the guest harness's session ${id} is larger than ${MAX_SESSION_BYTES} bytes, so the Harness keeps no copy of it: a loss of the file in the Sandbox loses the session (ADR-0086)`
-          : `the Harness did not copy the guest harness's session ${id}: ${err instanceof Error ? err.message : String(err)} (ADR-0086)`,
+          ? logLine("harness", [
+              ["action", "session-too-large"],
+              ["session", id],
+              ["max_bytes", MAX_SESSION_BYTES],
+              [
+                "msg",
+                "the guest harness's session is too large, so the Harness keeps no copy of it: a loss of the file in the Sandbox loses the session (ADR-0086)",
+              ],
+            ])
+          : logLine("harness", [
+              ["action", "session-not-copied"],
+              ["session", id],
+              ["error", err instanceof Error ? err.message : String(err)],
+              ["msg", "the Harness did not copy the guest harness's session (ADR-0086)"],
+            ]),
       );
     }
   }
@@ -166,11 +185,22 @@ export class ClaudeSession {
       // removes the part of the file.
       await pipeline(createReadStream(copy), body);
       await done;
-      this.#log(`the guest harness's session ${id} was not in the Sandbox: the Harness put its copy back (ADR-0086)`);
+      this.#log(
+        logLine("harness", [
+          ["action", "session-put-back"],
+          ["session", id],
+          ["msg", "the guest harness's session was not in the Sandbox: the Harness put its copy back (ADR-0086)"],
+        ]),
+      );
       return "put-back";
     } catch (err) {
       this.#log(
-        `the Harness did not put back the guest harness's session ${id}: ${err instanceof Error ? err.message : String(err)} (ADR-0086)`,
+        logLine("harness", [
+          ["action", "session-not-put-back"],
+          ["session", id],
+          ["error", err instanceof Error ? err.message : String(err)],
+          ["msg", "the Harness did not put back the guest harness's session (ADR-0086)"],
+        ]),
       );
       return "none";
     }

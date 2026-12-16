@@ -165,6 +165,22 @@ func TestALookupThatFailsIsNamed(t *testing.T) {
 	}
 }
 
+// Log gets one log line for each refused dial, with the refusal's words as its error.
+func TestARefusalIsALogLine(t *testing.T) {
+	var lines []string
+	c, err := Start(Options{Lookup: lookup, Log: func(line string) { lines = append(lines, line) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	_ = raw(t, c, "CONNECT inner.example.com:443 HTTP/1.1\r\nHost: inner.example.com:443\r\n\r\n")
+	c.Close()
+	want := `jr2.connector action=refuse error="dial tcp 10.255.255.1:443: the dial guard refuses 10.255.255.1 (private) for inner.example.com:443"`
+	if len(lines) != 1 || lines[0] != want {
+		t.Fatalf("lines %q, want %q", lines, want)
+	}
+}
+
 // Close ends a dial in flight at once: it does not wait for the dial's own bound of 30 seconds.
 func TestCloseEndsADialInFlight(t *testing.T) {
 	dialing := make(chan struct{})

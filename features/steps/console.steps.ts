@@ -290,3 +290,17 @@ Then("the conversation shows {string}", async function (this: E2EWorld, text: st
     .locator("#bottom-drawer #conversation", { hasText: text })
     .waitFor({ state: "visible", timeout: APPEAR });
 });
+
+// --- the run's record (ADR-0087) -----------------------------------------------------------------
+
+Then("the run page shows the Usage {string}", async function (this: E2EWorld, total: string): Promise<void> {
+  // The Usage is counted after the sweep, and a save of a live run sends a frame that reads it.
+  await thePage(this)
+    .locator("#run-record #usage .usage-total", { hasText: total })
+    .waitFor({ state: "visible", timeout: APPEAR });
+  assert.equal(await thePage(this).locator("#run-record #usage .usage-total").innerText(), total);
+});
+
+Then("the run page shows the Usage row {string}", async function (this: E2EWorld, row: string): Promise<void> {
+  await thePage(this).locator("#run-record #usage li", { hasText: row }).waitFor({ state: "visible", timeout: APPEAR });
+});

@@ -1,0 +1,125 @@
+// Send the pod logs and the Kubernetes Events of one jr2 Instance to Loki.
+// The Instance is in the namespace my-instance. Change it in the two places below.
+
+// Find each container of the Instance's pods, and of the operator's pods in jr2-system.
+discovery.kubernetes "jr2_pods" {
+  role = "pod"
+
+  namespaces {
+    names = ["my-instance", "jr2-system"]
+  }
+}
+
+// The stream labels have few values: the namespace, the container, the app and the role.
+// The run, the Workspace, the pair and the pod have a new value for each run, so they are
+// labels here only for a moment: loki.process moves them to structured metadata.
+discovery.relabel "jr2_pods" {
+  targets = discovery.kubernetes.jr2_pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label  = "container"
+  }
+
+  // The operator and the Repo cache have the label app.kubernetes.io/name.
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+    target_label  = "app"
+  }
+
+  // The Orchestrator and the Instance Custodian have the label app.
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app"]
+    regex         = "(.+)"
+    target_label  = "app"
+  }
+
+  // sandbox, custodian or command.
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_jr2_dev_role"]
+    target_label  = "role"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_jr2_dev_run"]
+    target_label  = "run"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_jr2_dev_workspace"]
+    target_label  = "workspace"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_jr2_dev_pair"]
+    target_label  = "pair"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+}
+
+// Read the logs through the Kubernetes API. One Alloy reads the pods of all the nodes.
+loki.source.kubernetes "jr2_pods" {
+  targets    = discovery.relabel.jr2_pods.output
+  forward_to = [loki.process.jr2_pods.receiver]
+}
+
+loki.process "jr2_pods" {
+  forward_to = [loki.write.default.receiver]
+
+  // The Orchestrator's lines have run=. The conversation lines of the Instance Harness, and a few
+  // jr2.harness lines with instance_id=, have the Instance ID, which starts with the run id. Copy the
+  // run id to run, as a Sandbox's pods have it. The other lines of the Instance Custodian (most
+  // jr2.harness lines, and each proxy and effector line) name no run.
+  stage.match {
+    selector = "{app=~\"jr2-orchestrator|jr2-instance-custodian\"}"
+
+    stage.regex {
+      expression = "(?:\\brun=|\\binstance_id=|^\\[[^\\]]+\\] \\[)(?P<run>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    }
+  }
+
+  // To keep the conversations out of Loki, remove the // before these lines. A line of the
+  // harness container that does not start with jr2. is a line of a conversation.
+  // stage.match {
+  //   selector            = "{container=\"harness\"} !~ \"^jr2\\\\.\""
+  //   action              = "drop"
+  //   drop_counter_reason = "jr2_conversation"
+  // }
+
+  stage.structured_metadata {
+    values = {
+      run       = "",
+      workspace = "",
+      pair      = "",
+      pod       = "",
+    }
+  }
+
+  // loki.source.kubernetes gives each stream the label instance, <namespace>/<pod>:<container>, which has a new
+  // value for each pod. The pod is in the structured metadata, so remove it.
+  stage.label_drop {
+    values = ["run", "workspace", "pair", "pod", "instance"]
+  }
+}
+
+// The Events of the Instance's namespace: the kubelet's and the scheduler's. jr2 writes none.
+loki.source.kubernetes_events "jr2_events" {
+  namespaces = ["my-instance"]
+  job_name   = "jr2-events"
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki.monitoring:3100/loki/api/v1/push"
+  }
+}

@@ -1072,7 +1072,9 @@ test("a failed sweep, at boot or on the hour, is logged and never fails the Orch
         await new Promise((r) => setImmediate(r));
       }
       assert.equal(sweeps, 3, "the hour after a failure sweeps again");
-      const failed = logged.mock.calls.filter((c) => String(c.arguments[0]) === "sweep failed: SQLITE_BUSY");
+      const failed = logged.mock.calls.filter(
+        (c) => String(c.arguments[0]) === "jr2.orchestrator action=sweep-failed error=SQLITE_BUSY",
+      );
       assert.equal(failed.length, 2);
     } finally {
       await inst.close();
@@ -1120,7 +1122,11 @@ test("an onCollect that throws on the hour is logged, never an unhandled rejecti
     await inst.host.cancel(s.r);
     mock.timers.tick(60 * 60 * 1000);
     await waitFor(() => logged.mock.calls.some((c) => String(c.arguments[0]).includes("stdout closed")));
-    assert.ok(logged.mock.calls.some((c) => String(c.arguments[0]) === "collection announce failed: stdout closed"));
+    assert.ok(
+      logged.mock.calls.some(
+        (c) => String(c.arguments[0]) === 'jr2.orchestrator action=collect-announce-failed error="stdout closed"',
+      ),
+    );
     assert.deepEqual(onVolume(s.dir, s.a), { tree: false, record: false }, "the collection itself went through");
   } finally {
     mock.timers.reset();
@@ -1170,7 +1176,11 @@ test("a failed removal is reported and skipped: the collection goes on to the ne
     assert.deepEqual(await collectAssemblies(dir, new Set()), ["bbbbbbbbbbbb"]);
     assert.deepEqual(onVolume(dir, "bbbbbbbbbbbb"), { tree: false, record: false });
     assert.deepEqual(onVolume(dir, "aaaaaaaaaaaa"), { tree: true, record: false }, "the record went first");
-    assert.ok(logged.mock.calls.some((c) => String(c.arguments[0]).includes("could not remove aaaaaaaaaaaa")));
+    assert.ok(
+      logged.mock.calls.some((c) =>
+        String(c.arguments[0]).startsWith("jr2.orchestrator action=collect-failed assembly=aaaaaaaaaaaa error="),
+      ),
+    );
     // The fault clears: a tree with no record is taken by the next sweep.
     await chmod(join(store, "aaaaaaaaaaaa", "workflows"), 0o755);
     assert.deepEqual(await collectAssemblies(dir, new Set()), ["aaaaaaaaaaaa"]);

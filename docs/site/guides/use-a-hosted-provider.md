@@ -143,7 +143,10 @@ provider: anthropic/claude-haiku-5-5 reachable, and it completed a tool call
 
 A gateway that serves its own model names, or only `/v1/chat/completions`, is not a catalog provider. Declare it as a
 custom provider, with `harness.provider` and `apiKey`. The guide
-[Use a local model](use-a-local-model.md#serve-over-tls-with-a-key) shows how.
+[Use a local model](use-a-local-model.md#serve-over-tls-with-a-key) shows how. A model behind a gateway of a catalog
+provider costs, in the [Usage](../reference/glossary.md#usage) of a run, what the model catalog of jr2 says, not what
+the gateway charges. A model of a custom provider costs 0 until you give it its
+[rates](use-a-local-model.md#give-the-model-its-rates).
 
 ## Rules
 

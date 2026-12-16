@@ -264,7 +264,9 @@ test("a stop that does not reach its Workspace's Effector after its run ended is
     const line = logged.find((l) => l.includes("did not reach"))!;
     assert.match(
       line,
-      new RegExp(`^run ${runId}: effect effect \\(.+\\) aborted: the stop did not reach its Effector`),
+      new RegExp(
+        `^jr2\\.orchestrator action=effect run=${runId} slot=effect effect=\\S+ stage=aborted msg="the stop did not reach its Effector`,
+      ),
       name,
     );
     assert.equal(deletes(fake).length, 1, name);

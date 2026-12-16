@@ -21,12 +21,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   KIT_VERSION,
+  checkMetrics,
+  checkTraces,
   defineConfig,
   gitTokenSecretName,
   isSshUrl,
   loadConfig,
   matchCredential,
   mcpTimeoutMs,
+  serviceMonitorLabels,
 } from "../src/config.ts";
 
 test("KIT_VERSION is the package's own version — npm version == image tag, one release train", () => {
@@ -203,6 +206,46 @@ test("loadConfig checks secrets and harness.catalog by SHAPE — in-cluster, whe
     /at harness\.catalog\.anthropic/,
   );
   await assert.rejects(() => write(`{ secrets: {} }`), /at secrets: expected an array/);
+});
+
+test("loadConfig checks the rates of each model of harness.provider.models, by the path of the key", async () => {
+  const write = async (rates: string) => {
+    const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+    const provider = `{ id: "vllm", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1", models: { "Qwen/Qwen3-32B": { contextWindow: 32768, rates: ${rates} } } }`;
+    await writeFile(join(d, "jr2.config.ts"), `export default { harness: { provider: ${provider} } };\n`);
+    return loadConfig(d);
+  };
+  const loaded = await write(`{ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 }`);
+  assert.deepEqual(loaded?.harness?.provider?.models?.["Qwen/Qwen3-32B"]?.rates, {
+    input: 3,
+    output: 15,
+    cacheRead: 0.3,
+    cacheWrite: 0,
+  });
+  // The two cache rates are optional; input and output are not.
+  assert.ok(await write(`{ input: 0, output: 0 }`));
+  const at = /at harness\.provider\.models\.Qwen\/Qwen3-32B\.rates/;
+  for (const [rates, path] of [
+    [`{ input: -1, output: 15 }`, /\.rates\.input: expected a finite number of 0 or more/],
+    [`{ input: 3, output: Infinity }`, /\.rates\.output: expected a finite number of 0 or more/],
+    [`{ input: 3, output: NaN }`, /\.rates\.output: expected a finite number/],
+    [`{ input: "3", output: 15 }`, /\.rates\.input: expected a finite number/],
+    [`{ output: 15 }`, /\.rates\.input: expected a finite number/],
+    [`{ input: 3, output: 15, cacheRead: -0.1 }`, /\.rates\.cacheRead: expected a finite number/],
+    [`{ input: 3, output: 15, cache_read: 1 }`, /\.rates\.cache_read: not a rate/],
+    [`3`, /\.rates: expected an object/],
+    [`[3, 15]`, /\.rates: expected an object/],
+  ] as const) {
+    await assert.rejects(() => write(rates), at, rates);
+    await assert.rejects(() => write(rates), path, rates);
+  }
+  // A model with no rates, and a provider with no models, load as before.
+  const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  await writeFile(
+    join(d, "jr2.config.ts"),
+    `export default { harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "http://x", models: { m: { maxTokens: 10 } } } } };\n`,
+  );
+  assert.ok(await loadConfig(d));
 });
 
 test("loadConfig refuses sandbox.resources beyond the two limits, and a mis-shaped priorityClasses, by field (ADR-0060)", async () => {
@@ -401,4 +444,112 @@ test("an MCP server's timeout resolves to milliseconds, 60 s by default", () => 
   assert.equal(mcpTimeoutMs("0s"), undefined);
   assert.equal(mcpTimeoutMs("0.0004s"), undefined, "rounds to 0 ms, which the Harness refuses");
   assert.equal(mcpTimeoutMs("0.001s"), 1);
+});
+
+test("loadConfig checks metrics (ADR-0087): serviceMonitor is a boolean or { labels }, each label one that Kubernetes accepts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  const config = { metrics: { serviceMonitor: { labels: { release: "prometheus", "example.com/team": "" } } } };
+  await writeFile(join(dir, "jr2.config.ts"), `export default ${JSON.stringify(config)};\n`);
+  assert.deepEqual(await loadConfig(dir), config);
+  const bad = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  await writeFile(join(bad, "jr2.config.ts"), `export default ${JSON.stringify({ metrics: { monitor: true } })};\n`);
+  await assert.rejects(
+    loadConfig(bad),
+    /jr2\.config\.ts at metrics\.monitor: not a field — metrics is \{ serviceMonitor/,
+  );
+
+  for (const ok of [{}, { serviceMonitor: true }, { serviceMonitor: false }, { serviceMonitor: { labels: {} } }]) {
+    checkMetrics(ok, "f");
+  }
+  const refused: Array<[unknown, RegExp]> = [
+    [true, /f at metrics: expected an object/],
+    [[], /f at metrics: expected an object/],
+    [{ serviceMonitor: "yes" }, /f at metrics\.serviceMonitor: expected true, false or \{ labels \}/],
+    [{ serviceMonitor: { labels: { a: "b" }, port: 1 } }, /f at metrics\.serviceMonitor\.port: not a field/],
+    [{ serviceMonitor: {} }, /f at metrics\.serviceMonitor\.labels: expected an object/],
+    [{ serviceMonitor: { labels: ["release"] } }, /f at metrics\.serviceMonitor\.labels: expected an object/],
+    [{ serviceMonitor: { labels: { "-release": "x" } } }, /"-release" is not a label key: its name is not 1 to 63/],
+    [{ serviceMonitor: { labels: { ["a".repeat(64)]: "x" } } }, /is not a label key: its name is not 1 to 63/],
+    [
+      { serviceMonitor: { labels: { "Example.com/team": "x" } } },
+      /is not a label key: its prefix is not a DNS subdomain/,
+    ],
+    [{ serviceMonitor: { labels: { "/team": "x" } } }, /is not a label key: its prefix is not a DNS subdomain/],
+    [
+      { serviceMonitor: { labels: { "jr2.dev/instance": "x" } } },
+      /at metrics\.serviceMonitor\.labels: "jr2\.dev\/instance" is a key that jr2 writes on its ServiceMonitors; use another key/,
+    ],
+    [
+      { serviceMonitor: { labels: { "app.kubernetes.io/managed-by": "helm" } } },
+      /"app\.kubernetes\.io\/managed-by" is a key that jr2 writes on its ServiceMonitors; use another key/,
+    ],
+    [
+      { serviceMonitor: { labels: { release: "prom etheus" } } },
+      /at metrics\.serviceMonitor\.labels\.release: "prom etheus" is not a label value/,
+    ],
+    [{ serviceMonitor: { labels: { release: "x".repeat(64) } } }, /is not a label value/],
+    [
+      { serviceMonitor: { labels: { release: 1 } } },
+      /at metrics\.serviceMonitor\.labels\.release: 1 is not a label value/,
+    ],
+  ];
+  for (const [metrics, expected] of refused) {
+    assert.throws(() => checkMetrics(metrics, "f"), expected, JSON.stringify(metrics));
+  }
+});
+
+test("loadConfig checks traces (ADR-0087): endpoint is a literal http: or https: URL with no credential, query or fragment", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  const config = { traces: { endpoint: "http://tempo.monitoring:4318" } };
+  await writeFile(join(dir, "jr2.config.ts"), `export default ${JSON.stringify(config)};\n`);
+  assert.deepEqual(await loadConfig(dir), config);
+  // In the pod, an endpoint that reads `.env` is absent: the load refuses it, and says why.
+  const bad = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  await writeFile(
+    join(bad, "jr2.config.ts"),
+    `export default { traces: { endpoint: process.env.JR2_NO_SUCH_VAR } };\n`,
+  );
+  await assert.rejects(
+    loadConfig(bad),
+    /jr2\.config\.ts at traces\.endpoint: expected a URL, got undefined — the Orchestrator reads this file in its pod with no \.env/,
+  );
+
+  for (const ok of [
+    { endpoint: "http://traces" },
+    { endpoint: "https://otlp.example.com/v1/traces" },
+    { endpoint: "http://alloy:4318/otlp/" },
+  ]) {
+    checkTraces(ok, "f");
+  }
+  const refused: Array<[unknown, RegExp]> = [
+    [true, /f at traces: expected an object/],
+    [[], /f at traces: expected an object/],
+    [{}, /f at traces\.endpoint: expected a URL, got undefined/],
+    [{ endpoint: "" }, /f at traces\.endpoint: expected a URL, got ""/],
+    [{ endpoint: 4318 }, /f at traces\.endpoint: expected a URL, got number/],
+    [{ endpoint: "http://c", headers: { authorization: "x" } }, /f at traces\.headers: not a field/],
+    [{ endpoint: "tempo:4318" }, /is not an http: or https: URL/],
+    [{ endpoint: "grpc://tempo:4317" }, /is not an http: or https: URL/],
+    [{ endpoint: "not a url" }, /f at traces\.endpoint: "not a url" is not a URL/],
+    [{ endpoint: "http://u:p@tempo:4318" }, /has a user or a password; jr2 sends no credential/],
+    [{ endpoint: "http://tempo:4318/?x=1" }, /has a query or a fragment/],
+    [{ endpoint: "http://tempo:4318/#x" }, /has a query or a fragment/],
+    [{ endpoint: "http://tempo:4318/?" }, /has a query or a fragment/],
+    // A port to which fetch never connects: each POST would fail for the life of the process.
+    [{ endpoint: "http://collector:6000" }, /port 6000 is a port to which fetch never connects/],
+    [{ endpoint: "https://collector:10080/otlp" }, /port 10080 is a port to which fetch never connects/],
+  ];
+  for (const [traces, expected] of refused) {
+    assert.throws(() => checkTraces(traces, "f"), expected, JSON.stringify(traces));
+  }
+});
+
+test("serviceMonitorLabels: undefined when the config asks for no ServiceMonitor, else its labels (ADR-0087)", () => {
+  assert.equal(serviceMonitorLabels(undefined), undefined);
+  assert.equal(serviceMonitorLabels({}), undefined);
+  assert.equal(serviceMonitorLabels({ serviceMonitor: false }), undefined);
+  assert.deepEqual(serviceMonitorLabels({ serviceMonitor: true }), {});
+  assert.deepEqual(serviceMonitorLabels({ serviceMonitor: { labels: { release: "prometheus" } } }), {
+    release: "prometheus",
+  });
 });

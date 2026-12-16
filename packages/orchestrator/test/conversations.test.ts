@@ -92,6 +92,48 @@ test("an entry is kept once by its id: a batch sent again adds nothing", () => {
   store.close();
 });
 
+test("the store tells each new entry of every conversation once, with no text (ADR-0087)", () => {
+  const store = memoryStore();
+  const heard: unknown[] = [];
+  const stop = store.onAppended((appended) => heard.push(appended));
+  store.onAppended(() => {
+    throw new Error("broken");
+  });
+  const bash: SentEntry = { ...entry(1), kind: "bash", text: "rm -rf /secret-args" };
+  assert.deepEqual(store.append("r1", "r1/root/coder", "coder", [entry(0), bash]), { kept: 2, cut: false });
+  // A batch sent again tells only its new entry; another conversation is told with its own id.
+  store.append("r1", "r1/root/coder", "coder", [bash, entry(0), entry(2)]);
+  store.append("r1", "r1/root/coder", "coder", [entry(2)]);
+  store.append("r1", "r1/root/reviewer", "reviewer", [entry(0)]);
+  assert.deepEqual(heard, [
+    {
+      runId: "r1",
+      instanceId: "r1/root/coder",
+      entries: [
+        { id: "id-0", seq: 0, at: "2026-11-05T00:00:00.000Z", kind: "text" },
+        { id: "id-1", seq: 1, at: "2026-11-05T00:00:00.000Z", kind: "bash" },
+      ],
+    },
+    {
+      runId: "r1",
+      instanceId: "r1/root/coder",
+      entries: [{ id: "id-2", seq: 2, at: "2026-11-05T00:00:00.000Z", kind: "text" }],
+    },
+    {
+      runId: "r1",
+      instanceId: "r1/root/reviewer",
+      entries: [{ id: "id-0", seq: 0, at: "2026-11-05T00:00:00.000Z", kind: "text" }],
+    },
+  ]);
+  assert.ok(!JSON.stringify(heard).includes("line"), "no text is told");
+  assert.ok(!JSON.stringify(heard).includes("secret-args"), "no tool argument is told");
+  stop();
+  store.append("r1", "r1/root/coder", "coder", [entry(3)]);
+  assert.equal(heard.length, 3);
+  assert.equal(store.entries("r1/root/coder", -1, 100).length, 4, "a listener that throws changes nothing kept");
+  store.close();
+});
+
 test("the cap keeps the start of a conversation and one marker in place of the rest", () => {
   const one = Buffer.byteLength(
     JSON.stringify({

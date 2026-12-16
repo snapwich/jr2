@@ -55,15 +55,24 @@ test("listMcpTools: a refused credential, an answer that is not MCP, no answer, 
   assert.deepEqual(late, { kind: "no-answer", why: "the budget ran out" });
 });
 
-test("the MCP lines: a list is JSON on one line, a reason one line", () => {
-  assert.equal(mcpPreflightStart("slack"), "jr2.preflight mcp=slack start");
+test("the MCP lines: each tool its own pair, a reason on one line, in the log form", () => {
+  assert.equal(mcpPreflightStart("slack"), "jr2.preflight mcp=slack result=start");
   assert.equal(
     mcpPreflightLine("slack", { kind: "listed", tools: ["a.b", "post"] }),
-    'jr2.preflight mcp=slack listed=["a.b","post"]',
+    "jr2.preflight mcp=slack result=listed tools=2 tool1=a.b tool2=post",
+  );
+  assert.equal(
+    mcpPreflightLine("slack", { kind: "listed", tools: [] }),
+    "jr2.preflight mcp=slack result=listed tools=0",
   );
   assert.equal(
     mcpPreflightLine("slack", { kind: "warn", reason: "no\nanswer" }),
-    "jr2.preflight mcp=slack warn=no answer",
+    'jr2.preflight mcp=slack result=warn reason="no answer"',
+  );
+  // A server's words stay one quoted value: they add no pair and no line.
+  assert.equal(
+    mcpPreflightLine("slack", { kind: "listed", tools: ['x result=fault reason="y"'] }),
+    'jr2.preflight mcp=slack result=listed tools=1 tool1="x result=fault reason=\\"y\\""',
   );
 });
 

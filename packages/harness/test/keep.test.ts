@@ -86,7 +86,10 @@ test("no send goes before the slot is known; a refused batch is said once and dr
   assert.equal(sent.length, 1);
   assert.equal(keeper.pending, 0);
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /refused the kept conversation of r\/root\/coder/);
+  assert.match(
+    lines[0]!,
+    /^jr2\.harness action=keep-refused instance_id=r\/root\/coder msg="the Orchestrator refused the kept conversation/,
+  );
 });
 
 test("written locally first: a restart sends what the Orchestrator did not take, and the seq goes on", async () => {

@@ -1,0 +1,10 @@
+# A Grafana data source provisioning file. The uid "tempo" is the uid that the links from
+# Loki and from Prometheus name.
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo.monitoring:3200

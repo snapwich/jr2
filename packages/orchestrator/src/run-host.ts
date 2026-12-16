@@ -19,6 +19,7 @@
 // persisted — so the snapshot is JSON-safe and restore re-attaches by rewriting the child's
 // persisted input (drop `prompt`, set `attach` from the ledger) rather than re-POSTing the prompt.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import type { HarnessPinned } from "./harness-client.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -38,11 +39,20 @@ import {
   type Sender,
   type SenderCallerField,
 } from "@jr2/agent-protocol";
-import { partiesAt, seatOf, senderText } from "./party.ts";
+import { allNodes, partiesAt, seatOf, senderText } from "./party.ts";
+import { isGateInvoke, literalGateName } from "./gate-brand.ts";
 import { GATE_ANSWERS_KEPT, type CallerRecord, type GateAnswer, type RunStarter } from "./callers.ts";
 import { placeAnswers, type AnswerSeat } from "./pick.ts";
 import { inputSchemaOf } from "./vocabulary.ts";
-import type { EchoEvent, EchoStatusChild, LiveConversation, Notice, PickAnswer } from "./wire.ts";
+import type {
+  EchoEvent,
+  EchoStatusChild,
+  LiveConversation,
+  Notice,
+  PickAnswer,
+  Settlement,
+  WorkspaceReport,
+} from "./wire.ts";
 import { answerOf, childErrorOf, replyOf, type Hold } from "./holds.ts";
 import { PickCauses } from "./cause.ts";
 import { restOf, runningBelow } from "./rest.ts";
@@ -67,24 +77,61 @@ import {
   leftAgain,
   type DispatchedBy,
   type DispatchStart,
+  type FinalRead,
   type Registration,
   type RetryTelemetry,
   type RunBinding,
   type RunMarker,
   type SourceVerdictLine,
+  type UsageReadOpen,
 } from "./registration.ts";
 import { NoticeLedger, type LedgerBody, type NoticeLedgerState, type SteeringRecord } from "./notices.ts";
+import {
+  addIncident,
+  containerEndIncident,
+  foldReport,
+  incidentKey,
+  killIncident,
+  peakRatio,
+  printIncident,
+  refusalsAdded,
+  runView,
+  type Incident,
+  type IncidentKind,
+  type IncidentRecord,
+  type WorkspaceEntry,
+  type WorkspaceFigures,
+} from "./incidents.ts";
+import {
+  closeRead,
+  countSubmission,
+  countUnknown,
+  hasCounted,
+  openRead,
+  OTHER_MODEL,
+  readUsage,
+  restoreOpen,
+  unknownAdded,
+  usageComplete,
+  usageCost,
+  usageView,
+  type RunUsage,
+  type UsageRecord,
+} from "./usage.ts";
 import { isAgent } from "./agent.ts";
 import { pendingTimers, startAndRearm, watchTimers, type PendingTimer } from "./timers.ts";
 import {
   DEFAULT_LEASE_INTERVAL_MS,
   WORKSPACE_WAIT_KEY,
   leaseDelay,
+  type HarnessRestarts,
   type SandboxPort,
   type WorkspaceWait,
 } from "./workspace.ts";
 import { INSTANCE_HARNESS_SERVICE } from "./names.ts";
-import { composesSandbox } from "./parts.ts";
+import { composesSandbox, partsOf } from "./parts.ts";
+import { namedExtraModels } from "./guest-harness.ts";
+import type { JR2Config } from "./config.ts";
 import { failurePayload, isFailure, type FailureInput } from "./fail.ts";
 import { unroutedMechanismEvent, type MicrostepView } from "./mechanism-routes.ts";
 import { fingerprintOf } from "./fingerprint.ts";
@@ -111,11 +158,21 @@ import {
 } from "./run-list.ts";
 import { grantOpens } from "./tokens.ts";
 import { HAND_OVER, standingCarryOf, standingPoolOf, standingTaken, standingTook } from "./pool.ts";
-import type { AgentAdmission } from "./actor.ts";
+import { sweptReadsDone, type AgentAdmission } from "./actor.ts";
 import type { AnyHandler } from "./gate.ts";
 import { dropSavedTails, type EffectRow } from "./effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
 import type { CommandPods } from "./command-kube.ts";
+import type { CHART_WORD, OTHER_WORD, LevelSample, RESTORE_OUTCOMES, SAVE_KINDS } from "./metrics.ts";
+import {
+  bindRunEvent,
+  errorWord,
+  type DispatchedFrom,
+  type RecordUsage,
+  type RunTapEvent,
+  type Tap,
+  type TurnLabels,
+} from "./tap.ts";
 import { reattachAgentRuns, serializeSnapshot } from "./durability.ts";
 import { admitChart, CHART_MEDIA_TYPE, chartBriefingOf, ChartRefusal, chartTextHash, isChartSchema } from "./chart.ts";
 import type { ChartOrigin, NamedChart } from "./charts.ts";
@@ -207,6 +264,46 @@ function briefingOf(input: z.ZodObject): { briefing?: string } {
 function wrapperName(workflow: string): string {
   const at = workflow.indexOf("/");
   return at > 0 ? workflow.slice(0, at) : workflow;
+}
+
+/**
+ * The `workflow` label of a run's metrics (ADR-0087): a name that an author wrote. A Workflow's own
+ * name, and the full name `<wrapper>/<name>` of a Chart from a file; the wrapper's name for a Chart
+ * made at run time, whose name a Caller wrote. With a `def` that is a named Chart, its origin says
+ * which. Else the registry (`registered`) says: the full name only when it holds that name as a
+ * plain Workflow or a Chart from a file, else the wrapper's name, also for a Chart that it no longer
+ * holds. With no name (a row with no blob), `unknown`.
+ */
+export function workflowLabel(
+  name: string | undefined,
+  def: WorkflowDef | undefined,
+  registered: (name: string) => WorkflowDef | undefined,
+): string {
+  if (name === undefined || name === "") return "unknown";
+  if (def?.chart) return def.chart.origin === "file" ? name : wrapperName(name);
+  const found = registered(name);
+  return found && (!found.chart || found.chart.origin === "file") ? name : wrapperName(name);
+}
+
+/**
+ * The models that the `model` label of the Usage metrics names (ADR-0087): each model that an Agent
+ * of `machines` names or that an Open body of them allows, each model that a guest harness's
+ * `extraModels` names, and each model of the config's `harness.provider`. A Usage part of any other
+ * model counts under `other`.
+ */
+export function usageModelsOf(
+  config: Pick<JR2Config, "harness"> | undefined,
+  machines: Iterable<AnyStateMachine>,
+): Set<string> {
+  const parts = partsOf(machines);
+  const models = new Set(parts.models);
+  for (const { guestHarness } of parts.guestAgents) {
+    if (typeof guestHarness === "string" || guestHarness.extraModels === undefined) continue;
+    for (const { model } of namedExtraModels(guestHarness.extraModels)) models.add(model);
+  }
+  const provider = config?.harness?.provider;
+  if (provider) for (const id of Object.keys(provider.models ?? {})) models.add(`${provider.id}/${id}`);
+  return models;
 }
 
 /**
@@ -340,8 +437,10 @@ export type RunWaiting = { child: string; on: "node" | "quota"; message: string;
  * `workspace()` by its logic; a persisted one has none, and the state key and the context's shape
  * are the test. Only an ACTIVE run and an active Workspace wait: a run that ended — faulted,
  * cancelled, done — has deleted what never ran, so a `placing` left in its snapshot waits for nothing.
+ *
+ * @internal
  */
-function runWaiting(snapshot: unknown, logic?: unknown, path: string[] = []): RunWaiting[] {
+export function runWaiting(snapshot: unknown, logic?: unknown, path: string[] = []): RunWaiting[] {
   const out: RunWaiting[] = [];
   const snap = snapshot as { status?: unknown; value?: unknown; context?: Record<string, unknown> } | undefined;
   if (snap?.status !== undefined && snap.status !== "active") return out;
@@ -379,8 +478,10 @@ function runWaiting(snapshot: unknown, logic?: unknown, path: string[] = []): Ru
  *
  * With `placing`, a Workspace in `placing` is also named: the names that a live Workspace holds
  * now, which a delete must leave alone.
+ *
+ * @internal
  */
-function runSandboxes(actor: AnyActorRef, opts: { placing?: boolean } = {}): string[] {
+export function runSandboxes(actor: AnyActorRef, opts: { placing?: boolean } = {}): string[] {
   const out: string[] = [];
   const snap = actor.getSnapshot() as
     | {
@@ -726,6 +827,29 @@ export type RunStatus = RunRecord & {
    * is one entry. Behind the token, like `context`: a branch name is the workflow's data. Absent
    * when the run cut none. */
   worktrees?: RunWorktree[];
+  /** What went wrong under the run (ADR-0087), in the order that jr2 recorded them: each memory
+   * kill, kernel kill, lost Sandbox, Harness restart, Runaway, provider error and Orchestrator
+   * restart that jr2 witnessed, once each, whether or not it ended the run. The last 50 recorded
+   * are kept. Behind the
+   * token, like `context`: a process name, a reason and a message are data of a Sandbox, a provider
+   * or the cluster. Absent when the run has none. */
+  incidents?: Incident[];
+  /** How many Incidents of each kind the bound dropped (ADR-0087). Absent when none
+   * was dropped. Behind the token. */
+  incidentsDropped?: Partial<Record<IncidentKind, number>>;
+  /** The figures of each Sandbox of the run (ADR-0087), one entry for each Sandbox pod: its peak
+   * memory against its container's limit, and the refusals of its `proxy`, as its Harness last
+   * reported them. `final` when they came from the read before the delete. The newest 50 are
+   * kept. Behind the token. Absent when no Harness reported. */
+  workspaces?: WorkspaceFigures[];
+  /** The Usage of the run (ADR-0087): the tokens and the cost of each of its Submissions whose
+   * Settlement jr2 read, as their Harnesses reported them, summed, and split by Agent and model.
+   * `complete` is false while a read of a Settlement is open or a Submission's Usage is not known:
+   * the sum is then a lower bound. Behind the token, like `context`: an Agent's name is the
+   * workflow's data, and a reader escapes it where it shows it. Absent when the run has no counted
+   * Submission, no Submission whose Usage is not known and no open read, and for a run saved before
+   * the field. */
+  usage?: RunUsage;
 };
 
 /** One Worktree a `worktree()` Effect of this run cut (ADR-0075): its Repo Slot, its path, and the
@@ -789,6 +913,17 @@ export function observe(status: RunStatus): RunObservation {
   };
 }
 
+/** True when the read of `submissionId` under `key` is on the record's open list (ADR-0087). */
+function isOpen(record: UsageRecord | undefined, key: string, submissionId: string): boolean {
+  return readUsage(record)?.open?.some((o) => o.key === key && o.submissionId === submissionId) ?? false;
+}
+
+/** The `usage` field of a {@link RunStatus} (ADR-0087): absent when the record shows none. */
+function usageField(record: UsageRecord | undefined): { usage?: RunUsage } {
+  const usage = usageView(record);
+  return usage ? { usage } : {};
+}
+
 /** A {@link DispatchedBy} without its idempotency key (ADR-0071): what the open band carries. */
 function routingOf(by: DispatchedBy): Omit<DispatchedBy, "effect" | "key" | "hook"> {
   // The key names the caller's ledger, or a Pool's item, and the Hook delivery is the workflow's
@@ -844,6 +979,208 @@ export type GateInboxEntry = { runId: string; workflow: string } & GateView & {
 /** The name of a Gate (ADR-0078): its invoke id, which its events carry as their sender. */
 function gateNameOf(reg: Registration): string {
   return reg.sender?.id ?? reg.invokeId ?? reg.id;
+}
+
+/**
+ * The end of an Effect that a write of its ledger row makes (ADR-0087), or undefined. An Effect
+ * ends when its row becomes `settled` or `aborted` from `intent` or from no row (a refusal before
+ * the call writes no intent). A second end row (a settle after an abort) and a rewrite of a
+ * settled row are no end. The outcome is the word of the output's `outcome`, or `aborted`. The
+ * duration is known only from an intent row's time: an Effect that ended with no intent row has no
+ * `startedAt`. `effectId` is the Effect's id in the ledger, and `slot` is the row's slot.
+ */
+export function effectEnded(
+  prior: EffectRow | undefined,
+  row: EffectRow,
+  now: number,
+  effectId: string,
+): Extract<RunTapEvent, { type: "effect-ended" }> | undefined {
+  if (row.state !== "settled" && row.state !== "aborted") return undefined;
+  if (prior !== undefined && prior.state !== "intent") return undefined;
+  const written = Date.parse(row.at);
+  const started = prior === undefined ? Number.NaN : Date.parse(prior.at);
+  const said = row.state === "settled" ? (row.output as { outcome?: unknown } | null | undefined)?.outcome : "aborted";
+  return {
+    type: "effect-ended",
+    at: Number.isFinite(written) ? written : now,
+    ...(Number.isFinite(started) ? { startedAt: started } : {}),
+    effectId,
+    slot: row.slot,
+    labels: { kind: row.kind, outcome: typeof said === "string" ? said : "other" },
+  };
+}
+
+/** The Usage view of a run's record as the tap tells it (ADR-0087): the sums of its four token
+ * counts and its cost (0 with nothing counted), and `complete`. */
+function recordUsageOf(record: UsageRecord | undefined): RecordUsage {
+  const view = usageView(record);
+  return {
+    input: view?.input ?? 0,
+    output: view?.output ?? 0,
+    cacheRead: view?.cacheRead ?? 0,
+    cacheWrite: view?.cacheWrite ?? 0,
+    cost: view?.cost ?? 0,
+    complete: usageComplete(record),
+  };
+}
+
+/** The count of the reads of Usage that are open on a run's record. */
+const openReadsOf = (record: UsageRecord | undefined): number => readUsage(record)?.open?.length ?? 0;
+
+/** The fields of `run-ended` that the run's record gives (ADR-0087): the kind of its starter, the
+ * run that dispatched it, the Usage view of its record (when it has one) and its open reads. */
+function endedFields(
+  record: Pick<RunRecord, "startedBy" | "dispatchedBy">,
+  usage: UsageRecord | undefined,
+): {
+  starter?: "caller" | "run" | "jr2";
+  dispatchedBy?: DispatchedFrom;
+  usage?: RecordUsage;
+  openReads: number;
+} {
+  const by = record.dispatchedBy;
+  return {
+    ...(record.startedBy ? { starter: record.startedBy.kind } : {}),
+    ...(by
+      ? { dispatchedBy: { run: by.run, effect: by.effect, ...(by.key !== undefined ? { key: by.key } : {}) } }
+      : {}),
+    ...(usageView(usage) !== undefined ? { usage: recordUsageOf(usage) } : {}),
+    openReads: openReadsOf(usage),
+  };
+}
+
+/** The bound of the `state` of a `state-changed` event, in characters (ADR-0087). */
+const STATE_CHARS = 256;
+
+/**
+ * The state of a run's Machine as `state-changed` compares and tells it (ADR-0087). `key`: a JSON
+ * text of the root's value and the values of its child Machines, by their ids; two equal keys are
+ * one state. `leaves`: the leaf paths of the state, each a path of state names joined by `.`. A leaf
+ * of a child Machine has the `src` of each Machine down to it before it, joined by `/`: the name of
+ * the child's logic in its Machine, never its id, which can be text of the run (a Pool's item id).
+ */
+function machineStateOf(snapshot: unknown): { key: string; leaves: string[] } {
+  const value = (snapshot as { value?: unknown } | undefined)?.value;
+  const children = runChildren(snapshot);
+  const keyed = (list: RunChild[]): unknown[] => list.map((c) => [c.id, c.value, keyed(c.children)]);
+  const leaves: string[] = [];
+  leafPaths(value, "", "", leaves);
+  const walk = (list: RunChild[], above: string): void => {
+    for (const c of list) {
+      const at = `${above}${c.src || "child"}/`;
+      leafPaths(c.value, at, "", leaves);
+      walk(c.children, at);
+    }
+  };
+  walk(children, "");
+  return { key: JSON.stringify([value, keyed(children)]), leaves: [...new Set(leaves)] };
+}
+
+function leafPaths(value: unknown, machine: string, path: string, out: string[]): void {
+  if (typeof value === "string") {
+    out.push(`${machine}${path ? `${path}.` : ""}${value}`);
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  const regions = Object.entries(value as Record<string, unknown>);
+  if (regions.length === 0 && path) out.push(`${machine}${path}`);
+  for (const [name, inner] of regions) leafPaths(inner, machine, path ? `${path}.${name}` : name, out);
+}
+
+/** The `state` of a `state-changed` event: the leaves of `now` that `before` did not have, else
+ * (a change that only left states) every leaf of `now`; joined by `, `, at most
+ * {@link STATE_CHARS} characters. */
+export function stateChange(before: readonly string[], now: readonly string[]): string {
+  const had = new Set(before);
+  const added = now.filter((leaf) => !had.has(leaf));
+  return Array.from((added.length > 0 ? added : now).join(", "))
+    .slice(0, STATE_CHARS)
+    .join("");
+}
+
+/** A Gate that takes an event of its own: an open Gate of the metrics (ADR-0087). A Gate that
+ * hears only Hooks (a Pool's Source Gate) is not one. */
+function isOpenGate(reg: Registration): boolean {
+  return reg.kind === "gate" && reg.defs.size > 0;
+}
+
+/** The `gate` label of each Gate invoke of a Machine, by its invoke id (ADR-0087): see
+ * {@link gateLabel}. */
+const gateLabelsByMachine = new WeakMap<AnyStateMachine, Map<string, string>>();
+
+function gateLabelsOf(machine: AnyStateMachine): Map<string, string> {
+  let labels = gateLabelsByMachine.get(machine);
+  if (labels) return labels;
+  labels = new Map();
+  const actors = (machine.implementations.actors ?? {}) as Record<string, unknown>;
+  for (const node of allNodes(machine)) {
+    for (const inv of node.invoke) {
+      if (typeof inv.id !== "string" || !isGateInvoke(inv, actors)) continue;
+      const name = literalGateName(inv.input) ?? inv.id;
+      // Two invokes of one id that name two Gates: the invoke id is the literal that both share.
+      const had = labels.get(inv.id);
+      labels.set(inv.id, had === undefined || had === name ? name : inv.id);
+    }
+  }
+  gateLabelsByMachine.set(machine, labels);
+  return labels;
+}
+
+/**
+ * The `gate` label of a Gate's metrics (ADR-0087), a name that an author wrote in the Machine
+ * (D20):
+ * - `chart` for a Gate that a Chart's state invokes (an Open body is above it): its name is text
+ *   of the Chart;
+ * - the `gate` name of its invoke's input, when the input gives it as a literal string: the name
+ *   that `jr2 gates` prints;
+ * - else its invoke id, when that is the id of a Gate invoke of the invoking Machine (the author's
+ *   `id`, or the one that the walk gives): ADR-0078's name of the Gate;
+ * - else `other`: a Gate that `spawnChild` started can have an id that the run computed.
+ */
+export function gateLabel(reg: Registration): string {
+  for (let at: AnyActorRef | undefined = reg.invoker; at !== undefined; at = at._parent) {
+    if (boundMachineOf(at) !== undefined || isOpenBody((at as { logic?: unknown }).logic)) {
+      return "chart" satisfies typeof CHART_WORD;
+    }
+  }
+  const machine = (reg.invoker as { logic?: unknown } | undefined)?.logic;
+  if (reg.invokeId === undefined || !isMachine(machine)) return "other" satisfies typeof OTHER_WORD;
+  try {
+    return gateLabelsOf(machine).get(reg.invokeId) ?? ("other" satisfies typeof OTHER_WORD);
+  } catch {
+    return "other" satisfies typeof OTHER_WORD;
+  }
+}
+
+const isMachine = (logic: unknown): logic is AnyStateMachine =>
+  typeof logic === "object" && logic !== null && "root" in logic && "implementations" in logic;
+
+/** The Workspaces of a live run that wait for capacity, and those that are live (ADR-0087): one
+ * walk that counts what `runWaiting` and `runSandboxes` name.
+ *
+ * @internal */
+export function workspaceCounts(
+  actor: AnyActorRef,
+  out: { waiting: number; live: number } = { waiting: 0, live: 0 },
+  above = true,
+): { waiting: number; live: number } {
+  const snap = actor.getSnapshot() as
+    | { status?: string; value?: unknown; context?: Record<string, unknown>; children?: Record<string, AnyActorRef> }
+    | undefined;
+  if (snap?.status !== "active" && snap?.status !== "error") return out;
+  // A Workspace waits only while its run and each Machine above it are active (`runWaiting`).
+  const active = above && snap.status === "active";
+  const logic = (actor as AnyActorRef & { logic?: unknown }).logic;
+  if (snap.status === "active" && logic != null && composesSandbox(logic as AnyStateMachine)) {
+    if (snap.value === "placing") {
+      const wait = snap.context?.[WORKSPACE_WAIT_KEY] as WorkspaceWait | undefined;
+      if (active && (wait?.on === "node" || wait?.on === "quota")) out.waiting += 1;
+    } else if (typeof snap.context?.sandbox === "string") {
+      out.live += 1;
+    }
+  }
+  for (const child of Object.values(snap.children ?? {})) workspaceCounts(child, out, active);
+  return out;
 }
 
 /** A Gate's registration as callers discover it (ADR-0011). */
@@ -1169,6 +1506,8 @@ export type RunHostOptions = {
   now?: () => number;
   /** The bound of a standing run and the back-off after its `error` (ADR-0017). Tests shrink them. */
   standing?: StandingOptions;
+  /** The Instance's tap (ADR-0087): the host tells it what its runs do. Absent: nothing is told. */
+  tap?: Tap;
 };
 
 /** The bound of a standing run, and the wait before a hand-over from a run in which no item that
@@ -1319,12 +1658,26 @@ type RunBlob = {
   /** The Failure that ended the run `failed` (ADR-0073), as plain data: the run's output. xstate
    * keeps the error of an errored snapshot, and serializes it to `{}`, so it is kept here. */
   failure?: FailureInput;
+  /** The run's Incidents with their keys, and the keys and counts that the bound dropped (ADR-0087).
+   * Saved with the snapshot, so a restore, a replay or a second witness adds nothing. A figure or an
+   * Incident that comes after the run's last save is written with `store.amend`. */
+  incidents?: IncidentRecord;
+  /** The figures of each Sandbox of the run, with the counts of each start of its `proxy`
+   * (ADR-0087). */
+  workspaces?: WorkspaceEntry[];
+  /** The Usage of the run (ADR-0087): its rows, the count of Submissions whose Usage is not known,
+   * and the reads that were open at this save. Saved with the admission ledger, whose
+   * `usageCounted` marks are set in the same save as the count, so a Settlement read again adds
+   * nothing. A restore counts each read still open as not known. */
+  usage?: UsageRecord;
 };
 
 type LiveRun = {
   record: RunRecord;
   actor: AnyActor;
   def: WorkflowDef;
+  /** The run's `workflow` label (`workflowLabel`, ADR-0087), made once at its spawn. */
+  label: string;
   /** What this run's callback actors resolve off the actor system — kept so `stop()` can tell
    * them the HOST is the one ending the run (ADR-0024's one exception). */
   binding: RunBinding;
@@ -1375,7 +1728,146 @@ type LiveRun = {
   /** The preamble's last line: where the run stands now. A status is a level (ADR-0023), so the
    * buffer keeps the latest alone — old statuses are not interleaved between old markers. */
   latestStatus?: RunFeedEvent & { kind: "status" };
+  /** The run's Incidents (ADR-0087): persisted as `RunBlob.incidents`, seeded on restore. */
+  incidents?: IncidentRecord;
+  /** The figures of its Sandboxes (ADR-0087): persisted as `RunBlob.workspaces`, seeded on restore. */
+  workspaces?: WorkspaceEntry[];
+  /** The run's Usage (ADR-0087): persisted as `RunBlob.usage`, seeded on restore. */
+  usage?: UsageRecord;
+  /** The state of the run's Machine at its last save (`machineStateOf`), so a save tells the tap
+   * of a change of state once (ADR-0087). Not persisted: a restore seeds it with the restored
+   * state, so a restore tells no change. */
+  machineState?: { key: string; leaves: string[] };
 };
+
+/**
+ * The Turns of a run that are open now (`RunBinding.openTurns`), which also keeps, for the run's
+ * life, the `agent` label that each Turn gave by the key of its invocation (`seen`): the label of
+ * an Incident's Agent comes from it (ADR-0087).
+ */
+class TurnsSeen extends Map<string, TurnLabels> {
+  readonly seen = new Map<string, string>();
+  override set(key: string, labels: TurnLabels): this {
+    // `seen` is not yet made while the Map's own constructor runs.
+    this.seen?.set(key, labels.agent);
+    return super.set(key, labels);
+  }
+}
+
+/** What the tap needs of a run that ended in this process (`RunHost.keepEnded`): whether it is a
+ * standing run, and the `agent` label of each Agent's name (`agentLabels`). */
+type EndedRun = { standing: boolean; labels: ReadonlyMap<string, string> };
+
+/** The `agent` label of each Agent's name in a run (ADR-0087): the label that a Turn of a ledger
+ * entry of that Agent gave (`TurnsSeen.seen`), the first one found. A name that no Turn gave a
+ * label to has none: a name is never a label by itself. */
+function agentLabels(agents: Readonly<Record<string, AgentAdmission>>, turns: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!(turns instanceof TurnsSeen)) return out;
+  for (const [key, entry] of Object.entries(agents)) {
+    const label = turns.seen.get(key);
+    if (entry.agent !== undefined && label !== undefined && !out.has(entry.agent)) out.set(entry.agent, label);
+  }
+  return out;
+}
+
+/** How many ended runs the RunHost keeps for the tap: the newest. */
+const ENDED_KEPT = 256;
+
+/** What a restore knows of a run that it ends lost or drifted, for its `run-ended` (ADR-0087): its
+ * blob, with the Usage that the restore cut, else the start of its row; and whether it is a
+ * standing run. */
+type RestoredEnd = { blob?: RunBlob; startedAt?: string; standing: boolean };
+
+/** How long the read before a Sandbox's delete may take (ADR-0087). */
+export const FINAL_READ_MS = 2_000;
+
+/** The Sandbox port with the read before a delete (ADR-0087). */
+type FinalReadPort = SandboxPort & {
+  finalRead?(name: string, opts: { signal: AbortSignal }): Promise<FinalRead>;
+};
+
+/** The part of a run's record that its Incidents, figures and Usage are. `agents` is the admission
+ * ledger, to read: a change writes one of its entries with `entry`, in the same save as the rest. */
+/** True while the run's Machine is active: a save of it then is not its end. */
+const machineActive = (run: LiveRun): boolean =>
+  ((run.actor.getSnapshot() as { status?: string }).status ?? "active") === "active";
+
+/** Sets the mark of the ledger entry under `key` when it is the Submission `submissionId`'s: a
+ * Submission counted as not known with no `used` call (ADR-0087). */
+function markCounted(agents: Record<string, AgentAdmission>, key: string, submissionId: string): void {
+  const entry = countedEntry(agents, key, submissionId);
+  if (entry) agents[key] = entry.admission;
+}
+
+/** The ledger entry under `key`, with its mark, when it is the Submission `submissionId`'s. */
+function countedEntry(
+  agents: Readonly<Record<string, AgentAdmission>> | undefined,
+  key: string,
+  submissionId: string,
+): { key: string; admission: AgentAdmission } | undefined {
+  const entry = agents?.[key];
+  if (entry === undefined || entry.submissionId !== submissionId) return undefined;
+  return { key, admission: { ...entry, usageCounted: submissionId } };
+}
+
+/** True when the restore of `was` changed nothing: the same open list and the same `unknown`. */
+function isOpenSame(was: UsageRecord | undefined, now: UsageRecord | undefined): boolean {
+  return (
+    (readUsage(was)?.open?.length ?? 0) === (now?.open?.length ?? 0) &&
+    (readUsage(was)?.unknown ?? 0) === (now?.unknown ?? 0)
+  );
+}
+
+type RecordParts = {
+  incidents?: IncidentRecord;
+  workspaces?: WorkspaceEntry[];
+  usage?: UsageRecord;
+  agents?: Readonly<Record<string, AgentAdmission>>;
+  entry?: { key: string; admission: AgentAdmission };
+};
+
+/** What a change of the run's record gives `writeRecord` (ADR-0087): the new parts, the Incidents
+ * that it added, whether it changed anything, and the facts that the metrics count once the write
+ * holds (`count`). The Incidents that it added and the Submissions that it counted as not known are
+ * counted from `added` and from the parts, and are not in `count`. */
+type RecordChange = {
+  parts: RecordParts;
+  added: Incident[];
+  changed: boolean;
+  count?: RunTapEvent[];
+  /** Run once the write holds the change: never inside it, as an amend that rolls back held
+   * nothing. */
+  held?: () => void;
+};
+
+/** The fact of the refusals that a report added, or none when it added none. */
+function refusalEvents(added: { egress: number; dns: number; dialGuard: number }): RunTapEvent[] {
+  return added.egress > 0 || added.dns > 0 || added.dialGuard > 0 ? [{ type: "refusals", ...added, labels: {} }] : [];
+}
+
+/** True when `entry` is the entry of the Sandbox `where`, as `foldReport` finds it. */
+const sameSandbox = (entry: WorkspaceEntry, where: { workspace: string; sandboxUid?: string }) =>
+  entry.workspace === where.workspace && entry.sandboxUid === where.sandboxUid;
+
+/** The port's `finalRead`, ended at {@link FINAL_READ_MS}: a read that fails or takes longer gives
+ * nothing, and its signal aborts. */
+async function boundedFinalRead(port: FinalReadPort, name: string): Promise<FinalRead | undefined> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      abort.abort(new Error(`the final read took more than ${FINAL_READ_MS} ms`));
+      resolve(undefined);
+    }, FINAL_READ_MS);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([port.finalRead!(name, { signal: abort.signal }).catch(() => undefined), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class RunHost {
   /** The internal registration table both delivery surfaces share (ADR-0011). Callback actors
@@ -1388,11 +1880,78 @@ export class RunHost {
       if (reg.kind !== "gate") return;
       const opened = this.runs.get(reg.runId)?.gatesOpenedAt;
       if (opened && !opened.has(reg.id)) opened.set(reg.id, new Date(this.now()).toISOString());
+      const at = Date.parse(opened?.get(reg.id) ?? "");
+      if (Number.isFinite(at)) this.gateOpenedAt.set(reg, at);
+      const run = this.runs.get(reg.runId);
+      if (run) this.gateRuns.set(reg, run);
     },
     closed: (reg) => {
-      if (reg.kind === "gate") this.runs.get(reg.runId)?.gatesOpenedAt.delete(reg.id);
+      if (reg.kind !== "gate") return;
+      this.runs.get(reg.runId)?.gatesOpenedAt.delete(reg.id);
+      this.tellGateClosed(reg);
+    },
+    // A Gate's answer (ADR-0087): each path that answers a Gate delivers here once. A Gate that
+    // takes no event of its own (a Pool's Source Gate) is not counted. A Gate whose answer takes a
+    // transition with no target stays open and can take more: only its first answer counts, and
+    // only its first answer is kept for its span.
+    delivered: (reg, type, caller) => {
+      if (!isOpenGate(reg) || this.gatesAnswered.has(reg)) return;
+      const run = this.runs.get(reg.runId);
+      if (!run) return;
+      this.gatesAnswered.set(reg, caller?.via !== undefined ? { type, via: caller.via } : undefined);
+      const startedAt = this.gateOpenedAt.get(reg);
+      this.tell(reg.runId, run.label, {
+        type: "gate-answered",
+        at: this.now(),
+        ...(startedAt !== undefined ? { startedAt } : {}),
+        labels: { gate: gateLabel(reg) },
+      });
     },
   });
+  /** When each Gate opened, in ms, by its registration (ADR-0087): the delivery of an answer can
+   * close the Gate before the count reads its time. */
+  private readonly gateOpenedAt = new WeakMap<Registration, number>();
+  /** The Gates that an answer was counted for (ADR-0087), by their registration, with the type of
+   * that first answer and the `via` of its Caller, when a Caller gave it. */
+  private readonly gatesAnswered = new WeakMap<
+    Registration,
+    { type: string; via: NonNullable<SenderCaller["via"]> } | undefined
+  >();
+  /** The run of each Gate, by its registration, as it was when the Gate opened: a Gate can close
+   * after its run's last save. */
+  private readonly gateRuns = new WeakMap<Registration, LiveRun>();
+
+  /**
+   * Tell the tap that a Gate closed (ADR-0087): from when it opened, with the first answer that a
+   * Caller gave it. A Gate that takes no event of its own (a Pool's Source Gate) is not one, as for
+   * the metrics. Not told when the host parks the run: the Gate opens again at its restore, with
+   * its saved time. An answer that closes the Gate closes it inside its delivery, before the table
+   * tells `delivered`: so the event goes in a microtask, with the first answer.
+   */
+  private tellGateClosed(reg: Registration): void {
+    const run = this.gateRuns.get(reg);
+    if (!run || run.binding.hostStopping || !isOpenGate(reg)) return;
+    const at = this.now();
+    const startedAt = this.gateOpenedAt.get(reg);
+    const gate = gateLabel(reg);
+    const standing = standingPoolOf(run.def.machine) !== undefined;
+    queueMicrotask(() => {
+      const answer = this.gatesAnswered.get(reg);
+      this.tell(
+        reg.runId,
+        run.label,
+        {
+          type: "gate-closed",
+          at,
+          ...(startedAt !== undefined ? { startedAt } : {}),
+          gateId: reg.id,
+          ...(answer ? { answer } : {}),
+          labels: { gate },
+        },
+        standing,
+      );
+    });
+  }
 
   private readonly store: SnapshotStore;
   private readonly reconcile: (run: RunRecord) => boolean | Promise<boolean>;
@@ -1402,6 +1961,7 @@ export class RunHost {
   private readonly sandbox?: SandboxPort;
   private readonly instanceHarness?: string;
   private readonly orchestratorName?: string;
+  private readonly tap?: Tap;
   private readonly harnessPinned?: (placement: string) => HarnessPinned;
   private readonly effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
   private readonly commandPods?: CommandPods;
@@ -1476,6 +2036,25 @@ export class RunHost {
   private readonly parked = new Set<string>();
   #stopping = false;
   #restorePending = false;
+  /** The first restore of this process closed the reads of Settlements that the last process left
+   * open in the runs that are not live (ADR-0087). */
+  #openReadsClosed = false;
+  /** The reads of a swept Submission's Settlement that an Agent actor of this process holds now,
+   * as `<runId> <key> <submissionId>` (ADR-0087). A restore in this process (a publish) keeps them
+   * on the open list: they still count. */
+  readonly #reading = new Set<string>();
+  /** The reads of {@link #reading} that opened on the saved record of a run that ended, found the
+   * open list at its bound, and so counted as not known in a write that held: their own count adds
+   * nothing. */
+  readonly #countedAtOpen = new Set<string>();
+  /** The config of the current Assembly, as `useConfig` gave it (ADR-0087). */
+  #config: Pick<JR2Config, "harness"> | undefined;
+  /** The models that the Usage metrics name (`modelLabel`); undefined until the next count after a
+   * change of the registry or the config. */
+  #usageModels: Set<string> | undefined;
+  /** This start of the Orchestrator: the key of the `orchestrator-restart` Incident of each run it
+   * re-attaches (ADR-0087). */
+  private readonly bootId = randomUUID();
   /** The bound and the back-off of standing runs (ADR-0017). */
   private readonly standingOpts: Required<StandingOptions>;
   /** The head of each standing Workflow (ADR-0017), read from the store at first use and written
@@ -1494,6 +2073,7 @@ export class RunHost {
     this.sandbox = opts.sandbox;
     this.instanceHarness = opts.instanceHarness;
     this.orchestratorName = opts.orchestratorName;
+    this.tap = opts.tap;
     this.harnessPinned = opts.harnessPinned;
     this.effector = opts.effector;
     this.commandPods = opts.commandPods;
@@ -1512,6 +2092,209 @@ export class RunHost {
     };
   }
 
+  /** The levels of the runs that this host holds now (ADR-0087), which the metrics read at each
+   * scrape. Synchronous: it reads memory, and the store only for the heads of the standing
+   * Workflows the first time that any reader asks for them. */
+  levels(): LevelSample[] {
+    const out: LevelSample[] = [];
+    const now = this.now();
+    let oldest: number | undefined;
+    for (const run of this.runs.values()) {
+      const workflow = run.label;
+      out.push({ metric: "jr2_runs_live", labels: { workflow }, value: 1 });
+      for (const reg of this.table.byRun(run.record.runId)) {
+        if (!isOpenGate(reg)) continue;
+        out.push({ metric: "jr2_gates_open", labels: { workflow, gate: gateLabel(reg) }, value: 1 });
+        const opened = this.gateOpenedAt.get(reg);
+        if (opened !== undefined && (oldest === undefined || opened < oldest)) oldest = opened;
+      }
+      for (const turn of run.binding.openTurns?.values() ?? []) {
+        out.push({ metric: "jr2_turns_open", labels: { workflow, agent: turn.agent }, value: 1 });
+      }
+      const workspaces = workspaceCounts(run.actor);
+      out.push({ metric: "jr2_workspaces_waiting", labels: { workflow }, value: workspaces.waiting });
+      out.push({ metric: "jr2_workspaces_live", labels: { workflow }, value: workspaces.live });
+    }
+    out.push({
+      metric: "jr2_gate_oldest_open_seconds",
+      value: oldest === undefined ? 0 : Math.max(0, now - oldest) / 1000,
+    });
+    out.push(...this.standingLevels());
+    return out;
+  }
+
+  /** The levels of the standing Workflows (ADR-0017), as `standingView` gives their states: each
+   * one by its state, and the items that its live run holds. A paused or waiting one has no live
+   * run, and its items are not read, because they are only in the store. */
+  private standingLevels(): LevelSample[] {
+    const out: LevelSample[] = [];
+    let heads: Map<string, StandingHead>;
+    try {
+      heads = this.heads;
+    } catch {
+      heads = new Map();
+    }
+    for (const [workflow, def] of this.workflowDefs) {
+      if (!standingPoolOf(def.machine)) continue;
+      // As `standingRun` finds it: the head when this process hosts it, else the newest hosted run.
+      const hosted = this.hostedOf(workflow);
+      const live = hosted.find((r) => r.record.runId === heads.get(workflow)?.run) ?? hosted.at(-1);
+      const state: StandingView["state"] = live ? "live" : heads.get(workflow)?.paused ? "paused" : "waiting";
+      out.push({ metric: "jr2_standing_workflows", labels: { state }, value: 1 });
+      if (!live) continue;
+      let held: number;
+      try {
+        held = standingCarryOf(live.actor.getSnapshot().context).held.length;
+      } catch {
+        continue;
+      }
+      out.push({ metric: "jr2_pool_held_items", labels: { workflow: live.label }, value: held });
+    }
+    return out;
+  }
+
+  /** The config of the current Assembly (ADR-0087): the Usage metrics count a model of it under
+   * its own name (`usageModelsOf`). The Instance gives it at its boot and at each publish. */
+  useConfig(config: Pick<JR2Config, "harness"> | undefined): void {
+    this.#config = config;
+    this.#usageModels = undefined;
+  }
+
+  /** The `workflow` label of the run of the Workflow `name` (`workflowLabel`), by `def` when it is
+   * at hand, else by the registry. */
+  private labelOf(name: string | undefined, def?: WorkflowDef): string {
+    return workflowLabel(name, def, (n) => this.workflowDefs.get(n));
+  }
+
+  /** The `model` label of a counted Usage part: its model when it is one of the current Assembly's
+   * (`usageModelsOf`), else `other`. The set is made again after a change of the registry or the
+   * config. A walk that throws gives no model, so each part counts under `other`. */
+  private modelLabel(model: string): string {
+    if (this.#usageModels === undefined) {
+      const machines = new Set([...this.workflowDefs.values()].map((d) => d.machine));
+      try {
+        this.#usageModels = usageModelsOf(this.#config, machines);
+      } catch {
+        // A walk of the Machines that throws: the config's models still count by name.
+        this.#usageModels = usageModelsOf(this.#config, []);
+      }
+    }
+    return this.#usageModels.has(model) ? model : OTHER_MODEL;
+  }
+
+  /** Tell the tap of one fact of the run `runId`, under its `workflow` label. `standing`: the run
+   * is a standing run (ADR-0017), which sends no span; by default, as the run's Machine says
+   * ({@link standingOf}). */
+  private tell(runId: string, workflow: string, event: RunTapEvent, standing = this.standingOf(runId)): void {
+    this.tap?.emit(bindRunEvent(event, runId, workflow, standing));
+  }
+
+  /** True when the run `runId` is a standing run: its Machine is a standing Pool (`standingPoolOf`),
+   * read off the live run, else off a run that ended in this process, else off the registry by the
+   * Workflow's name `workflow`. */
+  private standingOf(runId: string, workflow?: string): boolean {
+    const run = this.runs.get(runId);
+    if (run) return standingPoolOf(run.def.machine) !== undefined;
+    const ended = this.#ended.get(runId);
+    if (ended) return ended.standing;
+    return workflow !== undefined && this.isStanding(workflow);
+  }
+
+  /** What the tap needs of a run that ended in this process, while its record can still change
+   * (ADR-0087): a read of a stopped Agent, and a final read before a Sandbox's delete, write after
+   * the end. At most {@link ENDED_KEPT} runs, the newest. */
+  readonly #ended = new Map<string, EndedRun>();
+
+  /** Keep what the tap needs of `run`, which ends now. */
+  private keepEnded(run: LiveRun): void {
+    this.#ended.delete(run.record.runId);
+    this.#ended.set(run.record.runId, {
+      standing: standingPoolOf(run.def.machine) !== undefined,
+      labels: agentLabels(run.agents, run.binding.openTurns),
+    });
+    while (this.#ended.size > ENDED_KEPT) this.#ended.delete(this.#ended.keys().next().value!);
+  }
+
+  /** The `agent` label (ADR-0087) of the Agent named `name` in the run `runId` ({@link
+   * agentLabels}), on the live run or on a run that ended in this process. */
+  private agentLabelOf(runId: string, name: string | undefined): string | undefined {
+    if (name === undefined) return undefined;
+    const run = this.runs.get(runId);
+    const labels = run ? agentLabels(run.agents, run.binding.openTurns) : this.#ended.get(runId)?.labels;
+    return labels?.get(name);
+  }
+
+  /** The `incident` event of `incident` in the run `runId` (ADR-0087): its kind, its time, the label
+   * of its Agent and its Workspace. */
+  private incidentEvent(runId: string, incident: Incident): RunTapEvent {
+    const at = Date.parse(incident.at);
+    const agent = this.agentLabelOf(runId, incident.agent);
+    return {
+      type: "incident",
+      ...(Number.isFinite(at) ? { at } : {}),
+      ...(agent !== undefined ? { agent } : {}),
+      ...(incident.workspace !== undefined ? { workspace: incident.workspace } : {}),
+      labels: { kind: incident.kind },
+    };
+  }
+
+  /** Tell the tap that a save failed: `run`, a run's save, or `record`, a write of its record. */
+  private tellSaveFailed(kind: (typeof SAVE_KINDS)[number], runId: string): void {
+    this.tap?.emit({ type: "save-failed", runId, labels: { kind } });
+  }
+
+  /** Tell the tap what a restore did with the run `runId`. A run that it marks lost or drifted
+   * ends here, under its `workflow` label: this process did not run it, so its end has no
+   * duration, cost or tokens. */
+  private tellRestored(
+    runId: string,
+    outcome: (typeof RESTORE_OUTCOMES)[number],
+    workflow?: string,
+    ended?: RestoredEnd,
+  ): void {
+    this.tap?.emit({ type: "run-restored", runId, labels: { outcome } });
+    if (workflow !== undefined && (outcome === "lost" || outcome === "drifted")) {
+      // The fields of its root span (ADR-0087): the start that its blob saved, else its row's.
+      const startedAt = Date.parse(ended?.blob?.startedAt ?? ended?.startedAt ?? "");
+      const blob = ended?.blob;
+      this.tell(
+        runId,
+        workflow,
+        {
+          type: "run-ended",
+          at: this.now(),
+          ...(Number.isFinite(startedAt) ? { startedAt } : {}),
+          ...(blob ? endedFields(blob, blob.usage) : {}),
+          labels: { status: outcome },
+        },
+        ended?.standing ?? false,
+      );
+    }
+  }
+
+  /** What a restore knows of the run of `stored` that it ends lost or drifted ({@link RestoredEnd}):
+   * `blob`, and whether its Machine (`def`'s, else the registry's by the blob's Workflow) is a
+   * standing Pool. */
+  private restoredEnd(stored: { startedAt?: string }, blob: RunBlob, def?: WorkflowDef): RestoredEnd {
+    return {
+      blob,
+      ...(stored.startedAt !== undefined ? { startedAt: stored.startedAt } : {}),
+      standing: def ? standingPoolOf(def.machine) !== undefined : this.isStanding(blob.workflow),
+    };
+  }
+
+  /** Tell the tap of the Submissions that `after` counts as not known and `before` did not. */
+  private tellUnknown(
+    runId: string,
+    workflow: string,
+    before: unknown,
+    after: unknown,
+    standing = this.standingOf(runId),
+  ): void {
+    const count = unknownAdded(before, after);
+    if (count > 0) this.tell(runId, workflow, { type: "usage-unknown", count, labels: {} }, standing);
+  }
+
   /** Register a workflow so `start`/`restore` can run it. Re-registering replaces (dev reload).
    * Nothing about the vocabulary is copied here: event names are scoped to the Machine that
    * declared them and resolved at invoke time off the invoking Machine (ADR-0011, ADR-0049), so
@@ -1519,6 +2302,15 @@ export class RunHost {
   register(def: WorkflowDef): void {
     const wrapper = def.wrapper ?? wrapperOf(def.machine);
     this.workflowDefs.set(def.name, wrapper ? { ...def, wrapper } : def);
+    this.#usageModels = undefined;
+  }
+
+  /** The `workflow` labels of the Workflows registered now (ADR-0087): their counts of runs and
+   * Incidents are 0 at a scrape until they count. */
+  workflowLabels(): Set<string> {
+    const out = new Set<string>();
+    for (const [name, def] of this.workflowDefs) out.add(this.labelOf(name, def));
+    return out;
   }
 
   /**
@@ -1534,6 +2326,7 @@ export class RunHost {
   unregisterChart(wrapper: string, name: string): void {
     const key = `${wrapper}/${name}`;
     if (this.workflowDefs.get(key)?.chart) this.workflowDefs.delete(key);
+    this.#usageModels = undefined;
   }
 
   /** The registered named Chart `<wrapper>/<name>`, or undefined. */
@@ -1577,6 +2370,7 @@ export class RunHost {
    * the next reload, which the still-open feed then picks up with no reconnect. */
   unregister(name: string): void {
     this.workflowDefs.delete(name);
+    this.#usageModels = undefined;
   }
 
   /** The names of every registered workflow (the `GET /workflows` listing — ADR-0009). */
@@ -1870,6 +2664,12 @@ export class RunHost {
     // fed by its parent, which is why the type is placement-dependent and `workspace()`'s body
     // guard counts those keys as provided rather than claiming to know where the wrapper sits.
     const actor = this.spawn(machine, { input: { ...runInput, instanceId } }, record, def);
+    // Before the start: a Machine that ends as it starts ends after it started (ADR-0087).
+    this.tell(runId, this.runs.get(runId)?.label ?? this.labelOf(workflow, def), {
+      type: "run-started",
+      at: this.now(),
+      labels: {},
+    });
     actor.start();
     return { runId, instanceId };
   }
@@ -1946,6 +2746,10 @@ export class RunHost {
       pending.set(d.runId, [...(pending.get(d.runId) ?? []), d]);
     }
 
+    // The runs that were not live, with an open read, at the start of the first restore: taken
+    // before a run of this restore starts, as a run that ends during the restore has a read of
+    // this process on its list.
+    const ended = this.#openReadsClosed ? [] : await this.endedWithOpenReads();
     const liveRows = await this.store.live();
     for (const stored of liveRows) {
       // A run this process hosts already is not restored a second time. A deferred restore
@@ -1958,6 +2762,10 @@ export class RunHost {
         await this.store.markLost(stored.runId, "empty snapshot");
         this.settledUnhosted(stored.runId, "lost", "empty snapshot");
         lost.push(stored.runId);
+        this.tellRestored(stored.runId, "lost", this.labelOf(undefined), {
+          ...(stored.startedAt !== undefined ? { startedAt: stored.startedAt } : {}),
+          standing: false,
+        });
         continue;
       }
 
@@ -1970,15 +2778,26 @@ export class RunHost {
       try {
         const found = await this.defFor(blob);
         if ("lost" in found) {
-          await this.store.markLost(stored.runId, found.lost);
+          const cut = this.unattached(stored.runId, blob);
+          await this.store.markLost(stored.runId, found.lost, cut);
+          this.tellUnattached(stored.runId, blob, cut);
           this.settledUnhosted(stored.runId, "lost", found.lost, blob);
           lost.push(stored.runId);
+          this.tellRestored(stored.runId, "lost", this.labelOf(blob.workflow), this.restoredEnd(stored, cut ?? blob));
           continue;
         }
         if ("drifted" in found) {
-          await this.store.markDrifted(stored.runId, found.drifted);
+          const cut = this.unattached(stored.runId, blob);
+          await this.store.markDrifted(stored.runId, found.drifted, cut);
+          this.tellUnattached(stored.runId, blob, cut);
           this.settledUnhosted(stored.runId, "drifted", found.drifted, blob);
           drifted.push(stored.runId);
+          this.tellRestored(
+            stored.runId,
+            "drifted",
+            this.labelOf(blob.workflow),
+            this.restoredEnd(stored, cut ?? blob),
+          );
           continue;
         }
         def = found;
@@ -1986,6 +2805,7 @@ export class RunHost {
         // A fault while reading the Assembly, not a verdict on it: left live, as below.
         this.onRestoreError?.(stored.runId, err);
         failed.push(stored.runId);
+        this.tellRestored(stored.runId, "failed");
         this.unhosted.set(stored.runId, blob.agents ?? {});
         continue;
       }
@@ -2000,9 +2820,17 @@ export class RunHost {
         const reason =
           `workflow "${blob.workflow}"${def.assembly !== undefined ? ` in Assembly ${def.assembly}` : ""} changed shape since this run was saved ` +
           `(saved under ${blob.machine ?? "an unstamped Machine"}, now ${expected})`;
-        await this.store.markDrifted(stored.runId, reason);
+        const cut = this.unattached(stored.runId, blob);
+        await this.store.markDrifted(stored.runId, reason, cut);
+        this.tellUnattached(stored.runId, blob, cut);
         this.settledUnhosted(stored.runId, "drifted", reason, blob);
         drifted.push(stored.runId);
+        this.tellRestored(
+          stored.runId,
+          "drifted",
+          this.labelOf(blob.workflow, def),
+          this.restoredEnd(stored, cut ?? blob, def),
+        );
         continue;
       }
 
@@ -2011,9 +2839,17 @@ export class RunHost {
       // body it binds and the lent set the Machine has now; one that no longer admits is drift.
       const charts = chartDrift(def.machine, boundChartRoutesOf(blob.snapshot));
       if (charts !== undefined) {
-        await this.store.markDrifted(stored.runId, charts);
+        const cut = this.unattached(stored.runId, blob);
+        await this.store.markDrifted(stored.runId, charts, cut);
+        this.tellUnattached(stored.runId, blob, cut);
         this.settledUnhosted(stored.runId, "drifted", charts, blob);
         drifted.push(stored.runId);
+        this.tellRestored(
+          stored.runId,
+          "drifted",
+          this.labelOf(blob.workflow, def),
+          this.restoredEnd(stored, cut ?? blob, def),
+        );
         continue;
       }
 
@@ -2032,9 +2868,32 @@ export class RunHost {
 
       try {
         if (!(await this.reconcile(record))) {
-          await this.store.markLost(stored.runId, "reconcile: live world absent");
-          this.settledUnhosted(stored.runId, "lost", "reconcile: live world absent", blob);
+          // The run's Sandbox is gone (ADR-0087): an Incident, in the same write as the mark.
+          const reason = "reconcile: live world absent";
+          const gone: Incident = {
+            kind: "sandbox-lost",
+            at: new Date(this.now()).toISOString(),
+            reason: "gone-at-restore",
+            message: reason,
+          };
+          const r = addIncident(blob.incidents, incidentKey.sandboxLost("gone-at-restore"), gone);
+          // The Usage that no read will count is not known, in the same write.
+          const cut = this.unattached(stored.runId, blob);
+          await this.store.markLost(stored.runId, reason, { ...(cut ?? blob), incidents: r.record });
+          this.tellUnattached(stored.runId, blob, cut);
+          const standing = standingPoolOf(def.machine) !== undefined;
+          if (r.added) {
+            printIncident(gone, { runId: stored.runId, workflow: blob.workflow });
+            this.tell(stored.runId, this.labelOf(blob.workflow, def), this.incidentEvent(stored.runId, gone), standing);
+          }
+          this.settledUnhosted(stored.runId, "lost", reason, blob);
           lost.push(stored.runId);
+          this.tellRestored(
+            stored.runId,
+            "lost",
+            this.labelOf(blob.workflow, def),
+            this.restoredEnd(stored, cut ?? blob, def),
+          );
           continue;
         }
 
@@ -2072,6 +2931,27 @@ export class RunHost {
         // …and when each of its open Gates opened (ADR-0011), before the actor starts and the
         // Gates register again.
         if (restored) restored.gatesOpenedAt = new Map(Object.entries(blob.gatesOpenedAt ?? {}));
+        // …and its Incidents and figures (ADR-0087), with one more: this Orchestrator restarted
+        // under it. Its key is this start's, so a second restore in this process adds nothing.
+        let counted: (() => void) | undefined;
+        if (restored) {
+          restored.incidents = blob.incidents;
+          restored.workspaces = blob.workspaces;
+          const restart: Incident = { kind: "orchestrator-restart", at: new Date(this.now()).toISOString() };
+          const r = addIncident(restored.incidents, incidentKey.orchestratorRestart(this.bootId), restart);
+          restored.incidents = r.record;
+          if (r.added) printIncident(restart, { runId: stored.runId, workflow: blob.workflow });
+          // …and its Usage (ADR-0087). No reader holds a read that was open at the last save, so
+          // each counts as not known: the next save records it.
+          restored.usage = this.restoredUsage(stored.runId, blob.usage);
+          // Counted once the run is hosted (below): a re-attach that throws leaves the row as it
+          // was, and holds neither fact.
+          const { label, usage } = restored;
+          counted = () => {
+            if (r.added) this.tell(stored.runId, label, this.incidentEvent(stored.runId, restart));
+            this.tellUnknown(stored.runId, label, blob.usage, usage);
+          };
+        }
         // …and the deletes of stopped Workspaces' Sandboxes that a crash cut short (ADR-0012),
         // BEFORE the start: a restored Workspace in `placing` that places a name being deleted asks
         // `sandboxDeleting` as it starts, and must find the delete there.
@@ -2082,14 +2962,17 @@ export class RunHost {
         // `start()`, then the pending timers again (ADR-0007, see `startAndRearm`). The next save
         // records them again.
         startAndRearm(actor, blob.timers ?? [], this.now());
+        counted?.();
         // A run an earlier restore left live to retry is hosted now.
         this.unhosted.delete(stored.runId);
         reattached.push(stored.runId);
+        this.tellRestored(stored.runId, "reattached");
       } catch (err) {
         // Left `live` on purpose — see the note above. The row is unchanged, so the next boot tries
         // again; what must not happen is this taking the remaining runs down with it.
         this.onRestoreError?.(stored.runId, err);
         failed.push(stored.runId);
+        this.tellRestored(stored.runId, "failed");
         this.unhosted.set(stored.runId, blob.agents ?? {});
       }
     }
@@ -2112,8 +2995,64 @@ export class RunHost {
         this.deleteStopped(runId, d.name, run ? { binding: run.binding, sent: d.sent } : { sent: true });
     }
 
+    // The reads of a Settlement that were open when the last process stopped, in a run that is
+    // not live now (ADR-0087): no reader holds them, so each counts as not known. Once a process,
+    // at its first restore: a later one (a publish) must not cut the reads of this process.
+    if (!this.#openReadsClosed) {
+      this.#openReadsClosed = true;
+      await this.closeEndedReads(ended);
+    }
+
     this.#restorePending = false;
     return { reattached, lost, drifted, failed };
+  }
+
+  /** The runs that are not live and whose Usage is not complete (`store.incompleteUsage`): the
+   * rows that can hold an open read. A failure is said, and gives none. */
+  private async endedWithOpenReads(): Promise<string[]> {
+    try {
+      return await this.store.incompleteUsage();
+    } catch (err) {
+      console.error(orchestratorLine("usage-record-failed", ["error", errorOf(err)]));
+      return [];
+    }
+  }
+
+  /** Each of `runIds` that is not hosted here and whose saved Usage has an open read: each read
+   * that no Agent actor of this process holds counts as not known (`restoredUsage`), and the row's
+   * summary is written again. A failure is said with its run, is not the restore's, and does not
+   * stop the runs after it. */
+  private async closeEndedReads(runIds: readonly string[]): Promise<void> {
+    for (const runId of runIds) {
+      if (this.runs.has(runId)) continue;
+      try {
+        let cut: { blob: RunBlob; usage: UsageRecord | undefined } | undefined;
+        const wrote = await this.store.amend(runId, (snapshot) => {
+          cut = undefined;
+          const blob = snapshot as RunBlob | null;
+          if (!blob || typeof blob !== "object" || !blob.usage?.open?.length) return undefined;
+          const usage = this.restoredUsage(runId, blob.usage);
+          if (isOpenSame(blob.usage, usage)) return undefined;
+          cut = { blob, usage };
+          return { ...blob, ...(usage ? { usage } : {}) };
+        });
+        // Counted once the write holds (ADR-0087).
+        const done = cut as { blob: RunBlob; usage: UsageRecord | undefined } | undefined;
+        if (wrote && done) {
+          const { workflow } = done.blob;
+          this.tellUnknown(
+            runId,
+            this.labelOf(workflow),
+            done.blob.usage,
+            done.usage,
+            this.standingOf(runId, workflow),
+          );
+        }
+      } catch (err) {
+        console.error(orchestratorLine("usage-record-failed", ["run", runId], ["error", errorOf(err)]));
+        this.tellSaveFailed("record", runId);
+      }
+    }
   }
 
   /**
@@ -2153,8 +3092,12 @@ export class RunHost {
         if (this.liveSetFailing) return;
         this.liveSetFailing = true;
         console.error(
-          `live-set statement to ${this.instanceHarness} failed (the Instance Harness keeps what it holds): ` +
-            (err instanceof Error ? err.message : String(err)),
+          orchestratorLine(
+            "live-set-failed",
+            ["url", this.instanceHarness],
+            ["error", errorOf(err)],
+            ["msg", "the Instance Harness keeps what it holds"],
+          ),
         );
       },
     );
@@ -3203,8 +4146,12 @@ export class RunHost {
     // drift keeps them) are marked here, and `jr2 workspace rm` can remove them (ADR-0021).
     this.sandbox?.releaseRun?.(runId).catch((err: unknown) => {
       console.error(
-        `run ${runId}: its Sandboxes were not marked as held by no run: ` +
-          (err instanceof Error ? err.message : String(err)),
+        orchestratorLine(
+          "release-failed",
+          ["run", runId],
+          ["error", errorOf(err)],
+          ["msg", "the run's Sandboxes were not marked as held by no run"],
+        ),
       );
     });
     if (!this.settleListeners.has(runId)) return;
@@ -3346,6 +4293,9 @@ export class RunHost {
         : {}),
       ...dispatchedField(blob.effects ?? {}),
       ...worktreesField(blob.effects ?? {}),
+      // A blob written before the fields has none, and shows none.
+      ...runView(blob.incidents, blob.workspaces),
+      ...usageField(blob.usage),
     };
   }
 
@@ -3408,6 +4358,8 @@ export class RunHost {
       ...(row.assembly !== undefined ? { assembly: row.assembly } : {}),
       openGates: 0,
       ...(row.dispatchedBy !== undefined ? { dispatchedBy: row.dispatchedBy as DispatchedBy } : {}),
+      ...(row.cost !== undefined ? { cost: row.cost } : {}),
+      ...(row.costComplete === false ? { costComplete: false as const } : {}),
     });
     // A `live` row that the registry does not hold: a restore deferred or failed (ADR-0069,
     // ADR-0030). Each hosted run takes at most one of the rows asked for, so asking for that many
@@ -3449,6 +4401,7 @@ export class RunHost {
       openGates: this.gates(status.runId).length,
       ...(placing.length ? { placing } : {}),
       ...(status.dispatchedBy ? { dispatchedBy: status.dispatchedBy } : {}),
+      ...usageCost(this.runs.get(status.runId)?.usage),
     };
   }
 
@@ -3596,7 +4549,7 @@ export class RunHost {
     // An actor stop skips the wrapper's `teardown` state, so the host runs the same idempotent
     // delete here, after the stop, so no lease renews what was deleted. `keep` leaves them to their
     // shutdown time, for inspection.
-    await this.destroySandboxes(runId, sandboxes, "the cancel");
+    await this.destroySandboxes(runId, sandboxes, "cancel", run.binding);
   }
 
   /**
@@ -3635,21 +4588,430 @@ export class RunHost {
    * for a failed run, the Workspace a Failure went through deleted its own already, so this is a
    * backstop for the others. A delete that fails is agent-sandbox's at the shutdown time, as in `teardown` (ADR-0012
    * backstop): the run has already ended. `why` names that end in the log line of a delete that
-   * fails.
+   * fails. Before the read before the delete, each Sandbox waits for the reads of its swept
+   * Submissions' Settlements that `binding` holds, as the Workspace's `teardown` does (ADR-0087).
    */
-  private async destroySandboxes(runId: string, sandboxes: readonly string[], why: string): Promise<void> {
+  private async destroySandboxes(
+    runId: string,
+    sandboxes: readonly string[],
+    why: "cancel" | "stop" | "failed-run",
+    binding?: RunBinding,
+  ): Promise<void> {
     const port = this.sandbox;
     if (!port) return;
     await Promise.all(
-      sandboxes.map((name) =>
-        port.destroy(name).catch((err: unknown) => {
+      sandboxes.map(async (name) => {
+        // The Usage of the last Turns in the Sandbox, before its Custodian goes (ADR-0087).
+        if (binding) await sweptReadsDone(binding, name);
+        // The figures and the kills that the pod holds, before it goes (ADR-0087).
+        await this.readFinal(runId, name);
+        await port.destroy(name).catch((err: unknown) => {
           console.error(
-            `run ${runId}: Sandbox ${name} was not deleted at ${why} (agent-sandbox deletes it at its shutdown time): ` +
-              (err instanceof Error ? err.message : String(err)),
+            orchestratorLine(
+              "delete-failed",
+              ["run", runId],
+              ["workspace", name],
+              ["after", why],
+              ["error", errorOf(err)],
+              ["msg", "agent-sandbox deletes the Sandbox at its shutdown time"],
+            ),
           );
-        }),
-      ),
+        });
+      }),
     );
+  }
+
+  /**
+   * The read before the delete of the Sandbox `name` of the run `runId` (ADR-0087): the last report
+   * of its Harness, folded in as `final`, the kills that its pod keeps (the kills after the run's
+   * last Settlement among them), and the last end of its container that the watch holds, each as an
+   * Incident. Bounded at {@link FINAL_READ_MS}; a read that fails or takes longer gives what came.
+   * Into the live run, or into the saved record of a run that ended (`store.amend`). It never
+   * rejects. A faulted run keeps its Sandboxes (ADR-0012), so it is not read.
+   */
+  async readFinal(runId: string, name: string): Promise<void> {
+    const port = this.sandbox as FinalReadPort | undefined;
+    if (!port) return;
+    try {
+      // The watch's last end of the Sandbox's container, while the read runs.
+      let seen: (HarnessRestarts & { sandboxUid?: string }) | undefined;
+      const unwatch =
+        typeof port.harnessRestarts === "function"
+          ? port.harnessRestarts(name, (s) => {
+              seen = s;
+            })
+          : undefined;
+      let answer: FinalRead | undefined;
+      try {
+        answer = port.finalRead
+          ? await boundedFinalRead(port, name)
+          : await new Promise<undefined>((r) => setImmediate(() => r(undefined)));
+      } finally {
+        unwatch?.();
+      }
+      const uid = answer?.sandboxUid ?? seen?.sandboxUid ?? name;
+      const where = { workspace: name, sandboxUid: uid };
+      const found: Array<{ key: string; incident: Incident }> = [];
+      for (const kill of answer?.kills ?? []) found.push(killIncident(uid, kill, name));
+      const end = seen?.sandboxLastTerminated && containerEndIncident(uid, seen.sandboxLastTerminated, name);
+      if (end) found.push(end);
+      const report = answer?.report;
+      if (!report && found.length === 0) return;
+      await this.writeRecord(runId, (parts) => {
+        let incidents = parts.incidents;
+        const added: Incident[] = [];
+        let filled = false;
+        for (const { key, incident } of found) {
+          const r = addIncident(incidents, key, incident);
+          incidents = r.record;
+          if (r.added) added.push(incident);
+          filled ||= r.filled;
+        }
+        const workspaces = report ? foldReport(parts.workspaces, where, report, { final: true }) : parts.workspaces;
+        // The refusals that this read adds, and the Sandbox's peak memory as a part of its limit.
+        const count: RunTapEvent[] = report ? refusalEvents(refusalsAdded(parts.workspaces, where, report)) : [];
+        // Once for each Sandbox: a final read again (a delete that a restore redoes) observes nothing.
+        const wasFinal = parts.workspaces?.find((e) => sameSandbox(e, where))?.final === true;
+        const ratio = report && !wasFinal ? peakRatio(workspaces?.find((e) => sameSandbox(e, where))) : undefined;
+        if (ratio !== undefined) count.push({ type: "workspace-peak", ratio, labels: {} });
+        return {
+          parts: { ...parts, incidents, workspaces },
+          added,
+          changed: report !== undefined || added.length > 0 || filled,
+          count,
+        };
+      });
+    } catch (err) {
+      console.error(
+        orchestratorLine("final-read-failed", ["run", runId], ["workspace", name], ["error", errorOf(err)]),
+      );
+      this.tellSaveFailed("record", runId);
+    }
+  }
+
+  /** The binding's `incident` (ADR-0087): kept when its key is new, and its line printed once. */
+  private recordIncident(runId: string, key: string, incident: Incident): void {
+    void this.writeRecord(runId, (parts) => {
+      const r = addIncident(parts.incidents, key, incident);
+      return {
+        parts: { ...parts, incidents: r.record },
+        added: r.added ? [incident] : [],
+        changed: r.added || r.filled,
+      };
+    }).catch((err: unknown) => {
+      console.error(
+        orchestratorLine(
+          "incident-record-failed",
+          ["run", runId],
+          ["incident", incident.kind],
+          ["error", errorOf(err)],
+        ),
+      );
+      this.tellSaveFailed("record", runId);
+    });
+  }
+
+  /** The binding's `settled` (ADR-0087): a Settlement's report, folded into its Sandbox's figures. */
+  private recordReport(
+    runId: string,
+    where: { workspace: string; sandboxUid?: string },
+    report: WorkspaceReport,
+  ): void {
+    void this.writeRecord(runId, (parts) => ({
+      parts: { ...parts, workspaces: foldReport(parts.workspaces, where, report) },
+      added: [],
+      changed: true,
+      count: refusalEvents(refusalsAdded(parts.workspaces, where, report)),
+    })).catch((err: unknown) => {
+      console.error(
+        orchestratorLine(
+          "report-record-failed",
+          ["run", runId],
+          ["workspace", where.workspace],
+          ["error", errorOf(err)],
+        ),
+      );
+      this.tellSaveFailed("record", runId);
+    });
+  }
+
+  /**
+   * The binding's `used` (ADR-0087): the Usage of one Submission, counted once. A Submission whose
+   * ledger entry has its mark adds nothing. Else a known `usage` adds to the rows, and an absent one
+   * (or `"unknown"`) adds 1 to `unknown`. The mark goes on the entry under `key` only when that entry
+   * is this Submission's: a later admission that replaced it is a Submission of its own. The read
+   * leaves the open list in the same save.
+   */
+  private recordUsage(
+    runId: string,
+    key: string,
+    admission: AgentAdmission,
+    settlement: Settlement | "unknown",
+    labels?: TurnLabels,
+  ): boolean {
+    const { submissionId } = admission;
+    const id = `${runId} ${key} ${submissionId}`;
+    this.#reading.delete(id);
+    // Counted as not known already, as its open on a saved record found the list at its bound.
+    if (this.#countedAtOpen.delete(id)) return false;
+    void this.writeRecord(runId, (parts) => {
+      const ledgered = parts.agents?.[key];
+      const same = ledgered !== undefined && ledgered.submissionId === submissionId;
+      const closed = closeRead(parts.usage, { key, submissionId });
+      if (same && ledgered.usageCounted === submissionId) {
+        // Counted already: only the read, if one is open, leaves the list.
+        return { parts: { ...parts, usage: closed }, added: [], changed: isOpen(parts.usage, key, submissionId) };
+      }
+      const agent = admission.agent ?? (same ? ledgered.agent : undefined) ?? "";
+      const model = admission.model ?? (same ? ledgered.model : undefined);
+      if (settlement === "unknown") {
+        return {
+          parts: {
+            ...parts,
+            usage: countUnknown(closed),
+            ...(same ? { entry: { key, admission: { ...ledgered, usageCounted: submissionId } } } : {}),
+          },
+          added: [],
+          changed: true,
+        };
+      }
+      const { record: usage, counted } = countSubmission(
+        closed,
+        { agent, ...(model !== undefined ? { model } : {}) },
+        settlement.usage,
+      );
+      // The metrics count the Settlement and each part of its Usage under the labels of the
+      // Agent's Turn (ADR-0087), once the write holds them. With no labels the Agent is `unknown`.
+      const turn = { agent: labels?.agent ?? "" };
+      const count: RunTapEvent[] = [
+        {
+          type: "settlement",
+          labels: { ...turn, outcome: settlement.outcome, error: errorWord(settlement.error) },
+        },
+        ...counted.map(
+          ({ model: part, ...u }): RunTapEvent => ({
+            type: "usage",
+            ...u,
+            labels: { ...turn, model: this.modelLabel(part) },
+          }),
+        ),
+      ];
+      return {
+        parts: {
+          ...parts,
+          usage,
+          ...(same ? { entry: { key, admission: { ...ledgered, usageCounted: submissionId } } } : {}),
+        },
+        added: [],
+        changed: true,
+        count,
+      };
+    }).catch((err: unknown) => {
+      console.error(orchestratorLine("usage-record-failed", ["run", runId], ["error", errorOf(err)]));
+      this.tellSaveFailed("record", runId);
+    });
+    return true;
+  }
+
+  /**
+   * The binding's `openUsageRead` (ADR-0087): the read goes on the open list of a live run, saved
+   * at once unless its Machine ended, or, for a run that ended before the Agent stopped, on the
+   * list of its saved blob (`store.amend`). `unknown` when it counts as not known at once: the list
+   * of a live run is at its bound (the ledger entry then gets its mark). `held`, with no count, when
+   * a read of this process holds the same Submission open already: that read counts it.
+   */
+  private openUsageRead(runId: string, key: string, submissionId: string): UsageReadOpen {
+    const id = `${runId} ${key} ${submissionId}`;
+    if (this.#reading.has(id)) return "held";
+    const run = this.runs.get(runId);
+    if (run) {
+      const before = run.usage;
+      const r = openRead(run.usage, { key, submissionId });
+      run.usage = r.record;
+      this.tellUnknown(runId, run.label, before, r.record);
+      if (r.opened) this.#reading.add(id);
+      else markCounted(run.agents, key, submissionId);
+      // A run whose Machine ended saves at its end, after the stop of each of its Agents: a save
+      // here would be that end, and the read of the next Agent's stop would find no run.
+      if (machineActive(run)) void this.persist(run);
+      return r.opened ? "opened" : "unknown";
+    }
+    // A run that ended before this Agent stopped (its terminal save came first: a Failure, a
+    // defect, an end with two Agents in their Turns): the read opens on its saved record, and its
+    // count arrives there (`store.amend`). Past the bound, it counts as not known in that write,
+    // and the read's own count is then dropped (`used` is false).
+    this.#reading.add(id);
+    void this.writeRecord(runId, (parts) => {
+      const r = openRead(parts.usage, { key, submissionId });
+      const entry = r.opened ? undefined : countedEntry(parts.agents, key, submissionId);
+      return {
+        parts: { ...parts, usage: r.record, ...(entry ? { entry } : {}) },
+        added: [],
+        changed: true,
+        // The read's own count is dropped only once the write holds its count as not known.
+        ...(r.opened ? {} : { held: () => this.#countedAtOpen.add(id) }),
+      };
+    }).catch((err: unknown) => {
+      console.error(orchestratorLine("usage-record-failed", ["run", runId], ["error", errorOf(err)]));
+      this.tellSaveFailed("record", runId);
+    });
+    return "opened";
+  }
+
+  /** A run's saved Usage as a restore takes it (ADR-0087): each read on its open list counts as
+   * not known, as no reader holds it, except a read that an Agent actor of this process still
+   * holds (a restore after a publish), which stays open and counts when it ends. */
+  private restoredUsage(runId: string, record: UsageRecord | undefined): UsageRecord | undefined {
+    const now = readUsage(record);
+    const held = (now?.open ?? []).filter((o) => this.#reading.has(`${runId} ${o.key} ${o.submissionId}`));
+    if (now === undefined || held.length === 0) return restoreOpen(now);
+    const cut = restoreOpen({ ...now, open: now.open!.filter((o) => !held.includes(o)) })!;
+    return { ...cut, open: held };
+  }
+
+  /**
+   * The blob of a run that a restore ends with no re-attach (lost, drifted), or undefined when its
+   * Usage does not change (ADR-0087). No reader holds a read that was open at the last save
+   * (`restoredUsage`), and no read comes of a Turn that was in flight at the stop: the last
+   * admission of each ledger entry that is not counted and not on the open list. Each counts as
+   * not known, and each such entry gets its mark, so no later read counts it again.
+   */
+  private unattached(runId: string, blob: RunBlob): RunBlob | undefined {
+    const open = readUsage(blob.usage)?.open ?? [];
+    let usage = this.restoredUsage(runId, blob.usage);
+    let changed = !isOpenSame(blob.usage, usage);
+    const agents = { ...(blob.agents ?? {}) };
+    for (const [key, entry] of Object.entries(agents)) {
+      if (entry.usageCounted === entry.submissionId) continue;
+      if (open.some((o) => o.key === key && o.submissionId === entry.submissionId)) continue;
+      usage = countUnknown(usage);
+      agents[key] = { ...entry, usageCounted: entry.submissionId };
+      changed = true;
+    }
+    return changed ? { ...blob, ...(usage ? { usage } : {}), agents } : undefined;
+  }
+
+  /** Tell the tap of the Submissions that a restore counted as not known in a run that it marked
+   * lost or drifted (`unattached`, `cut`), once the mark holds (ADR-0087). */
+  private tellUnattached(runId: string, blob: RunBlob, cut: RunBlob | undefined): void {
+    if (cut) {
+      this.tellUnknown(
+        runId,
+        this.labelOf(blob.workflow),
+        blob.usage,
+        cut.usage,
+        this.standingOf(runId, blob.workflow),
+      );
+    }
+  }
+
+  /** The binding's `closeUsageRead` (ADR-0087): the read leaves the open list, with no count. False
+   * when the record counted the Submission as not known at the open of the read. */
+  private closeUsageRead(runId: string, key: string, submissionId: string): boolean {
+    const id = `${runId} ${key} ${submissionId}`;
+    this.#reading.delete(id);
+    if (this.#countedAtOpen.delete(id)) return false;
+    void this.writeRecord(runId, (parts) => {
+      const usage = closeRead(parts.usage, { key, submissionId });
+      return { parts: { ...parts, usage }, added: [], changed: isOpen(parts.usage, key, submissionId) };
+    }).catch((err: unknown) => {
+      console.error(orchestratorLine("usage-record-failed", ["run", runId], ["error", errorOf(err)]));
+      this.tellSaveFailed("record", runId);
+    });
+    return true;
+  }
+
+  /**
+   * Change a run's Incidents, figures, Usage and one entry of its admission ledger (ADR-0087): in
+   * its live run, saved at once, or, for a run that this process does not host, in its saved blob
+   * (`store.amend`). So each change is one save. The line of each Incident that `change` added
+   * prints after the record holds it, and the tap is told what it counted then (`tellRecord`): on
+   * a live run after the change, on a saved blob after the amend holds. A run with no saved blob
+   * gets nothing.
+   */
+  private async writeRecord(runId: string, change: (parts: RecordParts) => RecordChange): Promise<void> {
+    const run = this.runs.get(runId);
+    if (run) {
+      const before: RecordParts = {
+        incidents: run.incidents,
+        workspaces: run.workspaces,
+        usage: run.usage,
+        agents: run.agents,
+      };
+      const out = change(before);
+      if (!out.changed) return;
+      // A part that the change leaves out stays as it is, as in the saved blob below: no change
+      // removes a part.
+      if (out.parts.incidents) run.incidents = out.parts.incidents;
+      if (out.parts.workspaces) run.workspaces = out.parts.workspaces;
+      if (out.parts.usage) run.usage = out.parts.usage;
+      // The ledger is the binding's own object: the entry is written into it.
+      if (out.parts.entry) run.agents[out.parts.entry.key] = out.parts.entry.admission;
+      // A run that the host ends or parks writes nothing here, nor does one whose Machine ended:
+      // its own save carries this, after the stop of each of its Agents.
+      if (machineActive(run)) void this.persist(run);
+      for (const incident of out.added) printIncident(incident, { runId, workflow: run.record.workflow });
+      this.tellRecord(runId, run.label, before, out);
+      out.held?.();
+      return;
+    }
+    let done: { before: RecordParts; out: RecordChange; workflow: string } | undefined;
+    const wrote = await this.store.amend(runId, (snapshot) => {
+      done = undefined;
+      const blob = snapshot as RunBlob | null;
+      if (!blob || typeof blob !== "object") return undefined;
+      const before: RecordParts = {
+        incidents: blob.incidents,
+        workspaces: blob.workspaces,
+        usage: blob.usage,
+        agents: blob.agents ?? {},
+      };
+      const out = change(before);
+      if (!out.changed) return undefined;
+      done = { before, out, workflow: blob.workflow };
+      const entry = out.parts.entry;
+      return {
+        ...blob,
+        ...(out.parts.incidents ? { incidents: out.parts.incidents } : {}),
+        ...(out.parts.workspaces ? { workspaces: out.parts.workspaces } : {}),
+        ...(out.parts.usage ? { usage: out.parts.usage } : {}),
+        ...(entry ? { agents: { ...blob.agents, [entry.key]: entry.admission } } : {}),
+      };
+    });
+    // Counted only when the write holds (ADR-0087): an amend that rolls back counts nothing.
+    if (!wrote || !done) return;
+    const { before, out, workflow } = done;
+    for (const incident of out.added) printIncident(incident, { runId, workflow });
+    const label = this.labelOf(workflow);
+    const standing = this.standingOf(runId, workflow);
+    this.tellRecord(runId, label, before, out, standing);
+    // The Usage of a run that ended changed (a read of a stopped Agent opened, counted or closed):
+    // its root span waits for it (ADR-0087).
+    const usage = out.parts.usage;
+    if (usage !== undefined && JSON.stringify(usage) !== JSON.stringify(before.usage)) {
+      this.tell(
+        runId,
+        label,
+        { type: "run-usage", at: this.now(), usage: recordUsageOf(usage), openReads: openReadsOf(usage), labels: {} },
+        standing,
+      );
+    }
+    out.held?.();
+  }
+
+  /** Tell the tap what a change of the run's record that the write holds counted (ADR-0087): the
+   * change's own facts, each Incident that it added, and the Submissions that it counted as not
+   * known. */
+  private tellRecord(
+    runId: string,
+    workflow: string,
+    before: RecordParts,
+    out: RecordChange,
+    standing = this.standingOf(runId),
+  ): void {
+    for (const event of out.count ?? []) this.tell(runId, workflow, event, standing);
+    for (const incident of out.added) this.tell(runId, workflow, this.incidentEvent(runId, incident), standing);
+    if (out.parts.usage) this.tellUnknown(runId, workflow, before.usage, out.parts.usage, standing);
   }
 
   /**
@@ -3706,12 +5068,17 @@ export class RunHost {
         await new Promise<void>((r) => queueMicrotask(r));
         if (opts.sent !== true && opts.binding?.heldSandboxes?.().has(name)) return;
         this.recordDelete(runId, name, true);
-        await this.destroySandboxes(runId, [name], "the stop of its Workspace");
+        await this.destroySandboxes(runId, [name], "stop", opts.binding);
       })
       .catch((err: unknown) => {
         console.error(
-          `run ${runId}: Sandbox ${name} was not deleted at the stop of its Workspace: ` +
-            (err instanceof Error ? err.message : String(err)),
+          orchestratorLine(
+            "delete-failed",
+            ["run", runId],
+            ["workspace", name],
+            ["after", "stop"],
+            ["error", errorOf(err)],
+          ),
         );
       })
       .finally(() => {
@@ -3720,7 +5087,15 @@ export class RunHost {
         try {
           this.store.dropSandboxDelete(runId, name);
         } catch (err) {
-          console.error(`run ${runId}: the record of the delete of ${name} was not removed: ${String(err)}`);
+          console.error(
+            orchestratorLine(
+              "delete-record-failed",
+              ["run", runId],
+              ["workspace", name],
+              ["step", "remove"],
+              ["error", String(err)],
+            ),
+          );
         }
       });
     this.deletes.set(key, done);
@@ -3731,7 +5106,15 @@ export class RunHost {
     try {
       this.store.recordSandboxDelete(runId, name, sent);
     } catch (err) {
-      console.error(`run ${runId}: the delete of ${name} was not recorded: ${String(err)}`);
+      console.error(
+        orchestratorLine(
+          "delete-record-failed",
+          ["run", runId],
+          ["workspace", name],
+          ["step", "write"],
+          ["error", String(err)],
+        ),
+      );
     }
   }
 
@@ -3816,9 +5199,7 @@ export class RunHost {
         await this.keepOne(workflow, def, why);
       } catch (err) {
         // One standing Workflow that cannot start is one Workflow, not the boot (ADR-0030).
-        console.error(
-          `standing workflow "${workflow}": no run was started: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        console.error(orchestratorLine("standing-start-failed", ["workflow", workflow], ["error", errorOf(err)]));
       }
     }
   }
@@ -3926,10 +5307,22 @@ export class RunHost {
     const streak = atBound || !tookOf(run).started ? head.streak + 1 : 0;
     if (streak > STANDING_ERRORS_PAUSE) {
       this.writeHead({ ...head, streak, paused: atBound ? "bound" : "errors" });
-      const last = atBound ? `took its bound of ${this.standingOpts.dispatches} items` : `ended ${status}`;
       console.error(
-        `standing workflow "${workflow}": paused — in ${streak} runs in a row, no item that the run took started a ` +
-          `run, after ${STANDING_ERRORS_PAUSE} hand-overs; the last one ${last}; \`jr2 run ${workflow}\` resumes it (ADR-0017)`,
+        orchestratorLine(
+          "standing-pause",
+          ["run", run.record.runId],
+          ["workflow", workflow],
+          ["reason", atBound ? "bound" : "errors"],
+          ["streak", streak],
+          ["hand_overs", STANDING_ERRORS_PAUSE],
+          atBound ? ["dispatches", this.standingOpts.dispatches] : ["status", status],
+          [
+            "msg",
+            `in ${streak} runs in a row, no item that the run took started a run; the last one ` +
+              (atBound ? `took its bound of ${this.standingOpts.dispatches} items` : `ended ${status}`) +
+              `; \`jr2 run ${workflow}\` resumes it (ADR-0017)`,
+          ],
+        ),
       );
       return;
     }
@@ -3942,8 +5335,13 @@ export class RunHost {
         this.startStanding(workflow, "hand-over", { context, streak });
       } catch (err) {
         console.error(
-          `standing workflow "${workflow}": the hand-over after ${atBound ? "the bound with no run started" : status} failed: ` +
-            (err instanceof Error ? err.message : String(err)),
+          orchestratorLine(
+            "hand-over-failed",
+            ["run", run.record.runId],
+            ["workflow", workflow],
+            ["after", atBound ? "bound" : status],
+            ["error", errorOf(err)],
+          ),
         );
       }
     });
@@ -4119,8 +5517,13 @@ export class RunHost {
       if (reported) return;
       reported = true;
       console.error(
-        `run ${runId}: echo to ${endpoint} failed (log only — the run is unaffected): ` +
-          (err instanceof Error ? err.message : String(err)),
+        orchestratorLine(
+          "echo-failed",
+          ["run", runId],
+          ["url", endpoint],
+          ["error", errorOf(err)],
+          ["msg", "log only: the run is unaffected"],
+        ),
       );
     });
     const preamble = run.latestStatus ? [...run.feedSoFar, run.latestStatus] : run.feedSoFar;
@@ -4159,6 +5562,8 @@ export class RunHost {
         : {}),
       ...dispatchedField(run.effects),
       ...worktreesField(run.effects),
+      ...runView(run.incidents, run.workspaces),
+      ...usageField(run.usage),
     };
   }
 
@@ -4193,6 +5598,11 @@ export class RunHost {
     // What took the Machine out of each Agent's state: that Agent's own pick, or something else
     // (ADR-0024). Read off the inspection stream below.
     const causes = new PickCauses();
+    // The run's `workflow` label (ADR-0087): once, so each fact of the run counts under one label.
+    const label = this.labelOf(record.workflow, def);
+    // A standing run sends no span (ADR-0087): each fact of the run says so, from its Machine, so it
+    // holds after a restore.
+    const standing = standingPoolOf(def.machine) !== undefined;
     let live: LiveRun | undefined;
     let scheduled = false;
     const schedule = () => {
@@ -4323,6 +5733,18 @@ export class RunHost {
         const run = this.runs.get(record.runId);
         if (run && run.notices === notices) this.persist(run);
       },
+      // The run's record of what went wrong, and of its Sandboxes' figures (ADR-0087).
+      incident: (key, incident) => this.recordIncident(record.runId, key, incident),
+      boot: this.bootId,
+      settled: (where, report) => this.recordReport(record.runId, where, report),
+      final: (name) => this.readFinal(record.runId, name),
+      // The run's Usage (ADR-0087): each Submission counted once, and the reads still open.
+      used: (key, admission, settlement, labels) => this.recordUsage(record.runId, key, admission, settlement, labels),
+      openUsageRead: (key, submissionId) => this.openUsageRead(record.runId, key, submissionId),
+      closeUsageRead: (key, submissionId) => this.closeUsageRead(record.runId, key, submissionId),
+      // The Instance's tap (ADR-0087): each fact of the run, with its id and its `workflow` label.
+      tap: (event) => this.tell(record.runId, label, event, standing),
+      openTurns: new TurnsSeen(),
       // Absorbed-retry attempts go straight to the run's observers (SSE/CLI watch) — they are
       // feed events, not machine events (ADR-0016: the workflow sees only the terminal fault).
       telemetry: (event) => {
@@ -4338,7 +5760,16 @@ export class RunHost {
         const run = this.runs.get(record.runId);
         if (run && run.binding === binding) this.feed(run, event);
         else if (!run && event.kind === "effect") {
-          console.error(`run ${record.runId}: effect ${event.slot} (${event.effect}) ${event.stage}: ${event.text}`);
+          console.error(
+            orchestratorLine(
+              "effect",
+              ["run", record.runId],
+              ["slot", event.slot],
+              ["effect", event.effect],
+              ["stage", event.stage],
+              ["msg", event.text],
+            ),
+          );
         }
       },
       // The run-narrative echo attach (ADR-0023), called from `workspace()`'s registrar.
@@ -4385,7 +5816,11 @@ export class RunHost {
       effectRow: (effectId) => effects[effectId],
       effectRows: () => effects,
       recordEffect: (effectId, row, save = "now") => {
+        const prior = effects[effectId];
         effects[effectId] = row;
+        // An Effect's end, once (ADR-0087): from its intent row or from no row, never a second end.
+        const ended = effectEnded(prior, row, this.now(), effectId);
+        if (ended) this.tell(record.runId, label, ended, standing);
         const persist = (): void => {
           const run = this.runs.get(record.runId);
           if (run && run.effects === effects) this.persist(run);
@@ -4621,7 +6056,9 @@ export class RunHost {
         }
       },
     });
-    live = this.track(record, actor, def, agents, epochs, notices, binding, holds, effects, childAgents);
+    live = this.track(record, actor, def, label, agents, epochs, notices, binding, holds, effects, childAgents);
+    // A restored run's state is not a change (ADR-0087).
+    if (options.snapshot !== undefined) live.machineState = machineStateOf(actor.getSnapshot());
     return actor;
   }
 
@@ -4629,6 +6066,7 @@ export class RunHost {
     record: RunRecord,
     actor: AnyActor,
     def: WorkflowDef,
+    label: string,
     agents: Record<string, AgentAdmission>,
     epochs: Record<string, number>,
     notices: NoticeLedger,
@@ -4641,6 +6079,7 @@ export class RunHost {
       record,
       actor,
       def,
+      label,
       agents,
       epochs,
       notices,
@@ -4668,7 +6107,7 @@ export class RunHost {
           const sandboxes = runSandboxes(actor);
           this.persist(run, "failed");
           stopTree(actor);
-          void this.destroySandboxes(record.runId, sandboxes, "the end of the failed run");
+          void this.destroySandboxes(record.runId, sandboxes, "failed-run", run.binding);
           return;
         }
         run.fault = err instanceof Error ? err.message : String(err);
@@ -4694,6 +6133,40 @@ export class RunHost {
     // `restore()` does not go through it, and resumed runs would silently stop appearing.
     this.announce(record.workflow, { kind: "status", status: this.liveStatus(run) });
     return run;
+  }
+
+  /** Tell the tap when the state of the run's Machine in `snapshot` is not the state at its last
+   * save (ADR-0087): its new leaves ({@link stateChange}). Never throws to the save. */
+  private tellStateChange(run: LiveRun, snapshot: unknown): void {
+    try {
+      const now = machineStateOf(snapshot);
+      const before = run.machineState;
+      if (before?.key === now.key) return;
+      run.machineState = now;
+      this.tell(run.record.runId, run.label, {
+        type: "state-changed",
+        at: this.now(),
+        state: stateChange(before?.leaves ?? [], now.leaves),
+        labels: {},
+      });
+    } catch {
+      // A state that does not read changes nothing that the save does.
+    }
+  }
+
+  /** Tell the tap that this process ended the run `run` with `status` (ADR-0087): with its time
+   * from its start, and its cost and tokens when it has counted Usage. */
+  private tellEnded(run: LiveRun, status: EndedStatus): void {
+    const startedAt = Date.parse(run.record.startedAt);
+    const view = hasCounted(run.usage) ? usageView(run.usage) : undefined;
+    this.tell(run.record.runId, run.label, {
+      type: "run-ended",
+      at: this.now(),
+      ...(Number.isFinite(startedAt) ? { startedAt } : {}),
+      ...(view ? { cost: view.cost, tokens: view.input + view.output + view.cacheRead + view.cacheWrite } : {}),
+      ...endedFields(run.record, run.usage),
+      labels: { status },
+    });
   }
 
   private untrack(record: RunRecord): void {
@@ -4725,6 +6198,7 @@ export class RunHost {
     // A run that ended holds no Steering message: each one still held retires, "not delivered"
     // (ADR-0002). Before the blob is built, so this save records it.
     if (status !== "live") run.notices.retire();
+    this.tellStateChange(run, run.actor.getSnapshot());
     // While a Chart is bound, take the bound Machine: the terminal snapshot binds none, because
     // xstate stops the Open body first, so the terminal write keeps this one (ADR-0069). Taken
     // again only when the Charts change, or when the last doc could not draw one of them.
@@ -4767,13 +6241,15 @@ export class RunHost {
       childAgents: liveChildAgents(run.childAgents, run.actor),
       fault: run.fault,
       ...(run.failure !== undefined ? { failure: run.failure } : {}),
+      ...(run.incidents ? { incidents: run.incidents } : {}),
+      ...(run.workspaces ? { workspaces: run.workspaces } : {}),
+      ...(run.usage ? { usage: run.usage } : {}),
     };
     // A save that fails is this run's fault, never the process's: an unhandled rejection would end
     // the Orchestrator and every run on it. The run keeps its last saved snapshot.
     const saved = this.store.save(run.record.runId, blob, status).catch((err: unknown) => {
-      console.error(
-        `run ${run.record.runId}: its snapshot was not saved: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      console.error(orchestratorLine("save-failed", ["run", run.record.runId], ["error", errorOf(err)]));
+      this.tellSaveFailed("run", run.record.runId);
     });
     // The save is on disk (the store writes synchronously, ADR-0065): a settled row whose transition
     // it carries keeps no tail in the next one (ADR-0067).
@@ -4786,9 +6262,7 @@ export class RunHost {
         const doc = run.lastBound?.doc ?? this.liveMachineDoc(run);
         this.store.keepMachine(run.record.runId, keptMachineKey(doc), doc);
       } catch (err) {
-        console.error(
-          `run ${run.record.runId}: its Machine was not kept: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        console.error(orchestratorLine("keep-machine-failed", ["run", run.record.runId], ["error", errorOf(err)]));
       }
     }
 
@@ -4805,6 +6279,11 @@ export class RunHost {
       // The workflow's watchers get the same final status, then `gone` — the run's last word on
       // both feeds, still before untrack, while there is a status to read.
       this.announceGone(run, runStatus);
+      // The run's end, once: only the save that untracks it counts (ADR-0087).
+      if (this.runs.get(run.record.runId) === run) {
+        this.tellEnded(run, status);
+        this.keepEnded(run);
+      }
       this.untrack(run.record);
       run.listeners.clear();
       // After the save and the untrack: a listener that reads the run back reads it settled.
@@ -4843,7 +6322,7 @@ function hear(listener: (status: RunStatus) => void, status: RunStatus): void {
   try {
     listener(status);
   } catch (err) {
-    console.error(`run ${status.runId}: a settle listener threw: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(orchestratorLine("settle-listener-threw", ["run", status.runId], ["error", errorOf(err)]));
   }
 }
 

@@ -38,6 +38,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
 // The bounds of a connection before its hello was good.
@@ -71,8 +73,9 @@ type Listener struct {
 	closed    bool
 }
 
-// NewListener is a listener whose TLS is conf (custodian.GuestTLS). log says why a connection was
-// refused, in words that hold none of its bytes; nil says nothing.
+// NewListener is a listener whose TLS is conf (custodian.GuestTLS). log gets one line in the log
+// form (package logline) for each connection that it refuses or replaces, in words that hold none
+// of the connection's bytes; nil says nothing.
 func NewListener(conf *tls.Config, log func(string)) *Listener {
 	if log == nil {
 		log = func(string) {}
@@ -130,7 +133,7 @@ func (l *Listener) Serve(ln net.Listener) error {
 		}
 		source := sourceOf(raw)
 		if !l.takeSource(source) {
-			l.log("jr2.effector a guest agent's connection was refused: too many of its address in the handshake (ADR-0084)")
+			l.refused("per-address", "too many of its address in the handshake")
 			_ = raw.Close()
 			continue
 		}
@@ -139,7 +142,7 @@ func (l *Listener) Serve(ln net.Listener) error {
 			go l.accept(raw, source)
 		default:
 			l.giveSource(source)
-			l.log("jr2.effector a guest agent's connection was refused: too many in the handshake (ADR-0084)")
+			l.refused("pending", "too many in the handshake")
 			_ = raw.Close()
 		}
 	}
@@ -177,6 +180,13 @@ func (l *Listener) giveSource(source string) {
 	}
 }
 
+// refused logs the refusal of a guest agent's connection: reason is a word of the code, and why says
+// it to a person.
+func (l *Listener) refused(reason, why string) {
+	l.log(logline.Line("effector", "action", "refuse", "listener", "guest-agent", "reason", reason,
+		"msg", "a guest agent's connection was refused: "+why+" (ADR-0084)"))
+}
+
 // Close closes every live connection, and refuses each later one.
 func (l *Listener) Close() {
 	l.mu.Lock()
@@ -202,25 +212,25 @@ func (l *Listener) accept(raw net.Conn, source string) {
 		}
 	}
 	defer release()
-	refuse := func(why string) {
-		l.log("jr2.effector a guest agent's connection was refused: " + why + " (ADR-0084)")
+	refuse := func(reason, why string) {
+		l.refused(reason, why)
 		_ = raw.Close()
 	}
 	_ = raw.SetDeadline(time.Now().Add(HelloTimeout))
 	conn := tls.Server(raw, l.tls)
 	if err := conn.Handshake(); err != nil {
-		refuse("a TLS error")
+		refuse("tls", "a TLS error")
 		return
 	}
 	r := bufio.NewReaderSize(conn, MaxFrame)
 	line, ok := readHello(r)
 	if !ok {
-		refuse("no hello of at most 256 bytes in time")
+		refuse("hello", "no hello of at most 256 bytes in time")
 		return
 	}
 	d, ok := l.good(line)
 	if !ok {
-		refuse("a hello that is not of a pod that this Effector expects")
+		refuse("value", "a hello that is not of a pod that this Effector expects")
 		return
 	}
 	_ = raw.SetDeadline(time.Time{})
@@ -238,7 +248,8 @@ func (l *Listener) accept(raw net.Conn, source string) {
 	l.changed = make(chan struct{})
 	l.mu.Unlock()
 	if old != nil {
-		l.log("jr2.effector a new connection of a guest agent replaces the live one (ADR-0084)")
+		l.log(logline.Line("effector", "action", "replace", "listener", "guest-agent",
+			"msg", "a new connection of a guest agent replaces the live one (ADR-0084)"))
 		old.Close()
 	}
 	go func() {

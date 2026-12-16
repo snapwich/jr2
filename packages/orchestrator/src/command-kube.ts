@@ -13,6 +13,7 @@
 // The objects are the Orchestrator's to delete, and nothing else of the cluster is: the list and
 // the watch select by the Effect's label, which only this Orchestrator writes.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { COMMANDS, type KubeClient, type KubeObject } from "./kube-client.ts";
 import { watchKind, type KindWatch } from "./kube-watch.ts";
 import { LABEL_SANDBOX_RUN } from "./names.ts";
@@ -104,7 +105,7 @@ export function kubeCommands(opts: KubeCommandsOptions): CommandPods {
         await kube.delete(COMMANDS, ns, name);
         done.push(name);
       } catch (err) {
-        log(`jr2: the Command object "${name}" was not deleted: ${(err as Error).message}`);
+        log(orchestratorLine("command-delete-failed", ["command", name], ["error", errorOf(err)]));
       }
     }
     return done;

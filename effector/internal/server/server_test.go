@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/custodian"
+	"github.com/snapwich/jr2/effector/internal/logline"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
@@ -333,6 +334,44 @@ func TestAnUnreadOutcomeIsDroppedAfterRetain(t *testing.T) {
 	s.Sweep(time.Now().Add(11 * time.Minute))
 	if a := call(t, srv.URL, "GET", "/effects/e1", "", key); a.status != http.StatusNotFound {
 		t.Fatalf("kept past Retain: %d %s", a.status, a.body)
+	}
+}
+
+// lockedLog is a log's writer that a test reads while the server writes it.
+type lockedLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedLog) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+// Each decision is one line in the log form, with no date: a start, a settle with its status, a
+// drop of an outcome that no poll read, a drain and its end (ADR-0068, ADR-0087).
+func TestTheLogLinesOfAnEffect(t *testing.T) {
+	runner := &fakeRunner{release: make(chan struct{}),
+		output: wire.Output{Outcome: wire.OutcomeResponse, Response: &wire.Response{Status: 201}}}
+	close(runner.release)
+	out := &lockedLog{}
+	s := New(Options{Runner: runner, Scrubber: scrub.New(nil), Replica: wire.Replica{Name: "effector-a"},
+		Log: logline.Logger(out)})
+	srv := serveBoth(t, s)
+	call(t, srv.URL, "POST", "/effects/e1", startBody, key)
+	waitFor(t, func() bool { return strings.Contains(out.String(), "action=settle") })
+	s.Sweep(time.Now().Add(11 * time.Minute))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.Drain(ctx)
+	want := "jr2.effector action=start effect=e1 effect_kind=http method=GET host=api.example.com\n" +
+		"jr2.effector action=settle effect=e1 outcome=response status=201\n" +
+		"jr2.effector action=drop effect=e1 reason=unread\n" +
+		"jr2.effector action=drain\n"
+	if got := out.String(); got != want {
+		t.Fatalf("log:\n%s\nwant:\n%s", got, want)
 	}
 }
 

@@ -81,8 +81,11 @@ A run that the Orchestrator does not continue gets one of these results:
 | `drifted` | The Orchestrator cannot read the Assembly of the run, or the Machine of the Workflow has a different shape. | The row and the snapshot.                          |
 | `failed`  | The restore of the run stopped with an error.                                                               | The run stays live. The next start tries it again. |
 
-The Orchestrator prints the ids of these runs on the line that it writes when it starts. A run that it continued is
-normal, and it does not print it.
+The Orchestrator prints the ids of these runs on the line that it writes when it starts. That line does not name a run
+that it continued. Each run that it continued gets an `orchestrator-restart`
+[Incident](../reference/glossary.md#incident) on its record, which `jr2 status` shows, and the Orchestrator prints a
+`jr2.incident level=warn kind=orchestrator-restart` line for it on stderr
+([ADR-0087](../reference/decisions/0087-jr2-tells-what-it-does.md)).
 
 ## Machine shape and drift
 

@@ -7,6 +7,7 @@
 // restarts (ADR-0021). The first list after start IS the restore reconcile (ADR-0012). A dropped
 // watch tells nobody anything: unknown is never loss (ADR-0021).
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { WORKSPACES, type KubeClient, type KubeObject } from "./kube-client.ts";
 import { watchKind } from "./kube-watch.ts";
 import { LABEL_SANDBOX_RUN } from "./names.ts";
@@ -72,7 +73,7 @@ export function watchWorkspaces(client: KubeClient, opts: WorkspaceWatchOptions)
       try {
         l(now);
       } catch (err) {
-        log(`jr2: a Workspace listener for "${name}" threw: ${(err as Error).message}`);
+        log(orchestratorLine("workspace-listener-threw", ["workspace", name], ["error", errorOf(err)]));
       }
     }
   };

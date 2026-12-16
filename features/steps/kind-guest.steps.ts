@@ -167,8 +167,11 @@ Then(
     const iid = continuedIid(this.runId!, "body", "coder");
     const { status, body } = await harnessGet(this, await workspaceHarness(this), historyPath("coder", iid));
     assert.equal(status, 200, `the Harness serves the conversation history: HTTP ${status} ${body}`);
+    type Tokens = Record<"input" | "output" | "cacheRead" | "cacheWrite" | "cost", number>;
     const settlements = (
-      JSON.parse(body) as { settlements?: Array<{ outcome: string; usage?: Record<string, number> }> }
+      JSON.parse(body) as {
+        settlements?: Array<{ outcome: string; usage?: Tokens & { byModel?: Record<string, Tokens> } }>;
+      }
     ).settlements;
     assert.equal(settlements?.length, 1, `one Settlement: ${JSON.stringify(settlements)}`);
     const usage = settlements[0]!.usage;
@@ -185,6 +188,31 @@ Then(
       `the Settlement's tokens are the sum of each answer (${JSON.stringify(anthropic.calls.map((c) => ({ seq: c.seq, kind: c.kind, model: c.model, usage: c.usage })))})`,
     );
     assert.ok((usage.cost ?? 0) > 0, `pi's catalog priced the Turn: ${JSON.stringify(usage)}`);
+    // `byModel` (ADR-0087): one entry for each model that answered, keyed by its specifier, as
+    // `<provider>/<model id>` of the models that the Turn admits; the Turn's own model is one key.
+    // The top fields are the sum of the entries.
+    const byModel = usage.byModel ?? {};
+    assert.ok(byModel[`anthropic/${MAIN_MODEL}`], `byModel has the Turn's model: ${JSON.stringify(usage)}`);
+    for (const key of Object.keys(byModel)) {
+      assert.match(
+        key,
+        /^anthropic\/claude-/,
+        `each key is a specifier of an admitted model: ${JSON.stringify(usage)}`,
+      );
+    }
+    const entries = Object.values(byModel);
+    for (const field of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+      assert.equal(
+        entries.reduce((n, e) => n + e[field], 0),
+        usage[field],
+        `the ${field} of byModel sums to the Settlement's: ${JSON.stringify(usage)}`,
+      );
+    }
+    const cost = entries.reduce((n, e) => n + e.cost, 0);
+    assert.ok(
+      Math.abs(cost - usage.cost) < 1e-12,
+      `the cost of byModel sums to the Settlement's: ${JSON.stringify(usage)}`,
+    );
   },
 );
 
@@ -293,7 +321,7 @@ Then(
 Then("the Harness logged that claude ended in the middle of the Turn", async function (this: E2EWorld) {
   const log = await harnessLog(this);
   assert.ok(
-    log.includes("jr2 harness: claude ended in the middle of a Turn of coder"),
+    log.includes("jr2.harness action=claude-ended agent=coder "),
     `the Harness's log names the end of claude:\n${log.slice(-4000)}`,
   );
 });
@@ -360,9 +388,12 @@ Then(
     }
     state.held = held;
     const log = await harnessLog(this);
-    assert.ok(!log.includes("a new one starts"), `the Harness did not start a new session:\n${log.slice(-4000)}`);
     assert.ok(
-      log.includes("was not in the Sandbox: the Harness put its copy back (ADR-0086)"),
+      !log.includes("jr2.harness action=session-gone "),
+      `the Harness did not start a new session:\n${log.slice(-4000)}`,
+    );
+    assert.ok(
+      log.includes("jr2.harness action=session-put-back "),
       `the Harness put its copy of the session back:\n${log.slice(-4000)}`,
     );
   },

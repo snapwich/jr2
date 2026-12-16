@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1230,4 +1231,141 @@ func TestGuestDrainEndsAtItsBound(t *testing.T) {
 		t.Fatal("the drain says no token is live")
 	}
 	g.logHas(t, "action=guest-drain-ended", "live=1")
+}
+
+// withdrawFailed is withdraw of the token "t1", with the `failed` of the answer too (ADR-0087).
+func (g *guestRig) withdrawFailed() (map[string]ModelUsage, GuestFailed) {
+	g.t.Helper()
+	code, body := g.harness("DELETE", RouteGuestTurns+"/t1", "")
+	var out struct {
+		ByModel map[string]ModelUsage `json:"byModel"`
+		Failed  *GuestFailed          `json:"failed"`
+	}
+	if code != 200 {
+		g.t.Fatalf("the DELETE: %d %q", code, body)
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || out.Failed == nil {
+		g.t.Fatalf("the DELETE's body %q: %v", body, err)
+	}
+	return out.ByModel, *out.Failed
+}
+
+// The answer to a withdraw counts the Turn's calls that failed upstream (ADR-0087): 429 and 529
+// are a limit, another status of 500 or more is another failure, on either path. A status below
+// 500 is not a failure, and the body that the client gets is the upstream's.
+func TestGuestFailedCountsTheUpstreamStatus(t *testing.T) {
+	g := newGuestRig(t, true, nil)
+	g.mustRegister("t1")
+	// A Turn with no call fails none, and the answer has `failed` all the same.
+	if _, failed := g.withdrawFailed(); failed != (GuestFailed{}) {
+		t.Fatalf("no call: %+v", failed)
+	}
+	tok := g.mustRegister("t1")
+	g.fake.setHook(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		status, _ := strconv.Atoi(r.Header.Get("x-status"))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"x","message":"upstream says `+strconv.Itoa(status)+`"}}`)
+	})
+	for _, c := range []struct {
+		path   string
+		status int
+	}{
+		{guestMessages, 429}, {guestCount, 529}, {guestMessages, 500}, {guestCount, 503}, {guestMessages, 400},
+		{guestMessages, 404}, {guestMessages, 200},
+	} {
+		hdr := key(tok)
+		hdr["x-status"] = strconv.Itoa(c.status)
+		code, body := g.do("POST", c.path, hdr, msgBody)
+		if code != c.status || !strings.Contains(body, "upstream says "+strconv.Itoa(c.status)) {
+			t.Fatalf("%s %d: %d %q", c.path, c.status, code, body)
+		}
+	}
+	if _, failed := g.withdrawFailed(); failed != (GuestFailed{Limit: 2, Other: 2}) {
+		t.Fatalf("failed %+v", failed)
+	}
+}
+
+// A call that got no answer, and an answer that ended before its end while the token was live, are
+// other failures. A call that `proxy` refused itself, and a call that the withdrawal ended, are
+// not failures.
+func TestGuestFailedCountsCallsWithNoWholeAnswer(t *testing.T) {
+	g := newGuestRig(t, true, nil)
+	tok := g.mustRegister("t1")
+	g.fake.setHook(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		switch r.Header.Get("x-case") {
+		case "reset":
+			// The upstream ends the call with no answer.
+			panic(http.ErrAbortHandler)
+		case "broken":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, sseSample[:200])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+	})
+	for _, c := range []string{"reset", "broken"} {
+		hdr := key(tok)
+		hdr["x-case"] = c
+		res, err := g.call(context.Background(), "POST", guestMessages, hdr,
+			`{"model":"m-main","max_tokens":30,"stream":true,"messages":[]}`)
+		if err == nil {
+			_, _ = io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if c == "reset" && res.StatusCode != 502 {
+				t.Fatalf("reset: %d", res.StatusCode)
+			}
+		}
+	}
+	// `proxy`'s own refusals: a model that is not the Turn's, and a request with no max_tokens.
+	if code, _ := g.do("POST", guestMessages, key(tok), strings.Replace(msgBody, "m-main", "m-other", 1)); code != 403 {
+		t.Fatalf("another model: %d", code)
+	}
+	if code, _ := g.do("POST", guestMessages, key(tok), `{"model":"m-main","messages":[]}`); code != 400 {
+		t.Fatalf("no max_tokens: %d", code)
+	}
+	if _, failed := g.withdrawFailed(); failed != (GuestFailed{Other: 2}) {
+		t.Fatalf("failed %+v", failed)
+	}
+
+	// A call that the withdrawal ends before its answer came is no failure.
+	tok = g.mustRegister("t1")
+	started, ended := make(chan string, 1), make(chan string, 1)
+	g.fake.setHook(blockHook(started, ended, make(chan struct{})))
+	done := make(chan int, 1)
+	go func() {
+		code, _ := g.do("POST", guestMessages, key(tok), msgBody)
+		done <- code
+	}()
+	<-started
+	if by, failed := g.withdrawFailed(); failed != (GuestFailed{}) || by["m-main"].Requests != 1 {
+		t.Fatalf("withdrawn: %+v %+v", failed, by)
+	}
+	if code := <-done; code != 401 {
+		t.Fatalf("withdrawn: %d", code)
+	}
+}
+
+// The dial guard refused the address of the model's target: the call did not reach the provider,
+// an other failure, and one dial guard refusal of `proxy`.
+func TestGuestFailedCountsADialGuardRefusal(t *testing.T) {
+	g := newGuestRig(t, true, func(cfg map[string]any) {
+		cfg["targets"] = append(cfg["targets"].([]map[string]any),
+			map[string]any{"id": "model-guarded", "url": "https://meta.wild.test"})
+	})
+	tok := newToken(t)
+	if code := g.register("t1", tok, "model-guarded", "", "m-main"); code != 201 {
+		t.Fatalf("register: %d", code)
+	}
+	before := g.refusals(t).DialGuard
+	if code, body := g.do("POST", guestMessages, key(tok), msgBody); code != 403 ||
+		body != "jr2 custodian: "+GuestModelName+" has an address that the dial guard refuses\n" {
+		t.Fatalf("%d %q", code, body)
+	}
+	if _, failed := g.withdrawFailed(); failed != (GuestFailed{Other: 1}) {
+		t.Fatalf("failed %+v", failed)
+	}
+	if got := g.refusals(t).DialGuard; got != before+1 {
+		t.Fatalf("dialGuard %d, want %d", got, before+1)
+	}
 }

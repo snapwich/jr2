@@ -24,7 +24,7 @@ COPY effector/internal ./internal
 COPY effector/cmd/jr2-proxy ./cmd/jr2-proxy
 RUN set -eux; \
     CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-proxy ./cmd/jr2-proxy; \
-    GODEBUG=asyncpreemptoff=1 /out/jr2-proxy 2>&1 | grep -q '^jr2-proxy: '
+    GODEBUG=asyncpreemptoff=1 /out/jr2-proxy 2>&1 | grep -q '^jr2\.custodian action=exit step=config '
 
 FROM scratch
 COPY --from=go /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

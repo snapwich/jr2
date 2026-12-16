@@ -46,6 +46,7 @@ import {
   startStubHarness,
   type Admission,
   type RunningStubHarness,
+  type StubScript,
 } from "@jr2/orchestrator/internal";
 import type { Browser, Page } from "playwright";
 import { startFakeProvider, type FakeProvider } from "./fake-provider.ts";
@@ -54,6 +55,7 @@ import { LOOKUP_TOOL, orderLookupTool, startFakeMcp, type FakeMcp } from "./fake
 import { suiteOf, takeProfileLock } from "../lib/model-lock.ts";
 import { guestHarnessOf, guestSkipLine, type GuestHarnessName } from "../lib/model-guest.ts";
 import type { InstalledKit } from "./dist-kit.ts";
+import { startCollector, type Collector } from "../lib/otlp-collector.ts";
 
 /** The `jr2` bin (the `.js` shim that type-erases the kit's `.ts` sources), resolved from this
  * file's location. */
@@ -70,6 +72,10 @@ const ECHO_SERVICE = "echo";
 /** @kind: the name of the scripted Anthropic model's Service (`modelService`, ADR-0086). */
 const ANTHROPIC_SERVICE = "anthropic";
 const MCP_SERVICE = "mcp";
+/** @kind: the name of the trace collector's Service (`modelService`, ADR-0087). The kind config's
+ * `traces.endpoint` is the literal `http://traces`, which a pod of the scenario's namespace resolves
+ * to this Service, on port 80. */
+const TRACES_SERVICE = "traces";
 /** Base for per-scenario temp instances; gitignored. */
 const TMP_BASE = fileURLToPath(new URL("../.tmp/", import.meta.url));
 /**
@@ -138,6 +144,8 @@ export type Announcement = {
    * (ADR-0069). */
   waiting?: string[];
   collected?: string[];
+  /** The URL of the metrics port's `/metrics` (ADR-0087): a port of its own, not the API's. */
+  metrics?: string;
 };
 
 /** What the door answered one `world.publish()` (ADR-0069): the status, the hash the fixture
@@ -165,6 +173,9 @@ export class E2EWorld {
   private serverProc?: ChildProcess;
   /** The last boot's announce line, whole (ADR-0030 reports unresumed runs on it). */
   announced?: Announcement;
+  /** What the host-booted orchestrator wrote on stderr, each boot of this scenario in order: its
+   * run lines, the `jr2.incident` lines among them (ADR-0087). */
+  serverStderr = "";
   /** The door's answer to the last `publish()` (ADR-0069). */
   published?: PublishAnswer;
   /** The hash of each Assembly this scenario's publishes landed, in order, each once: the first is
@@ -260,6 +271,10 @@ export class E2EWorld {
   /** @kind and @model: the fake remote MCP server this scenario's pods reach (ADR-0079), on the
    * host. See `fake-mcp.ts`. */
   mcp?: FakeMcp;
+  /** The OTLP collector that this scenario's Orchestrator sends its spans to (ADR-0087): on the
+   * host for each @kind scenario (`setupKind`), or for a host-booted scenario that a step gives one
+   * (`traces.steps.ts`). */
+  traces?: Collector;
   /** @kind: the values of the two secrets of the fake MCP server, `MCP_A_KEY` and `MCP_B_KEY`, by
    * name. The config binds each to the server's host in `authorization`, and two servers of the
    * `mcp` block, `lookup-a` and `lookup-b`, name one each (ADR-0079, ADR-0059). */
@@ -327,6 +342,12 @@ export class E2EWorld {
   readonly closers: Array<() => Promise<void>> = [];
   /** @kind: the run's feed as the Orchestrator sent it, from `recordFeed` on (SSE frames, raw). */
   feed = "";
+
+  /** @kind: add a variable to the env of each later `jr2` command of this scenario, such as a switch
+   * that the kind instance's config reads (`JR2_E2E_SERVICE_MONITOR`). */
+  setCliEnv(name: string, value: string): void {
+    this.extraEnv[name] = value;
+  }
 
   /** Allocate a fresh, isolated instance folder. Called from the `Before` hook. */
   async setup(): Promise<void> {
@@ -439,6 +460,14 @@ export class E2EWorld {
     };
     this.extraEnv.JR2_E2E_HARNESS_ENV = this.envMarks.E2E_HARNESS_ENV!;
     this.extraEnv.JR2_E2E_SANDBOX_ENV = this.envMarks.E2E_SANDBOX_ENV!;
+    // The trace collector (ADR-0087): the kind config sends spans to `http://traces`, a plain
+    // Service of the scenario's namespace on port 80, whose one endpoint is this collector. Each
+    // scenario has its own, so the Orchestrator of each scenario sends to the test process.
+    const traces = await startCollector({ host: "0.0.0.0" });
+    this.traces = traces;
+    this.closers.push(() => traces.close());
+    this.modelEndpoint.ports[TRACES_SERVICE] = traces.port;
+    this.modelEndpoint.plain = [TRACES_SERVICE];
   }
 
   /** @kind @docker: the kind tier's setup, on the Instance with Docker access (ADR-0085). */
@@ -448,8 +477,8 @@ export class E2EWorld {
   }
 
   /**
-   * @kind: the names of this host's servers in the scenario's namespace (ADR-0084): `model`, `echo`
-   * and `mcp`, each a Service with no selector and an EndpointSlice whose one endpoint is this host,
+   * @kind: the names of this host's servers in the scenario's namespace (ADR-0084): `model`, `echo`,
+   * `mcp` and `traces`, each a Service with no selector and an EndpointSlice whose one endpoint is this host,
    * at that server's port, as the chat Hook's follow-up host is made (`kind-hooks.steps.ts`). Port
    * 443 (port 80 for a Service in `plain`), so a url names no port. Applied before each `jr2 up`,
    * because the converge's check pod calls the model and the MCP server by their names; the
@@ -702,6 +731,13 @@ export class E2EWorld {
     return this.stub.url;
   }
 
+  /** Set what the stub Harness settles at each sweep from now on: the Usage of the Submission that
+   * runs, and the delay before it writes the Settlement (ADR-0087). Starts the stub if needed. */
+  async scriptStub(script: StubScript): Promise<void> {
+    await this.stubHarnessUrl();
+    this.stub!.settleWith(script);
+  }
+
   /** What the stub has been asked to run so far: one entry per admitted Turn, carrying the slot
    * key and the DEFINITION the Machine handed it (ADR-0049). Empty until the stub is started. */
   stubAdmissions(): Admission[] {
@@ -936,6 +972,8 @@ export class E2EWorld {
         ...this.sealedEnv(),
         PORT: "0",
         HOST: "127.0.0.1",
+        // The metrics port (ADR-0087) on an ephemeral port too: the announce line gives its URL.
+        JR2_METRICS_PORT: "0",
         JR2_INSTANCE_TOKEN: this.token,
         JR2_PUBLISH_TOKEN: this.publishToken,
         // The named Callers' digests (ADR-0078), as `jr2 up` mounts them.
@@ -944,13 +982,16 @@ export class E2EWorld {
       },
     });
     this.serverProc = proc;
-    proc.stderr?.on("data", () => {}); // drain so the pipe never blocks
-    // The entrypoint announces one JSON object per line; the `{ url }` line is the address.
+    proc.stderr?.on("data", (d: Buffer) => (this.serverStderr += d.toString()));
+    // The entrypoint announces one JSON object per line; the `{ url }` line is the address. Its
+    // other stdout lines are log lines (`jr2.orchestrator …`, ADR-0087): only a line that starts
+    // with `{` is an announcement.
     const announced = await new Promise<Announcement>((resolve, reject) => {
       let buf = "";
       proc.stdout!.on("data", (d: Buffer) => {
         buf += d.toString();
         for (const line of buf.split("\n").slice(0, -1)) {
+          if (!line.startsWith("{")) continue;
           try {
             const parsed = JSON.parse(line) as Announcement;
             if (parsed.url) return resolve(parsed);

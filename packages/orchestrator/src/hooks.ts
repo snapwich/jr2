@@ -40,6 +40,7 @@
 // The hook log (snapshot-store.ts) keeps a line for each step after the verifier, and for a body
 // that is too large, for `runs.retain`, with the status that the rules give.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { createHash, createPublicKey, timingSafeEqual, verify as verifySignature } from "node:crypto";
 import type { Hook, HookKind, HookParts, HookRequest, Json, Signed, Unsigned } from "./hook-kinds/index.ts";
 import { hookParts, hookRequest, schemaFor, signatureBytes, signedBytes } from "./hook-kinds/door.ts";
@@ -50,6 +51,11 @@ import { createEffectorClient, type EffectState, type EffectorTransport, type Ho
 import type { HookFanIn, HookReply, RunHost } from "./run-host.ts";
 import type { HookLogLine, SnapshotStore } from "./snapshot-store.ts";
 import { callerMay, ON_BEHALF_OF_MAX } from "./tokens.ts";
+import type { HOOK_RESULTS } from "./metrics.ts";
+import type { Tap } from "./tap.ts";
+
+/** The result of one delivery at the door, as its metric counts it (ADR-0087). */
+type HookResult = (typeof HOOK_RESULTS)[number];
 
 /** How far a signed timestamp may be from the door's clock, in seconds: jr2's, the same for every
  * kind, and no config changes it (ADR-0078). */
@@ -114,6 +120,8 @@ export type HookDoorOptions = {
   post?: HookPost;
   /** The door's clock, in milliseconds. A test sets it. */
   now?: () => number;
+  /** The Instance's tap (ADR-0087): the door tells it the result of each delivery that it answers. */
+  tap?: Tap;
 };
 
 /** The door's two acts: a delivery, and the log of a Hook. */
@@ -150,7 +158,14 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
       const digest = secret === undefined ? undefined : opts.digests()[secret];
       if (digest === undefined) {
         // A fault of the deploy, not of the service: say it where the operator reads.
-        console.error(`hook ${name}: no digest for its secret "${secret}" — \`jr2 up\` places it (ADR-0078)`);
+        console.error(
+          orchestratorLine(
+            "hook-no-digest",
+            ["hook", name],
+            ["secret", secret],
+            ["msg", "no digest for the Hook's secret; `jr2 up` places it (ADR-0078)"],
+          ),
+        );
       }
       if (sent === null || digest === undefined || !sameHex(sha256(sent), digest)) {
         return refusal(401, "the delivery does not carry the Hook's token");
@@ -191,7 +206,13 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     }
     // `mac`: only the Instance Effector holds the secret (ADR-0068).
     if (!opts.mac) {
-      console.error(`hook ${name}: a mac Hook needs the Instance Effector, and this Orchestrator has none`);
+      console.error(
+        orchestratorLine(
+          "hook-no-effector",
+          ["hook", name],
+          ["msg", "a mac Hook needs the Instance Effector, and this Orchestrator has none"],
+        ),
+      );
       return refusal(503, "the Hook's signature cannot be checked now: no Instance Effector (ADR-0068)");
     }
     const secret = "secret" in parts.credential ? parts.credential.secret.secret : "";
@@ -199,7 +220,7 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     try {
       match = await opts.mac({ secret, alg: v.mac.alg, bytes, signature });
     } catch (err) {
-      console.error(`hook ${name}: the mac check failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.error(orchestratorLine("hook-mac-failed", ["hook", name], ["error", errorOf(err)]));
       return refusal(503, "the Hook's signature cannot be checked now: the Instance Effector did not answer");
     }
     return match ? req : refusal(401, "the delivery's signature does not match");
@@ -209,17 +230,43 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     try {
       opts.store.writeHookLine({ ...line, at: new Date(now()).toISOString() }, claimed);
     } catch (err) {
-      console.error(`hook ${line.hook}: the hook log was not written: ${err instanceof Error ? err.message : err}`);
+      console.error(orchestratorLine("hook-log-failed", ["hook", line.hook], ["error", errorOf(err)]));
     }
   };
 
+  // Each delivery that the door answers counts once, with its result (ADR-0087). The `hook` label is
+  // a key of the config's `hooks`, else `unknown`. A delivery that throws gives no answer and no count.
   const deliver = async (name: string, headers: Headers, source: HookBody): Promise<HookAnswer> => {
+    const said: { hook: string; result?: HookResult } = { hook: "unknown" };
+    const answer = await answerDelivery(name, headers, source, said);
+    opts.tap?.emit({ type: "hook-delivery", labels: { hook: said.hook, result: said.result ?? "other" } });
+    return answer;
+  };
+
+  /** The door's answer to one delivery. `said` gets the Hook's label and the delivery's result. */
+  const answerDelivery = async (
+    name: string,
+    headers: Headers,
+    source: HookBody,
+    said: { hook: string; result?: HookResult },
+  ): Promise<HookAnswer> => {
     const hooks = opts.hooks();
     if (hooks === undefined) {
+      said.result = "no-assembly";
       return refusal(503, "the Orchestrator has no current Assembly, so no Hook is declared now — ask again");
     }
     const hook = Object.hasOwn(hooks, name) ? hooks[name] : undefined;
-    if (hook === undefined) return refusal(404, `no Hook named "${name}" in the current Assembly's config`);
+    if (hook === undefined) {
+      said.result = "not-declared";
+      return refusal(404, `no Hook named "${name}" in the current Assembly's config`);
+    }
+    said.hook = name;
+    // A line of the hook log for this delivery, which also gives its result. A follow-up is a
+    // second line of a delivery that was answered, so it writes with `write`.
+    const logged = (line: Omit<HookLogLine, "at">, claimed?: number): void => {
+      if (line.kind !== "pending" && line.kind !== "follow-up") said.result = line.kind;
+      write(line, claimed);
+    };
     const parts = hookParts(hook);
     const kind: HookKind = parts.kind;
 
@@ -227,23 +274,26 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     if (body === undefined || body.byteLength > HOOK_BODY_MAX) {
       // Before the verifier, so no delivery id is known and none is claimed: a service that sends
       // the same body again gets the same answer.
-      write({ hook: name, kind: "too-large", status: 413, detail: { limit: HOOK_BODY_MAX } });
+      logged({ hook: name, kind: "too-large", status: 413, detail: { limit: HOOK_BODY_MAX } });
       return refusal(413, `the delivery's body is larger than ${HOOK_BODY_MAX} bytes, the most the door reads`);
     }
 
     const verified = await verify(name, parts, headers, body);
-    if ("status" in verified) return verified;
+    if ("status" in verified) {
+      said.result = verified.status === 401 ? "unauthorized" : "unavailable";
+      return verified;
+    }
 
     let read: ReturnType<HookKind["read"]>;
     try {
       read = kind.read(verified);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
-      write({ hook: name, kind: "unreadable", status: 400, digest: sha256(body), detail: { error } });
+      logged({ hook: name, kind: "unreadable", status: 400, digest: sha256(body), detail: { error } });
       return refusal(400, `the ${kind.id} kind cannot read the delivery: ${error}`);
     }
     if ("handshake" in read) {
-      write({ hook: name, kind: "handshake", status: 200 });
+      logged({ hook: name, kind: "handshake", status: 200 });
       return { status: 200, body: read.handshake.body };
     }
     const id = typeof read.id === "string" ? read.id : "";
@@ -251,7 +301,7 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     const digest = sha256(body);
     if (id === "" || key === "") {
       const error = "the kind gave no delivery id or no event key";
-      write({ hook: name, kind: "unreadable", status: 400, digest, detail: { error } });
+      logged({ hook: name, kind: "unreadable", status: 400, digest, detail: { error } });
       return refusal(400, `the ${kind.id} kind cannot read the delivery: ${error}`);
     }
     const empty = { delivered: [], refused: [], ignored: 0, sources: [] };
@@ -269,7 +319,7 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
         envelope = kind.answer!(text, delivery);
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
-        console.error(`hook ${name}: the ${kind.id} kind's answer threw: ${error}`);
+        console.error(orchestratorLine("hook-answer-threw", ["hook", name], ["hook_kind", kind.id], ["error", error]));
         return { status: 200, body: text };
       }
       const then = envelope.then;
@@ -307,7 +357,7 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
           ...empty,
           payloadRefused: { kind: kind.id, key, issues },
         };
-        write({ hook: name, kind: "payload-refused", status: 200, delivery: id, digest, key, detail: outcome });
+        logged({ hook: name, kind: "payload-refused", status: 200, delivery: id, digest, key, detail: outcome });
         return answerOf(outcome, 200);
       }
       payload = parsed.data;
@@ -316,7 +366,7 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     const claimed = opts.store.claimHookDelivery(name, id, digest);
     if (claimed === undefined) {
       const outcome: HookOutcome = { delivery: id, seen: true, ...empty };
-      write({ hook: name, kind: "seen", status: 200, delivery: id, digest, key, detail: outcome });
+      logged({ hook: name, kind: "seen", status: 200, delivery: id, digest, key, detail: outcome });
       return answerOf(outcome, 200);
     }
 
@@ -351,17 +401,17 @@ export function hookDoor(opts: HookDoorOptions): HookDoor {
     // waits out the back-off of a hand-over. 503, so the service sends it again, and the delivery
     // does not claim its id, so that send is heard. The Gates that took it pass it over then.
     if (waiting?.length) {
-      write({ hook: name, kind: "no-live-run", status: 503, delivery: id, digest, key, detail }, claimed);
+      logged({ hook: name, kind: "no-live-run", status: 503, delivery: id, digest, key, detail }, claimed);
       return answerOf(outcome, 503, replies, waiting);
     }
     // Every Source holds as many items as it may (ADR-0017): 429, so the service sends it again. The
     // delivery does not claim its id, so that send is heard: a Gate that took it is passed over by
     // the run's answers, and a Pool that held its item answers `existing`.
     if (fan.sources.length > 0 && fan.sources.every((line) => line.verdict === "hold-full")) {
-      write({ hook: name, kind: "hold-full", status: 429, delivery: id, digest, key, detail }, claimed);
+      logged({ hook: name, kind: "hold-full", status: 429, delivery: id, digest, key, detail }, claimed);
       return answerOf(outcome, 429, replies);
     }
-    write({ hook: name, kind: "delivered", status: 200, delivery: id, digest, key, detail }, claimed);
+    logged({ hook: name, kind: "delivered", status: 200, delivery: id, digest, key, detail }, claimed);
     return answerOf(outcome, 200, replies);
   };
 

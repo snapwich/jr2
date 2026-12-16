@@ -128,7 +128,10 @@ test('a tool that "*" reaches with a name past the bound is not offered, and one
     ["mcp__odd__ok"],
   );
   assert.equal(lines.length, 2);
-  assert.match(lines[0]!, /the MCP server odd lists the tool "has\.dot".*is not offered \(ADR-0079\)/);
+  assert.match(
+    lines[0]!,
+    /^jr2\.harness action=tool-not-offered server=odd tool=has\.dot name=mcp__odd__has\.dot msg=".*the tool is not offered \(ADR-0079\)"$/,
+  );
   await host.close();
 });
 

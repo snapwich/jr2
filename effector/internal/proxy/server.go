@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/dialguard"
+	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
 // Options are the bounds of a Server and the seams of its tests. No config sets a seam.
@@ -90,6 +91,8 @@ type Server struct {
 	turns     turns
 	connTurns connTurns
 	guest     guestTurns
+	// refusals are the counts of RouteRefusals (ADR-0087).
+	refusals refusalCounts
 }
 
 // New checks what a Server needs: the roots and the bundle, and the Sandbox's CA.
@@ -129,6 +132,7 @@ func New(r *Rules, o Options) (*Server, error) {
 		stop:    make(chan struct{}),
 		guest:   guestTurns{byID: map[string]*guestTurn{}, byHash: map[[32]byte]*guestTurn{}},
 	}
+	s.refusals.boot = newBoot()
 	roots, err := loadRoots(r.cfg.Roots, r.cfg.CABundle)
 	if err != nil {
 		return nil, err
@@ -260,14 +264,19 @@ func (s *Server) Start() error {
 		if _, err := s.rules.secrets[n].Value(); err != nil {
 			// A bad value does not hold the pod back: each request that needs it is refused, with
 			// this line's cause (ADR-0059).
-			s.log.Line("action", "refuse", "secret", n, "reason", "value", "detail", err.Error())
+			s.log.Line("action", "refuse", "secret", n, "reason", "value", "error", err.Error())
 		}
 	}
 	for _, kv := range s.rules.skippedN {
 		s.log.Line(kv...)
 	}
-	s.log.Line("ready", Bare, "secrets", joinSorted(held), "hosts", strconv.Itoa(len(s.rules.intercept)),
-		"repos", strconv.Itoa(len(s.rules.repoList)))
+	// The names in parts: a long list keeps each name (package logline).
+	ready := []string{"action", "ready"}
+	for _, v := range logline.Parts("secrets", joinSorted(held)) {
+		ready = append(ready, v.(string))
+	}
+	s.log.Line(append(ready, "hosts", strconv.Itoa(len(s.rules.intercept)),
+		"repos", strconv.Itoa(len(s.rules.repoList)))...)
 	return nil
 }
 
@@ -536,6 +545,7 @@ func (s *Server) handleTLS(conn net.Conn, br *bufio.Reader, port int) {
 	v, _ := s.rules.Decide(n, port)
 	switch v {
 	case refuse:
+		s.refusals.egress.Add(1)
 		s.log.Refuse("action", "refuse", "target", n, "port", ps, "reason", "not-listed")
 		writeAlert(conn, alertUnrecognizedNam)
 		_ = conn.Close()
@@ -579,6 +589,7 @@ func (s *Server) tunnel(conn net.Conn, seen []byte, br *bufio.Reader, name strin
 		reason, alert := "unreachable", byte(alertInternalError)
 		if dialguard.IsRefused(err) {
 			reason, alert = "guard", alertAccessDenied
+			s.refusals.dialGuard.Add(1)
 		}
 		s.log.Refuse("action", "refuse", "target", name, "port", ps, "reason", reason)
 		if seen != nil {

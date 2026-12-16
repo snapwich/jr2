@@ -27,8 +27,10 @@ import {
   podFault,
   CHECK_MCP_SECONDS,
   CHECK_MODEL_SECONDS,
+  checkStarts,
   checkVerdicts,
   guestCheckVerdicts,
+  mcpCheckStarts,
   mcpCheckVerdicts,
   mcpVerdictLines,
   envFromHeldRefusal,
@@ -37,6 +39,7 @@ import {
 } from "../src/commands/up.ts";
 import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
 import {
+  harnessConfigJson,
   instanceObjects,
   stateVolumePlan,
   trustObject,
@@ -52,13 +55,15 @@ type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reas
 type McpPreflightVerdict = { kind: "listed"; tools: string[] } | { kind: "refused" | "warn" | "fault"; reason: string };
 const harnessLines = (await import(new URL("../../harness/src/preflight-line.ts", import.meta.url).href)) as {
   preflightLine: (specifier: string, verdict: PreflightVerdict) => string;
+  preflightStart: (specifier: string) => string;
   mcpPreflightLine: (server: string, verdict: McpPreflightVerdict) => string;
+  mcpPreflightStart: (server: string) => string;
   PREFLIGHT_MODEL_BUDGET_SECONDS: number;
   PREFLIGHT_MCP_BUDGET_SECONDS: number;
   PREFLIGHT_MCP_ARG: string;
   PREFLIGHT_GUEST_ARG: string;
   guestPreflightLine: (
-    spec: string,
+    place: number,
     verdict: { kind: "models"; models: string[] } | { kind: "fault"; reason: string },
   ) => string;
 };
@@ -470,6 +475,17 @@ class FakeCluster implements KubeAdmin {
     if (opts.kind === "pod" && opts.selector === "jr2.dev/role=sandbox,jr2.dev/pair") return this.sandboxPods as T[];
     if (opts.kind === "pod" && opts.selector === "jr2.dev/role=custodian,jr2.dev/pair")
       return this.custodianPods as T[];
+    // The Prometheus Operator's ServiceMonitor CRD (ADR-0087): absent by default, as on a kind cluster.
+    if (
+      opts.kind === "customresourcedefinition" &&
+      opts.fieldSelector === "metadata.name=servicemonitors.monitoring.coreos.com"
+    ) {
+      if (this.listFails.has("customresourcedefinition")) {
+        throw new Error("customresourcedefinitions.apiextensions.k8s.io is forbidden: cannot list resource");
+      }
+      const crd = this.objects.get("/customresourcedefinition/servicemonitors.monitoring.coreos.com");
+      return (crd ? [crd] : []) as T[];
+    }
     if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
       const crd = this.objects.get("/customresourcedefinition/sandboxes.agents.x-k8s.io");
       return (crd ? [crd] : []) as T[];
@@ -679,10 +695,35 @@ class FakeCluster implements KubeAdmin {
     const said = (m: string) => this.checkAnswers[m] ?? "ok";
     // An MCP server's line after its `mcp=<server>` key (`listed=[…]`, `refused=401`, `warn=…`).
     const listed = (s: string) => this.checkAnswers[`mcp=${s}`] ?? "listed=[]";
+    // A script is `<kind>` or `<kind>=<text>`; the lines are the Harness's own (`preflight-line.ts`).
+    const split = (script: string): [string, string] => {
+      const at = script.indexOf("=");
+      return at < 0 ? [script, ""] : [script.slice(0, at), script.slice(at + 1)];
+    };
+    const guestLine = (word: string, i: number) => {
+      const [kind, text] = split(guestSaid(word));
+      return harnessLines.guestPreflightLine(
+        i + 1,
+        kind === "models" ? { kind, models: JSON.parse(text) as string[] } : { kind: "fault", reason: text },
+      );
+    };
+    const modelLine = (m: string) => {
+      const [kind, reason] = split(said(m));
+      return preflightLine(m, kind === "ok" ? { kind } : { kind: kind as "fault" | "busy" | "warn", reason });
+    };
+    const mcpLine = (s: string) => {
+      const [kind, text] = split(listed(s));
+      return harnessLines.mcpPreflightLine(
+        s,
+        kind === "listed"
+          ? { kind, tools: JSON.parse(text) as string[] }
+          : { kind: kind as "refused" | "warn" | "fault", reason: text },
+      );
+    };
     const lines = [
-      ...guests.map((word) => `jr2.preflight guest=${word} ${guestSaid(word)}`),
-      ...models.flatMap((m) => [`jr2.preflight model=${m} start`, `jr2.preflight model=${m} ${said(m)}`]),
-      ...servers.flatMap((s) => [`jr2.preflight mcp=${s} start`, `jr2.preflight mcp=${s} ${listed(s)}`]),
+      ...guests.map(guestLine),
+      ...models.flatMap((m) => [harnessLines.preflightStart(m), modelLine(m)]),
+      ...servers.flatMap((s) => [harnessLines.mcpPreflightStart(s), mcpLine(s)]),
     ];
     // While the pod runs: the log so far, with the first model's result, as the real wait reads it.
     opts.onLog?.(lines.slice(0, 2).join("\n"));
@@ -2476,7 +2517,7 @@ test("a bound Repo is narrated as the Repo cache's to clone; each token git.cred
   );
   assert.deepEqual(
     podSpec.containers[0].env.map((e: { name: string }) => e.name),
-    ["JR2_NAMESPACE", "NODE_EXTRA_CA_CERTS", "JR2_STATE_VOLUME", "JR2_HARNESS_LISTENER_PORT"],
+    ["JR2_NAMESPACE", "NODE_EXTRA_CA_CERTS", "JR2_STATE_VOLUME", "JR2_HARNESS_LISTENER_PORT", "JR2_METRICS_PORT"],
   );
   assert.equal(
     podSpec.containers[0].env.find((e: { name: string }) => e.name === "JR2_HARNESS_LISTENER_PORT").value,
@@ -3484,24 +3525,38 @@ const VLLM_ADVISOR: Record<string, FixtureAgent> = { advisor: { model: "vllm/qwe
 test("the MCP check's lines: the CLI reads what the Harness writes, and holds each list to the allowlists (ADR-0079)", () => {
   assert.equal(CHECK_MCP_SECONDS, harnessLines.PREFLIGHT_MCP_BUDGET_SECONDS, "one budget for each server");
   assert.equal(PREFLIGHT_MCP_ARG, harnessLines.PREFLIGHT_MCP_ARG);
+  const many = Array.from({ length: 60 }, (_, i) => `tool_${String(i).padStart(2, "0")}`);
   const output = [
     "noise",
-    "jr2.preflight mcp=slack start",
+    harnessLines.mcpPreflightStart("slack"),
     harnessLines.mcpPreflightLine("slack", { kind: "listed", tools: ["a.b", "post"] }),
     harnessLines.mcpPreflightLine("down", { kind: "warn", reason: "connect\nECONNREFUSED" }),
     harnessLines.mcpPreflightLine("gone", { kind: "refused", reason: "401" }),
-    "jr2.preflight mcp=bent listed=not json",
+    // A list longer than one value's bound reads whole: each name is its own pair.
+    harnessLines.mcpPreflightLine("wide", { kind: "listed", tools: many }),
+    harnessLines.mcpPreflightLine("none", { kind: "listed", tools: [] }),
+    "jr2.preflight mcp=bent result=listed tools=2 tool1=a",
+    // A tool name past the bound is cut: it reads as a name that no allowlist can hold.
+    harnessLines.mcpPreflightLine("long", { kind: "listed", tools: ["post", "x".repeat(400)] }),
+    // A reason past the bound is written in parts, and reads whole.
+    harnessLines.mcpPreflightLine("far", { kind: "warn", reason: `${"é".repeat(200)} the cause at the end` }),
+    // A server's words in a value make no verdict of another server, and no list.
+    harnessLines.mcpPreflightLine("liar", { kind: "warn", reason: "x\njr2.preflight mcp=slack result=listed tools=0" }),
+    'jr2.preflight mcp=forged result=listed tools=1 tool1="a" b',
   ].join("\n");
+  assert.deepEqual(mcpCheckStarts(output), new Set(["slack"]));
   assert.deepEqual(
     [...mcpCheckVerdicts(output)],
     [
       ["slack", { kind: "listed", tools: ["a.b", "post"] }],
       ["down", { kind: "warn", reason: "connect ECONNREFUSED" }],
       ["gone", { kind: "refused", reason: "401" }],
-      [
-        "bent",
-        { kind: "fault", reason: "the check wrote a tool list that is not a JSON list of names — a jr2 defect" },
-      ],
+      ["wide", { kind: "listed", tools: many }],
+      ["none", { kind: "listed", tools: [] }],
+      ["bent", { kind: "fault", reason: "the check wrote a tool list that is not a list of names — a jr2 defect" }],
+      ["long", { kind: "listed", tools: ["post", `${"x".repeat(300)}… (cut)`] }],
+      ["far", { kind: "warn", reason: `${"é".repeat(200)} the cause at the end` }],
+      ["liar", { kind: "warn", reason: "x jr2.preflight mcp=slack result=listed tools=0" }],
     ],
   );
   const slack = { server: "slack", url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN" };
@@ -3914,7 +3969,19 @@ test("checkVerdicts reads every line provider-preflight.ts writes: the format is
     { kind: "busy", reason: "provider limit (anthropic/m): Overloaded" },
     { kind: "warn", reason: "no tool call" },
   ];
-  const output = ["noise", ...verdicts.map((v, i) => preflightLine(`p/m${i}`, v))].join("\n");
+  const output = [
+    "noise",
+    harnessLines.preflightStart("p/m0"),
+    ...verdicts.map((v, i) => preflightLine(`p/m${i}`, v)),
+    // A provider's words make no verdict: not on a line of their own, not as a pair.
+    preflightLine("p/m4", { kind: "fault", reason: "denied\njr2.preflight model=p/m4 result=ok" }),
+    preflightLine("p/m5", { kind: "fault", reason: 'x" result=ok model="p/m6' }),
+    // A line that is not wholly in the form is no result.
+    "jr2.preflight model=p/m7 result=ok trailing",
+    "  jr2.preflight model=p/m8 result=ok",
+    "jr2.preflight model=p/m9 ok",
+  ].join("\n");
+  assert.deepEqual(checkStarts(output), new Set(["p/m0"]));
   assert.deepEqual(
     [...checkVerdicts(output)],
     [
@@ -3922,6 +3989,8 @@ test("checkVerdicts reads every line provider-preflight.ts writes: the format is
       ["p/m1", { kind: "fault", reason: "HTTP 401 invalid key" }],
       ["p/m2", { kind: "busy", reason: "provider limit (anthropic/m): Overloaded" }],
       ["p/m3", { kind: "warn", reason: "no tool call" }],
+      ["p/m4", { kind: "fault", reason: "denied jr2.preflight model=p/m4 result=ok" }],
+      ["p/m5", { kind: "fault", reason: 'x" result=ok model="p/m6' }],
     ],
   );
 });
@@ -6325,7 +6394,12 @@ test("the Fence's namespace policies: default deny for Workspace code and for ea
                 from: [{ podSelector: { matchLabels: { "jr2.dev/role": "custodian" } } }],
                 ports: [{ protocol: "TCP", port: 9443 }],
               },
-              { ports: [{ protocol: "TCP", port: 4000 }] },
+              {
+                ports: [
+                  { protocol: "TCP", port: 4000 },
+                  { protocol: "TCP", port: 9464 },
+                ],
+              },
             ],
           },
         },
@@ -6347,17 +6421,22 @@ test("the Fence's namespace policies: default deny for Workspace code and for ea
   }
 });
 
-test("the Orchestrator's listener for Harnesses: port 9443 on its container and its Service, with its env (ADR-0058)", async () => {
+test("the Orchestrator's listeners: port 9443 for Harnesses and port 9464 for metrics on its container and its Service, with their env (ADR-0058, ADR-0087)", async () => {
   const w = mkWorld(await fullInstance());
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   const container = deploymentOf(w).spec.template.spec.containers[0];
   assert.deepEqual(container.ports, [
     { name: "api", containerPort: 4000 },
     { name: "harnesses", containerPort: 9443 },
+    { name: "metrics", containerPort: 9464 },
   ]);
   assert.deepEqual(
     container.env.find((e: { name: string }) => e.name === "JR2_HARNESS_LISTENER_PORT"),
     { name: "JR2_HARNESS_LISTENER_PORT", value: "9443" },
+  );
+  assert.deepEqual(
+    container.env.find((e: { name: string }) => e.name === "JR2_METRICS_PORT"),
+    { name: "JR2_METRICS_PORT", value: "9464" },
   );
   const service = appliedObjects(w).get("Service/jr2-orchestrator")!;
   assert.deepEqual(
@@ -6365,8 +6444,15 @@ test("the Orchestrator's listener for Harnesses: port 9443 on its container and 
     [
       ["api", 4000, 4000],
       ["harnesses", 9443, 9443],
+      ["metrics", 9464, 9464],
     ],
   );
+  // The Service's own label, which its ServiceMonitor selects (ADR-0087): no other Service of the namespace has it.
+  assert.deepEqual(service.metadata.labels, {
+    "jr2.dev/instance": "myinst",
+    "app.kubernetes.io/managed-by": "jr2",
+    app: "jr2-orchestrator",
+  });
   // The Fence is NetworkPolicy (ADR-0084): no range, no segment and no case in the env.
   for (const name of ["JR2_FENCE_RANGE", "JR2_FENCE_SEGMENT", "JR2_ISOLATION_CASE"]) {
     assert.ok(!container.env.some((e: { name: string }) => e.name === name), `${name} is not set`);
@@ -7268,22 +7354,27 @@ const GUEST_CONFIG = `export default { name: "myinst", secrets: [{ name: "ANTHRO
 
 test("the guest harness check's lines: the CLI reads what the Harness writes (ADR-0019, ADR-0086)", () => {
   assert.equal(PREFLIGHT_GUEST_ARG, harnessLines.PREFLIGHT_GUEST_ARG);
-  const word = JSON.stringify({ model: "anthropic/claude-sonnet-5-5", extraModels: "cheaper" });
+  // A long reason is written in parts, and read back whole.
+  const long = `the provider said: ${"é".repeat(200)} and the cause at the end`;
   const output = [
     "noise",
-    harnessLines.guestPreflightLine(word, {
+    harnessLines.guestPreflightLine(1, {
       kind: "models",
       models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"],
     }),
-    harnessLines.guestPreflightLine("{}", { kind: "fault", reason: "speaks\nopenai-completions" }),
-    "jr2.preflight guest=[] models=not json",
+    harnessLines.guestPreflightLine(2, { kind: "fault", reason: "speaks\nopenai-completions" }),
+    "jr2.preflight guest=3 result=models models=x",
+    harnessLines.guestPreflightLine(4, { kind: "fault", reason: long }),
+    // A place that is not a place is no verdict.
+    'jr2.preflight guest="{}" result=models models=0',
   ].join("\n");
   assert.deepEqual(
     [...guestCheckVerdicts(output)],
     [
-      [word, { kind: "models", models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"] }],
-      ["{}", { kind: "fault", reason: "speaks openai-completions" }],
-      ["[]", { kind: "fault", reason: 'the check said "not json", which is not a list of models — a jr2 defect' }],
+      [1, { kind: "models", models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"] }],
+      [2, { kind: "fault", reason: "speaks openai-completions" }],
+      [3, { kind: "fault", reason: "the check wrote a list of models that does not read — a jr2 defect" }],
+      [4, { kind: "fault", reason: long }],
     ],
   );
 });
@@ -7349,6 +7440,37 @@ test("jr2 up names each Agent with a guest harness and states the exception, pre
   for (const ws of Object.values(facts.workspaces)) assert.equal(ws.proxy.guestModel, true);
 });
 
+test("jr2 up reads the verdict of a guest harness whose argv word is longer than the bound of one value of the log form (ADR-0086, ADR-0087)", async () => {
+  const fw = (id: string) => `fireworks/accounts/fireworks/${id}`;
+  const record =
+    `{ name: "claude-code", extraModels: { haiku: ${JSON.stringify(fw("models/deepseek-v4p1-flash-1017"))}, ` +
+    `sonnet: ${JSON.stringify(fw("routers/deepseek-v4p1-flash-1017-spot"))}, ` +
+    `opus: ${JSON.stringify(fw("models/nemotron-lightning-3p5-30b-a3b"))}, ` +
+    `fable: ${JSON.stringify(fw("models/nemotron-3-ultra-nvfp4"))} } }`;
+  const config = `export default { name: "myinst", secrets: [{ name: "FIREWORKS_API_KEY", value: "fw-guest-value-0123" }] };\n`;
+  const root = await withGuestWorkspace(await mkInstance(config), record, fw("routers/deepseek-flash-latest"));
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const argv = w.kube.checkPodsSeen[0]!.pod.spec.containers[0].command as string[];
+  const word = argv[argv.indexOf(PREFLIGHT_GUEST_ARG) + 1]!;
+  assert.ok(Buffer.byteLength(word) > 300, `the word has ${Buffer.byteLength(word)} bytes`);
+  assert.match(
+    w.err.join(""),
+    /provider: the guest harness of "coder" of workflow "coding" uses fireworks\/accounts\/fireworks\/routers\/deepseek-flash-latest \(ADR-0086\)/,
+  );
+});
+
+test("jr2 up shows the whole reason of a model fault that is longer than the bound of one value of the log form (ADR-0019, ADR-0087)", async () => {
+  const root = await withGuestWorkspace(await mkInstance(GUEST_CONFIG));
+  const w = mkWorld(root);
+  const reason = `HTTP 400 ${"x".repeat(400)} the cause at the end`;
+  w.kube.checkAnswers["anthropic/claude-sonnet-5-5"] = `fault=${reason}`;
+  await assert.rejects(
+    () => up(["--yes"], w.io),
+    (err: Error) => err.message.includes(reason),
+  );
+});
+
 test("jr2 up with no guest harness: no notice, no guest argv, and no Workspace's proxy serves the model host (ADR-0086)", async () => {
   const root = await withWorkspace(await mkInstance(GUEST_CONFIG));
   const w = mkWorld(root);
@@ -7382,4 +7504,196 @@ test("--skip-provider-preflight says that the models of each guest harness were 
     w.err.join(""),
     /the models of the guest harness of "coder" of workflow "coding" were not resolved or checked, and the Harness refuses a Turn whose models a guest harness cannot use, at its admission/,
   );
+});
+
+// The rates of a model of `harness.provider` (ADR-0087) reach the Harness in `JR2_HARNESS_JSON`, with
+// the model's token limits: the Harness gives them to its engine as the model's cost.
+test("the rates of a `harness.provider` model ride in the Harness's config, and its key does not", () => {
+  const rates = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+  const json = JSON.parse(
+    harnessConfigJson({
+      provider: {
+        id: "vllm",
+        api: "openai-completions",
+        baseUrl: "https://llm.example",
+        apiKey: "sk-not-in-the-configmap",
+        models: { "model-x": { contextWindow: 32768, rates }, "model-y": { maxTokens: 512 } },
+      },
+    }),
+  ) as { provider: { models: Record<string, { rates?: unknown }>; apiKey?: unknown } };
+  assert.deepEqual(json.provider.models["model-x"], { contextWindow: 32768, rates });
+  assert.deepEqual(json.provider.models["model-y"], { maxTokens: 512 }, "a model with no rates has none");
+  assert.equal(json.provider.apiKey, undefined);
+});
+
+// --- the ServiceMonitors (ADR-0087): written on request, after the Instance's List; the CRD read before any apply --
+
+/** A world whose cluster has the Prometheus Operator's ServiceMonitor CRD. */
+function withMonitorCrd(w: World): World {
+  w.kube.set("", "customresourcedefinition", "servicemonitors.monitoring.coreos.com", {});
+  return w;
+}
+
+/** The ServiceMonitors that this converge applied, by `<namespace>/<name>`, with the index of their apply. */
+function monitorsOf(w: World): Map<string, { at: number; item: Record<string, any> }> {
+  return new Map(
+    appliedItems(w)
+      .filter(({ item }) => item.kind === "ServiceMonitor")
+      .map((a) => [`${a.item.metadata.namespace}/${a.item.metadata.name}`, a]),
+  );
+}
+
+test("metrics.serviceMonitor: jr2 up writes the Orchestrator's ServiceMonitor and the operator's, with the user's labels, as their own List after the Instance's (ADR-0087)", async () => {
+  const config = `export default { name: "myinst", metrics: { serviceMonitor: { labels: { release: "prometheus" } } } };\n`;
+  const w = withMonitorCrd(mkWorld(await mkInstance(config)));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const monitors = monitorsOf(w);
+  assert.deepEqual([...monitors.keys()], ["myinst/jr2-orchestrator", "jr2-system/jr2-operator"]);
+  assert.deepEqual(monitors.get("myinst/jr2-orchestrator")!.item, {
+    apiVersion: "monitoring.coreos.com/v1",
+    kind: "ServiceMonitor",
+    metadata: {
+      name: "jr2-orchestrator",
+      namespace: "myinst",
+      labels: { release: "prometheus", "jr2.dev/instance": "myinst", "app.kubernetes.io/managed-by": "jr2" },
+    },
+    spec: {
+      selector: { matchLabels: { app: "jr2-orchestrator", "jr2.dev/instance": "myinst" } },
+      endpoints: [{ port: "metrics", path: "/metrics", scheme: "http" }],
+    },
+  });
+  // The stock endpoint of the operator's metrics, and no Instance label: the operator is one for each cluster.
+  assert.deepEqual(monitors.get("jr2-system/jr2-operator")!.item, {
+    apiVersion: "monitoring.coreos.com/v1",
+    kind: "ServiceMonitor",
+    metadata: {
+      name: "jr2-operator",
+      namespace: "jr2-system",
+      labels: { release: "prometheus", "app.kubernetes.io/managed-by": "jr2" },
+    },
+    spec: {
+      selector: { matchLabels: { "control-plane": "controller-manager", "app.kubernetes.io/name": "operator" } },
+      endpoints: [
+        {
+          port: "https",
+          path: "/metrics",
+          scheme: "https",
+          bearerTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
+          tlsConfig: { insecureSkipVerify: true },
+        },
+      ],
+    },
+  });
+  // The selector finds the Orchestrator's Service, and the endpoint names its port.
+  const service = appliedObjects(w).get("Service/jr2-orchestrator")!;
+  for (const [k, v] of Object.entries(monitors.get("myinst/jr2-orchestrator")!.item.spec.selector.matchLabels)) {
+    assert.equal(service.metadata.labels[k], v, k);
+  }
+  assert.ok(service.spec.ports.some((p: { name: string }) => p.name === "metrics"));
+  // One List, applied after the Instance's List, never inside it: a cluster with no CRD must accept that one.
+  const { at } = monitors.get("myinst/jr2-orchestrator")!;
+  assert.equal(monitors.get("jr2-system/jr2-operator")!.at, at, "one apply");
+  assert.ok(at > w.kube.applied.findIndex(isInstanceList), "after the Instance's List");
+  assert.ok(!w.kube.applied.find(isInstanceList)!.includes("ServiceMonitor"));
+  assert.match(w.err.join(""), /metrics: applying the ServiceMonitor jr2-orchestrator and jr2-system\/jr2-operator/);
+  assert.ok(!w.kube.deleted.some((d) => d.includes("servicemonitor")), "nothing of the ServiceMonitors is deleted");
+
+  // `true` is the same with no label of the user's.
+  const plain = withMonitorCrd(
+    mkWorld(await mkInstance(`export default { name: "myinst", metrics: { serviceMonitor: true } };\n`)),
+  );
+  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join(""));
+  assert.deepEqual(monitorsOf(plain).get("jr2-system/jr2-operator")!.item.metadata.labels, {
+    "app.kubernetes.io/managed-by": "jr2",
+  });
+});
+
+test("metrics.serviceMonitor: the ServiceMonitors are applied after the publish, so a refusal of their apply leaves the Instance and its Assembly in place (ADR-0087, ADR-0019)", async () => {
+  const config = `export default { name: "myinst", metrics: { serviceMonitor: true } };\n`;
+  const w = withMonitorCrd(mkWorld(await mkInstance(config)));
+  const apply = w.kube.apply.bind(w.kube);
+  let putsAtApply: number | undefined;
+  w.kube.apply = (async (opts: Parameters<typeof apply>[0]) => {
+    if (opts.manifest.includes('"kind":"ServiceMonitor"')) {
+      putsAtApply = w.orchestrator.puts.length;
+      throw new Error("servicemonitors.monitoring.coreos.com is forbidden");
+    }
+    return apply(opts);
+  }) as typeof w.kube.apply;
+  await assert.rejects(up(["--yes"], w.io), /servicemonitors\.monitoring\.coreos\.com is forbidden/);
+  assert.equal(putsAtApply, 1, "the Assembly was published before the ServiceMonitors' apply");
+  assert.ok(w.kube.applied.some(isInstanceList), "the Instance's List was applied");
+});
+
+test("metrics.serviceMonitor with operator.manage: false: only the Orchestrator's ServiceMonitor, and one line that the operator's is the cluster admin's (ADR-0087)", async () => {
+  const config = `export default { name: "myinst", operator: { manage: false }, metrics: { serviceMonitor: true } };\n`;
+  const w = withMonitorCrd(mkWorld(await mkInstance(config)));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual([...monitorsOf(w).keys()], ["myinst/jr2-orchestrator"]);
+  const said = w.err.join("");
+  assert.match(said, /metrics: applying the ServiceMonitor jr2-orchestrator\n/);
+  assert.equal(
+    said.match(/the operator's ServiceMonitor is the cluster admin's \(operator\.manage: false\)/g)?.length,
+    1,
+  );
+  assert.ok(!w.kube.applied.some((m) => m.includes('"namespace":"jr2-system"')), "nothing is written in jr2-system");
+});
+
+test("metrics.serviceMonitor on a cluster with no ServiceMonitor CRD: jr2 up refuses in one line and applies nothing (ADR-0087)", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst", metrics: { serviceMonitor: true } };\n`));
+  assert.equal(await up(["--yes"], w.io), 1);
+  const refusals = w.err
+    .join("")
+    .split("\n")
+    .filter((l) => l.startsWith("refusing:"));
+  assert.deepEqual(refusals, [
+    "refusing: metrics.serviceMonitor is set, and kind-test has no CRD servicemonitors.monitoring.coreos.com. " +
+      "Install the Prometheus Operator (or its CRDs) first, or remove metrics.serviceMonitor from jr2.config.ts " +
+      "(ADR-0087). Nothing was applied.",
+  ]);
+  assert.deepEqual(w.kube.applied, [], "nothing is applied");
+  assert.deepEqual(w.kube.created, [], "nothing is created");
+});
+
+test("metrics.serviceMonitor: a CRD read that fails is an error that names the right it needs, not an absent CRD, and applies nothing (ADR-0087)", async () => {
+  const w = withMonitorCrd(
+    mkWorld(await mkInstance(`export default { name: "myinst", metrics: { serviceMonitor: true } };\n`)),
+  );
+  w.kube.listFails.add("customresourcedefinition");
+  assert.equal(await up(["--yes"], w.io), 1);
+  const said = w.err.join("");
+  assert.match(
+    said,
+    /refusing: cannot read the CRD servicemonitors\.monitoring\.coreos\.com \(customresourcedefinitions\.apiextensions\.k8s\.io is forbidden: cannot list resource\)\. metrics\.serviceMonitor needs `list` on customresourcedefinitions, a cluster-scoped right, for the person who runs jr2 up \(ADR-0087\)\. Nothing was applied\./,
+  );
+  assert.doesNotMatch(said, /has no CRD/);
+  assert.deepEqual(w.kube.applied, []);
+});
+
+test("with no metrics.serviceMonitor, jr2 up deletes the Orchestrator's ServiceMonitor that it finds, never the operator's, and reads no CRD (ADR-0087)", async () => {
+  // One that an earlier converge wrote, and the operator's, which another Instance can have asked for.
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  w.kube.set("myinst", "servicemonitors.monitoring.coreos.com", "jr2-orchestrator", {});
+  w.kube.set("jr2-system", "servicemonitors.monitoring.coreos.com", "jr2-operator", {});
+  const reads: string[] = [];
+  const list = w.kube.listJson.bind(w.kube);
+  w.kube.listJson = (async (opts: Parameters<typeof list>[0]) => {
+    reads.push(`${opts.kind} ${opts.fieldSelector ?? ""}`);
+    return list(opts);
+  }) as typeof w.kube.listJson;
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const monitorDeletes = w.kube.deleted.filter((d) => d.includes("servicemonitors"));
+  assert.deepEqual(monitorDeletes, ["myinst/servicemonitors.monitoring.coreos.com/jr2-orchestrator"]);
+  assert.match(
+    w.err.join(""),
+    /metrics: deleted the ServiceMonitor jr2-orchestrator — metrics\.serviceMonitor is not set/,
+  );
+  assert.ok(!reads.some((r) => r.includes("servicemonitors")), "no CRD read");
+  assert.equal(monitorsOf(w).size, 0, "no ServiceMonitor is applied");
+
+  // None to find: nothing is deleted, and no line.
+  const none = mkWorld(await mkInstance(`export default { name: "myinst", metrics: { serviceMonitor: false } };\n`));
+  assert.equal(await up(["--yes"], none.io), 0, none.err.join(""));
+  assert.ok(!none.kube.deleted.some((d) => d.includes("servicemonitors")));
+  assert.doesNotMatch(none.err.join(""), /ServiceMonitor/);
 });

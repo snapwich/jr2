@@ -20,6 +20,7 @@ import type { Api, Message, Model, Usage } from "@earendil-works/pi-ai";
 import { EnginePart, openEnginePart, type TranscriptEntry } from "../src/transcript.ts";
 import type { EngineSeat } from "../src/record.ts";
 import type { HistoryMessage } from "../src/wire.ts";
+import { logLine } from "../src/log-line.ts";
 
 const model = { id: "model-x", api: "openai-completions", provider: "fake" } as Model<Api>;
 const usage: Usage = {
@@ -125,7 +126,12 @@ for (const [name, text, why] of unreadable) {
     assert.equal(logged.length, 1);
     assert.equal(
       logged[0],
-      `harness: the engine part at ${dir} does not open (${why}) — continuing from the record's messages (ADR-0031)`,
+      logLine("harness", [
+        ["action", "engine-part-reset"],
+        ["path", dir],
+        ["reason", why],
+        ["msg", "the engine part does not open: continuing from the record's messages (ADR-0031)"],
+      ]),
     );
     assert.deepEqual(texts(part), ["user: the question", "assistant: the answer"]);
     assert.notEqual(part.id, "t-1", "a new transcript gets a new id");

@@ -174,12 +174,16 @@ jr2 status <run id>
 
 The status is one line of JSON. While the coder works, `gates` is `[]`. When the run waits at `review`, `gates` holds
 the Gate. Its `gate` is `body.review`, and the line ends with its `meta`. After the JSON, `jr2 status` prints who
-started the run, then one line for each Worktree that the run cut:
+started the run, then one line for each Worktree that the run cut, and the last line gives the
+[Usage](../reference/glossary.md#usage) of the run: the tokens of the coder's model and their cost:
+
+<!-- output: not run -->
 
 ```text
 …"gate":"body.review",…,"meta":{"summary":"Fixed the failing \"trims the name\" test in docs/site/tutorial/greet: greet() used the name argument as-is, so padded input like \" ada \" produced 'hello,  ada '. The name is now trimmed (falling back to \"world\" when nothing usable remains). node --test in docs/site/tutorial/greet passes 6/6; change committed on the branch, no files outside the folder touched.","branch":"jr2/task-02b15d46-7663-4ed7-a9b9-79d83ae9e058","worktree":"/work/target/task"}}]}
 started by: token/instance on behalf of kubernetes-admin
 worktree: /work/target/task (target), branch jr2/task-02b15d46-7663-4ed7-a9b9-79d83ae9e058
+usage: 48210 in, 3954 out, 0 cache read, 0 cache write, $0.0000
 ```
 
 Run the command again until `gates` holds the Gate.
@@ -308,6 +312,8 @@ delivered approve to gate "body.review" on f7556455-04ab-41c6-a3fd-eef49baac303
 ```
 
 In the first terminal, `jr2 run` prints the end of the run, then the final status as one line of JSON, and stops:
+
+<!-- output: not run -->
 
 ```text
 …

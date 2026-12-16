@@ -1,0 +1,40 @@
+# A prometheus.yml for a Prometheus 3 in the cluster, with no Prometheus Operator. Start Prometheus with
+# --enable-feature=created-timestamp-zero-ingestion,exemplar-storage to count the first value of a new
+# series and to keep the exemplars. Its ServiceAccount must be able to list the
+# EndpointSlices, the Services and the Pods of the cluster.
+global:
+  scrape_interval: 30s
+
+scrape_configs:
+  # The Orchestrator of each Instance: the port "metrics" (9464) of the Service jr2-orchestrator.
+  - job_name: jr2-orchestrator
+    kubernetes_sd_configs:
+      - role: endpointslice
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_label_app, __meta_kubernetes_endpointslice_port_name]
+        regex: jr2-orchestrator;metrics
+        action: keep
+      # The dashboards select an Instance by the label namespace.
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+
+  # The jr2 operator, in the namespace jr2-system. The operator answers only a ServiceAccount that is
+  # bound to the ClusterRole jr2-metrics-reader.
+  - job_name: jr2-controller-manager-metrics-service
+    scheme: https
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      insecure_skip_verify: true
+    kubernetes_sd_configs:
+      - role: endpointslice
+        namespaces:
+          names: [jr2-system]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpointslice_port_name]
+        regex: jr2-controller-manager-metrics-service;https
+        action: keep
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace

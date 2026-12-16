@@ -59,7 +59,10 @@ Workflows that a run can start. To read the state and the context of a run, use 
 [Workspace](../reference/glossary.md#workspace) that waits for capacity also has `placing`: the path of each such
 Workspace in the run. `jr2 status` tells why it waits. A run that a `dispatch` [Effect](../reference/glossary.md#effect)
 started has `dispatchedBy`: the run that started it, the slot of the Effect, the id of the Effect (`effect`), and its
-`depth` in the chain. [Start a run from a run](start-a-run-from-a-run.md) shows it.
+`depth` in the chain. [Start a run from a run](start-a-run-from-a-run.md) shows it. A run that has counted the Usage of
+a Submission has `cost`: the cost of its [Usage](../reference/glossary.md#usage) in US dollars, also when it is 0.
+`costComplete: false` tells that the Usage of the run is not complete, so `cost` is a lower bound, or is absent when jr2
+knows no Usage of the run yet.
 
 ## List the runs that ended
 
@@ -96,20 +99,24 @@ started by: token/instance on behalf of kubernetes-admin
 
 The status is a [`RunStatus`](../reference/http-api.md#type-runstatus), with the open Gates of the run:
 
-| Field       | What it holds                                                                                                                                                 |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`    | `active` while the run continues. `done`, `failed`, `error` or `cancelled` when it ended. `lost` or `drifted` when jr2 did not continue it.                   |
-| `value`     | The state of the root Machine.                                                                                                                                |
-| `context`   | The context of the root Machine.                                                                                                                              |
-| `children`  | The Machines that the run invokes now, such as its Workspaces, each with its state.                                                                           |
-| `waiting`   | Each Workspace that waits for capacity: what it waits for, since when, and the words of the scheduler or the quota.                                           |
-| `held`      | Each [outstanding](../reference/glossary.md#outstanding) pick of an Agent: the Agent, the pick, and since when.                                               |
-| `fault`     | The error, when the status is `error`.                                                                                                                        |
-| `output`    | The output of the Machine, when the run ended. For `failed`, the Failure: `{ reason, detail? }`.                                                              |
-| `reason`    | Why jr2 set the status, when the Machine did not set it, such as `drifted`.                                                                                   |
-| `assembly`  | The hash of the Assembly that the run started under, and holds.                                                                                               |
-| `gates`     | Each open Gate. [Answer a Gate](answer-a-gate.md) explains its fields.                                                                                        |
-| `worktrees` | Each [Worktree](../reference/glossary.md#worktree) that the run cut: its `slot`, its `path`, and its `branch`, which is `null` when the Worktree is detached. |
+| Field              | What it holds                                                                                                                                                                                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`           | `active` while the run continues. `done`, `failed`, `error` or `cancelled` when it ended. `lost` or `drifted` when jr2 did not continue it.                                                                                                              |
+| `value`            | The state of the root Machine.                                                                                                                                                                                                                           |
+| `context`          | The context of the root Machine.                                                                                                                                                                                                                         |
+| `children`         | The Machines that the run invokes now, such as its Workspaces, each with its state.                                                                                                                                                                      |
+| `waiting`          | Each Workspace that waits for capacity: what it waits for, since when, and the words of the scheduler or the quota.                                                                                                                                      |
+| `held`             | Each [outstanding](../reference/glossary.md#outstanding) pick of an Agent: the Agent, the pick, and since when.                                                                                                                                          |
+| `fault`            | The error, when the status is `error`.                                                                                                                                                                                                                   |
+| `output`           | The output of the Machine, when the run ended. For `failed`, the Failure: `{ reason, detail? }`.                                                                                                                                                         |
+| `reason`           | Why jr2 set the status, when the Machine did not set it, such as `drifted`.                                                                                                                                                                              |
+| `assembly`         | The hash of the Assembly that the run started under, and holds.                                                                                                                                                                                          |
+| `gates`            | Each open Gate. [Answer a Gate](answer-a-gate.md) explains its fields.                                                                                                                                                                                   |
+| `worktrees`        | Each [Worktree](../reference/glossary.md#worktree) that the run cut: its `slot`, its `path`, and its `branch`, which is `null` when the Worktree is detached.                                                                                            |
+| `incidents`        | Each [Incident](../reference/glossary.md#incident) of the run, in the order that jr2 recorded them: its `kind`, when it happened (`at`), its Workspace and Agent when jr2 knows them, and the facts of its kind. jr2 keeps the last 50 that it recorded. |
+| `incidentsDropped` | How many Incidents of each kind jr2 did not keep, when the run had more than 50.                                                                                                                                                                         |
+| `workspaces`       | The figures of each Sandbox of the run: its peak memory against the limit of its `sandbox` container, and the refusals of its `proxy`. `final` when jr2 read them before it deleted the Sandbox.                                                         |
+| `usage`            | The [Usage](../reference/glossary.md#usage) of the run: the tokens and the cost of its model calls, `complete`, and `by`, the Usage of each Agent on each model. [Read what a run cost](#read-what-a-run-cost) tells its fields.                         |
 
 `jr2 status` also prints on stderr who started the run, from `startedBy`: `started by: <via>/<name>`, then the name that
 jr2 shows and `on behalf of <party>` when the [Caller](../reference/glossary.md#caller) gave them. For a run that a
@@ -121,10 +128,75 @@ For a run that cut a Worktree, `jr2 status` also prints one line on stderr for e
 `worktree: <path> (<slot>), branch <branch>`, or `worktree: <path> (<slot>), detached`. jr2 reads each line from the
 record of the cut, so these lines do not change when an Agent changes the branch in the Worktree.
 
+For a run with Incidents or figures, `jr2 status` also prints these lines on stderr, after the lines of the cuts:
+
+<!-- output: not run -->
+
+```text
+incident: memory-kill in <sandbox> (<agent>): peak 1.9Gi of 2Gi; top node:MainThread 1.2Gi, esbuild 300Mi
+incident: orchestrator-restart
+workspace <sandbox>: peak 1.9Gi of 2Gi (sandbox container), 3 Egress list refusals, 1 DNS refusal, 0 dial guard refusals of proxy
+```
+
+`<sandbox>` is the name of a Sandbox of the run, and `<agent>` is the name of an Agent:
+
+| Line                                                            | What it tells                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `incident: <kind>[ in <sandbox>][ (<agent>)][: <facts>]`        | One Incident, in the order that jr2 recorded them. `<kind>` is `memory-kill`, `kernel-kill`, `sandbox-lost`, `harness-restart`, `runaway`, `provider-error` or `orchestrator-restart`. The facts of a `memory-kill` are its peak, its limit and the processes that held the most memory.                                                         |
+| `incidents dropped: <n> <kind>, …; the run keeps the newest 50` | How many Incidents of each kind jr2 did not keep.                                                                                                                                                                                                                                                                                                |
+| `workspace <sandbox>: <peak>, <refusals>[, not final]`          | The figures of one Sandbox. `<peak>` is `peak <size> of <limit> (sandbox container)`, or `no peak reported`. `<refusals>` counts the connections and requests that the Egress list refused, the DNS queries that it refused, and the dials that the dial guard of `proxy` refused. `not final` until jr2 reads the Sandbox before it deletes it. |
+
+Each name and text on these lines comes from a Sandbox, a model provider or the cluster. `jr2 status` cuts it at 300
+characters and writes `�` in place of each control character. [Size a Workspace](size-a-workspace.md) tells how to read
+a memory kill.
+
 [Durable runs](../concepts/durable-runs.md) tells how long jr2 keeps a run that ended.
 
 `jr2 status` with no run id does not read a run. It prints the current Assembly, each Assembly that a live run holds,
 and the [Repos](../reference/glossary.md#repo) of the Instance.
+
+## Read what a run cost
+
+For a run whose Agents ran a model, `jr2 status` also prints its [Usage](../reference/glossary.md#usage) on stderr, as
+the last lines. A run with two Agents prints a line for the run, then one line for each Agent on each model:
+
+<!-- output: not run -->
+
+```text
+usage: 18342 in, 2210 out, 0 cache read, 0 cache write, $0.0000
+usage: writer on local/qwen3.6-35b-a3b: 10514 in, 1460 out, 0 cache read, 0 cache write, $0.0000, 3 Submissions
+usage: reviewer on local/qwen3.6-35b-a3b: 7828 in, 750 out, 0 cache read, 0 cache write, $0.0000, 2 Submissions
+```
+
+The first line counts the input tokens, the output tokens, the tokens that the provider read from its cache and wrote to
+it, and the cost in US dollars, with 4 decimals. A cost above 0 that rounds to 0 is `<$0.0001`. A run with one Agent on
+one model prints only the first line. The model's provider reports the tokens. The cost is at the rates of the model:
+[Use a local model](use-a-local-model.md#give-the-model-its-rates) tells how to give rates to a model of your own
+endpoint. A model with no rates costs `$0.0000`, and its tokens are still counted.
+
+jr2 counts the Usage of each Submission when the Submission ends, once, also after a restart of the Orchestrator. When
+jr2 does not know the Usage of a Submission, the cost is a lower bound, and the first line says `at least`:
+
+<!-- output: not run -->
+
+```text
+usage: 52310 in, 4120 out, 0 cache read, 0 cache write, at least $0.0729 (1 Submission not known)
+```
+
+A Submission is not known when its Usage was lost: the Harness restarted under it, its Sandbox was lost, or jr2 could
+not read how it ended. `(a Settlement is not read yet)` tells that jr2 still reads the end of a Submission. The end of a
+Workspace waits for that read, at most 25 seconds. A Submission of an Agent that runs on the Instance Custodian can be
+read after the run ended, so read the run again a little later.
+
+In the JSON, `usage` holds the same Usage: `input`, `output`, `cacheRead`, `cacheWrite` and `cost` for the run;
+`complete`, which is `false` when the cost is a lower bound; `unknown`, the number of Submissions that are not known;
+and `by`, one entry for each Agent and model, with its `agent`, its `model` and its number of `submissions`. jr2 keeps
+64 entries. The Usage of each Agent and model after them is in `rest`, and `jr2 status` prints it as
+`usage: other Agents: …`. The cost is a sum of numbers with decimals, so compare it with a small tolerance, not for
+equality.
+
+To see the cost of all the runs over time, by Workflow, Agent and model, load the Usage dashboard into Grafana:
+[See an Instance in Grafana](see-an-instance-in-grafana.md) tells how.
 
 ## Follow a run
 
@@ -204,6 +276,10 @@ and `read` scopes for the Workflow ([Open the Console](open-the-console.md) give
   [Failure](../reference/glossary.md#failure): `failed: <reason>`, as `jr2 status` shows it. With no token, the rail
   shows only the status `failed`, in orange.
 - For the run that you selected, the Console shows who started it, such as `started by token/ci`.
+- For the run that you selected, the Console shows its record, in the words of `jr2 status`: the total of its Usage,
+  with one line for each Agent and model; its Incidents; and the figures of each Workspace. While an ended run's Usage
+  is not complete, or a figure of a Workspace is not final, the Console reads the run again every 10 s, at most 12
+  times.
 - The Fleet rail lists the ended runs of the Workflow under its live runs. The bottom drawer shows the conversation of
   each Agent slot of the run that you selected ([Open the Console](open-the-console.md#read-a-conversation)).
 
@@ -273,7 +349,8 @@ Console shows it.
 
 The [Harness](../reference/glossary.md#harness) that runs an Agent's Turn also prints the conversation to the log of its
 container, `harness`. The lines have the form that `jr2 logs` prints. Read them with `kubectl logs`. Add `-f` to follow
-them. A cluster that sends its pod logs to a log store keeps them there for as long as that store keeps them.
+them. A cluster that sends its pod logs to a log store keeps them there for as long as that store keeps them:
+[Send the logs to a log store](send-the-logs-to-a-log-store.md) tells how.
 
 For a [Menu](../reference/glossary.md#menu)-only Agent, an Agent with `workspace: "none"`, read the log of the
 [Instance Harness](../reference/glossary.md#instance-harness). It is the `harness` container of the
@@ -306,9 +383,11 @@ kubectl -n <namespace> logs -f <custodian pod> -c harness
 The log of the Harness of a Sandbox's Custodian also tells the story of its run, in lines that start with `[run]`.
 `jr2 logs` does not print these lines:
 
+<!-- output: not run -->
+
 ```text
 …
-jr2 harness serving the Orchestrator on :8443 (mutual TLS, ADR-0058)
+jr2.harness action=ready listener=orchestrator port=8443 tls=mutual
 [run] [status] running · body: cutting
 [run] [status] running · body: working
 [coder] [3668c222-8921-4542-85ce-2f999b559c37/body/coder] [prompt] In docs/intro/repo, run `node bin/greet.js`. Then finish, with what it printed.
@@ -322,6 +401,10 @@ such as `running · body: working`. When the run ends, the line gives its status
 an Emit. A Turn that runs in a different Harness shows only as `[<agent>] [admitted] <prompt>` and
 `[<agent>] [pick] <pick> <input>`. `<input>` is the JSON of the input of the pick, and it is absent for a pick with no
 input. The lines of the story of the run have no Instance ID.
+
+A line that starts with `jr2.harness` is a line of the Harness itself, such as `action=ready` when it serves the
+Orchestrator. Each such line is `jr2.<family>`, then `key=value` pairs, and the first pair, `action=`, tells what
+happened. The Orchestrator, `proxy` and the Effector write their own lines in the same form.
 
 The log of the Harness of a Sandbox's Custodian goes away with its Custodian pod. The Workspace deletes its Sandbox and
 its Custodian when its body gets to its final state, and when a [Failure](../reference/glossary.md#failure) goes up
@@ -358,6 +441,11 @@ cluster, decide who can read the pod logs.
 - [ADR-0022](../reference/decisions/0022-observation-is-a-level-triggered-feed.md): the feeds.
 - [ADR-0023](../reference/decisions/0023-the-harness-prints-the-conversation.md): the conversation in the pod log, and
   the copy that the Orchestrator keeps.
+- [ADR-0087](../reference/decisions/0087-jr2-tells-what-it-does.md): the Incidents of a run, the figures of its
+  Sandboxes, and the form of the log lines of jr2.
 - [Architecture](../concepts/architecture.md): the Harness and the Instance Harness.
 - [Read a conversation](read-a-conversation.md)
 - [Look inside a Sandbox](look-inside-a-sandbox.md)
+- [See an Instance in Grafana](see-an-instance-in-grafana.md)
+- [Follow a run in a trace](follow-a-run-in-a-trace.md)
+- [Send the logs to a log store](send-the-logs-to-a-log-store.md)

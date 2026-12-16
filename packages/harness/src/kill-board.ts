@@ -4,7 +4,8 @@
 // kills here: they come on its connection as events (`guest-kills.ts`, ADR-0084). This module reads
 // no file and starts no process.
 
-import type { KillCause } from "./wire.ts";
+import { logLine } from "./log-line.ts";
+import type { KillCause, KilledProcess } from "./wire.ts";
 
 /** The fixed prefix of a memory kill's text — the same prefix the Orchestrator's fault reason for
  * an `OOMKilled` Harness starts with (ADR-0061, layer 5), so both read as one kind of fault. */
@@ -26,13 +27,15 @@ export type GuardOwner = { agent: string; instanceId: string };
  * the pod's list (ADR-0062). `at`, when the kill is older than its report (a guest agent kept it
  * while no connection was live), is when it happened; else the report's time is. */
 export type FiredKill = { seq: number; limit: string; at?: Date } & (
-  | { peak: string }
+  | { peak: string; top?: KilledProcess[] }
   | { processes: number; cause?: KillCause }
 );
 
-/** A kill as a source announces it: a `FiredKill` with no `seq` yet. */
+/** A kill as a source announces it: a `FiredKill` with no `seq` yet. `top`, on a kill of the
+ * guard: the processes that held the most memory (ADR-0087), for a person; the verdict does not
+ * name them. */
 export type AnnouncedKill = { limit: string; at?: Date } & (
-  | { peak: string }
+  | { peak: string; top?: KilledProcess[] }
   | { processes: number; cause?: KillCause }
 );
 
@@ -100,7 +103,13 @@ export class KillBoard {
       try {
         listener(fired);
       } catch (err) {
-        log(`jr2 harness: a listener of memory kills threw: ${err instanceof Error ? err.message : String(err)}`);
+        log(
+          logLine("harness", [
+            ["action", "listener-threw"],
+            ["error", err instanceof Error ? err.message : String(err)],
+            ["msg", "a listener of memory kills threw"],
+          ]),
+        );
       }
     }
     return seq;

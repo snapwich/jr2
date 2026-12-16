@@ -41,6 +41,7 @@ The diagram shows what `jr2 up` makes, and what [`jr2 run`](../reference/cli.md#
       - **Assembly**: your Workflows and your config
     - **jr2-instance Secret**: holds the Instance token
     - **Fence**: the NetworkPolicies of the namespace
+    - **ServiceMonitor**: when the config sets `metrics.serviceMonitor`
     - **Instance Custodian**: when an Agent is Menu-only, an Effect runs there, or a Hook needs it
     - **Repo cache**: when a Machine has a Sandbox
   - ↓ the Orchestrator asks for each Workspace · ↑ the operator composes its pods
@@ -135,7 +136,7 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
     them, it also applies the Repo cache and the [Instance Custodian](../reference/glossary.md#instance-custodian), and
     waits for them.
 16. It publishes the Assembly to the Orchestrator. When the Orchestrator already has this Assembly, it publishes
-    nothing.
+    nothing. Then, when the config sets `metrics.serviceMonitor`, it applies the ServiceMonitors.
 17. It removes the images that nothing uses now.
 
 `jr2 up` says `converged` only when each pod that it rolled out runs the image that it expected. The labels and the
@@ -304,6 +305,10 @@ keeps and why.
 - When a Machine has a Sandbox, `jr2 up` installs agent-sandbox and `jr2-sandbox-created-once` after the same question,
   or uses the agent-sandbox of another owner. It never changes an agent-sandbox that it did not install, and refuses one
   that does not serve what jr2 writes on each Sandbox.
+- When the config sets `metrics.serviceMonitor`, `jr2 up` writes a ServiceMonitor for the Orchestrator, and one for the
+  operator when it converges the operator. It refuses a cluster that has no ServiceMonitor CRD, and then it applies
+  nothing. When the config does not set it, `jr2 up` deletes the ServiceMonitor of the Orchestrator that it wrote
+  before.
 - `jr2 up` refuses a cluster that is not kind when `registry` is not set and it must build an image. When no registered
   Machine makes a Sandbox, `jr2 up` builds no image and needs no `registry`.
 - Each verb that reads the Instance, other than `jr2 version`, refuses when the Instance and the CLI do not use the same

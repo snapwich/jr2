@@ -142,16 +142,17 @@ func TestResolverAnswersByTheList(t *testing.T) {
 			t.Fatalf("tcp %s: rcode %d", name, rcode(a))
 		}
 	}
-	r.logHas(t, "dns action=refuse name=evil.test type=1 reason=not-listed")
+	r.logHas(t, "jr2.custodian action=refuse via=dns name=evil.test type=1 reason=not-listed")
 	if r.lookups != 0 {
 		t.Fatalf("the resolver asked %d lookups; it asks no server", r.lookups)
 	}
-	// A name with bytes that are no host name is logged as \ddd.
-	q := query("a b", typeA)
+	// A name with bytes that are no host name is quoted and escaped by the log form (ADR-0087), so
+	// it cannot add a pair or a line.
+	q := query("a b\"=\n", typeA)
 	if a := udpAsk(t, addr, q); rcode(a) != rcodeNXDom {
 		t.Fatalf("a b: rcode %d", rcode(a))
 	}
-	r.logHas(t, `name=a\032b`)
+	r.logHas(t, `jr2.custodian action=refuse via=dns name="a b\"=\n" type=1 reason=not-listed`)
 	// A wildcard of `*` never answers an address in any spelling.
 	r2 := newRig(t, func(cfg map[string]any, _ *Options) {
 		cfg["egress"] = []map[string]any{{"host": "*"}, {"host": "api.test"}}
@@ -232,7 +233,7 @@ func TestResolverRateIsBounded(t *testing.T) {
 	if got > 10 || got == 0 {
 		t.Fatalf("%d answers to 50 queries at a rate of 5", got)
 	}
-	r.logHas(t, "dns action=refuse reason=rate")
+	r.logHas(t, "jr2.custodian action=refuse via=dns reason=rate")
 }
 
 // ---- 3. TLS with no termination, and HTTP by Host ----
@@ -902,8 +903,8 @@ func TestKeysAndHealth(t *testing.T) {
 	if err != nil || res.StatusCode != 204 {
 		t.Fatalf("/healthz: %v %v", res, err)
 	}
-	r.logHas(t, "jr2.custodian ready secrets=API_KEY,API_KEY2,BAD_KEY,BOUND_OPEN,GIT_TOKEN,MODEL_KEY,PATH_KEY hosts=")
-	r.logHas(t, "action=refuse secret=BAD_KEY reason=value")
+	r.logHas(t, "jr2.custodian action=ready secrets=API_KEY,API_KEY2,BAD_KEY,BOUND_OPEN,GIT_TOKEN,MODEL_KEY,PATH_KEY hosts=")
+	r.logHas(t, "jr2.custodian action=refuse secret=BAD_KEY reason=value error=")
 }
 
 func TestConnectionLimitFillsOnlyItsOwnProxy(t *testing.T) {
@@ -955,11 +956,16 @@ func TestLogHoldsNoValueAndIsBounded(t *testing.T) {
 	now = now.Add(1100 * time.Millisecond)
 	lg.Flush()
 	lines := strings.Count(buf.String(), "\n")
-	if lines != 21 || !strings.Contains(buf.String(), "dropped=30") {
+	if lines != 21 || !strings.HasSuffix(buf.String(), "jr2.custodian action=refuse dropped=30\n") {
 		t.Fatalf("%d lines:\n%s", lines, buf.String())
 	}
-	if got := escape("a\nb c=d\x00"); got != `a\010b\032c\061d\000` {
-		t.Fatalf("escape: %q", got)
+	// Each value goes through the log form's quote and escape (ADR-0087): a name from a Sandbox
+	// adds no pair and no line.
+	lg = NewLog(&lockedBuf{})
+	buf = lg.w.(*lockedBuf)
+	lg.Refuse("action", "refuse", "target", "a\nb c=d\x00\xff", "port", "443", "reason", "not-listed")
+	if got, want := buf.String(), `jr2.custodian action=refuse target="a\nb c=d\u0000\ufffd" port=443 reason=not-listed`+"\n"; got != want {
+		t.Fatalf("escape:\n got %q\nwant %q", got, want)
 	}
 }
 

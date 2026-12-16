@@ -4,11 +4,18 @@
 // exits 1. A test imports `module-paths.ts`, never this module.
 
 import { writeFileSync } from "node:fs";
-import { globalPaths, globalPathsFault } from "./module-paths.ts";
+import { logLine, logParts } from "./log-line.ts";
+import { globalPaths, globalPathsFault, modulePathsRemedy, outsideModulePaths } from "./module-paths.ts";
 
 const fault = globalPathsFault(globalPaths());
 if (fault !== undefined) {
-  console.error(`jr2 harness: ${fault}`);
+  console.error(
+    logLine("harness", [
+      ["action", "refuse"],
+      ...logParts("paths", outsideModulePaths(globalPaths()).join(",")),
+      ["msg", `node looks for modules in paths ${modulePathsRemedy()}`],
+    ]),
+  );
   try {
     writeFileSync("/dev/termination-log", fault);
   } catch {

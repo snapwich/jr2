@@ -34,12 +34,13 @@ an Agent is a definition jr2 maps into the Harness, and the Instance folder hold
 - **`harness` is the agent-runtime section of `jr2.config.ts`** — it declares what the instance can **reach**, never
   which model to use: a custom provider (`{ api, baseUrl }` plus token limits — `contextWindow`/`maxTokens`,
   provider-level and per-model, since a custom id has no catalog entry and unset limits resolve to 0, starving
-  auto-compaction — e.g. an OpenAI-compatible vLLM endpoint), the gateways pi's catalog providers send their calls to
-  (`catalog`, below), and any other env that the Harness needs; the credentials Agents use are the Held secrets of the
-  top-level `secrets` list (below). `harness.env` is the env of the Harness container alone, and no program of a Sandbox
-  gets it ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): model concerns are
-  Harness semantics, and users configure them here. `jr2 up` preflights every model the definitions name, from inside
-  the cluster (ADR-0019). A model of pi's catalog whose provider no pod holds a key for fails the preflight, unless a
+  auto-compaction — e.g. an OpenAI-compatible vLLM endpoint; and a model's `rates`, below), the gateways pi's catalog
+  providers send their calls to (`catalog`, below), and any other env that the Harness needs; the credentials Agents use
+  are the Held secrets of the top-level `secrets` list (below). `harness.env` is the env of the Harness container alone,
+  and no program of a Sandbox gets it
+  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): model concerns are Harness
+  semantics, and users configure them here. `jr2 up` preflights every model the definitions name, from inside the
+  cluster (ADR-0019). A model of pi's catalog whose provider no pod holds a key for fails the preflight, unless a
   credential in `harness.env` (an AWS role for Bedrock, say) reaches it. An instance-wide default model was tried and
   removed: it was reached through `.env` (`JR2_MODEL`), which put a design decision in the file reserved for
   deployment-varying values (ADR-0019) — and split one fact in two, since the endpoint's per-model token limits were
@@ -67,6 +68,16 @@ an Agent is a definition jr2 maps into the Harness, and the Instance folder hold
   replaces the base URL of every model of one pi catalog provider — a LiteLLM gateway in front of Bedrock, for
   `anthropic/…`. The catalog keeps its limits, cost and thinking levels; only the endpoint moves. It is reach, not a
   model choice: it says nothing about which model an Agent names.
+- **A model of the custom provider can have `rates`.** `harness.provider.models.<id>.rates` is
+  `{ input, output, cacheRead?, cacheWrite? }`, in US dollars for each million tokens. The Harness gives them to its
+  engine as the model's cost, so the cost of each answer of that model is in the Usage of its Submission
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)). A model with no `rates` costs 0, and an absent `cacheRead` or
+  `cacheWrite` is 0. `loadConfig` refuses a rate that is not a finite number of 0 or more, with the path of its key, and
+  the Harness checks the rates again when it starts. A catalog model costs what pi's catalog at the pin says, also
+  behind a gateway of `harness.catalog`, and `rates` does not apply to it. A guest harness never runs on the custom
+  provider
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)), so
+  `rates` prices only jr2's engine.
 
 ## Dials: a workflow may set two of a definition's fields for one Turn
 

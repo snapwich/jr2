@@ -28,6 +28,7 @@ import {
   HARNESS_LISTENER_PORT,
   INSTANCE_SECRET,
   KIT_VERSION,
+  METRICS_PORT,
   ORCHESTRATOR_PORT,
   ORCHESTRATOR_SERVICE,
   REPO_CACHE,
@@ -115,7 +116,8 @@ export const CUSTODIAN_ORCHESTRATOR_PORTS = [8443, 8444] as const;
  * - each Custodian admits this Instance's Orchestrator to the ports of its Harness and its Effector;
  * - the Orchestrator admits the Custodians of its namespace to its listener for Harnesses, and no other pod. Its API
  *   port stays open, as it is with no policy: the CLI's port-forward, an ingress (`--url`) and a foreign dispatch
- *   (ADR-0071) reach it there. Its egress stays open: it dials the API server and each Custodian.
+ *   (ADR-0071) reach it there. Its metrics port is open too, because the scraper is in another namespace (ADR-0087).
+ *   Its egress stays open: it dials the API server, each Custodian and the trace endpoint of the config.
  *
  * Every selector is a label of the Instance's own pods in this namespace, never an address.
  */
@@ -165,7 +167,7 @@ export function namespacePolicies(opts: { name: string; namespace: string }): st
         policyTypes: ["Ingress"],
         ingress: [
           { from: [{ podSelector: custodians }], ports: [tcp(HARNESS_LISTENER_PORT)] },
-          { ports: [tcp(ORCHESTRATOR_PORT)] },
+          { ports: [tcp(ORCHESTRATOR_PORT), tcp(METRICS_PORT)] },
         ],
       },
     },
@@ -712,6 +714,7 @@ export function instanceObjects(opts: {
                 ports: [
                   { name: "api", containerPort: ORCHESTRATOR_PORT },
                   { name: "harnesses", containerPort: HARNESS_LISTENER_PORT },
+                  { name: "metrics", containerPort: METRICS_PORT },
                 ],
                 envFrom: [{ secretRef: { name: INSTANCE_SECRET } }],
                 env: [
@@ -743,6 +746,9 @@ export function instanceObjects(opts: {
                   // that the port of the container, of the Service and of the NetworkPolicy that
                   // admits the Custodians is visibly one number.
                   { name: "JR2_HARNESS_LISTENER_PORT", value: String(HARNESS_LISTENER_PORT) },
+                  // The metrics listener (ADR-0087): with no env the process takes a free port, so a pod
+                  // sets the port of the container, of the Service and of the NetworkPolicy here.
+                  { name: "JR2_METRICS_PORT", value: String(METRICS_PORT) },
                 ],
                 // The Orchestrator writes no Repo resource and never clones (ADR-0051) — the Repo cache
                 // does, reading the credential Secret that its config names, which `jr2 up` wrote
@@ -808,14 +814,17 @@ export function instanceObjects(opts: {
     {
       apiVersion: "v1",
       kind: "Service",
-      metadata: meta(ORCHESTRATOR_SERVICE),
+      // The label `app` is the Service's own among the Services of the namespace: the Orchestrator's
+      // ServiceMonitor selects it (ADR-0087).
+      metadata: meta(ORCHESTRATOR_SERVICE, { app: ORCHESTRATOR_SERVICE }),
       spec: {
         selector: { app: ORCHESTRATOR_SERVICE },
-        // The API port, and the listener for Harnesses (ADR-0058): a port of the Service, its target
-        // port and the container's port are one number (ADR-0084).
+        // The API port, the listener for Harnesses (ADR-0058) and the metrics (ADR-0087): a port of the
+        // Service, its target port and the container's port are one number (ADR-0084).
         ports: [
           { name: "api", port: ORCHESTRATOR_PORT, targetPort: ORCHESTRATOR_PORT },
           { name: "harnesses", port: HARNESS_LISTENER_PORT, targetPort: HARNESS_LISTENER_PORT },
+          { name: "metrics", port: METRICS_PORT, targetPort: METRICS_PORT },
         ],
       },
     },

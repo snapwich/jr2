@@ -21,10 +21,17 @@
  * Runaway), `aborted` (something else ended the Turn, no sweep came in time, or it was over before
  * it started — ADR-0026). */
 export type SettlementOutcome = "completed" | "ended" | "failed" | "aborted";
+/** Each {@link SettlementOutcome}. */
+export const SETTLEMENT_OUTCOMES: readonly SettlementOutcome[] = ["completed", "ended", "failed", "aborted"];
 
 /** The error payload a `failed` or `aborted` Settlement carries. A `completed` or an `ended` one
- * carries none. */
-export type SettlementError = { type: string; message?: string };
+ * carries none. `provider`: the Turn failed on its model provider, and `limit` says whether it was
+ * provider pressure (ADR-0087; in a guest harness its source is `proxy`'s count of failed model
+ * calls, never the Sandbox's text). `boot`: on a `harness_restarted` Settlement that a rebuild
+ * settled, the id of the new Harness process, so one restart is counted once; the cut of a drain
+ * has none, and is counted by its `submissionId`. Each is dropped when it is out
+ * of its shape, and the Settlement is kept (`harness-client.ts`). */
+export type SettlementError = { type: string; message?: string; provider?: { limit: boolean }; boot?: string };
 
 /** `SettlementError.type` for a swept Submission (ADR-0024/0025). */
 export const SUBMISSION_ABORTED = "submission_aborted";
@@ -49,18 +56,54 @@ export const SUBMISSION_RUNAWAY = "runaway";
  * Settlement, not a 404. The Agent actor switches on this type, never on the message's prose. */
 export const SUBMISSION_HARNESS_RESTARTED = "harness_restarted";
 
-/** What a Submission's model answers spent, summed: tokens, and the cost in US dollars from the
- * model's catalog rates (0 for a model with no rates). */
-export type SubmissionUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+/** `SettlementError.type` for a Submission whose turn threw (a provider failure after its retries,
+ * the Menu's connect or list failed). The Harness writes it. */
+export const SUBMISSION_FAILED = "submission_failed";
 
-/** One settled Submission, in the shape `?view=history`'s `settlements` reports. `usage` is absent
- * when no model answer reported one, or when the Submission was lost with a restarted Harness. The
- * Orchestrator does not read it yet: the @model tier records it per trial (ADR-0066). */
+/** Usage as numbers: the tokens as the provider reported them (`input`, `output`, and the tokens
+ * read from and written to its cache), and `cost`, the cost in US dollars that the Harness computed
+ * from the model's rates (0 for a model with no rates). */
+export type ModelUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+
+/** The Usage of a Submission, summed over its model calls. `byModel`: the same Usage, split by
+ * model. Each key is the model specifier (`<provider>/<model id>`) of a model that the Turn was
+ * admitted with, or the fixed word `other` for each other model; at most 8 keys. A model specifier
+ * always has a `/`, so `other` is never a real model. When `byModel` is present, the Orchestrator
+ * reads only `byModel`, and the fields above are its sum; when it is absent, the Orchestrator
+ * counts the fields under the model of the Turn's admission. */
+export type SubmissionUsage = ModelUsage & { byModel?: Record<string, ModelUsage> };
+
+/** The figures of a Workspace that its Harness reports (ADR-0087), with each Settlement and at
+ * `GET /report`. `at`: when the Harness made the report. `memory`: the highest memory use of the
+ * Sandbox's container that the guard read, and that container's limit; absent when the guard
+ * reported no peak. It leaves out a User Container and Docker (ADR-0061, ADR-0085). `refusals`:
+ * `proxy`'s counts since its start `boot`: Egress list refusals apart from refused DNS queries,
+ * and the dial guard refusals of `proxy`; absent when `proxy` gave no count. Within one `boot` each
+ * count only goes up. */
+export type WorkspaceReport = {
+  at: string;
+  memory?: { peakBytes: number; containerLimitBytes?: number };
+  refusals?: { boot: string; egress: number; dns: number; dialGuard: number };
+};
+
+/** One settled Submission, in the shape `?view=history`'s `settlements` reports. `usage`: present
+ * means known, absent means not known. The Harness sends it, with zeros when no model answered
+ * (also for a Submission that never ran), on each Settlement whose Usage it holds whole. It leaves
+ * `usage` out only when the Usage is lost: a Submission that a restarted Harness rebuilt, a
+ * Submission of jr2's engine whose run did not end within 2 s of its sweep, and a guest harness's
+ * Turn whose Usage did not come in time or whose withdraw failed. A `usage` that is present holds
+ * what the providers reported: an answer that a sweep, a cut or a provider error ended adds only
+ * what came before the end, and an attempt that the engine retried adds nothing. The Orchestrator
+ * adds a known `usage` to the run's record and counts an absent one as not known (`usage.ts`); the
+ * @model tier also records it for each trial (ADR-0066). `report`: the
+ * Workspace's figures as the Harness of a Sandbox held them when it settled (ADR-0087); the
+ * Instance Harness sends none, and one out of its shape is dropped (`harness-client.ts`). */
 export type Settlement = {
   submissionId: string;
   outcome: SettlementOutcome;
   error?: SettlementError;
   usage?: SubmissionUsage;
+  report?: WorkspaceReport;
 };
 
 /** Where a chunk sits on the durable stream. Ordering only (`batch`, then `index`); the Harness
@@ -90,6 +133,10 @@ export type SubmissionSettledEvent = StreamChunk<"submission-settled"> & Settlem
 export type MemoryLimitEvent = StreamChunk<"memory-limit"> & {
   /** Absent from an older Harness's event, which had none. */
   id?: string;
+  /** When the kill happened (ISO), as `GET /memory-kills` has it: the event can come later than the
+   * kill, for example on a stream that is read again after the Orchestrator restarts. Absent from an
+   * older Harness's event. */
+  at?: string;
   /** Absent for a kernel kill that the guard counted (`processes`). */
   peak?: string;
   limit: string;
@@ -97,6 +144,9 @@ export type MemoryLimitEvent = StreamChunk<"memory-limit"> & {
   processes?: number;
   /** Only with `processes`: why the kernel killed, where the guard could tell (`KillCause`). */
   cause?: KillCause;
+  /** Only on a kill of the guard (never with `processes`): the processes that held the most memory
+   * when it killed, largest first (ADR-0087). For a person; no Agent reads it. */
+  top?: KilledProcess[];
 };
 
 /** One event on the durable stream (`GET ?offset=…&view=updates` → 200 JSON array). */
@@ -249,17 +299,32 @@ export type PodMemoryKill = {
   processes?: number;
   /** Only with `processes`: why the kernel killed, where the guard could tell. */
   cause?: KillCause;
+  /** Only on a kill of the guard (never with `processes`): the processes that held the most memory
+   * when it killed, largest first (ADR-0087). */
+  top?: KilledProcess[];
   told: LiveConversation[];
 };
+
+/** One process that a kill of the guard named (ADR-0087): its name (its program's file name, and its `comm`
+ * after a `:` when the two differ; data of the Sandbox: at most `MAX_PROCESS_NAME` bytes of JSON text) and the anonymous and shared memory it held, in
+ * bytes. */
+export type KilledProcess = { name: string; bytes: number };
+
+/** The most processes that one kill of the guard names. */
+export const MAX_TOP_PROCESSES = 5;
+/** The longest `name` of a `KilledProcess`, in bytes of JSON text, its quotes not counted. */
+export const MAX_PROCESS_NAME = 64;
 
 /** What `GET /memory-kills` answers (200): the newest kills, oldest first. */
 export type MemoryKillsResponse = { kills: PodMemoryKill[] };
 
 // The bounds of the list, the same on the two sides of the wire (ADR-0062). The Agent's uid can
 // write the file the list is read from, so the Harness keeps no kill, and no `told` entry, that the
-// Orchestrator drops. With these bounds the largest answer is 149,387 bytes, under the
-// Orchestrator's read of 256 KiB: 16 kernel kills of 216 bytes (a kill of the guard, with its
-// peak and no count or cause, is 208) and 32 `told` entries of 284 bytes each.
+// Orchestrator drops. With these bounds the largest answer is 157,467 bytes, under the
+// Orchestrator's read of 256 KiB: 16 kills of the guard of 721 bytes each — the peak, and a `top` of
+// `MAX_TOP_PROCESSES` processes, each with a name of `MAX_PROCESS_NAME` bytes of escaped JSON text
+// and a size of 16 digits (ADR-0087); a kernel kill, with its count and cause and no `top`, is 216 —
+// and 32 `told` entries of 284 bytes each.
 
 /** The most processes one kernel kill reports. */
 export const MAX_KILLED_PROCESSES = 999;

@@ -41,6 +41,12 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's status shows "done"
       And the run's body settled as "finished"
       And the run's Sandbox is destroyed
+      # The Usage of the Turn's one answer, priced by the model's `rates`, is on the record after
+      # the Sandbox is deleted: the delete waits for the read of the swept Submission (ADR-0087).
+      And the run's Usage is already complete, with the rows:
+        | agent | model        | in  | out | cost    | submissions |
+        | coder | fake/model-x | 100 | 10  | 0.00045 | 1           |
+      And `jr2 runs` gives the run a cost of 0.00045
 
   Rule: a per-run Repo passes the credentials fence or is refused
     ADR-0051. A bound slot is code the instance typechecked and deployed; a PER-RUN slot is a
@@ -455,6 +461,8 @@ Feature: a workspace() run drives a real Sandbox on kind
     `/work`; the editor, a second Agent, joins both into report.txt; and a file-body `http` sends
     report.txt from the Workspace's Effector, its path relative to `/work`. Only one folder that every
     step shares makes the upload hold both lines.
+    The editor's `bash` call, which the real Harness keeps, is the span `tool bash` under the span of
+    the editor's Turn, in the trace that the scenario's collector gets (ADR-0087).
 
     Scenario: a command, two Agents and a file-body http share /work, and no Repo is attached
       Given the kind instance is serving
@@ -468,6 +476,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Agent in the Sandbox calls "edited" with summary "joined the notes"
       Then the upload holds the command's line and the writer's, and the command ran in the shared folder
       And the run's Sandbox is destroyed
+      And the collector gets the span "tool bash" under the span "turn editor" of the run
 
   Rule: a nested Workspace has a Sandbox of its own, and loses it when a Machine of the run stops it
     ADR-0012. The `nested` and `pooled` workflows invoke a child `workspace()` from a state of a parent
@@ -1080,6 +1089,30 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the Agent's bash printed "after-the-hog"
       When the Agent in the Sandbox calls "finish" with summary "ok"
       Then the run's status shows "done"
+
+  @kvm
+  Rule: a memory kill of the guard is an Incident of the run that names its largest processes, and the Workspace's figures are final after the Sandbox goes
+    ADR-0087, ADR-0061. The guard stops the Agent's processes, reads the size of each, and names the largest five, largest
+    first, in its kill. The Orchestrator keeps the kill once in the run's record, as a `memory-kill` Incident with the
+    Sandbox, the Agent, the peak, the limit and the processes, prints one `jr2.incident` line for it, and `jr2 status`
+    prints an `incident:` line. Each Settlement carries the Workspace's report: the peak of the container of the Sandbox
+    Image and its limit. Before the Sandbox's delete the Orchestrator reads the report once more and marks the figures
+    final, so a person who reads the run after it ended sees what its Sandbox used. At the kit Size (the `hogged`
+    workflow), with the hog of the memory guard Rule.
+
+    Scenario: the hog's process is named in the run's record, its line and jr2 status, and the peak is final after the run
+      Given the kind instance is serving
+      When I start the "hogged" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the Agent's bash allocates memory past its limit
+      Then the guard in the guest ended the hog, and the guest agent lives
+      And the run's record keeps one memory-kill Incident, of the "coder", whose largest process is the hog's "node"
+      And `jr2 status` prints the memory-kill Incident with the hog's process "node"
+      And the orchestrator printed one memory-kill Incident line for the run, with the hog's process "node"
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+      And the run's record keeps the Workspace's figures, final, with a peak above zero and at most the container's limit
+      And `jr2 status` prints the Workspace's final figures
 
   @kvm
   Rule: in a Sandbox on a kernel of its own a kernel memory kill ends single processes of the Agent, and jr2 reports it

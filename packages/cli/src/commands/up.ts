@@ -118,6 +118,7 @@ import {
   CA_CONFIGMAP,
   namedExtraModels,
   type GuestHarnessSpec,
+  serviceMonitorLabels,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
 import { checkFence, fenceRefusal } from "../fence-check.ts";
@@ -235,6 +236,14 @@ import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuar
 import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
 import { applyOperatorBoundary } from "../operator-boundary.ts";
 import {
+  hasServiceMonitorCrd,
+  noServiceMonitorCrdRefusal,
+  OPERATOR_MONITOR,
+  ORCHESTRATOR_MONITOR,
+  removeOrchestratorMonitor,
+  serviceMonitorObjects,
+} from "../service-monitor.ts";
+import {
   convergeKata,
   KATA_RUNTIME_CLASS,
   kataManifest,
@@ -270,6 +279,7 @@ import { imagesIn, kindCluster, sweepImages } from "../sweep.ts";
 import { chartFilesIn, checkInstance, onMachine, type CheckedInstance } from "../instance-check.ts";
 import { standingLine } from "./status.ts";
 import { parseCommand } from "../command-table.ts";
+import { joinLogParts, readLogLine } from "../log-line-read.ts";
 
 export async function up(args: string[], io: Io): Promise<number> {
   const { values } = parseCommand("up", args);
@@ -471,6 +481,24 @@ export async function up(args: string[], io: Io): Promise<number> {
     return 1;
   }
   if (volumePlan.line) activity(io, volumePlan.line);
+
+  // --- the ServiceMonitors (ADR-0087): the CRD before anything is applied -----------------------------
+  // Only when the config asks for them: a converge with no `metrics.serviceMonitor` reads no CRD, so it needs no
+  // cluster-scoped right for them.
+  const monitorLabels = serviceMonitorLabels(config.metrics);
+  if (monitorLabels !== undefined) {
+    let crd: boolean;
+    try {
+      crd = await hasServiceMonitorCrd(kube, ctx);
+    } catch (err) {
+      activity(io, `refusing: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    if (!crd) {
+      activity(io, `refusing: ${noServiceMonitorCrdRefusal(context)}`);
+      return 1;
+    }
+  }
 
   // --- the nodes (ADR-0045, ADR-0052, ADR-0085): one read for the platforms and the Sandbox nodes --------
   // `jr2 up` changes no node (ADR-0019): it reads the nodes, and later finds the Isolation case on the Sandbox nodes
@@ -1886,6 +1914,33 @@ export async function up(args: string[], io: Io): Promise<number> {
     mounts: mountedDigests((JSON.parse(instanceList) as { items: KubeObject[] }).items),
   });
   if (!published) return 1;
+
+  // --- the ServiceMonitors (ADR-0087): after the publish, as their own List ------------------------------
+  // After the Instance's List, whose Service they select, and after the publish: a ServiceMonitor is optional, so a
+  // refusal of its apply stops the converge only when the Instance and its Assembly are in place. A cluster with no
+  // such CRD refused above. The operator's goes only with the operator that this converge manages, and a
+  // converge never deletes it: another Instance can have asked for it.
+  if (monitorLabels !== undefined) {
+    const operatorMonitor = config.operator?.manage !== false;
+    activity(
+      io,
+      `metrics: applying the ServiceMonitor ${ORCHESTRATOR_MONITOR}` +
+        (operatorMonitor ? ` and ${OPERATOR_NAMESPACE}/${OPERATOR_MONITOR}` : ""),
+    );
+    await kube.apply({
+      manifest: serviceMonitorObjects({ name, namespace, labels: monitorLabels, operator: operatorMonitor }),
+      ...ctx,
+    });
+    if (!operatorMonitor) {
+      activity(
+        io,
+        `metrics: the operator's ServiceMonitor is the cluster admin's (operator.manage: false); jr2 up writes none ` +
+          `in ${OPERATOR_NAMESPACE}`,
+      );
+    }
+  } else if (await removeOrchestratorMonitor(kube, { namespace, ...ctx })) {
+    activity(io, `metrics: deleted the ServiceMonitor ${ORCHESTRATOR_MONITOR} — metrics.serviceMonitor is not set`);
+  }
 
   await reportOlderWorkspaces(io, kube, namespace, ctx, converged, assemblyImages);
   await sweepAfterConverge(io, { build, kube, context, ctx, converged, previous });
@@ -3351,8 +3406,9 @@ async function preflightProviders(
     // Each guest harness (ADR-0086): the models that the check pod resolved, and the check of each one that the list
     // above did not name. A refusal of `guestModelsFor` fails the converge with its text.
     const guestVerdicts = guestCheckVerdicts(output);
-    for (const g of checkPod.guests) {
-      const verdict = guestVerdicts.get(g.word);
+    for (const [i, g] of checkPod.guests.entries()) {
+      // The check names each guest harness by its place in the argv, from 1.
+      const verdict = guestVerdicts.get(i + 1);
       if (verdict === undefined) {
         faults.push(
           `provider preflight did not resolve the models of the guest harness of ${g.agents.join(", ")} ` +
@@ -3603,38 +3659,69 @@ export type McpUse = { workflow: string; slot: string; server: string; tools: re
 /** One MCP server's result line (`preflight-line.ts` in `@jr2/harness`). */
 type McpCheckVerdict = { kind: "listed"; tools: string[] } | { kind: "refused" | "warn" | "fault"; reason: string };
 
+/** The check container's `jr2.preflight` lines (`preflight-line.ts` in `@jr2/harness`), read in
+ * the log form: a line that is not wholly in the form is not a result. */
+function preflightLines(output: string): Map<string, string>[] {
+  const out: Map<string, string>[] = [];
+  for (const line of output.split("\n")) {
+    const read = readLogLine(line);
+    if (read?.family === "preflight") out.push(read.pairs);
+  }
+  return out;
+}
+
+/** The `<key>1` … `<key><n>` values of a line, `n` from `count`'s value; undefined when the count is
+ * not a count, or a value is missing. A value that the writer cut (`cut=`) is undefined too, unless
+ * `cutMark` is given: then it is the kept start and the mark. */
+function numbered(pairs: Map<string, string>, count: string, key: string, cutMark?: string): string[] | undefined {
+  const raw = pairs.get(count);
+  if (raw === undefined || !/^\d{1,5}$/.test(raw)) return undefined;
+  const cut = new Set((pairs.get("cut") ?? "").split(","));
+  const listed: string[] = [];
+  for (let i = 1; i <= Number(raw); i++) {
+    const value = pairs.get(`${key}${i}`);
+    if (value === undefined) return undefined;
+    if (cut.has(`${key}${i}`)) {
+      if (cutMark === undefined) return undefined;
+      listed.push(value + cutMark);
+    } else listed.push(value);
+  }
+  return listed;
+}
+
+/** The mark after the kept start of a tool name that the check cut. Such a name is longer than any
+ * name an allowlist can hold (an MCP tool name is at most 128 characters), so it matches none. */
+const CUT_NAME = "… (cut)";
+
 /** The servers whose listing began (`start` lines). */
 export function mcpCheckStarts(output: string): Set<string> {
   const started = new Set<string>();
-  for (const line of output.split("\n")) {
-    const m = /^jr2\.preflight mcp=(\S+) start$/.exec(line.trim());
-    if (m) started.add(m[1]!);
+  for (const pairs of preflightLines(output)) {
+    const server = pairs.get("mcp");
+    if (server !== undefined && pairs.get("result") === "start") started.add(server);
   }
   return started;
 }
 
 /** Each MCP server's verdict, off the check container's output lines (`preflight-line.ts` in
- * `@jr2/harness`, held to this parser by a test). A list that is not JSON is the check's fault. */
+ * `@jr2/harness`, held to this parser by a test). A list that does not read is the check's fault. */
 export function mcpCheckVerdicts(output: string): Map<string, McpCheckVerdict> {
   const verdicts = new Map<string, McpCheckVerdict>();
-  for (const line of output.split("\n")) {
-    const m = /^jr2\.preflight mcp=(\S+) (listed|refused|warn|fault)=(.*)$/.exec(line.trim());
-    if (!m) continue;
-    if (m[2] !== "listed") {
-      verdicts.set(m[1]!, { kind: m[2] as "refused" | "warn" | "fault", reason: m[3]! });
+  for (const pairs of preflightLines(output)) {
+    const server = pairs.get("mcp");
+    const result = pairs.get("result");
+    if (server === undefined) continue;
+    if (result === "refused" || result === "warn" || result === "fault") {
+      verdicts.set(server, { kind: result, reason: joinLogParts(pairs, "reason") ?? "" });
       continue;
     }
-    let tools: unknown;
-    try {
-      tools = JSON.parse(m[3]!);
-    } catch {
-      tools = undefined;
-    }
+    if (result !== "listed") continue;
+    const tools = numbered(pairs, "tools", "tool", CUT_NAME);
     verdicts.set(
-      m[1]!,
-      Array.isArray(tools) && tools.every((t) => typeof t === "string")
-        ? { kind: "listed", tools: tools as string[] }
-        : { kind: "fault", reason: `the check wrote a tool list that is not a JSON list of names — a jr2 defect` },
+      server,
+      tools !== undefined
+        ? { kind: "listed", tools }
+        : { kind: "fault", reason: `the check wrote a tool list that is not a list of names — a jr2 defect` },
     );
   }
   return verdicts;
@@ -3721,40 +3808,35 @@ type CheckVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: 
  * verdict was on when the pod stopped; a model with neither was never reached. */
 export function checkStarts(output: string): Set<string> {
   const started = new Set<string>();
-  for (const line of output.split("\n")) {
-    const m = /^jr2\.preflight model=(\S+) start$/.exec(line.trim());
-    if (m) started.add(m[1]!);
+  for (const pairs of preflightLines(output)) {
+    const model = pairs.get("model");
+    if (model !== undefined && pairs.get("result") === "start") started.add(model);
   }
   return started;
 }
 
 /** What the check made of each guest harness (`preflight-line.ts` in `@jr2/harness`, held to this parser by a test),
- * by its argv word: its models, or its fault. */
+ * by the place of its argv word after `--guest`, from 1: its models, or its fault. */
 export function guestCheckVerdicts(
   output: string,
-): Map<string, { kind: "models"; models: string[] } | { kind: "fault"; reason: string }> {
-  const verdicts = new Map<string, { kind: "models"; models: string[] } | { kind: "fault"; reason: string }>();
-  for (const line of output.split("\n")) {
-    const m = /^jr2\.preflight guest=(\S+) (models|fault)=(.*)$/.exec(line.trim());
-    if (!m) continue;
-    if (m[2] === "fault") {
-      verdicts.set(m[1]!, { kind: "fault", reason: m[3]! });
+): Map<number, { kind: "models"; models: string[] } | { kind: "fault"; reason: string }> {
+  const verdicts = new Map<number, { kind: "models"; models: string[] } | { kind: "fault"; reason: string }>();
+  for (const pairs of preflightLines(output)) {
+    const raw = pairs.get("guest");
+    const result = pairs.get("result");
+    if (raw === undefined || !/^[1-9]\d{0,4}$/.test(raw)) continue;
+    const guest = Number(raw);
+    if (result === "fault") {
+      verdicts.set(guest, { kind: "fault", reason: joinLogParts(pairs, "reason") ?? "" });
       continue;
     }
-    let models: unknown;
-    try {
-      models = JSON.parse(m[3]!);
-    } catch {
-      models = undefined;
-    }
+    if (result !== "models") continue;
+    const models = numbered(pairs, "models", "model");
     verdicts.set(
-      m[1]!,
-      Array.isArray(models) && models.every((x) => typeof x === "string")
-        ? { kind: "models", models: models as string[] }
-        : {
-            kind: "fault",
-            reason: `the check said ${JSON.stringify(m[3])}, which is not a list of models — a jr2 defect`,
-          },
+      guest,
+      models !== undefined
+        ? { kind: "models", models }
+        : { kind: "fault", reason: "the check wrote a list of models that does not read — a jr2 defect" },
     );
   }
   return verdicts;
@@ -3764,10 +3846,13 @@ export function guestCheckVerdicts(
  * to this parser by a test). A line that is not a result is not a verdict. */
 export function checkVerdicts(output: string): Map<string, CheckVerdict> {
   const verdicts = new Map<string, CheckVerdict>();
-  for (const line of output.split("\n")) {
-    const m = /^jr2\.preflight model=(\S+) (?:(ok)|(fault|busy|warn)=(.*))$/.exec(line.trim());
-    if (!m) continue;
-    verdicts.set(m[1]!, m[2] ? { kind: "ok" } : { kind: m[3] as "fault" | "busy" | "warn", reason: m[4]! });
+  for (const pairs of preflightLines(output)) {
+    const model = pairs.get("model");
+    const result = pairs.get("result");
+    if (model === undefined) continue;
+    if (result === "ok") verdicts.set(model, { kind: "ok" });
+    else if (result === "fault" || result === "busy" || result === "warn")
+      verdicts.set(model, { kind: result, reason: joinLogParts(pairs, "reason") ?? "" });
   }
   return verdicts;
 }

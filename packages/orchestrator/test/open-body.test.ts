@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { assign, createActor, fromPromise, SimulatedClock, type AnyActorRef, type AnyStateMachine } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
-import { agentActorWith } from "../src/actor.ts";
+import { agentActorWith, isChartAgent } from "../src/actor.ts";
 import type { AgentDefinition } from "../src/agent.ts";
 import { CHART_BRIEFING, chartSchema, ChartRefusal, admitChart, type ParsedChart } from "../src/chart.ts";
 import { toml } from "./_toml.ts";
@@ -1270,6 +1270,23 @@ test("customize: a wrapper's retuned lent Agent is the one its Open body lends, 
   // A Chart invokes an Agent through its start check, and the check inherits every other method.
   const borrowed = (compiled.implementations.actors as Record<string, unknown>).coder;
   assert.equal(Object.getPrototypeOf(borrowed), lent.actors.coder);
+});
+
+test("an Agent that a Chart mints is marked: its metrics count it as `chart`; a lent Agent keeps its name (ADR-0087)", () => {
+  const { machine } = rig();
+  const decl = openBodyDecl(machine);
+  const lent = lentOf(bodyLogic(machine))!;
+  const minted: unknown[] = [];
+  compileChart(admitChart(LOOP, decl, lent), lent, decl, {
+    mintAgent: (_s, d) => {
+      const logic = agentActorWith(() => new MockFlueClient(), d);
+      minted.push(logic);
+      return logic;
+    },
+  });
+  assert.equal(minted.length, 1, "the review loop mints its reviewer");
+  assert.equal(isChartAgent(minted[0]), true);
+  assert.equal(isChartAgent(lent.actors.coder), false, "the lent coder is the author's");
 });
 
 test("the lent Effect: a Chart's invoke fills its input slots, and its output routes the Chart", async () => {

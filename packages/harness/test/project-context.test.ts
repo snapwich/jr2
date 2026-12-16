@@ -408,11 +408,9 @@ test("projectContexts: each folder loads once, so a later change of AGENTS.md do
   assert.equal(lines.length, 1, lines.join("\n"));
   assert.match(
     lines[0]!,
-    new RegExp(
-      `^jr2 harness: no project context from ${dir}: its read through the guest agent failed: it read more than 4 bytes`,
-    ),
+    new RegExp(`^jr2\\.harness action=no-project-context cwd=${dir} error="it read more than 4 bytes`),
   );
-  assert.match(lines[0]!, /\(ADR-0062\)$/);
+  assert.match(lines[0]!, /\(ADR-0062\)"$/);
 });
 
 test("projectContexts: a ~/.pi/agent in the Sandbox's HOME is the image user's context, read first (ADR-0062)", async () => {

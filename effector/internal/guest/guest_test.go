@@ -249,7 +249,8 @@ func TestAPeerWithAnotherKeyGetsNoHelloAndNoFrame(t *testing.T) {
 		_ = p.conn.Close()
 	}
 	// It dialed again: it does not exit because the peer was refused.
-	if !strings.Contains(stderr.String(), "does not carry the Harness's Ed25519 key") {
+	if !strings.Contains(stderr.String(), "jr2.guest action=redial addr=") ||
+		!strings.Contains(stderr.String(), "does not carry the Harness's Ed25519 key") {
 		t.Fatalf("stderr: %q", stderr.String())
 	}
 }

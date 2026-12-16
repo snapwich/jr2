@@ -1,0 +1,21 @@
+# The values of the Helm chart grafana/loki that this guide needs, for Loki 3.
+# They are for a new Loki. A Loki that holds lines keeps its entries of schemaConfig.configs, and adds
+# a v13 entry with a from date after today: the guide tells how.
+loki:
+  # Structured metadata needs the tsdb index and the schema v13.
+  schemaConfig:
+    configs:
+      - from: "2026-01-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: loki_index_
+          period: 24h
+  limits_config:
+    allow_structured_metadata: true
+    # Loki keeps each line, and each conversation, for 30 days. runs.retain does not apply here.
+    retention_period: 720h
+  compactor:
+    retention_enabled: true
+    delete_request_store: filesystem

@@ -1357,7 +1357,7 @@ Then(
   async function (this: E2EWorld, name: string): Promise<void> {
     assert.ok(this.providerKey, "setupKind made the provider key");
     const { pod } = await workspaceHarness(this);
-    const ready = new RegExp(`^jr2\\.custodian ready secrets=\\S*\\b${name}\\b`, "m");
+    const ready = new RegExp(`^jr2\\.custodian action=ready secrets=\\S*\\b${name}\\b`, "m");
     let proxyLog = "";
     for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(1000)) {
       proxyLog = await kubectl(this, ["logs", `pod/${pod}`, "-c", "proxy"]);
@@ -2262,9 +2262,9 @@ Then(
 );
 
 /**
- * The abort ended the request, not only the settlement (ADR-0024): `Conversation.abort()` settles
- * the Submission `aborted` at once, before the engine stops, so the settlement alone does not show
- * that the model's request was cut.
+ * The abort ended the request, not only the settlement (ADR-0024): the Settlement of a sweep waits
+ * for the engine's run to end, at most 2 s (ADR-0087), and comes also when the run did not end in
+ * that time, so the Settlement alone does not show that the model's request was cut.
  */
 Then(
   "the scripted model's request offering {string} was cut with no answer",

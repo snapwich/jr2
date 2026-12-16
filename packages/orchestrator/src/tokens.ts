@@ -37,6 +37,7 @@
 // verified by recomputing. So the Orchestrator holds no state per pod, and a token minted before a
 // restart still verifies after one.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, unwatchFile, watchFile } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -234,7 +235,7 @@ export function watchCallerDigests(path: string, opts: { intervalMs?: number } =
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
         digests = {};
         text = undefined;
-      } else console.error(`caller digests at ${path} not read: ${err instanceof Error ? err.message : err}`);
+      } else console.error(orchestratorLine("digests-read-failed", ["file", path], ["error", errorOf(err)]));
     }
   };
   read();

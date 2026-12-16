@@ -118,6 +118,14 @@ test("a failed run prints its reason on stderr, and its Failure is the result's 
   assert.deepEqual(JSON.parse(out()).output, output);
 });
 
+test("jr2 run prints the run's Usage as the terminal status carries it, and waits for no read (ADR-0087)", async () => {
+  const usage = { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0, complete: false, by: [] };
+  const { io, out, err } = mkIo(feedOf({ status: "active" }, { status: "done", usage }));
+  assert.equal(await main(["run", "w"], io), 0);
+  assert.deepEqual(JSON.parse(out()).usage, usage, "`complete: false` while a read is open, as the frame says");
+  assert.doesNotMatch(err(), /^usage:/m, "`jr2 status` prints the `usage:` line; `jr2 run` does not");
+});
+
 test("jr2 run exits 1 for a run that was parked before it settled: a feed that ends in `gone` (ADR-0073)", async () => {
   const fetch: Io["fetch"] = async (url) => {
     if (url.endsWith("/runs")) return Response.json({ runId: "r1", instanceId: "i1" }, { status: 201 });

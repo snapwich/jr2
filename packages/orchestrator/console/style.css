@@ -286,6 +286,47 @@ main {
   font-family: var(--mono);
 }
 
+/* The run's record (ADR-0087): its Usage, its Incidents and its Workspaces' figures, in the words of
+   `jr2 status`. An Incident is red like a fault: something went wrong under the run. */
+#run-record {
+  margin: 0 28px 16px;
+  max-width: 720px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 8px 12px;
+  font-family: var(--mono);
+}
+
+#run-record > div + div {
+  margin-top: 8px;
+}
+
+#run-record .record-head {
+  color: var(--text-dim);
+}
+
+#run-record ul {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  max-height: 30vh;
+  overflow: auto;
+}
+
+#run-record ul:empty {
+  display: none;
+}
+
+#run-record li,
+#run-record .usage-total {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+#run-record #incidents li {
+  color: var(--red);
+}
+
 /* A run on an older Assembly (ADR-0069): the graph is the run's own Machine. */
 .notice-line {
   color: var(--amber);

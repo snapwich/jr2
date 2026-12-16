@@ -13,6 +13,7 @@
 //     INSIDE an HTTP 200; no other ERROR leaves the resourceVersion usable either.
 //   - anything else (the API server unreachable, a refused request) → back off, then resume.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { KubeError, type KubeClient, type KubeKind, type KubeObject } from "./kube-client.ts";
 
 /** The ask a watch makes (ADR-0063): the API server closes it well inside fetch's 300s body
@@ -20,6 +21,16 @@ import { KubeError, type KubeClient, type KubeKind, type KubeObject } from "./ku
 export const WATCH_TIMEOUT_SECONDS = 240;
 
 // --- one kind's list and watch -----------------------------------------------------------------------
+
+/** The lists that the watches of this process made after their first list (ADR-0087). */
+let relists = 0;
+
+/** How many times a watch of this process listed again after its first list (ADR-0087): a resume
+ * that the API server refused, or an `ERROR` in a stream. A count of the process, which the
+ * metrics read at each scrape. */
+export function kubeRelists(): number {
+  return relists;
+}
 
 export type KindWatch<T extends KubeObject> = {
   cache: Map<string, T>;
@@ -58,6 +69,7 @@ export function watchKind<T extends KubeObject>(
     }
     const first = !state.listed;
     state.listed = true;
+    if (!first) relists++;
     if (first) opts.synced();
     for (const name of new Set([...before.keys(), ...cache.keys()])) {
       if (first || before.get(name)?.metadata?.resourceVersion !== cache.get(name)?.metadata?.resourceVersion) {
@@ -111,7 +123,9 @@ export function watchKind<T extends KubeObject>(
         if (isBodyTimeout(err)) continue;
         // A 410 on the request itself (not inside the stream) is the same verdict as the event.
         if (err instanceof KubeError && err.status === 410) rv = undefined;
-        opts.log(`jr2: the ${opts.what} watch failed, retrying in ${backoff}ms: ${(err as Error).message}`);
+        opts.log(
+          orchestratorLine("watch-failed", ["watch", opts.what], ["retry_ms", backoff], ["error", errorOf(err)]),
+        );
         await sleep(backoff, controller.signal);
         backoff = Math.min(backoff * 2, 30_000);
       }

@@ -9,7 +9,7 @@ Custodian, and it reaches the Sandbox only through the guest agent
 ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)).
 
 The requirement: an Agent can name a guest harness, and the guest harness runs as its vendor intends. No model key, no
-control credential and no MCP token goes into the Sandbox. jr2 still judges each pick, counts what each Turn spends and
+control credential and no MCP token goes into the Sandbox. jr2 still judges each pick, counts the Usage of each Turn and
 prints the conversation. And jr2 states what the guest harness costs in trust.
 
 Claude Code is the one guest harness that jr2 runs.
@@ -126,9 +126,10 @@ Claude Code is the one guest harness that jr2 runs.
     after the sweep or the cut. The 20 s are the grace (5 s) in which the guest harness can stop at the step boundary,
     then the withdraw (at most 10 s for all its tries, so its first try waits longer than `proxy`'s drain of the Turn's
     requests, at most 5 s), and a margin of 5 s. A shorter hold would settle a Turn that an abort stopped in the middle
-    of a model answer without what it spent. Only the Turn of a guest harness holds its Settlement: the engine in the
-    Harness reports the usage of each model answer when it comes. At the cut, the cut pick gets its answer, the guest
-    harness stops, and the Turn withdraws its token.
+    of a model answer without its usage. On a sweep, jr2's engine holds its Settlement too, at most 2 s, until its run
+    ended ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)): it reports the usage of each
+    model answer when it comes. At the cut, the cut pick gets its answer, the guest harness stops, and the Turn
+    withdraws its token.
 
 - **The model is at `model.jr2.internal`, with a token of one Turn.** For each Turn, the Harness makes a random token.
   It gives the token to `proxy` on the loopback, with the Turn's admitted models, and to `claude` as its API key, with
@@ -227,8 +228,17 @@ Claude Code is the one guest harness that jr2 runs.
   conversation says so: each Turn starts with a `[guest harness]` line, which names the version of `claude`, the model
   and the effort, and says that the lines of the Turn come from a program in the Sandbox. The history has no mark of its
   own: its entries have one shape for each Turn (ADR-0027), and the Agent's definition names the guest harness. The
-  usage of the Settlement comes from `proxy`, which jr2 trusts. Claude Code keeps its session, its engine part, in the
-  Sandbox under the image user's `~/.claude`. Each conversation has one project folder there
+  usage of the Settlement comes from `proxy`, which jr2 trusts. `proxy` counts by model id, and only for the Turn's
+  admitted ids. The Harness prices each count at pi's catalog rates of its model and splits the Usage by model in
+  `usage.byModel`: each id under `<provider>/<id>` of its model among the Turn's models, so the cheaper model that the
+  Turn's Claude Code calls for its own small requests has a key of its own, and an id that is not one of them under
+  `other`, at a cost of 0. A guest harness never runs on `harness.provider`, so `rates`
+  ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)) never prices it. The Settlement's
+  `provider` comes from `proxy` too. It says that the Turn failed on its model provider: `proxy`'s answer to the
+  withdraw of the token (`DELETE /_jr2/guest-turns/<id>`) gives `failed`, its counts of the Turn's calls that failed
+  upstream, and the Harness sets `provider` only when a count is above 0 ([ADR-0087](0087-jr2-tells-what-it-does.md)).
+  The text of the failure comes from the Sandbox, so it is never the source. Claude Code keeps its session, its engine
+  part, in the Sandbox under the image user's `~/.claude`. Each conversation has one project folder there
   (`CLAUDE_CODE_PROJECT_DIR_NAME`), whatever the Turn's `cwd`. The Harness keeps the session's id, and the next
   Submission of the conversation resumes the session. The Harness sets `CLAUDE_CONFIG_DIR` to the image user's
   `~/.claude` in the env that it starts `claude` with, because Claude Code reads `CLAUDE_CODE_PROJECT_DIR_NAME` only

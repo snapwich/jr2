@@ -368,10 +368,11 @@ const TABLE = [
       'list runs, newest first (live by default); "placing" names the Workspaces that wait for capacity, and "status <runId>" says why',
     lines: [
       "each run is a summary: runId, workflow, status, reason, startedBy, startedAt, endedAt, assembly, openGates; an ended run is listed while jr2 keeps it (runs.retain)",
+      "a run that has counted a Submission carries its cost, in US dollars; costComplete: false says that the cost is a lower bound",
       "`jr2 workflows` lists the Workflows that a run can start",
     ],
     output: RESULT,
-    adrs: ["0009", "0030", "0064", "0065"],
+    adrs: ["0009", "0030", "0064", "0065", "0087"],
   },
   {
     verb: "workflows",
@@ -415,13 +416,15 @@ const TABLE = [
       "print a run's current status (read-through), or, when given none, the Instance: its held Assemblies, the Isolation case, the operator, the Instance Custodian and each Repo of its cache",
     lines: [
       "a failed run prints its reason beside the result: failed: <reason>",
+      "a run prints on stderr one incident: line for each Incident on its record, an incidents dropped: line when the bound dropped some, and one workspace line for the figures of each Sandbox",
+      "then a usage: line with the run's tokens and cost (at least, and why, while the Usage is not complete), and one usage: line for each Agent and model when there is more than one, or when the Usage has a rest (usage: other Agents:)",
       "bare status reads the cluster with your kube credentials, and the cache's Repos by kubectl exec of instance-cache status: kube RBAC is the gate",
     ],
     output: [
       { kind: "result", form: "status <runId>" },
       { kind: "report", form: "bare status" },
     ],
-    adrs: ["0009", "0051", "0073", "0085"],
+    adrs: ["0009", "0051", "0073", "0085", "0087"],
   },
   {
     verb: "watch",

@@ -118,10 +118,10 @@ Then(
     const log = await kubectl(this, ["logs", `pod/${pod}`, "-c", "harness"]);
     assert.doesNotMatch(
       log,
-      /no project context/,
+      /^jr2\.harness action=no-project-context /m,
       log
         .split("\n")
-        .filter((l) => /project context/.test(l))
+        .filter((l) => /project-context/.test(l))
         .join("\n"),
     );
   },

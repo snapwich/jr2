@@ -15,10 +15,13 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/snapwich/jr2/operator/internal/logline"
 )
 
 // The headers that the cache reads from a caller. A Custodian's `proxy` sets
@@ -144,7 +147,9 @@ type Options struct {
 	LFSHref func(repo Repo, oid string) string
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
-	// Logf is where the cache logs; nil is the standard logger.
+	// Logf is where the cache writes each of its log lines, each one a
+	// line of the log form (ADR-0087) as the one argument of "%s"; nil is
+	// stderr.
 	Logf func(format string, args ...any)
 }
 
@@ -233,12 +238,27 @@ func (s *Server) now() time.Time {
 	return time.Now()
 }
 
-func (s *Server) log(format string, args ...any) {
+// log writes one line of the family jr2.instance-cache, with the pairs kv
+// (logline.Line).
+func (s *Server) log(kv ...any) {
+	s.write(logline.Line(logFamily, kv...))
+}
+
+// logFamily is the family of the cache's log lines.
+const logFamily = "instance-cache"
+
+// keyAction is the key of the word that names what a line tells.
+const keyAction = "action"
+
+// keyRepo is the key of the Repo's key on a line.
+const keyRepo = "key"
+
+func (s *Server) write(text string) {
 	if s.opts.Logf != nil {
-		s.opts.Logf(format, args...)
+		s.opts.Logf("%s", text)
 		return
 	}
-	log.Printf(format, args...)
+	_, _ = fmt.Fprintln(os.Stderr, text)
 }
 
 // HTTPServer is the http.Server of the cache, with the bounds of a hostile
@@ -263,10 +283,23 @@ func (s *Server) Listen(network, addr string) (net.Listener, error) {
 	return s.callers.wrap(ln), nil
 }
 
+// logWriter takes the lines of the http.Server's own log. The text up to the
+// stack trace of a panic is the error; the stack, when the text has one,
+// follows the line on the next lines as the runtime wrote it. A panic's value
+// can hold a newline, so the stack starts only at its `goroutine` line.
 type logWriter struct{ s *Server }
 
 func (w logWriter) Write(p []byte) (int, error) {
-	w.s.log("%s", strings.TrimSpace(string(p)))
+	first := strings.TrimSpace(string(p))
+	stack := ""
+	if i := strings.Index(first, "\ngoroutine "); i >= 0 {
+		first, stack = first[:i], first[i+1:]
+	}
+	text := logline.Line(logFamily, keyAction, "http", "error", first)
+	if stack != "" {
+		text += "\n" + stack
+	}
+	w.s.write(text)
 	return len(p), nil
 }
 
@@ -291,7 +324,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		// A request must not stop the cache, whatever it holds.
 		if v := recover(); v != nil {
-			s.log("a request panicked: %v", v)
+			s.log(keyAction, "panic", "where", "request", "error", fmt.Sprint(v))
 			http.Error(w, "jr2: the cache failed on this request", http.StatusInternalServerError)
 		}
 	}()

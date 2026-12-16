@@ -136,7 +136,7 @@
 //
 // # The log
 //
-// One line per decision on stdout, with the prefix `jr2.custodian` and key=value pairs (ADR-0059).
+// One line per decision on stdout, in the log form of the family `jr2.custodian` (ADR-0059, ADR-0087).
 // At most 20 refusal lines in a second, then one line with the count of the others.
 package proxy
 

@@ -18,12 +18,15 @@ import {
   type HistoryMessage,
   type HistoryView,
   type KillCause,
+  type KilledProcess,
+  type ModelUsage,
   type Settlement,
   type SettlementError,
   type SettlementOutcome,
   type StreamEvent,
   type StreamPosition,
   type SubmissionUsage,
+  type WorkspaceReport,
 } from "./wire.ts";
 
 /** Run one Submission (the turn, `turn.ts`). Resolution settles `completed` — unless it resolves
@@ -89,23 +92,32 @@ export const NO_SWEEP_MESSAGE =
 export type SubmissionSeat = {
   waiting: (onPickOnly: boolean) => void;
   cut: AbortSignal;
-  /** One model answer's usage: the Submission's Settlement carries the sum (ADR-0027). */
+  /** One model answer's Usage: the Submission's Settlement carries the sum (ADR-0027). */
   spent: (usage: SubmissionUsage) => void;
+  /** The Turn's Usage did not come: its Settlement carries no `usage`, so the Orchestrator counts
+   * the Submission as not known. A guest harness's Turn calls it when the withdraw of its token
+   * fails (ADR-0086). */
+  lost: () => void;
   /**
    * Hold the Settlement until the Turn has reported its usage. A guest harness's Turn knows its
    * usage only at its end, when `proxy` answers the withdraw of its token (ADR-0086), and the
    * Orchestrator's sweep, or the cut of a drain (`cut`), can come before that. A sweep or a cut that
    * comes while the hold is on settles the Submission with its outcome when the run calls the
    * returned release, when the run ends, or `boundMs` after the sweep or the cut: the first of the
-   * three. The run gives the bound, because only the run knows how long its end takes. A run that
-   * holds its Settlement ends its Turn at the cut, and then releases the hold. A Turn of the engine in
-   * the Harness reports the usage of each model answer when it comes, so it does not hold.
+   * three. The run gives the bound, because only the run knows how long its end takes. When the
+   * bound ends the hold, the Usage did not come, and the Settlement carries no `usage`. A guest
+   * harness's Turn holds for its whole run, ends its Turn at the cut, and then releases the hold.
+   * jr2's engine holds while its engine runs, so that the answer that a sweep cut is counted as far
+   * as the provider reported it, and it releases the hold at once at the cut.
    */
   holdSettlement: (boundMs: number) => () => void;
 };
 
-/** Two usages summed, field by field. */
-function addUsage(a: SubmissionUsage, b: SubmissionUsage): SubmissionUsage {
+/** No Usage: the Usage of a Submission whose model never answered. */
+const NO_USAGE: ModelUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+
+/** Two Usages of one model summed, field by field. */
+function addModelUsage(a: ModelUsage, b: ModelUsage): ModelUsage {
   return {
     input: a.input + b.input,
     output: a.output + b.output,
@@ -113,6 +125,29 @@ function addUsage(a: SubmissionUsage, b: SubmissionUsage): SubmissionUsage {
     cacheWrite: a.cacheWrite + b.cacheWrite,
     cost: a.cost + b.cost,
   };
+}
+
+/** Two Usages summed, field by field, and their `byModel` summed key by key. */
+function addUsage(a: SubmissionUsage, b: SubmissionUsage): SubmissionUsage {
+  const sum: SubmissionUsage = addModelUsage(a, b);
+  if (a.byModel === undefined && b.byModel === undefined) return sum;
+  const byModel: Record<string, ModelUsage> = { ...a.byModel };
+  for (const [key, usage] of Object.entries(b.byModel ?? {})) {
+    const before = byModel[key];
+    byModel[key] = before === undefined ? usage : addModelUsage(before, usage);
+  }
+  sum.byModel = byModel;
+  return sum;
+}
+
+/** The `usage` of a Settlement: zeros when no model answered, and no `byModel` when all of it is
+ * zero. */
+function settledUsage(usage: SubmissionUsage | undefined): SubmissionUsage {
+  if (usage === undefined) return { ...NO_USAGE };
+  const zero = usage.input + usage.output + usage.cacheRead + usage.cacheWrite + usage.cost === 0;
+  if (!zero || usage.byModel === undefined) return usage;
+  const { byModel: _byModel, ...sum } = usage;
+  return sum;
 }
 
 /**
@@ -147,6 +182,32 @@ export const SUBMISSION_CUT_MESSAGE =
  * `ended`, which are the ends of a Turn (ADR-0024). */
 export class RunawayError extends Error {}
 
+/** A Turn that failed on its model provider (ADR-0087): the pump maps it to a `failed` Settlement
+ * typed `submission_failed`, as any other failure, with `provider` on its error. `limit`: the
+ * provider refused the load (ADR-0064). The turn decides it from a source that jr2 trusts: pi's
+ * last answer in jr2's engine, and `proxy`'s count of failed calls in a guest harness (ADR-0086),
+ * never the text of the Sandbox. */
+export class ProviderError extends Error {
+  readonly limit: boolean;
+  constructor(message: string, limit: boolean) {
+    super(message);
+    this.limit = limit;
+  }
+}
+
+/** What a Conversation is given beside its run and its record. */
+export type ConversationOptions = {
+  /** How long a Submission whose Turn is over waits for the sweep (`SWEEP_WAIT_MS`). */
+  sweepWaitMs?: number | undefined;
+  /** The id of this Harness process (ADR-0087): each `harness_restarted` Settlement names it. */
+  boot?: string;
+  /** The Workspace's figures as the Harness holds them now (ADR-0087): each Settlement carries
+   * them. Omitted on the Instance Harness, which holds no Workspace. */
+  report?: () => WorkspaceReport;
+  /** Each run's end, before its Settlement: the Harness asks for new figures, and waits for none. */
+  turnEnded?: () => void;
+};
+
 /** A Turn that was over before it started (ADR-0026), so its Submission settles `aborted` at once,
  * the sweep's word: nothing is wrong, and a `failed` here would cry wolf. Its surface read answered
  * 404, so the state that asked for it has exited and the abort is on its way; `turn.ts` throws it
@@ -164,12 +225,15 @@ export type UpdatesView = {
 
 /** One admitted Submission, as the queue holds it. `settled` is the guard that lets the abort
  * sweep and the pump race safely: whichever settles first wins, the other is a no-op. `usage` is
- * what its model answers spent so far (`SubmissionSeat.spent`), unset until the first one. */
+ * the Usage of its model answers so far (`SubmissionSeat.spent`), unset until the first one. `lost`:
+ * its Usage is not known (a rebuild, a hold that its bound ended, `SubmissionSeat.lost`), so its
+ * Settlement carries no `usage`. */
 type SubmissionRecord = {
   submissionId: string;
   submission: AdmissionRequest;
   settled: boolean;
   usage?: SubmissionUsage;
+  lost?: boolean;
   /** The sweep's outcome, held until the run reports its usage (`holdSettlement`). */
   swept?: { outcome: SettlementOutcome; error?: SettlementError };
 };
@@ -219,19 +283,35 @@ export class Conversation {
   private mintedMessages = 0;
   /** How long a Submission whose Turn is over waits for the sweep (`SWEEP_WAIT_MS`). */
   private readonly sweepWaitMs: number;
+  private readonly boot: string | undefined;
+  private readonly report: (() => WorkspaceReport) | undefined;
+  private readonly turnEnded: (() => void) | undefined;
 
   constructor(
     agentName: string,
     instanceId: string,
     runSubmission: RunSubmission,
     recorder?: ConversationRecorder,
-    options: { sweepWaitMs?: number } = {},
+    options: ConversationOptions = {},
   ) {
     this.agentName = agentName;
     this.instanceId = instanceId;
     this.runSubmission = runSubmission;
     this.recorder = recorder;
     this.sweepWaitMs = options.sweepWaitMs ?? SWEEP_WAIT_MS;
+    this.boot = options.boot;
+    this.report = options.report;
+    this.turnEnded = options.turnEnded;
+  }
+
+  /** The error of a Settlement that a restart ended (ADR-0031), with the id of this Harness, the
+   * new one (ADR-0087). */
+  private restarted(message: string): SettlementError {
+    return {
+      type: SUBMISSION_HARNESS_RESTARTED,
+      message,
+      ...(this.boot === undefined ? {} : { boot: this.boot }),
+    };
   }
 
   /**
@@ -245,7 +325,7 @@ export class Conversation {
     recorded: RecordedConversation,
     runSubmission: RunSubmission,
     recorder?: ConversationRecorder,
-    options: { sweepWaitMs?: number } = {},
+    options: ConversationOptions = {},
   ): Conversation {
     const conversation = new Conversation(recorded.agentName, recorded.instanceId, runSubmission, recorder, options);
     conversation.log.push(...recorded.log);
@@ -260,16 +340,17 @@ export class Conversation {
       // A run that ended because its Turn was over, and waited for the sweep when the process
       // stopped: no sweep came to it, so it settles as the wait's end settles it (ADR-0024).
       if (over.has(submissionId)) {
-        conversation.settle({ submissionId, settled: false }, "aborted", {
+        conversation.settle({ submissionId, settled: false, lost: true }, "aborted", {
           type: SUBMISSION_ABORTED,
           message: NO_SWEEP_MESSAGE,
         });
         continue;
       }
-      conversation.settle({ submissionId, settled: false }, "failed", {
-        type: SUBMISSION_HARNESS_RESTARTED,
-        message: SUBMISSION_RESTARTED_MESSAGE,
-      });
+      conversation.settle(
+        { submissionId, settled: false, lost: true },
+        "failed",
+        conversation.restarted(SUBMISSION_RESTARTED_MESSAGE),
+      );
     }
     return conversation;
   }
@@ -306,7 +387,10 @@ export class Conversation {
     const active = this.active;
     if (!this.stopping || !active?.onPickOnly || active.cut.signal.aborted) return;
     active.cut.abort();
-    const error = { type: SUBMISSION_HARNESS_RESTARTED, message: SUBMISSION_CUT_MESSAGE };
+    // No `boot`: this Harness is the one that stops, and the id of the next one is not known. With
+    // its own id, a cut of a later drain would carry the same id as the rebuild of the restart
+    // before it, and the Orchestrator would count two restarts as one (ADR-0087).
+    const error: SettlementError = { type: SUBMISSION_HARNESS_RESTARTED, message: SUBMISSION_CUT_MESSAGE };
     for (const record of [...this.queue]) if (record !== active.record) this.settle(record, "failed", error);
     if (active.holding && !active.record.settled) {
       // The run holds its Settlement until it reports its usage (`holdSettlement`): a guest harness's
@@ -314,7 +398,7 @@ export class Conversation {
       // waits for that, at most the run's bound, and the seat stays taken until then, so a drain waits
       // for it. A sweep that came first keeps its outcome.
       active.record.swept ??= { outcome: "failed", error };
-      active.holdTimer ??= setTimeout(() => this.unhold(active), active.holdMs);
+      active.holdTimer ??= setTimeout(() => this.holdEnded(active), active.holdMs);
       return;
     }
     // A sweep that came first keeps its outcome.
@@ -371,7 +455,7 @@ export class Conversation {
         // The run has not reported its usage yet: the Settlement waits for it (`holdSettlement`).
         // A cut that came first keeps its outcome.
         record.swept ??= { outcome, ...(error ? { error } : {}) };
-        active.holdTimer ??= setTimeout(() => this.unhold(active), active.holdMs);
+        active.holdTimer ??= setTimeout(() => this.holdEnded(active), active.holdMs);
         continue;
       }
       this.settle(record, outcome, error);
@@ -405,7 +489,7 @@ export class Conversation {
    * on the stream only while a Submission runs and is not yet settled: the Orchestrator reads a
    * stream from an Admission's offset while it waits on that Submission, so that wait is the one
    * reader that can see it, and the notice it keeps names THIS conversation's Agent as the one whose
-   * Turn it was (ADR-0062). The wait can stop before the Settlement — when the Agent's state exits,
+   * Turn it was (ADR-0062). A kill of the guard names its top processes (`top`, ADR-0087). The wait can stop before the Settlement — when the Agent's state exits,
    * before its abort lands — so the stream is not the kill's only path: the pod keeps every kill
    * (`pod-kills.ts`), under the same `id`. Not history: the history view is what was said. Returns
    * whether it was put on the stream. A Submission whose run ended and waits for its sweep runs
@@ -413,10 +497,12 @@ export class Conversation {
    */
   reportMemoryLimit(kill: {
     id: string;
+    at: string;
     peak?: string;
     limit: string;
     processes?: number;
     cause?: KillCause;
+    top?: KilledProcess[];
   }): boolean {
     const active = this.active;
     if (!active || active.record.settled || active.record.swept || active.waiting !== undefined) return false;
@@ -425,10 +511,12 @@ export class Conversation {
       conversationId: this.instanceId,
       position: this.nextPosition(),
       id: kill.id,
+      at: kill.at,
       ...(kill.peak === undefined ? {} : { peak: kill.peak }),
       limit: kill.limit,
       ...(kill.processes === undefined ? {} : { processes: kill.processes }),
       ...(kill.cause === undefined ? {} : { cause: kill.cause }),
+      ...(kill.top === undefined ? {} : { top: kill.top }),
     });
     return true;
   }
@@ -497,6 +585,9 @@ export class Conversation {
       spent: (usage) => {
         record.usage = record.usage ? addUsage(record.usage, usage) : usage;
       },
+      lost: () => {
+        record.lost = true;
+      },
       holdSettlement: (boundMs) => {
         active.holding = true;
         active.holdMs = boundMs;
@@ -505,8 +596,16 @@ export class Conversation {
     };
     void (async () => {
       let over = false;
+      const ended = () => {
+        try {
+          this.turnEnded?.();
+        } catch {
+          // The figures are a courtesy of the Settlement: they never fail one.
+        }
+      };
       try {
         const end = await this.runSubmission(record.submission, controller.signal, seat);
+        ended();
         // A held sweep settles now, with what the run reported.
         this.unhold(active);
         // The Turn is over (ADR-0024): the Orchestrator's sweep says how it ended. It may have
@@ -514,6 +613,7 @@ export class Conversation {
         over = end === TURN_OVER && !record.settled;
         if (end !== TURN_OVER) this.settle(record, "completed");
       } catch (err) {
+        ended();
         this.unhold(active);
         // A rejection caused by the signal is the swept turn winding down, not a failure. The
         // sweep normally settled it already; this arm only matters if the run rejected first.
@@ -523,6 +623,12 @@ export class Conversation {
           this.settle(record, "aborted", { type: SUBMISSION_ABORTED, message: err.message });
         } else if (err instanceof RunawayError) {
           this.settle(record, "failed", { type: SUBMISSION_RUNAWAY, message: err.message });
+        } else if (err instanceof ProviderError) {
+          this.settle(record, "failed", {
+            type: "submission_failed",
+            message: err.message,
+            provider: { limit: err.limit },
+          });
         } else {
           this.settle(record, "failed", {
             type: "submission_failed",
@@ -560,6 +666,12 @@ export class Conversation {
     if (active.cut.signal.aborted) this.leaveCut(active);
   }
 
+  /** The bound of a hold ended before the run released it: the run's Usage did not come. */
+  private holdEnded(active: NonNullable<Conversation["active"]>): void {
+    if (active.record.swept !== undefined) active.record.lost = true;
+    this.unhold(active);
+  }
+
   /** Free the seat of a Submission that waited for its sweep, and promote the next. */
   private release(active: NonNullable<Conversation["active"]>): void {
     clearTimeout(active.waiting);
@@ -570,7 +682,7 @@ export class Conversation {
   }
 
   private settle(
-    record: Pick<SubmissionRecord, "submissionId" | "settled" | "usage">,
+    record: Pick<SubmissionRecord, "submissionId" | "settled" | "usage" | "lost">,
     outcome: SettlementOutcome,
     error?: SettlementError,
   ): void {
@@ -578,13 +690,15 @@ export class Conversation {
     record.settled = true;
     const index = this.queue.findIndex((queued) => queued === record);
     if (index !== -1) this.queue.splice(index, 1);
-    // No usage when no model answer was reported: one that never ran, or one lost with a restarted
-    // Harness, whose spend was lost with it.
+    // Zeros when no model answered, also for a Submission that never ran. No usage when the Usage is
+    // lost (`lost`): the Orchestrator then counts the Submission as not known.
+    const report = this.reportNow();
     const settlement: Settlement = {
       submissionId: record.submissionId,
       outcome,
       ...(error ? { error } : {}),
-      ...(record.usage ? { usage: record.usage } : {}),
+      ...(record.lost ? {} : { usage: settledUsage(record.usage) }),
+      ...(report ? { report } : {}),
     };
     // Recorded as its stream line alone (`append`): the rebuild reads settlements off the stream.
     this.settlements.push(settlement);
@@ -594,6 +708,16 @@ export class Conversation {
       position: this.nextPosition(),
       ...settlement,
     });
+  }
+
+  /** The Workspace's figures for a Settlement (ADR-0087), or none: a report that cannot be made
+   * never stops a Settlement. */
+  private reportNow(): WorkspaceReport | undefined {
+    try {
+      return this.report?.();
+    } catch {
+      return undefined;
+    }
   }
 
   /** Each append is its own batch of one — monotone under the wire's (batch, index) order. */

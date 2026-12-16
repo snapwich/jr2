@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import ts from "typescript";
 import * as surface from "@jr2/orchestrator";
-import { HTTP_ROUTES } from "@jr2/orchestrator/internal";
+import { HTTP_ROUTES, METRICS, SPANS, traceIdOf, type MetricDef, type SpanDef } from "@jr2/orchestrator/internal";
 import { COMMANDS, nameOf } from "../../../packages/cli/src/command-table.ts";
 import { generateReference, referenceContext, REPO } from "../build/build.ts";
 import { commandAnchor } from "../build/reference/cli.ts";
@@ -291,6 +291,72 @@ test("each HTTP_ROUTES row is on the HTTP page, and each type it names is define
     assert.ok(text.includes(`<a id="${m[1]}">`), `#${m[1]} is not on the page`);
   for (const name of ["RunStatus", "GateView", "MachineDoc", "AgentSurfaceView"])
     assert.ok(text.includes(`\n### \`${name}\`\n`), name);
+});
+
+test("each METRICS row is on the Metrics page, with its sample names, its unit and the fixed words of each label", () => {
+  const text = page("reference/metrics");
+  const suffixes = {
+    counter: ["_total", "_created"],
+    info: ["_info"],
+    histogram: ["_bucket", "_count", "_sum", "_created"],
+    gauge: [""],
+  };
+  for (const def of METRICS as readonly MetricDef[]) {
+    const at = text.indexOf(`\n### \`${def.name}\`\n`);
+    assert.ok(at > 0, `${def.name} has no entry`);
+    const next = text.indexOf("\n### ", at + 1);
+    const entry = text.slice(at, next < 0 ? undefined : next);
+    assert.ok(entry.includes(def.help), `${def.name}: its help`);
+    assert.ok(entry.includes(`- Type: ${def.type}\n`), `${def.name}: its type`);
+    for (const s of suffixes[def.type]) assert.ok(entry.includes(`\`${def.name}${s}\``), `${def.name}${s}`);
+    if (def.unit) assert.ok(entry.includes(`- Unit: ${def.unit}\n`), `${def.name}: its unit`);
+    for (const label of def.labels) {
+      assert.ok(entry.includes(`\`${label}\``), `${def.name}: the label ${label}`);
+      for (const word of def.words?.[label] ?? [])
+        assert.ok(entry.includes(`\`${word}\``), `${def.name}: the word ${word} of ${label}`);
+    }
+  }
+  assert.match(text, /starts at 0 each time that the Orchestrator starts/);
+  assert.match(text, /Each series of a counter and of a histogram has a `_created` sample/);
+  assert.match(text, /counts in the same series as the word/);
+  assert.match(
+    text,
+    /The `_bucket` line of a histogram carries an exemplar of the last value that fell in that bucket/,
+  );
+});
+
+test("each SPANS row is on the Spans page, with its parent, its times, its status, each attribute and each event", () => {
+  const text = page("reference/spans");
+  for (const def of SPANS as readonly SpanDef[]) {
+    const at = text.indexOf(`\n### \`${def.name}\`\n`);
+    assert.ok(at > 0, `${def.name} has no entry`);
+    const next = text.indexOf("\n### ", at + 1);
+    const entry = text.slice(at, next < 0 ? undefined : next);
+    for (const fact of [def.help, def.start, def.end, def.status, def.key, def.parent, def.links, ...(def.notes ?? [])])
+      if (fact !== undefined) assert.ok(entry.includes(fact), `${def.name}: ${fact}`);
+    for (const a of def.attributes) {
+      assert.ok(entry.includes(`\`${a.name}\``), `${def.name}: the attribute ${a.name}`);
+      assert.ok(entry.includes(a.help.replace(/\|/g, "\\|")), `${def.name}: the help of ${a.name}`);
+    }
+    for (const e of def.events) {
+      assert.ok(entry.includes(`- \`${e.name}\`: ${e.help}`), `${def.name}: the event ${e.name}`);
+      for (const a of e.attributes) assert.ok(entry.includes(`\`${a.name}\``), `${def.name}: ${e.name} ${a.name}`);
+    }
+  }
+  const id = "0b6e0c8e-4f0b-4c4e-9a7a-6a1f2d3c4b5a";
+  assert.equal(traceIdOf(id), id.replaceAll("-", ""));
+  assert.ok(text.includes(`\`${traceIdOf(id)}\``), "the trace id of a run is its run id with no dashes");
+  assert.match(text, /starts when the model's answer asked for the call, not when the call ran/);
+  assert.match(text, /A standing run sends no span/);
+  assert.match(text, /A restart of the Orchestrator loses them/);
+  assert.match(
+    text,
+    /A Turn that was open when the endpoint was set has no `tool` or `pick` spans and no `compaction` events\. Its span has no model, its `jr2\.instance_id` is the Instance ID of its invocation, and its `jr2\.usage\.complete` is false\./,
+  );
+  assert.match(text, /The Working tools of a guest harness are one fixed list of the tools of the pinned `claude`/);
+  assert.match(text, /A call of another tool of Claude Code gives `tool other`/);
+  assert.match(text, /A Gate that hears only Hooks has no span\./);
+  assert.match(text, /in development and can change/);
 });
 
 test("each JR2Config field, nested, is on a config page, and keeps its anchor on the contents page", () => {

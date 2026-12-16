@@ -23,8 +23,9 @@ false: the Orchestrator was going away, not the Turn.
 - **A 404 at Submission start settles the Submission `aborted`, and the model is never asked.** Nothing is written to
   the conversation. It is not `failed`: nothing is wrong, and a signal that cries wolf cannot also be the alarm. It is
   not `ended` either, and it does not wait for the sweep. This Submission ran nothing, so the Orchestrator has no end of
-  it to judge ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)). ADR-0024 already says jr2
-  never observes the settlement of a Turn it aborted, so the Orchestrator side does not change.
+  it to judge ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)). The stopped Actor does not act
+  on the settlement of a Turn that it aborted (ADR-0024); the read after the sweep only counts it for the run's record
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)). So the Orchestrator side does not change.
 - **Only a Turn that is over answers 404.** While its host is stopping, and while a boot with no current Assembly still
   waits for the publish that restores its runs
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)), the Orchestrator answers

@@ -30,9 +30,11 @@
 // window ahead of the counts of bytes that the serving side says it wrote.
 //
 // The guest agent also sends events, frames with no id that answer no call: its memory kills
-// (ADR-0061). A transport whose client takes them (`onEvent`) gives each one to it, which checks it;
-// with no `onEvent` a frame with no id breaks the channel.
+// (ADR-0061) and its guard's running peak (`memory-peak`, ADR-0087). A transport whose client takes
+// them (`onEvent`) gives each one to it, which checks it; with no `onEvent` a frame with no id
+// breaks the channel.
 
+import { logLine } from "./log-line.ts";
 import { constants as bufferConstants } from "node:buffer";
 import { Readable, Writable } from "node:stream";
 
@@ -248,7 +250,8 @@ export type SpawnerOptions = {
   transport: SpawnerTransport;
   /** Where the client says what went wrong. Default: `console.error`. */
   log?: (line: string) => void;
-  /** Takes each event: a frame with no id whose op is `memory-kill` (the guest agent's, ADR-0061).
+  /** Takes each event: a frame with no id whose op is `memory-kill` or `memory-peak` (the guest
+   * agent's, ADR-0061, ADR-0087).
    * It gives why the event is wrong, which breaks the channel, or undefined. Omitted, an event
    * breaks the channel, as any frame with no id does. */
   onEvent?: (frame: Record<string, unknown>) => string | undefined;
@@ -922,7 +925,13 @@ export class Spawner implements FileOps {
     const why = `the guest agent did not answer ${what} in ${ms / 1000} s`;
     this.#settle(live, id);
     this.#failCall(call, new SpawnerGoneError(`${why}; the connection is ended (ADR-0084)`));
-    this.#log(`jr2 harness: ${why}: the connection is ended, and its open calls fail (ADR-0084)`);
+    this.#log(
+      logLine("harness", [
+        ["action", "channel-ended"],
+        ["reason", "answer-timeout"],
+        ["msg", `${why}: the connection is ended, and its open calls fail (ADR-0084)`],
+      ]),
+    );
     this.#gone(live, why);
     live.channel.kill();
   }
@@ -965,7 +974,13 @@ export class Spawner implements FileOps {
     if (this.#closed) return;
     // The next channel opens at once: on the guest agent's transport it waits for the next
     // connection.
-    this.#log(`jr2 harness: ${why}; ${this.#transport.restartWords()}`);
+    this.#log(
+      logLine("harness", [
+        ["action", "channel-ended"],
+        ["reason", "ended"],
+        ["msg", `${why}; ${this.#transport.restartWords()}`],
+      ]),
+    );
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#ensure();
@@ -995,7 +1010,13 @@ export class Spawner implements FileOps {
   /** A frame that breaks the contract: this spawner ends, and a new one starts. */
   #broken(live: Live, why: string): void {
     if (live.dead) return;
-    this.#log(`jr2 harness: the guest agent sent ${why}: its channel is stopped, and its open calls fail (ADR-0084)`);
+    this.#log(
+      logLine("harness", [
+        ["action", "channel-broken"],
+        ["reason", "frame"],
+        ["msg", `the guest agent sent ${why}: the channel is stopped, and its open calls fail (ADR-0084)`],
+      ]),
+    );
     this.#gone(live, `the guest agent sent ${why}`);
     live.channel.kill();
   }
@@ -1025,7 +1046,15 @@ export class Spawner implements FileOps {
       } catch (err) {
         if (live.dead) return;
         const why = "the Harness could not handle a frame of the guest agent";
-        this.#log(`jr2 harness: ${why}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+        // The line, with the error's name and message, then the frames of its stack on the lines
+        // after it, as node writes them. The stack's first line is left out: it is the message
+        // again, which can hold a newline, and only the line's value escapes it.
+        const line = logLine("harness", [
+          ["action", "frame-threw"],
+          ["error", String(err)],
+          ["msg", why],
+        ]);
+        this.#log(line + stackFrames(err));
         this.#gone(live, why);
         live.channel.kill();
         return;
@@ -1044,12 +1073,18 @@ export class Spawner implements FileOps {
       return this.#broken(live, "a frame that is not an object");
     }
     const f = frame as Record<string, unknown>;
-    if (f.id === undefined && f.op === "memory-kill" && this.#opts.onEvent !== undefined) {
+    if (f.id === undefined && (f.op === "memory-kill" || f.op === "memory-peak") && this.#opts.onEvent !== undefined) {
       let wrong: string | undefined;
       try {
         wrong = this.#opts.onEvent(f);
       } catch (err) {
-        this.#log(`jr2 harness: an event's taker threw: ${err instanceof Error ? err.message : String(err)}`);
+        this.#log(
+          logLine("harness", [
+            ["action", "listener-threw"],
+            ["error", err instanceof Error ? err.message : String(err)],
+            ["msg", "an event's taker threw"],
+          ]),
+        );
       }
       if (wrong !== undefined) return this.#broken(live, wrong);
       return;
@@ -1295,7 +1330,13 @@ export class Spawner implements FileOps {
         try {
           handler?.(bytes);
         } catch (err) {
-          this.#log(`jr2 harness: an output handler threw: ${err instanceof Error ? err.message : String(err)}`);
+          this.#log(
+            logLine("harness", [
+              ["action", "listener-threw"],
+              ["error", err instanceof Error ? err.message : String(err)],
+              ["msg", "an output handler threw"],
+            ]),
+          );
         }
         return;
       }
@@ -1371,4 +1412,12 @@ function isEntryName(v: unknown): v is string {
 
 function isCount(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+}
+
+/** The frames of an error's stack, each line after a newline, from the first `    at `: empty when
+ * it has none. */
+export function stackFrames(err: unknown): string {
+  const stack = err instanceof Error ? err.stack : undefined;
+  const at = stack?.indexOf("\n    at ") ?? -1;
+  return at < 0 ? "" : stack!.slice(at);
 }

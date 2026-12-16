@@ -557,11 +557,11 @@ test("waitPodEnd: the run bound starts when the check container runs, and its wh
   const running = statusOf({ state: { running: {} } }, "Running");
   const { ports, reads, clock } = scripted(
     [...Array(100).fill(pulling), running, statusOf({ state: { terminated: { reason: "Completed" } } }, "Succeeded")],
-    { check: "jr2.preflight model=a/b ok" },
+    { check: "jr2.preflight model=a/b result=ok" },
   );
   // 200 s of pulls is past no bound: the start bound is 300 s, and the run bound starts later.
   const end = await waitPodEnd(ports, { container: "check", startSeconds: 300, runSeconds: 10 });
-  assert.deepEqual([end.phase, end.started, end.output], ["Succeeded", true, "jr2.preflight model=a/b ok"]);
+  assert.deepEqual([end.phase, end.started, end.output], ["Succeeded", true, "jr2.preflight model=a/b result=ok"]);
   assert.equal(clock(), 101 * 2000);
   assert.deepEqual(reads, ["check -1"], "the whole check log, every model's line");
 });
@@ -650,16 +650,18 @@ test("waitPodEnd: each new reason a pod gives for not running is said once, for 
   };
   const creating = statusOf({ state: { waiting: { reason: "ContainerCreating" } } });
   const { ports, pending } = scripted([unscheduled, unscheduled, creating, statusOf({}, "Succeeded")], {
-    check: "jr2.preflight model=a/b ok",
+    check: "jr2.preflight model=a/b result=ok",
   });
   await waitPodEnd(ports, { container: "check", startSeconds: 300, runSeconds: 90 });
   assert.deepEqual(pending, ["Unschedulable: 0/3 nodes are available", "check: ContainerCreating"]);
 });
 
 test("waitPodEnd: a log read that answers nothing after the pod ended is read again", async () => {
-  const { ports, reads } = scripted([statusOf({}, "Succeeded")], { check: ["", "", "jr2.preflight model=a/b ok"] });
+  const { ports, reads } = scripted([statusOf({}, "Succeeded")], {
+    check: ["", "", "jr2.preflight model=a/b result=ok"],
+  });
   const end = await waitPodEnd(ports, { container: "check", startSeconds: 300, runSeconds: 90 });
-  assert.equal(end.output, "jr2.preflight model=a/b ok");
+  assert.equal(end.output, "jr2.preflight model=a/b result=ok");
   assert.deepEqual(
     reads.filter((r) => r.startsWith("check")),
     ["check -1", "check -1", "check -1"],
@@ -701,11 +703,13 @@ test("waitPodEnd: a container that crashes at its start is read for its last lin
 
 test("waitPodEnd: while the check container runs, its log goes to `log` on each poll", async () => {
   const running = statusOf({ state: { running: {} } }, "Running");
-  const { ports } = scripted([running, running, statusOf({}, "Succeeded")], { check: "jr2.preflight model=a/b ok" });
+  const { ports } = scripted([running, running, statusOf({}, "Succeeded")], {
+    check: "jr2.preflight model=a/b result=ok",
+  });
   const logs: string[] = [];
   ports.log = (output) => void logs.push(output);
   await waitPodEnd(ports, { container: "check", startSeconds: 300, runSeconds: 90 });
-  assert.deepEqual(logs, ["jr2.preflight model=a/b ok", "jr2.preflight model=a/b ok"]);
+  assert.deepEqual(logs, ["jr2.preflight model=a/b result=ok", "jr2.preflight model=a/b result=ok"]);
 });
 
 test('podPending: a pod that runs with no container waiting says nothing — not "not running yet"', () => {

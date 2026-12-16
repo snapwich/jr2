@@ -34,6 +34,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/dialguard"
+	"github.com/snapwich/jr2/effector/internal/logline"
 	"github.com/snapwich/jr2/effector/internal/pushkind"
 	"github.com/snapwich/jr2/effector/internal/reaper"
 )
@@ -64,7 +65,8 @@ func main() {
 		// ssh's ProxyCommand: ssh dials through the dial guard (ADR-0068).
 		os.Exit(pushkind.SSHDial(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	logger := log.New(os.Stdout, "", log.LstdFlags|log.LUTC)
+	// No date: the container runtime stamps each line (ADR-0087).
+	logger := logline.Logger(os.Stdout)
 	if err := run(logger); err != nil {
 		exit(logger, err)
 	}
@@ -73,7 +75,7 @@ func main() {
 // exit ends a start that cannot serve, in its log and in the container's termination message —
 // the kubelet's `/dev/termination-log`, which the operator copies onto the Sandbox's status.
 func exit(logger *log.Logger, err error) {
-	logger.Printf("jr2.effector action=exit reason=%q", err.Error())
+	logger.Print(logline.Line("effector", "action", "exit", "error", err))
 	if f, openErr := os.OpenFile(terminationLog, os.O_WRONLY|os.O_TRUNC, 0); openErr == nil {
 		_, _ = f.WriteString(err.Error())
 		_ = f.Close()

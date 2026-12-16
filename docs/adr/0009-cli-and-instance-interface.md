@@ -344,13 +344,15 @@ instead of `404`.
 `workflow` and `since` (a duration back from now, such as `7d`, or an ISO-8601 time). It lists the newest start first, a
 page at a time: `limit` (50 by default, at most 500) and `cursor`, and the answer is `{ runs, next? }`. An item is a
 summary, not the whole `RunStatus`:
-`{ runId, workflow, status, reason?, startedBy?, startedAt, endedAt?, assembly?, openGates, placing?, dispatchedBy? }`,
+`{ runId, workflow, status, reason?, startedBy?, startedAt, endedAt?, assembly?, openGates, placing?, dispatchedBy?, cost?, costComplete? }`,
 where `placing` names the child paths of the Workspaces that wait for capacity
 ([ADR-0064](0064-a-workspace-waits-for-capacity.md)) and `dispatchedBy` names the run that started this one
-([ADR-0071](0071-a-run-starts-a-run-through-a-dispatch-effect.md)), because `jr2 runs` prints both. A `drifted` run is
-listed, with its reason (ADR-0030). A `live` row whose restore a boot deferred or that failed is listed as `active`,
-with the reason `waiting for restore`. A run is listed while its row is kept (`runs.retain`, ADR-0065). `jr2 runs` takes
-the same filters as `--status`, `--workflow` and `--since`.
+([ADR-0071](0071-a-run-starts-a-run-through-a-dispatch-effect.md)), because `jr2 runs` prints both. `cost` is the cost
+of the run's Usage in US dollars, present when the run has a counted Submission, also at 0; `costComplete: false` says
+that the Usage is not complete, so `cost` is a lower bound or absent ([ADR-0087](0087-jr2-tells-what-it-does.md)). A
+`drifted` run is listed, with its reason (ADR-0030). A `live` row whose restore a boot deferred or that failed is listed
+as `active`, with the reason `waiting for restore`. A run is listed while its row is kept (`runs.retain`, ADR-0065).
+`jr2 runs` takes the same filters as `--status`, `--workflow` and `--since`.
 
 **Run ids abbreviate to a unique prefix.** A run id is a bare uuid, so every id-taking verb takes a git-style short
 form: `jr2 status 1a2b3c4d`. **Prefix only** — not fuzzy, not suffix — which keeps it an indexed range scan and keeps

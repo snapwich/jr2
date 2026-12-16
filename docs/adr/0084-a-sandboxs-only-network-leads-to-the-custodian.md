@@ -114,7 +114,9 @@ and that holds when Workspace code is root in the Sandbox.
   once, and a client that asks for both does not wait. A refused connection gets a TLS alert, an HTTP 403 or a line of
   text, with jr2's reason. `proxy` logs each refusal with the name, the port and the reason, and it writes at most 20
   refusal lines a second and then one line with the count of the others. A packet that the policy drops has no reason
-  and no log line of jr2's: the client gets no answer.
+  and no log line of jr2's: the client gets no answer. `proxy` also counts each refusal, also one whose line the limit
+  held back, for its Workspace's report ([ADR-0087](0087-jr2-tells-what-it-does.md)). It counts a refused DNS query
+  apart from a refused connection or request, because one lookup can send several queries.
 - **The Instance Custodian is behind no Fence.** It runs no Workspace code and has no Sandbox
   ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). Its dials pass the dial guard, and its own policy
   admits the Orchestrator alone. The check pod is made as a Custodian is made and calls a model as a Turn calls it

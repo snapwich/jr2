@@ -24,6 +24,7 @@ import { createAuthenticator, mintInstanceToken } from "../src/tokens.ts";
 import { createMacClient, MAC_PATH, EffectorForged, type HookMac } from "../src/effector-wire.ts";
 import { KeyRefusal, PEER_KEY } from "../src/pinned-tls.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
+import { createTap, type TapEvent } from "../src/tap.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
 const approve = defineEvent({ name: "approve", input: z.object({ by: z.string() }) });
@@ -292,6 +293,30 @@ test("a handshake comes after the verifier, reaches no handler, and the log keep
     body(raw),
   );
   assert.deepEqual(slackAnswer, { status: 200, body: { challenge: "c-1" } });
+  await host.close();
+});
+
+test("the tap counts a handshake and a refused payload under the Hook's config key (ADR-0087)", async () => {
+  const tap = createTap();
+  const events: TapEvent[] = [];
+  tap.listen((e) => events.push(e));
+  const { host, door, clock } = await setup({ tap });
+  const ping = discordDelivery({ type: 1, id: "p" }, Math.floor(clock.now / 1000));
+  assert.equal((await door.deliver("dc", ping.headers, ping.body)).status, 200);
+  const refused = {
+    object_kind: "merge_request",
+    user: { username: "ann" },
+    object_attributes: { action: "approved" },
+  };
+  const headers = new Headers({ "x-gitlab-token": GL_SECRET, "idempotency-key": "bad-1" });
+  assert.ok(outcome((await door.deliver("gl", headers, body(refused))).body).payloadRefused);
+  assert.deepEqual(
+    events.filter((e) => e.type === "hook-delivery").map((e) => e.labels),
+    [
+      { hook: "dc", result: "handshake" },
+      { hook: "gl", result: "payload-refused" },
+    ],
+  );
   await host.close();
 });
 

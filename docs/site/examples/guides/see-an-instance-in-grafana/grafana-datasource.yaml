@@ -1,0 +1,15 @@
+# A Grafana data source provisioning file for a Prometheus with no Prometheus Operator.
+# Each exemplar that has the label trace_id links to the trace in the data source with the uid "tempo".
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus.monitoring:9090
+    jsonData:
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo
+          urlDisplayLabel: Open the trace

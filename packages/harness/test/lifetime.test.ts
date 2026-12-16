@@ -123,10 +123,11 @@ test("a Submission in flight at the restart settles failed on the rebuilt stream
   await flush();
   // The process dies here: "two" is running, "three" is queued behind it.
 
-  const after = harnessOver(dir);
+  const after = harnessOver(dir, { boot: "boot-2" });
   // The re-attached `wait` reads from the offset its Admission carried — and finds a Settlement.
+  // It names the Harness that settled it, so the Orchestrator counts this restart once (ADR-0087).
   const settled = (await stream(after.app, path, running.offset)).filter((e) => e.type === "submission-settled");
-  const restarted = { type: SUBMISSION_HARNESS_RESTARTED, message: SUBMISSION_RESTARTED_MESSAGE };
+  const restarted = { type: SUBMISSION_HARNESS_RESTARTED, message: SUBMISSION_RESTARTED_MESSAGE, boot: "boot-2" };
   assert.deepEqual(
     settled.map((e) => ({ submissionId: e.submissionId, outcome: e.outcome, error: e.error })),
     [
@@ -138,6 +139,13 @@ test("a Submission in flight at the restart settles failed on the rebuilt stream
     (await history(after.app, path)).settlements.map((s) => s.outcome),
     ["completed", "failed", "failed"],
   );
+  // The Usage of a rebuilt Submission was lost with the process: its Settlement carries no `usage`,
+  // so the Orchestrator counts it as not known. The one that settled before keeps its zeros.
+  assert.deepEqual(
+    (await history(after.app, path)).settlements.map((s) => "usage" in s),
+    [true, false, false],
+  );
+  assert.ok(settled.every((e) => !("usage" in e)));
 
   // The next Submission continues the conversation, with a Submission id of its own.
   const next = await admitted(after.app, path, "four");
@@ -216,7 +224,7 @@ test("an unreadable record is said and skipped; the rest rebuild; a new admissio
   assert.equal((await after.app.request("/agents/decider/good")).status, 200);
   assert.equal((await after.app.request("/agents/decider/bad")).status, 404);
   assert.equal(after.boot.length, 1);
-  assert.match(after.boot[0]!, /conversation at .*bad is unreadable, not rebuilt/);
+  assert.match(after.boot[0]!, /^jr2\.harness action=not-rebuilt path=\S*bad error=/);
 
   await admitted(after.app, "/agents/decider/bad", "fresh");
   await flush();
@@ -256,6 +264,22 @@ test("a torn write is cut before the rebuilt record appends, so the boot after t
     (await history(third.app, "/agents/decider/i1")).settlements.map((s) => s.error?.type),
     [SUBMISSION_HARNESS_RESTARTED, SUBMISSION_HARNESS_RESTARTED],
   );
+});
+
+test("the kept history view keeps each Settlement's report and its error's facts across a restart (ADR-0087)", async () => {
+  const dir = scratch();
+  const report = { at: "2026-12-14T10:00:00.000Z", memory: { peakBytes: 5, containerLimitBytes: 9 } };
+  const before = harnessOver(dir, { report: { current: () => report } });
+  // The Instance Harness keeps no report; this Harness is a Sandbox's.
+  const path = "/agents/decider/i1";
+  await admitted(before.app, path, "one");
+  await flush();
+  before.runs[0]!.resolve();
+  await flush();
+  const written = await history(before.app, path);
+  assert.deepEqual(written.settlements[0]!.report, report);
+  const after = harnessOver(dir, { boot: "boot-2" });
+  assert.deepEqual((await history(after.app, path)).settlements[0]!.report, report);
 });
 
 test("a Settlement whose stream line the restart tore is settled again, so a re-attached wait reads one", async () => {
@@ -590,8 +614,8 @@ test("a port another container took is ONE line naming the port and the cause, t
     while (exits.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(exits, [1]);
     assert.deepEqual(lines, [
-      `port ${port} is taken inside this pod: another container listens on it — ` +
-        "the Harness's and the Custodian's ports are the pod's (ADR-0005)",
+      `jr2.harness action=refuse port=${port} msg="port ${port} is taken inside this pod: another container listens on it \\u2014 ` +
+        "the Harness's and the Custodian's ports are the pod's (ADR-0005)\"",
     ]);
   } finally {
     squatter.close();

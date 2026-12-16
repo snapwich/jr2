@@ -21,6 +21,8 @@ import { readAdrs, type RefContext } from "./reference/context.ts";
 import { GLOSSARY_PAGE, renderDecisions, renderGlossary } from "./reference/glossary.ts";
 import { HTTP_PAGE, renderHttp } from "./reference/http-api.ts";
 import { EVENTS_PAGE, readMechanismEvents, renderMechanismEvents } from "./reference/mechanism-events.ts";
+import { METRICS_PAGE, renderMetrics } from "./reference/metrics.ts";
+import { renderSpans, SPANS_PAGE } from "./reference/spans.ts";
 import { examplesOf, readModules, readSurface, renderSurface, type EntryPage } from "./reference/surface.ts";
 import { allPages, readSitemap, type Page } from "./sitemap.ts";
 import { createProgram, HOOKS_MODULES, type Program } from "./tsdoc.ts";
@@ -61,6 +63,10 @@ const GENERATED: Record<string, string> = {
   "reference/http-api":
     "Every route of the Orchestrator's HTTP API, by access band, and the types of its bodies and answers.",
   "reference/mechanism-events": "The events that jr2 itself sends into every jr2Setup Machine, and their payloads.",
+  "reference/metrics":
+    "Every metric that the Orchestrator serves: its sample names, its type, its unit, its labels with their fixed words, and what it counts.",
+  "reference/spans":
+    "Every span of a run that the Orchestrator sends to a trace store: its name, its parent, its times, its attributes, its events and its status.",
   "reference/glossary": "The terms of jr2: what each one means, and the words to avoid.",
   "reference/decisions": "Every architecture decision record of jr2, by number.",
 };
@@ -184,6 +190,8 @@ export function generateReference(ctx: RefContext): GeneratedReference {
     [CLI_PAGE.replace(/\.md$/, ""), cliPages.body],
     [HTTP_PAGE.replace(/\.md$/, ""), renderHttp(ctx)],
     [EVENTS_PAGE.replace(/\.md$/, ""), renderMechanismEvents(ctx, events)],
+    [METRICS_PAGE.replace(/\.md$/, ""), renderMetrics(ctx)],
+    [SPANS_PAGE.replace(/\.md$/, ""), renderSpans(ctx)],
   ]);
   const entries = new Map<string, EntryPage[]>();
   for (const [slug, p] of [

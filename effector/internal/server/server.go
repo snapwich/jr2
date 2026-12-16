@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/logline"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
@@ -65,7 +66,8 @@ type Options struct {
 	Hold time.Duration
 	// Retain is how long a settled outcome is kept for a poll that has not come.
 	Retain time.Duration
-	// Log receives one line per decision; never a value, a path, a header or a body.
+	// Log receives one line per decision, in the log form (package logline); never a value, a path,
+	// a header or a body.
 	Log *log.Logger
 }
 
@@ -199,7 +201,7 @@ func (s *Server) stop(ctx context.Context, reply func(int, any), id string) {
 	}
 	s.mu.Unlock()
 	if !ok {
-		s.opts.Log.Printf("jr2.effector action=stop-kept effect=%s", id)
+		s.opts.Log.Print(logline.Line("effector", "action", "stop-kept", "effect", id))
 		reply(http.StatusNotFound, wire.EffectState{Effect: id, Replica: s.opts.Replica, State: wire.StateUnknown})
 		return
 	}
@@ -207,7 +209,7 @@ func (s *Server) stop(ctx context.Context, reply func(int, any), id string) {
 		reply(http.StatusMethodNotAllowed, wire.Refusal{Error: methodsRefusal})
 		return
 	}
-	s.opts.Log.Printf("jr2.effector action=stop effect=%s", id)
+	s.opts.Log.Print(logline.Line("effector", "action", "stop", "effect", id))
 	e.stop(wire.ErrStopped)
 	s.poll(ctx, reply, id)
 }
@@ -235,7 +237,8 @@ func (s *Server) mac(reply func(int, any), body []byte) {
 	}
 	match := s.opts.Mac.Check(&req)
 	// The secret's name and the answer: never the bytes, the signature or a value.
-	s.opts.Log.Printf("jr2.effector action=mac secret=%s alg=%s match=%t", req.Secret, req.Alg, match)
+	s.opts.Log.Print(logline.Line("effector", "action", "mac", "secret", req.Secret, "alg", req.Alg,
+		"match", strconv.FormatBool(match)))
 	reply(http.StatusOK, wire.MacAnswer{Match: match})
 }
 
@@ -322,7 +325,9 @@ func (s *Server) start(_ context.Context, reply func(int, any), id string, body 
 	state := s.stateOf(id, e)
 	s.mu.Unlock()
 
-	s.opts.Log.Printf("jr2.effector action=start effect=%s kind=%s method=%s host=%s", id, e.kind, e.method, e.host)
+	// The Effect's kind is `effect_kind=`: `kind=` is the head of a line (ADR-0087).
+	s.opts.Log.Print(logline.Line("effector", "action", "start", "effect", id, "effect_kind", e.kind,
+		"method", e.method, "host", e.host))
 	go func() {
 		out := s.opts.Runner.Run(run, &req)
 		stop(nil)
@@ -332,11 +337,12 @@ func (s *Server) start(_ context.Context, reply func(int, any), id string, body 
 		close(e.done)
 		s.notify()
 		s.mu.Unlock()
-		status := ""
+		var status any
 		if out.Response != nil {
-			status = " status=" + strconv.Itoa(out.Response.Status)
+			status = out.Response.Status
 		}
-		s.opts.Log.Printf("jr2.effector action=settle effect=%s outcome=%s%s", id, out.Outcome, status)
+		s.opts.Log.Print(logline.Line("effector", "action", "settle", "effect", id, "outcome", out.Outcome,
+			"status", status))
 	}()
 	reply(http.StatusAccepted, state)
 }
@@ -415,7 +421,7 @@ func (s *Server) Sweep(now time.Time) {
 		if e.output != nil && now.Sub(e.settledAt) > retain {
 			delete(s.effects, id)
 			if !e.read {
-				s.opts.Log.Printf("jr2.effector action=drop effect=%s reason=unread", id)
+				s.opts.Log.Print(logline.Line("effector", "action", "drop", "effect", id, "reason", "unread"))
 			}
 		}
 	}
@@ -427,7 +433,7 @@ func (s *Server) Drain(ctx context.Context) {
 	s.mu.Lock()
 	s.stopping = true
 	s.mu.Unlock()
-	s.opts.Log.Printf("jr2.effector action=drain")
+	s.opts.Log.Print(logline.Line("effector", "action", "drain"))
 	for {
 		s.mu.Lock()
 		waiting := 0
@@ -444,7 +450,7 @@ func (s *Server) Drain(ctx context.Context) {
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			s.opts.Log.Printf("jr2.effector action=drain-ended waiting=%d", waiting)
+			s.opts.Log.Print(logline.Line("effector", "action", "drain-ended", "waiting", waiting))
 			return
 		}
 	}

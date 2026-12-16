@@ -12,6 +12,7 @@ import {
   type GateCard,
   type HeldLine,
   type ObservedRun,
+  type selectedRunRecord,
   type WaitingLine,
 } from "../store.ts";
 import {
@@ -24,6 +25,9 @@ import {
 } from "../canvas.ts";
 import type { AppApi, MachineView } from "./app.ts";
 
+/** The lines of a run's record, as the store gives them. */
+type RunRecordLines = NonNullable<ReturnType<typeof selectedRunRecord>>;
+
 export function MachinePane(props: {
   view: MachineView;
   run: ObservedRun | null;
@@ -32,6 +36,8 @@ export function MachinePane(props: {
   waiting: WaitingLine[];
   held: HeldLine[];
   failure: string | null;
+  /** The lines of the selected run's record (ADR-0087); null when the page does not know it. */
+  record: RunRecordLines | null;
   /** Who started the selected run (ADR-0078), as one line; null when the page does not know it. */
   starter: string | null;
   /** "older Assembly · <hash>" for a run on an Assembly that is not the current one (ADR-0069). */
@@ -40,7 +46,7 @@ export function MachinePane(props: {
   canCancel: boolean;
   api: AppApi;
 }): JSX.Element {
-  const { view, run, selectedNodeId, gates, waiting, held, failure, starter, older, canCancel, api } = props;
+  const { view, run, selectedNodeId, gates, waiting, held, failure, record, starter, older, canCancel, api } = props;
   const canvasRef = useRef<HTMLElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -81,6 +87,7 @@ export function MachinePane(props: {
     rootTransitionStrip(view.doc),
     seatsPanel(view.doc),
     failureStrip(failure),
+    recordPanel(record),
     waitingStrip(waiting),
     heldStrip(held),
     h("svg", { id: "machine-svg", ref: svgRef }),
@@ -218,6 +225,45 @@ function seatsPanel(doc: MachineDoc | null): JSX.Element | null {
  *  which is guarded, so it is here only with a live token. */
 function failureStrip(failure: string | null): JSX.Element {
   return h("div", { id: "failure", hidden: failure === null }, failure === null ? "" : `failed: ${failure}`);
+}
+
+/** What the selected run's record holds (ADR-0087): its Usage (the sum, then one line for each
+ *  Agent and model), its Incidents, and the figures of each Workspace. The record is guarded, so it
+ *  is here only with a live token that may `read`. Each line is a text node: a name in it is data. */
+function recordPanel(record: RunRecordLines | null): JSX.Element | null {
+  if (!record || (!record.usage && !record.incidents.length && !record.workspaces.length)) return null;
+  const list = (id: string, head: string, lines: string[]): JSX.Element | null =>
+    lines.length
+      ? h(
+          "div",
+          { id },
+          h("div", { class: "record-head" }, head),
+          h(
+            "ul",
+            null,
+            lines.map((line, i) => h("li", { key: i }, line)),
+          ),
+        )
+      : null;
+  return h(
+    "section",
+    { id: "run-record" },
+    record.usage
+      ? h(
+          "div",
+          { id: "usage" },
+          h("div", { class: "record-head" }, "Usage"),
+          h("div", { class: "usage-total" }, record.usage.total),
+          h(
+            "ul",
+            null,
+            record.usage.rows.map((line, i) => h("li", { key: i }, line)),
+          ),
+        )
+      : null,
+    list("incidents", "Incidents", record.incidents),
+    list("workspaces", "Workspaces", record.workspaces),
+  );
 }
 
 /** Why the selected run's Workspaces in `placing` wait (ADR-0064), one line each, in the

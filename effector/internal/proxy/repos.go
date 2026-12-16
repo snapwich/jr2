@@ -298,7 +298,7 @@ func (r *Rules) AddRunRepos(data []byte, logLine func(kv ...string)) error {
 		}
 		if err != nil {
 			if logLine != nil {
-				logLine("action", "refuse", "repo", e.Slot, "reason", "repo-url", "detail", err.Error())
+				logLine("action", "refuse", "repo", e.Slot, "reason", "repo-url", "error", err.Error())
 			}
 			continue
 		}

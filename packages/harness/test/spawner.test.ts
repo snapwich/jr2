@@ -227,7 +227,8 @@ test("a frame whose handling throws stops its channel alone, the log has the sta
   // agent's frame, or in the Harness's own code that takes the answer.
   const from = Buffer.from;
   t.mock.method(Buffer, "from", function (this: unknown, ...args: unknown[]) {
-    if (args[0] === "dGhyb3c=") throw new RangeError("Maximum call stack size exceeded");
+    // A message with a newline, and a forged line after it.
+    if (args[0] === "dGhyb3c=") throw new RangeError("Maximum call stack size exceeded\njr2.incident kind=forged");
     return (from as (...a: unknown[]) => Buffer).apply(this, args);
   });
   let n = 0;
@@ -240,10 +241,16 @@ test("a frame whose handling throws stops its channel alone, the log has the sta
       err instanceof SpawnerGoneError &&
       err.message === "the Harness could not handle a frame of the guest agent before the read of /x was answered",
   );
-  assert.ok(
-    lines.some((l) => l.includes("RangeError: Maximum call stack size exceeded\n    at ")),
-    "the log has the stack",
+  // The line in the form, then the frames of the stack; the message is in error= alone, escaped.
+  const threw = lines.find((l) => l.startsWith("jr2.harness action=frame-threw "));
+  assert.ok(threw, lines.join("\n"));
+  const [line, ...frames] = threw.split("\n");
+  assert.equal(
+    line,
+    'jr2.harness action=frame-threw error="RangeError: Maximum call stack size exceeded\\njr2.incident kind=forged" ' +
+      'msg="the Harness could not handle a frame of the guest agent"',
   );
+  assert.ok(frames.length > 0 && frames.every((f) => f.startsWith("    at ")), "the log has the stack");
   assert.ok(!lines.some((l) => l.includes("the guest agent sent")), "the log does not blame the guest agent");
   for (let i = 0; i < 1000 && starts() < 2; i++) await sleep(10);
   assert.equal((await spawner.read("/y")).toString(), "hi");

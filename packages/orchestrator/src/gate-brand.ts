@@ -14,3 +14,23 @@ export function isGateInvoke(inv: { src?: unknown } | undefined, actors: Record<
   if (inv?.src === "gate") return true;
   return typeof inv?.src === "string" && isGateSlotLogic(actors[inv.src]);
 }
+
+/** The input that an author wrote on a Gate invoke, by the input function that the walk wraps it in
+ * (setup.ts). The metrics read it to find a `gate` name that is a literal of the Machine
+ * (ADR-0087). */
+const authoredInputs = new WeakMap<object, unknown>();
+
+/** Mark `wrapped` as the walk's wrapper of the author's Gate input `authored`. */
+export function markAuthoredGateInput<T extends object>(wrapped: T, authored: unknown): T {
+  authoredInputs.set(wrapped, authored);
+  return wrapped;
+}
+
+/** The `gate` name that a Gate invoke's input gives as a literal string, or undefined: an input
+ * function that the author wrote can compute its name from the run's data. */
+export function literalGateName(input: unknown): string | undefined {
+  const authored = typeof input === "function" && authoredInputs.has(input) ? authoredInputs.get(input) : input;
+  if (typeof authored !== "object" || authored === null) return undefined;
+  const gate = (authored as { gate?: unknown }).gate;
+  return typeof gate === "string" && gate !== "" ? gate : undefined;
+}

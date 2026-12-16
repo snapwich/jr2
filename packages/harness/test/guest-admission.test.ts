@@ -112,20 +112,20 @@ test("provider-preflight.ts: each guest harness's models, from the catalog, and 
     const lines = ((failed as { stdout?: string }).stdout ?? "").trim().split("\n");
     assert.equal(
       lines[0],
-      guestPreflightLine(cheaper, {
+      guestPreflightLine(1, {
         kind: "models",
         models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"],
       }),
     );
-    assert.match(
-      lines[1]!,
-      new RegExp(`^jr2\\.preflight guest=${wrong.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} fault=`),
-    );
+    assert.ok(lines[1]!.startsWith("jr2.preflight guest=2 result=fault reason="), lines[1]!);
     assert.match(lines[1]!, /a guest harness needs a model on a provider whose API is Anthropic Messages/);
     // Each model once: the argv's model, then the model that "cheaper" gave.
     assert.deepEqual(
-      lines.slice(2).filter((l) => l.endsWith(" start")),
-      ["jr2.preflight model=anthropic/claude-sonnet-5-5 start", "jr2.preflight model=anthropic/claude-haiku-5-5 start"],
+      lines.slice(2).filter((l) => l.endsWith(" result=start")),
+      [
+        "jr2.preflight model=anthropic/claude-sonnet-5-5 result=start",
+        "jr2.preflight model=anthropic/claude-haiku-5-5 result=start",
+      ],
     );
   } finally {
     await gateway.close();

@@ -1,0 +1,41 @@
+# Three example alerts for the Instance my-instance, as one PrometheusRule. jr2 up does not write it.
+# Change the alerts to agree with how you work, then apply the file with kubectl.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: jr2-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: jr2
+      rules:
+        # No target of the Orchestrator answers: the pod is down, or Prometheus does not scrape it.
+        # Write one rule like this for each Instance. absent() of an expression gives a series with no
+        # label, so the rule writes the label namespace itself.
+        - alert: Jr2OrchestratorDown
+          expr: absent(up{job="jr2-orchestrator", namespace="my-instance"} == 1)
+          for: 5m
+          labels:
+            severity: critical
+            namespace: my-instance
+          annotations:
+            summary: "The Orchestrator of {{ $labels.namespace }} does not answer the scrape of its metrics."
+
+        # The state volume is more than 80% full. Then the space guard deletes the conversations of
+        # the runs that ended, the oldest run first.
+        - alert: Jr2StateVolumeAlmostFull
+          expr: jr2_state_volume_used_bytes / jr2_state_volume_size_bytes > 0.8
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The state volume of {{ $labels.namespace }} is {{ $value | humanizePercentage }} full."
+
+        # A Gate is open for more than one day: a person did not answer it.
+        - alert: Jr2GateOpenTooLong
+          expr: jr2_gate_oldest_open_seconds > 86400
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A Gate of {{ $labels.namespace }} is open for {{ $value | humanizeDuration }}."

@@ -25,7 +25,7 @@ import type { AgentDefinition } from "../src/agent.ts";
 import { SqliteSnapshotStore } from "../src/snapshot-store.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import type { WorkflowDef } from "../src/run-host.ts";
-import type { AbortCause, Notice, PodMemoryKill, SteeringMessage } from "../src/wire.ts";
+import type { AbortCause, Notice, PodMemoryKill, Settlement, SteeringMessage } from "../src/wire.ts";
 
 /** An AgentRunPort the test drives by hand: capture admissions/attaches, settle or fault them. */
 export class MockFlueClient implements AgentRunPort {
@@ -71,7 +71,7 @@ export class MockFlueClient implements AgentRunPort {
   /** Hold aborts unresolved, so a test can drive the abort→next-admit ORDERING by hand. */
   holdAborts = false;
   private heldAborts: Array<() => void> = [];
-  private pending: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
+  private pending: Array<{ resolve: (settlement?: Settlement) => void; reject: (err: unknown) => void }> = [];
   private seq = 0;
 
   /** The one fresh admit, in the single-turn suites (undefined on a pure re-attach). */
@@ -119,15 +119,52 @@ export class MockFlueClient implements AgentRunPort {
     this.onMemoryLimit?.(kill);
   }
 
+  /** Every read of a swept Submission's Settlement that the actor made after its stop (ADR-0087):
+   * a `settle` with no guard-kill listener, which only that read is. Not in {@link settled}. */
+  sweptReads: AgentAdmission[] = [];
+  /** What a swept read gets when the sweep (`abort`) settles its Submission: a Settlement, an
+   * error to reject with, or undefined to resolve with no Settlement (which counts nothing). */
+  sweptSettlement: ((admission: AgentAdmission) => Settlement | Error | undefined) | undefined;
+  /** Hold the swept reads open at the sweep, so a test can settle them by hand ({@link settleSwept}). */
+  holdSwept = false;
+  private swept: Array<{ admission: AgentAdmission; resolve: (s?: Settlement) => void; reject: (e: unknown) => void }> =
+    [];
+
+  /** Answer each swept read of the conversation `agentName/instanceId` (all when none is named) as
+   * {@link sweptSettlement} says. */
+  settleSwept(conversation?: string): void {
+    for (const read of [...this.swept]) {
+      if (conversation !== undefined && !read.admission.streamUrl.endsWith(`/${conversation}`)) continue;
+      this.swept.splice(this.swept.indexOf(read), 1);
+      const out = this.sweptSettlement?.(read.admission);
+      if (out instanceof Error) read.reject(out);
+      else read.resolve(out);
+    }
+  }
+
   settle(
     admission: AgentAdmission,
     opts?: { signal?: AbortSignal; onMemoryLimit?: (kill: StreamedKill) => void },
-  ): Promise<void> {
+  ): Promise<Settlement | void> {
+    if (opts?.onMemoryLimit === undefined) {
+      this.sweptReads.push(admission);
+      return new Promise<Settlement | void>((resolve, reject) => {
+        const read = { admission, resolve, reject };
+        this.swept.push(read);
+        const drop = () => {
+          const at = this.swept.indexOf(read);
+          if (at >= 0) this.swept.splice(at, 1);
+          reject(opts?.signal?.reason);
+        };
+        if (opts?.signal?.aborted) return drop();
+        opts?.signal?.addEventListener("abort", drop, { once: true });
+      });
+    }
     this.settled.push(admission);
     this.onMemoryLimit = opts?.onMemoryLimit;
     // Stays live until completed, faulted, or abandoned (the mechanics-tier default is "admitted,
     // never settles").
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<Settlement | void>((resolve, reject) => {
       this.pending.push({ resolve, reject });
       // A real wire client's wait rejects with the signal's reason (harness-client.ts `sleep`) —
       // at once, for a signal that was aborted before the wait began.
@@ -153,6 +190,8 @@ export class MockFlueClient implements AgentRunPort {
     this.abortSubmissions.push(opts?.submissionId);
     // The cause rides only when the actor sends one: a sweep with no cause reads as before.
     this.aborts.push({ agentName, instanceId, ...(opts?.cause ? { cause: opts.cause } : {}) });
+    // The sweep settles the Submission, so its swept read ends (ADR-0087).
+    if (!this.holdSwept) this.settleSwept(`${agentName}/${instanceId}`);
     if (!this.holdAborts) return Promise.resolve();
     return new Promise<void>((resolve) => this.heldAborts.push(resolve));
   }
@@ -163,9 +202,9 @@ export class MockFlueClient implements AgentRunPort {
   }
 
   /** Simulate the current submission settling COMPLETED (the no-signal case, unless a domain
-   * event was delivered first). */
-  complete(): void {
-    this.pending.pop()?.resolve();
+   * event was delivered first), with `settlement` when a test gives one. */
+  complete(settlement?: Settlement): void {
+    this.pending.pop()?.resolve(settlement);
   }
 
   /** Simulate the current submission settling failed (infra fault, post flue-side retries). */

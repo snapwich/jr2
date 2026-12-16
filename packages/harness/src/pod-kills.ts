@@ -23,6 +23,7 @@
 // write the file, as it can the conversation records: what it could do there it can do to its
 // own conversation.
 
+import { logLine } from "./log-line.ts";
 import {
   appendFileSync,
   closeSync,
@@ -41,8 +42,11 @@ import {
   MAX_KILL_STAMP,
   MAX_KILLED_PROCESSES,
   MAX_KILLS_BODY,
+  MAX_PROCESS_NAME,
   MAX_TOLD,
+  MAX_TOP_PROCESSES,
   type KillCause,
+  type KilledProcess,
   type LiveConversation,
   type PodMemoryKill,
 } from "./wire.ts";
@@ -58,6 +62,29 @@ export const MAX_KILLS_FILE = MAX_KILLS_BODY;
  * the characters of the parsed string, which are never more: every string kept here, it keeps. */
 export function fitsWire(v: unknown, max: number): v is string {
   return typeof v === "string" && Buffer.byteLength(JSON.stringify(v)) - 2 <= max;
+}
+
+/** The most bytes that one process of a kill's `top` may name: 1 PiB, as the guest agent's sizes
+ * (`MAX_KILL_BYTES`). */
+export const MAX_PROCESS_BYTES = 2 ** 50;
+
+/** A kill's `top`, checked (ADR-0087): at most `MAX_TOP_PROCESSES` processes, each a name of at
+ * most `MAX_PROCESS_NAME` bytes of JSON text and a whole count of bytes, and no other field. The
+ * names are data of the Sandbox. Undefined when it is not in that shape. */
+export function topOf(v: unknown): KilledProcess[] | undefined {
+  if (!Array.isArray(v) || v.length > MAX_TOP_PROCESSES) return undefined;
+  const top: KilledProcess[] = [];
+  for (const p of v) {
+    if (typeof p !== "object" || p === null || Array.isArray(p)) return undefined;
+    const { name, bytes, ...rest } = p as Record<string, unknown>;
+    if (Object.keys(rest).length > 0) return undefined;
+    if (!fitsWire(name, MAX_PROCESS_NAME)) return undefined;
+    if (!(typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= MAX_PROCESS_BYTES)) {
+      return undefined;
+    }
+    top.push({ name, bytes });
+  }
+  return top;
 }
 
 /** The file under the conversations' root. */
@@ -135,7 +162,12 @@ export class PodKills {
    * this process still holds is answered until it restarts. */
   #fault(err: unknown): void {
     this.#log(
-      `jr2 harness: cannot write ${this.#path}: ${err instanceof Error ? err.message : String(err)} — the memory kill is kept in memory alone (ADR-0061)`,
+      logLine("harness", [
+        ["action", "kills-not-written"],
+        ["path", this.#path],
+        ["error", err instanceof Error ? err.message : String(err)],
+        ["msg", "the memory kill is kept in memory alone (ADR-0061)"],
+      ]),
     );
   }
 }
@@ -166,7 +198,13 @@ function readTail(path: string, log: (line: string) => void): string | undefined
     const text = buffer.subarray(0, read).toString("utf8");
     if (size <= MAX_KILLS_FILE) return text;
     log(
-      `jr2 harness: ${path} is ${size} bytes, more than the ${MAX_KILLS_FILE} the kept kills can fill — read from its last ${MAX_KILLS_FILE} bytes (ADR-0062)`,
+      logLine("harness", [
+        ["action", "kills-file-large"],
+        ["path", path],
+        ["bytes", size],
+        ["max_bytes", MAX_KILLS_FILE],
+        ["msg", "the file is larger than the kept kills can fill: read from its last max_bytes (ADR-0062)"],
+      ]),
     );
     // The cut is in a line: that line is not a kill.
     return text.slice(text.indexOf("\n") + 1);
@@ -194,7 +232,9 @@ export function isKillCause(v: unknown): v is KillCause {
  * `processes` and `cause` go into the next Agent's Briefing as they are: values that are not the
  * guard's shape are left out and said — the kill is kept, so a real one is never lost, and the
  * Orchestrator words a kill with no sizes. A kernel kill (`processes`) has a limit and no peak, and
- * a cause where the guard could tell it; no other kill has a cause. */
+ * a cause where the guard could tell it; no other kill has a cause. `top`, on a kill that is not a
+ * kernel kill, is kept when it is in its shape (`topOf`), and else left out and said, as the sizes
+ * are (ADR-0087). */
 function readKills(path: string, log: (line: string) => void): PodMemoryKill[] {
   const text = readTail(path, log);
   if (text === undefined) return [];
@@ -217,10 +257,12 @@ function readKills(path: string, log: (line: string) => void): PodMemoryKill[] {
     // Absent sizes are a kill written without them — not a fault; wrong ones are, as is a count
     // that is not one.
     const caused = kernel && isKillCause(kill.cause);
+    const top = kernel || kill.top === undefined ? undefined : topOf(kill.top);
     if (
       (!sized && (kill.peak !== undefined || kill.limit !== undefined)) ||
       (!kernel && kill.processes !== undefined) ||
-      (!caused && kill.cause !== undefined)
+      (!caused && kill.cause !== undefined) ||
+      (top === undefined && kill.top !== undefined)
     )
       bad++;
     const told = (Array.isArray(kill.told) ? kill.told.slice(0, MAX_TOLD) : [])
@@ -234,12 +276,21 @@ function readKills(path: string, log: (line: string) => void): PodMemoryKill[] {
       ...(sized ? { ...(kernel ? {} : { peak: kill.peak as string }), limit: kill.limit as string } : {}),
       ...(kernel ? { processes: kill.processes as number } : {}),
       ...(caused ? { cause: kill.cause as KillCause } : {}),
+      ...(top === undefined ? {} : { top }),
       told,
     });
   }
   if (bad > 0)
     log(
-      `jr2 harness: ${path}: ${bad} memory kill(s) with sizes, a count or a cause not in the guard's shape — kept without them (ADR-0062)`,
+      logLine("harness", [
+        ["action", "kills-wrong-shape"],
+        ["path", path],
+        ["kills", bad],
+        [
+          "msg",
+          "memory kills with sizes, a count, a cause or processes not in the guard's shape: kept without them (ADR-0062)",
+        ],
+      ]),
     );
   return kills;
 }

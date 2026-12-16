@@ -169,7 +169,10 @@ test("a file op with no answer in its time fails with words that say so, and the
   assert.equal(w.killed(), 1, "the connection is ended: the two sides no longer agree on which calls are open");
   // The spawn was open on that connection, so it fails too, with the reason.
   await assert.rejects(spawn.exited, /did not answer the read of \/slow/);
-  assert.match(w.lines.join("\n"), /did not answer the read of \/slow in 0\.05 s: the connection is ended/);
+  assert.match(
+    w.lines.join("\n"),
+    /^jr2\.harness action=channel-ended reason=answer-timeout msg="the guest agent did not answer the read of \/slow in 0\.05 s: the connection is ended/m,
+  );
   w.spawner.close();
 });
 
@@ -204,6 +207,18 @@ test("a memory-kill event goes to the taker, and the open calls go on", async ()
   w.push({ id: "c1", op: "ok", data: "" });
   await read;
   assert.deepEqual(w.events, [{ op: "memory-kill", limitBytes: 10, peakBytes: 9 }]);
+  assert.equal(w.killed(), 0);
+  w.spawner.close();
+});
+
+test("a memory-peak event goes to the taker, between the frames of an open call, and the call goes on (ADR-0087)", async () => {
+  const w = wire();
+  const read = w.spawner.read("/a");
+  await w.last();
+  w.push({ op: "memory-peak", peakBytes: 9, limitBytes: 10 });
+  w.push({ id: "c1", op: "ok", data: "" });
+  await read;
+  assert.deepEqual(w.events, [{ op: "memory-peak", peakBytes: 9, limitBytes: 10 }]);
   assert.equal(w.killed(), 0);
   w.spawner.close();
 });

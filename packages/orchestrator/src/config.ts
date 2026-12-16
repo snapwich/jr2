@@ -279,13 +279,32 @@ export const KIT_VERSION = (
 // Token limits for one model — the Harness's provider-registration options, keyed per model
 // because limits are properties of the MODEL, not the endpoint (agents pick models per definition,
 // ADR-0018).
-/** The token limits of one model of a custom provider. */
+/** The token limits and the rates of one model of a custom provider. */
 export type HarnessProviderModel = {
   /** The model's context window, in tokens (vLLM: `max_model_len`). Default: the provider's
    * `contextWindow`. */
   contextWindow?: number;
   /** The most output tokens in one completion. Default: the provider's `maxTokens`. */
   maxTokens?: number;
+  /** What the model costs, for the cost in the Usage of each run. Default: none, and the model
+   * costs 0. */
+  rates?: ModelRates;
+};
+
+/** The rates of one model of `harness.provider.models`, in US dollars for each million tokens. The
+ * Harness computes the cost of each model call of jr2's engine from them; the Orchestrator only
+ * adds the costs. They apply only to a model of `harness.provider`: a model of the catalog costs
+ * what the engine's catalog says. Each rate is a finite number of 0 or more, else the config is
+ * refused: `harness.provider.models.<id>.rates.<field>: expected a finite number of 0 or more`. */
+export type ModelRates = {
+  /** The rate of the input tokens. */
+  input: number;
+  /** The rate of the output tokens. */
+  output: number;
+  /** The rate of the input tokens that the provider read from its cache. Default: 0. */
+  cacheRead?: number;
+  /** The rate of the input tokens that the provider wrote to its cache. Default: 0. */
+  cacheWrite?: number;
 };
 
 /** The wire protocols the Harness speaks for a custom provider (`harness.provider.api`, ADR-0018) —
@@ -337,8 +356,8 @@ export type HarnessProvider = {
   maxTokens?: number;
   // Committable model properties, not deployment-varying: whichever model an Agent definition names
   // resolves its own entry.
-  /** Token limits for each model, keyed by the model id after the provider prefix: the key for
-   * `vllm/Qwen/Qwen3-32B` is `"Qwen/Qwen3-32B"`. A limit set here wins over the provider's. */
+  /** Token limits and rates for each model, keyed by the model id after the provider prefix: the key
+   * for `vllm/Qwen/Qwen3-32B` is `"Qwen/Qwen3-32B"`. A limit set here wins over the provider's. */
   models?: Record<string, HarnessProviderModel>;
 };
 
@@ -818,6 +837,225 @@ export const RUNS_RETAIN_MIN_MS = 3_600_000;
 /** The size of a new state volume claim when the config sets no `runs.volume` (ADR-0065). */
 export const STATE_VOLUME_DEFAULT = "5Gi";
 
+/**
+ * The Orchestrator's metrics (ADR-0087). The Orchestrator always serves its metrics at
+ * `GET /metrics` on port 9464, plain HTTP with no token, in OpenMetrics text. The Service port and
+ * the container port are named `metrics`, and the Orchestrator's NetworkPolicy admits the port from
+ * each source. This key only tells `jr2 up` to write the objects that a Prometheus Operator reads.
+ * When the config loads, a bad field is refused: `<file> at metrics.<field>: <problem>`.
+ *
+ * @example
+ * ```ts
+ * import { defineConfig } from "@jr2/orchestrator";
+ *
+ * export default defineConfig({ metrics: { serviceMonitor: { labels: { release: "prometheus" } } } });
+ * ```
+ */
+export type MetricsConfig = {
+  /** `true`, or the labels by which the cluster's Prometheus selects a ServiceMonitor, such as
+   * `{ labels: { release: "prometheus" } }` for kube-prometheus-stack. A label key or value must be
+   * one that Kubernetes accepts, and a key of jr2's own (`app.kubernetes.io/managed-by`, or a key
+   * with the prefix `jr2.dev/`) is refused.
+   *
+   * Set, `jr2 up` first reads the CRD `servicemonitors.monitoring.coreos.com`. When the cluster has
+   * no such CRD, `jr2 up` refuses and applies nothing. Then, after the Instance's objects and its Assembly, it writes
+   * two ServiceMonitors with these labels. The first is `jr2-orchestrator` in the Instance's
+   * namespace: it selects the Orchestrator's Service and scrapes its port `metrics` over `http`. The
+   * second is `jr2-operator` in `jr2-system`: it scrapes the operator's port `https` with the
+   * scraper's own ServiceAccount token. The operator answers that token only when its identity may
+   * `get` the URL `/metrics` that is not a resource: bind the Prometheus ServiceAccount to the
+   * ClusterRole `jr2-metrics-reader`, which the operator's manifest has, or the operator's target is
+   * down (403). `jr2 up` writes the second only when it manages the operator
+   * (`operator.manage` is not `false`). The operator is one for each cluster, so the labels of the
+   * last converge of any Instance win on it. A converge never deletes it: `jr2 down --all` removes
+   * it with `jr2-system`. With `operator.manage: false`, the operator's ServiceMonitor is the
+   * cluster admin's.
+   *
+   * The person who runs `jr2 up` needs `list` on `customresourcedefinitions` (cluster-scoped), and
+   * `get`, `create` and `patch` on `servicemonitors.monitoring.coreos.com` in the Instance's
+   * namespace, and also in `jr2-system` when `jr2 up` manages the operator.
+   *
+   * Unset or `false`, `jr2 up` reads no CRD. It deletes the ServiceMonitor `jr2-orchestrator` of the
+   * Instance's namespace when it finds one, which needs `get` and `delete` on
+   * `servicemonitors.monitoring.coreos.com` there. `jr2 down` removes it with the namespace.
+   * Default: `false`. */
+  serviceMonitor?: boolean | { labels: Readonly<Record<string, string>> };
+};
+
+const METRICS_HINT = 'metrics is { serviceMonitor?: true | { labels: { release: "prometheus" } } } (ADR-0087)';
+// The forms that Kubernetes accepts for a label (its `IsQualifiedName` and `IsValidLabelValue`).
+const LABEL_NAME = /^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/;
+const LABEL_PREFIX = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
+
+/** Why Kubernetes refuses `key` as a label key, or undefined when it accepts it. */
+function labelKeyProblem(key: string): string | undefined {
+  const slash = key.lastIndexOf("/");
+  const prefix = slash < 0 ? undefined : key.slice(0, slash);
+  const name = slash < 0 ? key : key.slice(slash + 1);
+  if (prefix !== undefined && (prefix.length > 253 || !LABEL_PREFIX.test(prefix))) {
+    return "its prefix is not a DNS subdomain of at most 253 characters";
+  }
+  if (name.length > 63 || !LABEL_NAME.test(name)) {
+    return "its name is not 1 to 63 characters of [A-Za-z0-9-_.] that start and end with a letter or a digit";
+  }
+  return undefined;
+}
+
+/** A key that jr2 writes on its ServiceMonitors (ADR-0087): `app.kubernetes.io/managed-by`, or a key
+ * with the prefix `jr2.dev/`. */
+const isJr2LabelKey = (key: string): boolean => key.startsWith("jr2.dev/") || key === "app.kubernetes.io/managed-by";
+
+/** `metrics`' SHAPE (ADR-0087): `serviceMonitor` a boolean, or `{ labels }` with label keys and
+ * values that Kubernetes accepts. */
+export function checkMetrics(metrics: unknown, where: string): void {
+  if (typeof metrics !== "object" || metrics === null || Array.isArray(metrics)) {
+    throw new Error(`${where} at metrics: expected an object — ${METRICS_HINT}`);
+  }
+  for (const key of Object.keys(metrics)) {
+    if (key !== "serviceMonitor") throw new Error(`${where} at metrics.${key}: not a field — ${METRICS_HINT}`);
+  }
+  const { serviceMonitor } = metrics as { serviceMonitor?: unknown };
+  if (serviceMonitor === undefined || typeof serviceMonitor === "boolean") return;
+  if (typeof serviceMonitor !== "object" || serviceMonitor === null || Array.isArray(serviceMonitor)) {
+    throw new Error(`${where} at metrics.serviceMonitor: expected true, false or { labels } — ${METRICS_HINT}`);
+  }
+  for (const key of Object.keys(serviceMonitor)) {
+    if (key !== "labels") {
+      throw new Error(`${where} at metrics.serviceMonitor.${key}: not a field — ${METRICS_HINT}`);
+    }
+  }
+  const { labels } = serviceMonitor as { labels?: unknown };
+  if (typeof labels !== "object" || labels === null || Array.isArray(labels)) {
+    throw new Error(
+      `${where} at metrics.serviceMonitor.labels: expected an object of label keys and values — ${METRICS_HINT}`,
+    );
+  }
+  for (const [key, value] of Object.entries(labels)) {
+    const problem = labelKeyProblem(key);
+    if (problem !== undefined) {
+      throw new Error(
+        `${where} at metrics.serviceMonitor.labels: ${JSON.stringify(key)} is not a label key: ${problem}`,
+      );
+    }
+    if (isJr2LabelKey(key)) {
+      throw new Error(
+        `${where} at metrics.serviceMonitor.labels: ${JSON.stringify(key)} is a key that jr2 writes on its ` +
+          "ServiceMonitors; use another key",
+      );
+    }
+    if (typeof value !== "string" || value.length > 63 || (value !== "" && !LABEL_NAME.test(value))) {
+      throw new Error(
+        `${where} at metrics.serviceMonitor.labels.${key}: ${JSON.stringify(value)} is not a label value — at most 63 ` +
+          "characters of [A-Za-z0-9-_.] that start and end with a letter or a digit, or empty",
+      );
+    }
+  }
+}
+
+/**
+ * The Orchestrator's traces (ADR-0087). Set, the Orchestrator sends the spans of each run to
+ * `endpoint` as OTLP over HTTP in JSON: a run is one trace. It posts to `<endpoint>/v1/traces`, or
+ * to `endpoint` as it is when its path ends in `/v1/traces`. So the base URL of an OTLP/HTTP
+ * receiver (`http://tempo.monitoring:4318`) and its trace URL
+ * (`http://tempo.monitoring:4318/v1/traces`) both work. A URL with no port means port 80 for
+ * `http:` and 443 for `https:`, not 4318.
+ *
+ * Write the endpoint as a literal. The Orchestrator reads this file in its pod, where `.env` is
+ * absent, so a value that reads `process.env` is empty there and the config is refused.
+ *
+ * jr2 sends no header but the content type, and no key or token: a receiver that asks for one
+ * refuses each batch. An `https:` endpoint needs a certificate that the Orchestrator trusts: one of
+ * a public CA, or of the cluster's own CA. No `caBundle` of the config applies. In the cluster,
+ * `http:` is the usual form.
+ *
+ * What the trace store receives: run ids, Turn IDs, Instance IDs, effect ids, Workspace names,
+ * the names of the Machine (its Workflow, Agents, Gates and states, and the state names of a Chart
+ * as its planner wrote them), the id of a Pool's item (which the author's `itemId` gives), outcome
+ * words and Usage. Never
+ * the text of a conversation, a tool's arguments, a Steering message, an event's payload or a
+ * Caller's name. Give the endpoint the trust that you give the cluster's log store.
+ *
+ * The Orchestrator sends in the background: nothing of a run waits for a send. It keeps at most
+ * 2048 spans that wait. A span that it cannot send is lost and counted in `jr2_dropped_spans`. A
+ * publish that changes the endpoint takes effect at once; one that removes `traces` stops the sends.
+ *
+ * When the config loads, a bad field is refused: `<file> at traces.<field>: <problem>`.
+ *
+ * @example
+ * ```ts
+ * import { defineConfig } from "@jr2/orchestrator";
+ *
+ * export default defineConfig({ traces: { endpoint: "http://tempo.monitoring:4318" } });
+ * ```
+ */
+export type TracesConfig = {
+  /** The URL of an OTLP/HTTP receiver: `http:` or `https:`, with no user, no password, no query,
+   * no fragment, and not on a port to which `fetch` never connects (such as 6000). A literal;
+   * required. */
+  endpoint: string;
+};
+
+const TRACES_HINT = 'traces is { endpoint: "http://<host>:4318" }, a literal URL (ADR-0087)';
+
+/** The ports to which `fetch` refuses to connect (the "bad ports" of the WHATWG Fetch standard). An
+ * endpoint on one of them would fail each POST for the life of the process. */
+const FETCH_BAD_PORTS: ReadonlySet<number> = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110,
+  111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+  540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061,
+  6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
+/** `traces`' SHAPE (ADR-0087): `endpoint` an `http:` or `https:` URL with no user info, no query, no
+ * fragment and no port that `fetch` refuses. An endpoint that is absent or empty is refused: in the pod, a value that reads
+ * `process.env` is empty. */
+export function checkTraces(traces: unknown, where: string): void {
+  if (typeof traces !== "object" || traces === null || Array.isArray(traces)) {
+    throw new Error(`${where} at traces: expected an object — ${TRACES_HINT}`);
+  }
+  for (const key of Object.keys(traces)) {
+    if (key !== "endpoint") throw new Error(`${where} at traces.${key}: not a field — ${TRACES_HINT}`);
+  }
+  const { endpoint } = traces as { endpoint?: unknown };
+  if (typeof endpoint !== "string" || endpoint === "") {
+    throw new Error(
+      `${where} at traces.endpoint: expected a URL, got ${endpoint === "" ? '""' : typeof endpoint} — the ` +
+        `Orchestrator reads this file in its pod with no .env, so write the endpoint as a literal — ${TRACES_HINT}`,
+    );
+  }
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new Error(`${where} at traces.endpoint: ${JSON.stringify(endpoint)} is not a URL — ${TRACES_HINT}`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`${where} at traces.endpoint: ${JSON.stringify(endpoint)} is not an http: or https: URL`);
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error(
+      `${where} at traces.endpoint: the URL has a user or a password; jr2 sends no credential to the endpoint`,
+    );
+  }
+  if (url.search !== "" || url.hash !== "" || endpoint.includes("?") || endpoint.includes("#")) {
+    throw new Error(`${where} at traces.endpoint: ${JSON.stringify(endpoint)} has a query or a fragment`);
+  }
+  if (url.port !== "" && FETCH_BAD_PORTS.has(Number(url.port))) {
+    throw new Error(
+      `${where} at traces.endpoint: port ${url.port} is a port to which fetch never connects (a "bad port" of ` +
+        `the Fetch standard); give the collector another port, such as 4318`,
+    );
+  }
+}
+
+/** The labels of the ServiceMonitors that `jr2 up` writes (ADR-0087), or undefined when the config
+ * asks for none. */
+export function serviceMonitorLabels(metrics: MetricsConfig | undefined): Readonly<Record<string, string>> | undefined {
+  const sm = metrics?.serviceMonitor;
+  if (sm === undefined || sm === false) return undefined;
+  return sm === true ? {} : sm.labels;
+}
+
 /** How long an ended run is kept, in milliseconds: `runs.retain`, or the default. The config load
  * refuses a bad value, so here a bad one reads as the default. */
 export function retainMs(runs: RunsConfig | undefined): number {
@@ -908,6 +1146,14 @@ export type JR2Config = {
   // The history (ADR-0065): how long an ended run is kept, and the volume that keeps it.
   /** How long ended runs are kept, and the volume size. Default: `{ retain: "30d", volume: "5Gi" }`. */
   runs?: RunsConfig;
+  // The metrics port is always on (ADR-0087); this key only asks `jr2 up` for the ServiceMonitors.
+  /** The ServiceMonitors that `jr2 up` writes for a Prometheus Operator. Default: none. The
+   * Orchestrator serves its metrics on port 9464 with or without them. See {@link MetricsConfig}. */
+  metrics?: MetricsConfig;
+  // A literal, not env: the Orchestrator reads it in its pod, where `.env` is absent (ADR-0087).
+  /** The OTLP/HTTP receiver to which the Orchestrator sends the spans of each run. Default: none;
+   * the Orchestrator sends no span. See {@link TracesConfig}. */
+  traces?: TracesConfig;
   // Deployment-varying — resolve from env (ADR-0019).
   /** The image registry prefix to which `jr2 up` pushes the images that it builds, such as
    * `registry.example.com/team`. It changes between deployments, so read it from `process.env`
@@ -1033,6 +1279,8 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.mcp !== undefined) checkMcp(mod.default.mcp, mod.default.secrets ?? [], file);
   if (mod.default.runs !== undefined) checkRuns(mod.default.runs, file);
   if (mod.default.egress !== undefined) checkEgress(mod.default.egress, file);
+  if (mod.default.metrics !== undefined) checkMetrics(mod.default.metrics, file);
+  if (mod.default.traces !== undefined) checkTraces(mod.default.traces, file);
   return mod.default;
 }
 
@@ -1384,12 +1632,20 @@ function checkSecrets(secrets: unknown, where: string): void {
   }
 }
 
-/** `harness.catalog`'s SHAPE (ADR-0059) — by provider id and field, the `checkGit` style. */
+/** `harness.catalog`'s SHAPE (ADR-0059) — by provider id and field, the `checkGit` style — and the
+ * `rates` of each model of `harness.provider.models` (`checkRates`). */
 function checkHarness(harness: unknown, where: string): void {
   if (typeof harness !== "object" || harness === null || Array.isArray(harness)) {
     throw new Error(`${where} at harness: expected an object`);
   }
-  const { catalog } = harness as { catalog?: unknown };
+  const { catalog, provider } = harness as { catalog?: unknown; provider?: unknown };
+  const models = isObject(provider) ? provider.models : undefined;
+  if (isObject(models)) {
+    for (const [id, model] of Object.entries(models)) {
+      if (isObject(model) && model.rates !== undefined)
+        checkRates(model.rates, `${where} at harness.provider.models.${id}.rates`);
+    }
+  }
   if (catalog !== undefined) {
     if (typeof catalog !== "object" || catalog === null || Array.isArray(catalog)) {
       throw new Error(`${where} at harness.catalog: expected an object keyed by catalog provider id — ${CATALOG_HINT}`);
@@ -1407,6 +1663,28 @@ function checkHarness(harness: unknown, where: string): void {
 const SECRET_HINT =
   "an entry is { name, value? | valueFrom?: { secretKeyRef: { name, key } }, hosts?, headers?, paths?, scheme? } (ADR-0059, ADR-0068)";
 const CATALOG_HINT = "an entry is <provider id>: { baseUrl } (ADR-0059)";
+
+const RATE_FIELDS = ["input", "output", "cacheRead", "cacheWrite"] as const;
+const RATES_HINT = "rates is { input, output, cacheRead?, cacheWrite? }, in US dollars for each million tokens";
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** One model's `rates` (`ModelRates`): an object of the four fields only, with `input` and
+ * `output`, and each rate a finite number of 0 or more. `at` is the path of `rates`. */
+function checkRates(rates: unknown, at: string): void {
+  if (!isObject(rates)) throw new Error(`${at}: expected an object — ${RATES_HINT}`);
+  for (const key of Object.keys(rates)) {
+    if (!(RATE_FIELDS as readonly string[]).includes(key)) throw new Error(`${at}.${key}: not a rate — ${RATES_HINT}`);
+  }
+  for (const field of RATE_FIELDS) {
+    const rate = rates[field];
+    if (rate === undefined && (field === "cacheRead" || field === "cacheWrite")) continue;
+    if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0) {
+      throw new Error(`${at}.${field}: expected a finite number of 0 or more — ${RATES_HINT}`);
+    }
+  }
+}
 
 /** `sandbox.resources`' SHAPE (ADR-0060), checked at load by field — `requests`, or any key beside
  * the two limits, is refused naming itself (`sandbox.resources.requests`). */

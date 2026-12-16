@@ -1,0 +1,30 @@
+# Values for the Helm chart prometheus-community/kube-prometheus-stack, in the namespace monitoring.
+# They add to the values that you have. They do not replace them.
+prometheus:
+  prometheusSpec:
+    # Read each ServiceMonitor and each PrometheusRule of the cluster, also the ones with no label
+    # "release". Thus metrics.serviceMonitor: true is sufficient.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    # Read the _created sample of each series as its start, so that increase() counts the first
+    # value of a new series. Keep the exemplars of the histograms: each one names the trace of a run.
+    enableFeatures:
+      - created-timestamp-zero-ingestion
+      - exemplar-storage
+    exemplars:
+      maxSize: 100000
+
+grafana:
+  sidecar:
+    datasources:
+      # Each exemplar that has the label trace_id links to the trace in the Tempo data source.
+      exemplarTraceIdDestinations:
+        datasourceUid: tempo
+        traceIdLabelName: trace_id
+        urlDisplayLabel: Open the trace
+    dashboards:
+      # Load each ConfigMap with the label grafana_dashboard: "1", in each namespace.
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL

@@ -100,6 +100,11 @@ fails, through each parent Machine, until a state catches it; when none does, th
 a fault is the end that nobody chose.
 _Avoid_: abort and aborted (a Settlement's and the wire's), fault and error (a defect's), exception, throw, rejection
 
+**Incident**:
+Something that went wrong under a run and that a person can want to diagnose, whether or not it ended the run. Each
+Incident has a kind from a fixed list, such as a memory kill, a lost Sandbox or a Runaway.
+_Avoid_: fault (the end that nobody chose), crash, error (a Run status), failure (a Machine's choice)
+
 **Actor**:
 An xstate actor in a Machine that drives a remote worker through a Harness: a local handle in the Orchestrator for work
 that occurs remotely. An Agent is an Actor in a named slot.
@@ -272,6 +277,13 @@ of the Harness. Ended: the Turn's own pick ended the Turn, from this Submission 
 Turn. Aborted: something else ended the Turn, or it was over before it started. The Orchestrator judges how a Turn
 ended, and the Turn's sweep says it. It is what the history view reports for each Submission.
 _Avoid_: result, status
+
+**Usage**:
+What the model calls of a Submission cost: the tokens that the provider reported, or that `proxy` counted for a guest
+harness, and their cost in US dollars at the model's rates. A model with no rates has a cost of 0. The Usage of a run is
+the sum of the Usage of its Submissions, by Agent and model; it is not complete while the Usage of one of them is not
+known.
+_Avoid_: spend (a secret is spent), cost (one part of Usage), billing
 
 **Sweep**:
 The Turn's sweep: the Orchestrator's end of an Agent's Submissions when the state that asked for the Turn stops

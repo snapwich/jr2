@@ -28,7 +28,7 @@ import type { HarnessPinned } from "./harness-client.ts";
 import { getStateNodes } from "xstate";
 import type { ActorSystem, AnyActorRef, AnyEventObject, AnyMachineSnapshot, AnyStateMachine } from "xstate";
 import { SENDER_KEY, type EventDef, type Sender } from "@jr2/agent-protocol";
-import type { AgentAdmission } from "./actor.ts";
+import type { AgentAdmission, SweptReads } from "./actor.ts";
 import type { CallerRecord } from "./callers.ts";
 import type { AnyHandler, GateSlotParts } from "./gate.ts";
 import type { EffectMarker, EffectRow } from "./effect.ts";
@@ -36,12 +36,14 @@ import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
 import type { CommandPods } from "./command-kube.ts";
 import type { LedgerBody, NoticeScope, RaiseOptions, TakenNotices } from "./notices.ts";
 import type { AnswerSeat } from "./pick.ts";
-import type { Notice, PickAnswer } from "./wire.ts";
+import type { Notice, PickAnswer, PodMemoryKill, Settlement, WorkspaceReport } from "./wire.ts";
+import type { Incident } from "./incidents.ts";
 import type { SandboxPort } from "./workspace.ts";
 import { invokingMachine, vocabularyOf } from "./vocabulary.ts";
 import { notTaken, senderText, takesNow, type NotTakenWriting } from "./party.ts";
 import { restOf } from "./rest.ts";
 import type { RunStatus } from "./run-host.ts";
+import type { RunTapEvent, TurnLabels } from "./tap.ts";
 
 /** xstate doesn't export its internal AnyActorSystem; this matches what actors receive. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -437,11 +439,15 @@ export function agentAddress(instanceId: string): string {
   return `agent/${instanceId}`;
 }
 
-/** What the run host hears of the table: a surface that opens, and one that closes. A Gate's
- * `openedAt` is recorded here (ADR-0011). */
+/** What the run host hears of the table: a surface that opens, one that closes, and each delivery.
+ * A Gate's `openedAt` is recorded here (ADR-0011). */
 export type RegistrationWatch = {
   opened?: (reg: Registration) => void;
   closed?: (reg: Registration) => void;
+  /** The table delivered one event to `reg`: called once for each delivery, after the
+   * registration took it. A delivery that the table refuses is not one. `type`: the delivered
+   * event's name. `caller`: the Caller that gave it to a Gate, when one did. */
+  delivered?: (reg: Registration, type: string, caller?: SenderCaller) => void;
 };
 
 export class RegistrationTable {
@@ -533,6 +539,7 @@ export class RegistrationTable {
       );
     }
     reg.deliver(event);
+    this.watch.delivered?.(reg, def.name, caller);
   }
 }
 
@@ -583,7 +590,18 @@ export type DispatchStart =
   | { ok: true; runId: string; existing: boolean }
   | { ok: false; status: 400 | 404 | 409 | 422; report: string[] };
 
+/**
+ * What the read before a Sandbox's delete answers (ADR-0087), as `SandboxPort.finalRead` gives it:
+ * the Harness's last report (`GET /report`), the kills that the pod keeps (`GET /memory-kills`), and
+ * the UID of the Sandbox's pod, which keys them. Each field is absent when its read failed or the
+ * pod has none.
+ */
+export type FinalRead = { report?: WorkspaceReport; kills?: PodMemoryKill[]; sandboxUid?: string };
+
 /** What a callback actor needs from its host: run identity, the table, and the host's ports. */
+/** How the open of a read of Usage ended (`RunBinding.openUsageRead`). */
+export type UsageReadOpen = "opened" | "unknown" | "held";
+
 export type RunBinding = {
   runId: string;
   workflow: string;
@@ -742,11 +760,84 @@ export type RunBinding = {
    */
   turnEndedByPick?: (instanceId: string) => boolean;
   /**
+   * Record an Incident of this run (ADR-0087) under `key` (`incidentKey`): a key that the run has
+   * already, kept or dropped, adds nothing, so each witness of one Incident records it. A new one is
+   * saved at the write, and its `jr2.incident` line prints once. A run that ended gets it in its
+   * saved record. Absent outside a RunHost: nothing is recorded.
+   */
+  incident?: (key: string, incident: Incident) => void;
+  /**
+   * The id of this start of the Orchestrator (`bootId`). A loss whose Sandbox no watch of this
+   * start saw has no UID, so its key is the Sandbox's name with this id (ADR-0087). Absent outside
+   * a RunHost.
+   */
+  boot?: string;
+  /**
+   * Fold the `report` of a Settlement of a Workspace's Harness into the figures of its Sandbox
+   * (ADR-0087): `workspace` is the Sandbox's name, `sandboxUid` its pod's UID. Saved at the write.
+   * Absent outside a RunHost.
+   */
+  settled?: (where: { workspace: string; sandboxUid?: string }, report: WorkspaceReport) => void;
+  /**
+   * The read before the delete of the Sandbox `name` (ADR-0087, `RunHost.readFinal`): its last
+   * report, marked final, and the kills that it holds. Bounded at 2 s; it never rejects. The caller
+   * deletes the Sandbox after it settles. Absent outside a RunHost.
+   */
+  final?: (name: string) => Promise<void>;
+  /**
+   * Count the Usage of one Submission of this run on its record (ADR-0087), in one save with the
+   * ledger's mark and the open list. `key`: the key of the Submission's entry in the admission
+   * ledger (the invocation's Instance ID). `admission`: the Submission's admission; its `agent` and
+   * `model` name the row, and when it has neither, they are read off the ledger entry under `key`
+   * when that entry is the same Submission. `settlement`: the Settlement that was read, or
+   * `"unknown"` when none came (its read ended at its bound, the conversation or its Harness is
+   * gone, a restart cut it). A Settlement with a `usage` adds it; one with no `usage` and
+   * `"unknown"` add 1 to the count of Submissions whose Usage is not known. A Submission whose entry
+   * has the mark `usageCounted` of its `submissionId` adds nothing. The mark is set only when the
+   * entry under `key` is this Submission's. The read of the Submission, when it is on the open list,
+   * leaves the list in the same save. `labels`: the labels of the Agent's Turn (ADR-0087), which
+   * the metrics count the Submission under. Absent outside a RunHost: nothing is counted. False
+   * when the record counted the Submission as not known already, at the open of its read on the
+   * saved record of an ended run (`openUsageRead`): then the Settlement adds nothing.
+   */
+  used?: (
+    key: string,
+    admission: AgentAdmission,
+    settlement: Settlement | "unknown",
+    labels?: TurnLabels,
+  ) => boolean | void;
+  /**
+   * Put a read of a Settlement that goes on after its Agent actor stopped on the record's open
+   * list (ADR-0087), saved at once: a restore counts each read still on it as not known. `opened`:
+   * the read is on the list. `unknown`: the list of a live run is at its bound, and the record
+   * counts the Submission as not known at once. `held`: a read of this process holds the same
+   * Submission open already, and that read counts it. With `unknown` or `held`, its caller makes
+   * no read and must not count it with `used`. Absent outside a RunHost.
+   */
+  openUsageRead?: (key: string, submissionId: string) => UsageReadOpen;
+  /**
+   * Take a read off the record's open list with no count (ADR-0087). `used` takes it off itself;
+   * this is for a read that ends with nothing to count. Absent outside a RunHost. False when the
+   * record counted the Submission as not known already, at the open of its read (as `used`).
+   */
+  closeUsageRead?: (key: string, submissionId: string) => boolean | void;
+  /**
    * Surface absorbed-retry telemetry on the run feed (ADR-0016): attempts are observable, but
    * as `{ child, attempt }` — state-key-class data, never iids (ADR-0014's line holds on the
    * open feed).
    */
   telemetry?: (event: RetryTelemetry) => void;
+  /**
+   * Tell the Instance's tap of a fact of this run (ADR-0087): the RunHost adds the run's id and its
+   * `workflow` label. Never throws, never awaits. Absent outside a RunHost: nothing is counted.
+   */
+  tap?: (event: RunTapEvent) => void;
+  /**
+   * The Turns of this run that are open now (ADR-0087), by the Instance ID of each Turn's
+   * invocation, with the labels of its Agent. The Agent's Actor adds a Turn at its open and removes
+   * it at its end and at a park; the metrics read it at each scrape. Absent outside a RunHost.
+   */
+  openTurns?: Map<string, TurnLabels>;
   /**
    * Put a Turn marker on the run's feed (ADR-0023): an Agent turn reports its admission and its
    * settlement pick, so the run's narrative can name what a Turn hosted elsewhere decided.
@@ -831,6 +922,12 @@ export type RunBinding = {
    * one the host remembered to equip.
    */
   pendingAborts?: Map<string, Promise<void>>;
+  /**
+   * The reads of swept Submissions' Settlements that go on after their Agent actor stopped, by
+   * Sandbox, and the Sandboxes with a loss verdict (ADR-0087). A Workspace's delete waits for the
+   * reads of its Sandbox first. Made on demand by the Agent's Actor, as `pendingAborts` is.
+   */
+  sweptReads?: SweptReads;
   /**
    * A named Chart of the run's own Workflow, by its short name (ADR-0070, D-C): what an Open body
    * whose input is `{ chart: { name } }` binds. The host resolves it among the Charts of the

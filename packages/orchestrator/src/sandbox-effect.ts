@@ -48,6 +48,7 @@
 //     A push and a file-body http are one request each and have no stop: the Effector runs them to
 //     their end. A park is not an exit, and stops nothing.
 
+import { errorOf, orchestratorLine } from "./log.ts";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import type { ActorLogic, AnyActorRef, EventObject } from "xstate";
@@ -733,16 +734,21 @@ async function drive<I, O>(
       return undefined;
     }
   };
-  const intent = (pinned?: string): EffectRow => ({
-    state: "intent",
-    kind: spec.kind,
-    slot,
-    placement: "sandbox",
-    sandbox: ambient.sandbox,
-    idempotent: spec.idempotent,
-    ...(pinned ? { pinned } : {}),
-    at: now(),
-  });
+  // The intent row keeps the time it was first written, as a dispatch's does: the row that names the
+  // pinned commit is the same intent, and the Effect's time runs from its start.
+  const intent = (pinned?: string): EffectRow => {
+    const prior = binding?.effectRow?.(id);
+    return {
+      state: "intent",
+      kind: spec.kind,
+      slot,
+      placement: "sandbox",
+      sandbox: ambient.sandbox,
+      idempotent: spec.idempotent,
+      ...(pinned ? { pinned } : {}),
+      at: prior?.state === "intent" ? prior.at : now(),
+    };
+  };
   /** Not found where it was: the restore rule of the kind. */
   const notFound = async (pinned: string | undefined, why: string): Promise<void> => {
     if (spec.repeatsPinned && pinned) {
@@ -946,7 +952,9 @@ function notStarted(reason: string): CommandWireOutput {
  * delete leaves (ADR-0068). */
 function releaseCommands(binding: ReturnType<typeof boundRun>, effect: string): void {
   binding?.commandPods?.release(effect).catch((err: unknown) => {
-    console.warn(`jr2: the Command objects of Effect ${effect} were not deleted: ${(err as Error).message}`);
+    console.warn(
+      orchestratorLine("command-delete-failed", ["run", binding?.runId], ["effect", effect], ["error", errorOf(err)]),
+    );
   });
 }
 

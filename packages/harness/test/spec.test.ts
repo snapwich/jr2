@@ -125,6 +125,32 @@ test("loadHarnessSpec: the provider round-trips", () => {
   assert.equal(spec.provider?.id, "vllm");
 });
 
+test("loadHarnessSpec: a model's `rates` round-trip, and a rate that is not a finite number of 0 or more is refused with its path (ADR-0018)", () => {
+  const withRates = (rates: unknown) =>
+    JSON.stringify({
+      provider: { id: "vllm", api: "openai-completions", baseUrl: "https://v/v1", models: { "q/m": { rates } } },
+    });
+  const rates = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+  assert.deepEqual(loadHarnessSpec({ JR2_HARNESS_JSON: withRates(rates) }).provider?.models?.["q/m"]?.rates, rates);
+  assert.deepEqual(
+    loadHarnessSpec({ JR2_HARNESS_JSON: withRates({ input: 0, output: 0 }) }).provider?.models?.["q/m"]?.rates,
+    { input: 0, output: 0 },
+  );
+  for (const [bad, message] of [
+    [[3, 15], /provider\.models\.q\/m\.rates: expected an object/],
+    [{ input: 3, output: 15, total: 1 }, /provider\.models\.q\/m\.rates\.total: not a rate/],
+    [{ input: 3 }, /provider\.models\.q\/m\.rates\.output: expected a finite number of 0 or more/],
+    [{ input: -1, output: 15 }, /rates\.input: expected a finite number of 0 or more/],
+    [{ input: 3, output: "15" }, /rates\.output: expected a finite number of 0 or more/],
+    [{ input: 3, output: 15, cacheRead: null }, /rates\.cacheRead: expected a finite number of 0 or more/],
+  ] as const) {
+    assert.throws(() => loadHarnessSpec({ JR2_HARNESS_JSON: withRates(bad) }), message, JSON.stringify(bad));
+  }
+  // A JSON number cannot be Infinity: `1e999` parses as one, and is refused.
+  const infinite = withRates({ input: 3, output: 15 }).replace('"output":15', '"output":1e999');
+  assert.throws(() => loadHarnessSpec({ JR2_HARNESS_JSON: infinite }), /rates\.output: expected a finite number/);
+});
+
 test("loadHarnessSpec: absent is valid — an instance may name only built-in models", () => {
   assert.deepEqual(loadHarnessSpec({}), {});
   // And it carries no Agents to be absent (ADR-0049): the roster this env var replaced is gone.

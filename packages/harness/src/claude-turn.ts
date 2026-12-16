@@ -49,6 +49,7 @@
 // `claude` that ends in the middle of a Turn is resumed once in the same Turn, with the text that the
 // machine restarted; a second end fails the Submission (ADR-0016, ADR-0061).
 
+import { logLine, logParts } from "./log-line.ts";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import {
   query,
@@ -66,10 +67,16 @@ import type { ChildPolicy } from "./children.ts";
 import { checkedArguments, claudeMcpServers } from "./claude-menu.ts";
 import { checkClaudeVersion, claudeSpawner, END_GRACE_MS, type GuestClaudeProcess } from "./claude-process.ts";
 import { CLAUDE_ENGINE_DIR, claudeConfigDir, ClaudeSession, projectDirName } from "./claude-session.ts";
-import { RunawayError, TURN_OVER, type RunSubmission, type SubmissionSeat } from "./conversation.ts";
+import { ProviderError, RunawayError, TURN_OVER, type RunSubmission, type SubmissionSeat } from "./conversation.ts";
 import type { EngineTool } from "./engine.ts";
 import { admittedModelIds, guestCatalogOf, guestModelsFor, type GuestModels } from "./guest-models.ts";
-import { GuestTurnRefused, newGuestTurn, priceGuestUsage, type GuestTurns } from "./guest-turns.ts";
+import {
+  GuestTurnRefused,
+  newGuestTurn,
+  priceGuestUsage,
+  type GuestTurnFailed,
+  type GuestTurns,
+} from "./guest-turns.ts";
 import type { ConversationKeeper } from "./keep.ts";
 import { mcpTools } from "./mcp-tools.ts";
 import { MENU_TOOL_PREFIX, menuToolName, menuTools } from "./menu-tools.ts";
@@ -859,7 +866,14 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
       // After a terminal pick the Workspace's teardown can cut the stream first: that is no fault.
       if (!result && !stopping && live()) {
         log(
-          `jr2 harness: claude ended in the middle of a Turn of ${deps.agentName}: ${err instanceof Error ? err.message : String(err)}${proc?.stderrTail ? `; stderr: ${proc.stderrTail.trim()}` : ""}`,
+          logLine("harness", [
+            ["action", "claude-ended"],
+            ["agent", deps.agentName],
+            ["error", err instanceof Error ? err.message : String(err)],
+            // The tail's end holds the cause, so the whole tail is kept, in parts.
+            ...logParts("stderr", proc?.stderrTail ? proc.stderrTail.trim() : undefined),
+            ["msg", "claude ended in the middle of a Turn"],
+          ]),
         );
       }
     } finally {
@@ -940,17 +954,28 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     // come back: the Turn withdraws it then too. Only a refusal of `proxy` holds nothing.
     let held = true;
     let ending: Promise<void> | undefined;
+    /** `proxy`'s count of the Turn's calls that failed upstream, from the withdraw (ADR-0087). */
+    let failed: GuestTurnFailed | undefined;
     turn.end = () =>
       (ending ??= (async () => {
         try {
           if (!held) return;
           // `proxy` refuses the token from now on and ends its calls in flight: what the Turn spent
           // is the Settlement's usage.
-          const spent = priceGuestUsage(await deps.guestTurns.withdraw(registration.id), modelsOf(guest));
+          const withdrawn = await deps.guestTurns.withdraw(registration.id);
+          failed = withdrawn.failed;
+          const spent = priceGuestUsage(withdrawn.byModel, modelsOf(guest));
           if (spent) seat?.spent(spent);
         } catch (err) {
+          // The Usage of the Turn did not come: its Settlement carries no usage.
+          seat?.lost();
           log(
-            `jr2 harness: proxy did not withdraw the token of a Turn of ${deps.agentName}: ${err instanceof Error ? err.message : String(err)} (ADR-0086)`,
+            logLine("harness", [
+              ["action", "withdraw-failed"],
+              ["agent", deps.agentName],
+              ["error", err instanceof Error ? err.message : String(err)],
+              ["msg", "proxy did not withdraw the token of a Turn (ADR-0086)"],
+            ]),
           );
         } finally {
           release?.();
@@ -1011,7 +1036,13 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
         const where = await session.restore(children, home);
         if (where === "none" && session.id !== undefined) {
           // No session file in the Sandbox and no copy: the conversation starts a new session.
-          log(`jr2 harness: the session of ${deps.agentName} is gone; a new one starts (ADR-0086)`);
+          log(
+            logLine("harness", [
+              ["action", "session-gone"],
+              ["agent", deps.agentName],
+              ["msg", "the guest harness's session is gone: a new one starts (ADR-0086)"],
+            ]),
+          );
           session.forget();
         }
         let text = prompt;
@@ -1051,7 +1082,16 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
       // The cut settled the Submission already (`Conversation.cutIfOnPick`).
       if (turn.cut) throw new Error("a stopping Harness cut the Turn while it waited on its pick's answer (ADR-0031)");
       if (signal.aborted) throw new Error("the run aborted");
-      if (turn.failure !== undefined) throw new Error(turn.failure);
+      if (turn.failure !== undefined) {
+        // Whether the failure is the provider's is `proxy`'s count of the Turn's failed calls, read
+        // at the withdraw: the text of the result comes from the Sandbox, so it is never the source
+        // (ADR-0087, ADR-0086).
+        await turn.end?.();
+        if (failed !== undefined && failed.limit + failed.other > 0) {
+          throw new ProviderError(turn.failure, failed.limit > 0);
+        }
+        throw new Error(turn.failure);
+      }
     } finally {
       seat?.cut.removeEventListener("abort", onCut);
       turn.run = undefined;

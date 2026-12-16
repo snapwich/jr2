@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/snapwich/jr2/operator/internal/logline"
 )
 
 // uploadPackConfig is the config of each `git upload-pack` that the cache
@@ -88,7 +90,7 @@ func (s *Server) serveInfoRefs(w http.ResponseWriter, r *http.Request, repo Repo
 	out.limit, errs.limit = 1<<20, errorTextLimit
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	if err := cmd.Run(); err != nil {
-		s.log("upload-pack --advertise-refs for %s: %v: %s", repo.Key, err, errs.String())
+		s.log(append([]any{keyAction, "advertise-refs", keyRepo, repo.Key, "error", err}, logline.Parts("stderr", errs.String())...)...)
 		http.Error(w, "jr2: the cache could not read the Repo", http.StatusInternalServerError)
 		return
 	}
@@ -186,7 +188,7 @@ func (s *Server) runUploadPack(w http.ResponseWriter, r *http.Request, repo Repo
 		cancel()
 	}
 	if err := cmd.Wait(); err != nil && copyErr == nil {
-		s.log("upload-pack for %s: %v: %s", repo.Key, err, cut(errs.String()))
+		s.log(append([]any{keyAction, "upload-pack", keyRepo, repo.Key, "error", err}, logline.Parts("stderr", cut(errs.String()))...)...)
 	}
 }
 

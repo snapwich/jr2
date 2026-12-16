@@ -14,6 +14,7 @@
 // the start env's own `GIT_CONFIG_*` entries (ADR-0080). A model key's Stand-in that no grant names
 // is never in it.
 
+import { logLine } from "./log-line.ts";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { GuestKills } from "./guest-kills.ts";
@@ -166,8 +167,15 @@ export function withGitConfig(
     if (/^\d{1,6}$/.test(raw.trim())) n = Number(raw.trim());
     else
       log(
-        `the start env's GIT_CONFIG_COUNT ${JSON.stringify(raw)} is not a count, so an Agent's git gets jr2's ` +
-          "entries alone, from GIT_CONFIG_KEY_0 (ADR-0076, ADR-0080)",
+        logLine("harness", [
+          ["action", "env-replaced"],
+          ["name", "GIT_CONFIG_COUNT"],
+          ["value", raw],
+          [
+            "msg",
+            "the start env's value is not a count, so an Agent's git gets jr2's entries alone, from GIT_CONFIG_KEY_0 (ADR-0076, ADR-0080)",
+          ],
+        ]),
       );
   }
   for (const [key, value] of pins) {
@@ -206,8 +214,15 @@ export function childEnv(
   }
   if (dropped.length > 0) {
     log(
-      `the start env's ${dropped.join(", ")}: no process of the Sandbox gets them, because each connection of a ` +
-        "Sandbox goes through the Fence to the Custodian, so a program needs no proxy setting (ADR-0084)",
+      logLine("harness", [
+        ["action", "env-dropped"],
+        ["names", dropped.join(",")],
+        [
+          "msg",
+          "no process of the Sandbox gets these names of the start env, because each connection of a Sandbox goes " +
+            "through the Fence to the Custodian, so a program needs no proxy setting (ADR-0084)",
+        ],
+      ]),
     );
   }
   out.HOME = dirs.home;

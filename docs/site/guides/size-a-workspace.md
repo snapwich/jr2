@@ -185,6 +185,50 @@ jr2 cannot say which process stopped, and it counts only the processes of the `s
 a process of a User Container, or of a container that Docker started, jr2 does not tell it. Such a container of Docker
 exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
 
+## Read the memory after a run
+
+Run [`jr2 status`](../reference/cli.md#status) with the run id. It also reads a run that ended. On stderr, it prints one
+line for each [Incident](../reference/glossary.md#incident) of the run, such as a memory kill, one line for each Sandbox
+of the run, and then the [Usage](../reference/glossary.md#usage) of the run. `<sandbox>` is the name of the Sandbox, as
+in the `NAME` column of [`jr2 workspace ls`](../reference/cli.md#workspace-ls). `<agent>` is the first Agent whose
+`bash` call got the text of the kill. When no call got it (for example, the guest agent stopped a process while the run
+waited at a Gate), the line has no `(<agent>)`:
+
+```sh
+jr2 status <run id>
+```
+
+<!-- output: not run -->
+
+```text
+…
+incident: memory-kill in <sandbox> (<agent>): peak 1.9Gi of 2Gi; top node:MainThread 1.2Gi, esbuild 300Mi, bash:build.sh 4Mi
+workspace <sandbox>: peak 1.9Gi of 2Gi (sandbox container), 0 Egress list refusals, 0 DNS refusals, 0 dial guard refusals of proxy
+usage: <in> in, <out> out, <cache read> cache read, <cache write> cache write, $<cost>
+```
+
+After a stop by the guest agent, the `incident:` line names the processes that held the most memory, largest first, at
+most 5. Use these names to find the program that used the memory. For example, reduce its workers, or state a larger
+Size. A name is the file name of the program. When the process gives itself a different name, that name comes after a
+`:`. For example, `node:MainThread` is the main thread of Node.js, and `bash:build.sh` is the script `build.sh` that
+`bash` runs. A program sets these names itself, so a name is what the program calls itself. `jr2 status` cuts a long
+name, and writes `�` in place of each control character.
+
+A stop by the kernel names no process: the kernel does not say which process it stopped. Its line is
+`incident: kernel-kill`, with the number of processes, or with the end of the `sandbox` container.
+
+The `workspace` line gives the peak: the most memory that the guest agent read in the `sandbox` container while the
+Sandbox lived. It gives it against the limit of the `sandbox` container, which is that container's part of the Size, not
+the whole Size. A peak near the limit tells you to state a larger Size. The peak leaves out:
+
+- the page cache, which the kernel can free before it stops a process;
+- the User Container;
+- each container that Docker starts.
+
+The line ends with `not final` until jr2 reads the Sandbox one more time before it deletes it. A Sandbox of a run that
+ends with the status `error` stays, so jr2 does not read it again, and its line stays `not final`. The JSON on stdout
+holds the same facts, in `incidents` and `workspaces`, with the sizes in bytes.
+
 ## Rules
 
 - `workspace()`, `customize()` and the config refuse a key other than `limits`, where you write it. `<where>` is
@@ -236,3 +280,5 @@ exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
 - [ADR-0064](../reference/decisions/0064-a-workspace-waits-for-capacity.md): a Workspace waits for capacity.
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
   the overhead of the virtual machine of a Sandbox, and the part of the Docker daemon.
+- [ADR-0087](../reference/decisions/0087-jr2-tells-what-it-does.md): the Incidents of a run, and the peak of each
+  Sandbox.

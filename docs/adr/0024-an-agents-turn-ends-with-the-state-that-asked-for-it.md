@@ -276,13 +276,15 @@ prevented it writing. An un-ended turn is a concurrent writer in a Workspace tha
   sweep said no cause, because the field did not exist yet. The reviewer's own pick had ended its Turn. So today the
   sweep says `cause: "pick"`, and the Submission settles `ended`.
 
-- **jr2 never observes that settlement, and the ADR does not pretend otherwise.** By construction the actor is already
-  stopped when the abort fires — being stopped is the trigger — so `settle`'s rejection was swallowed by
-  `if (stopped) return` before the remote outcome existed. The wire's distinct `ended` and `aborted` outcomes are worth
-  having for **observability**: `history` reads `ended` or `aborted`, not `failed`. They are not what suppresses a
-  spurious fault. Nothing suppresses it, because nothing is listening. The wire client's `wait` resolves on `completed`
-  alone. So a stopped actor drops an `ended` as it drops every rejection. No path reads it as a run that returned with
-  the Turn open.
+- **The stopped actor never acts on that settlement.** By construction the actor is already stopped when the abort fires
+  — being stopped is the trigger — so `settle`'s rejection is swallowed by `if (stopped) return` before the remote
+  outcome exists. The wire's distinct `ended` and `aborted` outcomes are worth having for **observability**: `history`
+  reads `ended` or `aborted`, not `failed`. They are not what suppresses a spurious fault. Nothing suppresses it,
+  because nothing that acts is listening. The wire client's `wait` resolves on `completed` alone. So a stopped actor
+  drops an `ended` as it drops every rejection. No path reads it as a run that returned with the Turn open. `abandon()`
+  starts one read of the swept Submission's Settlement, after the stop and only when the Orchestrator is not stopping,
+  for the run's record alone: it counts the Usage, keeps the report and the Incidents, and transitions nothing
+  ([ADR-0087](0087-jr2-tells-what-it-does.md)).
 - **`AgentRunPort` gains `abort(agentName, instanceId)`**, so the port stays the injectable seam and a unit test can
   assert the abort without a live Harness — the same shape as `admit`/`settle`.
 - **An abort is ordered before the next `send` on the same instance id.** The run binding keeps `iid → pending abort`,

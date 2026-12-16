@@ -97,8 +97,13 @@ export type AgentMcpServerSpec = {
   timeoutMs: number;
 };
 
-/** Token limits for one model — properties of the MODEL, not the endpoint. */
-export type ProviderModelLimits = { contextWindow?: number; maxTokens?: number };
+/** The rates of one model of the custom provider, in US dollars for each million tokens (the
+ * Orchestrator's `ModelRates`). The engine prices each model answer with them. */
+export type ProviderModelRates = { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+
+/** One model of the custom provider: its token limits and its rates. These are properties of the
+ * MODEL, not the endpoint. A model with no `rates` costs 0. */
+export type ProviderModelSpec = { contextWindow?: number; maxTokens?: number; rates?: ProviderModelRates };
 
 /** A custom model provider (ADR-0018), as `jr2 up` publishes it — `apiKey` is deliberately absent:
  * it is a held secret, so this process holds `JR2_PROVIDER_API_KEY`'s Stand-in, read from its file, and
@@ -113,8 +118,8 @@ export type ProviderSpec = {
   /** Endpoint-wide default token limits, for any model this provider serves. */
   contextWindow?: number;
   maxTokens?: number;
-  /** Per-model limits, keyed by the model id AFTER the provider prefix. */
-  models?: Record<string, ProviderModelLimits>;
+  /** Per-model limits and rates, keyed by the model id AFTER the provider prefix. */
+  models?: Record<string, ProviderModelSpec>;
 };
 
 /** Where one of pi's catalog providers sends its calls (ADR-0059): a gateway that serves the
@@ -386,6 +391,35 @@ export function resolveDefinition(
   };
 }
 
+/** The fields of `ProviderModelRates`, and whether each is required. */
+const RATE_FIELDS: ReadonlyArray<readonly [keyof ProviderModelRates, boolean]> = [
+  ["input", true],
+  ["output", true],
+  ["cacheRead", false],
+  ["cacheWrite", false],
+];
+
+/** Refuse the `rates` of one model of the custom provider unless it is absent, or an object of the
+ * four rate fields, with `input` and `output`, each a finite number of 0 or more. `jr2 up` checks
+ * the same, so a refusal here means a config that `jr2 up` did not write. */
+function checkRates(id: string, rates: unknown): void {
+  if (rates === undefined) return;
+  const where = `JR2_HARNESS_JSON's provider.models.${id}.rates`;
+  if (typeof rates !== "object" || rates === null || Array.isArray(rates)) {
+    throw new Error(`${where}: expected an object — got ${JSON.stringify(rates)}`);
+  }
+  for (const key of Object.keys(rates)) {
+    if (!RATE_FIELDS.some(([field]) => field === key)) throw new Error(`${where}.${key}: not a rate`);
+  }
+  for (const [field, required] of RATE_FIELDS) {
+    const value = (rates as Record<string, unknown>)[field];
+    if (value === undefined && !required) continue;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      throw new Error(`${where}.${field}: expected a finite number of 0 or more — got ${JSON.stringify(value)}`);
+    }
+  }
+}
+
 /**
  * Read + validate the mounted harness config from the environment (`JR2_HARNESS_JSON` — the
  * `jr2-harness` ConfigMap, written by `jr2 up`). ABSENT is valid and means "pi's own catalog
@@ -409,6 +443,7 @@ export function loadHarnessSpec(env: Record<string, string | undefined>): Harnes
       `JR2_HARNESS_JSON's provider needs { id, api, baseUrl } — got ${JSON.stringify(provider)} (ADR-0018)`,
     );
   }
+  for (const [id, model] of Object.entries(provider?.models ?? {})) checkRates(id, model?.rates);
   // The catalog's SHAPE here; whether each id is one pi's catalog has is `modelsFor`'s, which holds
   // the registry — both at boot, both loud into the pod log.
   for (const [id, reach] of Object.entries(spec.catalog ?? {})) {

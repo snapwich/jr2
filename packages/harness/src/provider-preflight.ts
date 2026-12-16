@@ -71,9 +71,9 @@ let failed = false;
 // Each guest harness first (ADR-0086): its models come from pi's catalog, as a Turn's do, and each
 // model that the argv did not name joins the models to check, once.
 const toCheck = [...specifiers];
-for (const word of guests) {
+for (const [i, word] of guests.entries()) {
   const verdict = models ? guestVerdict(models, word) : ({ kind: "fault", reason: refused! } as const);
-  console.log(guestPreflightLine(word, verdict));
+  console.log(guestPreflightLine(i + 1, verdict));
   if (verdict.kind === "fault") {
     failed = true;
     continue;

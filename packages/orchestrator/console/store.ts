@@ -162,6 +162,64 @@ export type StarterView =
   | { kind: "run"; run: string; slot: string }
   | { kind: "jr2"; why: string };
 
+/** The tokens and the cost of one part of a run's Usage (ADR-0087) — mirrors `ModelUsage` in
+ *  wire.ts. `cost` is in US dollars. */
+export type ModelUsageView = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+
+/** The Usage of a run as `GET /runs/:id` gives it (ADR-0087) — mirrors `RunUsage` in usage.ts. The
+ *  sum is a lower bound while `complete` is false. `by`: the Usage by Agent and model, in the order
+ *  of the record. `rest`: the Usage past the bound of the rows. Each name is data of the run. */
+export type UsageView = ModelUsageView & {
+  complete: boolean;
+  unknown?: number;
+  by: Array<ModelUsageView & { agent: string; model: string; submissions: number }>;
+  rest?: ModelUsageView & { submissions: number };
+};
+
+/** One Incident as `GET /runs/:id` gives it (ADR-0087) — mirrors `Incident` in incidents.ts. Each
+ *  kind has some of the facts. `limit` is a Size for a kill and a flag for a provider error. Each
+ *  text is data of a Sandbox, a provider or the cluster. */
+export type IncidentView = {
+  kind: string;
+  at?: string;
+  workspace?: string;
+  agent?: string;
+  peak?: string;
+  limit?: string | boolean;
+  top?: Array<{ name: string; bytes: number }>;
+  processes?: number;
+  cause?: string;
+  reason?: string;
+  exitCode?: number;
+  harness?: string;
+  reroll?: boolean;
+  message?: string;
+};
+
+/** The figures of one Workspace's Sandbox as `GET /runs/:id` gives them (ADR-0087) — mirrors
+ *  `WorkspaceFigures` in incidents.ts. `final` when they came from the read before the delete. */
+export type WorkspaceFiguresView = {
+  workspace: string;
+  sandboxUid?: string;
+  at?: string;
+  peakBytes?: number;
+  containerLimitBytes?: number;
+  egressRefusals?: number;
+  dnsRefusals?: number;
+  dialGuardRefusals?: number;
+  final?: true;
+};
+
+/** What the run page shows of a run's record (ADR-0087), off `GET /runs/:id`: its Usage, its
+ *  Incidents, how many Incidents the bound dropped, and the figures of each Workspace. Each field is
+ *  absent when the run has none. */
+export type RunRecordView = {
+  usage?: UsageView;
+  incidents?: IncidentView[];
+  incidentsDropped?: Record<string, number>;
+  workspaces?: WorkspaceFiguresView[];
+};
+
 /** One frame folded into the store: the workflow feed's wire frames (ADR-0022), plus the page's
  *  own facts — fleet snapshots, gate re-fetches, token state, the reader's selections (ADR-0032). */
 export type Frame =
@@ -190,6 +248,7 @@ export type Frame =
   | { kind: "waiting"; runId: string; workflow: string; waiting: WaitingLine[]; held?: HeldLine[] }
   | { kind: "failure"; runId: string; reason: string | null }
   | { kind: "starter"; runId: string; startedBy: StarterView | null }
+  | { kind: "record"; runId: string; record: RunRecordView | null }
   | { kind: "inboxScope"; all: boolean }
   | { kind: "startForm"; workflow: string | null };
 
@@ -231,7 +290,11 @@ export type Frame =
  * `starters` who started each run this page knows (ADR-0078): runId -> starter, off the SAME
  *            `GET /runs/:id` re-fetch as `failures`, under the same rules — guarded, gone with the
  *            credential, gone with the run.
- * `opened`   the last status of each ended run that the person opened from the rail and that this
+ * `records`  what each run this page knows has on its record (ADR-0087): runId -> its Usage, its
+ *            Incidents and its Workspaces' figures, off the SAME `GET /runs/:id` re-fetch as
+ *            `failures`, under the same rules — guarded, gone with the credential, gone with the
+ *            run.
+ * `opened`  the last status of each ended run that the person opened from the rail and that this
  *            page did not watch end (`GET /runs/:id`, ADR-0032). Guarded (`read`): gone with the
  *            credential, with a change of Caller and with the selection. At most {@link SETTLED_CAP}.
  * `history`  the selected Workflow's ended runs, from `GET /runs?status=ended&workflow=` (ADR-0009):
@@ -270,6 +333,7 @@ export type Store = {
   failures: Map<string, string>;
   caller: CallerView | null;
   starters: Map<string, StarterView>;
+  records: Map<string, RunRecordView>;
   history: { workflow: string; runs: RunSummaryView[] } | null;
   assembly: { current: string | null; held: Map<string, string> };
   talk: Talk | null;
@@ -316,6 +380,7 @@ export function emptyStore(): Store {
     failures: new Map(),
     caller: null,
     starters: new Map(),
+    records: new Map(),
     history: null,
     assembly: { current: null, held: new Map() },
     talk: null,
@@ -349,12 +414,15 @@ function foldFrame(store: Store, frame: Frame): Store {
       for (const id of [...failures.keys()].filter(orphan)) failures = mapWithout(failures, id);
       let starters = store.starters;
       for (const id of [...starters.keys()].filter(orphan)) starters = mapWithout(starters, id);
+      let records = store.records;
+      for (const id of [...records.keys()].filter(orphan)) records = mapWithout(records, id);
       return select({
         ...store,
         runs,
         waiting: dropAbsent(store.waiting, store.workflow, new Set(frame.runs.map((r) => r.runId))),
         failures,
         starters,
+        records,
       });
     }
 
@@ -409,10 +477,11 @@ function foldFrame(store: Store, frame: Frame): Store {
         selectedRunId: null,
         selectedNodeId: null,
         connection: "connecting",
-        // Each failure and starter belongs to a run of the old selection's `runs` or `settled`,
-        // which go; so does its list of ended runs.
+        // Each failure, starter and record belongs to a run of the old selection's `runs` or
+        // `settled`, which go; so does its list of ended runs.
         failures: new Map(),
         starters: new Map(),
+        records: new Map(),
         history: null,
         bottom: { ...store.bottom, slot: null },
       };
@@ -458,6 +527,7 @@ function foldFrame(store: Store, frame: Frame): Store {
           failures: new Map(),
           caller: null,
           starters: new Map(),
+          records: new Map(),
           history: null,
           opened: new Map(),
           talk: null,
@@ -483,6 +553,7 @@ function foldFrame(store: Store, frame: Frame): Store {
         waiting: new Map(),
         failures: new Map(),
         starters: new Map(),
+        records: new Map(),
         history: null,
         opened: new Map(),
         talk: null,
@@ -639,6 +710,19 @@ function foldFrame(store: Store, frame: Frame): Store {
       return { ...store, starters: new Map(store.starters).set(frame.runId, frame.startedBy) };
     }
 
+    case "record": {
+      // What the run's record holds (ADR-0087), off the same guarded re-fetch, folded by the same
+      // rules as the starter. `null` says the record holds none of it.
+      if (store.token !== "live") return store;
+      if (frame.record === null) {
+        const records = mapWithout(store.records, frame.runId);
+        return records === store.records ? store : { ...store, records };
+      }
+      if (!store.runs.has(frame.runId) && !store.settled.has(frame.runId) && !store.opened.has(frame.runId))
+        return store;
+      return { ...store, records: new Map(store.records).set(frame.runId, frame.record) };
+    }
+
     case "inboxScope":
       return { ...store, inboxAll: frame.all };
 
@@ -675,22 +759,24 @@ function sameCaller(a: CallerView | null, b: CallerView | null): boolean {
 }
 
 /** Hold `run` with the runs that this page watched end, newest last, at most {@link SETTLED_CAP}.
- *  A run that the cap drops takes its failure and starter with it, unless `GET /runs` still lists
- *  it. */
+ *  A run that the cap drops takes its failure, starter and record with it, unless `GET /runs` still
+ *  lists it. */
 function settle(store: Store, run: ObservedRun): Store {
   const settled = new Map(store.settled);
   settled.delete(run.runId);
   settled.set(run.runId, run);
   let failures = store.failures;
   let starters = store.starters;
+  let records = store.records;
   while (settled.size > SETTLED_CAP) {
     const evicted = settled.keys().next().value!;
     settled.delete(evicted);
     if (inHistory(store, evicted)) continue;
     failures = mapWithout(failures, evicted);
     starters = mapWithout(starters, evicted);
+    records = mapWithout(records, evicted);
   }
-  return { ...store, settled, failures, starters };
+  return { ...store, settled, failures, starters, records };
 }
 
 /** A copy of `map` without `key` — or `map` itself when the key was never there, so a caller can
@@ -1117,6 +1203,258 @@ export function selectedRunStarter(store: Store): string | null {
   const shown = by.shown !== undefined ? ` (${by.shown})` : "";
   const behalf = by.onBehalfOf !== undefined ? ` on behalf of ${by.onBehalfOf}` : "";
   return `started by ${by.via}/${by.name}${shown}${behalf}`;
+}
+
+// ---- The run's record: Usage, Incidents, Workspaces (ADR-0087) ----------------------------------
+// The lines say what `jr2 status` says, in its words. Each name and text of the record is data of
+// the run, a Sandbox, a provider or the cluster: it goes through `shownText` and is shown as a text
+// node. No function here throws on data that is out of its shape.
+
+/** The most characters of one name or text that a line of the record shows. */
+const SHOWN_TEXT = 300;
+
+/** A name or text of the run's record, safe to show: a string cut to `max` characters, with each
+ *  control character, line separator and direction override as U+FFFD, so it cannot reorder what
+ *  the page shows. The same replacement as `shownText` of `jr2 status`. A value that is not a string
+ *  is `?`. */
+export function shownText(v: unknown, max = SHOWN_TEXT): string {
+  if (typeof v !== "string") return "?";
+  const cut = [...v].slice(0, max).join("");
+  return (
+    cut.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "\ufffd") +
+    (cut.length < v.length ? "…" : "")
+  );
+}
+
+/** A byte count as a Size is written: `1.9Gi`, `512Mi`. A value that is not a finite number of 0
+ *  or more is `?`. */
+export function memorySize(bytes: unknown): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "?";
+  const gi = bytes / 2 ** 30;
+  if (gi >= 1) return `${Math.round(gi * 10) / 10}Gi`;
+  return `${Math.round(bytes / 2 ** 20)}Mi`;
+}
+
+/** A count of the record, as a whole number with all its digits (no exponent), or `?`. */
+const count = (n: unknown): string =>
+  typeof n === "number" && Number.isFinite(n) ? BigInt(Math.trunc(n)).toString() : "?";
+
+/** A count of the record with its noun: the singular for 1, else the plural. */
+const counted = (n: unknown, one: string, many: string): string => {
+  const shown = count(n);
+  return `${shown} ${shown === "1" ? one : many}`;
+};
+
+/** A cost in US dollars as `jr2 status` prints it: `$` and 4 decimals (`$0.0005`), a half rounded
+ *  up. A cost above 0 that rounds to 0 is `<$0.0001`. A value that is not a finite number of 0 or
+ *  more is `$?`. */
+export function money(cost: unknown): string {
+  if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) return "$?";
+  // A cost is a sum of floats: 0.00045 is a little below 4.5 ten-thousandths. The step to 15
+  // significant digits removes that error before the round, so a half rounds up.
+  const tenThousandths = Math.round(Number((cost * 1e4).toPrecision(15)));
+  if (cost > 0 && tenThousandths === 0) return "<$0.0001";
+  // The text comes from the whole number of ten-thousandths, with no division: a division adds
+  // float noise, and `toFixed` writes an exponent from 1e21.
+  const digits = BigInt(tenThousandths).toString().padStart(5, "0");
+  return `$${digits.slice(0, -4)}.${digits.slice(-4)}`;
+}
+
+/** The tokens and the cost of one part of a run's Usage. When the Usage is not complete the cost is
+ *  a lower bound: `at least $<cost>`, or `more than $0` for a cost above 0 that rounds to 0. */
+function usageParts(u: Partial<ModelUsageView>, complete = true): string {
+  const shown = money(u.cost);
+  const cost = complete ? shown : shown === "<$0.0001" ? "more than $0" : `at least ${shown}`;
+  return (
+    `${count(u.input)} in, ${count(u.output)} out, ` +
+    `${count(u.cacheRead)} cache read, ${count(u.cacheWrite)} cache write, ${cost}`
+  );
+}
+
+/** A value of the record that is an object, or undefined. */
+function objectOf<T>(v: unknown): T | undefined {
+  return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as T) : undefined;
+}
+
+/** The objects of a list of the record; none when it is not a list. */
+function objectsOf<T>(v: unknown): T[] {
+  return Array.isArray(v) ? v.filter((x): x is T => objectOf<T>(x) !== undefined) : [];
+}
+
+/** The run page's lines of a run's Usage (ADR-0087). `total`: the sum of the run, its tokens in,
+ *  out, read from the provider's cache and written to it, and its cost; while the Usage is not
+ *  complete the cost is a lower bound and the line says why: `(<n> Submissions not known)`, or,
+ *  when no Submission is not known, `(a Settlement is not read yet)`. `rows`: one line for each
+ *  Agent and model, `<Agent> on <model>: …`, in the order of the record, with its count of
+ *  Submissions; then `other Agents: …` for the Usage past the bound of the rows. */
+export function usageLines(raw: unknown): { total: string; rows: string[] } | null {
+  const u = objectOf<Partial<UsageView>>(raw);
+  if (!u) return null;
+  const complete = u.complete === true;
+  const unknown = typeof u.unknown === "number" && Number.isFinite(u.unknown) && u.unknown > 0 ? u.unknown : 0;
+  const why = complete
+    ? ""
+    : unknown > 0
+      ? ` (${counted(unknown, "Submission", "Submissions")} not known)`
+      : " (a Settlement is not read yet)";
+  const rows = objectsOf<Partial<UsageView["by"][number]>>(u.by).map(
+    (r) =>
+      `${shownText(r.agent)} on ${shownText(r.model)}: ${usageParts(r)}, ` +
+      counted(r.submissions, "Submission", "Submissions"),
+  );
+  const rest = objectOf<Partial<NonNullable<UsageView["rest"]>>>(u.rest);
+  if (rest) rows.push(`other Agents: ${usageParts(rest)}, ${counted(rest.submissions, "Submission", "Submissions")}`);
+  return { total: `${usageParts(u, complete)}${why}`, rows };
+}
+
+/** The facts of one Incident's kind, as the parts of its line. A kind that this page does not know
+ *  (a newer Orchestrator's) has none. */
+function incidentFacts(i: IncidentView): string[] {
+  const facts: string[] = [];
+  const message = (m: unknown) => (m !== undefined ? [shownText(m)] : []);
+  switch (i.kind) {
+    case "memory-kill": {
+      if (i.peak !== undefined) {
+        facts.push(`peak ${shownText(i.peak, 32)}${i.limit !== undefined ? ` of ${shownText(i.limit, 32)}` : ""}`);
+      } else if (i.limit !== undefined) facts.push(`limit ${shownText(i.limit, 32)}`);
+      const top = objectsOf<{ name?: unknown; bytes?: unknown }>(i.top).slice(0, 5);
+      if (top.length) facts.push(`top ${top.map((p) => `${shownText(p.name, 64)} ${memorySize(p.bytes)}`).join(", ")}`);
+      break;
+    }
+    case "kernel-kill":
+      if (i.processes !== undefined) facts.push(counted(i.processes, "process", "processes"));
+      if (i.cause !== undefined) facts.push(`cause ${shownText(i.cause, 32)}`);
+      if (i.limit !== undefined) facts.push(`limit ${shownText(i.limit, 32)}`);
+      if (i.reason !== undefined) facts.push(`reason ${shownText(i.reason)}`);
+      if (i.exitCode !== undefined) facts.push(`exit ${count(i.exitCode)}`);
+      break;
+    case "sandbox-lost":
+      facts.push(`reason ${shownText(i.reason)}`, ...message(i.message));
+      break;
+    case "harness-restart":
+      if (i.harness === "instance") facts.push("the Instance Harness");
+      if (i.reason !== undefined) facts.push(`reason ${shownText(i.reason)}`);
+      if (i.exitCode !== undefined) facts.push(`exit ${count(i.exitCode)}`);
+      break;
+    case "runaway":
+      facts.push(i.reroll === true ? "the Agent may try again" : "the Agent may not try again", ...message(i.message));
+      break;
+    case "provider-error":
+      facts.push(i.limit === true ? "provider limit" : "not a provider limit", ...message(i.message));
+      break;
+  }
+  return facts;
+}
+
+/** The run page's line of each Incident (ADR-0087), in the order of the record: its kind, its
+ *  Workspace, its Agent and the facts of its kind — for a memory kill, the peak against the limit
+ *  and the processes that held the most memory. */
+export function incidentLines(raw: unknown): string[] {
+  return objectsOf<IncidentView>(raw).map((i) => {
+    const where =
+      (i.workspace !== undefined ? ` in ${shownText(i.workspace)}` : "") +
+      (i.agent !== undefined ? ` (${shownText(i.agent)})` : "");
+    const facts = incidentFacts(i);
+    return `${shownText(i.kind, 64)}${where}${facts.length ? `: ${facts.join("; ")}` : ""}`;
+  });
+}
+
+/** Each kind of Incident, in the order that `jr2 status` names them — mirrors `INCIDENT_KINDS` in
+ *  incidents.ts. */
+const INCIDENT_KINDS = [
+  "memory-kill",
+  "kernel-kill",
+  "sandbox-lost",
+  "harness-restart",
+  "runaway",
+  "provider-error",
+  "orchestrator-restart",
+];
+
+/** How many Incidents of each kind the bound dropped (ADR-0087), in the order of the kinds, as one
+ *  line. Null when it dropped none. */
+export function droppedLine(raw: unknown): string | null {
+  const dropped = objectOf<Record<string, unknown>>(raw);
+  if (!dropped) return null;
+  const rank = (k: string) => (INCIDENT_KINDS.includes(k) ? INCIDENT_KINDS.indexOf(k) : INCIDENT_KINDS.length);
+  const parts = Object.entries(dropped)
+    .filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]) && e[1] > 0)
+    .sort((a, b) => rank(a[0]) - rank(b[0]))
+    .map(([kind, n]) => `${count(n)} ${shownText(kind, 64)}`);
+  return parts.length ? `incidents dropped: ${parts.join(", ")}; the run keeps the newest 50` : null;
+}
+
+/** The run page's line of each Workspace's figures (ADR-0087): the peak of the Sandbox container
+ *  against its limit, and the refusals of its `proxy`. `not final` while the read before the
+ *  Sandbox's delete has not come. */
+export function workspaceLines(raw: unknown): string[] {
+  return objectsOf<WorkspaceFiguresView>(raw).map((w) => {
+    const limit = w.containerLimitBytes !== undefined ? ` of ${memorySize(w.containerLimitBytes)}` : "";
+    const memory =
+      w.peakBytes !== undefined ? `peak ${memorySize(w.peakBytes)}${limit} (sandbox container)` : "no peak reported";
+    const refusals =
+      w.egressRefusals !== undefined || w.dnsRefusals !== undefined || w.dialGuardRefusals !== undefined
+        ? `${counted(w.egressRefusals ?? 0, "Egress list refusal", "Egress list refusals")}, ` +
+          `${counted(w.dnsRefusals ?? 0, "DNS refusal", "DNS refusals")}, ` +
+          `${counted(w.dialGuardRefusals ?? 0, "dial guard refusal", "dial guard refusals")} of proxy`
+        : "no refusals reported";
+    return `${shownText(w.workspace)}: ${memory}, ${refusals}${w.final === true ? "" : ", not final"}`;
+  });
+}
+
+/** The part of a `GET /runs/:id` answer that the run page shows of the run's record (ADR-0087), or
+ *  null when the answer has none of it. Each field is kept only when it has its kind of value. */
+export function recordOf(body: unknown): RunRecordView | null {
+  const b = objectOf<Record<string, unknown>>(body);
+  if (!b) return null;
+  const record: RunRecordView = {};
+  const usage = objectOf<UsageView>(b.usage);
+  if (usage) record.usage = usage;
+  if (Array.isArray(b.incidents) && b.incidents.length) record.incidents = b.incidents as IncidentView[];
+  const dropped = objectOf<Record<string, number>>(b.incidentsDropped);
+  if (dropped) record.incidentsDropped = dropped;
+  if (Array.isArray(b.workspaces) && b.workspaces.length) record.workspaces = b.workspaces as WorkspaceFiguresView[];
+  return Object.keys(record).length ? record : null;
+}
+
+/** What the run page shows of the SELECTED run's record (ADR-0087): the lines of its Usage, its
+ *  Incidents (with the line of the dropped ones last) and its Workspaces' figures. Null when the
+ *  page does not know any of it: no live credential with `read`, or a record that holds none. */
+export function selectedRunRecord(
+  store: Store,
+): { usage: { total: string; rows: string[] } | null; incidents: string[]; workspaces: string[] } | null {
+  if (store.selectedRunId === null) return null;
+  const record = store.records.get(store.selectedRunId);
+  if (!record) return null;
+  const dropped = droppedLine(record.incidentsDropped);
+  return {
+    usage: usageLines(record.usage),
+    incidents: [...incidentLines(record.incidents), ...(dropped ? [dropped] : [])],
+    workspaces: workspaceLines(record.workspaces),
+  };
+}
+
+/** The most times that the page reads an ended run again for the facts that come after its end
+ *  (ADR-0087). At one read for each snapshot of the fleet (10 s), that is two minutes: more than the
+ *  bound of a read of a swept Submission's Settlement (25 s) and of the read before a Sandbox's
+ *  delete. */
+export const REREAD_LIMIT = 12;
+
+/** Whether the page reads the SELECTED run again at a snapshot of the fleet, after `reads` such
+ *  reads of it: only while the run is not live (a live run is read again at each of its frames),
+ *  its Usage is not complete or a Workspace's figures are not final, and `reads` is below
+ *  {@link REREAD_LIMIT}. A Submission whose Usage is not known stays so, and a lost Sandbox gets
+ *  no final read: the limit is what stops the reads of such a run. */
+export function rereadSelected(store: Store, reads: number): boolean {
+  const id = store.selectedRunId;
+  if (id === null || store.runs.has(id) || reads >= REREAD_LIMIT) return false;
+  const record = store.records.get(id);
+  if (!record) return false;
+  const usage = objectOf<Partial<UsageView>>(record.usage);
+  return (
+    (usage !== undefined && usage.complete !== true) ||
+    objectsOf<WorkspaceFiguresView>(record.workspaces).some((w) => w.final !== true)
+  );
 }
 
 // ---- The kept conversations (ADR-0023, ADR-0032) ------------------------------------------------

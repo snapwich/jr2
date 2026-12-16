@@ -19,6 +19,7 @@
 // Everything a connection sends is bounded: the handshake, the key read, the headers, the time of
 // a request, and the count of connections.
 
+import { orchestratorLine } from "./log.ts";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import {
@@ -168,7 +169,14 @@ export function harnessListener(opts: HarnessListenerOptions): HarnessListener {
       if (socket.destroyed) return;
       if (key === undefined || !peerProved(socket, key)) {
         log(
-          `jr2: a connection on the Harness listener did not prove the Harness key of its placement; it is closed (ADR-0058)`,
+          orchestratorLine(
+            "refuse",
+            ["reason", "key"],
+            [
+              "msg",
+              "a connection on the Harness listener did not prove the Harness key of its placement; it is closed (ADR-0058)",
+            ],
+          ),
         );
         socket.destroy();
         return;

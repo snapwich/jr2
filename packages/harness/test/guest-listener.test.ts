@@ -99,7 +99,14 @@ for (const [name, line] of [
     assert.equal(await closed(s), "", "no byte to a refused connection");
     assert.equal(got.length, 0);
     assert.equal(l.pending, 0);
-    assert.ok(logs.some((x) => /was refused/.test(x)));
+    // The reason is a word of the code, as the Effector's listener for guest agents writes it.
+    const why = /longer than 256|no newline/.test(name) ? "hello" : "value";
+    assert.ok(
+      logs.some((x) =>
+        new RegExp(`^jr2\\.harness action=refuse listener=guest-agent reason=${why} msg="[^"]*was refused: `).test(x),
+      ),
+      logs.join("\n"),
+    );
     assert.ok(
       logs.every((x) => !x.includes(VALUE) && !x.includes("another")),
       "the log holds no byte of the connection",
@@ -340,7 +347,10 @@ test("the real guest agent with a config that is wrong exits 1 with one line", a
   guest.stderr.on("data", (c: Buffer) => (said += c.toString()));
   const [code] = (await once(guest, "exit")) as [number];
   assert.equal(code, 1);
-  assert.match(said, /^jr2-guest: JR2_GUEST_HARNESS_KEY is not base64 of a 32-byte Ed25519 public key\n$/);
+  assert.match(
+    said,
+    /^jr2\.guest action=exit step=config error="JR2_GUEST_HARNESS_KEY is not base64 of a 32-byte Ed25519 public key"\n$/,
+  );
 });
 
 // ─── the bounds on a guest agent's connection (ADR-0084) ──────────────────────
