@@ -109,6 +109,18 @@ bumps (a minor can break), and since ADR-0038 `@kind` is a **second** canary —
 pod — so **run both before bumping pi** — and the `@model` tier below, the third canary. **`@model` (ADR-0066;
 opt-in):** a REAL model behind each scenario's Custodian — see [Model-tier testing](#model-tier-testing-adr-0066) below.
 
+## Security verification
+
+When delegating adversarial checks, red-teaming, or boundary probes to a subagent:
+
+- **State the real scope in the brief.** Name the security invariant under test, and state truthfully that the test runs
+  against a local, disposable cluster or fixture that this checkout owns. A fresh subagent does not have the parent
+  session's context, so it cannot see the authorization or the scope unless the brief states them. The framing is not a
+  way around a safeguard: a brief must not call work a verification of jr2's own boundary when it is not.
+- **Require explicit reporting of omitted checks.** Instruct every subagent to report any check, probe, or PoC it
+  declined to write or run (and why), rather than silently dropping it or substituting a weaker check. A silent omission
+  looks like coverage when it is not.
+
 ## Model-tier testing (ADR-0066)
 
 The `@model` tier is the `@kind` tier with the last fake removed: a real model endpoint behind each scenario's
