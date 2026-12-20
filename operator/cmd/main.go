@@ -59,7 +59,7 @@ func init() {
 }
 
 // subcommands are the first arguments that run another program of this binary instead of the manager.
-var subcommands = []string{"instance-cache", "node-read", "guest-read"}
+var subcommands = []string{"instance-cache", "node-read", "guest-read", "vsock-listen", "vsock-dial"}
 
 // nolint:gocyclo
 func main() {
@@ -75,6 +75,13 @@ func main() {
 	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp and emptyDir (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "guest-read" {
 		os.Exit(nodefacts.GuestMain(os.Args[2:]))
+	}
+	// The vsock-isolation trial's host listener and guest dialer (ADR-0085).
+	if len(os.Args) > 1 && os.Args[1] == "vsock-listen" {
+		os.Exit(nodefacts.VsockListenMain(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "vsock-dial" {
+		os.Exit(nodefacts.VsockDialMain(os.Args[2:]))
 	}
 
 	var metricsAddr string

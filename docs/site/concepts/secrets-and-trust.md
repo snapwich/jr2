@@ -221,8 +221,9 @@ each container.
 
 Two things change. Workspace code can reach the files and processes of the
 [User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
-forwarded ssh agent: `jr2 up` warns at each converge for a Workspace that has both. And a container can open a vsock
-socket to the node, which the Fence does not see.
+forwarded ssh agent: `jr2 up` warns at each converge for a Workspace that has both. And on a runtime that does not
+isolate vsock, a container can open a vsock socket to the node, which the Fence does not see. By default,
+`sandbox.vsock` is `"isolated"`, so `jr2 up` refuses such a node unless you set `"no-listeners"` or `"warn"`.
 [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) tells more.
 
 ## Effect secrets

@@ -272,9 +272,46 @@ class FakeCluster implements KubeAdmin {
     }
     const read = manifest.includes(`"app":"jr2-node-read"`);
     const check = manifest.includes(`"app":"jr2-kata-trial"`);
-    if (!read && !check) return;
+    const vsockListen = manifest.includes(`"app":"jr2-vsock-listen"`);
+    const vsockDial = manifest.includes(`"app":"jr2-vsock-dial"`);
+    if (!read && !check && !vsockListen && !vsockDial) return;
     for (const pod of (JSON.parse(manifest) as { items: Array<Record<string, any>> }).items) {
       const node = pod.spec.nodeName as string;
+      if (vsockListen) {
+        const scripted = this.vsockListen[node];
+        if (scripted !== undefined && typeof scripted === "object" && "terminated" in scripted) {
+          this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
+            metadata: { name: pod.metadata.name },
+            spec: { nodeName: node },
+            status: {
+              phase: "Succeeded",
+              containerStatuses: [{ state: { terminated: { message: scripted.terminated, exitCode: 0 } } }],
+            },
+          } as Partial<KubeObject>);
+        } else {
+          this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
+            metadata: { name: pod.metadata.name },
+            spec: { nodeName: node },
+            status: { phase: "Running" },
+          } as Partial<KubeObject>);
+          this.podLogs[pod.metadata.name] = scripted ?? 'jr2.vsock-listen {"port":41234}\n';
+        }
+        continue;
+      }
+      if (vsockDial) {
+        const message =
+          this.vsockDial[node] ??
+          'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"connect refused (ECONNREFUSED)"}';
+        this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
+          metadata: { name: pod.metadata.name },
+          spec: { nodeName: node },
+          status: {
+            phase: "Succeeded",
+            containerStatuses: [{ state: { terminated: { message, exitCode: 0 } } }],
+          },
+        } as Partial<KubeObject>);
+        continue;
+      }
       const kvm = this.kvm[node] ?? "yes";
       const message = read
         ? `jr2.node-read ${JSON.stringify({ kvm, ...(kvm === "no" ? { kvmWhy: "the node has no /dev/kvm" } : {}), vsockOk: true })}`
@@ -295,6 +332,10 @@ class FakeCluster implements KubeAdmin {
       } as Partial<KubeObject>);
     }
   }
+  /** Scripted vsock-listen log or termination message per node; unset -> Running with port 41234. */
+  vsockListen: Record<string, string | { terminated: string }> = {};
+  /** Scripted vsock-dial termination message per node; unset -> isolated VM with seccomp 0. */
+  vsockDial: Record<string, string> = {};
   /** Whether the cluster has jr2's admission policies of agent-sandbox and their bindings (ADR-0021, ADR-0051). */
   sandboxPolicies = true;
   /** Each apply of jr2's agent-sandbox, by its kind of apply. */
@@ -2783,7 +2824,7 @@ function recordedNodes(w: World): void {
     data: Object.fromEntries(
       w.kube.nodes.map((n) => [
         n.metadata.name,
-        JSON.stringify({ kvm: "yes", vsockOk: true, vsock: [], shmBytes: 2 ** 34, at }),
+        JSON.stringify({ kvm: "yes", vsockOk: true, vsock: [], vsockIsolated: true, shmBytes: 2 ** 34, at }),
       ]),
     ),
   } as unknown as KubeObject);
@@ -6495,12 +6536,13 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
     const items = appliedItems(w).map(({ item }) => item);
     assert.ok(items.length > 10, "the converge applied its objects");
-    // The one exception that ADR-0085 names: the short pod in jr2-system that reads each Sandbox node's KVM, /dev/shm
-    // and its vsock listeners — on the host network, with the node's /dev mounted read-only. It runs as a user that is
-    // not root, with no privilege, and ends at once.
+    // The two short-pod exceptions that ADR-0085 names in jr2-system: the node read (hostNetwork + read-only /dev)
+    // and the vsock-isolation trial listener (hostNetwork, no hostPath). Both run non-root with no capabilities.
     const isNodeRead = (i: Record<string, any>) =>
       i.kind === "Pod" && i.metadata.labels?.app === "jr2-node-read" && i.metadata.namespace === "jr2-system";
-    for (const item of items.filter((i) => !isNodeRead(i))) {
+    const isVsockListen = (i: Record<string, any>) =>
+      i.kind === "Pod" && i.metadata.labels?.app === "jr2-vsock-listen" && i.metadata.namespace === "jr2-system";
+    for (const item of items.filter((i) => !isNodeRead(i) && !isVsockListen(i))) {
       assert.deepEqual(forbidden(item), [], `${item.kind}/${item.metadata?.name}`);
     }
     assert.equal(items.some(isNodeRead), sandbox, "the node read runs for an Instance with a Workspace alone");
@@ -6509,6 +6551,11 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
       assert.equal(read.spec.volumes[0].hostPath.path, "/dev");
       assert.equal(read.spec.containers[0].volumeMounts[0].readOnly, true);
       assert.equal(read.spec.securityContext.runAsNonRoot, true);
+    }
+    for (const listen of items.filter(isVsockListen)) {
+      assert.deepEqual(forbidden(listen), [".spec.hostNetwork"]);
+      assert.equal(listen.spec.securityContext.runAsNonRoot, true);
+      assert.deepEqual(listen.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
     }
   }
 });
@@ -7696,4 +7743,39 @@ test("with no metrics.serviceMonitor, jr2 up deletes the Orchestrator's ServiceM
   assert.equal(await up(["--yes"], none.io), 0, none.err.join(""));
   assert.ok(!none.kube.deleted.some((d) => d.includes("servicemonitors")));
   assert.doesNotMatch(none.err.join(""), /ServiceMonitor/);
+});
+
+test("sandbox.vsock defaults to isolated, refuses unisolated Kata nodes, and honors warn and no-listeners (ADR-0085)", async () => {
+  const connected =
+    'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","matched":true,"why":"guest reached host"}';
+
+  // Default ("isolated") refuses when the vsock-isolation trial connects to the host listener.
+  const wDefault = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  wDefault.kube.vsockDial["kind-test-control-plane"] = connected;
+  await assert.rejects(up(["--yes"], wDefault.io), /sandbox\.vsock is "isolated"[\s\S]*guest reached host/);
+
+  // Explicit `sandbox: { vsock: "warn" }` succeeds on the same unisolated kind node.
+  const wWarn = mkWorld(
+    await withWorkspace(await mkInstance(`export default { name: "myinst", sandbox: { vsock: "warn" } };\n`)),
+  );
+  wWarn.kube.vsockDial["kind-test-control-plane"] = connected;
+  assert.equal(await up(["--yes"], wWarn.io), 0, wWarn.err.join(""));
+
+  // Explicit `sandbox: { vsock: "no-listeners" }` succeeds on a non-kind node with 0 listeners.
+  const wNoListenersClean = mkWorld(
+    await withWorkspace(await mkInstance(`export default { name: "myinst", sandbox: { vsock: "no-listeners" } };\n`)),
+  );
+  wNoListenersClean.kube.vsockDial["kind-test-control-plane"] = connected;
+  assert.equal(await up(["--yes"], wNoListenersClean.io), 0, wNoListenersClean.err.join(""));
+
+  // Explicit `sandbox: { vsock: "no-listeners" }` refuses a kind node when unisolated.
+  const wNoListenersKind = mkWorld(
+    await withWorkspace(await mkInstance(`export default { name: "myinst", sandbox: { vsock: "no-listeners" } };\n`)),
+  );
+  wNoListenersKind.kube.nodes[0]!.spec = {
+    ...wNoListenersKind.kube.nodes[0]!.spec,
+    providerID: "kind://docker/test/kind-test-control-plane",
+  } as never;
+  wNoListenersKind.kube.vsockDial["kind-test-control-plane"] = connected;
+  await assert.rejects(up(["--yes"], wNoListenersKind.io), /sandbox\.vsock is "no-listeners"[\s\S]*kind node/);
 });

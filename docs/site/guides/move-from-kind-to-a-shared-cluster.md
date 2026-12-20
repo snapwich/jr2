@@ -182,14 +182,21 @@ there again.
   it.
 - A node has KVM, and it has no label `katacontainers.io/kata-runtime` after the install of jr2's Kata.
 
-At each converge, `jr2 up` also prints the vsock listeners that it finds on the network of each Sandbox node, with the
-node and the port. A program in the VM of a Sandbox can connect to each vsock listener of the kernel of its node, and
-the Fence does not see it. The read sees only the listeners on the network of the node. A listener of a pod or a
-container with a network of its own is not in the list. Thus the line says that those listeners are unknown, and it
-never says that a node has no listener. To find them, run `ss -l -A vsock` in the network of each pod and container on
-the node. When `jr2 up` cannot read the listeners of a node, it prints them as unknown for that node. On a kind node,
-the listeners of your computer and of each other container are unknown too. Remove a listener that a Sandbox must not
-reach.
+At each converge in the VM case, `jr2 up` enforces `sandbox.vsock` (default `"isolated"`) and prints the vsock state of
+each Sandbox node. With `"isolated"`, each Sandbox node must pass the vsock-isolation trial: two short non-root pods in
+`jr2-system` prove that a guest on `kata-jr2` with no seccomp filter cannot connect to a host vsock listener. A Kata of
+another owner on Cloud Hypervisor or Firecracker, or Linux 7.0+ with `net.vsock.child_ns_mode = local`, passes this
+trial. Stock QEMU on Linux 6.x does not. On such a cluster, set `sandbox.vsock` in `jr2.config.ts` to `"no-listeners"`
+(dedicated Linux nodes with no root-network-namespace listeners) or `"warn"` (kind or WSL2). Without Docker access,
+guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with Docker access, a privileged
+or unconfined container bypasses guest seccomp completely.
+
+For a node that is not proven isolated, `jr2 up` prints the vsock listeners that it finds on the network of the node,
+with the node and the port. A listener of a pod or a container with a network of its own is not in the list. Thus the
+line says that those listeners are unknown, and it never says that a node has no listener. To find them, run
+`ss -l -A vsock` in the network of each pod and container on the node. When `jr2 up` cannot read the listeners of a
+node, it prints them as unknown for that node. On a kind node, the listeners of your computer and of each other
+container are unknown too. Remove a listener that a Sandbox must not reach.
 
 The VM of each Sandbox costs memory and cpu on its node, on top of its Size. The RuntimeClass states this cost as its
 overhead, so the scheduler and a quota count it.

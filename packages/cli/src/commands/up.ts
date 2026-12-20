@@ -766,6 +766,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       // `jr2 up` needs no right to make a pod in jr2-system for them (ADR-0085, ADR-0051).
       trialNamespace: namespace,
       ...(kataFromRecord ? { fromRecord: true } : {}),
+      ...(config.sandbox?.vsock !== undefined ? { vsock: config.sandbox.vsock } : {}),
       ...(sizes.length > 0 ? { sandboxMemoryBytes: Math.max(...sizes.map(({ size }) => size.memory.bytes)) } : {}),
       ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
       ...ctx,

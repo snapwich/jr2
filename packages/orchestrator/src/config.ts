@@ -610,11 +610,20 @@ export type SandboxPlacement = {
   tolerations?: readonly Toleration[];
 };
 
-// The Instance's Sandbox defaults (ADR-0052, ADR-0060).
-/** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), and the Size
- * of a Workspace that states none, and the env of its `sandbox` container. The config load refuses a
- * `sandbox` that is not an object:
- * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom? }`.
+/** How `jr2 up` judges host `AF_VSOCK` reachability from a Sandbox in the VM case (ADR-0085). */
+export type SandboxVsock = "isolated" | "no-listeners" | "warn";
+
+/** `sandbox.vsock` when the config sets none (ADR-0085). */
+export const SANDBOX_VSOCK_DEFAULT: SandboxVsock = "isolated";
+
+/** Every accepted value of `sandbox.vsock` (ADR-0085). */
+export const SANDBOX_VSOCK_VALUES: readonly SandboxVsock[] = ["isolated", "no-listeners", "warn"];
+
+// The Instance's Sandbox defaults (ADR-0052, ADR-0060, ADR-0085).
+/** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), the Size of a
+ * Workspace that states none, the env of its `sandbox` container, and how `jr2 up` judges host
+ * `AF_VSOCK` reachability in the VM case. The config load refuses a `sandbox` that is not an object:
+ * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom?, vsock? }`.
  * A key that this type does not have fails the typecheck that `jr2 up` runs. */
 export type SandboxConfig = SandboxPlacement & {
   // The Sandbox's trust tier (ADR-0059, ADR-0076): the env of the Agent's tools and builds. The
@@ -645,6 +654,21 @@ export type SandboxConfig = SandboxPlacement & {
    * `<file> at sandbox.resources.requests is not accepted`.
    */
   resources?: Size;
+  // Host AF_VSOCK reachability policy in the VM case (ADR-0085).
+  /** How `jr2 up` judges host `AF_VSOCK` reachability from a Sandbox in the VM case (ADR-0085).
+   *
+   * - `"isolated"` (default): every Sandbox node must pass the vsock-isolation trial, proving that a
+   *   guest on `kata-jr2` with no seccomp filter cannot connect to a host `AF_VSOCK` listener
+   *   (Cloud Hypervisor, Firecracker, or Linux 7.0+ with `net.vsock.child_ns_mode = local`).
+   * - `"no-listeners"`: admits a Sandbox node if it passed the vsock-isolation trial or if it is not
+   *   a kind node and the node read's root-network-namespace scan succeeded with no vsock listener.
+   * - `"warn"`: prints the vsock line for each Sandbox node and never refuses. Without Docker access,
+   *   guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with
+   *   Docker access, a privileged or unconfined container bypasses guest seccomp completely.
+   *
+   * Applies in the VM case only. The config load refuses any other value:
+   * `<file> at sandbox.vsock: <value> is not a vsock policy — expected "isolated", "no-listeners" or "warn" (ADR-0085)`. */
+  vsock?: SandboxVsock;
 };
 
 // The PriorityClasses jr2's pods run under (ADR-0060). Absent, `jr2 up` creates two,
@@ -1686,16 +1710,23 @@ function checkRates(rates: unknown, at: string): void {
   }
 }
 
-/** `sandbox.resources`' SHAPE (ADR-0060), checked at load by field — `requests`, or any key beside
- * the two limits, is refused naming itself (`sandbox.resources.requests`). */
+/** `sandbox.resources` (ADR-0060) and `sandbox.vsock` (ADR-0085) SHAPE, checked at load by field. */
 function checkSandbox(sandbox: unknown, where: string): void {
   if (typeof sandbox !== "object" || sandbox === null || Array.isArray(sandbox)) {
     throw new Error(
-      `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom? }`,
+      `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom?, vsock? }`,
     );
   }
-  const { resources } = sandbox as { resources?: unknown };
+  const { resources, vsock } = sandbox as { resources?: unknown; vsock?: unknown };
   if (resources !== undefined) assertSize(`${where} at sandbox.resources`, resources);
+  if (
+    vsock !== undefined &&
+    (typeof vsock !== "string" || !(SANDBOX_VSOCK_VALUES as readonly string[]).includes(vsock))
+  ) {
+    throw new Error(
+      `${where} at sandbox.vsock: ${JSON.stringify(vsock)} is not a vsock policy — expected "isolated", "no-listeners" or "warn" (ADR-0085)`,
+    );
+  }
 }
 
 const PriorityClassesShape = z.object({ control: NonEmpty.optional(), sandbox: NonEmpty.optional() }).strict();

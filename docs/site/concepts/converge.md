@@ -106,8 +106,8 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
    node, because it started before Kata was there. It names each node that it leaves out, and why. In the case of the
    node's kernel, it refuses each Machine with Docker access. A node that has KVM where Kata cannot run stops the
    converge, with the node, the cause and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one VM.
-   It also prints the vsock listeners that it finds on the network of a Sandbox node, because a Sandbox on a kernel of
-   its own can reach them. Then it prints the Sandbox nodes, and warns when no node has room for a Size.
+   It also checks `sandbox.vsock` (default `"isolated"`), runs the vsock-isolation trial when needed, and prints the
+   vsock state of each Sandbox node. Then it prints the Sandbox nodes, and warns when no node has room for a Size.
 10. It builds the Sandbox Images.
 11. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     It writes the converged facts of the Assembly: for each Workspace, its Size, its images, its Egress list and the

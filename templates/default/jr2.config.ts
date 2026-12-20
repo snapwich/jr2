@@ -16,8 +16,18 @@ export default defineConfig({
   // only a Stand-in (ADR-0059). One an Effect names with `secret("name")` is a file in that Effect's Effector
   // alone. `hosts` says where a held value may go. Read values from .env, never commit them.
   // secrets: [{ name: "ANTHROPIC_API_KEY", value: process.env.ANTHROPIC_API_KEY }],
-  // Where Sandboxes land (ADR-0052): by default wherever an ordinary pod lands — not cordoned, no taint — and
-  // the Repo cache agent follows the same set. No node label is needed. To admit a tainted pool or narrow to
-  // a labeled one, name it in raw pod-spec shapes; `jr2 up` reports the Sandbox nodes it sees.
-  // sandbox: { nodeSelector: { pool: "agents" }, tolerations: [{ key: "gpu", operator: "Exists" }] },
+  sandbox: {
+    // Host AF_VSOCK isolation in the VM case (ADR-0085): "isolated" (the default) requires a runtime whose guest
+    // cannot reach host AF_VSOCK listeners (Cloud Hypervisor, Firecracker, or Linux 7.0+ local vsock namespaces).
+    // `jr2 cluster init` installs QEMU on vhost-vsock today, which does not isolate vsock on Linux 6.x — switch to
+    // "no-listeners" on a dedicated Linux cluster with no host vsock listeners, or "warn" on kind/WSL2. Without
+    // Docker access, guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with
+    // Docker access, a privileged or unconfined container bypasses guest seccomp completely.
+    // See docs/adr/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md.
+    vsock: "isolated",
+    // Where Sandboxes land (ADR-0052): by default wherever an ordinary pod lands — not cordoned, no taint — and
+    // the Repo cache agent follows the same set. No node label is needed. To admit a tainted pool or narrow to
+    // a labeled one, name it in raw pod-spec shapes; `jr2 up` reports the Sandbox nodes it sees.
+    // nodeSelector: { pool: "agents" }, tolerations: [{ key: "gpu", operator: "Exists" }],
+  },
 });

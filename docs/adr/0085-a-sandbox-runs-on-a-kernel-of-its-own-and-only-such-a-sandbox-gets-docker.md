@@ -126,11 +126,12 @@ cluster that cannot give that boundary.
   jr2 never takes a node that it cannot read for a node with no KVM.
   - **The record.** jr2 writes the facts of each node that a read answered into the ConfigMap `jr2-kata-nodes` of
     `jr2-system`, one entry for each node, by its name: the node's uid, its KVM (`yes`, or `no` with the reason), its
-    vsock facts (whether the read of the listeners succeeded, the listeners, the reason when it did not), the size of
-    its `/dev/shm` or the reason that it is not known, and the time of the read (RFC 3339). A write keeps the entries of
-    the other nodes. An entry of another form names no node, and an entry whose uid is not the node's uid is of another
-    node: in both cases the node is not read. jr2 finds the entry of a node only under a key of the record that is the
-    node's name. The install does not ask again for a node that the record names with no KVM.
+    vsock facts (whether the read of the listeners succeeded, the listeners, the reason when it did not, and whether the
+    vsock-isolation trial proved that a guest on jr2's RuntimeClass cannot reach a host vsock listener, with the
+    reason), the size of its `/dev/shm` or the reason that it is not known, and the time of the read (RFC 3339). A write
+    keeps the entries of the other nodes. An entry of another form names no node, and an entry whose uid is not the
+    node's uid is of another node: in both cases the node is not read. jr2 finds the entry of a node only under a key of
+    the record that is the node's name. The install does not ask again for a node that the record names with no KVM.
   - **`jr2 cluster init` reads each node of its list at each run that does not refuse or abort**, also when it has
     nothing to install. It asks nothing for the read: before a read that no question comes before, it prints one line
     that says what the read does on a node, the load of `vsock_diag` included. When its record names a node with no KVM,
@@ -187,18 +188,45 @@ cluster that cannot give that boundary.
   in the guest, which a Sandbox does not have. It is not measured with Docker work, which grows virtiofsd (257 MiB in an
   earlier measure), or on arm64. The scheduler and a ResourceQuota count it with no code of jr2's, and `jr2 up` adds it
   in its capacity lines.
-- **A Sandbox can reach the node's vsock listeners, and `jr2 up` says so at each converge.** A process in a Kata guest
-  can connect to each vsock listener of its node with no privilege, and no rule of the Fence sees vsock. In the VM case,
-  at each converge, `jr2 up` prints, for each Sandbox node, the port of each vsock listener in the node's network
-  namespace, and that a Sandbox can reach each vsock listener of the node's kernel. It does not refuse. The kernel's
-  socket diagnostics give only the sockets of the reader's network namespace, and a guest reaches a listener in any
-  network namespace of its node's kernel. So the line also says that the listeners in the network namespace of each pod
-  and container on the node are unknown, and it never says that a node has no listener. A read of a node's vsock
-  listeners that fails prints that node's listeners as unknown, with the cause. With `operator.manage: false` the line
-  gives the facts of the record with the time of their read, and says that a node with no entry is not read. A kind node
-  is a container on the host's kernel, so on a kind node the line says that the listeners of the host and of each other
-  container are unknown. The seccomp profile that jr2's handler enforces in the guest (containerd's default) refuses
+- **`sandbox.vsock` decides how `jr2 up` judges host `AF_VSOCK` reachability in the VM case, and its default is
+  `"isolated"`.** A process in a Kata guest on kernel `vhost-vsock` can connect to each vsock listener of its node with
+  no privilege, and no rule of the Fence sees vsock. In the VM case, `jr2 up` enforces `sandbox.vsock` (in
+  `jr2.config.ts`) across every Sandbox node with jr2's Kata:
+  - **`"isolated"` (default):** every Sandbox node must pass the **vsock-isolation trial**, which proves that a guest on
+    `kata-jr2` with no seccomp filter cannot connect to a host `AF_VSOCK` listener on that node. A Kata of another owner
+    backed by a per-VM Unix-socket vsock VMM (Cloud Hypervisor or Firecracker), or QEMU on Linux 7.0+ with
+    `net.vsock.child_ns_mode = local` (where Kata keeps `/dev/vhost-vsock` in the pod's isolated network namespace), or
+    a node whose kernel has no `AF_VSOCK`, passes this trial. Stock QEMU on Linux 6.x fails it, so `jr2 up` refuses
+    before applying the Instance, naming each node and how to fix it or lower `sandbox.vsock`.
+  - **`"no-listeners"`:** admits a Sandbox node if it passed the vsock-isolation trial **or** if it is not a kind node
+    and the node read's root-network-namespace scan succeeded with no vsock listener. Refuses a kind node (whose host
+    listeners are unknown), a failed or missing read, or any node with a root-network-namespace listener.
+  - **`"warn"`:** prints the vsock line for each Sandbox node at each converge and never refuses.
+
+  `jr2 init` writes `sandbox: { vsock: "isolated" }` into `jr2.config.ts` with a comment naming `"no-listeners"` and
+  `"warn"`, and explaining that without Docker access guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit
+  `socketcall` bypasses it), whereas Docker access bypasses guest seccomp completely.
+
+  **The vsock-isolation trial** runs two short non-root pods with no Linux capabilities and `seccompProfile: Unconfined`
+  in `jr2-system`: a host-network listener (`/manager vsock-listen`) that binds an ephemeral unprivileged port
+  (`>= 1024`) on `VMADDR_CID_ANY` and writes a per-trial token on accept (or exits immediately with `noVsock: true` on
+  `EAFNOSUPPORT`/`ENODEV`/`EPROTONOSUPPORT`), and a guest dialer (`/manager vsock-dial`) on `RuntimeClass: kata-jr2`
+  that verifies its kernel differs from the node's and its seccomp mode is `0`, then dials `(CID 2, port)`. A refused or
+  unreachable connect proves `vsockIsolated: true`; a connected socket proves `vsockIsolated: false`; any other failure
+  (such as `EPERM` or a pod that could not start) leaves isolation unknown and is never taken as isolated.
+  `jr2 cluster init` runs the trial on every Kata node (including a Kata of another owner) and records `vsockIsolated`
+  in `jr2-system/jr2-kata-nodes`. `jr2 up` with `operator.manage: true` runs it when `sandbox.vsock` needs it and
+  updates the record; with `operator.manage: false`, `jr2 up` makes no pod in `jr2-system` and reads `vsockIsolated`
+  from the record alone.
+
+  At each converge in the VM case, `jr2 up` still prints a vsock line for each Sandbox node: `isolated` when
+  `vsockIsolated` is `true`, and otherwise the port of each vsock listener in the node's network namespace, stating that
+  listeners in other pods and containers (and on the host for a kind node) are unknown and that a Sandbox can connect to
+  each vsock listener of the node's kernel. A read that fails prints the node's listeners as unknown, with the cause.
+  With `operator.manage: false` the line gives the facts of the record with the time of their read, and says that a node
+  with no entry is not read. The seccomp profile that jr2's handler enforces in the guest (containerd's default) refuses
   `socket(AF_VSOCK)`, which narrows the hole for Workspace code with no Docker; it does not close it (below).
+
 - **Docker access is a static option of `workspace()`: `docker?: boolean | { enabled: true, resources? }`.** With no
   value, or `false`, the Sandbox has no Docker daemon. Like the Sandbox Image and the Size, it is a fact of the Machine,
   never of a run, and `jr2 up` reads it on its walk
@@ -371,8 +399,14 @@ cluster that cannot give that boundary.
 - **A read of the vsock listeners in each network namespace of the node.** Rejected: the short pod must then enter the
   network namespace of each process of the node, which needs the node's process namespace and `CAP_SYS_ADMIN`, so the
   read would become a privileged pod at each converge. The line says what the read cannot see.
-- **A refusal while a Sandbox node has a vsock listener.** Rejected: it stops each developer on WSL2, whose host has
-  such listeners, and the person can judge the risk from the line that `jr2 up` prints.
+- **Always refusing when a Sandbox node has a vsock listener, with no opt-out.** Rejected: it stops each developer on
+  WSL2, whose host always has vsock listeners, and on kind, whose host listeners are unknown. `sandbox.vsock` defaults
+  to `"isolated"` (fail-closed by default) and lets an Instance explicitly choose `"no-listeners"` (for a dedicated
+  Linux cluster on stock QEMU with no host listeners) or `"warn"` (for kind or WSL2).
+- **Defaulting `sandbox.vsock` to `"warn"` instead of `"isolated"`.** Rejected: an Instance would then converge with an
+  open vsock channel silently. Defaulting to `"isolated"`, with `jr2 init` writing `sandbox: { vsock: "isolated" }` and
+  a comment explaining `"no-listeners"` and `"warn"`, makes any lower setting an explicit, reviewable choice in
+  `jr2.config.ts`.
 - **Rootless Docker access**, with the daemon in a user namespace of its own, as what an author gets who asks for
   Docker. Rejected: it kept Workspace code from the Harness's credentials in the same pod, and no credential is in the
   pod. It cost a rule for the uid of each other container of the pod, a TCP listener in place of Docker's socket, and
@@ -395,13 +429,18 @@ cluster that cannot give that boundary.
 
 ## Consequences
 
-- **The vsock hole stays open, and it is a known limit.** A Sandbox in the VM case can reach each vsock listener on its
-  node. On a node with none, it reaches nothing. Guest seccomp narrows the hole for a Workspace with no Docker access,
-  but a 32-bit `socketcall` goes around the filter. The filter does not hold for a Workspace with Docker access, because
-  Workspace code can ask the daemon for a container with no filter: measured, `socket(AF_VSOCK)` gives `EPERM` from an
-  Agent's shell and in a container with Docker's default profile, and gives a socket in a container with
-  `--security-opt seccomp=unconfined` or `--privileged`. So the vsock line of `jr2 up` matters most for an Instance with
-  Docker access. A node check that refuses a listener, and a vsock namespace, are the candidates to close it.
+- **The vsock hole stays open on stock QEMU + Linux 6.x, and `sandbox.vsock` defaults to refusing it.** A Sandbox on
+  kernel `vhost-vsock` without kernel vsock namespace isolation can reach each vsock listener on its node. On a node
+  with none, it reaches nothing. Guest seccomp narrows the hole for a Workspace with no Docker access, blocking
+  `socket(AF_VSOCK)` with `EPERM`, though on x86-64 a 32-bit `socketcall` goes around the filter (on arm64 there is no
+  `socketcall` syscall). The filter does not hold for a Workspace with Docker access, because Workspace code can ask the
+  daemon for a container with no filter: measured, `socket(AF_VSOCK)` gives `EPERM` from an Agent's shell and in a
+  container with Docker's default profile, and gives a socket in a container with `--security-opt seccomp=unconfined` or
+  `--privileged`. Because `sandbox.vsock` defaults to `"isolated"`, a cluster using `jr2 cluster init`'s QEMU on Linux
+  6.x is refused until the Instance explicitly sets `sandbox.vsock` to `"no-listeners"` (dedicated Linux nodes with no
+  root-netns listeners; still blind to other pods' netnses and listeners started after converge) or `"warn"` (kind or
+  WSL2), or until the cluster runs a runtime that passes the vsock-isolation trial (Cloud Hypervisor, Firecracker, or
+  Linux 7.0+ with `net.vsock.child_ns_mode = local`).
 - **Docker access gives Workspace code the whole guest kernel.** The node stays held by the guest's kernel boundary, and
   the Fence holds the network only as far as the CNI drops a forged source address (ADR-0084).
 - **A Workspace with Docker access costs one more block device and one more container.** Docker's data is one more

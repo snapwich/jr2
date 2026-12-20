@@ -127,11 +127,11 @@ The layers of `up`:
   and that `jr2 cluster init` gives the VM case on a node with KVM. It judges the case's runtime with a trial pod, a pod
   of the Instance's namespace, on each Sandbox node that serves it, and refuses a node that fails, with the node and the
   fact. With `operator.manage: false` it reads the facts of each Sandbox node from the record that `jr2 cluster init`
-  writes, and makes no pod in `jr2-system`. In the VM case it prints the vsock listeners of each Sandbox node's network
-  namespace, and refuses a node whose `/dev/shm` cannot hold one Sandbox's VM. For Docker access, it refuses each
-  Machine whose `workspace()` asks for it outside the VM case, sets the Pod Security level of the Instance's namespace,
-  and applies and proves the admission policy `jr2-sandbox-privileged`, which is a cluster-wide object under the
-  first-contact confirmation (ADR-0085).
+  writes, and makes no pod in `jr2-system`. In the VM case it enforces `sandbox.vsock` (default `"isolated"`, via the
+  vsock-isolation trial or recorded `vsockIsolated` fact), prints each Sandbox node's vsock state, and refuses a node
+  whose `/dev/shm` cannot hold one Sandbox's VM. For Docker access, it refuses each Machine whose `workspace()` asks for
+  it outside the VM case, sets the Pod Security level of the Instance's namespace, and applies and proves the admission
+  policy `jr2-sandbox-privileged`, which is a cluster-wide object under the first-contact confirmation (ADR-0085).
 - **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, where ValidatingAdmissionPolicy is
   stable, and a Workspace or the Instance Custodian below 1.33, where the ServiceCIDR object states the Service range.
   It refuses a Workspace whose User Container or Docker daemon states no split of the Size's memory and cpu on a server

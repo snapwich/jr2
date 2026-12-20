@@ -44,9 +44,13 @@ import {
   kataManifest,
   planKata,
   recordNodes,
+  recordVsockIsolation,
+  trialVsockIsolation,
+  vsockLines,
   type IsolationCase,
   type KataManifest,
   type KataPlan,
+  type NodeRead,
 } from "./kata-install.ts";
 import { ensureNamespace, type KubeAdmin } from "./kube.ts";
 import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./nodes.ts";
@@ -248,12 +252,13 @@ export async function clusterInit(
   // record can be of an earlier read (KVM came to the node after it), and with operator.manage: false only this command
   // reads a node again (ADR-0085). So the run first reads each node again, which changes no node and asks nothing,
   // and plans from that read.
-  let recorded = false;
+  let recorded: Map<string, NodeRead & { at?: string }> | undefined;
+  let imageCache: string | undefined;
+  const getImage = async (): Promise<string> => (imageCache ??= await opts.operatorImage(nodes));
   if (kata.owner !== "foreign" && kata.noKvm.length > 0) {
-    const image = await opts.operatorImage(nodes);
+    const image = await getImage();
     opts.log(NODE_READ_NOTICE);
-    await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
-    recorded = true;
+    recorded = await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     kata = await planKata(kube, { nodes, manifest, install: true, ...ctx });
   }
   const install = describeKataInstall(kata, manifest);
@@ -263,12 +268,19 @@ export async function clusterInit(
     return 1;
   }
   if (plan.kind === "done") {
-    // Nothing to install, and still a read of each node, which changes no node, so it asks nothing: the record of
-    // each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone (ADR-0085).
+    // Nothing to install, and still a read of each node (and vsock-isolation trial on Kata nodes), which changes no
+    // node, so it asks nothing: the record of each node's facts is fresh after each run, and `jr2 up` with
+    // operator.manage: false reads it alone (ADR-0085).
+    const image = await getImage();
     if (!recorded) {
-      const image = await opts.operatorImage(nodes);
       opts.log(NODE_READ_NOTICE);
-      await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
+      recorded = await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
+    }
+    const kataNodes = nodes.filter((n) => kata.kataNodes.includes(n.metadata.name));
+    if (kataNodes.length > 0) {
+      const results = await trialVsockIsolation(kube, { nodes: kataNodes, image, ...ctx, ...poll });
+      await recordVsockIsolation(kube, kata, recorded, nodes, results, { ...ctx, ...poll });
+      for (const line of vsockLines(kataNodes, recorded)) opts.log(line);
     }
     for (const line of plan.lines) opts.log(line);
     return 0;
@@ -284,7 +296,7 @@ export async function clusterInit(
     );
     return 1;
   }
-  const image = await opts.operatorImage(nodes);
+  const image = await getImage();
   // The trial pods are short pods in jr2's namespace; the node read makes it too (`readNodes`).
   await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
   const found = await convergeKata(kube, kata, {

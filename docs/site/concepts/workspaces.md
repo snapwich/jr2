@@ -370,9 +370,11 @@ case. It is a fact of the Instance, not of one Sandbox, and the Instance has the
 give it. `jr2 up` prints it at each converge. When the Sandboxes use the kernel of the node, that line is a warning.
 
 In a VM, `/work` is a disk of the VM, so a checkout in it is about as fast as in a regular container. The VM costs
-memory on the node on top of the Size (see [Size](#size)). A program in the VM can connect to a vsock listener on the
-node, which the Fence does not see. `jr2 up` prints the listeners that it finds on the network of the node, and says
-that it cannot see the listeners in the network of each pod and container.
+memory on the node on top of the Size (see [Size](#size)). On a runtime that does not isolate vsock, a program in the VM
+can connect to a vsock listener on the node, which the Fence does not see. `sandbox.vsock` defaults to `"isolated"` so
+`jr2 up` proves vsock isolation by trial and refuses unisolated nodes unless you set `"no-listeners"` or `"warn"`. For
+an unisolated node, `jr2 up` prints the listeners on the network of the node and says that listeners in other pods and
+containers are unknown.
 
 ### The Sandbox Image
 
