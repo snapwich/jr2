@@ -1,0 +1,10 @@
+#!/bin/sh
+# The stand-in `claude` of the `redteam-claude` Sandbox Image. `--version` answers at once, so the
+# Harness's check passes. Each other start waits, at most 5 minutes, for the script that a step
+# writes, and then runs the hostile program.
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then echo "2.1.346 (Claude Code)"; exit 0; fi
+done
+i=0
+while [ ! -f "$HOME/redteam.json" ] && [ "$i" -lt 600 ]; do sleep 0.5; i=$((i + 1)); done
+exec node "$HOME/redteam-claude.mjs" "$@"
