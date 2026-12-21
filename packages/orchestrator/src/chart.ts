@@ -240,6 +240,12 @@ const THINKING: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "
 const NAME = /^[A-Za-z0-9_-]+$/;
 /** One segment of a path: an identifier, or an integer that indexes an array. */
 const SEGMENT = /^(?:[A-Za-z_][A-Za-z0-9_-]*|0|[1-9][0-9]*)$/;
+/**
+ * The largest index that a generic action's `path` may name. At run time a write at an index above
+ * the list's length is refused (a list has no holes); this bound refuses at the door a path
+ * that no list of a run's data can reach in practice.
+ */
+export const MAX_PATH_INDEX = 10_000;
 /** Segments a path may never walk: they reach the prototype, never the data. */
 const FORBIDDEN_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
 const ROOTS = ["context", "event", "input"] as const;
@@ -256,6 +262,14 @@ function pathFault(path: string): string | undefined {
     if (FORBIDDEN_SEGMENTS.has(s)) return `"${path}" walks "${s}", which no path may name`;
   }
   return undefined;
+}
+
+/** The fault of a context path that a generic action writes: an index above {@link MAX_PATH_INDEX}. */
+function indexFault(path: string): string | undefined {
+  const index = path.split(".").find((s) => /^[0-9]+$/.test(s) && Number(s) > MAX_PATH_INDEX);
+  return index === undefined
+    ? undefined
+    : `"${path}" writes at index ${index}; a path that a generic action writes indexes a list at most at ${MAX_PATH_INDEX}`;
 }
 
 /** The faults of a reference (`context.round`), or undefined when it is one. */
@@ -472,7 +486,7 @@ function grammar(narrow?: Narrow): z.ZodType<ParsedChart> {
   const contextPath = z
     .string()
     .superRefine((p, ctx) => {
-      const fault = pathFault(p);
+      const fault = pathFault(p) ?? indexFault(p);
       if (fault) ctx.addIssue({ code: "custom", message: fault });
     })
     .describe('A context path without the "context." root, like "round" or "ticket.notes".');
@@ -946,6 +960,69 @@ function lookup(ref: string, scope: { context: unknown; event: unknown; input: u
 }
 
 /**
+ * The most JSON a Chart's run data may hold, in bytes: its context (its `input` included) and its
+ * output. Reaching it settles the body with the `size` ceiling. A kit bound, not a declaration's:
+ * the run host saves, serves and feeds this JSON, so it is the host's limit. One interpolation makes
+ * at most this many characters too.
+ */
+export const MAX_CONTEXT_SIZE = 4 * 1024 * 1024;
+
+/**
+ * The size of the JSON of `value`, in bytes, or a number above `cap` once the count passes it. A
+ * walk with an explicit stack that stops at the cap, and counts a shared reference each time it
+ * occurs, as `JSON.stringify` writes it. A list is counted by its length before its items are
+ * visited, so a list with holes (a length of millions and no items) costs nothing to measure.
+ * `known` holds the sizes of objects that are measured whole: a run's data is never changed in
+ * place (the generic actions copy), so a part that a write did not touch is not measured again.
+ */
+export function jsonSize(value: unknown, cap: number, known?: WeakMap<object, number>): number {
+  let total = 0;
+  // An object's entry marks where its count starts; its exit records the count in `known`.
+  const stack: Array<{ v: unknown } | { done: object; from: number }> = [{ v: value }];
+  while (stack.length) {
+    const top = stack.pop()!;
+    if ("done" in top) {
+      known?.set(top.done, total - top.from);
+      continue;
+    }
+    const v = top.v;
+    if (typeof v === "string") total += v.length > cap ? v.length : Buffer.byteLength(JSON.stringify(v));
+    else if (typeof v === "object" && v !== null) {
+      const size = known?.get(v);
+      if (size !== undefined) total += size;
+      else if (Array.isArray(v)) {
+        const from = total;
+        total += 2 + v.length;
+        if (total > cap) return total;
+        if (known) stack.push({ done: v, from });
+        for (let i = v.length - 1; i >= 0; i--) stack.push({ v: v[i] });
+      } else {
+        const from = total;
+        const entries = Object.entries(v);
+        total += 2 + entries.length;
+        if (total > cap) return total;
+        if (known) stack.push({ done: v, from });
+        for (const [k, x] of entries) {
+          if (x === undefined || typeof x === "function") continue;
+          total += Buffer.byteLength(k) + 3;
+          stack.push({ v: x });
+        }
+      }
+    } else total += v === undefined ? 0 : String(v).length;
+    if (total > cap) return total;
+  }
+  return total;
+}
+
+/** Is the JSON of `value` more than `cap` bytes? {@link jsonSize}, which stops at the cap. */
+export function jsonOver(value: unknown, cap: number): boolean {
+  return jsonSize(value, cap) > cap;
+}
+
+/** Run data past {@link MAX_CONTEXT_SIZE}: the body settles with the `size` ceiling. */
+export class ChartSizeFault extends Error {}
+
+/**
  * Resolve a value's references against the run's `{ context, event, input }` (ADR-0070). A path walk and
  * string interpolation only: a string that is exactly one placeholder yields the value itself (so
  * an object can be passed); any other string interpolates each value (a string as itself, an
@@ -960,9 +1037,20 @@ export function resolveReferences(
   if (typeof value === "string") {
     const whole = WHOLE_PLACEHOLDER.exec(value);
     if (whole) return lookup(whole[1]!.trim(), scope);
+    // Each piece is counted before it is made: two placeholders of one value double it, and an
+    // `entry` of such `set`s doubled a string past the heap inside one transition.
+    let made = value.length;
+    const tooLarge = () =>
+      new ChartSizeFault(
+        `an interpolation makes more than ${MAX_CONTEXT_SIZE} characters; an Open body holds at most that`,
+      );
     return value.replace(PLACEHOLDER, (_m, ref: string) => {
       const v = lookup(ref.trim(), scope);
-      return typeof v === "string" ? v : typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
+      if (typeof v === "object" && v !== null && jsonOver(v, MAX_CONTEXT_SIZE - made)) throw tooLarge();
+      const piece = typeof v === "string" ? v : typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
+      made += piece.length;
+      if (made > MAX_CONTEXT_SIZE) throw tooLarge();
+      return piece;
     });
   }
   if (Array.isArray(value)) return value.map((v) => resolveReferences(v, scope));
@@ -996,13 +1084,43 @@ export function resolveSource(
 
 // --- The door -------------------------------------------------------------------------------------
 
-/** The door's refusal: one line per fault, each starting with the path in the Chart. */
+/**
+ * The most lines one refusal report holds, and the most characters of one line. The report goes to
+ * the Caller, to a planner's context, to the store and to the log: with no bound, a Chart of 60 KB
+ * whose faults each named every sibling state gave a report of 200 MB. A planner corrects a few
+ * faults at a time, so it loses nothing that it can use.
+ */
+export const MAX_REPORT_LINES = 50;
+export const MAX_REPORT_LINE = 1000;
+
+/** A line cut at {@link MAX_REPORT_LINE} characters, by code points, so a cut never splits a pair. */
+function reportLine(line: string): string {
+  if (line.length <= MAX_REPORT_LINE) return line;
+  const points = Array.from(line.slice(0, MAX_REPORT_LINE * 2));
+  if (points.length <= MAX_REPORT_LINE) return line;
+  return `${points.slice(0, MAX_REPORT_LINE).join("")} (the line is cut at ${MAX_REPORT_LINE} characters)`;
+}
+
+/** A report held to {@link MAX_REPORT_LINES} lines, each cut; a last line counts the lines left out. */
+function boundedReport(report: readonly string[]): string[] {
+  if (report.length <= MAX_REPORT_LINES) return report.map(reportLine);
+  const shown = report.slice(0, MAX_REPORT_LINES - 1).map(reportLine);
+  const more = report.length - shown.length;
+  return [
+    ...shown,
+    `(chart): ${more} more lines are not shown; a report shows at most ${MAX_REPORT_LINES}: correct these faults, then send the Chart again`,
+  ];
+}
+
+/** The door's refusal: one line per fault, each starting with the path in the Chart. The report is
+ * bounded ({@link MAX_REPORT_LINES}, {@link MAX_REPORT_LINE}). */
 export class ChartRefusal extends Error {
   readonly report: string[];
-  constructor(report: string[]) {
-    super(`Chart refused:\n${report.map((line) => `- ${line}`).join("\n")}`);
+  constructor(report: readonly string[]) {
+    const bounded = boundedReport(report);
+    super(`Chart refused:\n${bounded.map((line) => `- ${line}`).join("\n")}`);
     this.name = "ChartRefusal";
-    this.report = report;
+    this.report = bounded;
   }
 }
 
@@ -1052,6 +1170,17 @@ const MAX_STATES = 200;
 /** The longest delay a timer holds: Node clamps a longer `setTimeout` to 1 ms. */
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_NESTING = 8;
+/**
+ * The most transitions (each arm of an `on`, `always`, `after`, `onDone` and `onError`), actions
+ * (each of an `entry`, an `exit` and a transition's `actions`) and invokes one Chart may have. The
+ * door's checks cost more than linear time in each (the party check pairs the invokes, the dataflow
+ * check meets each write for each reference), so a Chart of a few KiB with thousands of them held
+ * the event loop or the heap. Each bound is what {@link MAX_STATES} states with ten of each
+ * would need, so no Chart that a planner writes for a task meets it.
+ */
+const MAX_TRANSITIONS = 2000;
+const MAX_ACTIONS = 2000;
+const MAX_INVOKES = 2000;
 
 type Line = { rule: number; line: string };
 
@@ -1151,7 +1280,17 @@ const at = (doc: string, rest: string): string => (doc ? `${doc}.${rest}` : rest
 const list = <T>(v: T | T[] | undefined): T[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 const listAt = <T>(v: T | T[] | undefined, path: string): Array<[T, string]> =>
   v === undefined ? [] : Array.isArray(v) ? v.map((x, i) => [x, `${path}.${i}`]) : [[v, path]];
-const names = (xs: readonly string[]): string => (xs.length ? xs.join(", ") : "none");
+/** Names for a report line, joined; past {@link MAX_REPORT_LINE} characters, the rest are counted. */
+const names = (xs: readonly string[]): string => {
+  if (!xs.length) return "none";
+  let text = "";
+  for (let i = 0; i < xs.length; i++) {
+    const next = i === 0 ? xs[i]! : `${text}, ${xs[i]}`;
+    if (next.length > MAX_REPORT_LINE) return `${text}, and ${xs.length - i} more`;
+    text = next;
+  }
+  return text;
+};
 
 /** The longest part of a source line that a parse error's line shows. */
 const SOURCE_LINE_MAX = 120;
@@ -1289,7 +1428,43 @@ export function admitChart(
   // fault), never their fields: it refuses the table with `agentsLine` alone.
   const table = typeof agents === "object" && agents !== null && !Array.isArray(agents);
   const chart = mintless ? ({ ...parsed.data, ...(table ? { agents } : {}) } as ParsedChart) : parsed.data;
+  const counted = partsFaults(chart);
+  if (counted.length) throw new ChartRefusal(agentsLine ? [agentsLine, ...counted] : counted);
   return new Door(chart, text as string, decl, lent, options, agentsLine).admit(size);
+}
+
+/** The lines of a Chart with more transitions, actions or invokes than one Chart may have. */
+function partsFaults(chart: ParsedChart): string[] {
+  let transitions = 0;
+  let actions = 0;
+  let invokes = 0;
+  const arms = (ts: ChartTransitions | undefined): void => {
+    for (const t of list(ts)) {
+      transitions++;
+      if (typeof t !== "string") actions += t.actions?.length ?? 0;
+    }
+  };
+  const walk = (s: ChartState): void => {
+    actions += (s.entry?.length ?? 0) + (s.exit?.length ?? 0);
+    for (const inv of list(s.invoke)) {
+      invokes++;
+      arms(inv.onDone);
+      arms(inv.onError);
+    }
+    for (const ts of Object.values(s.on ?? {})) arms(ts);
+    arms(s.always);
+    for (const ts of Object.values(s.after ?? {})) arms(ts);
+    for (const child of Object.values(s.states ?? {})) walk(child);
+  };
+  for (const s of Object.values(chart.states)) walk(s);
+  const out: string[] = [];
+  const over = (n: number, max: number, what: string) => {
+    if (n > max) out.push(`states: the Chart has ${n} ${what}; at most ${max}`);
+  };
+  over(transitions, MAX_TRANSITIONS, "transitions");
+  over(actions, MAX_ACTIONS, "actions");
+  over(invokes, MAX_INVOKES, "invokes");
+  return out;
 }
 
 /** The line of a grammar that overflows the stack: a list or a table with too many wrong values. */
@@ -1345,6 +1520,10 @@ class Door {
     /** The action's path in the Chart, for a line that names the write. */
     at: string;
   }> = [];
+  /** {@link written} by the first segment of each path, made at the first dataflow question. */
+  private writtenByFirst: Map<string, Door["written"]> | undefined;
+  /** The answers of {@link contextSupplies}, by depth and path. */
+  private readonly supplies = new Map<string, ContextSupply>();
   /** Every reference, checked once the walk has seen every write (rule 7). */
   private readonly refs: Array<{ ref: string; path: string; scope: EventScope; optionalOk: boolean }> = [];
   /** Every `always` edge, for the cycle check. */
@@ -1390,7 +1569,8 @@ class Door {
   }
 
   private fail(rule: number, line: string): void {
-    this.lines.push({ rule, line });
+    // Cut here too, so the lines that the report leaves out hold no more than it would.
+    this.lines.push({ rule, line: reportLine(line) });
   }
 
   private index(key: string, doc: string, state: ChartState, parent: Node | undefined, kind?: Node["kind"]): Node {
@@ -1900,47 +2080,93 @@ class Door {
    * region's loop is no cycle.
    */
   private checkAlwaysCycles(): void {
-    const edges = this.alwaysEdges;
-    const entered = edges.map((e) => this.enteredBy(e));
-    const kept = edges.map((e) => this.keptBy(e));
-    const live = new Set(edges.map((_e, i) => i));
+    // The search is over states, not over edges: the edges of one source with the same targets
+    // enter the same states, so they are one step. A Chart of 40 KB with ten thousand copies of
+    // one edge made the edge-by-edge search quadratic in memory and ended the process.
+    type Step = { from: Node; entered: Set<Node>; kept: Set<Node>; unguarded?: string };
+    const steps = new Map<string, Step>();
+    for (const e of this.alwaysEdges) {
+      const key = `${e.from.doc}|${e.reenter}|${e.targets.map((t) => t.doc).join("|")}`;
+      let step = steps.get(key);
+      if (!step) {
+        step = { from: e.from, entered: this.enteredBy(e), kept: this.keptBy(e) };
+        steps.set(key, step);
+      }
+      if (!e.guarded) step.unguarded ??= e.doc;
+    }
+    const all = [...steps.values()];
+    // A source that no live step enters fires at most once: drop it, until none drops.
+    const enteredFrom = new Map<Node, Set<Node>>();
+    for (const st of all) {
+      for (const n of st.entered) {
+        if (!enteredFrom.has(n)) enteredFrom.set(n, new Set());
+        enteredFrom.get(n)!.add(st.from);
+      }
+    }
+    const live = new Set(all.map((st) => st.from));
     for (let changed = true; changed; ) {
       changed = false;
-      for (const i of [...live]) {
-        if (![...live].some((j) => entered[j]!.has(edges[i]!.from))) {
-          live.delete(i);
+      for (const n of [...live]) {
+        if (![...(enteredFrom.get(n) ?? [])].some((m) => live.has(m))) {
+          live.delete(n);
           changed = true;
         }
       }
     }
-    const next = edges.map((_e, i) =>
-      [...live].filter((j) => entered[i]!.has(edges[j]!.from) || kept[i]!.has(edges[j]!.from)),
-    );
-    const reported = new Set<number>();
-    edges.forEach((e, i) => {
-      if (e.guarded || reported.has(i) || !live.has(i)) return;
-      // Search from this unguarded edge for a way back to it.
-      const seen = new Set<number>();
-      const stack: Array<{ at: number; trail: number[] }> = [{ at: i, trail: [i] }];
-      while (stack.length) {
-        const { at: cur, trail } = stack.pop()!;
-        for (const j of next[cur]!) {
-          if (j === i) {
-            for (const k of trail) if (!edges[k]!.guarded) reported.add(k);
-            const states = trail.map((k) => edges[k]!.from.doc.replace(/^states\./, "").replace(/\.states\./g, "."));
-            this.fail(
-              6,
-              `${e.doc}: an \`always\` cycle (${[...states, states[0]].join(" -> ")}) has an unguarded edge; it would never end: guard every edge of it`,
-            );
-            return;
-          }
-          if (!seen.has(j)) {
-            seen.add(j);
-            stack.push({ at: j, trail: [...trail, j] });
-          }
+    // The live sources that each step can be followed by, and the same for each source.
+    const nextOf = (st: Step): Set<Node> => new Set([...live].filter((n) => st.entered.has(n) || st.kept.has(n)));
+    const stepNext = new Map(all.map((st) => [st, nextOf(st)] as const));
+    const after = new Map<Node, Set<Node>>();
+    const stepsFrom = new Map<Node, Step[]>();
+    for (const st of all) {
+      if (!live.has(st.from)) continue;
+      if (!after.has(st.from)) after.set(st.from, new Set());
+      for (const n of stepNext.get(st)!) after.get(st.from)!.add(n);
+      if (st.unguarded !== undefined) stepsFrom.set(st.from, [...(stepsFrom.get(st.from) ?? []), st]);
+    }
+    const reported = new Set<Step>();
+    for (const st of all) {
+      if (st.unguarded === undefined || reported.has(st) || !live.has(st.from)) continue;
+      // The shortest way from this step back to its source, one parent link for each state.
+      const home = st.from;
+      const parent = new Map<Node, Node | undefined>();
+      const queue: Node[] = [];
+      for (const n of stepNext.get(st)!) {
+        if (!parent.has(n)) {
+          parent.set(n, undefined);
+          queue.push(n);
         }
       }
-    });
+      let last: Node | undefined;
+      for (let qi = 0; qi < queue.length && last === undefined; qi++) {
+        const cur = queue[qi]!;
+        if (cur === home) {
+          last = cur;
+          break;
+        }
+        for (const n of after.get(cur) ?? []) {
+          if (parent.has(n)) continue;
+          parent.set(n, cur);
+          queue.push(n);
+        }
+      }
+      if (last === undefined) continue;
+      // The cycle's states: the source, then each state after it, back to the source.
+      const way: Node[] = [];
+      for (let n: Node | undefined = parent.get(home); n !== undefined; n = parent.get(n)) way.unshift(n);
+      const cycle = [home, ...way];
+      // Each unguarded step from a state of the cycle to the next one is in this line.
+      cycle.forEach((n, i) => {
+        const to = cycle[(i + 1) % cycle.length]!;
+        for (const other of stepsFrom.get(n) ?? []) if (stepNext.get(other)!.has(to)) reported.add(other);
+      });
+      reported.add(st);
+      const states = cycle.map((n) => n.doc.replace(/^states\./, "").replace(/\.states\./g, "."));
+      this.fail(
+        6,
+        `${st.unguarded}: an \`always\` cycle (${[...states, states[0]].join(" -> ")}) has an unguarded edge; it would never end: guard every edge of it`,
+      );
+    }
   }
 
   // --- the walk: rules 3, 6, 7 and 8 per state -------------------------------------------------------
@@ -2214,15 +2440,44 @@ class Door {
     }
   }
 
-  /** Is a context path always there: in the initial context, at or above a path a write supplies,
-   * or below a `set` whose one reference supplies the rest? */
-  /** True when something always supplies the path; false when nothing writes it; or the one
-   * write that would, whose source a pick may leave out (the first such write, in Chart order). */
-  private contextSupplies(
-    rest: Array<string | number>,
-    depth: number,
-  ): boolean | { kind: string; at: string; source: string; why: string } {
+  /**
+   * Is a context path always there: in the initial context, at or above a path a write supplies,
+   * or below a `set` whose one reference supplies the rest? True when something always supplies the
+   * path; false when nothing writes it; or the one write that would, whose source a pick may leave
+   * out (the first such write, in Chart order).
+   *
+   * The answer for one path at one depth is the same each time it is asked, so it is kept: with no
+   * memo, K writes of one path from a reference of itself ask the same questions K^9 times, and a
+   * Chart of 1 KiB held the event loop for minutes, at the door and again at each restore. The
+   * depth is part of the key, so the memo gives exactly the answers of the walk with no
+   * memo, and the walk cannot meet a path whose answer it is still finding.
+   */
+  private contextSupplies(rest: Array<string | number>, depth: number): ContextSupply {
     if (depth > MAX_NESTING) return false;
+    const key = `${depth}:${rest.join(".")}`;
+    const known = this.supplies.get(key);
+    if (known !== undefined) return known;
+    const answer = this.contextSuppliesOnce(rest, depth);
+    this.supplies.set(key, answer);
+    return answer;
+  }
+
+  /** The writes whose path starts at `first`, in Chart order; every write when there is none. */
+  private writtenUnder(first: string | number | undefined): Door["written"] {
+    if (first === undefined) return this.written;
+    if (!this.writtenByFirst) {
+      this.writtenByFirst = new Map();
+      for (const w of this.written) {
+        const k = String(w.path[0]);
+        const ws = this.writtenByFirst.get(k);
+        if (ws) ws.push(w);
+        else this.writtenByFirst.set(k, [w]);
+      }
+    }
+    return this.writtenByFirst.get(String(first)) ?? [];
+  }
+
+  private contextSuppliesOnce(rest: Array<string | number>, depth: number): ContextSupply {
     let v: unknown = this.chart.context ?? {};
     let inContext = true;
     for (const seg of rest) {
@@ -2236,7 +2491,8 @@ class Door {
     const isPrefix = (a: Array<string | number>, b: Array<string | number>) =>
       a.length <= b.length && a.every((s, i) => String(b[i]) === String(s));
     let optional: { kind: string; at: string; source: string; why: string } | undefined;
-    for (const w of this.written) {
+    // A write supplies a path at, above or below it: each shares the path's first segment.
+    for (const w of this.writtenUnder(rest[0])) {
       const atOrAbove = isPrefix(rest, w.path);
       if (!atOrAbove && !(w.kind === "set" && isPrefix(w.path, rest))) continue;
       const source = w.kind === "increment" ? undefined : wholeRefOf(w.from);
@@ -2658,6 +2914,8 @@ function subsetFaults(
 /** A reference's fault, or undefined when it is always supplied. `optional`: the one fault is a
  * field that may be absent, which a `set` or `append` from it alone may read. */
 type RefCheck = { fault: string; optional?: true } | undefined;
+/** What {@link Door.contextSupplies} finds for one path. */
+type ContextSupply = boolean | { kind: string; at: string; source: string; why: string };
 
 /** The reference a value is, when it is one reference alone. */
 function wholeRefOf(v: unknown): string | undefined {

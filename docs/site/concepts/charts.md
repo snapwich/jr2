@@ -50,7 +50,8 @@ A Chart is a TOML document. Its tables hold [xstate](https://xstate.js.org)'s ow
 the full path of its table, such as `[states.review.invoke]`, so a long Chart needs no closing braces. A Chart has these
 limits:
 
-- States, transitions, `after` delays, and nested and parallel states. A Chart has 200 states at most, 8 levels deep.
+- States, transitions, `after` delays, and nested and parallel states. A Chart has 200 states at most, 8 levels deep,
+  and at most 2000 transitions, 2000 actions and 2000 invokes.
 - Each `invoke.src` is a lent slot key or an Agent of the Chart. Each guard, action and delay is a lent name. Each Chart
   also has the guard `jr2.failure`, which is true on an `onError` when the error is a Failure, the guard `jr2.ready`,
   which is true on an `onDone` when the cut is `ready`, and the guard `jr2.sentBy` with `params = { id }`, which is
@@ -70,7 +71,9 @@ limits:
 A Chart moves data with a [Reference](../reference/glossary.md#reference): a path that jr2 reads when the state starts.
 `{{input.topic}}` reads the input of the Chart, `{{context.notes}}` reads its context, and `{{event.summary}}` reads the
 pick that a transition handles. `{ "$ref" = "event.summary" }` is the same. A Reference is a path, not an expression:
-`{{context.round + 1}}` is refused. Four actions write the context: `set`, `append`, `increment` and `clear`.
+`{{context.round + 1}}` is refused. Four actions write the context: `set`, `append`, `increment` and `clear`. A list has
+no holes: a `set` at index 3 of a list of 3 items appends, and a `set` at index 4 stops the Chart, `refused`. A `path`
+has no index above 10 000.
 
 A placeholder in data stays text. When a ticket holds `{{context.notes}}`, the prompt gets those characters, not the
 notes.
@@ -122,6 +125,9 @@ gives the line and the column. Then it reads the whole Chart, and gives one line
 - each model that the Open body does not allow
 - each loop with no guard, and each Agent state that nothing can end
 - each Reference that nothing supplies, such as `{{context.summary}}` when no `set` writes `summary`
+
+A report has at most 50 lines, and a line has at most 1000 characters. When there are more problems, the last line gives
+the number of lines that the report does not show.
 
 A refusal is the output of the Open body: `{ outcome: "refused", report }`. The Chart wrapper routes it. Usually it goes
 back to the planner as the answer to its pick, and the planner sends a corrected Chart. The other outputs are
