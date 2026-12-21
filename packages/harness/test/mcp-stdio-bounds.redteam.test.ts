@@ -1,7 +1,7 @@
 // REDTEAM G-1, G-2 (validation, 2026-12-20). A stdio MCP server is Workspace code: the guest agent
 // starts it in the Sandbox, and each line that it writes is data of the Sandbox (`mcp-stdio.ts`).
 // These tests run the real `McpHost`, the real `SpawnerStdioTransport`, pi-mcp at the pin and the
-// real `jr2-guest`, against a server that plays hostile Workspace code (`support/hostile-mcp.mjs`).
+// real `jr2-guest`, against a server that plays hostile Workspace code (`fixtures/hostile-mcp.mjs`).
 //
 // G-1 proves: the tool list of a server has no bound of jr2's. Each line is at most 16 MiB, pi-mcp
 //   follows `nextCursor` for 1000 pages, and jr2's deadline (`timeoutMs`) rejects the Turn and does
@@ -26,7 +26,7 @@ import type { McpToolsSeat, RecordedMcpTool } from "../src/record.ts";
 import type { AgentMcpServerSpec } from "../src/spec.ts";
 import { testChildren } from "./support/children.ts";
 
-const HOSTILE = join(dirname(fileURLToPath(import.meta.url)), "support", "hostile-mcp.mjs");
+const HOSTILE = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "hostile-mcp.mjs");
 const MIB = 1024 * 1024;
 const never = new AbortController().signal;
 

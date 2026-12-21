@@ -10,6 +10,9 @@
 //                                           writes N requests whose method name is B bytes.
 import { writeFileSync } from "node:fs";
 
+// It serves only with its flags: `node --test` runs each script under `test/`, and with none it ends.
+if (process.argv.length <= 2) process.exit(0);
+
 const arg = (name, dflt) => {
   const at = process.argv.indexOf(name);
   return at === -1 ? dflt : process.argv[at + 1];
