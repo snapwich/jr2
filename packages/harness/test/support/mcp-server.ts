@@ -38,6 +38,9 @@ export class FakeMcpServer {
   readonly cancelled: Array<{ requestId: unknown; reason?: unknown }> = [];
   /** When true, `initialize` never answers: a server that does not answer. */
   silent = false;
+  /** The tools of one `tools/list` page, and the wait before each page. Unset: one page, at once. */
+  pageSize: number | undefined;
+  pageDelayMs = 0;
   private readonly token: string | undefined;
   private readonly running = new Map<unknown, AbortController>();
   private readonly asked = new Map<unknown, (answer: { result?: unknown; error?: unknown }) => void>();
@@ -113,14 +116,18 @@ export class FakeMcpServer {
           capabilities: { tools: { listChanged: true } },
           serverInfo: { name: "fake", version: "1" },
         });
-      case "tools/list":
-        return ok({
-          tools: this.tools.map((t) => ({
-            name: t.name,
-            ...(t.description !== undefined ? { description: t.description } : {}),
-            inputSchema: t.inputSchema ?? { type: "object", properties: {} },
-          })),
-        });
+      case "tools/list": {
+        const all = this.tools.map((t) => ({
+          name: t.name,
+          ...(t.description !== undefined ? { description: t.description } : {}),
+          inputSchema: t.inputSchema ?? { type: "object", properties: {} },
+        }));
+        if (this.pageDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.pageDelayMs));
+        if (this.pageSize === undefined) return ok({ tools: all });
+        const at = Number(params.cursor ?? 0);
+        const next = at + this.pageSize;
+        return ok({ tools: all.slice(at, next), ...(next < all.length ? { nextCursor: String(next) } : {}) });
+      }
       case "tools/call": {
         const tool = this.tools.find((t) => t.name === params.name);
         if (tool === undefined) return fail(-32602, `Unknown tool: ${String(params.name)}`);

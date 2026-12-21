@@ -65,6 +65,27 @@ export type McpImage = { data: string; mimeType: string };
  * a provider takes). A larger image is a line of jr2's text. */
 export const MCP_IMAGE_CHARS = 7_000_000;
 
+/** The most pages of one server's tool list that jr2 reads. pi-mcp reads 1000; a real server's
+ * list is one page, or a few. */
+export const MCP_LIST_PAGES = 100;
+
+/** The most bytes of one tool's declaration, as JSON: its name, its description and its input
+ * schema. A real one is a few KiB. A larger tool is not offered, and the log says so. */
+export const MCP_TOOL_BYTES = 64 * 1024;
+
+/** The most bytes of one server's tool list, as JSON, its pages together. The model reads the whole
+ * list in each request of the conversation (ADR-0029), so a list of megabytes is of no use to it;
+ * the largest real lists are tens of KiB. Past it the first Turn fails. */
+export const MCP_LIST_BYTES = 1024 * 1024;
+
+/** A server's list that passed a bound of jr2's: the Turn fails with its words. */
+class ListBoundError extends Error {}
+
+/** The words of a first Turn whose server's list passed a bound (ADR-0079): the Turn fails with them. */
+export function listTooLargeText(server: string, what: string): string {
+  return `the tool list of the MCP server ${server} ${what}, so jr2 offers none of its tools`;
+}
+
 /** The words of a first Turn that a server did not answer (ADR-0079): the Turn fails with them. */
 export function noAnswerText(server: string, reason: string): string {
   return `${server} did not answer: ${reason}`;
@@ -350,7 +371,9 @@ class Conversation implements McpConversation {
     for (const [i, listed] of lists.entries()) {
       // The reason can hold the server's words, which the run keeps as the fault's reason: cut it.
       if (listed.status === "rejected") {
-        throw new Error(cut(noAnswerText(servers[i]!.name, reasonOf(listed.reason)), 1024));
+        const name = servers[i]!.name;
+        if (listed.reason instanceof ListBoundError) throw new Error(listTooLargeText(name, listed.reason.message));
+        throw new Error(cut(noAnswerText(name, reasonOf(listed.reason)), 1024));
       }
       offered.push(...listed.value);
     }
@@ -366,7 +389,7 @@ class Conversation implements McpConversation {
     const conn = await this.connection(server.name, spec, signal);
     let listed: Tool[];
     try {
-      listed = await deadline(conn.client.listTools({ signal }), spec.timeoutMs, signal);
+      listed = await listTools(conn.client, spec.timeoutMs, signal);
     } catch (err) {
       this.drop(server.name, spec, conn, err);
       throw err;
@@ -376,6 +399,21 @@ class Conversation implements McpConversation {
     const byName = new Map<string, Tool>();
     for (const tool of listed) if (!byName.has(tool.name)) byName.set(tool.name, tool);
     const out: RecordedMcpTool[] = [];
+    const offer = (tool: Tool): void => {
+      const declared = declaration(server.name, tool);
+      const bytes = Buffer.byteLength(JSON.stringify(declared), "utf8");
+      if (bytes > MCP_TOOL_BYTES) {
+        this.servers.log([
+          ["action", "tool-not-offered"],
+          ["server", server.name],
+          ["tool", tool.name.slice(0, 128)],
+          ["bytes", String(bytes)],
+          ["msg", `its declaration is more than ${MCP_TOOL_BYTES / 1024} KiB: the tool is not offered (ADR-0079)`],
+        ]);
+        return;
+      }
+      out.push(declared);
+    };
     if (server.tools === "*") {
       for (const tool of byName.values()) {
         const name = mcpToolName(server.name, tool.name);
@@ -389,7 +427,7 @@ class Conversation implements McpConversation {
           ]);
           continue;
         }
-        out.push(declaration(server.name, tool));
+        offer(tool);
       }
     } else {
       for (const name of new Set(server.tools)) {
@@ -403,7 +441,7 @@ class Conversation implements McpConversation {
           ]);
           continue;
         }
-        out.push(declaration(server.name, tool));
+        offer(tool);
       }
     }
     return out;
@@ -479,7 +517,7 @@ class Conversation implements McpConversation {
   /** True when the server's list no longer has the tool. */
   private async lacks(conn: Connection, tool: string, timeoutMs: number, signal: AbortSignal): Promise<boolean> {
     try {
-      const listed = await deadline(conn.client.listTools({ signal }), timeoutMs, signal);
+      const listed = await listTools(conn.client, timeoutMs, signal);
       return !listed.some((t) => t.name === tool);
     } catch {
       return false;
@@ -628,6 +666,80 @@ function reasonOf(err: unknown): string {
 }
 
 class DeadlineError extends Error {}
+
+/**
+ * A server's whole tool list, page by page, in jr2's bounds: at most `MCP_LIST_PAGES` pages and
+ * `MCP_LIST_BYTES`, in `ms` for the whole list. When the time ends, or the Turn's `signal` aborts,
+ * the request in flight is cancelled and no other page is asked for: no page comes after the Turn
+ * failed. A page is checked as pi-mcp checks it: a list of tools, each with a name and an input
+ * schema, and a cursor that is a string.
+ */
+async function listTools(client: McpClient, ms: number, signal: AbortSignal): Promise<Tool[]> {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(new DeadlineError(`no answer in ${formatSeconds(ms)}`)), ms);
+  const onAbort = () => stop.abort(new DeadlineError("the Turn ended before it answered"));
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const tools: Tool[] = [];
+    const cursors = new Set<string>();
+    let bytes = 0;
+    let cursor: string | undefined;
+    for (let page = 0; ; page++) {
+      if (page === MCP_LIST_PAGES) throw new ListBoundError(`has more than ${MCP_LIST_PAGES} pages`);
+      let value: unknown;
+      try {
+        // jr2's own timer bounds the whole list, not each page.
+        value = await client.request("tools/list", cursor === undefined ? undefined : { cursor }, {
+          signal: stop.signal,
+          timeoutMs: 0,
+        });
+      } catch (err) {
+        if (stop.signal.aborted) throw stop.signal.reason;
+        throw err;
+      }
+      const { items, next } = listPage(value);
+      for (const item of items) {
+        bytes += Buffer.byteLength(JSON.stringify(item), "utf8");
+        if (bytes > MCP_LIST_BYTES) throw new ListBoundError(`is more than ${MCP_LIST_BYTES / (1024 * 1024)} MiB`);
+        tools.push(item);
+      }
+      if (next === undefined) return tools;
+      if (cursors.has(next)) throw new Error("the server gave the same cursor two times");
+      cursors.add(next);
+      cursor = next;
+    }
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/** One page of `tools/list`, as pi-mcp checks it (`validateListPage`): a page that is not one
+ * fails the list. */
+function listPage(value: unknown): { items: Tool[]; next: string | undefined } {
+  const page = value as { tools?: unknown; nextCursor?: unknown } | null;
+  if (typeof page !== "object" || page === null || !Array.isArray(page.tools)) {
+    throw new Error("the server's tools/list answer is not a list of tools");
+  }
+  for (const item of page.tools as unknown[]) {
+    const tool = item as { name?: unknown; inputSchema?: unknown } | null;
+    if (
+      typeof tool !== "object" ||
+      tool === null ||
+      typeof tool.name !== "string" ||
+      typeof tool.inputSchema !== "object" ||
+      tool.inputSchema === null ||
+      Array.isArray(tool.inputSchema)
+    ) {
+      throw new Error("the server's tools/list answer has an entry that is not a tool");
+    }
+  }
+  // Some servers end the list with `null` or `""` in place of no cursor.
+  const raw = page.nextCursor === null || page.nextCursor === "" ? undefined : page.nextCursor;
+  if (raw !== undefined && typeof raw !== "string") throw new Error("the server's tools/list cursor is not a string");
+  return { items: page.tools as Tool[], next: raw };
+}
 
 /** `work`, or a throw when it takes longer than `ms` or `signal` aborts; `onGiveUp` runs then. */
 function deadline<T>(work: Promise<T>, ms: number, signal: AbortSignal, onGiveUp?: () => void): Promise<T> {
