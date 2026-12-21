@@ -109,6 +109,15 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
     neither is the answer of a pick that the Harness may have delivered (ADR-0002), because an error reads as a failed
     pick, and a cut pick may have run.
 
+  **The bound on results.** The Turn bounds the result of each tool that it offers, beside each tool's own bound
+  (`tool-result-bound.ts`). The text of a result of a Working tool or an MCP tool holds at most 128 KiB, above each
+  tool's own bound, and the model reads `[jr2 cut this result at 128 KiB]` at a cut. A pick's answer has no such bound:
+  its words are the Machine's, and a workflow can answer with more. The results of one model answer hold at most 32 MiB
+  together, their text and the base64 of their images: the largest request of the Anthropic Messages API. A result past
+  it is cut, and an image that does not fit is one line of jr2's text. The calls of one model answer end before the next
+  request, and their results stay in the Harness's memory together: so the bound is on the model answer, not on one
+  result.
+
   The seam's tools, events and hooks are jr2's types. The seam's messages are pi-ai's provider messages, plus a
   Compaction summary in pi's shape. pi-ai is the provider library, not the engine (see below), so these shapes are not
   the engine's. An adapter (`EngineAdapter`) opens the conversation's engine part and makes its engine. `pi-engine.ts`
@@ -176,7 +185,10 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   reads as Node's error for the same system call, so the model reads the text that pi's own `fs` calls would give. A
   second engine keeps this rule: it is the Harness's, not pi's.
   - `grep` is jr2's. pi's own `grep` starts `rg` in the Harness process, outside the Sandbox, and it can download `rg`.
-    jr2's `grep` runs `rg` in the Sandbox: the image's own, else the one that jr2 brings (ADR-0037).
+    jr2's `grep` runs `rg` in the Sandbox: the image's own, else the one that jr2 brings (ADR-0037). Its answer has pi's
+    grep's bounds: at most 200 lines and 50 KB, each line cut at 500 characters, with pi's words for each cut. A
+    minified bundle or a log has lines of megabytes, and the calls of one model answer to `grep` run at the same time,
+    so an answer bounded in lines alone could exhaust the Harness.
   - `find` is pi's, with jr2's search: `rg --files` in the Sandbox, by pi's rules for a pattern and pi's ignore list.
   - jr2 changes what pi does in three places, each for a reason of the Sandbox or of the Harness process. `~` in a path
     is the `HOME` of the image's user in the Sandbox, not the Harness's (ADR-0076). `read` sends an image as its bytes

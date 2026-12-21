@@ -22,6 +22,7 @@ import {
   SpawnError,
   Spawner,
   SpawnerGoneError,
+  SpawnLostError,
   thereIn,
   type SpawnerTransport,
   type SpawnExit,
@@ -334,7 +335,9 @@ export type RunResult = {
 /**
  * Run `argv` in the domain to its end, collecting its output, as `execFile` does: stdin from
  * `input` (else /dev/null), each stream bounded by `maxBuffer`, a `timeoutMs`, an abort `signal`.
- * A stop (abort, timeout, an output too long) ends the process group with SIGTERM.
+ * A stop (abort, timeout, an output too long) ends the process group with SIGTERM, and with SIGKILL
+ * after `RUN_TERM_GRACE_MS`. The wait for the exit after SIGKILL has the spawner's bound
+ * (`EXIT_AFTER_KILL_MS`), so a stopped call ends in a bounded time.
  */
 export function runIn(
   children: ChildPolicy,
@@ -367,10 +370,14 @@ export function runIn(
     let errLen = 0;
     let stopped: (Error & { code?: unknown }) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let killer: ReturnType<typeof setTimeout> | undefined;
     let proc: Spawned | undefined;
     const stop = (why: Error & { code?: unknown }) => {
-      stopped ??= why;
+      if (stopped !== undefined) return;
+      stopped = why;
       proc?.signal("SIGTERM");
+      // A program that ignores SIGTERM (an `rg` of the image) does not hold the call (E-4).
+      killer = setTimeout(() => proc?.signal("SIGKILL"), RUN_TERM_GRACE_MS);
     };
     const onAbort = () => stop(abortError());
     const keep = (into: Buffer[], len: number, chunk: Buffer, stream: string): number => {
@@ -415,6 +422,7 @@ export function runIn(
     const text = (bufs: Buffer[]) => decode(bufs, encoding);
     const done = (result: RunResult) => {
       if (timer) clearTimeout(timer);
+      if (killer) clearTimeout(killer);
       opts.signal?.removeEventListener("abort", onAbort);
       resolve(result);
     };
@@ -432,14 +440,23 @@ export function runIn(
         done({ code: exit.code, signal: exit.signal, stdout, stderr, error: commandFailed(argv, stderr, exit, false) });
       },
       (e: unknown) => {
-        const error = (e instanceof SpawnError || e instanceof SpawnerGoneError ? e : new Error(String(e))) as Error & {
-          code?: unknown;
-        };
+        // A stopped call whose exit never came (`SpawnLostError`) answers why it was stopped.
+        const error = (
+          e instanceof SpawnLostError && stopped !== undefined
+            ? stopped
+            : e instanceof SpawnError || e instanceof SpawnerGoneError
+              ? e
+              : new Error(String(e))
+        ) as Error & { code?: unknown };
         done({ code: null, signal: null, stdout: text(out), stderr: text(err), error });
       },
     );
   });
 }
+
+/** How long a stopped process of `runIn` has after SIGTERM before SIGKILL. A git or an `rg` ends on
+ * SIGTERM at once; a program that does not end in this time does not choose to. */
+export const RUN_TERM_GRACE_MS = 2_000;
 
 function decode(bufs: Buffer[], encoding: BufferEncoding): string {
   const d = new StringDecoder(encoding);

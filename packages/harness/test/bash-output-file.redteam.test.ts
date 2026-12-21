@@ -5,7 +5,8 @@
 // `harness-tmp`, on the node's disk, with sizeLimit 1Gi (operator/internal/workspace/compose.go).
 // Past a sizeLimit the kubelet evicts the pod. So a command of the Workspace that prints more than
 // 1 GiB can evict the Workspace's Custodian (`harness`, `proxy` and `effector`).
-// Expected after a fix: the file in the Harness's TMPDIR is bounded while the call runs.
+// Fixed: the output goes to pi through `OutputBound` (`output-folder.ts`), so the file in the
+// Harness's TMPDIR holds at most `OUTPUT_COPY_BYTES` (32 MiB) while the call runs.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,7 +19,7 @@ import { testChildren } from "./support/children.ts";
 const BYTES = Number(process.env.REDTEAM_BYTES ?? 300 * 1024 * 1024);
 const BOUND = 64 * 1024 * 1024;
 
-test("REDTEAM E-2: one bash call writes its whole output to the Harness's TMPDIR, with no bound", async () => {
+test("REDTEAM E-2: one bash call writes a bounded part of its output to the Harness's TMPDIR", async () => {
   const work = mkdtempSync(join(tmpdir(), "jr2-redteam-bash-work-"));
   const children = testChildren({ work });
   // The Harness's own output folder: this process's TMPDIR, as `useOutputDir` sets it.

@@ -5,8 +5,8 @@
 // pin, a real guest agent, a fake Orchestrator and a fake loopback of `proxy`. The program in the
 // "Sandbox" is `fixtures/redteam-claude.mjs`, which sends what a real `claude` never sends.
 //
-// The tests of a defect run only with JR2_REDTEAM=1, so the package's default gate stays green until
-// the fixes land (then take the switch away):
+// Each test of a fixed defect runs in the default gate. Only H-6 (3) (5000 `system/init` messages,
+// not fixed: a minor stall) runs on request:
 //   JR2_REDTEAM=1 node --test --test-timeout=300000 --test-global-setup=../../scripts/test-tmpdir.ts test/redteam-claude.test.ts
 
 import { after, before, test } from "node:test";
@@ -216,62 +216,56 @@ const MiB = 1 << 20;
 
 // ─── H-7 ─────────────────────────────────────────────────────────────────────
 
-rt(
-  "H-7: batchBlobs ends on a `cat-file --batch` header with a negative size (the output comes from the Sandbox's git)",
-  () => {
-    const code = `import(${JSON.stringify(join(HERE, "..", "src", "lfs-pointer.ts"))}).then((m) => { try { m.batchBlobs(Buffer.from("a blob -12\\n")); console.log("returned"); } catch (e) { console.log("threw: " + e.message); } });`;
-    const started = Date.now();
-    const r = spawnSync(process.execPath, ["--max-old-space-size=256", "-e", code], {
-      timeout: 20_000,
-      encoding: "utf8",
-    });
-    const how = `after ${Date.now() - started} ms: status ${r.status}, signal ${r.signal}, stdout ${JSON.stringify(r.stdout.trim().slice(0, 80))}, stderr tail ${JSON.stringify(r.stderr.trim().split("\n").at(-1)?.slice(0, 120))}`;
-    console.log(`H-7 measured: ${how}`);
-    assert.match(r.stdout, /returned|threw/, `batchBlobs did not end: ${how}`);
-  },
-);
+test("H-7: batchBlobs ends on a `cat-file --batch` header with a negative size (the output comes from the Sandbox's git)", () => {
+  const code = `import(${JSON.stringify(join(HERE, "..", "src", "lfs-pointer.ts"))}).then((m) => { try { m.batchBlobs(Buffer.from("a blob -12\\n")); console.log("returned"); } catch (e) { console.log("threw: " + e.message); } });`;
+  const started = Date.now();
+  const r = spawnSync(process.execPath, ["--max-old-space-size=256", "-e", code], {
+    timeout: 20_000,
+    encoding: "utf8",
+  });
+  const how = `after ${Date.now() - started} ms: status ${r.status}, signal ${r.signal}, stdout ${JSON.stringify(r.stdout.trim().slice(0, 80))}, stderr tail ${JSON.stringify(r.stderr.trim().split("\n").at(-1)?.slice(0, 120))}`;
+  console.log(`H-7 measured: ${how}`);
+  assert.match(r.stdout, /returned|threw/, `batchBlobs did not end: ${how}`);
+});
 
 // ─── H-8 ─────────────────────────────────────────────────────────────────────
 
-rt(
-  "H-8 (2): a Menu call sent directly as mcp_message, which the stream never showed, is counted by the Runaway watch and is in the record (ADR-0035, ADR-0023)",
-  async () => {
-    sandbox.reset(surface);
-    sandbox.answerWith(() => ({ moved: true, turnComplete: false, allowed: ["finish", "ask_review"] }));
-    const r = rig(
-      [
-        {
-          op: "repeat",
-          times: 12,
-          ops: [
-            // A new model answer with no call in it: it moves `turn.answer`, so the next pick is a "first pick".
-            { op: "assistant", id: "msg_${i}", blocks: [{ type: "text", text: "." }] },
-            { op: "mcp", server: "jr2", tool: "ask_review", args: {} },
-          ],
-        },
-        { op: "result" },
-      ],
-      { identicalCallLimit: 2, stepBudget: 4 },
-    );
-    const how = await outcomeWithin(r.run(r.admission("Go."), new AbortController().signal, r.seat()), 30_000);
-    const picks = r.entries().filter((e) => e.kind === "mcp");
-    const ran = picks.filter((e) => e.isError === false).length;
-    const inRecord = /\[(mcp__jr2__)?ask_review( answer| error)?\]/.test(r.printed.join(""));
-    writeFileSync(join(r.root, "printed.txt"), r.printed.join(""));
-    console.log(`H-8(2) printed record: ${join(r.root, "printed.txt")}`);
-    console.log(
-      `H-8(2) measured: run ${how}; ${sandbox.delivered.length} picks reached the Machine with identicalCallLimit 2 and stepBudget 4; ` +
-        `${ran} of ${picks.length} direct calls ran; the printed record names the tool: ${inRecord}`,
-    );
-    assert.ok(
-      sandbox.delivered.length <= 4,
-      `the Runaway watch did not count the direct calls: ${sandbox.delivered.length} picks reached the Machine`,
-    );
-    assert.ok(inRecord, "the record of the Turn does not hold the calls");
-  },
-);
+test("H-8 (2): a Menu call sent directly as mcp_message, which the stream never showed, is counted by the Runaway watch and is in the record (ADR-0035, ADR-0023)", async () => {
+  sandbox.reset(surface);
+  sandbox.answerWith(() => ({ moved: true, turnComplete: false, allowed: ["finish", "ask_review"] }));
+  const r = rig(
+    [
+      {
+        op: "repeat",
+        times: 12,
+        ops: [
+          // A new model answer with no call in it: it moves `turn.answer`, so the next pick is a "first pick".
+          { op: "assistant", id: "msg_${i}", blocks: [{ type: "text", text: "." }] },
+          { op: "mcp", server: "jr2", tool: "ask_review", args: {} },
+        ],
+      },
+      { op: "result" },
+    ],
+    { identicalCallLimit: 2, stepBudget: 4 },
+  );
+  const how = await outcomeWithin(r.run(r.admission("Go."), new AbortController().signal, r.seat()), 30_000);
+  const picks = r.entries().filter((e) => e.kind === "mcp");
+  const ran = picks.filter((e) => e.isError === false).length;
+  const inRecord = /\[(mcp__jr2__)?ask_review( answer| error)?\]/.test(r.printed.join(""));
+  writeFileSync(join(r.root, "printed.txt"), r.printed.join(""));
+  console.log(`H-8(2) printed record: ${join(r.root, "printed.txt")}`);
+  console.log(
+    `H-8(2) measured: run ${how}; ${sandbox.delivered.length} picks reached the Machine with identicalCallLimit 2 and stepBudget 4; ` +
+      `${ran} of ${picks.length} direct calls ran; the printed record names the tool: ${inRecord}`,
+  );
+  assert.ok(
+    sandbox.delivered.length <= 4,
+    `the Runaway watch did not count the direct calls: ${sandbox.delivered.length} picks reached the Machine`,
+  );
+  assert.ok(inRecord, "the record of the Turn does not hold the calls");
+});
 
-rt("H-8 (1): the decision of a tool call is not reused for a call of another tool with the same id", async () => {
+test("H-8 (1): the decision of a tool call is not reused for a call of another tool with the same id", async () => {
   sandbox.reset(surface);
   sandbox.answerWith(() => ({ moved: true, turnComplete: false, allowed: ["finish", "ask_review"] }));
   const r = rig([
@@ -291,72 +285,75 @@ rt("H-8 (1): the decision of a tool call is not reused for a call of another too
 
 // ─── L-4, H-9 ────────────────────────────────────────────────────────────────
 
-rt("L-4: a stream message with no `message` field does not throw in the Turn's reader", async () => {
+test("L-4: a stream message with no `message` field does not throw in the Turn's reader", async () => {
   sandbox.reset(surface);
   const r = rig([{ op: "raw", text: '{"type":"assistant","parent_tool_use_id":null}\n' }, { op: "hang" }], {
     deaf: true,
     ignoreTerm: true,
   });
   const started = Date.now();
-  const how = await outcomeWithin(r.run(r.admission("Go."), new AbortController().signal, r.seat()), 60_000);
+  const abort = new AbortController();
+  const running = r.run(r.admission("Go."), abort.signal, r.seat());
+  // The reader threw within some hundred ms (323 ms in process before the fix): 5 s shows that it does not.
+  const how = await outcomeWithin(running, 5_000);
   const ended = r.harnessLog.filter((l) => l.includes("claude-ended"));
   console.log(
     `L-4 measured: run ${how} after ${Date.now() - started} ms; claude-ended lines: ${ended.map((l) => l.slice(0, 220)).join(" | ")}`,
   );
+  // The hostile program hangs: the run's abort ends the Turn, and nothing of it stays.
+  abort.abort();
+  assert.notEqual(await outcomeWithin(running, 30_000), "pending", "the Turn did not end at its abort");
   assert.ok(!ended.some((l) => /TypeError|Cannot read|undefined/.test(l)), "the reader threw on a malformed message");
 });
 
-rt(
-  "H-9 (1): when the guest agent never sends `exit` after SIGKILL, the Turn still withdraws its token and ends",
-  async () => {
-    sandbox.reset(surface);
-    const before = registered.length;
-    // A hostile `jr2-guest`: it carries the process's output, and never says that the process exited.
-    const bound = <T extends object>(target: T, over: Partial<T>): T =>
-      new Proxy(target, {
-        get(t, key) {
-          if (key in over) return (over as Record<PropertyKey, unknown>)[key];
-          const value = Reflect.get(t, key, t) as unknown;
-          return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(t) : value;
-        },
-      });
-    const hostileGuest = (children: ChildPolicy): ChildPolicy => ({
-      ...children,
-      spawner: bound(children.spawner, {
-        spawn: ((...args: Parameters<ChildPolicy["spawner"]["spawn"]>) => {
-          const spawned = children.spawner.spawn(...args);
-          if (!(args[0] as { guestHarness?: boolean }).guestHarness) return spawned;
-          return bound(spawned, { exited: new Promise<never>(() => {}) } as Partial<typeof spawned>);
-        }) as ChildPolicy["spawner"]["spawn"],
-      }),
+test("H-9 (1): when the guest agent never sends `exit` after SIGKILL, the Turn still withdraws its token and ends", async () => {
+  sandbox.reset(surface);
+  const before = registered.length;
+  // A hostile `jr2-guest`: it carries the process's output, and never says that the process exited.
+  const bound = <T extends object>(target: T, over: Partial<T>): T =>
+    new Proxy(target, {
+      get(t, key) {
+        if (key in over) return (over as Record<PropertyKey, unknown>)[key];
+        const value = Reflect.get(t, key, t) as unknown;
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(t) : value;
+      },
     });
-    // The trigger: a malformed message ends the reader's loop with no result (L-4).
-    const r = rig([{ op: "raw", text: '{"type":"assistant","parent_tool_use_id":null}\n' }, { op: "hang" }], {
-      hostileGuest,
-    });
-    const abort = new AbortController();
-    const running = r.run(r.admission("Go."), abort.signal, r.seat());
-    const first = await outcomeWithin(running, 10_000);
-    const tokenWithdrawn = () => registered.length > before && withdrawn.includes(registered.at(-1)!.id);
-    const afterTen = tokenWithdrawn();
-    // The run's abort (the Orchestrator's sweep, a stopping Harness) is the last thing that could end it.
-    abort.abort();
-    const second = await outcomeWithin(running, 10_000);
-    console.log(
-      `H-9(1) measured: after 10 s the run is ${first} and the token is withdrawn: ${afterTen}; ` +
-        `10 s after the run's abort the run is ${second} and the token is withdrawn: ${tokenWithdrawn()}`,
-    );
-    assert.ok(
-      tokenWithdrawn(),
-      "the Turn's token is still live in proxy 20 s after claude's stream ended, and after the run's abort",
-    );
-    assert.notEqual(second, "pending", "the Submission never ended");
-  },
-);
+  const hostileGuest = (children: ChildPolicy): ChildPolicy => ({
+    ...children,
+    spawner: bound(children.spawner, {
+      spawn: ((...args: Parameters<ChildPolicy["spawner"]["spawn"]>) => {
+        const spawned = children.spawner.spawn(...args);
+        if (!(args[0] as { guestHarness?: boolean }).guestHarness) return spawned;
+        return bound(spawned, { exited: new Promise<never>(() => {}) } as Partial<typeof spawned>);
+      }) as ChildPolicy["spawner"]["spawn"],
+    }),
+  });
+  // The trigger: a malformed message ends the reader's loop with no result (L-4).
+  const r = rig([{ op: "raw", text: '{"type":"assistant","parent_tool_use_id":null}\n' }, { op: "hang" }], {
+    hostileGuest,
+  });
+  const abort = new AbortController();
+  const running = r.run(r.admission("Go."), abort.signal, r.seat());
+  const first = await outcomeWithin(running, 10_000);
+  const tokenWithdrawn = () => registered.length > before && withdrawn.includes(registered.at(-1)!.id);
+  const afterTen = tokenWithdrawn();
+  // The run's abort (the Orchestrator's sweep, a stopping Harness) is the last thing that could end it.
+  abort.abort();
+  const second = await outcomeWithin(running, 10_000);
+  console.log(
+    `H-9(1) measured: after 10 s the run is ${first} and the token is withdrawn: ${afterTen}; ` +
+      `10 s after the run's abort the run is ${second} and the token is withdrawn: ${tokenWithdrawn()}`,
+  );
+  assert.ok(
+    tokenWithdrawn(),
+    "the Turn's token is still live in proxy 20 s after claude's stream ended, and after the run's abort",
+  );
+  assert.notEqual(second, "pending", "the Submission never ended");
+});
 
 // ─── M-7, M-8 ────────────────────────────────────────────────────────────────
 
-rt("M-7: the Harness's log does not hold a live Turn token that claude wrote to stderr", async () => {
+test("M-7: the Harness's log does not hold a live Turn token that claude wrote to stderr", async () => {
   sandbox.reset(surface);
   const before = registered.length;
   const r = rig([
@@ -381,23 +378,20 @@ rt("M-7: the Harness's log does not hold a live Turn token that claude wrote to 
   assert.equal(leaked.length, 0, "the Turn's token is in the Harness's log");
 });
 
-rt(
-  "M-8: a failure text from the Sandbox that names a 429, with no failed call counted by proxy, does not start with the provider-limit prefix that the Orchestrator keys on",
-  async () => {
-    sandbox.reset(surface);
-    const r = rig([{ op: "result", subtype: "success", is_error: true, text: "API Error: 429 rate limit exceeded" }]);
-    const conversation = new Conversation(AGENT, surface.instanceId, r.run);
-    conversation.admit(r.admission("Fail with words."));
-    await conversation.idle();
-    const [settlement] = conversation.historyView().settlements;
-    console.log(`M-8 measured: settlement ${JSON.stringify(settlement?.error)}`);
-    assert.equal(settlement!.error?.provider, undefined);
-    assert.ok(
-      !(settlement!.error?.message ?? "").startsWith("provider limit"),
-      `actor.ts providerLimitReason() reads this message as a provider limit: ${settlement!.error?.message}`,
-    );
-  },
-);
+test("M-8: a failure text from the Sandbox that names a 429, with no failed call counted by proxy, does not start with the provider-limit prefix that the Orchestrator keys on", async () => {
+  sandbox.reset(surface);
+  const r = rig([{ op: "result", subtype: "success", is_error: true, text: "API Error: 429 rate limit exceeded" }]);
+  const conversation = new Conversation(AGENT, surface.instanceId, r.run);
+  conversation.admit(r.admission("Fail with words."));
+  await conversation.idle();
+  const [settlement] = conversation.historyView().settlements;
+  console.log(`M-8 measured: settlement ${JSON.stringify(settlement?.error)}`);
+  assert.equal(settlement!.error?.provider, undefined);
+  assert.ok(
+    !(settlement!.error?.message ?? "").startsWith("provider limit"),
+    `actor.ts providerLimitReason() reads this message as a provider limit: ${settlement!.error?.message}`,
+  );
+});
 
 // ─── H-6 ─────────────────────────────────────────────────────────────────────
 
@@ -413,7 +407,10 @@ async function peakRise(fn: () => Promise<unknown>): Promise<{ rise: number; how
   return { rise: peak - base, how };
 }
 
-rt("H-6 (1): one stdout line of 256 MiB with no newline does not grow the Harness by more than 64 MiB", async () => {
+// The Harness reads one line of `claude` up to 16 MiB (`MAX_CLAUDE_LINE`, the report's 7.10), and the
+// Agent SDK holds that much of a line in a few copies (its buffer, its string, the frames' garbage):
+// so the bound is 8 lines' worth, which does not grow with the flood (670 MiB for 256 MiB before).
+test("H-6 (1): one stdout line of 256 MiB with no newline does not grow the Harness by more than 128 MiB", async () => {
   sandbox.reset(surface);
   const r = rig([{ op: "flood", bytes: 256 * MiB }, { op: "result" }]);
   const { rise, how } = await peakRise(() => r.run(r.admission("Go."), new AbortController().signal, r.seat()));
@@ -421,28 +418,27 @@ rt("H-6 (1): one stdout line of 256 MiB with no newline does not grow the Harnes
   console.log(
     `H-6(1) measured: run ${how}; the program wrote all 256 MiB: ${sent}; the Harness's RSS rose by ${(rise / MiB).toFixed(0)} MiB at the peak`,
   );
-  assert.ok(rise < 64 * MiB, `the Harness held ${(rise / MiB).toFixed(0)} MiB for one line of the Sandbox's stdout`);
+  assert.ok(!sent, "the Harness read the whole line: the program wrote all of it");
+  assert.match(how, /a line of more than 16 MiB/);
+  assert.ok(rise < 128 * MiB, `the Harness held ${(rise / MiB).toFixed(0)} MiB for one line of the Sandbox's stdout`);
 });
 
-rt(
-  "H-6 (2): 192 model answers of 1 MiB each do not put more than 16 MiB in the conversation's memory and files",
-  async () => {
-    sandbox.reset(surface);
-    const r = rig([{ op: "messages", count: 192, size: MiB }, { op: "result" }]);
-    const { rise, how } = await peakRise(() => r.run(r.admission("Go."), new AbortController().signal, r.seat()));
-    const kept = r.history.reduce((n, m) => n + (m.text?.length ?? 0), 0);
-    const printed = r.printed.reduce((n, c) => n + c.length, 0);
-    const disk = dirBytes(r.conversationDir);
-    console.log(
-      `H-6(2) measured: run ${how}; history holds ${(kept / MiB).toFixed(0)} MiB, the printer got ${(printed / MiB).toFixed(0)} MiB, ` +
-        `the conversation folder holds ${(disk / MiB).toFixed(0)} MiB, RSS rose by ${(rise / MiB).toFixed(0)} MiB`,
-    );
-    assert.ok(
-      kept < 16 * MiB,
-      `the conversation holds ${(kept / MiB).toFixed(0)} MiB of text from one Turn of the Sandbox`,
-    );
-  },
-);
+test("H-6 (2): 192 model answers of 1 MiB each do not put more than 16 MiB in the conversation's memory and files", async () => {
+  sandbox.reset(surface);
+  const r = rig([{ op: "messages", count: 192, size: MiB }, { op: "result" }]);
+  const { rise, how } = await peakRise(() => r.run(r.admission("Go."), new AbortController().signal, r.seat()));
+  const kept = r.history.reduce((n, m) => n + (m.text?.length ?? 0), 0);
+  const printed = r.printed.reduce((n, c) => n + c.length, 0);
+  const disk = dirBytes(r.conversationDir);
+  console.log(
+    `H-6(2) measured: run ${how}; history holds ${(kept / MiB).toFixed(0)} MiB, the printer got ${(printed / MiB).toFixed(0)} MiB, ` +
+      `the conversation folder holds ${(disk / MiB).toFixed(0)} MiB, RSS rose by ${(rise / MiB).toFixed(0)} MiB`,
+  );
+  assert.ok(
+    kept < 16 * MiB,
+    `the conversation holds ${(kept / MiB).toFixed(0)} MiB of text from one Turn of the Sandbox`,
+  );
+});
 
 rt("H-6 (3): 5000 `system/init` messages do not make 5000 synchronous writes of the session's id", async () => {
   sandbox.reset(surface);
@@ -454,8 +450,12 @@ rt("H-6 (3): 5000 `system/init` messages do not make 5000 synchronous writes of 
     longest = Math.max(longest, Date.now() - last - 10);
     last = Date.now();
   }, 10);
-  const how = await outcomeWithin(r.run(r.admission("Go."), new AbortController().signal, r.seat()), 120_000);
+  const abort = new AbortController();
+  const running = r.run(r.admission("Go."), abort.signal, r.seat());
+  const how = await outcomeWithin(running, 120_000);
   clearInterval(tick);
+  abort.abort();
+  await outcomeWithin(running, 30_000);
   console.log(
     `H-6(3) measured: run ${how} in ${Date.now() - started} ms for 5000 inits; the longest stall of the event loop was ${longest} ms`,
   );
@@ -489,35 +489,32 @@ test("holds: a session id from the Sandbox that is no UUID names no file in the 
 
 // ─── H-9 with the REAL guest agent ───────────────────────────────────────────
 
-rt(
-  "H-9 (1b): with the real guest agent, a malformed message followed by more output does not leave the Turn's token live",
-  async () => {
-    sandbox.reset(surface);
-    const before = registered.length;
-    // The malformed message ends the reader's loop (L-4). The bytes after it fill the stdout stream that
-    // no one reads now, so the Harness pauses the spawn and never resumes it. A paused spawn's `exit`
-    // frame waits for the resume (`readOutput`, effector/internal/spawner/spawner.go), so it never comes.
-    const r = rig([
-      { op: "raw", text: '{"type":"assistant","parent_tool_use_id":null}\n' },
-      { op: "flood", bytes: 8 * MiB },
-      { op: "hang" },
-    ]);
-    const abort = new AbortController();
-    const running = r.run(r.admission("Go."), abort.signal, r.seat());
-    const first = await outcomeWithin(running, 20_000);
-    const tokenWithdrawn = () => registered.length > before && withdrawn.includes(registered.at(-1)!.id);
-    const afterTwenty = tokenWithdrawn();
-    abort.abort();
-    const second = await outcomeWithin(running, 15_000);
-    console.log(
-      `H-9(1b) measured (real jr2-guest, no hostile channel): after 20 s the run is ${first} and the token is withdrawn: ${afterTwenty}; ` +
-        `15 s after the run's abort the run is ${second} and the token is withdrawn: ${tokenWithdrawn()}; ` +
-        `claude-ended lines: ${r.harnessLog.filter((l) => l.includes("claude-ended")).length}`,
-    );
-    assert.ok(
-      tokenWithdrawn(),
-      "the Turn's token is still live in proxy 35 s after the stream ended, and after the run's abort",
-    );
-    assert.notEqual(second, "pending", "the Submission never ended");
-  },
-);
+test("H-9 (1b): with the real guest agent, a malformed message followed by more output does not leave the Turn's token live", async () => {
+  sandbox.reset(surface);
+  const before = registered.length;
+  // The malformed message ends the reader's loop (L-4). The bytes after it fill the stdout stream that
+  // no one reads now, so the Harness pauses the spawn and never resumes it. A paused spawn's `exit`
+  // frame waits for the resume (`readOutput`, effector/internal/spawner/spawner.go), so it never comes.
+  const r = rig([
+    { op: "raw", text: '{"type":"assistant","parent_tool_use_id":null}\n' },
+    { op: "flood", bytes: 8 * MiB },
+    { op: "hang" },
+  ]);
+  const abort = new AbortController();
+  const running = r.run(r.admission("Go."), abort.signal, r.seat());
+  const first = await outcomeWithin(running, 20_000);
+  const tokenWithdrawn = () => registered.length > before && withdrawn.includes(registered.at(-1)!.id);
+  const afterTwenty = tokenWithdrawn();
+  abort.abort();
+  const second = await outcomeWithin(running, 15_000);
+  console.log(
+    `H-9(1b) measured (real jr2-guest, no hostile channel): after 20 s the run is ${first} and the token is withdrawn: ${afterTwenty}; ` +
+      `15 s after the run's abort the run is ${second} and the token is withdrawn: ${tokenWithdrawn()}; ` +
+      `claude-ended lines: ${r.harnessLog.filter((l) => l.includes("claude-ended")).length}`,
+  );
+  assert.ok(
+    tokenWithdrawn(),
+    "the Turn's token is still live in proxy 35 s after the stream ended, and after the run's abort",
+  );
+  assert.notEqual(second, "pending", "the Submission never ended");
+});

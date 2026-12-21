@@ -132,7 +132,8 @@ file of the Repo cannot change them:
 - the model host, the token, the model of the conversation, of each alias and of each subagent;
 - the effort;
 - the background tasks and the calls that are not model calls (telemetry, error reports, updates and the feedback
-  survey), which are off.
+  survey), which are off;
+- fast mode, which is off. jr2 has no Dial for it.
 
 A setting `maxEffortLevel` of the user or of the Repo can make the effort lower. jr2 cannot make it higher again.
 
@@ -291,6 +292,15 @@ A Turn that cannot start `claude` fails. The run gets `agent.fault`, and its rea
   `` `claude --version` in the Sandbox said "<output>", which is no version; jr2 needs 2.1.327 or newer, below 3.0.0 (ADR-0086) ``
 - `claude` ended two times in one Turn:
   `claude ended twice in the middle of one Turn, so the Turn fails as a fault of the machine (ADR-0016, ADR-0061)`
+- the Harness could not read the stream of `claude` two times in one Turn, while `claude` ran:
+  `the stream of claude from the Sandbox broke twice in one Turn (<error>), so the Turn fails (ADR-0086)`
+- `claude` wrote a line of more than 16 MiB on its stdout:
+  `claude in the Sandbox wrote a line of more than 16 MiB on its stdout, so the Turn fails (ADR-0086)`
+
+A Turn that keeps more than 8 MiB of model answers and tool calls, or more than 4096 tool calls and decisions, fails as
+a Runaway, as a Turn that runs past the step budget does. Its reason is
+`kept more than 8 MiB of model answers and tool calls in one Turn` or
+`kept more than 4096 tool calls and decisions in one Turn`.
 
 `proxy` answers a model request that it refuses with an error in the JSON form of the Anthropic API. `claude` and
 Workspace code that sends a request with the Turn's token get the same refusals:

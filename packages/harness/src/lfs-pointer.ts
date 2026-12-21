@@ -21,24 +21,38 @@ export function pointerOf(text: string): { oid: string; size: number } | undefin
   return oid !== undefined && OID.test(oid) && size !== undefined ? { oid, size } : undefined;
 }
 
-/** Each blob of `cat-file --batch`'s output, by its bytes. */
+/**
+ * Each blob of `cat-file --batch`'s output, by its bytes. The output comes from a git in the Sandbox,
+ * and Workspace code can write into its stdout pipe, so each header is checked: a size that is not a
+ * whole number of zero or more, or an object that goes past the end of the output, is a malformed
+ * answer, and this throws. A size of -12 once moved the reader back for ever and filled the heap.
+ */
 export function batchBlobs(out: Buffer): Buffer[] {
   const blobs: Buffer[] = [];
   let at = 0;
   while (at < out.length) {
     const nl = out.indexOf(0x0a, at);
     if (nl < 0) break;
-    const [, type, size] = out.subarray(at, nl).toString("latin1").split(" ");
+    const header = out.subarray(at, nl).toString("latin1");
+    const [, type, size] = header.split(" ");
     if (type === undefined || size === undefined) {
       at = nl + 1; // `<input> missing`
       continue;
     }
-    const n = Number(size);
+    const n = /^\d{1,15}$/.test(size) ? Number(size) : Number.NaN;
+    if (!Number.isSafeInteger(n) || n < 0 || nl + 1 + n > out.length) {
+      throw new Error(
+        `git cat-file --batch gave a malformed answer: the header "${shown(header)}" names no object of the output`,
+      );
+    }
     if (type === "blob") blobs.push(out.subarray(nl + 1, nl + 1 + n));
     at = nl + 1 + n + 1;
   }
   return blobs;
 }
+
+/** A header from the Sandbox, as a refusal shows it: bounded, with no control character. */
+const shown = (header: string): string => header.slice(0, 120).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
 /** The stdin of a git `--stdin` call for a range: `tip`, then a `^<sha>` line for each negative. No
  * line is an option: git takes an option on stdin only from 2.42, and a Sandbox Image's git can be

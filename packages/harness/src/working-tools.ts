@@ -49,6 +49,19 @@ export type WorkingTool = EngineTool;
 /** Output bound for grep — a search that would flood the context truncates, loudly. */
 const MAX_LINES = 200;
 
+/** The most characters of one matching line that grep answers: pi's own grep's bound
+ * (`GREP_MAX_LINE_LENGTH`). A minified bundle or a log has lines of megabytes, of no use to a model. */
+const GREP_LINE_CHARS = 500;
+
+/** The most bytes of one grep answer: pi's bound for the answer of `read`, `bash` and its own grep
+ * (`DEFAULT_MAX_BYTES`, 50 KB). The calls of one model answer to grep run at the same time, and each
+ * answer stays in the conversation, so an answer with no byte bound could exhaust the Harness. */
+const GREP_ANSWER_BYTES = 50 * 1024;
+
+/** The most of one search process's output that the Harness keeps. Far above what the answer
+ * holds: 200 lines of 500 characters. A search with more stops there, and the answer says so. */
+const GREP_BUFFER = 4 * 1024 * 1024;
+
 /**
  * The Working tools for one definition, rooted at `cwd` — the Turn's Frame, resolved (ADR-0057:
  * where a Turn works rides the Turn, never the definition, because a worktree path exists only
@@ -381,13 +394,13 @@ function grepTool(cwd: string, children: ChildPolicy): EngineTool<typeof grepSch
     name: "grep",
     description:
       "Search file contents for a regular expression. Answers matching lines as file:line:text, " +
-      `first ${MAX_LINES} matches.`,
+      `first ${MAX_LINES} matches or ${GREP_ANSWER_BYTES / 1024}KB. Long lines are truncated to ${GREP_LINE_CHARS} chars.`,
     parameters: grepSchema,
     execute: async (_id, { pattern, path }, signal) => {
       const target = path ?? ".";
       let r = await run(children, "rg", ["-n", "--no-heading", "--", pattern, target], cwd, signal);
       if (spawnFailed(r)) r = await run(children, "grep", ["-rn", "--", pattern, target], cwd, signal);
-      if (r.code === 0) return text(bounded(r.stdout));
+      if (r.code === 0 || overflowed(r)) return text(bounded(r.stdout, overflowed(r)));
       if (r.code === 1 && !r.stderr) return text("no matches");
       throw new Error(r.stderr.trim() || r.error?.message || `search exited ${r.code}`);
     },
@@ -403,21 +416,64 @@ function run(
   cwd: string,
   signal?: AbortSignal,
 ): Promise<RunResult> {
-  return runIn(children, [file, ...args], { cwd, ...(signal ? { signal } : {}), maxBuffer: 8 * 1024 * 1024 });
+  return runIn(children, [file, ...args], { cwd, ...(signal ? { signal } : {}), maxBuffer: GREP_BUFFER });
 }
 
 /** The command never ran (code is a string like ENOENT, not an exit code) and was not aborted —
- * the rg-absent case the grep fallback exists for. */
+ * the rg-absent case the grep fallback exists for. A search whose output passed the buffer ran. */
 function spawnFailed(r: RunResult): boolean {
-  return r.code === null && !(r.error && r.error.name === "AbortError");
+  return r.code === null && !(r.error && r.error.name === "AbortError") && !overflowed(r);
 }
 
-function bounded(out: string): string {
-  const lines = out.split("\n").filter(Boolean);
-  if (lines.length <= MAX_LINES) return lines.join("\n");
-  return [...lines.slice(0, MAX_LINES), `… ${lines.length - MAX_LINES} more lines truncated — narrow the search`].join(
-    "\n",
-  );
+/** The search's output passed `GREP_BUFFER`: the process was stopped there. */
+function overflowed(r: RunResult): boolean {
+  return r.error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+}
+
+/**
+ * The answer: at most `MAX_LINES` lines and `GREP_ANSWER_BYTES`, each line cut at
+ * `GREP_LINE_CHARS`, with pi's words for each cut. `stopped`: the output passed the buffer, so its
+ * last line is a part of one, and more lines came after it.
+ */
+function bounded(out: string, stopped = false): string {
+  const all = out.split("\n");
+  if (stopped) all.pop();
+  const lines = all.filter(Boolean);
+  const kept: string[] = [];
+  let bytes = 0;
+  let byBytes = false;
+  let longLines = false;
+  for (const line of lines) {
+    if (kept.length === MAX_LINES) break;
+    const short = cutLine(line);
+    if (short !== line) longLines = true;
+    const size = Buffer.byteLength(short, "utf8") + 1;
+    if (bytes + size > GREP_ANSWER_BYTES) {
+      byBytes = true;
+      break;
+    }
+    kept.push(short);
+    bytes += size;
+  }
+  const more = lines.length - kept.length;
+  const notices: string[] = [];
+  if (more > 0 || stopped) {
+    const count = stopped ? "more" : `${more} more`;
+    const limit = byBytes ? ` (${GREP_ANSWER_BYTES / 1024}KB limit)` : "";
+    notices.push(`… ${count} lines truncated${limit} — narrow the search`);
+  }
+  if (longLines) notices.push(`Some lines truncated to ${GREP_LINE_CHARS} chars. Use read tool to see full lines`);
+  return [...kept, ...notices].join("\n");
+}
+
+/** One line cut at `GREP_LINE_CHARS`, as pi's grep cuts it (`truncateLine`), never in a pair of
+ * UTF-16 surrogates. */
+function cutLine(line: string): string {
+  if (line.length <= GREP_LINE_CHARS) return line;
+  let end = GREP_LINE_CHARS;
+  const last = line.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return `${line.slice(0, end)}... [truncated]`;
 }
 
 function text(t: string): EngineToolResult {

@@ -13,12 +13,15 @@
 //   3. A rebase whose branch is this one, or a merge, cherry-pick, revert or sequence in a worktree
 //      whose HEAD is this branch: `busy`, and nothing changes.
 //   4. T, the branch now: T is `published`, or `published` is in T's history — `already`. `source`
-//      is not in T's history — `not-synced` (the Agent rewrote; the next push decides). Else every
-//      commit after `source` is copied as its raw object with only its parent lines changed
-//      (`source` → `published`, an earlier copy → its new id), an old `gpgsig` dropped.
+//      is not in T's history — `not-synced` (the Agent rewrote; the next push decides). More than
+//      `SYNC_MAX_COMMITS` commits after `source` — `not-synced` too. Else every commit after
+//      `source` is copied as its raw object with only its parent lines changed (`source` →
+//      `published`, an earlier copy → its new id), an old `gpgsig` dropped.
 //   5. The new tip's tree is T's — else `not-synced`.
 //   6. `git update-ref refs/heads/<branch> <new> <T>`: a compare-and-swap, so a commit made while
 //      the sync ran is never lost; on a lost race, again from 4, at most 3 times.
+//
+// The whole sync has `SYNC_DEADLINE_MS`; past it, it stops and moves nothing (`not-synced`).
 //
 // So the files, the index, HEAD and the stash never change: one ref moves, and commit objects are
 // written. Every git call runs under a cleared environment and a config that names no hook, no
@@ -64,6 +67,18 @@ const CLEAN = [
   "core.alternateRefsCommand=true",
 ];
 
+/** The most commits after the pushed one that a sync copies. Each costs two git processes in the
+ * Sandbox, one after the other, and the Harness runs one sync at a time: so a branch that Workspace
+ * code filled with commits after the pin would hold the queue for hours (2.5 ms a commit on a local
+ * guest agent, with no bound but `rev-list`'s buffer). An Agent commits a few times while a push
+ * runs; above the bound the sync moves nothing, and the next push decides, as for a rewritten
+ * branch. */
+export const SYNC_MAX_COMMITS = 1000;
+
+/** The longest that one sync runs, its git calls together: then it stops, and moves nothing. Each
+ * git call has its own 120 s too. */
+export const SYNC_DEADLINE_MS = 5 * 60_000;
+
 /** A full commit id: sha-1 or sha-256, as the Effector's pairs are. */
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const BRANCH = /^[A-Za-z0-9._/-]+$/;
@@ -86,7 +101,13 @@ export function syncFault(body: unknown, workRoot = "/work"): string | undefined
 
 /** The tests' seams: an env beside the cleared one, and a call just before each compare-and-swap
  * (where a test commits, as the Agent can while the sync runs). Production sets neither. */
-type SyncSeams = { env?: NodeJS.ProcessEnv; beforeMove?: () => Promise<void> };
+type SyncSeams = {
+  env?: NodeJS.ProcessEnv;
+  beforeMove?: () => Promise<void>;
+  /** A test's bounds, in place of `SYNC_MAX_COMMITS` and `SYNC_DEADLINE_MS`. */
+  maxCommits?: number;
+  deadlineMs?: number;
+};
 
 /**
  * The sync, bound to the work root. Calls are serialized: two syncs of one branch would race on
@@ -101,9 +122,30 @@ export function syncer(opts: SyncSeams & { children: ChildPolicy }) {
   };
 }
 
+/** The sync, in its deadline: past it, each git call that runs stops, and the answer says so. A
+ * branch that moved keeps its answer: the deadline can only come after that move. */
 async function sync(req: SyncRequest, seams: SyncSeams & { children: ChildPolicy }): Promise<SyncAnswer> {
   if (req.published === req.source)
     return { sync: "skipped", reason: "the push published your own commit: nothing to move" };
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), seams.deadlineMs ?? SYNC_DEADLINE_MS);
+  try {
+    const answer = await syncIn(req, seams, deadline.signal);
+    if (!deadline.signal.aborted || answer.sync === "synced") return answer;
+    return {
+      sync: "not-synced",
+      reason: `the sync did not end in ${Math.round((seams.deadlineMs ?? SYNC_DEADLINE_MS) / 1000)} s, so jr2 moved nothing`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function syncIn(
+  req: SyncRequest,
+  seams: SyncSeams & { children: ChildPolicy },
+  signal: AbortSignal,
+): Promise<SyncAnswer> {
   // The bundle is in the domain's TMPDIR, written and at the end removed by the spawner, and its git
   // reads it there (ADR-0076). Its git reads no global config (`GIT_CONFIG_GLOBAL`), so its HOME is
   // the domain's own.
@@ -119,7 +161,8 @@ async function sync(req: SyncRequest, seams: SyncSeams & { children: ChildPolicy
       GIT_TERMINAL_PROMPT: "0",
       ...seams.env,
     };
-    const git = (args: string[], input?: string) => run(seams.children, req.worktree, env, [...CLEAN, ...args], input);
+    const git = (args: string[], input?: string) =>
+      run(seams.children, req.worktree, env, [...CLEAN, ...args], signal, input);
     const ref = `refs/heads/${req.branch}`;
 
     if (req.bundle !== undefined) {
@@ -158,9 +201,21 @@ async function sync(req: SyncRequest, seams: SyncSeams & { children: ChildPolicy
           reason: "your branch no longer holds the pushed commit: it was amended, rebased or reset",
         };
       }
-      const list = (await git(["rev-list", "--reverse", "--topo-order", t, "--not", req.source])).out;
+      // One more than the bound is enough to know that the branch holds more.
+      const max = seams.maxCommits ?? SYNC_MAX_COMMITS;
+      const list = (await git(["rev-list", `--max-count=${max + 1}`, "--topo-order", t, "--not", req.source])).out;
+      const commits = list ? list.split("\n").reverse() : [];
+      if (commits.length > max) {
+        return {
+          sync: "not-synced",
+          reason:
+            `your branch holds more than ${max} commits after the pushed commit, and the sync copies at most ${max}: ` +
+            "jr2 did not move it. The next push decides from your branch as it is",
+        };
+      }
       const mapped = new Map<string, string>([[req.source, req.published]]);
-      for (const c of list ? list.split("\n") : []) {
+      for (const c of commits) {
+        if (signal.aborted) return { sync: "not-synced", reason: "the sync stopped at its deadline" };
         const raw = await git(["cat-file", "commit", c]);
         if (raw.code !== 0) return { sync: "not-synced", reason: `commit ${c.slice(0, 12)} could not be read` };
         const copy = await git(["hash-object", "-t", "commit", "-w", "--stdin"], rewrite(raw.raw, mapped));
@@ -172,10 +227,19 @@ async function sync(req: SyncRequest, seams: SyncSeams & { children: ChildPolicy
         return { sync: "not-synced", reason: "the moved branch would not hold your files — a jr2 defect" };
       }
       await seams.beforeMove?.();
-      const moved = await git(["update-ref", "-m", `jr2 sync to ${req.published}`, ref, next, t]);
+      if (signal.aborted) return { sync: "not-synced", reason: "the sync stopped at its deadline" };
+      // The move is not stopped by the deadline, only by its own 120 s: a stop between git's write
+      // of the ref and its exit would answer "moved nothing" for a branch that moved.
+      const moved = await run(
+        seams.children,
+        req.worktree,
+        env,
+        [...CLEAN, "update-ref", "-m", `jr2 sync to ${req.published}`, ref, next, t],
+        undefined,
+      );
       if (moved.code !== 0) continue; // the Agent committed while the sync ran: again, from its new tip
       const now = (await git(["rev-parse", ref])).out;
-      return { sync: "synced", from: t, to: now, replayed: list ? list.split("\n").length : 0, tries };
+      return { sync: "synced", from: t, to: SHA.test(now) ? now : next, replayed: commits.length, tries };
     }
     return { sync: "not-synced", reason: "your branch kept moving while jr2 moved it" };
   } finally {
@@ -257,11 +321,13 @@ async function run(
   cwd: string,
   env: NodeJS.ProcessEnv,
   args: string[],
+  signal: AbortSignal | undefined,
   input?: string,
 ): Promise<{ code: number; out: string; raw: string }> {
   const r = await runIn(children, ["git", ...args], {
     cwd,
     env,
+    ...(signal !== undefined ? { signal } : {}),
     maxBuffer: 64 << 20,
     timeoutMs: 120_000,
     encoding: "latin1",

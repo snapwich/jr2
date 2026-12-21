@@ -22,7 +22,7 @@ const AGENT = {
   GIT_COMMITTER_EMAIL: "agent@example.test",
 };
 
-async function pod() {
+async function pod(bounds: { maxCommits?: number; deadlineMs?: number } = {}) {
   const root = await mkdtemp(join(tmpdir(), "jr2-harness-sync-"));
   const globalConfig = join(root, "gitconfig");
   await writeFile(globalConfig, "");
@@ -98,6 +98,7 @@ async function pod() {
     children: testChildren({ tmp: root }),
     env: { GIT_CONFIG_GLOBAL: globalConfig },
     beforeMove: () => hooks.beforeMove?.() ?? Promise.resolve(),
+    ...bounds,
   });
   return { root, work, clone, tree, git, commit, sign, squash, sync, hooks };
 }
@@ -262,4 +263,40 @@ test("the sync lists the linked worktrees and removes its bundle through the spa
   assert.match(removed[0]!, new RegExp(`^unlink ${p.root}/jr2-sync-[0-9a-f-]+\\.bundle$`));
   assert.equal(existsSync(removed[0]!.slice("unlink ".length)), false, "the bundle is gone");
   children.spawner.close();
+});
+
+test("a sync of more commits after the pushed one than its bound moves nothing, and says why (E-3)", async () => {
+  const p = await pod({ maxCommits: 1 });
+  const tip = await p.commit("one", "a.txt", "a\n");
+  const signed = p.sign(tip);
+  await p.commit("two", "b.txt", "b\n");
+  await p.commit("three", "c.txt", "c\n");
+  const now = p.git(p.tree, "rev-parse", "jr2/work");
+  const answer = await p.sync({ worktree: p.tree, branch: "jr2/work", ...signed });
+  assert.equal(answer.sync, "not-synced");
+  assert.match(answer.sync === "not-synced" ? answer.reason : "", /more than 1 commits after the pushed commit/);
+  assert.equal(p.git(p.tree, "rev-parse", "jr2/work"), now, "the branch did not move");
+});
+
+test("a sync past its deadline moves nothing, and says so (E-3)", async () => {
+  const p = await pod({ deadlineMs: 1 });
+  const tip = await p.commit("one", "a.txt", "a\n");
+  const signed = p.sign(tip);
+  const now = p.git(p.tree, "rev-parse", "jr2/work");
+  const answer = await p.sync({ worktree: p.tree, branch: "jr2/work", ...signed });
+  assert.equal(answer.sync, "not-synced");
+  assert.match(answer.sync === "not-synced" ? answer.reason : "", /did not end in 0 s/);
+  assert.equal(p.git(p.tree, "rev-parse", "jr2/work"), now);
+});
+
+test("a deadline that passes before the move starts no move: the branch stays, and the answer says so (E-3)", async () => {
+  const p = await pod({ deadlineMs: 300 });
+  const tip = await p.commit("one", "a.txt", "a\n");
+  const signed = p.sign(tip);
+  const now = p.git(p.tree, "rev-parse", "jr2/work");
+  p.hooks.beforeMove = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const answer = await p.sync({ worktree: p.tree, branch: "jr2/work", ...signed });
+  assert.equal(answer.sync, "not-synced", JSON.stringify(answer));
+  assert.match(answer.sync === "not-synced" ? answer.reason : "", /did not end in 0 s, so jr2 moved nothing/);
+  assert.equal(p.git(p.tree, "rev-parse", "jr2/work"), now, "the branch did not move");
 });

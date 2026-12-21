@@ -134,6 +134,9 @@ export async function execInDomain(
       },
       (error: Error) => {
         settle();
+        // A kill whose exit did not come in the spawner's bound ends the call as the kill's cause.
+        if (options.signal?.aborted) return reject(new Error("aborted"));
+        if (timedOut) return reject(new Error(`timeout:${options.timeout}`));
         reject(error);
       },
     );

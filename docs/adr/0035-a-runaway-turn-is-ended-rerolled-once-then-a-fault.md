@@ -49,6 +49,14 @@ collapses into repetition.
   answered by a flaky suite, is a model reading answers, not a loop. A pick whose child replies inside the pick's own
   send resets it the same way. A guard straight back does not: it is answered, but nothing ran and the state is where it
   was, so the same pick four times is a Runaway.
+- **A Turn of a guest harness has two more triggers**
+  ([ADR-0086](0086-a-guest-harness-runs-in-the-sandbox-and-the-harness-drives-it-over-the-guest-agents-stream.md)). Its
+  record comes from a stream that Workspace code can write into, so the Harness keeps at most 8 MiB of the record of one
+  Turn ("kept more than 8 MiB of model answers and tool calls in one Turn") and 4096 tool calls and decisions ("kept
+  more than 4096 tool calls and decisions in one Turn"). The largest of 1,879 Turns of Claude Code sessions kept 178 KB
+  of model text, thinking and call arguments, so the bound is far above an honest Turn. It bounds what the Harness
+  keeps, never what passes through. The Menu and MCP calls of such a Turn are counted where they reach the SDK MCP
+  server, the one place that each of them passes, and Claude Code's own calls where the stream shows them.
 - **Tripping settles the Submission `failed` with `SettlementError.type: "runaway"`** and a legible message ("repeated
   an identical tool call 4 times", "exceeded 256 steps"). A Runaway is a kind of failure, so it stays `failed`, and the
   typed error is what lets `agentRun` switch on the class without parsing prose. A Turn that its own pick ended is a

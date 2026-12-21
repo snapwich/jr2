@@ -15,7 +15,9 @@
 //     decides each call, in the order of the calls. The MCP server answers a refused Menu or MCP call
 //     with the refusal, which the model reads as it is; the hook refuses a call of Claude Code's own
 //     tools, which Claude Code frames as a hook error.
-//   - The Runaway watch counts the tool calls that the stream shows (ADR-0035).
+//   - The Runaway watch counts each Menu and MCP call where it reaches its SDK MCP server, and each
+//     call of Claude Code's own tools that the stream shows (ADR-0035). The stream is the Sandbox's:
+//     its messages are checked, and what the Turn keeps of it is bounded (`TURN_KEPT_BYTES`).
 //   - A Turn ends with no interrupt (`Run.end`): a pick that ended the Turn, a trip, an abort and the
 //     cut of a drain each refuse the later calls, and the PostToolBatch hook of that model answer
 //     stops `claude` (`continue: false`); a subagent's hook stops the subagent in the same way. So the
@@ -64,7 +66,7 @@ import {
 import { between, ToldPicks } from "./between-steps.ts";
 import { briefedPrompt, standingBriefing, turnPart, type StandingBriefing } from "./briefing.ts";
 import type { ChildPolicy } from "./children.ts";
-import { checkedArguments, claudeMcpServers } from "./claude-menu.ts";
+import { checkedArguments, claudeMcpServers, type CallResult, type CallWatch } from "./claude-menu.ts";
 import { checkClaudeVersion, claudeSpawner, END_GRACE_MS, type GuestClaudeProcess } from "./claude-process.ts";
 import { CLAUDE_ENGINE_DIR, claudeConfigDir, ClaudeSession, projectDirName } from "./claude-session.ts";
 import { ProviderError, RunawayError, TURN_OVER, type RunSubmission, type SubmissionSeat } from "./conversation.ts";
@@ -375,8 +377,10 @@ export function claudeOptions(launch: ClaudeLaunch, resume?: string): Options {
     // Without it, `WebFetch` fails for each URL where the Egress list does not hold that host.
     // `apiKeyHelper` empty: no settings file runs a command for the key of the model calls. With a
     // helper, claude 2.1.346 sends the helper's value as a bearer token beside the Turn's token. With
-    // this empty value, it runs no helper.
-    settings: { env: modelEnv, skipWebFetchPreflight: true, apiKeyHelper: "" },
+    // this empty value, it runs no helper. `fastMode` off: jr2 has no Dial for Claude Code's fast mode,
+    // which asks for a faster model at a higher price, so a settings file does not turn it on (`proxy`
+    // also refuses a request with `speed: "fast"`).
+    settings: { env: modelEnv, skipWebFetchPreflight: true, apiKeyHelper: "", fastMode: false },
     settingsDelivery: "initialize",
     ...(launch.hooks ? { hooks: launch.hooks } : {}),
     // No person answers a permission prompt in a Sandbox: each call that Claude Code would ask about
@@ -427,11 +431,52 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+/**
+ * The most bytes of the record that the Harness keeps for one Turn of a guest harness: the printed
+ * conversation's lines that come from the stream and the MCP servers, and the history's model
+ * answers. The stream is the Sandbox's, and Workspace code can write into it (H-6), so a Turn above
+ * this fails as a Runaway (ADR-0035). The bound is on what the Harness keeps, never on what passes
+ * through. Measured on 1,879 Turns of Claude Code sessions (2026-12-20): the largest Turn kept 178 KB
+ * of model text, thinking and tool call arguments, and the largest whole session 2.1 MB; so 8 MiB is
+ * far above a legal Turn.
+ */
+export const TURN_KEPT_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The most entries that the Harness keeps for one Turn: the tool calls that the stream showed, the
+ * decisions of the hooks and the MCP servers, and the first pick of each model answer. The step
+ * budget (256, ADR-0035) bounds the calls of a live Turn that the watch counts; a hook's call of a
+ * Sandbox can name an id that no call had. A Turn above this fails as a Runaway.
+ */
+export const TURN_KEPT_ENTRIES = 4096;
+
+/** The longest failure text of a result that the Turn keeps: the text is the Sandbox's. */
+const FAILURE_TEXT_BYTES = 4096;
+
 /** How many turns of the event loop a hook waits for the stream to show its call (`shown`). */
 const SHOWN_ROUNDS = 200;
 
 /** A content block of a model answer, as the stream gives it. */
 type Block = { type: string; text?: string; thinking?: string; id?: string; name?: string; input?: unknown };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The blocks of a model answer, each with only the fields of the right type; undefined when
+ * `content` is no list. The stream is the Sandbox's (L-4): a field of a wrong type is dropped. */
+function blocksOf(content: unknown): Block[] | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const blocks: Block[] = [];
+  for (const b of content as unknown[]) {
+    if (!isRecord(b) || typeof b.type !== "string") continue;
+    const block: Block = { type: b.type };
+    for (const key of ["text", "thinking", "id", "name"] as const) {
+      if (typeof b[key] === "string") block[key] = b[key];
+    }
+    if (b.input !== undefined) block.input = b.input;
+    blocks.push(block);
+  }
+  return blocks;
+}
 
 /** A Claude Code `query` of one Turn. `end`: the Turn ended, so `claude` stops at the step boundary of
  * its model answer (the PostToolBatch hook), and one that has not stopped after the grace is
@@ -534,18 +579,55 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     /** The query gave its result: the Turn is over for the stream. Later messages are not the Turn's,
      * the hooks add nothing, and each call is refused. */
     closed: false,
+    /** The bytes of the record that came from the Sandbox in this Turn (`TURN_KEPT_BYTES`). */
+    kept: 0,
+    /** The Turn's token: never in a log line or a failure text (M-7). */
+    token: "",
+    /** Why the stream of the last `claude` broke, when the Sandbox's bytes broke it and the process
+     * did not end: a fault of what the Sandbox sent, not of the machine (C-3). */
+    broke: undefined as string | undefined,
   };
   /** Per Submission: the calls that run, and how many of them only poll a pick's answer (`turn.ts`'s
    * `work`): a stopping Harness cuts a Turn that waits only on a pick (ADR-0031). */
   const work = {
+    /** The calls of Claude Code's own tools that run: from the PreToolUse hook to the PostToolUse one. */
     running: new Set<string>(),
+    /** The Menu and MCP calls in flight in the SDK MCP servers: from the call to its result. */
+    inflight: 0,
     polls: 0,
     seat: undefined as SubmissionSeat | undefined,
     report(): void {
-      this.seat?.waiting(this.running.size > 0 && this.running.size === this.polls);
+      const n = this.running.size + this.inflight;
+      this.seat?.waiting(n > 0 && n === this.polls);
     },
   };
   const live = (): boolean => !turn.over && !watch.tripped && !turn.cut && !turn.signal?.aborted && !turn.closed;
+
+  /** The Turn's token, out of a text from the Sandbox before a log line or a failure holds it. */
+  const scrub = (text: string): string => (turn.token ? text.split(turn.token).join("<the Turn's token>") : text);
+
+  /** Count `bytes` of the record that came from the Sandbox. False when the Turn kept too much: the
+   * watch trips (a Runaway, ADR-0035), and nothing more is kept. */
+  const keepBytes = (bytes: number): boolean => {
+    turn.kept += bytes;
+    if (turn.kept <= TURN_KEPT_BYTES) return true;
+    watch.trip(`kept more than ${TURN_KEPT_BYTES / (1024 * 1024)} MiB of model answers and tool calls in one Turn`);
+    turn.run?.end();
+    return false;
+  };
+  /** False, and the watch trips, when the Turn keeps more than `TURN_KEPT_ENTRIES` entries. */
+  const roomForEntry = (): boolean => {
+    if (turn.calls.size + turn.decisions.size + turn.picks.size < TURN_KEPT_ENTRIES) return true;
+    watch.trip(`kept more than ${TURN_KEPT_ENTRIES} tool calls and decisions in one Turn`);
+    turn.run?.end();
+    return false;
+  };
+  /** Print and keep `bodies` that came from the Sandbox, within the Turn's bound. */
+  const record = (bodies: string[]): boolean => {
+    if (!keepBytes(bodies.reduce((n, b) => n + Buffer.byteLength(b), 0))) return false;
+    print(bodies);
+    return true;
+  };
 
   const menuOptions: MenuOptions = {
     ...deps.menu,
@@ -599,12 +681,17 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
    * hook decides, in the order of the calls, and the MCP server reads the decision.
    */
   const decide = (name: string, args: unknown, toolUseId: string | undefined): string | undefined => {
-    if (toolUseId !== undefined && turn.decisions.has(toolUseId)) return turn.decisions.get(toolUseId);
+    // Keyed on the id and the name: the decision of one tool's call is never the decision of another
+    // tool's call that names the same id (H-8).
+    const key = toolUseId === undefined ? undefined : `${toolUseId}\0${name}`;
+    if (key !== undefined && turn.decisions.has(key)) return turn.decisions.get(key);
     const refusal = rule(name, args, toolUseId);
-    if (toolUseId !== undefined) {
-      turn.decisions.set(toolUseId, refusal);
-      if (refusal === undefined) {
-        work.running.add(toolUseId);
+    if (key !== undefined) {
+      if (!roomForEntry()) return ended();
+      turn.decisions.set(key, refusal);
+      // A Menu or MCP call is in flight in its server (`served`), not from hook to hook.
+      if (refusal === undefined && !turn.tools.has(name)) {
+        work.running.add(toolUseId!);
         work.report();
       }
     }
@@ -622,12 +709,61 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
       }
     }
     if (name.startsWith(MENU_TOOL_PREFIX)) {
-      const answer = (toolUseId && turn.calls.get(toolUseId)?.answer) || turn.answer;
+      // The model answer of the call that the stream showed with this id and this name; else the newest.
+      const shownCall = toolUseId === undefined ? undefined : turn.calls.get(toolUseId);
+      const answer = (shownCall?.name === name && shownCall.answer) || turn.answer;
       const first = turn.picks.get(answer);
       if (first !== undefined) return stalePickResult(first);
+      if (!roomForEntry()) return ended();
       turn.picks.set(answer, name);
     }
     return undefined;
+  };
+
+  /**
+   * Each Menu and MCP call that reaches the SDK MCP servers, whatever the stream showed (H-8): it is a
+   * step of the Runaway watch while the Turn is live (ADR-0035), it is printed with its result
+   * (ADR-0023), and it is in flight until its result. Then the Turn's rules decide it.
+   */
+  const served = (name: string, toolUseId: string | undefined, args: unknown): CallWatch => {
+    const shown = live();
+    if (shown && watch.count(name, args ?? {})) turn.run?.end();
+    const printed =
+      shown &&
+      record(
+        renderMessage({
+          role: "assistant",
+          content: [{ type: "toolCall", id: toolUseId ?? "", name, arguments: args ?? {} }],
+        } as never),
+      );
+    const refusal = ended() ?? decide(name, args, toolUseId);
+    if (refusal === undefined) {
+      work.inflight += 1;
+      work.report();
+    }
+    return {
+      refusal,
+      answered: (result: CallResult) => {
+        if (refusal === undefined) {
+          work.inflight -= 1;
+          work.report();
+        }
+        // The answer of a printed call is printed, also after the pick that it answers ended the Turn.
+        if (!printed || !name.startsWith(MENU_TOOL_PREFIX)) return;
+        record(
+          renderMessage({
+            role: "toolResult",
+            toolCallId: toolUseId ?? "",
+            toolName: name,
+            content: [
+              { type: "text", text: result.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n") },
+            ],
+            isError: result.isError === true,
+            timestamp: Date.now(),
+          }),
+        );
+      },
+    };
   };
 
   /** The hooks of each query. The guest harness waits for each one. */
@@ -718,23 +854,35 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     return {};
   }
 
-  /** One message of the stream: the record, the Runaway watch, the model answers. */
-  const heard = (message: SDKMessage): void => {
+  /**
+   * One message of the stream: the record, the Runaway watch, the model answers. The stream is the
+   * Sandbox's (L-4, C-1): a message whose fields do not fit is dropped, with no throw, and after the
+   * Turn is no longer live nothing more is kept. The Menu and MCP calls are counted and printed in
+   * their servers (`served`), not here.
+   */
+  const heard = (message: unknown): void => {
+    if (!isRecord(message)) return;
     if (message.type === "system" && message.subtype === "init") {
-      session.set(message.session_id);
+      if (typeof message.session_id === "string") session.set(message.session_id);
       return;
     }
     if (message.type === "assistant") {
-      const main = message.parent_tool_use_id === null;
-      const answer = message.message.id;
+      const inner = message.message;
+      const parent = message.parent_tool_use_id;
+      if (!isRecord(inner) || typeof inner.id !== "string" || (parent !== null && typeof parent !== "string")) return;
+      const blocks = blocksOf(inner.content);
+      if (blocks === undefined || !live()) return;
+      const main = parent === null;
+      const answer = inner.id;
       if (main) turn.answer = answer;
-      const blocks = message.message.content as Block[];
       for (const block of blocks) {
         if (block.type !== "tool_use" || !block.id || !block.name) continue;
+        if (!turn.calls.has(block.id) && !roomForEntry()) return;
         turn.calls.set(block.id, { name: block.name, answer });
-        // The Runaway watch (ADR-0035): every tool call that the stream shows, while the Turn is live.
-        // A trip refuses each later call, this one too, and `claude` stops at the step boundary.
-        if (live() && watch.count(block.name, block.input ?? {})) turn.run?.end();
+        // The Runaway watch (ADR-0035): each call of Claude Code's own tools that the stream shows,
+        // while the Turn is live. A trip refuses each later call, this one too, and `claude` stops at
+        // the step boundary.
+        if (!turn.tools.has(block.name) && live() && watch.count(block.name, block.input ?? {})) turn.run?.end();
       }
       if (!main) return;
       turn.read = true;
@@ -743,13 +891,14 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
         void ackNotices(menuOptions, deps.instanceId, turn.reserved);
         turn.reserved = [];
       }
-      print(
+      const kept = record(
         renderMessage({
           role: "assistant",
           content: blocks.flatMap((block): Record<string, unknown>[] => {
             if (block.type === "text" && block.text) return [{ type: "text", text: block.text }];
             if (block.type === "thinking" && block.thinking) return [{ type: "thinking", thinking: block.thinking }];
-            if (block.type === "tool_use" && block.name) {
+            // A Menu or MCP call is printed by its server, when it reaches it.
+            if (block.type === "tool_use" && block.name && !turn.tools.has(block.name)) {
               return [{ type: "toolCall", id: block.id ?? "", name: block.name, arguments: block.input ?? {} }];
             }
             return [];
@@ -757,42 +906,37 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
         } as never),
       );
       const text = blocks.flatMap((b) => (b.type === "text" && b.text ? [b.text] : [])).join("\n");
-      if (text) deps.appendMessage({ role: "assistant", text });
+      // The history's text is a part of the record's, which `record` counted.
+      if (kept && text) deps.appendMessage({ role: "assistant", text });
       keep?.kick();
       return;
     }
-    if (message.type === "user" && message.parent_tool_use_id === null) {
-      const content = message.message.content;
-      if (typeof content === "string") return;
-      for (const block of content as { type: string; tool_use_id?: string; content?: unknown; is_error?: boolean }[]) {
-        if (block.type !== "tool_result" || !block.tool_use_id) continue;
-        const name = turn.calls.get(block.tool_use_id)?.name;
-        if (!name?.startsWith(MENU_TOOL_PREFIX)) continue;
-        print(
-          renderMessage({
-            role: "toolResult",
-            toolCallId: block.tool_use_id,
-            toolName: name,
-            content: [{ type: "text", text: resultText(block.content) }],
-            isError: block.is_error === true,
-            timestamp: Date.now(),
-          }),
-        );
-      }
-      return;
-    }
     if (message.type === "result") {
-      if (message.subtype === "success" && !message.is_error) return;
+      if (typeof message.subtype !== "string") return;
+      if (message.subtype === "success" && message.is_error !== true) return;
+      const errors = Array.isArray(message.errors)
+        ? (message.errors as unknown[]).filter((e): e is string => typeof e === "string")
+        : [];
       const text =
         message.subtype === "success"
-          ? message.result
-          : [message.subtype, ...((message as { errors?: string[] }).errors ?? [])].join(": ");
-      turn.failure = /\b(429|529)\b|rate.limit|overloaded/i.test(text) ? `${PROVIDER_LIMIT}: ${text}` : text;
+          ? typeof message.result === "string"
+            ? message.result
+            : ""
+          : [message.subtype, ...errors].join(": ");
+      // Whether the failure is the provider's is `proxy`'s count, read at the withdraw (M-8).
+      turn.failure = scrub(text.slice(0, FAILURE_TEXT_BYTES));
     }
   };
 
-  /** Run one query of the Turn, until its result or the end of its process: "result" or "ended". */
-  const runOnce = async (text: string, options: Options, signal: AbortSignal): Promise<"result" | "ended"> => {
+  /** Run one query of the Turn, until its result or the end of its process: "result" or "ended".
+   * `last`: no resume follows an end of this process, so the Turn's token is withdrawn before any
+   * wait on the process. */
+  const runOnce = async (
+    text: string,
+    options: Options,
+    signal: AbortSignal,
+    last: boolean,
+  ): Promise<"result" | "ended" | "broken"> => {
     // The Turn may have ended since the token was given (an abort, a cut): `claude` does not start.
     if (!live()) return "result";
     let finish!: () => void;
@@ -841,9 +985,10 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     let result = false;
     let exitTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      for await (const message of q) {
-        // After the result, a message is not the Turn's: no record, no failure.
-        if (result) continue;
+      for await (const message of q as AsyncIterable<unknown>) {
+        // After the result, a message is not the Turn's: no record, no failure. A message that is no
+        // object is no message (L-4).
+        if (result || !isRecord(message)) continue;
         // A resumed `claude` whose earlier process ended while a task ran tells the model that the
         // task stopped, and sends a success result before it answers the prompt (claude 2.1.346).
         // That result is not the end of this Turn.
@@ -865,13 +1010,17 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     } catch (err) {
       // After a terminal pick the Workspace's teardown can cut the stream first: that is no fault.
       if (!result && !stopping && live()) {
+        const error = scrub(err instanceof Error ? err.message : String(err));
+        // The reader broke while the process ran: the Sandbox's bytes broke the stream (C-3).
+        if (proc !== undefined && !proc.ended) turn.broke = error;
         log(
           logLine("harness", [
             ["action", "claude-ended"],
             ["agent", deps.agentName],
-            ["error", err instanceof Error ? err.message : String(err)],
-            // The tail's end holds the cause, so the whole tail is kept, in parts.
-            ...logParts("stderr", proc?.stderrTail ? proc.stderrTail.trim() : undefined),
+            ["error", error],
+            // The tail's end holds the cause, so the whole tail is kept, in parts. The Turn's token
+            // never is (M-7).
+            ...logParts("stderr", proc?.stderrTail ? scrub(proc.stderrTail).trim() : undefined),
             ["msg", "claude ended in the middle of a Turn"],
           ]),
         );
@@ -882,17 +1031,33 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
       clearTimeout(exitTimer);
       signal.removeEventListener("abort", onAbort);
       turn.run = undefined;
-      if (stopping) await within(turn.end?.() ?? Promise.resolve(), graceMs);
-      finish();
-      // The input ended, so `claude` exits; one that does not is ended.
-      if (proc) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([proc.exited, new Promise((r) => (timer = setTimeout(r, graceMs)))]);
-        clearTimeout(timer);
-        await proc.end(graceMs);
+      // While the Harness waits on the process, an abort withdraws the token at once. The listener
+      // stays until the waits end.
+      const onLateAbort = (): void => void turn.end?.();
+      signal.addEventListener("abort", onLateAbort, { once: true });
+      try {
+        // The token is withdrawn before any wait on the process (H-9): a process whose exit does not
+        // come keeps no token live. Only a resume of this Turn, which uses the token, keeps it.
+        const resumes = !result && !stopping && !last && live() && proc?.fault === undefined;
+        if (!resumes || signal.aborted) await within(turn.end?.() ?? Promise.resolve(), graceMs);
+        finish();
+        // The input ended, so `claude` exits; one that does not is ended. Each wait is bounded
+        // (`GuestClaudeProcess.end`).
+        if (proc) {
+          await within(proc.exited, graceMs);
+          await proc.end(graceMs);
+        }
+      } finally {
+        signal.removeEventListener("abort", onLateAbort);
       }
     }
-    return result || stopping ? "result" : "ended";
+    if (result || stopping) return "result";
+    // `claude` wrote a line above the bound: the process was ended for it.
+    if (proc?.fault !== undefined) {
+      turn.broke = proc.fault;
+      return "broken";
+    }
+    return "ended";
   };
 
   return async (submission, signal, seat) => {
@@ -902,6 +1067,7 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     menuOptions.slot = submission.slot ?? "";
     if (keep) keep.slot = menuOptions.slot;
     work.running.clear();
+    work.inflight = 0;
     work.polls = 0;
     work.seat = seat;
     watch.reset();
@@ -919,6 +1085,9 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     turn.read = false;
     turn.end = undefined;
     turn.closed = false;
+    turn.kept = 0;
+    turn.token = "";
+    turn.broke = undefined;
 
     const definition = resolveDefinition(submission.definition, submission);
     const guestHarness = definition.guestHarness;
@@ -942,12 +1111,13 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     turn.tools = new Map(tools.map((tool) => [tool.name, tool]));
     // The servers answer each refused call with its refusal: the decision of the PreToolUse hook, or a
     // Turn that ended since (ADR-0024).
-    const mcpServers = claudeMcpServers(tools, (name, toolUseId, args) => ended() ?? decide(name, args, toolUseId));
+    const mcpServers = claudeMcpServers(tools, served);
     const { prompt, reserved } = turnPrompt(submission, read, definition, turn.briefings);
     turn.reserved = reserved;
     const effort = effortOf(definition.thinkingLevel);
 
     const registration = newGuestTurn();
+    turn.token = registration.token;
     const admitted = admittedModelIds(guest);
     const standIn = await standInFor(deps.models, model);
     // `proxy` may hold the token from the moment that the POST leaves, also when its answer does not
@@ -1068,11 +1238,18 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
           deps.appendMessage({ role: "user", text });
         }
         turn.read = false;
-        const ended = await runOnce(text, options(session.id), signal);
+        turn.broke = undefined;
+        const ended = await runOnce(text, options(session.id), signal, restarts >= 1);
         if (ended === "result" || !live()) break;
+        // A line above the bound: the Sandbox's bytes, which a resume would read again (H-6).
+        // `runOnce` sets it.
+        const broke = turn.broke as string | undefined;
+        if (ended === "broken") throw new Error(broke);
         if (restarts >= 1) {
           throw new Error(
-            "claude ended twice in the middle of one Turn, so the Turn fails as a fault of the machine (ADR-0016, ADR-0061)",
+            broke !== undefined
+              ? `the stream of claude from the Sandbox broke twice in one Turn (${broke.slice(0, 300)}), so the Turn fails (ADR-0086)`
+              : "claude ended twice in the middle of one Turn, so the Turn fails as a fault of the machine (ADR-0016, ADR-0061)",
           );
         }
         kept = turn.read;
@@ -1087,9 +1264,12 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
         // at the withdraw: the text of the result comes from the Sandbox, so it is never the source
         // (ADR-0087, ADR-0086).
         await turn.end?.();
-        if (failed !== undefined && failed.limit + failed.other > 0) {
-          throw new ProviderError(turn.failure, failed.limit > 0);
+        // The prefix that a provider limit has (ADR-0064) comes only from `proxy`'s count of a call
+        // that failed upstream with a limit: never from the Sandbox's text (M-8).
+        if (failed !== undefined && failed.limit > 0) {
+          throw new ProviderError(`${PROVIDER_LIMIT}: ${turn.failure}`, true);
         }
+        if (failed !== undefined && failed.other > 0) throw new ProviderError(turn.failure, false);
         throw new Error(turn.failure);
       }
     } finally {
@@ -1107,13 +1287,4 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
 /** The distinct models of a Turn. */
 function modelsOf(models: GuestModels): Model<Api>[] {
   return [models.main, models.haiku, models.sonnet, models.opus, models.fable];
-}
-
-/** The text of a tool result's content, as the stream gives it. */
-function resultText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .flatMap((part: { type?: string; text?: string }) => (part.type === "text" && part.text ? [part.text] : []))
-    .join("\n");
 }

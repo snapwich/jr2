@@ -21,7 +21,7 @@ import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { ChildPolicy } from "./children.ts";
-import { FileOpError, SpawnerGoneError, SpawnError, type Spawner } from "./spawner.ts";
+import { FileOpError, SpawnerGoneError, SpawnError, SpawnLostError, type Spawner } from "./spawner.ts";
 
 /** What a program of a step answered: its exit code (1 for a signal or a start that failed), its
  * stdout as bytes, its stderr as text, and, when it did not end with 0 by itself, why (`fault`: it
@@ -390,7 +390,18 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
       },
       (e: unknown) => {
         signal?.removeEventListener("abort", onAbort);
+        if (timer !== undefined) clearTimeout(timer);
         if (signal?.aborted) return reject(new StepStopped());
+        // Killed at its timeout, and its exit did not come in the spawner's bound: a fault of the
+        // step, as for a program that ended late (TH-1).
+        if (late && e instanceof SpawnLostError) {
+          return resolve({
+            code: 1,
+            out: Buffer.alloc(0),
+            err: err.trim(),
+            fault: `${r.argv[0]} did not end within ${r.timeoutMs} ms, and was killed; ${e.message}`,
+          });
+        }
         // A program that did not start: as `execFile` says it, a failure with the reason.
         if (e instanceof SpawnError) return resolve({ code: 1, out: Buffer.alloc(0), err: "", fault: e.message });
         // The guest agent's connection ended: the step has no answer.
