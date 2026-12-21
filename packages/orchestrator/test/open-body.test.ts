@@ -38,7 +38,7 @@ import { chartWrapperOf } from "../src/charts.ts";
 import { attachWrapperBody } from "../src/parts.ts";
 import { fromPick } from "../src/pick.ts";
 import { bindRun, RegistrationTable } from "../src/registration.ts";
-import { observe, RunHost, type WorkflowDef } from "../src/run-host.ts";
+import { compileStored, observe, RunHost, StoredCompiles, type WorkflowDef } from "../src/run-host.ts";
 import { jr2Setup } from "../src/setup.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { invokingMachine, vocabularyOf } from "../src/vocabulary.ts";
@@ -926,6 +926,65 @@ test("ceiling: size — a context that doubles its JSON on each transition is se
   assert.equal(result2.outcome, "ceiling");
 });
 
+test("ceiling: size — strings that double inside one transition are settled at the first write past the bound", async () => {
+  // Each `set` doubles a real string; an `entry` of 24 of them made 1.46 GiB in one transition,
+  // before the check after the transition, and the restore of the run did it again at each boot.
+  const double = { type: "set", path: "a", from: "{{context.a}}{{context.a}}" };
+  const copies = Array.from({ length: 400 }, (_v, i) => ({ type: "set", path: `c${i}`, from: "{{context.a}} " }));
+  // One `set` whose source is a list of strings that each interpolate the 2 MiB string: each string
+  // alone is under the bound, and the list was 400 MiB.
+  const listed = { type: "set", path: "l", from: Array.from({ length: 200 }, () => "y{{context.a}}") };
+  for (const entry of [
+    Array(24).fill(double),
+    [...Array(17).fill(double), ...copies],
+    [...Array(17).fill(double), listed],
+  ]) {
+    const { def } = rig();
+    const host = newHost({ store: await mkStore() });
+    host.register(def());
+    const before = process.memoryUsage().rss;
+    const chart: ParsedChart = {
+      context: { a: "0123456789abcdef" },
+      initial: "a",
+      states: { a: { entry, always: "b" }, b: { type: "final" } },
+    };
+    const runId = await started(host, chart);
+    const result = await ceilingOf(host, runId);
+    assert.equal(result.outcome, "ceiling");
+    assert.equal(result.ceiling, "size");
+    assert.match(String(result.detail), /more than \d+ (characters|bytes of JSON); an Open body holds at most that/);
+    assert.ok(process.memoryUsage().rss - before < 300 * 1024 * 1024, "no transition held more than a few bounds");
+  }
+});
+
+test("a `set` at an index above a list's length settles the body `refused` with the path; at the length it appends", async () => {
+  // A write at index 100 000 000 made a list of that length: the process ended at the write, and
+  // again at each restore of the run.
+  const chart = (path: string): ParsedChart => ({
+    context: { a: ["x"] },
+    initial: "a",
+    states: { a: { entry: [{ type: "set", path, from: "y" }], always: "b" }, b: { type: "final" } },
+    output: { a: "{{context.a}}" },
+  });
+  const { def } = rig();
+  const host = newHost({ store: await mkStore() });
+  host.register(def());
+  const refused = (await ceilingOf(host, await started(host, chart("a.5000")))) as unknown as {
+    outcome: string;
+    report: string[];
+  };
+  assert.equal(refused.outcome, "refused");
+  assert.deepEqual(refused.report, [
+    "(run time): a `set` at context.a.5000 writes at index 5000 of context.a, a list of 1 items; a write is at an index at most the list's length (the length appends), so a list has no holes",
+  ]);
+  const appended = (await ceilingOf(host, await started(host, chart("a.1")))) as unknown as {
+    outcome: string;
+    output: { a: string[] };
+  };
+  assert.equal(appended.outcome, "done");
+  assert.deepEqual(appended.output.a, ["x", "y"]);
+});
+
 test("jsonOver counts a shared reference each time, and stops at the cap", () => {
   let v: unknown = ["x"];
   for (let i = 0; i < 200; i++) v = [v, v];
@@ -1180,6 +1239,92 @@ test("runMachine: the run's doc draws the Chart's states under the body, live an
     "recompiled from the blob",
   );
   assert.equal(await second.runMachine("nope"), undefined);
+});
+
+/** A cache of stored compiles that counts each compile, and so each admission of a Chart. */
+function countingCompiles(bounds?: { entries: number; bytes: number }) {
+  const counted = { compiles: 0 };
+  const cache = new StoredCompiles(bounds, (machine, route) => {
+    counted.compiles++;
+    return compileStored(machine, route);
+  });
+  return { cache, counted };
+}
+
+test("runMachine: a stored run's Chart is admitted once for its doc, and a request after it takes the kept result (ADR-0014)", async () => {
+  const store = await mkStore();
+  const { ports, def } = rig();
+  const { runId } = await parkedAtReview(store, def(), ports);
+  const { cache, counted } = countingCompiles();
+  const second = newHost({ store, reconcile: () => false, storedCompiles: cache });
+  second.register(def());
+  const first = await second.runMachine(runId);
+  assert.equal(first?.chartsNotDrawn, undefined);
+  assert.equal(counted.compiles, 1);
+  assert.deepEqual(await second.runMachine(runId), first, "the same doc");
+  assert.deepEqual(await second.runMachine(runId), first);
+  assert.equal(counted.compiles, 1, "no second admission");
+  assert.equal(cache.size, 1);
+});
+
+test("runMachine: after a publish, a stored run's doc is compiled under the new Machine, and a refusal is kept too (ADR-0014)", async () => {
+  const store = await mkStore();
+  const { ports, def } = rig();
+  const { runId } = await parkedAtReview(store, def(), ports);
+  const { cache, counted } = countingCompiles();
+  const second = newHost({ store, reconcile: () => false, storedCompiles: cache });
+  second.register(def());
+  assert.equal((await second.runMachine(runId))?.chartsNotDrawn, undefined);
+  assert.equal(counted.compiles, 1);
+
+  // A publish: the Workflow's new Machine no longer lends the guard that the Chart's `revise` uses.
+  second.register(rig({ lendGuard: false }).def());
+  const refused = await second.runMachine(runId);
+  assert.equal(counted.compiles, 2, "the old Machine's result is not served");
+  assert.equal(refused?.chartsNotDrawn?.length, 1, JSON.stringify(refused?.chartsNotDrawn));
+  assert.match(refused!.chartsNotDrawn![0]!.reason, /underLimit/);
+  assert.deepEqual(await second.runMachine(runId), refused);
+  assert.equal(counted.compiles, 2, "the refusal is kept: the door does not take its time again");
+
+  // A publish of the first Machine again: compiled under it again, and drawn.
+  second.register(def());
+  assert.equal((await second.runMachine(runId))?.chartsNotDrawn, undefined);
+  assert.equal(counted.compiles, 3);
+});
+
+test("StoredCompiles: the bounds on entries and on bytes hold, and the oldest use goes first", () => {
+  const machine = rig().machine;
+  const route = (chart: string) => ({ path: ["body"], src: "body", srcs: ["body"], chart, chartHash: "0" });
+  const compiled: string[] = [];
+  const cache = new StoredCompiles({ entries: 2, bytes: 1000 }, (_m, r) => {
+    compiled.push(r.chart);
+    return `refused ${r.chart}`;
+  });
+  assert.equal(cache.get(machine, route("a")), "refused a");
+  cache.get(machine, route("b"));
+  cache.get(machine, route("a")); // a is now the newest use
+  cache.get(machine, route("c"));
+  assert.equal(cache.size, 2);
+  assert.deepEqual(compiled, ["a", "b", "c"]);
+  cache.get(machine, route("a"));
+  assert.deepEqual(compiled, ["a", "b", "c"], "a is kept");
+  cache.get(machine, route("b"));
+  assert.deepEqual(compiled, ["a", "b", "c", "b"], "b went first");
+
+  // Bytes: the text and the refusal of each entry count. A Chart above the bound is never kept.
+  const bytes = new StoredCompiles({ entries: 10, bytes: 100 }, (_m, r) => `x${r.chart.length}`);
+  bytes.get(machine, route("p".repeat(60)));
+  bytes.get(machine, route("q".repeat(60)));
+  assert.equal(bytes.size, 1, "two entries of 63 bytes are more than 100");
+  bytes.get(machine, route("r".repeat(200)));
+  assert.equal(bytes.size, 1, "an entry above the bound is not kept, and it pushes nothing out");
+
+  // The same text under another Machine is another entry; a clear forgets each one.
+  const other = rig().machine;
+  cache.get(other, route("a"));
+  assert.equal(compiled.length, 5);
+  cache.clear();
+  assert.equal(cache.size, 0);
 });
 
 for (const end of ["done", "cancelled"] as const) {

@@ -44,6 +44,34 @@ export const CLAUDE_ENGINE_DIR = "claude-code";
  * starts a new one. */
 export const MAX_SESSION_BYTES = 64 * 1024 * 1024;
 
+/**
+ * The time for one whole copy of a session file, out or back. A copy of `MAX_SESSION_BYTES` over the
+ * guest agent takes some seconds; the bytes and the frames are the Sandbox's, so one deadline holds
+ * the whole copy, whatever its frames do (H-9). A copy that passes it fails as any copy that fails.
+ */
+export const SESSION_COPY_MS = 120_000;
+
+/** `work`, or a rejection after `ms`: then `work`'s signal aborts, and `work` stops its streams. */
+async function withDeadline<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`the copy did not end within ${ms / 1000} s`);
+      ctrl.abort(err);
+      reject(err);
+    }, ms);
+  });
+  try {
+    const done = work(ctrl.signal);
+    // After the deadline, the end of `work` is no one's.
+    done.catch(() => {});
+    return await Promise.race([done, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The id of a Claude Code session: a UUID, as Claude Code makes them. Anything else names no file. */
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -123,17 +151,21 @@ export class ClaudeSession {
     if (id === undefined || this.#dir === undefined) return;
     const file = join(this.#dir, `${id}.jsonl`);
     try {
-      const { opened, body } = children.spawner.readStream(home, sessionPathInHome(this.projectDir, id), {
-        max: MAX_SESSION_BYTES,
-      });
-      await opened;
-      try {
-        await pipeline(body, createWriteStream(`${file}.tmp`));
-      } catch (err) {
-        // The last copy stays: a part of the file is no copy.
-        rmSync(`${file}.tmp`, { force: true });
-        throw err;
-      }
+      await withDeadline(async (signal) => {
+        const { opened, body } = children.spawner.readStream(home, sessionPathInHome(this.projectDir, id), {
+          max: MAX_SESSION_BYTES,
+        });
+        // The deadline cancels the read.
+        signal.addEventListener("abort", () => body.destroy(signal.reason as Error), { once: true });
+        await opened;
+        try {
+          await pipeline(body, createWriteStream(`${file}.tmp`), { signal });
+        } catch (err) {
+          // The last copy stays: a part of the file is no copy.
+          rmSync(`${file}.tmp`, { force: true });
+          throw err;
+        }
+      }, SESSION_COPY_MS);
       renameSync(`${file}.tmp`, file);
       // The copies of other sessions go, and the part of a copy that a kill of the Harness left.
       for (const old of this.#files()) if (old !== `${id}.jsonl`) rmSync(join(this.#dir, old), { force: true });
@@ -179,12 +211,15 @@ export class ClaudeSession {
     const copy = this.#dir === undefined ? undefined : join(this.#dir, `${id}.jsonl`);
     if (copy === undefined || !existsSync(copy)) return "none";
     try {
-      await children.spawner.mkdir(home, `.claude/projects/${this.projectDir}`);
-      const { body, done } = children.spawner.writeStream(home, inHome);
-      // A read of the copy that fails destroys `body`: the write is cancelled, and the guest agent
-      // removes the part of the file.
-      await pipeline(createReadStream(copy), body);
-      await done;
+      await withDeadline(async (signal) => {
+        await children.spawner.mkdir(home, `.claude/projects/${this.projectDir}`);
+        const { body, done } = children.spawner.writeStream(home, inHome);
+        // A read of the copy that fails, or the deadline, destroys `body`: the write is cancelled,
+        // and the guest agent removes the part of the file.
+        signal.addEventListener("abort", () => body.destroy(signal.reason as Error), { once: true });
+        await pipeline(createReadStream(copy), body, { signal });
+        await done;
+      }, SESSION_COPY_MS);
       this.#log(
         logLine("harness", [
           ["action", "session-put-back"],

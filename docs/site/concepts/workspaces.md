@@ -370,9 +370,11 @@ case. It is a fact of the Instance, not of one Sandbox, and the Instance has the
 give it. `jr2 up` prints it at each converge. When the Sandboxes use the kernel of the node, that line is a warning.
 
 In a VM, `/work` is a disk of the VM, so a checkout in it is about as fast as in a regular container. The VM costs
-memory on the node on top of the Size (see [Size](#size)). A program in the VM can connect to a vsock listener on the
-node, which the Fence does not see. `jr2 up` prints the listeners that it finds on the network of the node, and says
-that it cannot see the listeners in the network of each pod and container.
+memory on the node on top of the Size (see [Size](#size)). On a runtime that does not isolate vsock, a program in the VM
+can connect to a vsock listener on the node, which the Fence does not see. `sandbox.vsock` defaults to `"isolated"` so
+`jr2 up` proves vsock isolation by trial and refuses unisolated nodes unless you set `"no-listeners"` or `"warn"`. For
+an unisolated node, `jr2 up` prints the listeners on the network of the node and says that listeners in other pods and
+containers are unknown.
 
 ### The Sandbox Image
 
@@ -472,8 +474,9 @@ A Sandbox lands where an ordinary pod lands. These nodes are the Sandbox nodes o
 them, and the set changes when nodes join or leave the cluster. When a Sandbox runs on a kernel of its own, it lands
 only on such a node that has Kata, which [`jr2 cluster init`](../reference/cli.md#cluster-init) installs on each node
 that has KVM. `jr2 up` installs no Kata. A node that joins the cluster after the last `jr2 cluster init` gets no Sandbox
-until `jr2 cluster init` runs again and installs Kata there. To limit the nodes, set
-[`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
+until `jr2 cluster init` runs again and installs Kata there. Of those nodes, a Sandbox lands only on a node that passed
+jr2's trials of host vsock, which carries jr2's label of the Instance's `sandbox.vsock`. jr2 puts that label; you do
+not. To limit the nodes, set [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`. After Placing, the pod has 120
 seconds to become ready.
 

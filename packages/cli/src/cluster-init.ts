@@ -6,7 +6,8 @@
 // record names a node with no KVM, the run reads each node first and plans from that read, so a refusal and a node
 // that is left out come from a fresh read, never from the record of an earlier one alone. `jr2 up`
 // changes no node: it uses what the cluster has, and finds the Isolation case at each converge. `jr2 cluster remove`
-// removes what this command installed.
+// removes what this command installed. Each run that does not abort also applies the admission policy
+// `jr2-operator-boundary` with its binding (ADR-0001), which `jr2 up` with `operator.manage: false` reads.
 //
 // The command has no Instance: it reads no `jr2.config.ts`, so it cannot know which nodes an Instance's
 // `sandbox.tolerations` let in (ADR-0052). Its nodes are each node that is not cordoned, with or without a taint, so
@@ -15,7 +16,9 @@
 //
 //   the VM case     a node has KVM: Kata goes on each node with KVM and no Kata of jr2's, and a trial pod on
 //                   `kata-jr2` checks each node that has it. A second run with nothing to install asks nothing,
-//                   reads each node again into the record, says so in one line, and changes no node.
+//                   reads each node again into the record, tries jr2's runtime on each node of jr2's Kata, puts
+//                   jr2's labels of sandbox.vsock on the nodes that pass (`trialAndLabelKataNodes`), and says so;
+//                   it installs nothing on a node.
 //   no KVM          no node has KVM: a refusal that names each node and why, and says what `jr2 up` finds there:
 //                   the node's-kernel case, where a Sandbox shares the node's kernel (ADR-0085).
 //   unknown KVM     a node whose KVM jr2 cannot read: a refusal, because a fact that jr2 cannot read is never
@@ -38,17 +41,23 @@ import {
 import { OPERATOR_NAMESPACE } from "./deploy.ts";
 import {
   convergeKata,
+  trialAndLabelKataNodes,
   describeKataInstall,
   KATA_RECORD,
   KATA_RUNTIME_CLASS,
   kataManifest,
   planKata,
   recordNodes,
+  recordVsockIsolation,
+  trialVsockIsolation,
+  vsockLines,
   type IsolationCase,
   type KataManifest,
   type KataPlan,
+  type NodeRead,
 } from "./kata-install.ts";
 import { ensureNamespace, type KubeAdmin } from "./kube.ts";
+import { applyOperatorBoundary } from "./operator-boundary.ts";
 import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./nodes.ts";
 import { kindCluster } from "./sweep.ts";
 
@@ -231,7 +240,10 @@ function checkoutNotKind(context: string): Error {
 
 /** Run `jr2 cluster init`. Returns the exit code. */
 export async function clusterInit(
-  kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs">,
+  kube: Pick<
+    KubeAdmin,
+    "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs" | "label"
+  >,
   opts: ClusterInitOpts,
 ): Promise<number> {
   const ctx = opts.context ? { context: opts.context } : {};
@@ -248,28 +260,47 @@ export async function clusterInit(
   // record can be of an earlier read (KVM came to the node after it), and with operator.manage: false only this command
   // reads a node again (ADR-0085). So the run first reads each node again, which changes no node and asks nothing,
   // and plans from that read.
-  let recorded = false;
+  let recorded: Map<string, NodeRead & { at?: string }> | undefined;
+  let imageCache: string | undefined;
+  const getImage = async (): Promise<string> => (imageCache ??= await opts.operatorImage(nodes));
   if (kata.owner !== "foreign" && kata.noKvm.length > 0) {
-    const image = await opts.operatorImage(nodes);
+    const image = await getImage();
     opts.log(NODE_READ_NOTICE);
-    await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
-    recorded = true;
+    recorded = await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     kata = await planKata(kube, { nodes, manifest, install: true, ...ctx });
   }
   const install = describeKataInstall(kata, manifest);
   const plan = clusterInitPlan({ kata, excluded, ...(install ? { install } : {}) });
+  // The admission policy that holds the operator's writes to the namespaces of the Instances, with its binding
+  // (ADR-0001): `jr2 up` with operator.manage: false reads it and does not converge without the one of its Kit, and
+  // the cluster's admin, who runs the operator in that mode, runs this command, again after each upgrade of the Kit. It
+  // changes no node, so only the install asks first.
+  const boundary = () => applyOperatorBoundary(kube, { ...ctx, log: opts.log });
   if (plan.kind === "refuse") {
+    await boundary();
     for (const line of plan.lines) opts.log(line);
     return 1;
   }
   if (plan.kind === "done") {
-    // Nothing to install, and still a read of each node, which changes no node, so it asks nothing: the record of
-    // each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone (ADR-0085).
+    // Nothing to install, and still a read of each node (and the trials on Kata nodes, and jr2's labels), which install
+    // nothing on a node, so it asks nothing: a label is the API's metadata of a node, which the next run corrects; the
+    // record of each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone
+    // (ADR-0085).
+    const image = await getImage();
     if (!recorded) {
-      const image = await opts.operatorImage(nodes);
       opts.log(NODE_READ_NOTICE);
-      await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
+      recorded = await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     }
+    const kataNodes = nodes.filter((n) => kata.kataNodes.includes(n.metadata.name));
+    if (kataNodes.length > 0) {
+      const results = await trialVsockIsolation(kube, { nodes: kataNodes, image, ...ctx, ...poll });
+      await recordVsockIsolation(kube, kata, recorded, nodes, results, { ...ctx, ...poll });
+      for (const line of vsockLines(kataNodes, recorded)) opts.log(line);
+    }
+    // The boundary before the trial of the runtime, whose failure is a refusal: the run applies it also then.
+    await boundary();
+    // jr2's labels of the nodes that pass its trials: a Sandbox is placed only on such a node (ADR-0085).
+    await trialAndLabelKataNodes(kube, { nodes, kataNodes, reads: recorded, image, ...ctx, ...poll, log: opts.log });
     for (const line of plan.lines) opts.log(line);
     return 0;
   }
@@ -284,7 +315,8 @@ export async function clusterInit(
     );
     return 1;
   }
-  const image = await opts.operatorImage(nodes);
+  await boundary();
+  const image = await getImage();
   // The trial pods are short pods in jr2's namespace; the node read makes it too (`readNodes`).
   await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
   const found = await convergeKata(kube, kata, {

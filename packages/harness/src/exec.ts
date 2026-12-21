@@ -29,7 +29,7 @@
 
 import { StringDecoder } from "node:string_decoder";
 import type { ChildPolicy } from "./children.ts";
-import { thereIn, type Spawned } from "./spawner.ts";
+import { SpawnLostError, thereIn, type Spawned } from "./spawner.ts";
 import type { ExecOutcome, ExecRead, ExecRequest } from "./wire.ts";
 
 /** Characters of stream an exec keeps for a reader behind it: past this the oldest are dropped. */
@@ -162,11 +162,19 @@ export class Execs {
         else this.settle(id, exec, { outcome: "exited", code: code ?? 0, tail });
       },
       (e: Error & { code?: unknown }) => {
+        if (exec.output !== undefined) return;
+        clearTimeout(exec.timer);
+        // Killed, and its exit did not come in the spawner's bound (`SpawnLostError`): it settles as
+        // the kill that this side sent, so the Effect's timeout is kept (TH-1, E-5).
+        if (e instanceof SpawnLostError && exec.ended !== undefined) {
+          this.append(exec, `jr2: ${e.message}\n`);
+          if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail: exec.tail });
+          else this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: exec.tail });
+          return;
+        }
         // It did not start (ENOENT, EACCES), or the spawner ended under it: the shell's exit 127,
         // with the reason in the stream.
-        if (exec.output !== undefined) return;
         this.append(exec, `jr2: could not start ${req.argv[0]}: ${e.message}\n`);
-        clearTimeout(exec.timer);
         if (exec.ended === "killed") this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: exec.tail });
         else this.settle(id, exec, { outcome: "exited", code: 127, tail: exec.tail });
       },

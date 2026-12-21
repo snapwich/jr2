@@ -75,6 +75,8 @@ import { partsOf } from "./parts.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AddressInfo } from "node:net";
+import type { Server as HttpServer } from "node:http";
+import { boundConnections } from "./connection-bound.ts";
 import { serve } from "@hono/node-server";
 import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush, harnessDialRetries } from "./harness-client.ts";
@@ -221,13 +223,24 @@ export type InstanceOptions = {
   hookPost?: HookPost;
   /** The port of the metrics listener (ADR-0087). Default 0: a port that the kernel gives. */
   metricsPort?: number;
+  /** How long one text of the metrics answers each scrape (`METRICS_CACHE_MS`). Tests that scrape
+   * at once after a change give 0. */
+  metricsCacheMs?: number;
   /** The `fetch` with which the trace exporter posts to the config's `traces.endpoint` (ADR-0087).
    * Default: the global `fetch`. A test injects its own. */
   traceFetch?: typeof fetch;
 };
 
 /** What one restore did with the runs it found persisted (ADR-0007, ADR-0030). */
-export type RestoreOutcome = { reattached: string[]; lost: string[]; drifted: string[]; failed: string[] };
+export type RestoreOutcome = {
+  reattached: string[];
+  lost: string[];
+  drifted: string[];
+  failed: string[];
+  /** The runs that held the busy mark when `BUSY_BOOTS_MAX` boots in a row ended: ended `error`,
+   * not restored (ADR-0007). */
+  faulted: string[];
+};
 
 export type RunningInstance = {
   host: RunHost;
@@ -328,6 +341,24 @@ export function watchEventLoopLag(windowMs = LAG_WINDOW_MS): { read(): number | 
     },
   };
 }
+
+/**
+ * The most connections that the API listener holds at one time (M-6, B-3). Its open band needs no
+ * token, and any pod that is not a Sandbox reaches the port, so with no bound a client could hold
+ * sockets until the process ends. Past it the oldest connection with no answer in progress goes, and
+ * the new one stays (`boundConnections`): the kubelet's probe of `/healthz` comes on this port, and
+ * a bound that closed the new connection would let idle sockets make the probe fail. It is above
+ * the event streams' bound (`EVENT_STREAMS_MAX`), so a connection that can go is always there, and
+ * the requests of the CLI and the Console still get in beside the streams.
+ */
+export const API_MAX_CONNECTIONS = 4096;
+/**
+ * The timeouts of the API listener (M-6, B-3): a client has 10 s to send the headers of a request
+ * and 300 s to send its whole body (`PUT /assembly` sends the largest), so a connection that
+ * sends slowly holds no socket for ever. An event stream is the answer, not the request, so no
+ * timeout cuts it.
+ */
+export const API_LISTENER_TIMEOUTS = { headersTimeout: 10_000, requestTimeout: 300_000 } as const;
 
 /** Boot an instance folder into a running orchestrator (discover → restore → serve). */
 export async function startInstance(opts: InstanceOptions): Promise<RunningInstance> {
@@ -536,7 +567,12 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
   metrics.levels(() => host.levels());
   metrics.workflows(() => host.workflowLabels());
   metrics.levels(() => processLevels());
-  const forMetrics = await listenMetrics({ text: () => metrics.text(), port: opts.metricsPort ?? 0, hostname });
+  const forMetrics = await listenMetrics({
+    text: () => metrics.text(),
+    port: opts.metricsPort ?? 0,
+    hostname,
+    ...(opts.metricsCacheMs !== undefined ? { cacheMs: opts.metricsCacheMs } : {}),
+  });
   closeOnThrow.push(() => forMetrics.close());
 
   // The named Charts (ADR-0070). The runtime ones are read from the volume now, and admitted when
@@ -701,7 +737,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
   // wait, untouched, and the first publish restores them (`activate` above).
   const restored: RestoreOutcome = current
     ? await host.restore()
-    : { reattached: [], lost: [], drifted: [], failed: [] };
+    : { reattached: [], lost: [], drifted: [], failed: [], faulted: [] };
   // The standing Workflows (ADR-0017), after the restore, so a restored standing run is kept and not
   // started a second time. With no current Assembly there is none: the first publish starts them.
   if (current) await host.keepStanding("boot");
@@ -890,7 +926,9 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
     fetch: countedFetch(app.fetch, answered),
     port: opts.port ?? 0,
     hostname,
+    serverOptions: API_LISTENER_TIMEOUTS,
   });
+  boundConnections(server as HttpServer, API_MAX_CONNECTIONS);
   const port = await new Promise<number>((resolve) => {
     server.once("listening", () => resolve((server.address() as AddressInfo).port));
   });

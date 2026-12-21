@@ -59,6 +59,13 @@ export class RunawayWatch {
     this.signature = "";
   }
 
+  /** Trip for another bound of the Turn (what a guest harness's Turn keeps, `claude-turn.ts`). The
+   * first reason stays. */
+  trip(reason: string): string {
+    this.tripped ||= reason;
+    return this.tripped;
+  }
+
   /** Count one tool call. The reason when this call trips the watch, else "". */
   count(name: string, args: unknown): string {
     this.steps += 1;

@@ -221,8 +221,9 @@ each container.
 
 Two things change. Workspace code can reach the files and processes of the
 [User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
-forwarded ssh agent: `jr2 up` warns at each converge for a Workspace that has both. And a container can open a vsock
-socket to the node, which the Fence does not see.
+forwarded ssh agent: `jr2 up` warns at each converge for a Workspace that has both. And on a runtime that does not
+isolate vsock, a container can open a vsock socket to the node, which the Fence does not see. By default,
+`sandbox.vsock` is `"isolated"`, so `jr2 up` refuses such a node unless you set `"no-listeners"` or `"warn"`.
 [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) tells more.
 
 ## Effect secrets
@@ -241,6 +242,14 @@ push credential and no other Effect secret. It is behind the Fence of the Worksp
 
 The Effector removes each Effect secret that it holds from what it returns, in the forms that it sent and in common
 encodings. It does not find a changed form of an Effect secret, such as a hash or a part of it.
+
+A `command` whose program runs a file of the commit gives its Effect secrets to that file. Examples are `npm publish`,
+which runs the scripts of the package, `make release` and `./scripts/deploy.sh`. The Agent writes the commit. Thus the
+file can write a secret in a changed form, and the `tail` of the output gives it to your Machine, and to each Agent that
+your Machine gives the output to. The Agent then has the secret. To prevent this, set `tail: 0` on such a `command`.
+Then the output has no tail: it gives how the command ended and its exit code, and nothing that the program wrote. The
+Agent cannot read why the command failed. A `command` whose program runs no file of the commit, such as
+`terraform apply` on the files of the commit, does not give its secret to the Agent.
 
 ## Git credentials
 

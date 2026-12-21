@@ -20,6 +20,7 @@ import {
   kataManifest,
 } from "../src/kata-install.ts";
 import type { KubeAdmin } from "../src/kube.ts";
+import { OPERATOR_BOUNDARY } from "../src/operator-boundary.ts";
 import { kitImageRefs, publishedKitRefs, type BuildPort } from "../src/build.ts";
 import { cluster } from "../src/commands/cluster.ts";
 import type { Io } from "../src/output.ts";
@@ -27,7 +28,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { NodeObject } from "../src/nodes.ts";
+import { vsockNodeLabel, type NodeObject } from "../src/nodes.ts";
 import { COMMANDS, commandNamed } from "../src/command-table.ts";
 
 const none: ClusterInitFacts["kata"] = {
@@ -141,7 +142,16 @@ function readingKube(
   /** The image of each container of each pod that the run made. */
   const images: string[] = [];
   const pods = new Map<string, unknown>();
+  const podLogs = new Map<string, string>();
   let record = opts.record;
+  let recordVersion = 1;
+  /** A write of jr2's record names the version that it read (ADR-0085). */
+  const writeRecord = (o: { metadata: { namespace: string; name: string }; data: Record<string, string> }) => {
+    writes.push(`ConfigMap ${o.metadata.namespace}/${o.metadata.name}`);
+    writes.push(`data ${JSON.stringify(o.data)}`);
+    record = o.data;
+    recordVersion++;
+  };
   const answer = opts.answer ?? { kvm: "yes", vsockOk: true, shmBytes: 2 ** 30 };
   const kube = {
     context: async () => "kind-test",
@@ -151,7 +161,7 @@ function readingKube(
         : o.kind === "runtimeclass"
           ? classes
           : o.kind === "configmap" && record !== undefined
-            ? [{ metadata: { name: KATA_RECORD }, data: record }]
+            ? [{ metadata: { name: KATA_RECORD, resourceVersion: String(recordVersion) }, data: record }]
             : []) as any,
     getJson: async (opts: { kind: string; name: string }) =>
       opts.kind === "pod"
@@ -165,20 +175,34 @@ function readingKube(
         writes.push(`${o.kind} ${o.metadata.namespace}/${o.metadata.labels?.app ?? o.metadata.name}`);
         if (o.kind === "Pod") {
           images.push(...(o.spec?.containers ?? []).map((c: { image: string }) => c.image));
-          pods.set(o.metadata.name, {
-            status: {
-              phase: "Succeeded",
-              containerStatuses: [
-                {
-                  state: {
-                    terminated: {
-                      message: `jr2.node-read ${JSON.stringify(answer)}`,
+          const app = o.metadata.labels?.app;
+          if (app === "jr2-vsock-listen") {
+            pods.set(o.metadata.name, { status: { phase: "Running" } });
+            podLogs.set(o.metadata.name, 'jr2.vsock-listen {"port":41234,"control":40001}\n');
+          } else {
+            const message =
+              app === "jr2-vsock-dial"
+                ? 'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"connect refused"}'
+                : app === "jr2-vsock-control"
+                  ? 'jr2.vsock-control {"port":41234,"listening":true,"accepted":0}'
+                  : app === "jr2-kata-trial"
+                    ? 'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}'
+                    : `jr2.node-read ${JSON.stringify(answer)}`;
+            pods.set(o.metadata.name, {
+              status: {
+                phase: "Succeeded",
+                containerStatuses: [
+                  {
+                    state: {
+                      terminated: {
+                        message,
+                      },
                     },
                   },
-                },
-              ],
-            },
-          });
+                ],
+              },
+            });
+          }
         }
         if (o.kind === "ConfigMap") {
           writes.push(`data ${JSON.stringify(o.data)}`);
@@ -187,19 +211,34 @@ function readingKube(
       }
     },
     create: async (opts: { manifest: string }) => {
+      const o = JSON.parse(opts.manifest);
       // Each namespace is there, as `getJson` says: the API answers AlreadyExists, and nothing is written.
-      if ((JSON.parse(opts.manifest) as { kind: string }).kind === "Namespace") return "exists";
+      if (o.kind === "Namespace") return "exists";
+      if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) {
+        if (record !== undefined) return "exists";
+        writeRecord(o);
+        return "created";
+      }
       writes.push(`create ${opts.manifest}`);
       return "created";
     },
-    replace: async () => {
-      throw new Error("a replace");
+    replace: async (opts: { manifest: string }) => {
+      const o = JSON.parse(opts.manifest);
+      if (o.kind !== "ConfigMap" || o.metadata.name !== KATA_RECORD) throw new Error("a replace");
+      if (record === undefined || o.metadata.resourceVersion !== String(recordVersion)) return "changed";
+      writeRecord(o);
+      return "replaced";
     },
     deleteObject: async () => {},
     deleteIf: async () => {
       throw new Error("a delete");
     },
-    logs: async () => "",
+    // A label of a node: `label <node> <key>=<value>` or `label <node> <key>-`, in the order of the keys.
+    label: async (o: { kind: string; name: string; labels: Record<string, string | null> }) => {
+      for (const [k, v] of Object.entries(o.labels))
+        writes.push(`label ${o.name} ${v === null ? `${k}-` : `${k}=${v}`}`);
+    },
+    logs: async (o: { pod?: string }) => (o?.pod ? (podLogs.get(o.pod) ?? "") : ""),
   } as unknown as KubeAdmin;
   return { kube, writes, images };
 }
@@ -208,7 +247,10 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
   const m = await kataManifest();
   const { kube, writes } = readingKube(
     [
-      { metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } } },
+      {
+        metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } },
+        status: { nodeInfo: { kernelVersion: "6.6.87" } },
+      },
       { metadata: { name: "cp" }, spec: { unschedulable: true } },
     ] as NodeObject[],
     [{ metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } }, handler: "kata-jr2" }],
@@ -227,31 +269,61 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
   });
   assert.equal(code, 0);
   assert.deepEqual(asked, []);
-  // The node read's pod on each node of the list, in jr2-system, and the record of what it read; no other write.
+  // The node read's pod, the vsock-isolation trial pods on the Kata node, and the record writes in jr2-system.
   assert.deepEqual(writes.slice(0, 2), ["Pod jr2-system/jr2-node-read", "ConfigMap jr2-system/jr2-kata-nodes"]);
-  assert.equal(writes.length, 3, writes.join("\n"));
-  const data = JSON.parse(writes[2]!.slice("data ".length)) as Record<string, string>;
+  // The control after the dial proves that the listener was alive at it (ADR-0085).
+  assert.deepEqual(writes.slice(3, 7), [
+    "Pod jr2-system/jr2-vsock-listen",
+    "Pod jr2-system/jr2-vsock-dial",
+    "Pod jr2-system/jr2-vsock-control",
+    "ConfigMap jr2-system/jr2-kata-nodes",
+  ]);
+  const data = JSON.parse(writes[7]!.slice("data ".length)) as Record<string, string>;
+  // The admission policy that holds the operator's writes, with its binding (ADR-0001). Then the trial of jr2's runtime
+  // on the node, and jr2's labels of each sandbox.vsock value that the node meets: a Sandbox is placed only on a node
+  // with the label of its Instance's value (ADR-0085).
+  assert.deepEqual(writes.slice(8), [
+    `ValidatingAdmissionPolicy undefined/${OPERATOR_BOUNDARY}`,
+    `ValidatingAdmissionPolicyBinding undefined/${OPERATOR_BOUNDARY}`,
+    "Pod jr2-system/jr2-kata-trial",
+    `label a ${vsockNodeLabel("isolated")}=true`,
+    `label a ${vsockNodeLabel("no-listeners")}=true`,
+    `label a ${vsockNodeLabel("warn")}=true`,
+  ]);
   assert.deepEqual(Object.keys(data), ["a"]);
   const entry = JSON.parse(data.a!);
   assert.equal(entry.uid, "ua");
   assert.equal(entry.kvm, "yes");
   assert.equal(entry.shmBytes, 2 ** 30);
+  assert.equal(entry.vsockIsolated, true);
   assert.ok(!Number.isNaN(Date.parse(entry.at)), "the time of the read");
   // No question comes before this read, so the first line says what the read does to a node.
   assert.equal(lines[0], NODE_READ_NOTICE);
   assert.match(lines[0]!, /loads the kernel module vsock_diag/);
-  assert.match(lines[1]!, /^cluster init: nothing to change — jr2's Kata is on a/);
-  assert.match(lines[2]!, /^ {2}left out: cp \(cordoned/);
+  assert.match(lines[1]!, /^vsock: a: isolated —/);
+  assert.equal(lines[2], `operator: applying the admission policy ${OPERATOR_BOUNDARY} with its binding`);
+  assert.match(lines[3]!, /^kata: a: labeled sandbox-vsock\.jr2\.dev\/isolated, /);
+  assert.match(lines[4]!, /^cluster init: nothing to change — jr2's Kata is on a/);
+  assert.match(lines[5]!, /^ {2}left out: cp \(cordoned/);
 });
 
 test("jr2 cluster init reads again each node that its record names with no KVM before it refuses or leaves the node out, so a node that has KVM now is asked for, and a refusal comes from a fresh read (ADR-0085)", async () => {
   const m = await kataManifest();
   const stale = {
-    a: JSON.stringify({ uid: "ua", kvm: "no", kvmWhy: "no /dev/kvm", vsockOk: true, at: "2026-11-01T00:00:00Z" }),
+    a: JSON.stringify({
+      uid: "ua",
+      kernel: "6.6.87",
+      kvm: "no",
+      kvmWhy: "no /dev/kvm",
+      vsockOk: true,
+      at: "2026-11-01T00:00:00Z",
+    }),
   };
+  // The node as its kubelet reports it: the record's entry is its own by its uid and its kernel version (ADR-0085).
+  const nodeA = [{ metadata: { name: "a", uid: "ua" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } }];
   // The node has KVM now: the run reads it, records it, and asks to install there.
   {
-    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as unknown as NodeObject[], [], {
+    const { kube, writes } = readingKube(nodeA as unknown as NodeObject[], [], {
       record: { ...stale },
     });
     const lines: string[] = [];
@@ -280,7 +352,7 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
   }
   // The node still has no KVM: the refusal names the reason of this run's read, and the record is fresh.
   {
-    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as unknown as NodeObject[], [], {
+    const { kube, writes } = readingKube(nodeA as unknown as NodeObject[], [], {
       record: { ...stale },
       answer: { kvm: "no", kvmWhy: "the node has no /dev/kvm now", vsockOk: true },
     });
@@ -297,6 +369,11 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
     assert.match(lines.join("\n"), /a: the node has no \/dev\/kvm now/);
     assert.doesNotMatch(lines.join("\n"), /a: no \/dev\/kvm$/m);
     assert.deepEqual(writes.slice(0, 2), ["Pod jr2-system/jr2-node-read", "ConfigMap jr2-system/jr2-kata-nodes"]);
+    // With no KVM, jr2 up still runs the operator: the refusal applies the policy that holds its writes (ADR-0001).
+    assert.deepEqual(writes.slice(3), [
+      `ValidatingAdmissionPolicy undefined/${OPERATOR_BOUNDARY}`,
+      `ValidatingAdmissionPolicyBinding undefined/${OPERATOR_BOUNDARY}`,
+    ]);
   }
 });
 
@@ -396,7 +473,7 @@ async function initFrom(kitDir: string, opts: { context?: string; held?: string[
     [
       {
         metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } },
-        status: { nodeInfo: { architecture: "amd64" } },
+        status: { nodeInfo: { architecture: "amd64", kernelVersion: "6.6.87" } },
       },
     ] as unknown as NodeObject[],
     [{ metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } }, handler: "kata-jr2" }],
@@ -436,7 +513,11 @@ test("jr2 cluster init in a kit checkout runs its node read on the operator imag
     `build ${ref} linux/amd64 -f ${join(CHECKOUT, "operator", "Dockerfile")}`,
     `kind-load ${ref} → test`,
   ]);
-  assert.deepEqual(images, [ref], "the node read runs the image of the checkout");
+  assert.deepEqual(
+    images,
+    [ref, ref, ref, ref, ref],
+    "the node read, the vsock trial and the trial of the runtime run the image of the checkout",
+  );
   assert.ok(err().includes(`images: kit checkout at ${CHECKOUT.replace(/\/$/, "")} — building the Kit image operator`));
   assert.ok(err().includes(`operator image: building ${ref}\n`), err());
 });
@@ -446,7 +527,7 @@ test("jr2 cluster init in a kit checkout loads the operator image that the host 
   const { run, images, docker, err } = await initFrom(CHECKOUT, { held: [ref] });
   assert.equal(await run, 0, err());
   assert.deepEqual(docker, [`kind-load ${ref} → test`]);
-  assert.deepEqual(images, [ref]);
+  assert.deepEqual(images, [ref, ref, ref, ref, ref]);
   // The command has no --force, so the line names none.
   assert.ok(err().includes(`operator image: ${ref} (host-built — build skipped, delivering)\n`), err());
 });
@@ -456,7 +537,7 @@ test("jr2 cluster init installed from npm runs its node read on the published op
   const { run, images, docker, err } = await initFrom(installed);
   assert.equal(await run, 0, err());
   assert.deepEqual(docker, []);
-  assert.deepEqual(images, [publishedKitRefs().operator]);
+  assert.deepEqual(images, Array(5).fill(publishedKitRefs().operator));
 });
 
 test("jr2 cluster init in a kit checkout refuses a context that is not a kind cluster, before it builds or writes anything", async () => {

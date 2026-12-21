@@ -14,11 +14,14 @@
 //   POST   /_jr2/guest-turns        {id, token, target, standIn?, models}  → 201 {}
 //   DELETE /_jr2/guest-turns/{id}   → 200 {byModel: {<model id>: {input, output, cacheRead, cacheWrite, requests}},
 //                                            failed: {limit, other}}
-//   DELETE /_jr2/guest-turns        → 200 {}  (W2b: every token, as a DELETE of each id would)
+//   DELETE /_jr2/guest-turns        → 200 {turns: {<id>: {byModel, failed}}}  (W2b: every token, as a
+//                                            DELETE of each id would; an older `proxy` answers {})
 //
 // The Harness of a Custodian withdraws every token once when it starts, before it admits a Turn
 // (`withdrawLeftTokens`): a restart of the Harness's container cuts its Turns, and the token of a cut
-// Turn must not stay live in `proxy`, which did not restart.
+// Turn must not stay live in `proxy`, which did not restart. The answer holds what each such Turn
+// spent, and the Harness writes it to its log: the Settlement of such a Turn was made by the rebuild,
+// with no usage (ADR-0031).
 
 import { logLine } from "./log-line.ts";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -76,8 +79,9 @@ export type GuestTurns = {
   /** Withdraw the token, and read the Turn's Usage and how many of its calls failed. All its
    * tries end within `withdrawMs`. */
   withdraw(id: string): Promise<GuestTurnWithdrawn>;
-  /** Withdraw every token that `proxy` holds (W2b). */
-  withdrawAll(): Promise<void>;
+  /** Withdraw every token that `proxy` holds (W2b), and read what each of their Turns spent, by
+   * the Turn's id. */
+  withdrawAll(): Promise<Record<string, GuestTurnWithdrawn>>;
   /** The longest time that a withdraw takes, all its tries together. */
   readonly withdrawMs: number;
 };
@@ -166,7 +170,7 @@ export function guestTurnsAt(
       if (res.status !== 200) {
         throw new Error(`proxy did not withdraw the tokens: ${res.status} ${await bodyText(res)}`);
       }
-      await res.body?.cancel();
+      return leftOf(await res.json().catch(() => undefined));
     },
   };
 }
@@ -179,7 +183,36 @@ export function guestTurnsAt(
  */
 export async function withdrawLeftTokens(turns: GuestTurns, log: (line: string) => void): Promise<void> {
   try {
-    await turns.withdrawAll();
+    const left = await turns.withdrawAll();
+    for (const [turn, { byModel, failed }] of Object.entries(left)) {
+      // The count of a Turn that the restart cut: its Settlement has no usage, so the log is where
+      // it is read (C-2 of the validation of v0.12.0).
+      const sum = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, requests: 0 };
+      for (const u of Object.values(byModel)) {
+        sum.input += u.input;
+        sum.output += u.output;
+        sum.cacheRead += u.cacheRead;
+        sum.cacheWrite += u.cacheWrite;
+        sum.requests += u.requests;
+      }
+      log(
+        logLine("harness", [
+          ["action", "left-turn"],
+          ["turn", turn],
+          ["models", Object.keys(byModel).join(",")],
+          ["input", sum.input],
+          ["output", sum.output],
+          ["cache_read", sum.cacheRead],
+          ["cache_write", sum.cacheWrite],
+          ["requests", sum.requests],
+          ["failed", (failed?.limit ?? 0) + (failed?.other ?? 0)],
+          [
+            "msg",
+            "proxy withdrew the token of a Turn that a restart of this Harness cut; this is its count (ADR-0086)",
+          ],
+        ]),
+      );
+    }
   } catch (err) {
     log(
       logLine("harness", [
@@ -194,6 +227,23 @@ export async function withdrawLeftTokens(turns: GuestTurns, log: (line: string) 
 async function bodyText(res: Response): Promise<string> {
   const text = await res.text().catch(() => "");
   return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+}
+
+/** The answer of a withdraw of every token, checked: each Turn's answer as `withdrawnOf` reads it.
+ * An answer of an older `proxy` (`{}`) or out of its shape holds no Turn, and an entry out of its
+ * shape is left out: the count is for the log alone. */
+export function leftOf(body: unknown): Record<string, GuestTurnWithdrawn> {
+  const turns = (body as { turns?: unknown } | null | undefined)?.turns;
+  if (typeof turns !== "object" || turns === null || Array.isArray(turns)) return {};
+  const out: Record<string, GuestTurnWithdrawn> = {};
+  for (const [id, raw] of Object.entries(turns as Record<string, unknown>)) {
+    try {
+      out[id] = withdrawnOf(raw);
+    } catch {
+      // Not the shape of a withdraw's answer.
+    }
+  }
+  return out;
 }
 
 /** The `byModel` of a withdraw's answer, checked: `proxy` is jr2's, but a wrong shape must not be a

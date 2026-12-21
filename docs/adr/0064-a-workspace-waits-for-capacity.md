@@ -52,7 +52,9 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
 - **jr2 caps nothing of its own.** Not live Workspaces (R4), not concurrent Turns per provider (R5). See the options.
 - **A provider's refusal is named.** A Turn that ends because the Harness's provider retries ran out has a fault reason
   with the fixed prefix `provider limit`, as a memory kill has `memory limit` (ADR-0061), so `jr2 status` and the
-  Machine can tell provider pressure from a bug.
+  Machine can tell provider pressure from a bug. The Orchestrator reads the limit from the Settlement's
+  `error.provider.limit`, which the Harness sets from what it counted, and never from the message: the message of a
+  guest harness is text from the Sandbox.
 
 ## Considered options
 

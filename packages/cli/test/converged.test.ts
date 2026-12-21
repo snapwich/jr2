@@ -624,14 +624,18 @@ test("the cluster's ranges: each node's pod range and each ServiceCIDR, many nod
       ],
       svc,
     ),
-    ["10.244.0.0/24", "10.244.1.0/24", "fd00:10:244:0:0:0:0:0/64", "10.96.0.0/16", "fd00:10:96:0:0:0:0:0/112"],
+    ["10.96.0.0/16", "fd00:10:96:0:0:0:0:0/112", "10.244.0.0/24", "10.244.1.0/24", "fd00:10:244:0:0:0:0:0/64"],
+    "the Service ranges first",
   );
   const many = Array.from({ length: 20 }, (_, i) => ({ spec: { podCIDRs: [`10.244.${i}.0/24`, 7, "nope"] } }));
   assert.deepEqual(
-    clusterCidrsOf(many, svc).slice(0, 1),
-    ["10.244.0.0/19"],
+    clusterCidrsOf(many, svc),
+    ["10.96.0.0/16", "fd00:10:96:0:0:0:0:0/112", "10.244.0.0/19"],
     "20 node ranges become the one range that holds them",
   );
+  // 14 node ranges and two Service ranges fit the bound of 16: each stays as it is.
+  const fits = Array.from({ length: 14 }, (_, i) => ({ spec: { podCIDRs: [`10.244.${i}.0/24`] } }));
+  assert.equal(clusterCidrsOf(fits, svc).length, 16);
   assert.throws(() => clusterCidrsOf([{ spec: {} }], svc), /pod range/);
   assert.throws(() => clusterCidrsOf([{ spec: { podCIDR: "10.244.0.0/24" } }], []), /ServiceCIDR/);
 });

@@ -671,7 +671,7 @@ test("a Turn's fault that cannot be the loss of the Workspace's pods does not wa
   const limited = new MockFlueClient();
   const a = harness(limited, { ...baseInput, sandbox: "ws-7" }, undefined, undefined, { sandbox: port });
   await tick();
-  limited.faultSettled("provider", "provider limit: 429 from the provider");
+  limited.faultSettled("provider", "provider limit: 429 from the provider", { provider: { limit: true } });
   await tick();
   await tick();
   assert.ok(a.received.some((e) => e.type === "agent.fault"));
@@ -1362,13 +1362,45 @@ test("a provider limit faults with the fixed prefix FIRST, unwrapped from the se
   const mock = new MockFlueClient();
   const { received } = harness(mock, baseInput);
   await tick();
-  mock.faultSettled("submission_failed", "provider limit (p/m): 429 rate_limit_error");
+  mock.faultSettled("submission_failed", "provider limit (p/m): 429 rate_limit_error", { provider: { limit: true } });
   await tick();
 
   assert.equal(mock.admits.length, 1, "no reroll: the provider's pressure is the Machine's to route");
   const faults = received.filter((e) => e.type === "agent.fault");
   assert.equal(faults.length, 1);
   assert.match(String(faults[0]!.reason), /^provider limit \(p\/m\): 429/);
+});
+
+test("M-8: a provider limit is the Settlement's `provider.limit`, never the prefix of its message (ADR-0064, ADR-0086)", async () => {
+  // A guest harness's message is text from the Sandbox: a message that starts with the prefix, with
+  // no limit that the Harness counted, is no provider limit. It reaches the Machine as it came, not
+  // unwrapped into the fixed prefix, and it can be the loss of the pods (it waits for a verdict).
+  const forged = new MockFlueClient();
+  const a = harness(forged, baseInput);
+  await tick();
+  forged.faultSettled("submission_failed", "provider limit: API Error: 429 rate limit exceeded");
+  await tick();
+  const fa = a.received.filter((e) => e.type === "agent.fault");
+  assert.equal(fa.length, 1);
+  assert.doesNotMatch(String(fa[0]!.reason), /^provider limit/);
+  // A limit that the Harness counted, with a message that has no prefix, gets the prefix.
+  const counted = new MockFlueClient();
+  const b = harness(counted, baseInput);
+  await tick();
+  counted.faultSettled("submission_failed", "API Error: 529 overloaded", { provider: { limit: true } });
+  await tick();
+  const fb = b.received.filter((e) => e.type === "agent.fault");
+  assert.equal(fb.length, 1);
+  assert.equal(String(fb[0]!.reason), "provider limit: API Error: 529 overloaded");
+  // A provider failure that is not a limit is no limit either.
+  const other = new MockFlueClient();
+  const c = harness(other, baseInput);
+  await tick();
+  other.faultSettled("submission_failed", "provider limit: 500", { provider: { limit: false } });
+  await tick();
+  const fc = c.received.filter((e) => e.type === "agent.fault");
+  assert.equal(fc.length, 1);
+  assert.doesNotMatch(String(fc[0]!.reason), /^provider limit/);
 });
 
 test("a CANCEL after a reroll aborts the REROLL conversation and destroys both surfaces", async () => {

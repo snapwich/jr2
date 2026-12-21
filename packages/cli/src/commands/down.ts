@@ -8,8 +8,8 @@
 // agent-sandbox, in each case, and the agent-sandbox that jr2 installed (ADR-0019): its CRD and its
 // controller only while no Sandbox of another owner exists, because a delete of the CRD deletes each
 // Sandbox of each owner at once and such a Sandbox is never ended with no controller; an agent-sandbox
-// of another owner stays — only sane when this was the cluster's last instance, which is the caller's
-// judgment.
+// of another owner stays. `--all` refuses while another namespace has the Instance label, and names each one: the
+// parts that it removes are what each Instance on the cluster needs.
 //
 // `jr2 down` changes no node, as `jr2 up` changes none (ADR-0019): what `jr2 cluster init` installed
 // stays until `jr2 cluster remove` (ADR-0085).
@@ -58,6 +58,46 @@ export async function down(args: string[], io: Io): Promise<number> {
   if (owner !== name) {
     activity(io, `refusing: namespace "${namespace}" on ${context} belongs to another instance ("${owner}")`);
     return 1;
+  }
+
+  // `--all` removes what each Instance of the cluster needs: the operator, its CRDs (with each Workspace and Command
+  // object of the cluster), the admission policies (with them, the refusal of a privileged pod in a namespace that
+  // Docker access made `privileged`), jr2's record of the nodes and the capability key. So it refuses while another
+  // namespace has the Instance label, and names each one. No flag overrides it: the user removes each other Instance
+  // first, with a `jr2 down` of its own.
+  if (values.all) {
+    let others: Array<{ namespace: string; instance: string }>;
+    try {
+      others = (
+        await kube.listJson<{ metadata: { name: string; labels?: Record<string, string> } }>({
+          kind: "namespace",
+          selector: LABEL_INSTANCE,
+          ...ctx,
+        })
+      )
+        .filter((n) => n.metadata.name !== namespace)
+        .map((n) => ({ namespace: n.metadata.name, instance: n.metadata.labels?.[LABEL_INSTANCE] ?? n.metadata.name }));
+    } catch (err) {
+      activity(
+        io,
+        `refusing: jr2 down --all cannot list the namespaces of ${context} ` +
+          `(${(err instanceof Error ? err.message : String(err)).split("\n")[0]!.trim()}), so it cannot know that ` +
+          `no other jr2 Instance is there. Give the user of this context \`list\` on namespaces, or run jr2 down ` +
+          "with no --all. Nothing was changed.",
+      );
+      return 1;
+    }
+    if (others.length > 0) {
+      activity(
+        io,
+        `refusing: jr2 down --all removes the operator, its CRDs and jr2's admission policies, which each jr2 ` +
+          `Instance on ${context} needs, and ${others.length === 1 ? "another Instance is" : "other Instances are"} ` +
+          `there: ${others.map((o) => `namespace "${o.namespace}" (instance "${o.instance}")`).join(", ")}. ` +
+          "Remove each of them first with jr2 down in its folder, then run jr2 down --all again. To remove this " +
+          "Instance alone, run jr2 down with no --all. Nothing was changed.",
+      );
+      return 1;
+    }
   }
 
   const scope = values.all

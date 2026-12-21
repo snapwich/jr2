@@ -66,8 +66,12 @@ Claude Code is the one guest harness that jr2 runs.
     gives the MCP tools to its subagents too, so a subagent can pick from the Menu, and the same rules judge its picks.
     No person answers a permission prompt in a Sandbox, so the Harness allows each call that Claude Code would ask a
     person about.
-  - The Runaway watch counts the tool calls that the stream shows, and a trip ends the Turn
-    ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)).
+  - The Runaway watch counts each call of a Menu or MCP tool in the SDK MCP server, which each such call passes, and
+    each call of Claude Code's own tools that the stream shows. A trip ends the Turn
+    ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)). The stream and the calls come from the
+    Sandbox, and Workspace code can write into the stdout pipe of `claude`, so the server, not the stream, is the source
+    for the calls that it serves: a call that the stream never showed is counted and printed too. A decision of the
+    `PreToolUse` hook is kept by the id and the name of its call.
   - Steering, notices and a change of the Allowed picks reach the model at a step boundary
     ([ADR-0002](0002-duplex-streaming-actor.md)). The Harness gives them as a hook's added context: once after all the
     tool calls of a model answer, also refused ones (`PostToolBatch`), or, after a model answer with no tool call, as
@@ -137,15 +141,22 @@ Claude Code is the one guest harness that jr2 runs.
   query, or, when the guest harness did not stop within the grace, before the interrupt. It waits for the withdraw
   before it closes the input of `claude` or ends the process, so nothing spends while the process ends: at the result
   until `proxy` answers, and on the way of the interrupt at most a grace. When `claude` ends in the middle of a Turn,
-  the token stays for the resume, and the Harness withdraws it when the Turn ends. A restart of the Harness's container
-  ends its Turns, and `proxy` does not restart with it. So the Harness of a Sandbox's Custodian withdraws each token
-  that `proxy` holds when it starts, before it admits a Turn (`DELETE /_jr2/guest-turns`). Kubernetes sends SIGTERM to
-  each container of the Custodian's pod at once, for example when the Workspace ends after the Turn's terminal pick. The
-  Turn withdraws its token when the guest harness stops at the step boundary, at most a grace after the Turn ends, so
-  `proxy` serves on while a token is live: the Turn's model calls and the withdraw, at most 25 s, within the pod's grace
-  of 30 s. It registers no new token then. A `proxy` that stopped at once would lose the usage of the last Turn of each
-  Workspace. `.internal` is the top-level domain for private use, so the name is true and resolves nowhere else. `proxy`
-  serves the route and counts the usage
+  the token stays for the resume, and the Harness withdraws it when the Turn ends. When no resume follows, the Harness
+  withdraws the token before it waits on the process. Each wait for the exit of a process that the Harness killed is
+  bounded: the guest agent sends `exit` only when the pipes of the process were quiet, so a process outside the killed
+  group that writes into the pipe keeps `exit` away. 5 s after SIGKILL, the Harness reads the process's stream no more,
+  and the Turn, the tool call or the step goes on as for a process that ended. A restart of the Harness's container ends
+  its Turns, and `proxy` does not restart with it. So the Harness of a Sandbox's Custodian withdraws each token that
+  `proxy` holds when it starts, before it admits a Turn (`DELETE /_jr2/guest-turns`). `proxy` answers the usage of each
+  Turn that it withdrew, and the Harness writes each to its log (`action=left-turn`). The Settlement of a Turn whose
+  usage did not come (a restart of the Harness, or of `proxy`, which loses its counts) has no `usage`, and its
+  `usageUnknown` says why; `proxy` writes the count of each answer to its log as it counts it. Kubernetes sends SIGTERM
+  to each container of the Custodian's pod at once, for example when the Workspace ends after the Turn's terminal pick.
+  The Turn withdraws its token when the guest harness stops at the step boundary, at most a grace after the Turn ends,
+  so `proxy` serves on while a token is live: the Turn's model calls and the withdraw, at most 25 s, within the pod's
+  grace of 30 s. It registers no new token then. A `proxy` that stopped at once would lose the usage of the last Turn of
+  each Workspace. `.internal` is the top-level domain for private use, so the name is true and resolves nowhere else.
+  `proxy` serves the route and counts the usage
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). A guest harness uses an API key
   only. A Claude subscription (Pro, Max) is out: Anthropic's terms for the Agent SDK let a product authenticate with API
   keys, not with a subscription's login.
@@ -207,9 +218,11 @@ Claude Code is the one guest harness that jr2 runs.
     sends the query's result while the task runs, does not exit, and, when the task ends, starts a turn of its own on a
     token that the Turn withdrew (measured with claude 2.1.346 and a fake Messages server). `WebSearch` is off, because
     it runs on Anthropic's servers, where the Egress list does not apply. `proxy` refuses such a server tool in any
-    request, and each other server tool that reaches the network or runs code on Anthropic's servers (`web_fetch`,
-    `mcp_toolset`, `code_execution`, by prefix), so Workspace code with the Turn's token cannot use one either
-    (ADR-0059). `WebFetch` stays: it fetches from the Sandbox, and the Fence decides
+    request, and each other server tool that reaches the network, runs code or runs another model on Anthropic's servers
+    (`web_fetch`, `mcp_toolset`, `code_execution`, `advisor`, by prefix). It also refuses a content block whose source
+    is a URL or a stored file, a `container_upload` block, and the top-level `fallbacks`, `container` and a `speed`
+    other than `"standard"`. So Workspace code with the Turn's token cannot use one either (ADR-0059). `WebFetch` stays:
+    it fetches from the Sandbox, and the Fence decides
     ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). With `workspace: "read"`, `Edit`, `Write` and
     `NotebookEdit` are off, and `Bash` stays
     ([ADR-0028](0028-what-an-agent-may-do-to-the-workspace-is-part-of-its-definition.md)).
@@ -221,18 +234,38 @@ Claude Code is the one guest harness that jr2 runs.
   small requests. It cannot raise the effort or turn thinking off, but its `maxEffortLevel` can lower the effort
   (above). It cannot run a command for the key: `apiKeyHelper` is empty at the flag tier, so Claude Code runs no helper,
   and the Turn's token is the key (with a helper, claude 2.1.346 sends the helper's value as a bearer token beside it).
-  A managed settings file is above the flag tier; it is part of the Sandbox Image, as `claude` is.
+  It cannot turn on fast mode, which asks for a faster model at a higher price: `fastMode` is `false` at the flag tier,
+  until jr2 has a Dial for it, and `proxy` refuses a request with `speed: "fast"`. A test of claude 2.1.353 against a
+  local Messages server saw no `speed` with a project's `fastMode: true`, so this pin is a guard for a later `claude`,
+  not a measured change. It cannot send another id in place of a model of the Turn: `modelOverrides` at the flag tier
+  names each model of the Turn as itself. With a project's `modelOverrides`, claude 2.1.353 sent the other id, which
+  `proxy` refuses, so each Turn of that repo would fail; Claude Code merges the map across the tiers by key, so an empty
+  map pins nothing. `advisorModel` is not pinned: with it in a project's file, claude 2.1.353 sent no `advisor` tool to
+  a local Messages server, and `proxy` refuses that tool type if a later `claude` sends it. `alwaysThinkingEnabled` is
+  not pinned either. The other keys of a settings file that change a request stay open: `proxy`'s check of the request
+  is the boundary for them. A managed settings file is above the flag tier; it is part of the Sandbox Image, as `claude`
+  is.
 
 - **The record comes from the stream, and the usage comes from `proxy`.** The Harness prints the conversation and keeps
-  the history from the stream (ADR-0023). The stream comes from a process beside Workspace code, so the printed
-  conversation says so: each Turn starts with a `[guest harness]` line, which names the version of `claude`, the model
-  and the effort, and says that the lines of the Turn come from a program in the Sandbox. The history has no mark of its
-  own: its entries have one shape for each Turn (ADR-0027), and the Agent's definition names the guest harness. The
-  usage of the Settlement comes from `proxy`, which jr2 trusts. `proxy` counts by model id, and only for the Turn's
-  admitted ids. The Harness prices each count at pi's catalog rates of its model and splits the Usage by model in
-  `usage.byModel`: each id under `<provider>/<id>` of its model among the Turn's models, so the cheaper model that the
-  Turn's Claude Code calls for its own small requests has a key of its own, and an id that is not one of them under
-  `other`, at a cost of 0. A guest harness never runs on `harness.provider`, so `rates`
+  the history from the stream (ADR-0023), and prints each Menu and MCP call, with its answer, when it reaches its SDK
+  MCP server. The stream is data of the Sandbox. The Harness checks the shape of each message and drops one that does
+  not fit. The Harness reads no tool result from the stream, and a line that holds a tool result can be large: `claude`
+  prints the result two times in its line, so a Read of a PDF of 20 MB makes a line of about 54 MB. Thus a filter before
+  the Agent SDK puts a short text (`[jr2: a string of <n> bytes is not kept]`) in place of each JSON string of more than
+  4 MiB. The model never reads that text: `claude` makes each request from its own state. After the filter, a line has
+  at most 16 MiB, and before it at most 128 MiB, so a string with no end also stops. A longer line ends `claude`, and
+  the Turn fails with that reason, with no resume. The filter holds at most one string of 4 MiB, for any input. The
+  Harness keeps at most 8 MiB of the record of one Turn and 4096 tool calls and decisions: a Turn above that fails as a
+  Runaway ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)). What passes through has no bound.
+  After the Turn is no longer live, it keeps nothing more of the stream. The stream comes from a process beside
+  Workspace code, so the printed conversation says so: each Turn starts with a `[guest harness]` line, which names the
+  version of `claude`, the model and the effort, and says that the lines of the Turn come from a program in the Sandbox.
+  The history has no mark of its own: its entries have one shape for each Turn (ADR-0027), and the Agent's definition
+  names the guest harness. The usage of the Settlement comes from `proxy`, which jr2 trusts. `proxy` counts by model id,
+  and only for the Turn's admitted ids. The Harness prices each count at pi's catalog rates of its model and splits the
+  Usage by model in `usage.byModel`: each id under `<provider>/<id>` of its model among the Turn's models, so the
+  cheaper model that the Turn's Claude Code calls for its own small requests has a key of its own, and an id that is not
+  one of them under `other`, at a cost of 0. A guest harness never runs on `harness.provider`, so `rates`
   ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)) never prices it. The Settlement's
   `provider` comes from `proxy` too. It says that the Turn failed on its model provider: `proxy`'s answer to the
   withdraw of the token (`DELETE /_jr2/guest-turns/<id>`) gives `failed`, its counts of the Turn's calls that failed
@@ -308,6 +341,9 @@ Claude Code is the one guest harness that jr2 runs.
 - **Steering, notices and the Allowed picks as a streamed user message (priority `next`).** Rejected: Claude Code frames
   it as `The user sent a new message while you were working`, which is false for a text of the machine. The hooks give
   the same text in a frame that names the hook.
+- **A bound of 16 MiB on each line of the stream, with no filter.** Rejected: a legal line holds a tool result two
+  times, so a whole Read of a PDF of about 6 MB to 20 MB failed the Turn (measured with claude 2.1.353: a PDF of 13 MB
+  made a line of 36.4 MB). A larger bound alone lets the Agent SDK hold each such line in several copies.
 
 ## Consequences
 

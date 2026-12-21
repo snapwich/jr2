@@ -20,7 +20,9 @@ are containers on the user's own host that jr2 reaches through docker: `up` deli
 **`jr2 up` is the one command that an Instance needs, and it changes no node.** It converges the target namespace to
 match the instance, every layer, with a line for each, and it is safe to run again. All that it writes is an object of
 the Kubernetes API. It installs no runtime, writes no file on a node, loads no kernel module and restarts no service of
-a node. So a person who may not change the nodes of a cluster can converge an Instance there, and a cluster that permits
+a node. In the VM case it puts jr2's label of the vsock trial on a node's API object, unless `operator.manage: false`
+([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). So a person who may not
+change the nodes of a cluster can converge an Instance there with `operator.manage: false`, and a cluster that permits
 no change of its nodes can run one. What a cluster lacks decides how an Instance runs, never whether `up` changes the
 cluster: the Isolation case follows the runtimes that the cluster has
 ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and a cluster whose CNI
@@ -40,9 +42,10 @@ The layers of `up`:
   leaves it. The operator composes each Sandbox and its Custodian from an Instance's Workspace object and converged
   ConfigMap, so the versions of the two CRDs and the shape of that ConfigMap are the skew contract between an Instance
   and a newer operator. `operator.manage: false` skips the layer to run the controller loop in the foreground (kit
-  development); `up` then writes no object in `jr2-system` (ADR-0051, ADR-0085). With `metrics.serviceMonitor`, the
-  layer also has the operator's ServiceMonitor, which only `jr2 down --all` deletes
-  ([ADR-0087](0087-jr2-tells-what-it-does.md)).
+  development); `up` then writes no object in `jr2-system` (ADR-0051, ADR-0085), and, before its first write, refuses
+  while the admission policy that holds the operator's writes is not on the cluster as this Kit's `jr2 cluster init`
+  applies it (ADR-0001). With `metrics.serviceMonitor`, the layer also has the operator's ServiceMonitor, which only
+  `jr2 down --all` deletes ([ADR-0087](0087-jr2-tells-what-it-does.md)).
 - **The lifecycle controller** (per-cluster, shared): agent-sandbox (ADR-0001), from the core manifest of its pinned
   release that the CLI ships: the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and
   metrics Service, a ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's
@@ -127,11 +130,11 @@ The layers of `up`:
   and that `jr2 cluster init` gives the VM case on a node with KVM. It judges the case's runtime with a trial pod, a pod
   of the Instance's namespace, on each Sandbox node that serves it, and refuses a node that fails, with the node and the
   fact. With `operator.manage: false` it reads the facts of each Sandbox node from the record that `jr2 cluster init`
-  writes, and makes no pod in `jr2-system`. In the VM case it prints the vsock listeners of each Sandbox node's network
-  namespace, and refuses a node whose `/dev/shm` cannot hold one Sandbox's VM. For Docker access, it refuses each
-  Machine whose `workspace()` asks for it outside the VM case, sets the Pod Security level of the Instance's namespace,
-  and applies and proves the admission policy `jr2-sandbox-privileged`, which is a cluster-wide object under the
-  first-contact confirmation (ADR-0085).
+  writes, and makes no pod in `jr2-system`. In the VM case it enforces `sandbox.vsock` (default `"isolated"`, via the
+  vsock-isolation trial or recorded `vsockIsolated` fact), prints each Sandbox node's vsock state, and refuses a node
+  whose `/dev/shm` cannot hold one Sandbox's VM. For Docker access, it refuses each Machine whose `workspace()` asks for
+  it outside the VM case, sets the Pod Security level of the Instance's namespace, and applies and proves the admission
+  policy `jr2-sandbox-privileged`, which is a cluster-wide object under the first-contact confirmation (ADR-0085).
 - **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, where ValidatingAdmissionPolicy is
   stable, and a Workspace or the Instance Custodian below 1.33, where the ServiceCIDR object states the Service range.
   It refuses a Workspace whose User Container or Docker daemon states no split of the Size's memory and cpu on a server
@@ -293,6 +296,10 @@ The layers of `up`:
     Custodian's gives for calls out, and admits nothing in.
 
 **`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
+refuses, before it asks and with no change, while another namespace has the label `jr2.dev/instance`, or when it cannot
+list the namespaces, and it names each such namespace with its Instance. What it removes is what each Instance on the
+cluster needs: with no admission policy of Docker access, a namespace that Docker access made `privileged` admits a
+privileged pod on the node's kernel. No flag overrides the refusal; the user removes each other Instance first. `--all`
 takes the operator too, with its CRDs and its namespace `jr2-system` (and so the operator's ServiceMonitor), and jr2's
 admission policies with their bindings, also when the agent-sandbox is another owner's. It takes the agent-sandbox that
 jr2 installed (the namespace `agent-sandbox-system` with the controller's leader-election Lease, the ClusterRole and its
@@ -314,14 +321,17 @@ the keyboard.
   in a lower Isolation case, with a warning that names the command, and a managed cluster that brings its own runtime
   needs no run of it. With `operator.manage: false`, `up` reads the facts of each Sandbox node only from the record that
   this command writes, and it refuses an Instance whose Machines have a Workspace while no Sandbox node is read
-  (ADR-0085).
+  (ADR-0085). It also refuses while the admission policy `jr2-operator-boundary` and its binding are not on the cluster
+  as this Kit applies them: each run of this command that does not abort applies them (ADR-0001), so the cluster's admin
+  runs it again after each upgrade of the Kit. They change no node, so no question comes before them.
 - **It is the only command of jr2 that changes a node.** It installs Kata Containers with jr2's handler on each node
   that has KVM (ADR-0085). Before it applies anything, it lists each part: the objects in the cluster, the files and the
   kernel modules on each node, and that the install restarts containerd on each such node. It asks under its own
   confirmation, which `--yes` answers. Each run that does not refuse or abort reads each node with a short pod and
   records its facts. The read asks nothing, and before a read that no question comes before, the command prints what the
-  read does on a node (ADR-0085). A run that finds each part asks nothing, writes one line, and changes no node. A node
-  that joins later has no Kata until the next run.
+  read does on a node (ADR-0085). A run that finds each part asks nothing and installs nothing on a node: it reads and
+  tries each node of jr2's Kata again, and puts or takes off jr2's labels of `sandbox.vsock` (ADR-0085). A node that
+  joins later has no Kata until the next run.
 - **It targets the current context**, as each command does, and it reads no instance: it needs no `jr2.config.ts`, so
   the owner of a cluster can run it before an Instance exists.
 - **It creates no cluster, and installs no CNI.** A kind cluster needs node settings that only a kind config file can

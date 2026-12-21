@@ -132,7 +132,8 @@ file of the Repo cannot change them:
 - the model host, the token, the model of the conversation, of each alias and of each subagent;
 - the effort;
 - the background tasks and the calls that are not model calls (telemetry, error reports, updates and the feedback
-  survey), which are off.
+  survey), which are off;
+- fast mode, which is off. jr2 has no Dial for it.
 
 A setting `maxEffortLevel` of the user or of the Repo can make the effort lower. jr2 cannot make it higher again.
 
@@ -222,9 +223,12 @@ Claude Code's own small requests. The count comes from `proxy`, not from Claude 
 each model from the catalog, and gives it with the end of each Submission, one entry for each model. jr2 adds it to the
 [Usage](../reference/glossary.md#usage) of the run, by Agent and model, so the requests to the cheaper model have a line
 of their own in `jr2 status` ([Read what a run cost](watch-a-run.md#read-what-a-run-cost)). When the withdraw of the
-Turn's token cuts a model answer, `proxy` counts the output of that answer as its `max_tokens`. When the cut comes
-before the usage of the answer, `proxy` does not know its input, and does not count it. When the Usage of a Turn does
-not come in time, jr2 counts its Submission as not known, and the cost of the run is a lower bound.
+Turn's token cuts a model answer, `proxy` counts the output of that answer as its `max_tokens`, and so it does for each
+other answer whose last usage it could not read. When the cut comes before the usage of the answer, `proxy` does not
+know its input, and does not count it. When the Usage of a Turn does not come in time, or `proxy` or the Harness
+restarted in the Turn, jr2 counts its Submission as not known, and the cost of the run is a lower bound. The
+Settlement's `usageUnknown` says why. `proxy` writes the count of each answer to its log (`action=guest-usage`), and the
+Harness writes the count of each Turn that a restart of the Harness cut (`action=left-turn`).
 
 ## Read the conversation
 
@@ -287,7 +291,21 @@ A Turn that cannot start `claude` fails. The run gets `agent.fault`, and its rea
 - `claude --version` gives no version:
   `` `claude --version` in the Sandbox said "<output>", which is no version; jr2 needs 2.1.327 or newer, below 3.0.0 (ADR-0086) ``
 - `claude` ended two times in one Turn:
-  `claude ended twice in the middle of one Turn, so the Turn fails as a fault of the machine (ADR-0016, ADR-0061)`
+  `claude in the Sandbox ended two times in the middle of one Turn (<end>, then <end>), so the Turn fails (ADR-0061)`.
+  Each `<end>` is `exit code <code>`, `signal <signal>`, `signal <signal>, which the Harness sent`, `no exit status` or
+  `it did not start`. The Harness does not know why `claude` ended: Workspace code in the Sandbox can end it too.
+- the Harness could not read the stream of `claude` two times in one Turn, while `claude` ran:
+  `the stream of claude from the Sandbox broke twice in one Turn (<error>), so the Turn fails (ADR-0086)`
+- `claude` wrote a line of more than 16 MiB on its stdout. A JSON string of more than 4 MiB, such as a large tool
+  result, counts as a short text:
+  `claude in the Sandbox wrote a line of more than 16 MiB on its stdout, so the Turn fails (ADR-0086)`
+- `claude` wrote a line of more than 128 MiB on its stdout, with all its strings counted:
+  `claude in the Sandbox wrote a line of more than 128 MiB on its stdout, before the strings above 4 MiB are left out, so the Turn fails (ADR-0086)`
+
+A Turn that keeps more than 8 MiB of model answers and tool calls, or more than 4096 tool calls and decisions, fails as
+a Runaway, as a Turn that runs past the step budget does. Its reason is
+`kept more than 8 MiB of model answers and tool calls in one Turn` or
+`kept more than 4096 tool calls and decisions in one Turn`.
 
 `proxy` answers a model request that it refuses with an error in the JSON form of the Anthropic API. `claude` and
 Workspace code that sends a request with the Turn's token get the same refusals:
@@ -299,10 +317,20 @@ Workspace code that sends a request with the Turn's token get the same refusals:
   `jr2 custodian: the model "<model>" is not a model of this Turn: this Turn admits <models>`
 - `403`, for a path other than `/v1/messages` and `/v1/messages/count_tokens`:
   `jr2 custodian: model.jr2.internal serves POST /v1/messages and POST /v1/messages/count_tokens alone`
-- `403`, for a server tool whose type starts with `web_search`, `web_fetch`, `mcp_toolset` or `code_execution`:
-  `jr2 custodian: the server tool "<type>" is refused: <why>`. `<why>` says that the tool reaches the network past the
-  Egress list, or runs code on the model provider's servers. For `mcp_servers`:
+- `403`, for a server tool whose type starts with `web_search`, `web_fetch`, `mcp_toolset`, `code_execution` or
+  `advisor`: `jr2 custodian: the server tool "<type>" is refused: <why>`. `<why>` says that the tool reaches the network
+  past the Egress list, runs code on the model provider's servers, or runs a model that the Turn does not admit. For
+  `mcp_servers`:
   `jr2 custodian: mcp_servers is refused: the model's servers would reach the network past the Egress list`
+- `403`, for a content block whose source is a URL or a stored file, in `messages` or `system` (also in a tool result):
+  `jr2 custodian: a content block with a source of type "url" is refused: the model's servers would fetch the URL past the Egress list`,
+  and the same for `"file"`. An image or a PDF that `claude` reads from the disk goes as base64, and passes.
+- `403`, for a `container_upload` block, and for the top-level `fallbacks`, `container` and a `speed` other than
+  `"standard"`: `jr2 custodian: <what> is refused: <why>`.
+
+These refusals are in `proxy`, so they apply to each request with the Turn's token. As a second layer, turn off **Allow
+images and PDFs by URL**, web search, web fetch and the MCP connector for the organization of the model key, on the
+Capabilities page of the Anthropic Console. Then the provider refuses such a request too.
 
 ## Read next
 

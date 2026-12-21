@@ -215,7 +215,7 @@ test("CANCEL ends the run: its Agents' turns end, and it does not come back (ADR
   // a cancelled run that came back would re-attach to submissions that settled `aborted`.
   const second = new RunHost({ store });
   second.register(codingDef(new Map()));
-  assert.deepEqual(await second.restore(), { reattached: [], lost: [], drifted: [], failed: [] });
+  assert.deepEqual(await second.restore(), { reattached: [], lost: [], drifted: [], failed: [], faulted: [] });
 });
 
 // The Agent's Turn is open in a Workspace, so the stop of its invocation ends the Turn in the

@@ -19,7 +19,7 @@
 
 import { isIP } from "node:net";
 import type { GitBytes } from "./lfs-pointer.ts";
-import { batchBlobs, lastLine, MAX_POINTER, pointerOf } from "./lfs-pointer.ts";
+import { batchBlobsById, lastLine, MAX_POINTER, pointerOf } from "./lfs-pointer.ts";
 
 /** Run git, with these arguments, a stdin, and a time bound. */
 export type NetGit = (args: readonly string[], opts?: { stdin?: string; timeoutMs?: number }) => Promise<GitBytes>;
@@ -256,11 +256,18 @@ export async function lfsFilesOf(git: NetGit, commit: string): Promise<LfsFile[]
   const blobs = await git(["cat-file", "--batch"], { stdin: small.map((s) => `${s}\n`).join("") });
   if (blobs.code !== 0) throw new Error(`the small blobs of ${commit} could not be read: ${lastLine(blobs)}`);
   const out: LfsFile[] = [];
-  const read = batchBlobs(blobs.out);
-  read.forEach((blob, i) => {
+  // Each answer goes with the request that its own header names, never with the request at its
+  // position: a `<sha> missing` line, or lines that Workspace code wrote, move the position (TH-2).
+  // An answer that names no requested object, or names one a second time, is skipped, as a missing
+  // object is.
+  const asked = new Set(small);
+  for (const { id, blob } of batchBlobsById(blobs.out)) {
+    const path = paths.get(id);
+    if (!asked.has(id) || path === undefined) continue;
+    asked.delete(id);
     const p = pointerOf(blob.toString("utf8"));
-    if (p !== undefined && p.size > 0) out.push({ path: paths.get(small[i]!) ?? "", oid: p.oid, size: p.size });
-  });
+    if (p !== undefined && p.size > 0) out.push({ path, oid: p.oid, size: p.size });
+  }
   return out;
 }
 

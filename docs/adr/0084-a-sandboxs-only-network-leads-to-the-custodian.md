@@ -202,9 +202,9 @@ and that holds when Workspace code is root in the Sandbox.
   the node's `rp_filter` for IPv4. The check of `jr2 up` cannot test this, so on another CNI nothing of jr2 shows it. A
   forged address gains little where it works: `proxy` takes no identity from an address, so it opens the proxy ports of
   another Custodian, whose list then governs.
-- **vsock is a channel to the node outside the Fence.** A Sandbox in the VM case can connect to each vsock listener of
-  its node, and no policy sees vsock: it is not a network. `jr2 up` prints each such listener at each converge
-  (ADR-0085).
+- **vsock is a channel to the node outside the Fence.** A Sandbox in the VM case on unisolated `vhost-vsock` can connect
+  to each vsock listener of its node, and no policy sees vsock: it is not a network. `jr2 up` enforces `sandbox.vsock`
+  (default `"isolated"`) and prints each Sandbox node's vsock state at each converge (ADR-0085).
 - **A tool with a fixed address gets no answer.** So does a tool that needs UDP or QUIC, and a second SSH host on one
   port. The Custodian removes `Alt-Svc` from the answers of an Intercepted host, so a client there does not try QUIC,
   and a client elsewhere falls back from QUIC to TCP.

@@ -30,7 +30,11 @@ import {
   chartDigest,
   chartTextHash,
   ChartRefusal,
+  ChartSizeFault,
   GENERIC_ACTIONS,
+  jsonOver,
+  jsonSize,
+  MAX_CONTEXT_SIZE,
   pathSegments,
   READY_GUARD,
   resolveSource,
@@ -81,40 +85,7 @@ export type Ceilings = {
 /** The largest `ceilings.size` a declaration may state: 1 MiB. */
 export const MAX_CHART_SIZE = 1024 * 1024;
 
-/**
- * The most JSON a Chart's run data may hold, in bytes: its context (its `input` included) and its
- * output. Reaching it settles the body with the `size` ceiling. A kit bound, not a declaration's:
- * the run host saves, serves and feeds this JSON, so it is the host's limit.
- */
-export const MAX_CONTEXT_SIZE = 4 * 1024 * 1024;
-
-/**
- * Is the JSON of `value` more than `cap` bytes? A walk with an explicit stack that stops at the
- * cap, and counts a shared reference each time it occurs, as `JSON.stringify` writes it. So a
- * value that is small in memory and huge as JSON costs at most `cap` to measure.
- */
-export function jsonOver(value: unknown, cap: number): boolean {
-  let total = 0;
-  const stack: unknown[] = [value];
-  while (stack.length) {
-    const v = stack.pop();
-    if (typeof v === "string") total += v.length > cap ? v.length : Buffer.byteLength(JSON.stringify(v));
-    else if (Array.isArray(v)) {
-      total += 2 + v.length;
-      for (const x of v) stack.push(x);
-    } else if (typeof v === "object" && v !== null) {
-      const entries = Object.entries(v);
-      total += 2 + entries.length;
-      for (const [k, x] of entries) {
-        if (x === undefined || typeof x === "function") continue;
-        total += Buffer.byteLength(k) + 3;
-        stack.push(x);
-      }
-    } else total += v === undefined ? 0 : String(v).length;
-    if (total > cap) return true;
-  }
-  return false;
-}
+export { jsonOver, MAX_CONTEXT_SIZE };
 
 /** The parts of the Chart wrapper that a Chart can use, by their keys in `actors`, `guards`,
  * `actions` and `delays`. `gates` lends Gate slots (`gate({ … })`) that hear a Hook, by slot name:
@@ -734,35 +705,88 @@ function errorAsLine(event: unknown): unknown {
  * writes it). The body settles `refused` with the reference named, never an error: an error of
  * the body is a defect, and the planner would never get a report (D-A).
  */
-class ChartRunFault extends Error {}
+class ChartRunFault extends Error {
+  /** The whole report line, when the fault is not a reference that resolved to nothing. */
+  readonly line: string | undefined;
+  constructor(message: string, line?: string) {
+    super(message);
+    this.line = line;
+  }
+}
 
 /** The fault the last resolution threw, read by the body after its delegate threw: xstate wraps a
  * guard's throw in an Error of its own, so the class alone does not survive. */
-let runFault: ChartRunFault | undefined;
+let runFault: ChartRunFault | ChartSizeFault | undefined;
+
+/** The fault the body settles on for an error of a resolution: the `size` ceiling, or `refused`. */
+function faultOf(err: unknown): ChartRunFault | ChartSizeFault {
+  return err instanceof ChartSizeFault ? err : new ChartRunFault(err instanceof Error ? err.message : String(err));
+}
 
 function resolveAt(template: ChartValue, args: Args): unknown {
   try {
     return resolveReferences(template, scopeOf(args));
   } catch (err) {
-    runFault = new ChartRunFault(err instanceof Error ? err.message : String(err));
+    runFault = faultOf(err);
     throw runFault;
   }
 }
 
 const resolver = (template: ChartValue) => (args: Args) => resolveAt(template, args);
 
-/** The copy of `value` with `fn(old)` at `path`; objects and lists are copied, never changed. */
-function withPath(value: unknown, path: Array<string | number>, fn: (old: unknown) => unknown): unknown {
+/**
+ * The copy of `value` with `fn(old)` at `path`; objects and lists are copied, never changed. An
+ * index above a list's length is refused, and an index equal to it appends: a list has no holes. A
+ * write at index 100 000 000 made a list of that length, which ended the process at each restore.
+ */
+function withPath(
+  value: unknown,
+  path: Array<string | number>,
+  fn: (old: unknown) => unknown,
+  action: string,
+  whole: Array<string | number> = path,
+): unknown {
   if (path.length === 0) return fn(value);
   const [head, ...rest] = path as [string | number, ...Array<string | number>];
   if (typeof head === "number") {
     const list = Array.isArray(value) ? [...value] : [];
-    list[head] = withPath(list[head], rest, fn);
+    if (head > list.length) {
+      const listAt = ["context", ...whole.slice(0, whole.length - rest.length - 1)].join(".");
+      runFault = new ChartRunFault(
+        `index ${head} is above the list's length`,
+        `(run time): a \`${action}\` at context.${whole.join(".")} writes at index ${head} of ${listAt}, a list of ${list.length} items; a write is at an index at most the list's length (the length appends), so a list has no holes`,
+      );
+      throw runFault;
+    }
+    list[head] = withPath(list[head], rest, fn, action, whole);
     return list;
   }
   const obj = typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : {};
-  (obj as Record<string, unknown>)[head] = withPath((obj as Record<string, unknown>)[head], rest, fn);
+  (obj as Record<string, unknown>)[head] = withPath((obj as Record<string, unknown>)[head], rest, fn, action, whole);
   return obj;
+}
+
+/**
+ * The sizes of the objects of a run's data that a size check measured whole. A run's data is never
+ * changed in place, so the check after each write measures only what the write made new. The check
+ * after each step (`held`) measures with no memo, so a lent action that changes data in place gets
+ * past this check only to the end of its step.
+ */
+const measured = new WeakMap<object, number>();
+
+/**
+ * A context that a generic `set` or `append` made, held to {@link MAX_CONTEXT_SIZE} at once. The
+ * check after the whole transition comes too late: an `entry` of many writes grew the context past
+ * the heap inside one transition.
+ */
+function sized(context: Record<string, unknown>): Record<string, unknown> {
+  if (jsonSize(context, MAX_CONTEXT_SIZE, measured) > MAX_CONTEXT_SIZE) {
+    runFault = new ChartSizeFault(
+      `the Chart's context is more than ${MAX_CONTEXT_SIZE} bytes of JSON; an Open body holds at most that`,
+    );
+    throw runFault;
+  }
+  return context;
 }
 
 /** The copy of `value` without `path`. */
@@ -789,22 +813,30 @@ type PathParams = { path: string; value?: unknown; by?: number; absent?: boolean
 /** The four generic actions (ADR-0070), implemented once, as `assign`s driven by their params. */
 const GENERIC = {
   set: assign(({ context }: { context: Record<string, unknown> }, p: PathParams) =>
-    p.absent ? context : (withPath(context, pathSegments(p.path), () => p.value) as Record<string, unknown>),
+    p.absent
+      ? context
+      : sized(withPath(context, pathSegments(p.path), () => p.value, "set") as Record<string, unknown>),
   ),
   append: assign(({ context }: { context: Record<string, unknown> }, p: PathParams) =>
     p.absent
       ? context
-      : (withPath(context, pathSegments(p.path), (old) => [
-          ...(Array.isArray(old) ? old : old === undefined ? [] : [old]),
-          p.value,
-        ]) as Record<string, unknown>),
+      : sized(
+          withPath(
+            context,
+            pathSegments(p.path),
+            (old) => [...(Array.isArray(old) ? old : old === undefined ? [] : [old]), p.value],
+            "append",
+          ) as Record<string, unknown>,
+        ),
   ),
   increment: assign(
     ({ context }: { context: Record<string, unknown> }, p: PathParams) =>
-      withPath(context, pathSegments(p.path), (old) => (typeof old === "number" ? old : 0) + (p.by ?? 1)) as Record<
-        string,
-        unknown
-      >,
+      withPath(
+        context,
+        pathSegments(p.path),
+        (old) => (typeof old === "number" ? old : 0) + (p.by ?? 1),
+        "increment",
+      ) as Record<string, unknown>,
   ),
   clear: assign(({ context }: { context: Record<string, unknown> }, p: PathParams) => {
     const segments = pathSegments(p.path);
@@ -838,7 +870,7 @@ function actionOf(a: ChartAction): unknown {
           try {
             source = resolveSource(from, scopeOf(args));
           } catch (err) {
-            runFault = new ChartRunFault(err instanceof Error ? err.message : String(err));
+            runFault = faultOf(err);
             throw runFault;
           }
           return source ? { path, value: source.value } : { path, absent: true };
@@ -1422,7 +1454,7 @@ export function openBodyLogic(decl: OpenBodyDeclaration, options: OpenBodyOption
     } catch (err) {
       drop();
       // Set by a resolver inside `run`, which the compiler cannot see.
-      const fault = runFault as ChartRunFault | undefined;
+      const fault = runFault as ChartRunFault | ChartSizeFault | undefined;
       runFault = undefined;
       if (isLoop(err)) {
         const total = fields.counters.transitions + microsteps;
@@ -1434,11 +1466,14 @@ export function openBodyLogic(decl: OpenBodyDeclaration, options: OpenBodyOption
           scope,
         );
       }
+      if (fault instanceof ChartSizeFault) return ceiling("size", fault.message, from, fields, scope);
       if (fault !== undefined) {
         return settleWith(
           {
             outcome: "refused",
-            report: [`(run time): ${fault.message}; the door admitted it, and the run's data does not hold it`],
+            report: [
+              fault.line ?? `(run time): ${fault.message}; the door admitted it, and the run's data does not hold it`,
+            ],
           },
           from,
           fields,

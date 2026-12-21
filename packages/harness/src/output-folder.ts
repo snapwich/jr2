@@ -10,9 +10,11 @@
 // started. So the folder holds at most `OUTPUT_KEEP_BYTES`, plus the newest file, plus the files of
 // the calls in flight. A model that reads a removed file gets the error of a missing file.
 //
-// Not an emptyDir `sizeLimit`: on a disk-backed emptyDir the kubelet evicts the whole pod when the
-// folder passes it, so one long output would lose the Workspace (ADR-0021). On a memory-backed one,
-// a full folder is ENOSPC on pi's write stream, for which pi has no listener while the command runs.
+// Not an emptyDir `sizeLimit` alone: on a disk-backed emptyDir the kubelet evicts the whole pod when
+// the folder passes it, so one long output would lose the Workspace (ADR-0021). On a memory-backed
+// one, a full folder is ENOSPC on pi's write stream, for which pi has no listener while the command
+// runs. So the file of one call is bounded too, while the call runs (`OutputBound`): at most
+// `OUTPUT_COPY_BYTES`, its head and its tail.
 //
 // The domain only reads this folder, so the Harness lists and removes its files in its own process.
 //
@@ -127,6 +129,102 @@ type OutputFile = { path: string; size: number; mtimeMs: number };
 /** The most of one whole output that is copied into the Sandbox: its last 32 MiB. The guest agent's
  * connection takes a write of this size (`MAX_GUEST_QUEUE`, 64 MiB, base64 included). */
 export const OUTPUT_COPY_BYTES = 32 * 1024 * 1024;
+
+/** The first bytes of one call's output that go to pi at once, before the bound holds the rest. */
+export const OUTPUT_HEAD_BYTES = 1024 * 1024;
+
+/** Room for the line that says what the bound did not keep. */
+const OUTPUT_MARK_ROOM = 4096;
+
+/** The last bytes of one call's output that the bound holds while the call runs, and gives to pi
+ * when it ends. Head, line and tail together are at most `OUTPUT_COPY_BYTES`, so the copy into the
+ * Sandbox keeps each byte that pi wrote. */
+export const OUTPUT_TAIL_BYTES = OUTPUT_COPY_BYTES - OUTPUT_HEAD_BYTES - OUTPUT_MARK_ROOM;
+
+/**
+ * The bound on what one `bash` call writes to the Harness's output folder (ADR-0076). pi writes
+ * each byte that it gets to the call's file in this process's TMPDIR, while the call runs, and has
+ * no bound of its own. In a Custodian that folder is on the `harness-tmp` emptyDir, a disk volume
+ * with a `sizeLimit`: past it the kubelet evicts the Workspace's Custodian, so one command that
+ * prints more than the volume holds would lose the Workspace. So the bound stands between the shell
+ * and pi: the first `OUTPUT_HEAD_BYTES` go to pi at once; after them it holds only the last
+ * `OUTPUT_TAIL_BYTES`, in this process's memory, and when the call ends it gives pi one line that
+ * says how many bytes it did not keep, then the tail. The file is then at most `OUTPUT_COPY_BYTES`.
+ *
+ * Only the copy into the Sandbox reads the file (`copyOutputToSandbox`), and it keeps the last
+ * `OUTPUT_COPY_BYTES`; pi's answer to the model is the last 50 KB. So a call below the bound is as
+ * before, and a call above it gives the model the same last lines, with the head kept as well.
+ */
+export class OutputBound {
+  readonly #send: (data: Buffer) => void;
+  readonly #head: number;
+  readonly #tail: number;
+  #sent = 0;
+  #held: Buffer[] = [];
+  #heldBytes = 0;
+  #dropped = 0;
+  #ended = false;
+
+  constructor(send: (data: Buffer) => void, head = OUTPUT_HEAD_BYTES, tail = OUTPUT_TAIL_BYTES) {
+    this.#send = send;
+    this.#head = head;
+    this.#tail = tail;
+  }
+
+  /** The shell's output, as it comes. */
+  data(chunk: Buffer): void {
+    if (this.#ended || chunk.length === 0) return;
+    let rest = chunk;
+    if (this.#sent < this.#head) {
+      const room = this.#head - this.#sent;
+      if (rest.length <= room) {
+        this.#sent += rest.length;
+        this.#send(rest);
+        return;
+      }
+      // At the start of a character: a UTF-8 continuation byte is 10xxxxxx.
+      let at = room;
+      while (at > 0 && (rest[at]! & 0xc0) === 0x80) at--;
+      this.#sent = this.#head;
+      if (at > 0) this.#send(rest.subarray(0, at));
+      rest = rest.subarray(at);
+    }
+    // A copy: the spawner can use the chunk's memory again.
+    this.#held.push(Buffer.from(rest));
+    this.#heldBytes += rest.length;
+    while (this.#heldBytes - this.#held[0]!.length >= this.#tail) {
+      const first = this.#held.shift()!;
+      this.#heldBytes -= first.length;
+      this.#dropped += first.length;
+    }
+  }
+
+  /** The call ended: the line, then the tail, go to pi. Nothing after this goes. */
+  end(): void {
+    if (this.#ended) return;
+    this.#ended = true;
+    let tail = Buffer.concat(this.#held);
+    this.#held = [];
+    if (tail.length > this.#tail) {
+      this.#dropped += tail.length - this.#tail;
+      tail = tail.subarray(tail.length - this.#tail);
+    }
+    if (this.#dropped > 0) {
+      // From the start of a character on.
+      let at = 0;
+      while (at < tail.length && (tail[at]! & 0xc0) === 0x80) at++;
+      this.#dropped += at;
+      tail = tail.subarray(at);
+      this.#send(
+        Buffer.from(
+          `\n[jr2: ${this.#dropped} bytes of this output after its first ${this.#head} are not kept: ` +
+            `the file keeps its first ${this.#head} and its last ${tail.length}]\n`,
+        ),
+      );
+    }
+    if (tail.length > 0) this.#send(tail);
+  }
+}
 
 /** pi's words for a whole output's file, in a `bash` answer. */
 const FULL_OUTPUT = /Full output: ([^\]\n]+)\]/g;

@@ -542,7 +542,8 @@ toolchain
 **Sandbox node**:
 A node that an Instance's Sandboxes may be placed on: every node where an ordinary pod lands, unless the Instance
 selects otherwise, and of those only the nodes that can give the Instance's Isolation case. A person labels no node for
-it, and the set moves as nodes come and go.
+it, and the set moves as nodes come and go. In the VM case, a node is one only after jr2's trials put jr2's label of the
+Instance's `sandbox.vsock` on it.
 _Avoid_: worker, candidate node, eligible node, data-plane node, schedulable node (the wider set that build platforms
 are read from)
 

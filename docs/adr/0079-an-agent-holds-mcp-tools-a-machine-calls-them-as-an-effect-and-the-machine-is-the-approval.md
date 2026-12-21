@@ -80,6 +80,13 @@ second approval in the Harness would be a state that the Machine cannot see.
   ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)). It ignores a
   `listChanged` notice. A tool that the server took away fails its call with jr2's text. The tools block is the Working
   tools, then the MCP tools, then the Menu.
+- **The list has bounds of jr2's.** The Harness reads the list page by page itself, at most 100 pages and 8 MiB of JSON,
+  and a tool's declaration is at most 64 KiB. A real list is tens or hundreds of KiB, and the Harness holds the whole
+  list while it reads it, also when the Agent's entry names only some of the tools, so the bounds cut no real server; a
+  stdio server is Workspace code, and without them its list could take the Harness past its memory. A list past a bound
+  fails the first Turn: `the tool list of the MCP server notes is more than 8 MiB, so jr2 offers none of its tools`. A
+  tool past its bound is not offered, and the Harness writes one log line that names it. The server's `timeout` is for
+  the whole list, not for each page: when it ends, the Harness cancels the page in flight and asks for no other.
 - **Names.** An MCP tool is `mcp__<server>__<tool>`, and the name must match `[A-Za-z0-9_-]{1,128}`, Anthropic's bound.
   `jr2 up` refuses an allowlisted tool whose name breaks it. A tool that `"*"` reaches and whose name breaks it is not
   offered, and the Harness writes one log line that names it. A name is in the tools block one time: `jr2 up` refuses an
@@ -106,9 +113,11 @@ second approval in the Harness would be a state that the Machine cannot see.
   Other content (audio, a resource) is replaced by one line of jr2's text that names its kind. A result with `isError`
   reaches the model as an error. A result longer than 64 KiB is cut, and the model reads
   `[jr2 cut this result at 64 KiB]` at the cut. The text of a failure that holds the server's words, such as a JSON-RPC
-  error's message, is cut in the same way. A call past the server's `timeout` is cancelled, and the model reads jr2's
-  text. The Harness gives the server no elicitation capability, and a call that asks for input fails with jr2's text.
-  Not in v1: elicitation, tool search, sampling, roots, and an Agent's resources and prompts (Later).
+  error's message, is cut in the same way. The results of one model answer hold at most 32 MiB, as each tool's do
+  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)): an image past it is one line of
+  jr2's text. A call past the server's `timeout` is cancelled, and the model reads jr2's text. The Harness gives the
+  server no elicitation capability, and a call that asks for input fails with jr2's text. Not in v1: elicitation, tool
+  search, sampling, roots, and an Agent's resources and prompts (Later).
 - **The `mcp` Effect has the shape of `http`.** `mcp.call(server, tool, { input })`, `mcp.read(server, uri)` and
   `mcp.prompt(server, name, { input })`. `server` and `tool` can each be Open and bind under
   `customize(machine, { effects: { <slot>: { server } | { tool } } })`, one object with both keys when both are Open, as

@@ -29,7 +29,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { formatSkillsForPrompt, parseFrontmatter, type Skill } from "@earendil-works/pi-coding-agent";
 import { runIn, type ChildPolicy } from "./children.ts";
-import { FileOpError, SpawnerGoneError, TOO_LARGE, type StatAnswer } from "./spawner.ts";
+import { FileOpError, SpawnerGoneError, SpawnLostError, TOO_LARGE, type StatAnswer } from "./spawner.ts";
 import type { ContextFile, ProjectContext } from "./project-context.ts";
 
 /** pi's matcher of ignore rules (`ignore`, pi's own dependency at the pin), for its skill folders'
@@ -88,6 +88,7 @@ export async function loadThroughGuest(
   } catch (err) {
     if (opts.signal?.aborted) return "aborted";
     if (err instanceof Stop) return { fault: err.message };
+    if (err instanceof SpawnLostError) return { fault: err.message };
     if (err instanceof SpawnerGoneError) return { fault: `the guest agent's connection ended: ${err.message}` };
     return { fault: err instanceof Error ? err.message : String(err) };
   } finally {
@@ -485,6 +486,8 @@ class Loader {
       throw err;
     }
     this.#walked.names += names.length;
+    // The names are bytes that the load holds: they count against its bound, as a file's bytes do.
+    this.#spend(names.reduce((n, name) => n + Buffer.byteLength(name), 0));
     // pi's ignore files of this folder, with their patterns from the walk's root.
     const relDir = relative(root, dir);
     const prefix = relDir ? `${relDir}/` : "";

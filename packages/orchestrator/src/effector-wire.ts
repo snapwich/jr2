@@ -176,8 +176,9 @@ export const CommandStartShape = z.strictObject({
     pin: z.string().optional(),
     argv: z.array(z.string()).min(1),
     env: z.record(z.string(), EnvRefShape),
-    // The Effector's bound (wire.MaxCommandTail): it holds the tail's bytes while the command runs.
-    tail: z.number().int().min(1).max(65536),
+    // The Effector's bound (wire.MaxCommandTail): it holds the tail's bytes while the command runs. 0 keeps no
+    // tail, the author's choice for a command that runs a file of the commit (ADR-0068).
+    tail: z.number().int().min(0).max(65536),
     // The Command object's random value (ADR-0068): the Effector of a Sandbox's Custodian takes
     // the guest agent that gives it as the Command pod. The Go side's rule (commandValue).
     value: z.string().regex(COMMAND_VALUE_PATTERN).optional(),

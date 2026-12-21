@@ -184,6 +184,7 @@ async function attach(
           dflt,
         ],
         net,
+        "none",
       );
       const warned = await word?.();
       if (warned !== undefined) {
@@ -459,7 +460,13 @@ async function placeDefault(
   if (placed !== undefined) return placed;
   const git = (step: string, args: string[]) => runGit(step, s.slot, ["-C", dflt, ...args], env);
   const checkout = (args: string[]) =>
-    git("check out the base", ["-c", "core.hooksPath=/dev/null", "checkout", ...args]);
+    runGit(
+      "check out the base",
+      s.slot,
+      ["-C", dflt, "-c", "core.hooksPath=/dev/null", "checkout", ...args],
+      env,
+      "none",
+    );
   const head = await exec("git", ["-C", dflt, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], env);
   const dfltBranch = head.stdout.trim().replace(/^origin\//, "");
   const base = s.ref ?? dfltBranch;
@@ -570,12 +577,19 @@ async function exists(env: Env, path: string): Promise<boolean> {
   );
 }
 
-async function runGit(step: string, slot: string | undefined, args: string[], env: Env) {
-  return run(step, slot, "git", args, env);
+async function runGit(step: string, slot: string | undefined, args: string[], env: Env, timeoutMs?: number | "none") {
+  return run(step, slot, "git", args, env, timeoutMs);
 }
 
-async function run(step: string, slot: string | undefined, file: string, args: string[], env: Env) {
-  const r = await exec(file, args, env);
+async function run(
+  step: string,
+  slot: string | undefined,
+  file: string,
+  args: string[],
+  env: Env,
+  timeoutMs?: number | "none",
+) {
+  const r = await exec(file, args, env, timeoutMs);
   if (r.code === 0) return;
   const said = r.stderr.trim() || r.stdout.trim() || r.error?.message || `exited ${r.code}`;
   const where = slot === undefined ? "the attach" : `the attach of slot "${slot}"`;
@@ -588,8 +602,38 @@ type ExecResult = RunResult;
  * absolute path (`findImageGit`), which a step that names `git` runs. */
 type Env = { children: ChildPolicy; env: NodeJS.ProcessEnv; git: string };
 
-function exec(file: string, args: string[], env: Env): Promise<ExecResult> {
+/**
+ * The longest that one step of the attach runs, unless it is the clone or the checkout. Each such
+ * step reads or writes a few lines of a clone's config, or of one folder, in milliseconds. From the
+ * second attach on, they run git in a clone whose `.git/config` the Agent's uid writes, and one line
+ * there (an `include` of a FIFO) holds git with no end: then the attach, which runs one at a time,
+ * would never end, and no later attach of the Workspace would run. The clone and the checkout take
+ * the time that the Repo's size takes, so they have no such bound.
+ */
+export const ATTACH_STEP_MS = 30_000;
+
+function exec(
+  file: string,
+  args: string[],
+  env: Env,
+  timeoutMs: number | "none" = ATTACH_STEP_MS,
+): Promise<ExecResult> {
   // From `/`: each step names its paths, and the Harness's own folder is no repository of the step's.
   const program = file === "git" ? env.git : file;
-  return runIn(env.children, [program, ...args], { cwd: "/", env: env.env, maxBuffer: 8 * 1024 * 1024 });
+  return runIn(env.children, [program, ...args], {
+    cwd: "/",
+    env: env.env,
+    maxBuffer: 8 * 1024 * 1024,
+    ...(timeoutMs === "none" ? {} : { timeoutMs }),
+  }).then((r) => {
+    // A step that its deadline ended fails the attach, with the step's command: no check reads
+    // its exit as an answer.
+    if (timeoutMs !== "none" && r.code === null && (r.error as { killed?: boolean } | undefined)?.killed === true) {
+      const command = [file, ...args].join(" ").slice(0, 300);
+      throw new AttachFault(
+        `the attach failed: \`${command}\` did not end in ${timeoutMs / 1000} s, so jr2 stopped it`,
+      );
+    }
+    return r;
+  });
 }

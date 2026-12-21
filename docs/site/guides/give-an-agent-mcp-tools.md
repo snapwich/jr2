@@ -187,6 +187,9 @@ the same. The Harness does not print the result of an MCP tool. [Watch a run](wa
   `[jr2: the result has <kind>, which the model does not read]`.
 - A result with `isError` as an error.
 - At most 64 KiB of a result. At the cut, the model reads `[jr2 cut this result at 64 KiB]`.
+- On jr2's engine, at most 32 MiB of the results of one model answer, their text and their images together. An image
+  past it is one line of jr2:
+  `[jr2: the result has an image that the model does not read: the results of one model answer hold at most 32 MiB]`.
 - When a call passes the `timeout` of its server:
   `<server> did not answer the call of <tool> in <seconds> s, so jr2 cancelled the call. The server can still do the work that the call asked for`
 - When the server asks for input during a call:
@@ -197,6 +200,13 @@ When a server does not answer at the first Turn of a conversation, the Turn fail
 Machine gets [`agent.fault`](../reference/mechanism-events.md#agent-fault), and its `reason` is
 `<server> did not answer: <reason>`. In the example, `agent.fault` goes to `failed`, and the run ends `failed` with that
 reason. At a later call, the model reads the same text, and the Turn goes on.
+
+The Harness reads a tool list of at most 100 pages and 8 MiB of JSON, and the server's `timeout` is for the whole list,
+not for each page. A larger list fails the first Turn in the same way, with the reason
+`the tool list of the MCP server <server> is more than 8 MiB, so jr2 offers none of its tools` (or
+`has more than 100 pages`). A tool whose declaration is more than 64 KiB of JSON is not given to the model, and the
+Harness writes one line in its log that names it
+([Write a tool as an MCP server](write-a-tool-as-an-mcp-server.md#rules) gives the line).
 
 A result comes from outside the Instance. It can hold text that tries to give the model orders, as a web page can. The
 allowlist limits what the Agent can do with the token. The Machine limits what the run does.

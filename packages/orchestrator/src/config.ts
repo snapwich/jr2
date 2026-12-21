@@ -598,8 +598,9 @@ export type Toleration = {
 // about placement: a node label is a deployment fact (ADR-0050). These two are the default class;
 // a per-Machine `classes` map is the deferred extension.
 /** Which nodes are Sandbox nodes: the nodes on which this Instance's Sandboxes may run. Absent, a
- * Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. No
- * jr2 label is ever needed. The Repo cache agent runs on the same nodes, and `jr2 up` reports the
+ * Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. A
+ * person puts no jr2 label on a node; in the VM case `jr2 up` adds jr2's own label of the nodes
+ * that passed its trials (ADR-0085). The Repo cache agent runs on the same nodes, and `jr2 up` reports the
  * set and warns when it is empty. */
 export type SandboxPlacement = {
   /** The pod's `nodeSelector`: a Sandbox node must have every one of these labels. Default: none. */
@@ -610,11 +611,20 @@ export type SandboxPlacement = {
   tolerations?: readonly Toleration[];
 };
 
-// The Instance's Sandbox defaults (ADR-0052, ADR-0060).
-/** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), and the Size
- * of a Workspace that states none, and the env of its `sandbox` container. The config load refuses a
- * `sandbox` that is not an object:
- * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom? }`.
+/** How `jr2 up` judges host `AF_VSOCK` reachability from a Sandbox in the VM case (ADR-0085). */
+export type SandboxVsock = "isolated" | "no-listeners" | "warn";
+
+/** `sandbox.vsock` when the config sets none (ADR-0085). */
+export const SANDBOX_VSOCK_DEFAULT: SandboxVsock = "isolated";
+
+/** Every accepted value of `sandbox.vsock` (ADR-0085). */
+export const SANDBOX_VSOCK_VALUES: readonly SandboxVsock[] = ["isolated", "no-listeners", "warn"];
+
+// The Instance's Sandbox defaults (ADR-0052, ADR-0060, ADR-0085).
+/** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), the Size of a
+ * Workspace that states none, the env of its `sandbox` container, and how `jr2 up` judges host
+ * `AF_VSOCK` reachability in the VM case. The config load refuses a `sandbox` that is not an object:
+ * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom?, vsock? }`.
  * A key that this type does not have fails the typecheck that `jr2 up` runs. */
 export type SandboxConfig = SandboxPlacement & {
   // The Sandbox's trust tier (ADR-0059, ADR-0076): the env of the Agent's tools and builds. The
@@ -645,6 +655,21 @@ export type SandboxConfig = SandboxPlacement & {
    * `<file> at sandbox.resources.requests is not accepted`.
    */
   resources?: Size;
+  // Host AF_VSOCK reachability policy in the VM case (ADR-0085).
+  /** How `jr2 up` judges host `AF_VSOCK` reachability from a Sandbox in the VM case (ADR-0085).
+   *
+   * - `"isolated"` (default): every Sandbox node must pass the vsock-isolation trial, proving that a
+   *   guest on `kata-jr2` with no seccomp filter cannot connect to a host `AF_VSOCK` listener
+   *   (Cloud Hypervisor, Firecracker, or Linux 7.0+ with `net.vsock.child_ns_mode = local`).
+   * - `"no-listeners"`: admits a Sandbox node if it passed the vsock-isolation trial or if it is not
+   *   a kind node and the node read's root-network-namespace scan succeeded with no vsock listener.
+   * - `"warn"`: prints the vsock line for each Sandbox node and never refuses. Without Docker access,
+   *   guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with
+   *   Docker access, a privileged or unconfined container bypasses guest seccomp completely.
+   *
+   * Applies in the VM case only. The config load refuses any other value:
+   * `<file> at sandbox.vsock: <value> is not a vsock policy — expected "isolated", "no-listeners" or "warn" (ADR-0085)`. */
+  vsock?: SandboxVsock;
 };
 
 // The PriorityClasses jr2's pods run under (ADR-0060). Absent, `jr2 up` creates two,
@@ -968,6 +993,10 @@ export function checkMetrics(metrics: unknown, where: string): void {
  * a public CA, or of the cluster's own CA. No `caBundle` of the config applies. In the cluster,
  * `http:` is the usual form.
  *
+ * The Orchestrator follows no redirect: write the final URL. An endpoint that answers 3xx refuses
+ * each batch, and the line `spans-dropped reason=refused` gives the status. It reads at most 64 KiB
+ * of an answer.
+ *
  * What the trace store receives: run ids, Turn IDs, Instance IDs, effect ids, Workspace names,
  * the names of the Machine (its Workflow, Agents, Gates and states, and the state names of a Chart
  * as its planner wrote them), the id of a Pool's item (which the author's `itemId` gives), outcome
@@ -1193,6 +1222,16 @@ export type JR2Config = {
   /** Settings of the operator layer, for kit development. */
   operator?: {
     /** `false`: `jr2 up` does not converge the operator, and you run its controller yourself.
+     *
+     * Your operator runs as the ServiceAccount `jr2-controller-manager` of `jr2-system`, which the
+     * packaged manifest `manifests/operator.yaml` names. Its ClusterRole writes pods and ConfigMaps
+     * in each namespace, so the admission policy `jr2-operator-boundary`, with its binding, holds
+     * those writes to the namespaces of the jr2 Instances. `jr2 cluster init` applies both. `jr2 up`
+     * reads both before its first write and refuses, and says to run `jr2 cluster init`, when one
+     * is absent or is not the one that the Instance's Kit applies: after an upgrade of the Kit, the
+     * cluster's admin runs `jr2 cluster init` again. The Deployment of the packaged manifest runs
+     * under the PriorityClass `jr2-control`, which `jr2 up` makes unless `priorityClasses.control`
+     * names another.
      *
      * When a Machine composes a Sandbox, your operator signs each pair's capability at the Repo
      * cache with an Ed25519 key. Then the cluster's admin makes two objects in `jr2-system`: the
@@ -1686,16 +1725,23 @@ function checkRates(rates: unknown, at: string): void {
   }
 }
 
-/** `sandbox.resources`' SHAPE (ADR-0060), checked at load by field — `requests`, or any key beside
- * the two limits, is refused naming itself (`sandbox.resources.requests`). */
+/** `sandbox.resources` (ADR-0060) and `sandbox.vsock` (ADR-0085) SHAPE, checked at load by field. */
 function checkSandbox(sandbox: unknown, where: string): void {
   if (typeof sandbox !== "object" || sandbox === null || Array.isArray(sandbox)) {
     throw new Error(
-      `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom? }`,
+      `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom?, vsock? }`,
     );
   }
-  const { resources } = sandbox as { resources?: unknown };
+  const { resources, vsock } = sandbox as { resources?: unknown; vsock?: unknown };
   if (resources !== undefined) assertSize(`${where} at sandbox.resources`, resources);
+  if (
+    vsock !== undefined &&
+    (typeof vsock !== "string" || !(SANDBOX_VSOCK_VALUES as readonly string[]).includes(vsock))
+  ) {
+    throw new Error(
+      `${where} at sandbox.vsock: ${JSON.stringify(vsock)} is not a vsock policy — expected "isolated", "no-listeners" or "warn" (ADR-0085)`,
+    );
+  }
 }
 
 const PriorityClassesShape = z.object({ control: NonEmpty.optional(), sandbox: NonEmpty.optional() }).strict();

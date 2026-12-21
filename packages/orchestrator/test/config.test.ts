@@ -276,6 +276,22 @@ test("loadConfig refuses sandbox.resources beyond the two limits, and a mis-shap
   await assert.rejects(load(`{ priorityClasses: { batch: "x" } }`), /at priorityClasses/);
 });
 
+test("loadConfig validates sandbox.vsock (ADR-0085)", async () => {
+  const load = async (body: string) => {
+    const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+    await writeFile(join(d, "jr2.config.ts"), `export default ${body};\n`);
+    return loadConfig(d);
+  };
+  for (const vsock of ["isolated", "no-listeners", "warn"] as const) {
+    assert.deepEqual(await load(`{ sandbox: { vsock: "${vsock}" } }`), { sandbox: { vsock } });
+  }
+  await assert.rejects(
+    load(`{ sandbox: { vsock: "strict" } }`),
+    /at sandbox\.vsock: "strict" is not a vsock policy — expected "isolated", "no-listeners" or "warn"/,
+  );
+  await assert.rejects(load(`{ sandbox: { vsock: true } }`), /at sandbox\.vsock:/);
+});
+
 // `callers` and `cors` (ADR-0078): checked at load, as `git.credentials` is, so a bad entry names
 // its path rather than surfacing as a token that never works or an origin no browser sends.
 

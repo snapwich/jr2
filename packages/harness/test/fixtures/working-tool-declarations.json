@@ -91,7 +91,7 @@
   },
   {
     "name": "grep",
-    "description": "Search file contents for a regular expression. Answers matching lines as file:line:text, first 200 matches.",
+    "description": "Search file contents for a regular expression. Answers matching lines as file:line:text, first 200 matches or 50KB. Long lines are truncated to 500 chars.",
     "parameters": {
       "type": "object",
       "required": ["pattern"],

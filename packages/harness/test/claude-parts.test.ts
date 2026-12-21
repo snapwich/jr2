@@ -38,7 +38,7 @@ import {
   withdrawLeftTokens,
   withdrawnOf,
 } from "../src/guest-turns.ts";
-import { guestModelsFor, guestCatalogOf } from "../src/guest-models.ts";
+import { admittedModelIds, guestModelsFor, guestCatalogOf } from "../src/guest-models.ts";
 import { modelsFor, resolveModel } from "../src/provider.ts";
 import { resolveDefinition } from "../src/spec.ts";
 import type { ChildPolicy } from "../src/children.ts";
@@ -194,6 +194,33 @@ test("withdrawAll DELETEs the route with no id; at its start the Harness withdra
   const lines: string[] = [];
   await withdrawLeftTokens(guestTurnsAt("http://127.0.0.1:1"), (line) => lines.push(line));
   assert.equal(lines.length, 1);
+});
+
+test("at its start the Harness writes the count of each Turn that proxy withdrew to its log: the restart cut those Turns, so no Settlement carries it (C-2)", async () => {
+  const left = {
+    turns: {
+      "turn-a": {
+        byModel: {
+          m: { input: 36, output: 9, cacheRead: 1, cacheWrite: 2, requests: 3 },
+          n: { input: 4, output: 1, cacheRead: 0, cacheWrite: 0, requests: 1 },
+        },
+        failed: { limit: 1, other: 0 },
+      },
+      "turn-b": { nope: true },
+    },
+  };
+  const lb = await loopback(() => [200, JSON.stringify(left)]);
+  try {
+    const lines: string[] = [];
+    await withdrawLeftTokens(guestTurnsAt(lb.url), (line) => lines.push(line));
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(
+      lines[0]!,
+      /action=left-turn turn=turn-a models=m,n input=40 output=10 cache_read=1 cache_write=2 requests=4 failed=1 /,
+    );
+  } finally {
+    await lb.close();
+  }
 });
 
 test("a usage body with no byModel is refused, and a count that is not a number is 0, never a NaN in a Settlement", () => {
@@ -646,13 +673,20 @@ test("the launch env is the domain's, with each variable that routes elsewhere o
   assert.deepEqual(BACKGROUND_OFF, { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" });
   assert.equal(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
   assert.equal(settingsEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
-  // `WebFetch` asks no host but the one that it fetches, and no settings file runs a command for the
-  // key: the Turn's token is the key (ADR-0086).
+  // `WebFetch` asks no host but the one that it fetches, no settings file runs a command for the
+  // key (the Turn's token is the key), no settings file turns on fast mode, and no settings file
+  // sends another id in place of a model of the Turn (ADR-0086).
   assert.deepEqual(options.settings, {
     env: claudeModelEnv("tok", guest, "cheaper", "low"),
     skipWebFetchPreflight: true,
     apiKeyHelper: "",
+    fastMode: false,
+    modelOverrides: Object.fromEntries(admittedModelIds(guest).map((id) => [id, id])),
   });
+  assert.equal(
+    (options.settings as { modelOverrides: Record<string, string> }).modelOverrides["claude-sonnet-5-5"],
+    "claude-sonnet-5-5",
+  );
   assert.equal(options.settingsDelivery, "initialize");
   assert.equal(options.strictMcpConfig, true);
   assert.deepEqual(options.settingSources, ["user", "project", "local"]);

@@ -173,6 +173,15 @@ test("every request fixture is what a definition encodes", () => {
       undefined,
       "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0",
     ),
+    // ADR-0068: a credentialed command whose argv runs a file of the commit keeps no tail (`tail: 0`).
+    "request.command-no-tail.json": commandStartOf(
+      { ...commandParts(["sh", "scripts/release.sh"], { NPM_TOKEN: secret("npm") }), tail: 0 },
+      ["sh", "scripts/release.sh"],
+      repo("https://github.com/ourorg/app.git"),
+      "jr2/run-1",
+      undefined,
+      "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0",
+    ),
     "request.http-file-body.json": fileStartOf(
       httpParts({
         method: "PUT",

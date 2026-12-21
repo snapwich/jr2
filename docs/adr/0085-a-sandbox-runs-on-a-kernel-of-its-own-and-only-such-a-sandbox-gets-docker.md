@@ -46,9 +46,23 @@ cluster that cannot give that boundary.
   names each node that it leaves out, and why. A node of jr2's Kata that is cordoned or tainted is not a Sandbox node:
   when it is the only one, the case is a lower one, and the warning of that case names the node with the cordon or the
   taint. jr2's RuntimeClass carries the `nodeSelector` that kata-deploy sets on each node where it installs
-  (`katacontainers.io/kata-runtime`), so the scheduler keeps a Sandbox off a node with no Kata, and jr2 writes no node
-  label of its own
-  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)).
+  (`katacontainers.io/kata-runtime`), so the scheduler keeps a Sandbox off a node with no Kata. A person labels no node
+  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)); jr2 labels the
+  nodes that passed its trials (below).
+- **A Sandbox is placed only on a node with jr2's label of its Instance's `sandbox.vsock`.** The label is
+  `sandbox-vsock.jr2.dev/<value>` with the value `true`, one for each value of `sandbox.vsock` (`isolated`,
+  `no-listeners`, `warn`). The key is the config key that it answers, in jr2's domain: a label of a fact that a trial
+  proved, not an opt-in of a person. `jr2 up` (unless `operator.manage: false`) and `jr2 cluster init` put each label on
+  each node of jr2's Kata that passed the trial of the runtime and what that value asks (below): `warn` asks nothing
+  more, `no-listeners` the vsock-isolation trial or a read with no listener on a node that is not of kind, and
+  `isolated` the vsock-isolation trial. They take each label off a node that no longer meets it, before a refusal: a
+  node that fails a trial, and a Sandbox node with no Kata now. The Sandbox pod, Command pods and the Fence's check pod
+  select the label of the Instance's value in the VM case, also when the Orchestrator keeps the case of an earlier
+  converge. So a node that no trial of jr2's tried gets no Sandbox: a node that joins with a Kata of another owner that
+  labels it, or a node whose proof a change of its kernel made void. With `operator.manage: false`, `jr2 up` writes no
+  label: it leaves out and names each node of jr2's Kata with no label of the Instance's value, and refuses when none
+  has it, with `jr2 cluster init` as the fix. A label that jr2 cannot write (no `patch` on nodes) is a refusal.
+  `jr2 cluster remove` takes the labels off with jr2's Kata.
 - **jr2's handler is a custom runtime of kata-deploy, named `kata-jr2`.** Its base is the `qemu-runtime-rs`
   configuration, and its drop-in sets `emptydir_mode = "block-plain"`, `disable_guest_seccomp = false`, a measured
   `overhead_memory` and a measured `reconnect_timeout_ms` (below), and the kernel parameter
@@ -70,14 +84,15 @@ cluster that cannot give that boundary.
   new namespace until the cluster makes its ServiceAccount `default`, so a command applies its short pods again while
   the API gives that refusal, for at most 60 s; it reads no ServiceAccount. Before it applies them, a command deletes
   each short pod of the same kind in that namespace that is older than 6 minutes, two times the 3 minutes that a command
-  waits for its own pod: an interrupted command left it. `jr2 down` removes the Instance's namespace with the rest. In
-  the VM case the pod must start, run on a kernel other than the node's (a node that reports no kernel version fails
-  it), have the seccomp mode 2, and see its emptyDir as a block device of the guest. A wrong section of a handler's
-  configuration fails open, with no error, so the trial checks what the guest does, not the file. A node that fails the
-  trial is a refusal, with the node and the fact. When the pod cannot start, the cause is the runtime's event for it,
-  from the runtime's second failure: the kubelet makes the pod again after one, and one can be a guest that started late
-  (below). The pod of the Fence's check counts the same way, and only the events of its own pod, by the pod's uid. The
-  check of the Fence runs on the case's RuntimeClass too, so it proves the runtime and the Fence together (ADR-0084).
+  waits for its own pod (for the listener of the vsock-isolation trial, two times its deadline): an interrupted command
+  left it. `jr2 down` removes the Instance's namespace with the rest. In the VM case the pod must start, run on a kernel
+  other than the node's (a node that reports no kernel version fails it), have the seccomp mode 2, and see its emptyDir
+  as a block device of the guest. A wrong section of a handler's configuration fails open, with no error, so the trial
+  checks what the guest does, not the file. A node that fails the trial is a refusal, with the node and the fact. When
+  the pod cannot start, the cause is the runtime's event for it, from the runtime's second failure: the kubelet makes
+  the pod again after one, and one can be a guest that started late (below). The pod of the Fence's check counts the
+  same way, and only the events of its own pod, by the pod's uid. The check of the Fence runs on the case's RuntimeClass
+  too, so it proves the runtime and the Fence together (ADR-0084).
 - **`jr2 cluster init` installs Kata, after it asks. `jr2 up` does not.** A person runs `jr2 cluster init` against a
   cluster whose nodes they may change (ADR-0019). On each node with KVM that has no Kata with jr2's handler, it applies
   the kata-deploy 4.3.1 chart, which jr2 renders at its build into a manifest that the CLI ships, with kubectl alone.
@@ -125,12 +140,19 @@ cluster that cannot give that boundary.
   the read, and jr2 deletes it. A read that cannot tell whether a node has KVM is a refusal, and jr2 records nothing:
   jr2 never takes a node that it cannot read for a node with no KVM.
   - **The record.** jr2 writes the facts of each node that a read answered into the ConfigMap `jr2-kata-nodes` of
-    `jr2-system`, one entry for each node, by its name: the node's uid, its KVM (`yes`, or `no` with the reason), its
-    vsock facts (whether the read of the listeners succeeded, the listeners, the reason when it did not), the size of
-    its `/dev/shm` or the reason that it is not known, and the time of the read (RFC 3339). A write keeps the entries of
-    the other nodes. An entry of another form names no node, and an entry whose uid is not the node's uid is of another
-    node: in both cases the node is not read. jr2 finds the entry of a node only under a key of the record that is the
-    node's name. The install does not ask again for a node that the record names with no KVM.
+    `jr2-system`, one entry for each node, by its name: the node's uid and kernel version, its KVM (`yes`, or `no` with
+    the reason), its vsock facts (whether the read of the listeners succeeded, the listeners, the reason when it did
+    not, and whether the vsock-isolation trial proved that a guest on jr2's RuntimeClass cannot reach a host vsock
+    listener, with the reason and the time of that trial), the size of its `/dev/shm` or the reason that it is not
+    known, and the time of the read (RFC 3339). A write keeps the entries of the other nodes: it names the
+    `resourceVersion` of its read, and when another command wrote the record between the read and the write, it reads
+    the record again and puts its entries on that one (five times at most, then a refusal that names the record). An
+    entry of another form names no node, and an entry with no uid or no kernel version, or whose uid or kernel version
+    is not the node's, is of another node or of the node before a change of its kernel: in each case the node is not
+    read. The entry is not bound to the node's boot: a restart on the same kernel keeps it. A node read of `jr2 up`
+    keeps the result of an earlier trial, with the time of that trial, only from the node's own entry (its uid and its
+    kernel version), until a new trial replaces it. jr2 finds the entry of a node only under a key of the record that is
+    the node's name. The install does not ask again for a node that the record names with no KVM.
   - **`jr2 cluster init` reads each node of its list at each run that does not refuse or abort**, also when it has
     nothing to install. It asks nothing for the read: before a read that no question comes before, it prints one line
     that says what the read does on a node, the load of `vsock_diag` included. When its record names a node with no KVM,
@@ -143,10 +165,10 @@ cluster that cannot give that boundary.
     runs `jr2 cluster init`, which reads it. jr2 never takes such a node for a node with no KVM: with Kata, it gets the
     trial pod, which is its proof, and its `/dev/shm` is not judged; with no Kata, it is left out of the case, and the
     line that leaves it out says that it is not read. When no Sandbox node is read (no `jr2 cluster init` read them, the
-    record is absent, or each node has another uid), `jr2 up` refuses before it applies anything of the Instance, names
-    the nodes and `jr2 cluster init`, and never falls to the node's-kernel case. A read of the record that the cluster
-    refuses (Forbidden) is a refusal that names the ConfigMap and the right that the admin grants (`list` on ConfigMaps
-    in `jr2-system`).
+    record is absent, or each node has another uid or kernel version), `jr2 up` refuses before it applies anything of
+    the Instance, names the nodes and `jr2 cluster init`, and never falls to the node's-kernel case. A read of the
+    record that the cluster refuses (Forbidden) is a refusal that names the ConfigMap and the right that the admin
+    grants (`list` on ConfigMaps in `jr2-system`).
 - **A Kata of another owner is used as it is and never changed.** `jr2 up` takes a RuntimeClass `kata-jr2` as it finds
   it, whoever installed it, and judges it by what the trial pod sees. When a cluster has a Kata with no such
   RuntimeClass, the Instance is not in the VM case, and the warning prints the kata-deploy `customRuntimes` values that
@@ -187,18 +209,59 @@ cluster that cannot give that boundary.
   in the guest, which a Sandbox does not have. It is not measured with Docker work, which grows virtiofsd (257 MiB in an
   earlier measure), or on arm64. The scheduler and a ResourceQuota count it with no code of jr2's, and `jr2 up` adds it
   in its capacity lines.
-- **A Sandbox can reach the node's vsock listeners, and `jr2 up` says so at each converge.** A process in a Kata guest
-  can connect to each vsock listener of its node with no privilege, and no rule of the Fence sees vsock. In the VM case,
-  at each converge, `jr2 up` prints, for each Sandbox node, the port of each vsock listener in the node's network
-  namespace, and that a Sandbox can reach each vsock listener of the node's kernel. It does not refuse. The kernel's
-  socket diagnostics give only the sockets of the reader's network namespace, and a guest reaches a listener in any
-  network namespace of its node's kernel. So the line also says that the listeners in the network namespace of each pod
-  and container on the node are unknown, and it never says that a node has no listener. A read of a node's vsock
-  listeners that fails prints that node's listeners as unknown, with the cause. With `operator.manage: false` the line
-  gives the facts of the record with the time of their read, and says that a node with no entry is not read. A kind node
-  is a container on the host's kernel, so on a kind node the line says that the listeners of the host and of each other
-  container are unknown. The seccomp profile that jr2's handler enforces in the guest (containerd's default) refuses
+- **`sandbox.vsock` decides how `jr2 up` judges host `AF_VSOCK` reachability in the VM case, and its default is
+  `"isolated"`.** A process in a Kata guest on kernel `vhost-vsock` can connect to each vsock listener of its node with
+  no privilege, and no rule of the Fence sees vsock. In the VM case, `jr2 up` enforces `sandbox.vsock` (in
+  `jr2.config.ts`) across every Sandbox node with jr2's Kata:
+  - **`"isolated"` (default):** every Sandbox node must pass the **vsock-isolation trial**, which proves that a guest on
+    `kata-jr2` with no seccomp filter cannot connect to a host `AF_VSOCK` listener on that node. A Kata of another owner
+    backed by a per-VM Unix-socket vsock VMM (Cloud Hypervisor or Firecracker), or QEMU on Linux 7.0+ with
+    `net.vsock.child_ns_mode = local` (where Kata keeps `/dev/vhost-vsock` in the pod's isolated network namespace), or
+    a node whose kernel has no `AF_VSOCK`, passes this trial. Stock QEMU on Linux 6.x fails it, so `jr2 up` refuses
+    before applying the Instance, naming each node and how to fix it or lower `sandbox.vsock`. `net.vsock.child_ns_mode`
+    can be written once for each boot, and it acts only on the network namespaces made after the write, so it must be
+    set at each boot (a file in `/etc/sysctl.d`, or a systemd that ships it); the refusal and the docs say so. jr2
+    writes no kernel setting on a node.
+  - **`"no-listeners"`:** admits a Sandbox node if it passed the vsock-isolation trial **or** if it is not a kind node
+    and the node read's root-network-namespace scan succeeded with no vsock listener. Refuses a kind node (whose host
+    listeners are unknown), a failed or missing read, or any node with a root-network-namespace listener.
+  - **`"warn"`:** prints the vsock line for each Sandbox node at each converge and never refuses.
+
+  `jr2 init` writes `sandbox: { vsock: "isolated" }` into `jr2.config.ts` with a comment naming `"no-listeners"` and
+  `"warn"`, and explaining that without Docker access guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit
+  `socketcall` bypasses it), whereas Docker access bypasses guest seccomp completely.
+
+  **The vsock-isolation trial** runs three short non-root pods with no Linux capabilities in `jr2-system` on each node:
+  a host-network listener (`/manager vsock-listen`, `seccompProfile: Unconfined`) that binds an ephemeral unprivileged
+  port (`>= 1024`) on `VMADDR_CID_ANY`, writes a per-trial token on accept and counts each connection that it accepts,
+  with its CID (or exits immediately with `noVsock: true` on `EAFNOSUPPORT`/`ENODEV`/`EPROTONOSUPPORT`); a guest dialer
+  (`/manager vsock-dial`, `seccompProfile: Unconfined`) on `RuntimeClass: kata-jr2` that verifies its kernel differs
+  from the node's and its seccomp mode is `0`, then dials `(CID 2, port)`; and, after the dialer ended, a host-network
+  control (`/manager vsock-control`) that asks the listener, on a TCP port of the node's loopback and with the token,
+  whether its vsock socket still listens and what it accepted. The listener ends at the control. A node is
+  `vsockIsolated: true` only when all three are true: the guest's dial was refused, the listener answered the control
+  after the dial with its socket still listening on the port that the guest dialed, and it accepted nothing from a
+  guest. The errno alone is never the proof: a host that isolates its guests and a port with no listener both answer a
+  connect with a reset (seen on Linux 6.6 with QEMU). A connected socket, or a connection that the listener accepted
+  from a guest's CID, proves `vsockIsolated: false`. Any other result (a dial that got no answer in its bound, `EPERM`,
+  a pod that could not start, a listener that did not answer the control) leaves isolation unknown and is never taken as
+  isolated. Each node's trial goes on its own: its dialer starts when its own listener is ready, so a slow node holds
+  back no other node. The listener serves for 9 minutes at most, three times the 3 minutes that a command waits for each
+  short pod, so it outlives the dialer and the control after it. The control is on TCP, not vsock, because a connect to
+  a vsock listener from the host's own side needs the module `vsock_loopback`, which jr2 does not load.
+  `jr2 cluster init` runs the trial on every Kata node (including a Kata of another owner) and records `vsockIsolated`
+  in `jr2-system/jr2-kata-nodes`. `jr2 up` with `operator.manage: true` runs it when `sandbox.vsock` needs it and
+  updates the record; with `operator.manage: false`, `jr2 up` makes no pod in `jr2-system` and reads `vsockIsolated`
+  from the record alone.
+
+  At each converge in the VM case, `jr2 up` still prints a vsock line for each Sandbox node: `isolated` when
+  `vsockIsolated` is `true`, and otherwise the port of each vsock listener in the node's network namespace, stating that
+  listeners in other pods and containers (and on the host for a kind node) are unknown and that a Sandbox can connect to
+  each vsock listener of the node's kernel. A read that fails prints the node's listeners as unknown, with the cause.
+  With `operator.manage: false` the line gives the facts of the record with the time of their read, and says that a node
+  with no entry is not read. The seccomp profile that jr2's handler enforces in the guest (containerd's default) refuses
   `socket(AF_VSOCK)`, which narrows the hole for Workspace code with no Docker; it does not close it (below).
+
 - **Docker access is a static option of `workspace()`: `docker?: boolean | { enabled: true, resources? }`.** With no
   value, or `false`, the Sandbox has no Docker daemon. Like the Sandbox Image and the Size, it is a fact of the Machine,
   never of a run, and `jr2 up` reads it on its walk
@@ -351,8 +414,8 @@ cluster that cannot give that boundary.
 - **kata-deploy in its DaemonSet mode.** Rejected: it keeps a privileged pod on each node, and it reverts Kata on a node
   each time that pod stops. The job mode runs its privileged Jobs once at install and once at removal.
 - **`jr2 up` installs Kata itself, after it asks.** Rejected: the install writes files on each node and restarts its
-  containerd. `jr2 up` changes no node (ADR-0019), so that a person with rights in one namespace can run it, and so that
-  it runs on a managed cluster, which refuses the install.
+  containerd. `jr2 up` changes no node (ADR-0019), so that a person with rights in one namespace can run it (with
+  `operator.manage: false`), and so that it runs on a managed cluster, which refuses the install.
 - **A refusal for a node that has KVM and no Kata.** Rejected: the person who runs `jr2 up` may have no right to change
   the node, and could then run nothing. The lower case runs, and its warning names `jr2 cluster init`.
 - **The node read and the trial get a namespace of their own**, where the user of `jr2 up` with `operator.manage: false`
@@ -371,8 +434,14 @@ cluster that cannot give that boundary.
 - **A read of the vsock listeners in each network namespace of the node.** Rejected: the short pod must then enter the
   network namespace of each process of the node, which needs the node's process namespace and `CAP_SYS_ADMIN`, so the
   read would become a privileged pod at each converge. The line says what the read cannot see.
-- **A refusal while a Sandbox node has a vsock listener.** Rejected: it stops each developer on WSL2, whose host has
-  such listeners, and the person can judge the risk from the line that `jr2 up` prints.
+- **Always refusing when a Sandbox node has a vsock listener, with no opt-out.** Rejected: it stops each developer on
+  WSL2, whose host always has vsock listeners, and on kind, whose host listeners are unknown. `sandbox.vsock` defaults
+  to `"isolated"` (fail-closed by default) and lets an Instance explicitly choose `"no-listeners"` (for a dedicated
+  Linux cluster on stock QEMU with no host listeners) or `"warn"` (for kind or WSL2).
+- **Defaulting `sandbox.vsock` to `"warn"` instead of `"isolated"`.** Rejected: an Instance would then converge with an
+  open vsock channel silently. Defaulting to `"isolated"`, with `jr2 init` writing `sandbox: { vsock: "isolated" }` and
+  a comment explaining `"no-listeners"` and `"warn"`, makes any lower setting an explicit, reviewable choice in
+  `jr2.config.ts`.
 - **Rootless Docker access**, with the daemon in a user namespace of its own, as what an author gets who asks for
   Docker. Rejected: it kept Workspace code from the Harness's credentials in the same pod, and no credential is in the
   pod. It cost a rule for the uid of each other container of the pod, a TCP listener in place of Docker's socket, and
@@ -395,13 +464,27 @@ cluster that cannot give that boundary.
 
 ## Consequences
 
-- **The vsock hole stays open, and it is a known limit.** A Sandbox in the VM case can reach each vsock listener on its
-  node. On a node with none, it reaches nothing. Guest seccomp narrows the hole for a Workspace with no Docker access,
-  but a 32-bit `socketcall` goes around the filter. The filter does not hold for a Workspace with Docker access, because
-  Workspace code can ask the daemon for a container with no filter: measured, `socket(AF_VSOCK)` gives `EPERM` from an
-  Agent's shell and in a container with Docker's default profile, and gives a socket in a container with
-  `--security-opt seccomp=unconfined` or `--privileged`. So the vsock line of `jr2 up` matters most for an Instance with
-  Docker access. A node check that refuses a listener, and a vsock namespace, are the candidates to close it.
+- **The vsock hole stays open on stock QEMU + Linux 6.x, and `sandbox.vsock` defaults to refusing it.** A Sandbox on
+  kernel `vhost-vsock` without kernel vsock namespace isolation can reach each vsock listener on its node. On a node
+  with none, it reaches nothing. Guest seccomp narrows the hole for a Workspace with no Docker access, blocking
+  `socket(AF_VSOCK)` with `EPERM`, though on x86-64 a 32-bit `socketcall` goes around the filter (on arm64 there is no
+  `socketcall` syscall). The filter does not hold for a Workspace with Docker access, because Workspace code can ask the
+  daemon for a container with no filter: measured, `socket(AF_VSOCK)` gives `EPERM` from an Agent's shell and in a
+  container with Docker's default profile, and gives a socket in a container with `--security-opt seccomp=unconfined` or
+  `--privileged`. Because `sandbox.vsock` defaults to `"isolated"`, a cluster using `jr2 cluster init`'s QEMU on Linux
+  6.x is refused until the Instance explicitly sets `sandbox.vsock` to `"no-listeners"` (dedicated Linux nodes with no
+  root-netns listeners; still blind to other pods' netnses and listeners started after converge) or `"warn"` (kind or
+  WSL2), or until the cluster runs a runtime that passes the vsock-isolation trial (Cloud Hypervisor, Firecracker, or
+  Linux 7.0+ with `net.vsock.child_ns_mode = local`). Measured on one kind node (Linux 6.6, WSL2): `kata-jr2` on
+  `qemu-runtime-rs` connects to the host listener, and `kata-jr2` on `clh-runtime-rs` (Cloud Hypervisor) is isolated,
+  with the listener alive at the control.
+- **With `operator.manage: false`, a hand-set `net.vsock.child_ns_mode` that a restart drops is not seen.** The record
+  binds the trial's proof to the node's uid and kernel version, not to its boot, so that a restart does not ask for a
+  new `jr2 cluster init`. When the admin set the value by hand and not at each boot, the node is not isolated after a
+  restart, and the record still says that it is, until the next `jr2 cluster init`. With `operator.manage: true`, each
+  converge of an Instance with `sandbox.vsock: "isolated"` runs the trial again and sees it. A converge with another
+  value runs no trial where it needs none: it carries the earlier result from the node's own entry, and with it the
+  label `sandbox-vsock.jr2.dev/isolated`, until a trial replaces it.
 - **Docker access gives Workspace code the whole guest kernel.** The node stays held by the guest's kernel boundary, and
   the Fence holds the network only as far as the CNI drops a forged source address (ADR-0084).
 - **A Workspace with Docker access costs one more block device and one more container.** Docker's data is one more
@@ -416,7 +499,9 @@ cluster that cannot give that boundary.
   says it.
 - **A node that joins later has no Kata until the next `jr2 cluster init`.** The RuntimeClass keeps Sandboxes off it, so
   they wait in Placing ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). With `operator.manage: false` it is also
-  not read until then, so `jr2 up` names it as not read. A new run of the node's provisioning that writes containerd's
+  not read until then, so `jr2 up` names it as not read. A node that joins with Kata (a Kata of another owner, or a pool
+  whose image has it) gets no Sandbox until a converge tries it and puts jr2's label on it: the next `jr2 up`, or with
+  `operator.manage: false` the next `jr2 cluster init`. A new run of the node's provisioning that writes containerd's
   configuration again drops kata-deploy's `imports` line, and the node keeps kata-deploy's label; a Kata pod there then
   fails, and the trial pod of the next `jr2 up` refuses the node, with the fix: `jr2 cluster init` installs there again.
 - **Each block-plain emptyDir costs ext4 metadata on the node's disk** in proportion to the size of that disk: 834 MiB,

@@ -117,7 +117,7 @@ export const overview: Dashboard = {
         bars({
           title: "Runs ended by status",
           description:
-            "The runs that ended in each interval, by Run status. Many failed, error, lost or drifted runs tell you to read those runs with `jr2 status <run>`. `jr2 runs --status lost,drifted` lists the runs that a restore ended.",
+            "The runs that ended in each interval, by Run status. Many failed, error, lost or drifted runs tell you to read those runs with `jr2 status <run>`. `jr2 runs --status lost,drifted` lists the runs that a restore ended as lost or drifted; a run that it ended with a fault has the status `error`.",
           w: 12,
           h: 8,
           unit: "short",
@@ -303,7 +303,7 @@ export const overview: Dashboard = {
         bars({
           title: "Restored runs",
           description:
-            "The runs that a restore found at a start of the Orchestrator, by what it did with them. A lost, drifted or failed run did not continue: read it with `jr2 status <run>`. A restore just after a new pod of the Orchestrator started (a rollout, an eviction, a drain) is usually not in a bar: its count is in the first sample of a new series, which `increase()` does not count. `jr2 runs --status lost,drifted` lists the runs that it ended.",
+            "The runs that a restore found at a start of the Orchestrator, by what it did with them. A lost, drifted, failed or faulted run did not continue: read it with `jr2 status <run>`. A restore just after a new pod of the Orchestrator started (a rollout, an eviction, a drain) is usually not in a bar: its count is in the first sample of a new series, which `increase()` does not count. `jr2 runs --status lost,drifted` lists the runs that it ended.",
           w: 6,
           h: 8,
           unit: "short",

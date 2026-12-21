@@ -1,0 +1,7 @@
+{
+  "default": {
+    "paths": ["redteam/C.feature"],
+    "import": ["steps/**/*.ts", "redteam/steps/C.steps.ts"],
+    "tags": "@redteam"
+  }
+}

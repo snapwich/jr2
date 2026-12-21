@@ -869,6 +869,18 @@ test("the Lease: renew moves shutdownTime and writes the hold mark; releaseHold 
   }
 });
 
+test("runSandboxes lists the names of a run's Sandboxes by its label, and refuses a run id that is not a label value (ADR-0007)", async () => {
+  const { api, port } = cluster();
+  try {
+    await placed(api, port);
+    assert.deepEqual(await port.runSandboxes!("run-1"), [NAME]);
+    assert.ok(api.calls.some((c) => c.target === "workspaces" && c.query.labelSelector === "jr2.dev/run=run-1"));
+    await assert.rejects(port.runSandboxes!("run-1,jr2.dev/run"), /not a label value/);
+  } finally {
+    port.stop();
+  }
+});
+
 test("a new object of the same name is a new pair: its keys are trusted, not taken for a changed key (ADR-0021, ADR-0058)", async () => {
   const { api, port } = cluster();
   try {

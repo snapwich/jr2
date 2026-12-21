@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -31,6 +33,37 @@ type secret struct {
 	stamp fileStamp
 	value string
 	err   error
+
+	// guesses bounds the compares of a Basic pair with the value (guessBucket).
+	guessOnce sync.Once
+	guesses   *bucket
+}
+
+// The bound of the compares of a Basic pair with the value of a `basic` secret. `proxy` forwards a
+// pair whose password is the value (the bound host handed it back) and answers each other pair
+// itself, so without a bound Workspace code could test guesses of the value at the speed of
+// `proxy`, and the bound host's own lockout would see none. A pair that is the value gives its
+// compare back, so a client that sends only right pairs is never slowed: the bound takes only
+// wrong pairs, guessBurst at once and then guessRate each second, for the one Sandbox of this
+// `proxy`.
+const (
+	guessBurst = 16
+	guessRate  = 1
+)
+
+// errGuessBound: the compare of a Basic pair waits, because too many wrong pairs came.
+var errGuessBound = errors.New("too many Basic credentials that are not the value came")
+
+func (s *secret) guessBucket() *bucket {
+	s.guessOnce.Do(func() { s.guesses = newBucket(guessRate, guessBurst) })
+	return s.guesses
+}
+
+// sameValue says whether a is b, in a time that does not depend on where they differ, nor on
+// their lengths.
+func sameValue(a, b string) bool {
+	x, y := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(x[:], y[:]) == 1
 }
 
 type fileStamp struct {
@@ -175,7 +208,14 @@ func (s *secret) swap(v string) (out string, need bool, err error) {
 		}
 		return scheme + " " + base64.StdEncoding.EncodeToString([]byte(user+":"+val)), true, nil
 	}
-	if val, err := s.Value(); err == nil && password == val {
+	// The compare takes a place of the bound before it is made, so that no number of pairs at one
+	// time can test more guesses than the bound: a pair that is the value gives it back.
+	guesses := s.guessBucket()
+	if !guesses.take() {
+		return "", true, errGuessBound
+	}
+	if val, err := s.Value(); err == nil && sameValue(password, val) {
+		guesses.give()
 		return v, true, nil
 	}
 	return "", false, errNoSwap

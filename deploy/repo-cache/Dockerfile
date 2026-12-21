@@ -16,7 +16,14 @@ ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /workspace
 COPY go.mod go.sum ./
-RUN go mod download
+# Up to five tries (operator/Dockerfile says why).
+RUN set -eu; \
+    for try in 1 2 3 4 5; do \
+      if go mod download; then exit 0; fi; \
+      echo "go mod download: try $try of 5 failed" >&2; \
+      sleep 2; \
+    done; \
+    exit 1
 
 # git-lfs: the same version and sha256 as each other Kit image that carries it
 # (operator/internal/repocache/lfspin_test.go compares them).

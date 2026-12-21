@@ -199,8 +199,10 @@ cluster that keeps pod-level resources. On a cluster that does not keep them, `j
 
 - A `command` that names an Effect secret runs in a [Command pod](../reference/glossary.md#command-pod), not in the
   Sandbox. A Command pod has no Docker access. Thus `docker` in such a command does not find a daemon.
-- A container that Docker starts with `--privileged` or with no seccomp profile can open a vsock socket, which the Fence
-  does not see. Read the vsock line of `jr2 up` for each Sandbox node.
+- On a runtime that does not isolate vsock, a container that Docker starts with `--privileged` or with no seccomp
+  profile can open a vsock socket, which the Fence does not see. `sandbox.vsock` defaults to `"isolated"` and refuses
+  unisolated nodes unless you set `"no-listeners"` or `"warn"` in `jr2.config.ts`. Read the vsock line of `jr2 up` for
+  each Sandbox node.
 
 ## Rules
 

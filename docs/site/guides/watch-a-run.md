@@ -425,6 +425,10 @@ cluster, decide who can read the pod logs.
   refuses a Caller without the `read` scope for the Workflow of the run with the status code `403`.
 - `GET /workflows/:name/runs/:runId/events` sends only a live run of that Workflow. For a different run, it refuses with
   the status code `404`: `no live run "<run id>" of "<workflow>"`
+- The Orchestrator holds at most 2048 event streams, and at most 1024 of them without a token. A stream past a bound is
+  refused with the status code `503` and `retry-after: 5`:
+  `the Orchestrator holds 1024 event streams with no token, the most that it holds: ask again later`, or
+  `the Orchestrator holds 2048 event streams, the most that it holds: ask again later`
 
 ## Read next
 

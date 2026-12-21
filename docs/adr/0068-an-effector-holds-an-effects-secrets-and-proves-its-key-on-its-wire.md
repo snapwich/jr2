@@ -170,9 +170,14 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
     command: nothing runs there that the Effector cannot read. The pod has a deadline of its own, above the command's
     timeout, so it ends when no Orchestrator lives to delete it.
 
-  Its claims are three: the Agent never reads or spends the secret, the program sees one commit and not the live
-  Worktree, and the output is scrubbed. Its program can still send the secret to each host that the Egress list permits
-  (Consequences).
+  Its claims are three: for a command whose argv runs no file of the commit, the Agent never reads or spends the secret;
+  the program sees one commit and not the live Worktree; and the output is scrubbed. A command whose argv runs
+  repository code (`npm publish` runs the package's scripts, `make release`, `./scripts/deploy.sh`) gives its secrets to
+  that code, and the Agent writes the commit: the code can write a secret in a form that no scrub finds, and the tail
+  gives it to the Machine, and so to each Agent that the Machine gives the output to. For such a command the author sets
+  `tail: 0`: the Effector keeps no tail, and the output says how the command ended, with its exit code, and nothing of
+  what it wrote. The default tail stays 4096 characters, because the tail is how an Agent reads why a command failed.
+  Its program can still send the secret to each host that the Egress list permits (Consequences).
 
 - **The wire.** `POST /effects/<id>` starts an Effect and answers at once (202, `state: running`). A second `POST` with
   the same id starts nothing and attaches (200). The answer to a `push` start names the commit it runs against
@@ -427,10 +432,11 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   echo, a side channel. The claim is that an Effector does not return a secret it holds, in the forms it sent or in
   common encodings.
 - **What the program of a credentialed command can still do.** It reads the secrets that the command names — the author
-  put them there, and a file of the commit that the argv runs reads them too — and it reaches each host that its
-  Workspace's Egress list permits, so it can send a secret there. It can spend each Held secret that the Workspace
-  grants, as the Sandbox can. It cannot read another secret, a key of jr2's or the live Worktree, it cannot reach the
-  Sandbox, and it cannot outlive its pod. With `pin`, the commit is one that a Gate approved.
+  put them there, and a file of the commit that the argv runs reads them too, and with a tail can give them to the
+  Agent, transformed — and it reaches each host that its Workspace's Egress list permits, so it can send a secret there.
+  It can spend each Held secret that the Workspace grants, as the Sandbox can. It cannot read another secret, a key of
+  jr2's or the live Worktree, it cannot reach the Sandbox, and it cannot outlive its pod. With `pin`, the commit is one
+  that a Gate approved.
 - **git in the Effector reads bytes that the Sandbox made, beside the push and signing keys.** A push imports a bundle
   from the Sandbox's guest agent, and nothing confines that git but its container. jr2 limits what it reads: a new bare
   repository on a scratch volume of 10Gi (an emptyDir whose `sizeLimit` holds the largest Repo of the cache, 5 GiB, and

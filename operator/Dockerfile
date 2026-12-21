@@ -12,7 +12,17 @@ COPY go.mod go.mod
 COPY go.sum go.sum
 # cache deps before building and copying source so that we don't need to re-download as much
 # and so that source changes don't invalidate our downloaded layer
-RUN go mod download
+#
+# Up to five tries, as each `curl` of the Kit images has. `go` does not try a download again: one cut stream from
+# Go's module proxy failed this step, and with it a shard of the release job of v0.12.0. A later try gets only the
+# modules that are missing, and go.sum checks each module, so a try that passes gives the same modules.
+RUN set -eu; \
+    for try in 1 2 3 4 5; do \
+      if go mod download; then exit 0; fi; \
+      echo "go mod download: try $try of 5 failed" >&2; \
+      sleep 2; \
+    done; \
+    exit 1
 
 # Copy the Go source (relies on .dockerignore to filter)
 COPY . .

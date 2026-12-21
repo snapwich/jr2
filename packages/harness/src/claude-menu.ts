@@ -28,7 +28,7 @@ import type { EngineTool } from "./engine.ts";
 export const CALL_TIMEOUT_MS = 2_147_483_647;
 
 /** One MCP tool result, as the SDK's server answers it. */
-type CallResult = {
+export type CallResult = {
   content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
   isError?: boolean;
 };
@@ -36,12 +36,21 @@ type CallResult = {
 /** The key of an MCP call's `_meta` where Claude Code puts the id of the tool call (2.1.346). */
 export const TOOL_USE_ID_META = "claudecode/toolUseId";
 
+/** A decision that also hears the call's result: `refusal` (undefined: it runs), and `answered`, once,
+ * with the result that the model reads, refused or run. */
+export type CallWatch = { refusal: string | undefined; answered: (result: CallResult) => void };
+
 /**
- * Whether a call runs: undefined, or the text that refuses it. Asked before each call, with the tool's
- * full name, the id of the tool call (from the call's `_meta`, when Claude Code sends it) and the
- * arguments as the model wrote them.
+ * Whether a call runs: undefined, or the text that refuses it, or a `CallWatch`. Asked before each
+ * call, with the tool's full name, the id of the tool call (from the call's `_meta`, when Claude Code
+ * sends it) and the arguments as the model wrote them. Each Menu and MCP call of a guest harness
+ * passes here, whatever the stream showed, so the Turn counts and prints these calls here (H-8).
  */
-export type CallRefusal = (name: string, toolUseId: string | undefined, args: unknown) => string | undefined;
+export type CallRefusal = (
+  name: string,
+  toolUseId: string | undefined,
+  args: unknown,
+) => string | undefined | CallWatch;
 
 /**
  * The SDK MCP servers of `tools`, by server name. A tool's name is `mcp__<server>__<tool>`; a name of
@@ -79,9 +88,12 @@ export function claudeMcpServers(
       const meta = request.params._meta as Record<string, unknown> | undefined;
       const toolUseId = typeof meta?.[TOOL_USE_ID_META] === "string" ? (meta[TOOL_USE_ID_META] as string) : undefined;
       const args = request.params.arguments ?? {};
-      const refusal = refuse(tool.name, toolUseId, args);
-      if (refusal !== undefined) return errorResult(refusal);
-      return callTool(tool, args, extra.signal);
+      const decided = refuse(tool.name, toolUseId, args);
+      const watch = typeof decided === "object" ? decided : undefined;
+      const refusal = typeof decided === "object" ? decided.refusal : decided;
+      const result = refusal !== undefined ? errorResult(refusal) : await callTool(tool, args, extra.signal);
+      watch?.answered(result);
+      return result;
     });
     out[server] = { type: "sdk", name: server, instance, timeout: CALL_TIMEOUT_MS };
   }

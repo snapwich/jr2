@@ -190,7 +190,8 @@ version that runs is the version that the Instance pins. The glossary calls this
 
 You also made a kind cluster with Cilium as its network, and with Kata Containers on the node when the node has KVM. It
 runs Kubernetes 1.33 or later, which jr2 needs. `jr2 cluster init` installs Kata on a node, and `jr2 cluster remove`
-removes it. `jr2 up` changes no node: all that it writes is an object of the Kubernetes API.
+removes it. `jr2 up` changes no node: all that it writes is an object of the Kubernetes API. On a node with Kata, it
+puts jr2's label of the vsock trial, `sandbox-vsock.jr2.dev/<value>`.
 
 `jr2 up` puts in the cluster the parts that an Instance needs, such as the
 [Orchestrator](../reference/glossary.md#orchestrator) and the [Custodian](../reference/glossary.md#custodian). It also

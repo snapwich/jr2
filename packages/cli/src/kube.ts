@@ -160,12 +160,12 @@ export type KubeAdmin = {
     propagationPolicy?: "Background" | "Foreground";
     context?: string;
   }): Promise<"deleted" | "changed">;
-  /** `kubectl label --overwrite`. */
+  /** `kubectl label --overwrite`. A label whose value is null is taken off (`<key>-`). */
   label(opts: {
     kind: string;
     name: string;
     namespace?: string;
-    labels: Record<string, string>;
+    labels: Record<string, string | null>;
     context?: string;
   }): Promise<void>;
   /** `kubectl delete --ignore-not-found` of one object. */
@@ -668,7 +668,7 @@ export const kubectlAdmin: KubeAdmin = {
   },
 
   async label({ kind, name, namespace, labels, context }) {
-    const pairs = Object.entries(labels).map(([k, v]) => `${k}=${v}`);
+    const pairs = Object.entries(labels).map(([k, v]) => (v === null ? `${k}-` : `${k}=${v}`));
     await exec("kubectl", [...ctxArgs(context), ...nsArgs(namespace), "label", "--overwrite", kind, name, ...pairs]);
   },
 

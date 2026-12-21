@@ -80,6 +80,15 @@ import type { Io } from "../src/output.ts";
 import type { WorkspaceFacts } from "../src/converged.ts";
 import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
 import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
+import { OPERATOR_BOUNDARY, operatorBoundaryObjects } from "../src/operator-boundary.ts";
+import { vsockNodeLabel } from "../src/nodes.ts";
+
+/** jr2's label of each sandbox.vsock value on a node (ADR-0085). */
+const VSOCK_LABELS: Record<string, string> = {
+  [vsockNodeLabel("isolated")]: "true",
+  [vsockNodeLabel("no-listeners")]: "true",
+  [vsockNodeLabel("warn")]: "true",
+};
 
 /** The version of the shipped kata-deploy manifest: the fake cluster's Kata is jr2's, of this version. */
 const KATA_VERSION = (await kataManifest()).version;
@@ -96,12 +105,14 @@ const appliedMounts = (w: World): Record<string, string> =>
 
 /** A node as a kubelet reports it: with its kernel version, which the trial of jr2's Kata compares with the guest's
  * (ADR-0085). A fixture that sets none gets a kernel of the node, never the guest kernel of the scripted trial. */
-function asReported<N extends { status?: { nodeInfo?: object }; spec?: object }>(n: N): N {
+function asReported<N extends { metadata: { name: string }; status?: { nodeInfo?: object }; spec?: object }>(n: N): N {
   const info = (n.status?.nodeInfo ?? {}) as { kernelVersion?: string };
   // Each node states its pod range, as a kind node does: the converged facts read the cluster's ranges (ADR-0084).
   const spec = { podCIDRs: ["10.244.0.0/24"], ...(n.spec ?? {}) };
-  if (info.kernelVersion !== undefined) return { ...n, spec };
-  return { ...n, spec, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
+  // Each node has a uid, as the API gives it: jr2's record binds an entry to it (ADR-0085).
+  const metadata = { uid: `uid-${n.metadata.name}`, ...n.metadata };
+  if (info.kernelVersion !== undefined) return { ...n, metadata, spec };
+  return { ...n, metadata, spec, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
 }
 
 /** A scriptable cluster: `objects` keyed "namespace/kind/name" ("" namespace for cluster-scoped). */
@@ -171,6 +182,13 @@ class FakeCluster implements KubeAdmin {
   }
   /** The names of the objects applied server-side (ADR-0059's trust bundles). */
   serverSide: string[] = [];
+  /** The admission policy that holds the operator's writes, with its binding (ADR-0001), as `jr2 cluster init` or an
+   * earlier `jr2 up` applied it. An apply of it replaces it. */
+  operatorBoundary: Array<Record<string, any>> = structuredClone(operatorBoundaryObjects().items) as Array<
+    Record<string, any>
+  >;
+  /** A list of the admission policies that the cluster refuses, with this text. */
+  policyListFails?: string;
   /** An apply this answers true for is refused, as a quota or an admission webhook refuses it. */
   refuseApply?: (manifest: string) => boolean | string;
   async apply(opts: { manifest: string; serverSide?: boolean }): Promise<void> {
@@ -182,6 +200,9 @@ class FakeCluster implements KubeAdmin {
     if (opts.manifest.includes('"jr2.dev/agent-sandbox":')) {
       this.agentSandboxApplies.push(opts.serverSide === true ? "server-side" : "client-side");
       this.setAgentSandbox(AGENT_SANDBOX_VERSION);
+    }
+    if (opts.manifest.includes('"name":"jr2-operator-boundary"')) {
+      this.operatorBoundary = (JSON.parse(opts.manifest) as { items: Array<Record<string, any>> }).items;
     }
     // jr2's admission policy of Docker access (ADR-0085).
     if (opts.manifest.includes('"name":"jr2-sandbox-privileged"')) this.dockerGuard = true;
@@ -195,6 +216,18 @@ class FakeCluster implements KubeAdmin {
   }
   async label(opts: Record<string, unknown>): Promise<void> {
     this.labeled.push(opts);
+    // A label of a node changes the node, as the API does (jr2's labels of the vsock policy, ADR-0085).
+    if (opts.kind === "node") {
+      const node = this.nodes.find((n) => n.metadata.name === opts.name);
+      if (node) {
+        const labels = { ...node.metadata.labels };
+        for (const [k, v] of Object.entries(opts.labels as Record<string, string | null>)) {
+          if (v === null) delete labels[k];
+          else labels[k] = v;
+        }
+        node.metadata.labels = labels;
+      }
+    }
   }
   /** The kernel boundary (ADR-0085): each node read and trial pod has ended when it is applied. `kvm` is what the
    * node read finds on each node (default: KVM), and `kataTrial` what the trial pod prints (default: a guest kernel
@@ -272,9 +305,48 @@ class FakeCluster implements KubeAdmin {
     }
     const read = manifest.includes(`"app":"jr2-node-read"`);
     const check = manifest.includes(`"app":"jr2-kata-trial"`);
-    if (!read && !check) return;
+    const vsockListen = manifest.includes(`"app":"jr2-vsock-listen"`);
+    const vsockDial = manifest.includes(`"app":"jr2-vsock-dial"`);
+    const vsockControl = manifest.includes(`"app":"jr2-vsock-control"`);
+    if (!read && !check && !vsockListen && !vsockDial && !vsockControl) return;
     for (const pod of (JSON.parse(manifest) as { items: Array<Record<string, any>> }).items) {
       const node = pod.spec.nodeName as string;
+      if (vsockListen) {
+        const scripted = this.vsockListen[node];
+        if (scripted !== undefined && typeof scripted === "object" && "terminated" in scripted) {
+          this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
+            metadata: { name: pod.metadata.name },
+            spec: { nodeName: node },
+            status: {
+              phase: "Succeeded",
+              containerStatuses: [{ state: { terminated: { message: scripted.terminated, exitCode: 0 } } }],
+            },
+          } as Partial<KubeObject>);
+        } else {
+          this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
+            metadata: { name: pod.metadata.name },
+            spec: { nodeName: node },
+            status: { phase: "Running" },
+          } as Partial<KubeObject>);
+          this.podLogs[pod.metadata.name] = scripted ?? 'jr2.vsock-listen {"port":41234,"control":40001}\n';
+        }
+        continue;
+      }
+      if (vsockDial || vsockControl) {
+        const message = vsockControl
+          ? 'jr2.vsock-control {"port":41234,"listening":true,"accepted":0}'
+          : (this.vsockDial[node] ??
+            'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"connect refused (ECONNREFUSED)"}');
+        this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
+          metadata: { name: pod.metadata.name },
+          spec: { nodeName: node },
+          status: {
+            phase: "Succeeded",
+            containerStatuses: [{ state: { terminated: { message, exitCode: 0 } } }],
+          },
+        } as Partial<KubeObject>);
+        continue;
+      }
       const kvm = this.kvm[node] ?? "yes";
       const message = read
         ? `jr2.node-read ${JSON.stringify({ kvm, ...(kvm === "no" ? { kvmWhy: "the node has no /dev/kvm" } : {}), vsockOk: true })}`
@@ -295,6 +367,11 @@ class FakeCluster implements KubeAdmin {
       } as Partial<KubeObject>);
     }
   }
+  /** Scripted vsock-listen log or termination message per node; unset -> Running with port 41234. */
+  vsockListen: Record<string, string | { terminated: string }> = {};
+  /** Scripted vsock-dial termination message per node; unset -> a refused dial in a VM with seccomp 0, which the
+   * listener's control after it makes the proof. */
+  vsockDial: Record<string, string> = {};
   /** Whether the cluster has jr2's admission policies of agent-sandbox and their bindings (ADR-0021, ADR-0051). */
   sandboxPolicies = true;
   /** Each apply of jr2's agent-sandbox, by its kind of apply. */
@@ -423,7 +500,8 @@ class FakeCluster implements KubeAdmin {
     status?: { nodeInfo?: { architecture?: string }; allocatable?: Record<string, string> };
   }> = [
     {
-      metadata: { name: "kind-test-control-plane", labels: { [KATA_NODE_LABEL]: "true" } },
+      // jr2's Kata, and jr2's labels of a node that passed each sandbox.vsock value, as an earlier converge put them.
+      metadata: { name: "kind-test-control-plane", labels: { [KATA_NODE_LABEL]: "true", ...VSOCK_LABELS } },
       status: { nodeInfo: { architecture: "amd64" } },
     },
   ];
@@ -495,10 +573,16 @@ class FakeCluster implements KubeAdmin {
       return (one ? [one] : []) as T[];
     }
     if (opts.kind === "validatingadmissionpolicy" || opts.kind === "validatingadmissionpolicybinding") {
+      if (this.policyListFails !== undefined) throw new Error(this.policyListFails);
+      const kind =
+        opts.kind === "validatingadmissionpolicy" ? "ValidatingAdmissionPolicy" : "ValidatingAdmissionPolicyBinding";
       return [
-        ...(this.sandboxPolicies ? ["jr2-sandbox-created-once"] : []),
-        ...(this.dockerGuard ? ["jr2-sandbox-privileged"] : []),
-      ].map((name) => ({ metadata: { name, labels: { "jr2.dev/version": KIT_VERSION } } })) as T[];
+        ...[
+          ...(this.sandboxPolicies ? ["jr2-sandbox-created-once"] : []),
+          ...(this.dockerGuard ? ["jr2-sandbox-privileged"] : []),
+        ].map((name) => ({ metadata: { name, labels: { "jr2.dev/version": KIT_VERSION } } })),
+        ...this.operatorBoundary.filter((o) => o.kind === kind),
+      ] as T[];
     }
     // A read of one namespace by name (the range claim's holder, ADR-0084): what `set` put there.
     if (opts.kind === "namespace" && opts.fieldSelector) {
@@ -1480,8 +1564,9 @@ test("operator: manage:false skips the layer — and the image build with it", a
   assert.equal(imagesOf(w1).operator, undefined);
 });
 
-test("jr2 up applies the policy that bounds the operator's writes before the operator, and none with operator.manage: false (ADR-0001)", async () => {
+test("jr2 up applies the policy that bounds the operator's writes before the operator; with operator.manage: false it reads the policy and its binding, and refuses while one does not hold (ADR-0001)", async () => {
   const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  w.kube.operatorBoundary = [];
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   const boundary = w.kube.applied.findIndex((m) => m.includes('"name":"jr2-operator-boundary"'));
   const operator = w.kube.applied.findIndex((m) => m.includes("name: jr2-controller-manager"));
@@ -1500,10 +1585,99 @@ test("jr2 up applies the policy that bounds the operator's writes before the ope
     /operator: jr2 cannot apply its admission policy jr2-operator-boundary/,
   );
   assert.ok(!refused.kube.applied.some((m) => m.includes("name: jr2-controller-manager")));
-  // The controller loop is somebody else's: no policy of jr2's names its ServiceAccount.
-  const skip = mkWorld(await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`));
+
+  // The controller loop is the admin's: jr2 up writes no policy, and converges with the one that `jr2 cluster init`
+  // applied.
+  const manual = `export default { name: "myinst", operator: { manage: false } };\n`;
+  const skip = mkWorld(await mkInstance(manual));
   assert.equal(await up(["--yes"], skip.io), 0, skip.err.join(""));
   assert.ok(!skip.kube.applied.some((m) => m.includes("jr2-operator-boundary")));
+  // With no policy, or no binding, or a policy that holds another ServiceAccount, or a binding that only warns: a
+  // refusal that says what to run, before any object of the Instance is applied.
+  const policy = () => structuredClone(operatorBoundaryObjects().items[0]) as Record<string, any>;
+  const binding = () => structuredClone(operatorBoundaryObjects().items[1]) as Record<string, any>;
+  const otherAccount = policy();
+  otherAccount.spec.matchConditions[0].expression = "request.userInfo.username == 'system:serviceaccount:ops:op'";
+  const warnOnly = binding();
+  warnOnly.spec.validationActions = ["Warn"];
+  const gaps: Array<[Array<Record<string, any>>, string]> = [
+    [[], `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} is absent`],
+    [[policy()], `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} is absent`],
+    [
+      [otherAccount, binding()],
+      `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} (of jr2 v${KIT_VERSION}) is not the one that ` +
+        `jr2 v${KIT_VERSION} applies: its spec.matchConditions is different`,
+    ],
+    [
+      [policy(), warnOnly],
+      `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} (of jr2 v${KIT_VERSION}) is not the one that ` +
+        `jr2 v${KIT_VERSION} applies: its spec.validationActions is different`,
+    ],
+  ];
+  for (const [have, gap] of gaps) {
+    const none = mkWorld(await mkInstance(manual));
+    none.kube.operatorBoundary = have;
+    assert.equal(await up(["--yes"], none.io), 1, gap);
+    const said = none.err.join("");
+    assert.ok(
+      said.includes(
+        `refusing: ${gap}. With operator.manage: false, the cluster's admin runs the operator, and jr2 up does not ` +
+          "converge while that policy and its binding do not hold the writes of the operator's ServiceAccount " +
+          `jr2-controller-manager of jr2-system to the namespaces of the jr2 Instances as jr2 v${KIT_VERSION} ` +
+          `applies them (ADR-0001). The cluster's admin runs \`jr2 cluster init\` of jr2 v${KIT_VERSION} on this ` +
+          "context: it applies both. Then run jr2 up again.",
+      ),
+      said,
+    );
+    // The packaged manifest's Deployment makes no pod with no PriorityClass jr2-control (D-6): the refusal names it.
+    assert.match(said, /runs under the PriorityClass jr2-control, and makes no pod while it does not exist/);
+    assert.match(said, /Nothing was applied\.\n/);
+    assert.equal(said.split("\n").filter((l) => l.startsWith("refusing:")).length, 1, "the refusal is one line");
+    assert.ok(!none.kube.applied.some((m) => m.includes("jr2-operator-boundary")), "jr2 up writes no policy here");
+    assert.ok(!none.kube.applied.some(isInstanceList), "no object of the Instance");
+  }
+  // A read that the cluster refuses names the right that the user of the context needs.
+  const unread = mkWorld(await mkInstance(manual));
+  unread.kube.policyListFails =
+    'validatingadmissionpolicies.admissionregistration.k8s.io is forbidden: User "dev" cannot list resource';
+  assert.equal(await up(["--yes"], unread.io), 1);
+  assert.match(
+    unread.err.join(""),
+    /refusing: jr2 cannot read the validatingadmissionpolicy jr2-operator-boundary \(validatingadmissionpolicies\.admissionregistration\.k8s\.io is forbidden: .*\)\. .* gives the user of this context `list` on validatingadmissionpolicies and validatingadmissionpolicybindings \(cluster-wide\)\. Nothing was applied\./,
+  );
+  assert.deepEqual(unread.kube.applied, [], "a refused read writes nothing");
+});
+
+test("with operator.manage: false, jr2 up reads the operator's boundary before its first write: a converge that it refuses applies, labels, creates, replaces and deletes nothing, also with a Workspace and Kata, and asks no question (ADR-0001, ADR-0019)", async () => {
+  const manual = `export default { name: "myinst", operator: { manage: false } };\n`;
+  const stale = structuredClone(operatorBoundaryObjects().items) as Array<Record<string, any>>;
+  // A policy of an older Kit, whose rules do not match a kind that this Kit's operator writes.
+  stale[0]!.metadata.labels["jr2.dev/version"] = "0.0.1";
+  stale[0]!.spec.matchConstraints.resourceRules = stale[0]!.spec.matchConstraints.resourceRules.filter(
+    (r: { apiGroups: string[] }) => !r.apiGroups.includes("networking.k8s.io"),
+  );
+  for (const [root, have] of [
+    [await mkInstance(manual), []],
+    [await withWorkspace(await mkInstance(manual)), []],
+    [await withWorkspace(await mkInstance(manual)), stale],
+  ] as const) {
+    // No --yes: a first contact that reached the question would ask it, and the fake answers no.
+    const w = mkWorld(root, { confirm: false });
+    adminCapabilityKey(w);
+    recordedNodes(w);
+    w.kube.operatorBoundary = [...have];
+    assert.equal(await up([], w.io), 1, w.err.join(""));
+    const said = w.err.join("");
+    assert.match(said, /refusing: the ValidatingAdmissionPolicy jr2-operator-boundary /);
+    assert.doesNotMatch(said, /first contact|aborted/, "the refusal comes before the question");
+    assert.deepEqual(w.kube.applied, [], "no apply: no namespace, no Fence, no trial pod of jr2's Kata");
+    assert.deepEqual(w.kube.labeled, []);
+    assert.deepEqual(w.kube.created, []);
+    assert.deepEqual(w.kube.replaced, []);
+    assert.deepEqual(w.kube.deleted, []);
+    // The Assembly is staged on this host before any read of the cluster (its `bundle`); no image is built.
+    assert.deepEqual(w.built, ["bundle"], "no image is built");
+  }
 });
 
 // --- kit images (ADR-0038): built from source in a checkout, published when installed -----------
@@ -1673,7 +1847,7 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
   assert.ok(w.kube.created.includes("jr2-system/secret/jr2-capability-key"), "the key is created, never applied");
   assert.deepEqual(config, {
     credentials: [{ match: "e.test/", tokenSecret: gitTokenSecretName("e.test/"), sshSecret: "jr2-git-ssh" }],
-    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
+    clusterCidrs: ["10.96.0.0/16", "10.244.0.0/24"],
     capabilityKey: Buffer.from(keySecret.data.public!, "base64").toString(),
     namespace: "myinst",
   });
@@ -1688,7 +1862,7 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
       namespace: "myinst",
       pod: "jr2-repo-cache-0",
       container: "cache",
-      argv: ["/manager", "instance-cache", "probe", "https://e.test/a.git"],
+      argv: ["/manager", "instance-cache", "probe", "--", "https://e.test/a.git"],
       timeoutSeconds: 300,
     },
   ]);
@@ -2574,6 +2748,33 @@ test("`sandbox.nodeSelector`/`tolerations` choose the Sandbox nodes, and the San
   assert.match(err, /^sandbox nodes: gpu-1$/m);
 });
 
+test("M-10: in the VM case the Sandbox placement selects kata-deploy's label and jr2's label of the Instance's sandbox.vsock, which this converge put on the node that passed its trials (ADR-0085)", async () => {
+  const placementOf = (w: ReturnType<typeof mkWorld>) => {
+    const [, cm] = [...w.kube.objects].find(([k]) => k.startsWith("myinst/configmap/jr2-converged-"))!;
+    return (
+      JSON.parse((cm as unknown as { data: Record<string, string> }).data["converged.json"]!) as {
+        placement: { nodeSelector?: Record<string, string> };
+      }
+    ).placement;
+  };
+  const root = await withWorkspace(
+    await mkInstance(`export default { name: "myinst", sandbox: { vsock: "no-listeners" } };\n`),
+  );
+  const w = mkWorld(root);
+  // A node of jr2's Kata that no trial of jr2's labeled yet.
+  w.kube.nodes[0]!.metadata.labels = { [KATA_NODE_LABEL]: "true" };
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual(placementOf(w).nodeSelector, {
+    [KATA_NODE_LABEL]: "true",
+    [vsockNodeLabel("no-listeners")]: "true",
+  });
+  assert.equal(w.kube.nodes[0]!.metadata.labels?.[vsockNodeLabel("no-listeners")], "true");
+  assert.ok(
+    w.kube.labeled.some((l) => l.kind === "node" && l.name === "kind-test-control-plane"),
+    "the converge labeled the node",
+  );
+});
+
 test("no Sandbox node right now is a warning, never a refusal — the set moves (ADR-0052)", async () => {
   const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
   const w = mkWorld(root);
@@ -2779,11 +2980,22 @@ test("an Instance with no Workspace installs nothing of agent-sandbox and makes 
 function recordedNodes(w: World): void {
   const at = "2026-12-01T10:00:00.000Z";
   w.kube.objects.set("jr2-system/configmap/jr2-kata-nodes", {
-    metadata: { name: "jr2-kata-nodes" },
+    metadata: { name: "jr2-kata-nodes", resourceVersion: "1" },
+    // Each entry is of its node: by the node's uid and kernel version, as the fake's nodes report them.
     data: Object.fromEntries(
       w.kube.nodes.map((n) => [
         n.metadata.name,
-        JSON.stringify({ kvm: "yes", vsockOk: true, vsock: [], shmBytes: 2 ** 34, at }),
+        JSON.stringify({
+          uid: `uid-${n.metadata.name}`,
+          kernel: "6.6.87",
+          kvm: "yes",
+          vsockOk: true,
+          vsock: [],
+          vsockIsolated: true,
+          vsockIsolatedAt: at,
+          shmBytes: 2 ** 34,
+          at,
+        }),
       ]),
     ),
   } as unknown as KubeObject);
@@ -2924,6 +3136,11 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
     for (const fact of ["the Secret", "`private.pem`", "the ConfigMap", "`public`"]) {
       assert.ok(said.includes(fact), `${what}: the refusal does not name ${fact}`);
     }
+    // The packaged manifest's Deployment makes no pod with no PriorityClass jr2-control (D-6): the refusal names it.
+    assert.match(
+      said,
+      /runs under the PriorityClass jr2-control, and makes no pod while it does not exist .*jr2 up makes it\./,
+    );
     assert.deepEqual(noneReads, [], `${what}: no Secret of jr2-system is read`);
     assert.equal(appliedObjects(none).get("ConfigMap/jr2-repo-cache"), undefined, what);
   }
@@ -2959,6 +3176,10 @@ test("the TSDoc of operator.manage, the source of the config Reference, names th
     "`private.pem`",
     "`public`",
     "no right on the Secrets",
+    // The policy that holds the admin's operator (ADR-0001), and the PriorityClass of the packaged manifest.
+    "`jr2-operator-boundary`",
+    "`jr2 cluster init` applies both",
+    "PriorityClass `jr2-control`",
     // The Isolation case with operator.manage: false (ADR-0085): no pod and no write in jr2-system, the record that
     // `jr2 cluster init` writes, and the trial pod in the Instance's namespace.
     "makes no pod and writes no object in `jr2-system`",
@@ -4885,7 +5106,7 @@ test("an mcp Effect places its server's secret in the Instance Effector, and eff
     targets: [{ scheme: "https", host: "mcp.slack.example", port: 443, secrets: ["SLACK_TOKEN"] }],
     mcp: { "slack-acme": { url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN", timeoutMs: 90_000 } },
     // The cluster's ranges, for the Effector's dial guard (ADR-0059).
-    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
+    clusterCidrs: ["10.96.0.0/16", "10.244.0.0/24"],
   });
   assert.equal(custodian.pod.terminationGracePeriodSeconds, 120, "the server's timeout, plus the read margin");
 });
@@ -4944,7 +5165,7 @@ test("an http Effect places its secret in the Instance Effector, a container of 
     placement: "instance",
     targets: [{ scheme: "https", host: "jira.example.com", port: 443, secrets: ["jira"] }],
     // The cluster's ranges, for the Effector's dial guard (ADR-0059).
-    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
+    clusterCidrs: ["10.96.0.0/16", "10.244.0.0/24"],
   });
   const { pod, effector } = custodian;
   assert.equal(pod.terminationGracePeriodSeconds, 150, "the longest Effect timeout, plus the read margin");
@@ -5998,7 +6219,7 @@ test("the kernel boundary at jr2 up: it asks nothing of Kata and installs nothin
   // The node's-kernel case, with no RuntimeClass. No probe of the node.
   assert.deepEqual(isolationOf(none), { case: "node" });
   // jr2 recorded the node with no KVM, so a later converge does not ask again for it.
-  const record = none.kube.applied.find((m) => m.includes('"name":"jr2-kata-nodes"'))!;
+  const record = JSON.stringify(none.kube.objects.get("jr2-system/configmap/jr2-kata-nodes"));
   assert.match(record, /the node has no \/dev\/kvm/);
 });
 
@@ -6495,12 +6716,16 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
     const items = appliedItems(w).map(({ item }) => item);
     assert.ok(items.length > 10, "the converge applied its objects");
-    // The one exception that ADR-0085 names: the short pod in jr2-system that reads each Sandbox node's KVM, /dev/shm
-    // and its vsock listeners — on the host network, with the node's /dev mounted read-only. It runs as a user that is
-    // not root, with no privilege, and ends at once.
+    // The short-pod exceptions that ADR-0085 names in jr2-system: the node read (hostNetwork + read-only /dev), and
+    // the vsock-isolation trial's listener and its control (hostNetwork, no hostPath). Each runs non-root with no
+    // capabilities.
     const isNodeRead = (i: Record<string, any>) =>
       i.kind === "Pod" && i.metadata.labels?.app === "jr2-node-read" && i.metadata.namespace === "jr2-system";
-    for (const item of items.filter((i) => !isNodeRead(i))) {
+    const isVsockListen = (i: Record<string, any>) =>
+      i.kind === "Pod" &&
+      ["jr2-vsock-listen", "jr2-vsock-control"].includes(i.metadata.labels?.app) &&
+      i.metadata.namespace === "jr2-system";
+    for (const item of items.filter((i) => !isNodeRead(i) && !isVsockListen(i))) {
       assert.deepEqual(forbidden(item), [], `${item.kind}/${item.metadata?.name}`);
     }
     assert.equal(items.some(isNodeRead), sandbox, "the node read runs for an Instance with a Workspace alone");
@@ -6509,6 +6734,11 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
       assert.equal(read.spec.volumes[0].hostPath.path, "/dev");
       assert.equal(read.spec.containers[0].volumeMounts[0].readOnly, true);
       assert.equal(read.spec.securityContext.runAsNonRoot, true);
+    }
+    for (const listen of items.filter(isVsockListen)) {
+      assert.deepEqual(forbidden(listen), [".spec.hostNetwork"]);
+      assert.equal(listen.spec.securityContext.runAsNonRoot, true);
+      assert.deepEqual(listen.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
     }
   }
 });
@@ -7696,4 +7926,39 @@ test("with no metrics.serviceMonitor, jr2 up deletes the Orchestrator's ServiceM
   assert.equal(await up(["--yes"], none.io), 0, none.err.join(""));
   assert.ok(!none.kube.deleted.some((d) => d.includes("servicemonitors")));
   assert.doesNotMatch(none.err.join(""), /ServiceMonitor/);
+});
+
+test("sandbox.vsock defaults to isolated, refuses unisolated Kata nodes, and honors warn and no-listeners (ADR-0085)", async () => {
+  const connected =
+    'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","matched":true,"why":"guest reached host"}';
+
+  // Default ("isolated") refuses when the vsock-isolation trial connects to the host listener.
+  const wDefault = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  wDefault.kube.vsockDial["kind-test-control-plane"] = connected;
+  await assert.rejects(up(["--yes"], wDefault.io), /sandbox\.vsock is "isolated"[\s\S]*guest reached host/);
+
+  // Explicit `sandbox: { vsock: "warn" }` succeeds on the same unisolated kind node.
+  const wWarn = mkWorld(
+    await withWorkspace(await mkInstance(`export default { name: "myinst", sandbox: { vsock: "warn" } };\n`)),
+  );
+  wWarn.kube.vsockDial["kind-test-control-plane"] = connected;
+  assert.equal(await up(["--yes"], wWarn.io), 0, wWarn.err.join(""));
+
+  // Explicit `sandbox: { vsock: "no-listeners" }` succeeds on a non-kind node with 0 listeners.
+  const wNoListenersClean = mkWorld(
+    await withWorkspace(await mkInstance(`export default { name: "myinst", sandbox: { vsock: "no-listeners" } };\n`)),
+  );
+  wNoListenersClean.kube.vsockDial["kind-test-control-plane"] = connected;
+  assert.equal(await up(["--yes"], wNoListenersClean.io), 0, wNoListenersClean.err.join(""));
+
+  // Explicit `sandbox: { vsock: "no-listeners" }` refuses a kind node when unisolated.
+  const wNoListenersKind = mkWorld(
+    await withWorkspace(await mkInstance(`export default { name: "myinst", sandbox: { vsock: "no-listeners" } };\n`)),
+  );
+  wNoListenersKind.kube.nodes[0]!.spec = {
+    ...wNoListenersKind.kube.nodes[0]!.spec,
+    providerID: "kind://docker/test/kind-test-control-plane",
+  } as never;
+  wNoListenersKind.kube.vsockDial["kind-test-control-plane"] = connected;
+  await assert.rejects(up(["--yes"], wNoListenersKind.io), /sandbox\.vsock is "no-listeners"[\s\S]*kind node/);
 });

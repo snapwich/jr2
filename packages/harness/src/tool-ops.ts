@@ -22,6 +22,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { runIn, type ChildPolicy, type RunResult } from "./children.ts";
 import { detectSupportedImageMimeType } from "./pi-tools.ts";
+import { OutputBound } from "./output-folder.ts";
 import { execInDomain } from "./shell.ts";
 import { FileOpError, TOO_LARGE, type FileOps } from "./spawner.ts";
 
@@ -166,12 +167,21 @@ export function editOps(files: FileOps): EditOperations {
  * again to read it: that is the Harness's output folder (`OUTPUT_DIR`), where the domain reads and
  * writes nothing, so no command can put a link or a FIFO in the file's place. On the guest agent's
  * connection the Sandbox does not see that folder, and `working-tools.ts` copies the file into the
- * Sandbox (ADR-0084).
+ * Sandbox (ADR-0084). pi writes that file while the call runs, with no bound of its own, so the
+ * shell's output goes to pi through an `OutputBound`.
  */
 export function bashOps(children: ChildPolicy): BashOperations {
   return {
-    exec: (command, cwd, { onData, signal, timeout }) =>
-      execInDomain(children, command, cwd, { onData, signal, timeout }),
+    exec: async (command, cwd, { onData, signal, timeout }) => {
+      // pi writes each byte that it gets to that file while the call runs: the bound keeps the file
+      // at its head and its tail (`OutputBound`), so no command fills the folder's volume.
+      const output = new OutputBound(onData);
+      try {
+        return await execInDomain(children, command, cwd, { onData: (data) => output.data(data), signal, timeout });
+      } finally {
+        output.end();
+      }
+    },
   };
 }
 

@@ -156,6 +156,8 @@ export default defineConfig({
   // as the provider key does, and in-cluster the entry is left out; each envFrom Secret is made in
   // the scenario's namespace before each `jr2 up` (`World.modelService`).
   sandbox: {
+    // The @kind tier runs on kind + QEMU vhost-vsock (Linux 6.x), which does not isolate host AF_VSOCK (ADR-0085).
+    vsock: "warn",
     resources: { limits: { memory: "1Gi", cpu: "500m" } },
     env: [
       ...(process.env.JR2_E2E_SANDBOX_ENV ? [{ name: "E2E_SANDBOX_ENV", value: process.env.JR2_E2E_SANDBOX_ENV }] : []),

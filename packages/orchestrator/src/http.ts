@@ -85,6 +85,7 @@ import {
 import type { Scope } from "./config.ts";
 import { callerRecord } from "./callers.ts";
 import { STEERING_TEXT_MAX } from "./steer.ts";
+import { MAX_CHART_SIZE } from "./open-body.ts";
 import {
   GateRefused,
   observe,
@@ -238,7 +239,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "instanceOnly",
     summary:
       "Admit and keep a runtime Chart under a name. Its Workflow is `<wrapper>/<name>`. The volume keeps the text as given.",
-    body: "the Chart's TOML text alone (send it as `text/plain` or `application/toml`)",
+    body: "the Chart's TOML text alone (send it as `text/plain` or `application/toml`), at most 2 MiB",
     response: "201 { name, origin, hash } when new, 200 when it replaced one; 422 { error, report } when refused",
     stream: false,
     adrs: ["0070"],
@@ -258,7 +259,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "guarded",
     scope: "start",
     summary: "Start a run of a named Chart, as `POST /workflows/<wrapper>%2F<name>/runs` does.",
-    body: "the Chart wrapper's input, without the Chart",
+    body: "the Chart wrapper's input, without the Chart, at most 16 MiB",
     response: "201 { runId, instanceId }; 409 when the named Chart cannot run now",
     stream: false,
     adrs: ["0070", "0078"],
@@ -307,7 +308,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "start",
     summary:
       "Start a run of a registered workflow. A `dispatch` from another Orchestrator sends the header `jr2-dispatched-by`, and a repeated start with its key answers the run that it started. With the header `jr2-key-only: true` too, the start is a key-only ask: it answers the run under the key, and starts nothing. For a standing Workflow, jr2 starts the run: the start only resumes a paused one, and `?drop-held=true` resumes it with no held item.",
-    body: "the workflow's input, checked against its declared input schema; a Chart in it is its TOML text, a string",
+    body: "the workflow's input, checked against its declared input schema, at most 16 MiB; a Chart in it is its TOML text, a string",
     response:
       "201 { runId, instanceId }; 201 { runId, instanceId, resumed: true } for a resumed standing Workflow; 200 { runId, instanceId, existing: true } for a repeated dispatch; 200 { existing: false } for a key-only ask with no run under the key; 409 for a standing Workflow that is not paused, or a dispatch to one; 422 { error, report } when the door refuses a Chart in the input",
     stream: false,
@@ -447,7 +448,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "answer",
     summary:
       "Deliver an event to an open Gate of a run. A Caller whose `answer` names single Gates of the Workflow is refused 403 for another Gate.",
-    body: "{ type, ...payload }, checked against the Gate's schema for that event",
+    body: "{ type, ...payload }, checked against the Gate's schema for that event, at most 4 MiB",
     response: "{ ok: true }; 409 { error, acceptsNow } when the run does not take it now",
     stream: false,
     adrs: ["0011", "0013", "0078"],
@@ -502,7 +503,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "guarded",
     scope: "cancel",
     summary: "Cancel a run: it ends, and its Workspaces go unless `keep` is true.",
-    body: '{ type: "CANCEL", keep?: boolean }',
+    body: '{ type: "CANCEL", keep?: boolean }, at most 64 KiB',
     response: "{ ok: true }",
     stream: false,
     adrs: ["0002", "0025", "0078"],
@@ -525,7 +526,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "steer",
     summary:
       "Send a Steering message to one Agent slot of a live run: its open Turn hears it at a step boundary, or else its next Turn.",
-    body: "{ agent, text }, `text` at most 16 KiB",
+    body: "{ agent, text }, `text` at most 16 KiB, the body at most 128 KiB",
     response:
       "202 { id, agent, open }; 413 for a longer text; 409 { error, agents? } when no live Machine instance holds the slot; 403 when the Agent is not steerable",
     stream: false,
@@ -546,7 +547,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     path: "/agents/:instanceId/events",
     band: "authenticated",
     summary: "Deliver an Agent's pick into the state that invoked it.",
-    body: "{ type, ...payload }, checked against the pick's input schema",
+    body: "{ type, ...payload }, checked against the pick's input schema, at most 8 MiB",
     response: 'AgentDeliveryReceipt; 409 { refused: "outstanding", outstanding?, allowed }',
     stream: false,
     adrs: ["0013", "0024", "0029"],
@@ -566,7 +567,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "authenticated",
     summary:
       "Acknowledge the notices and Steering messages a step boundary appended to the Turn: they are heard in its conversation.",
-    body: "{ heard: string[] }",
+    body: "{ heard: string[] }, at most 1 MiB",
     response: "{ heard: number }",
     stream: false,
     adrs: ["0062", "0076"],
@@ -609,6 +610,24 @@ async function filterAsync<T>(items: readonly T[], keep: (item: T) => Promise<bo
 /** How many ambiguous candidates are worth showing. Proving ambiguity takes 2; letting the caller
  * PICK is the point, so the listing goes deeper before it truncates. */
 const RESOLVE_LIMIT = 10;
+
+/**
+ * The body of `c` as text, read with the bound `max` (`limitedBody`), or the 413 that refuses it.
+ * `what` names the body in the refusal, and `refused` (default: nothing was done) says what did not
+ * happen.
+ */
+async function boundedBody(
+  c: Context<JR2Env>,
+  max: number,
+  what: string,
+  refused = "nothing was done",
+): Promise<string | Response> {
+  const bytes = await limitedBody(c.req.raw)(max);
+  if (bytes === undefined) {
+    return c.json({ error: `${what} is larger than ${max} bytes, the most that is read; ${refused}` }, 413);
+  }
+  return new TextDecoder().decode(bytes);
+}
 
 /** Read a request body as JSON, tolerating an empty body (→ {}) and malformed JSON (→ {}). */
 async function readJson(text: Promise<string>): Promise<Record<string, unknown>> {
@@ -825,6 +844,8 @@ function closer(resolve: () => void) {
 
 /** How often an otherwise-silent feed writes a ping. */
 const PING_MS = 15_000;
+/** The `retry-after` of an event stream that the bound refuses, in seconds. */
+const STREAM_RETRY_AFTER_S = 5;
 
 /** How many entries one read of a kept conversation gives when the query names no `limit`, and the
  * most it can name (ADR-0023). */
@@ -834,6 +855,45 @@ const CONVERSATION_PAGE_MAX = 5_000;
 const CONVERSATION_BATCH_MAX = 4 * 1024 * 1024;
 /** How long a followed conversation that is not open stays followed for a late batch. */
 const FOLLOW_GRACE_MS = 5_000;
+
+// The bound of each body that a route reads (M-4). A route reads its body as `limitedBody` does: a
+// `content-length` above the bound reads nothing, and a stream is cut at the bound, so one request
+// never holds more of the Orchestrator's memory than its route's bound. Each bound is above what the
+// route accepts. A body above it is 413, with the bound in the text.
+
+/**
+ * The most event streams (SSE, ADR-0022) that the API listener holds open at one time, of every
+ * band (B-3). Each holds a socket and a subscription for as long as its client stays, and the open
+ * band needs no token, so with no bound any pod that reaches the Service could open streams until
+ * the heap ends (18 310 streams did, in under 10 s). A stream past the bound is 503, and the
+ * client asks again. No bound is kept for each source address: a NAT or an ingress shows many
+ * clients as one.
+ */
+export const EVENT_STREAMS_MAX = 2048;
+/** The most of {@link EVENT_STREAMS_MAX} that the open band (no token, ADR-0014) holds, so that
+ * clients with no token never take the streams of a Caller (`jr2 run`, `jr2 watch`, `jr2 logs`). */
+export const OPEN_EVENT_STREAMS_MAX = 1024;
+
+/** A start's input (ADR-0009, ADR-0033): 16 MiB. A Chart field holds at most 1 MiB of TOML
+ * (`MAX_CHART_SIZE`), which is at most 6 MiB as a JSON string; the run data of an Open body is at
+ * most 4 MiB (`MAX_CONTEXT_SIZE`); a foreign dispatch sends at most 4 MiB (`MAX_START_BYTES`). */
+export const START_BODY_MAX = 16 * 1024 * 1024;
+/** A named Chart's TOML text (ADR-0070): twice the most that an Open body may allow, so the door's
+ * own refusal, with its report, still answers each text that it refuses for its size. */
+export const CHART_BODY_MAX = 2 * MAX_CHART_SIZE;
+/** A Gate's answer (ADR-0011): 4 MiB, twice a Hook's delivery (`HOOK_BODY_MAX`). The payload goes
+ * into the run's data, which each save writes. */
+export const GATE_BODY_MAX = 4 * 1024 * 1024;
+/** A run event (`{ type: "CANCEL", keep }`, ADR-0025): a few bytes. */
+export const RUN_EVENT_BODY_MAX = 64 * 1024;
+/** A Steering message (ADR-0002): its text is at most STEERING_TEXT_MAX bytes, and each byte is at
+ * most 6 characters of JSON. */
+export const STEERING_BODY_MAX = 8 * STEERING_TEXT_MAX;
+/** An Agent's pick (ADR-0013, ADR-0024): 8 MiB. A pick that carries a Chart carries at most 1 MiB of
+ * TOML, at most 6 MiB as a JSON string. */
+export const PICK_BODY_MAX = 8 * 1024 * 1024;
+/** The acknowledgment of a step boundary's notices (ADR-0062): a list of ids. */
+export const NOTICES_BODY_MAX = 1024 * 1024;
 
 /** A batch of a conversation's entries, as the Harness sends it (ADR-0023). */
 const conversationBatch = z.object({
@@ -975,6 +1035,9 @@ export type CreateAppOptions = {
   /** How long a followed conversation that is not open waits for a late batch before its feed
    * ends (ADR-0023). Tests shorten it. */
   followGraceMs?: number;
+  /** The bounds of the open event streams ({@link EVENT_STREAMS_MAX}, {@link OPEN_EVENT_STREAMS_MAX}).
+   * Tests lower them. */
+  streams?: { max: number; openMax: number };
   /**
    * The publish door and the current Assembly (ADR-0069). Absent for the in-process tests that
    * build an app straight over a host: `GET /assembly` then answers no current Assembly, and
@@ -1027,6 +1090,50 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   const pingMs = opts.pingMs ?? PING_MS;
   const followGraceMs = opts.followGraceMs ?? FOLLOW_GRACE_MS;
   const app = new Hono<JR2Env>();
+
+  // The event streams that are open now (B-3): every band, and the open band's part of them.
+  const streamBounds = opts.streams ?? { max: EVENT_STREAMS_MAX, openMax: OPEN_EVENT_STREAMS_MAX };
+  const streams = { all: 0, open: 0 };
+  /**
+   * `streamSSE`, inside the bounds of the event streams: past them, 503 with `retry-after`, and no
+   * stream. The count goes down when the stream's handler ends (the client went, or the feed ended).
+   */
+  const boundedSSE = (
+    c: Context<JR2Env>,
+    band: "open" | "token",
+    run: Parameters<typeof streamSSE>[1],
+  ): Response | Promise<Response> => {
+    const full =
+      streams.all >= streamBounds.max
+        ? `the Orchestrator holds ${streamBounds.max} event streams, the most that it holds`
+        : band === "open" && streams.open >= streamBounds.openMax
+          ? `the Orchestrator holds ${streamBounds.openMax} event streams with no token, the most that it holds`
+          : undefined;
+    if (full !== undefined) {
+      return c.json({ error: `${full}: ask again later` }, 503, { "retry-after": String(STREAM_RETRY_AFTER_S) });
+    }
+    streams.all++;
+    if (band === "open") streams.open++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      streams.all--;
+      if (band === "open") streams.open--;
+    };
+    try {
+      return streamSSE(c, async (stream) => {
+        try {
+          await run(stream);
+        } finally {
+          release();
+        }
+      });
+    } catch (err) {
+      release();
+      throw err;
+    }
+  };
 
   /** Authenticate, or refuse. There is no anonymous principal (ADR-0013) — an open surface would
    * hand every Agent in the cluster a delivery API, which is the hole this ADR exists to close. */
@@ -1288,7 +1395,8 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // 200 when it replaced one: a live run of the old text holds its own.
   app.put("/workflows/:wrapper/charts/:name", instanceOnly, async (c) => {
     if (!opts.charts) return noCharts(c);
-    const text = await c.req.text();
+    const text = await boundedBody(c, CHART_BODY_MAX, "the Chart");
+    if (text instanceof Response) return text;
     try {
       const put = await opts.charts.put(c.req.param("wrapper"), c.req.param("name"), text);
       // `unrunnable`: a publish bound a wrapper that refuses the text while it was written. It is
@@ -1379,7 +1487,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
         return c.json({ error: errMessage(err) }, 500);
       }
     }
-    const input = await readJson(c.req.text());
+    const text = await boundedBody(c, START_BODY_MAX, "the start's input");
+    if (text instanceof Response) return text;
+    const input = await readJson(Promise.resolve(text));
     try {
       // The run records its Caller (ADR-0078). A foreign dispatch's too: the Caller is the one whose
       // credential the other Instance sent, with the party it says the start acts for.
@@ -1528,7 +1638,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
    */
   app.get("/workflows/:name/events", async (c) => {
     const name = c.req.param("name");
-    return streamSSE(c, async (stream) => {
+    return boundedSSE(c, "open", async (stream) => {
       await new Promise<void>((resolve) => {
         const exit = closer(resolve);
         const sub = subscriber(stream);
@@ -1585,7 +1695,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     // LIVE runs only, and only through the workflow that owns them. A settled run's terminal status
     // is a read-through into the store (`host.read`) — that is the Instance's feed, not this one.
     if (!live || live.workflow !== name) return c.json({ error: `no live run "${runId}" of "${name}"` }, 404);
-    return streamSSE(c, async (stream) => {
+    return boundedSSE(c, "open", async (stream) => {
       await new Promise<void>((resolve) => {
         const exit = closer(resolve);
         const sub = subscriber(stream);
@@ -1749,8 +1859,11 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     const runId = c.req.param("runId");
     const gate = c.req.param("gate");
     // The body first: no `await` comes between the scope check and the delivery below, so a Gate
-    // that opens while the body is in flight is checked too (ADR-0078).
-    const body = await readJson(c.req.text());
+    // that opens while the body is in flight is checked too (ADR-0078). It is read with its bound,
+    // so a Caller with `answer` for any Gate cannot spend more than that before the check.
+    const text = await boundedBody(c, GATE_BODY_MAX, "the Gate's answer");
+    if (text instanceof Response) return text;
+    const body = await readJson(Promise.resolve(text));
     const caller = callerOf(c);
     const live = host.status(runId);
     if (live) {
@@ -1818,12 +1931,12 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
       if (!finalStatus) return c.json({ error: `no run "${runId}"` }, 404);
       const refused = mayFor(c, "read", finalStatus.workflow);
       if (refused) return refused;
-      return streamSSE(c, async (stream) => {
+      return boundedSSE(c, "token", async (stream) => {
         await stream.writeSSE({ event: "status", data: JSON.stringify(finalStatus) });
         await sayGoneIfParked(stream, finalStatus);
       });
     }
-    return streamSSE(c, async (stream) => {
+    return boundedSSE(c, "token", async (stream) => {
       await new Promise<void>((resolve) => {
         const exit = closer(resolve);
         const sub = subscriber(stream);
@@ -1872,7 +1985,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
       const refused = mayFor(c, "cancel", known.workflow);
       if (refused) return refused;
     }
-    const body = (await readJson(c.req.text())) as RunEventBody;
+    const text = await boundedBody(c, RUN_EVENT_BODY_MAX, "the run event");
+    if (text instanceof Response) return text;
+    const body = (await readJson(Promise.resolve(text))) as RunEventBody;
     if (body.type !== "CANCEL") {
       return c.json({ error: `unknown event type "${body.type ?? ""}" (accepts: CANCEL)` }, 400);
     }
@@ -1906,7 +2021,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     if (!known) return c.json({ error: `no run "${runId}"` }, 404);
     const refused = mayFor(c, "steer", known.workflow);
     if (refused) return refused;
-    const body = (await readJson(c.req.text())) as { agent?: unknown; text?: unknown };
+    const raw = await boundedBody(c, STEERING_BODY_MAX, "the Steering message");
+    if (raw instanceof Response) return raw;
+    const body = (await readJson(Promise.resolve(raw))) as { agent?: unknown; text?: unknown };
     if (typeof body.agent !== "string" || body.agent === "") {
       return c.json(
         { error: `a Steering message names an Agent slot: { agent, text } (see GET /runs/${runId}/agents)` },
@@ -2017,7 +2134,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     if (!store || (!known && !conversationOpen(runId, instanceId))) {
       return c.json({ error: `run "${runId}" keeps no conversation "${instanceId}"` }, 404);
     }
-    return streamSSE(c, async (stream) => {
+    return boundedSSE(c, "token", async (stream) => {
       await new Promise<void>((resolve) => {
         const exit = closer(resolve);
         const sub = subscriber(stream);
@@ -2147,7 +2264,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   app.post("/agents/:instanceId/notices", authenticated, async (c) => {
     const { error } = agentRegistration(c);
     if (error) return error;
-    const body = await readJson(c.req.text());
+    const text = await boundedBody(c, NOTICES_BODY_MAX, "the acknowledgment");
+    if (text instanceof Response) return text;
+    const body = await readJson(Promise.resolve(text));
     const heard = (body as { heard?: unknown }).heard;
     if (!Array.isArray(heard) || heard.some((id) => typeof id !== "string")) {
       return c.json({ error: "an acknowledgment names the notices heard: { heard: string[] }" }, 400);
@@ -2172,10 +2291,11 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
         403,
       );
     }
-    const text = await c.req.text();
-    if (Buffer.byteLength(text) > CONVERSATION_BATCH_MAX) {
+    const bytes = await limitedBody(c.req.raw)(CONVERSATION_BATCH_MAX);
+    if (bytes === undefined) {
       return c.json({ error: `a batch is at most ${CONVERSATION_BATCH_MAX} bytes: send fewer entries` }, 413);
     }
+    const text = new TextDecoder().decode(bytes);
     const parsed = conversationBatch.safeParse(await readJson(Promise.resolve(text)));
     if (!parsed.success) {
       return c.json(
@@ -2212,7 +2332,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   app.post("/agents/:instanceId/events", authenticated, async (c) => {
     const { error } = agentRegistration(c);
     if (error) return error;
-    const body = await readJson(c.req.text());
+    const text = await boundedBody(c, PICK_BODY_MAX, "the pick", "nothing was delivered");
+    if (text instanceof Response) return text;
+    const body = await readJson(Promise.resolve(text));
     try {
       return c.json(host.sendToAgent(c.req.param("instanceId"), body));
     } catch (err) {

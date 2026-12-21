@@ -133,8 +133,19 @@ delete by the operator's ServiceAccount of a namespaced object of a kind that it
 subresource of one, in a namespace that does not have the label `jr2.dev/instance` with a value that is not empty: a
 label with an empty value names no Instance. Its own namespace has no such label, so the operator writes no pod there
 either. A cluster-scoped request is not matched, and neither is its leader election (Leases and Events in its own
-namespace), so a policy that fails to load cannot stop the election. When `jr2 up` converges the operator, it applies
-the policy first, and it stops when the cluster refuses the policy; `jr2 down --all` removes it after the operator.
+namespace), so a policy that fails to load cannot stop the election. The operator's Role in its own namespace gives
+Leases and Events alone, and no right on its ConfigMaps: jr2's record of the nodes and the public half of the capability
+key are there. When `jr2 up` converges the operator, it applies the policy first, and it stops when the cluster refuses
+the policy; `jr2 down --all` removes it after the operator. `jr2 cluster init` applies it too. With
+`operator.manage: false`, the cluster's admin runs the operator, and `jr2 up` writes no policy: it reads the policy and
+its binding before its first write, and refuses to converge while one is absent or is not the one that its Kit applies.
+It compares each field that decides what they deny (the match conditions, the match constraints, the validations, the
+failure policy, and the binding's policy name, actions and match resources), with the defaults of the API server filled
+in. So a policy of an older Kit, which can leave out a kind that a newer operator writes, is refused, and the cluster's
+admin runs `jr2 cluster init` again after each upgrade of the Kit. An object of a newer Kit, which `jr2 cluster init`
+does not downgrade, must only name the operator's ServiceAccount, fail closed and deny. An operator with no policy
+writes pods in each namespace, `kube-system` too, so the policy is not optional in either mode. The ServiceAccount's
+name is fixed, `jr2-system/jr2-controller-manager`, as the packaged manifest names it.
 
 ## The Custodian's images are the kit's; the Sandbox's are the author's
 

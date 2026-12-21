@@ -283,11 +283,13 @@ export function capabilityKeyPublic(data: Record<string, string> | undefined): s
 }
 
 /** The argv of `probe` in the cache's container (ADR-0051): it states each url as a binding of a
- * registered Machine and checks with `git ls-remote` that it reaches; one JSON line for each url. */
+ * registered Machine and checks with `git ls-remote` that it reaches; one JSON line for each url. The `--` ends the
+ * flags, so a url is never read as one. */
 export const repoCacheProbeArgv = (urls: readonly string[]): string[] => [
   "/manager",
   "instance-cache",
   "probe",
+  "--",
   ...urls,
 ];
 

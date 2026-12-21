@@ -7,16 +7,18 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
 
 ## Decision
 
-- **A Sandbox node is where an ordinary pod lands. There is no jr2 node label.** A node is a Sandbox node when it is not
-  cordoned, matches the Instance's `sandbox.nodeSelector`, and carries no taint the Instance's `sandbox.tolerations` do
-  not tolerate. With no config that is exactly the default scheduler's answer: taints already express "not for ordinary
-  work" for every workload on the cluster, so jr2 reads them instead of asking for a second, jr2-only opt-in that every
-  kind cluster and every fresh pool would have to perform before `jr2 up` could work. Outside the node's-kernel case
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) a Sandbox node must
-  also serve the case's RuntimeClass: the Sandbox nodes are the nodes of that set where that runtime runs, and `jr2 up`
-  names each node of the set that it leaves out, and why. The RuntimeClass carries the node label of its runtime's own
-  install (kata-deploy's, in the VM case), so the scheduler keeps a Sandbox off a node without the runtime. jr2 asks for
-  no label of its own, and a person labels nothing.
+- **A Sandbox node is where an ordinary pod lands. A person puts no jr2 label on a node.** A node is a Sandbox node when
+  it is not cordoned, matches the Instance's `sandbox.nodeSelector`, and carries no taint the Instance's
+  `sandbox.tolerations` do not tolerate. With no config that is exactly the default scheduler's answer: taints already
+  express "not for ordinary work" for every workload on the cluster, so jr2 reads them instead of asking for a second,
+  jr2-only opt-in that every kind cluster and every fresh pool would have to perform before `jr2 up` could work. Outside
+  the node's-kernel case ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md))
+  a Sandbox node must also serve the case's RuntimeClass: the Sandbox nodes are the nodes of that set where that runtime
+  runs, and `jr2 up` names each node of the set that it leaves out, and why. The RuntimeClass carries the node label of
+  its runtime's own install (kata-deploy's, in the VM case), so the scheduler keeps a Sandbox off a node without the
+  runtime. In the VM case jr2 itself labels each node that passed its trials of the runtime and of host vsock, and a
+  Sandbox lands only on such a node (ADR-0085). That label states a fact that jr2 proved, not an opt-in: jr2 asks for no
+  label, and a person labels nothing.
 - **The override is Instance-level and raw Kubernetes**: `sandbox: { nodeSelector?, tolerations? }` in `jr2.config.ts`,
   pod-spec shapes verbatim, the stance `harness.env` takes for `EnvVar`. A node label or taint is a deployment fact a
   Machine cannot know (ADR-0050), so it lives in the file that holds deployment facts. No `affinity` key: the operator
