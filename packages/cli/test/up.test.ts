@@ -1800,7 +1800,7 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
       namespace: "myinst",
       pod: "jr2-repo-cache-0",
       container: "cache",
-      argv: ["/manager", "instance-cache", "probe", "https://e.test/a.git"],
+      argv: ["/manager", "instance-cache", "probe", "--", "https://e.test/a.git"],
       timeoutSeconds: 300,
     },
   ]);

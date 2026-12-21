@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -225,5 +226,46 @@ func TestTheTokensScopeIsTheReposOwnPath(t *testing.T) {
 				t.Errorf("%s: underOwnPath(%s) = %v, want %v", raw, url, got, under)
 			}
 		}
+	}
+}
+
+// TestWritePrivateReplacesTheFileWhole: a key that is there, of a wider
+// mode, is replaced by a file of mode 0600 with the new bytes, by a rename,
+// and no temporary file stays (L-5).
+func TestWritePrivateReplacesTheFileWhole(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ssh")
+	path := filepath.Join(dir, "jr2-git-ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("the old key, longer than the new one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(path, []byte("new\n")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "new\n" {
+		t.Fatalf("the file holds %q (%v)", got, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the file's mode is %v (%v)", info.Mode().Perm(), err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("the folder holds %d files, want the key alone", len(entries))
+	}
+}
+
+// TestProbeReadsEachArgumentAfterTheEndOfFlagsAsAURL: `probe -- <url>...`
+// gives a line for each url, also for one that starts with `-`, which the
+// url check refuses (L-5).
+func TestProbeReadsEachArgumentAfterTheEndOfFlagsAsAURL(t *testing.T) {
+	var out, errOut strings.Builder
+	code := Main([]string{"probe", "--cache-dir", t.TempDir(), "--config", filepath.Join(t.TempDir(), "none.json"),
+		"--", "-cache-dir=/x"}, &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), `"url":"-cache-dir=/x"`) || !strings.Contains(out.String(), `"ok":false`) {
+		t.Fatalf("probe gave %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 }
