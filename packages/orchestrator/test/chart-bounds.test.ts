@@ -20,6 +20,7 @@ import {
   resolveReferences,
 } from "../src/chart.ts";
 import { agent } from "../src/harness-client.ts";
+import { callOf, MAX_ATTRIBUTE_CHARS, spanName } from "../src/trace.ts";
 import type { LentParts, OpenBodyDeclaration } from "../src/open-body.ts";
 
 const decl = (size = 65536): OpenBodyDeclaration => ({
@@ -198,4 +199,49 @@ test("the strings of one value together make at most the context bound: a list o
   // A whole reference makes nothing new: many of them pass, and the size check of the write holds them.
   assert.equal((resolveReferences(Array(200).fill("{{context.a}}"), scope) as string[]).length, 200);
   assert.deepEqual(resolveReferences(["y{{context.a}}", "z"], scope), ["y" + scope.context.a, "z"]);
+});
+
+// --- What a planner names in a span (L-2) ---------------------------------------------------------
+
+/** A Chart whose lent Agent's one pick is the event `name` (a TOML key, quoted). */
+const pickChart = (name: string): string => {
+  const key = JSON.stringify(name);
+  return (
+    `initial = "a"\n[states.a.invoke]\nsrc = "coder"\n[states.a.invoke.input]\nprompt = "go"\n` +
+    `[states.a.on.${key}]\ntarget = "b"\n[states.b]\ntype = "final"\n[events.${key}.input]\ntype = "object"\n`
+  );
+};
+
+/** The span name and the `jr2.tool.name` of a pick of `name` by a lent Agent whose Menu has it. */
+const pickSpan = (name: string): { span: string; tool: string } => {
+  const call = callOf(name, { working: [], menu: [name], mcp: [] }, "coder");
+  assert.equal(call?.span, "pick");
+  return { span: spanName("pick", call!.name), tool: call!.name };
+};
+
+test("L-2: the door admits an event name of letters, digits, '_' and '-' only, so a pick's span holds no other character", () => {
+  for (const bad of ["a b", "a.b", 'a"b', "a\nb", "a\u0000b", "caf\u00e9", "a<b>", "a{b}", "a/b", "\u{1F600}"]) {
+    const { report } = door(pickChart(bad));
+    assert.ok(
+      report.some((line) => line.includes('a event name is letters, digits, "_" and "-" only')),
+      `${JSON.stringify(bad)}: ${report.join("\n")}`,
+    );
+  }
+});
+
+test("L-2: a pick's span name is bounded in length, and a legal event name of any length is admitted as it is", () => {
+  // The door bounds the characters and not the length: a long name is legal, and the span bounds it.
+  const long = "a".repeat(10_000);
+  assert.deepEqual(door(pickChart(long)).report, []);
+  const { span, tool } = pickSpan(long);
+  assert.equal(Array.from(span).length, MAX_ATTRIBUTE_CHARS);
+  assert.match(span, /^pick [A-Za-z0-9_-]+$/);
+  assert.equal(Array.from(tool).length, MAX_ATTRIBUTE_CHARS);
+});
+
+test("L-2: a pick's span name is the legal event name, unchanged", () => {
+  for (const name of ["done", "review_done-2", "X".repeat(MAX_ATTRIBUTE_CHARS - "pick ".length)]) {
+    assert.deepEqual(door(pickChart(name)).report, [], name);
+    assert.deepEqual(pickSpan(name), { span: `pick ${name}`, tool: name });
+  }
 });
