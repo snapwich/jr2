@@ -377,8 +377,10 @@ export function claudeOptions(launch: ClaudeLaunch, resume?: string): Options {
     // Without it, `WebFetch` fails for each URL where the Egress list does not hold that host.
     // `apiKeyHelper` empty: no settings file runs a command for the key of the model calls. With a
     // helper, claude 2.1.346 sends the helper's value as a bearer token beside the Turn's token. With
-    // this empty value, it runs no helper.
-    settings: { env: modelEnv, skipWebFetchPreflight: true, apiKeyHelper: "" },
+    // this empty value, it runs no helper. `fastMode` off: jr2 has no Dial for Claude Code's fast mode,
+    // which asks for a faster model at a higher price, so a settings file does not turn it on (`proxy`
+    // also refuses a request with `speed: "fast"`).
+    settings: { env: modelEnv, skipWebFetchPreflight: true, apiKeyHelper: "", fastMode: false },
     settingsDelivery: "initialize",
     ...(launch.hooks ? { hooks: launch.hooks } : {}),
     // No person answers a permission prompt in a Sandbox: each call that Claude Code would ask about

@@ -229,7 +229,12 @@ Claude Code is the one guest harness that jr2 runs.
   small requests. It cannot raise the effort or turn thinking off, but its `maxEffortLevel` can lower the effort
   (above). It cannot run a command for the key: `apiKeyHelper` is empty at the flag tier, so Claude Code runs no helper,
   and the Turn's token is the key (with a helper, claude 2.1.346 sends the helper's value as a bearer token beside it).
-  A managed settings file is above the flag tier; it is part of the Sandbox Image, as `claude` is.
+  It cannot turn on fast mode, which asks for a faster model at a higher price: `fastMode` is `false` at the flag tier,
+  until jr2 has a Dial for it, and `proxy` refuses a request with `speed: "fast"`. A test of claude 2.1.353 against a
+  local Messages server saw no `speed` with a project's `fastMode: true`, so this pin is a guard for a later `claude`,
+  not a measured change. The other keys of a settings file that change a request stay open: `proxy`'s check of the
+  request is the boundary for them. A managed settings file is above the flag tier; it is part of the Sandbox Image, as
+  `claude` is.
 
 - **The record comes from the stream, and the usage comes from `proxy`.** The Harness prints the conversation and keeps
   the history from the stream (ADR-0023), and prints each Menu and MCP call, with its answer, when it reaches its SDK

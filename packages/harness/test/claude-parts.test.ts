@@ -646,12 +646,13 @@ test("the launch env is the domain's, with each variable that routes elsewhere o
   assert.deepEqual(BACKGROUND_OFF, { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" });
   assert.equal(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
   assert.equal(settingsEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
-  // `WebFetch` asks no host but the one that it fetches, and no settings file runs a command for the
-  // key: the Turn's token is the key (ADR-0086).
+  // `WebFetch` asks no host but the one that it fetches, no settings file runs a command for the
+  // key (the Turn's token is the key), and no settings file turns on fast mode (ADR-0086).
   assert.deepEqual(options.settings, {
     env: claudeModelEnv("tok", guest, "cheaper", "low"),
     skipWebFetchPreflight: true,
     apiKeyHelper: "",
+    fastMode: false,
   });
   assert.equal(options.settingsDelivery, "initialize");
   assert.equal(options.strictMcpConfig, true);

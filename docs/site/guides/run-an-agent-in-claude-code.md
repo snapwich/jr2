@@ -132,7 +132,8 @@ file of the Repo cannot change them:
 - the model host, the token, the model of the conversation, of each alias and of each subagent;
 - the effort;
 - the background tasks and the calls that are not model calls (telemetry, error reports, updates and the feedback
-  survey), which are off.
+  survey), which are off;
+- fast mode, which is off. jr2 has no Dial for it.
 
 A setting `maxEffortLevel` of the user or of the Repo can make the effort lower. jr2 cannot make it higher again.
 
