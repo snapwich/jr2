@@ -509,7 +509,7 @@ test("an Assembly published for another Kit version is not loaded, and is kept w
     assert.equal(inst.assembly, null);
     assert.match(inst.assemblyError ?? "", /published for Kit version 0\.0\.0-old/);
     assert.deepEqual(inst.workflows, []);
-    assert.deepEqual(inst.restored, { reattached: [], lost: [], drifted: [], failed: [] });
+    assert.deepEqual(inst.restored, { reattached: [], lost: [], drifted: [], failed: [], faulted: [] });
     // `current` names it, so the collection keeps it for the image it was published for.
     assert.deepEqual(inst.collected, []);
     assert.ok(existsSync(join(assembliesDir(dir), hash)));

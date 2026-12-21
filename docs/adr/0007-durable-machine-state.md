@@ -96,6 +96,20 @@ The author writes plain xstate `after`; there is no kit timer actor, and `after`
   digest of its Machine's shape, and a mismatch is refused rather than interpreted. This is not belt-and-braces: xstate
   accepts a `value` naming a state the chart no longer has and starts with `value: undefined`, so nothing downstream
   would have caught it.
+- **A run that ends the process at two boots in a row is ended, not restored.** Restore runs every live run again, so a
+  run whose admission or transition ends the process (a Chart that runs out of memory, a loop) ends each boot after it,
+  and the Instance stays down with every other run. So the store holds a busy mark for each run: the boot that is taking
+  the run through a transition or a restore now, and the count of boots in a row that ended while the run held the mark.
+  The mark is written, synchronously, before the Machine takes each event (xstate's `@xstate.event` inspection comes
+  before the transition), and it is cleared when the step's synchronous work is over. The restore of a run holds the
+  mark from before its Charts are admitted again to the end of its restore, so a boot that ends DURING the restore
+  counts. At restore, a mark of another boot is one more boot that ended in the run, and no mark sets the count to 0. At
+  two (`BUSY_BOOTS_MAX`), the run ends `error` with the fault
+  `the Orchestrator process ended at 2 boots in a row while it restored this run or took it through a transition, so this boot ended the run and restored the others (ADR-0007)`,
+  its record is kept, and its Sandboxes, found by the run's label, are deleted: nothing runs in them again, and each
+  holds its whole Size. The restore's outcome names it in `faulted`, on the announce line too. Two, not one: one boot
+  that ends in a run can have a cause outside it (a node that goes, a kill of the whole pod). A close of the process
+  clears the marks of its boot, as a close is no end in a run. There is no new Incident kind: the fault says why.
 
 ## Consequences
 

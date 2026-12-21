@@ -217,7 +217,7 @@ test("publish A, start R, publish B with another shape, restart: R resumes under
   const inst = await restart(s);
   try {
     assert.equal(inst.assembly?.hash, s.b, "the restart boots from `current`");
-    assert.deepEqual(inst.restored, { reattached: [s.r], lost: [], drifted: [], failed: [] });
+    assert.deepEqual(inst.restored, { reattached: [s.r], lost: [], drifted: [], failed: [], faulted: [] });
     assert.equal(inst.host.status(s.r)?.value, "coding", "A's state: the reshape stranded nothing");
     assert.equal(inst.host.status(s.r)?.assembly, s.a);
     assert.deepEqual(inst.host.workflows(), ["task"], "the registry is B's alone");
@@ -305,7 +305,7 @@ test("a boot whose `current` names a missing tree restores nothing: R waits, and
     assert.equal(inst.assembly, null);
     assert.match(inst.assemblyError ?? "", /current names 0123456789ab, which is not on the volume/);
     assert.deepEqual(inst.host.workflows(), []);
-    assert.deepEqual(inst.restored, { reattached: [], lost: [], drifted: [], failed: [] });
+    assert.deepEqual(inst.restored, { reattached: [], lost: [], drifted: [], failed: [], faulted: [] });
     assert.deepEqual(inst.waiting, [s.r], "no config is bound, so the row waits for the publish");
     assert.equal(inst.host.status(s.r), undefined, "not re-attached");
     assert.equal((await inst.host.read(s.r))?.status, "active", "the row is untouched");
@@ -317,7 +317,7 @@ test("a boot whose `current` names a missing tree restores nothing: R waits, and
     assert.deepEqual(inst.collected, [s.b], "B is neither the pointer's target nor held");
 
     const c = await publishTree(inst, s.dir, { "workflows/task.ts": machineSrc("task", "reviewing") });
-    assert.deepEqual(restores, [{ assembly: c, reattached: [s.r], lost: [], drifted: [], failed: [] }]);
+    assert.deepEqual(restores, [{ assembly: c, reattached: [s.r], lost: [], drifted: [], failed: [], faulted: [] }]);
     assert.equal(inst.host.status(s.r)?.value, "coding", "inside A, the Assembly its blob names");
     assert.equal(inst.host.status(s.r)?.assembly, s.a);
   } finally {
@@ -358,7 +358,7 @@ test("a deferred restore that throws as a whole stays pending; the next publish 
     await waitFor(async () => (await store.load(n)) !== null);
 
     const d = await publishTree(inst, s.dir, { "workflows/task.ts": machineSrc("task", "merging") });
-    assert.deepEqual(restores, [{ assembly: d, reattached: [s.r], lost: [], drifted: [], failed: [] }]);
+    assert.deepEqual(restores, [{ assembly: d, reattached: [s.r], lost: [], drifted: [], failed: [], faulted: [] }]);
     assert.equal(inst.host.restorePending, false);
     assert.equal(inst.host.status(s.r)?.assembly, s.a, "R restores inside A");
     assert.equal(inst.host.status(n)?.value, "reviewing", "N keeps its one actor");
@@ -382,7 +382,7 @@ test("a boot with no pointer leaves R waiting; the first publish restores R insi
     const answer = await admitTree(inst, s.dir, { "workflows/task.ts": machineSrc("task", "reviewing") });
     assert.equal(answer.status, 200);
     const c = answer.body.hash as string;
-    assert.deepEqual(restores, [{ assembly: c, reattached: [s.r], lost: [], drifted: [], failed: [] }]);
+    assert.deepEqual(restores, [{ assembly: c, reattached: [s.r], lost: [], drifted: [], failed: [], faulted: [] }]);
     assert.equal(inst.host.status(s.r)?.value, "coding", "the held Assembly's state");
     assert.equal(inst.host.status(s.r)?.assembly, s.a);
     assert.deepEqual(answer.body.held, [
@@ -670,7 +670,7 @@ test("a Kit bump: the boot restores nothing and drifts nothing; the publish drif
     try {
       assert.equal(inst.assembly, null);
       assert.match(inst.assemblyError ?? "", new RegExp(`current names ${p}, published for Kit version 0\\.0\\.0-old`));
-      assert.deepEqual(inst.restored, { reattached: [], lost: [], drifted: [], failed: [] });
+      assert.deepEqual(inst.restored, { reattached: [], lost: [], drifted: [], failed: [], faulted: [] });
       assert.deepEqual([...inst.waiting].sort(), [r1, r2].sort(), "an image rollback can still resume both");
       for (const r of [r1, r2]) assert.equal((await inst.host.read(r))?.status, "active", "nothing drifted");
       assert.deepEqual(inst.collected, []);

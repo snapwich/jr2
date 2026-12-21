@@ -757,6 +757,13 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       );
     },
 
+    async runSandboxes(runId) {
+      // The run id goes into a label selector: one that is not a label value could write a selector.
+      if (!RUN_LABEL.test(runId)) throw new Error(`the run id ${JSON.stringify(runId)} is not a label value`);
+      const list = await kube.list(WORKSPACES, ns, { labelSelector: `${LABEL_SANDBOX_RUN}=${runId}` });
+      return list.items.flatMap((item) => (item.metadata?.name ? [item.metadata.name] : []));
+    },
+
     continuity(name, listener) {
       return workspaces().subscribe(name, (view) => listener(continuityOf(name, view)));
     },

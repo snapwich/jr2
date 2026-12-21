@@ -230,7 +230,15 @@ export type InstanceOptions = {
 };
 
 /** What one restore did with the runs it found persisted (ADR-0007, ADR-0030). */
-export type RestoreOutcome = { reattached: string[]; lost: string[]; drifted: string[]; failed: string[] };
+export type RestoreOutcome = {
+  reattached: string[];
+  lost: string[];
+  drifted: string[];
+  failed: string[];
+  /** The runs that held the busy mark when `BUSY_BOOTS_MAX` boots in a row ended: ended `error`,
+   * not restored (ADR-0007). */
+  faulted: string[];
+};
 
 export type RunningInstance = {
   host: RunHost;
@@ -725,7 +733,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
   // wait, untouched, and the first publish restores them (`activate` above).
   const restored: RestoreOutcome = current
     ? await host.restore()
-    : { reattached: [], lost: [], drifted: [], failed: [] };
+    : { reattached: [], lost: [], drifted: [], failed: [], faulted: [] };
   // The standing Workflows (ADR-0017), after the restore, so a restored standing run is kept and not
   // started a second time. With no current Assembly there is none: the first publish starts them.
   if (current) await host.keepStanding("boot");

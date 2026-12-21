@@ -1782,6 +1782,15 @@ type RestoredEnd = { blob?: RunBlob; startedAt?: string; standing: boolean };
 /** How long the read before a Sandbox's delete may take (ADR-0087). */
 export const FINAL_READ_MS = 2_000;
 
+/**
+ * How many boots in a row may end while a run holds the busy mark before a restore ends the run
+ * (ADR-0007, B-4). A run whose admission or transition ends the process (a Chart that the door
+ * admits and that runs out of memory or of time) is restored at each boot, and each boot ends again:
+ * the Instance stays down until a person edits the store. Two: one boot that ends in the run can be
+ * a cause outside it (a node that goes, an OOM of another run); a second in a row is the run.
+ */
+export const BUSY_BOOTS_MAX = 2;
+
 /** The Sandbox port with the read before a delete (ADR-0087). */
 type FinalReadPort = SandboxPort & {
   finalRead?(name: string, opts: { signal: AbortSignal }): Promise<FinalRead>;
@@ -2253,7 +2262,7 @@ export class RunHost {
     ended?: RestoredEnd,
   ): void {
     this.tap?.emit({ type: "run-restored", runId, labels: { outcome } });
-    if (workflow !== undefined && (outcome === "lost" || outcome === "drifted")) {
+    if (workflow !== undefined && (outcome === "lost" || outcome === "drifted" || outcome === "faulted")) {
       // The fields of its root span (ADR-0087): the start that its blob saved, else its row's.
       const startedAt = Date.parse(ended?.blob?.startedAt ?? ended?.startedAt ?? "");
       const blob = ended?.blob;
@@ -2265,7 +2274,7 @@ export class RunHost {
           at: this.now(),
           ...(Number.isFinite(startedAt) ? { startedAt } : {}),
           ...(blob ? endedFields(blob, blob.usage) : {}),
-          labels: { status: outcome },
+          labels: { status: outcome === "faulted" ? "error" : outcome },
         },
         ended?.standing ?? false,
       );
@@ -2733,11 +2742,27 @@ export class RunHost {
    * a run. Those rows are left `live` to be retried on the next boot, and reported every time until
    * they stop failing.
    */
-  async restore(): Promise<{ reattached: string[]; lost: string[]; drifted: string[]; failed: string[] }> {
+  async restore(): Promise<{
+    reattached: string[];
+    lost: string[];
+    drifted: string[];
+    failed: string[];
+    faulted: string[];
+  }> {
     const reattached: string[] = [];
     const lost: string[] = [];
     const drifted: string[] = [];
     const failed: string[] = [];
+    const faulted: string[] = [];
+    // The run whose busy mark this restore holds (ADR-0007): cleared when its turn is over, whatever
+    // the outcome, so that only a restore that does not end counts against its run.
+    let holding: string | undefined;
+    const release = (): void => {
+      if (holding === undefined) return;
+      this.#restoringRun = undefined;
+      this.clearBusyMark(holding);
+      holding = undefined;
+    };
     // The Sandbox deletes a crash cut short (ADR-0012), by run: a run restored below starts its own
     // before its tree starts; the rest are redone after the loop.
     const pending = new Map<string, SandboxDelete[]>();
@@ -2751,230 +2776,252 @@ export class RunHost {
     // this process on its list.
     const ended = this.#openReadsClosed ? [] : await this.endedWithOpenReads();
     const liveRows = await this.store.live();
-    for (const stored of liveRows) {
-      // A run this process hosts already is not restored a second time. A deferred restore
-      // (ADR-0069) that throws as a whole stays pending, and the next publish tries it again; a run
-      // started under the current Assembly between those two publishes has a live row and a live
-      // actor, and must not get a second actor.
-      if (this.runs.has(stored.runId)) continue;
-      const blob = stored.snapshot as RunBlob | null;
-      if (!blob) {
-        await this.store.markLost(stored.runId, "empty snapshot");
-        this.settledUnhosted(stored.runId, "lost", "empty snapshot");
-        lost.push(stored.runId);
-        this.tellRestored(stored.runId, "lost", this.labelOf(undefined), {
-          ...(stored.startedAt !== undefined ? { startedAt: stored.startedAt } : {}),
-          standing: false,
-        });
-        continue;
-      }
-
-      // Which Machine reads this snapshot (ADR-0069). One rule: a stamped blob restores from its
-      // Assembly; an unstamped blob restores from the registry; a stamped host never has unstamped
-      // blobs it can vouch for. So a publish strands nothing: the def comes from the Assembly the
-      // run started under, never from the current one. Drift is only "I can no longer read what I
-      // saved", and it keeps the snapshot (`markDrifted`), so `jr2 status` still reads the run.
-      let def: WorkflowDef;
-      try {
-        const found = await this.defFor(blob);
-        if ("lost" in found) {
-          const cut = this.unattached(stored.runId, blob);
-          await this.store.markLost(stored.runId, found.lost, cut);
-          this.tellUnattached(stored.runId, blob, cut);
-          this.settledUnhosted(stored.runId, "lost", found.lost, blob);
-          lost.push(stored.runId);
-          this.tellRestored(stored.runId, "lost", this.labelOf(blob.workflow), this.restoredEnd(stored, cut ?? blob));
+    // A restore that throws (a deferred restore stays pending) still lets go of its run's mark.
+    try {
+      for (const stored of liveRows) {
+        release();
+        // A run this process hosts already is not restored a second time. A deferred restore
+        // (ADR-0069) that throws as a whole stays pending, and the next publish tries it again; a run
+        // started under the current Assembly between those two publishes has a live row and a live
+        // actor, and must not get a second actor.
+        if (this.runs.has(stored.runId)) continue;
+        const blob = stored.snapshot as RunBlob | null;
+        // The busy mark (ADR-0007), BEFORE anything of the run is read again: the admission of its
+        // Charts and its first transitions can be what ended the last boots (B-4, I-3). A run that held
+        // the mark when BUSY_BOOTS_MAX boots in a row ended is not restored: it ends `error`.
+        const boots = this.takeBusyMark(stored.runId);
+        holding = stored.runId;
+        this.#restoringRun = stored.runId;
+        if (blob && boots >= BUSY_BOOTS_MAX) {
+          await this.setAside(stored, blob, boots);
+          faulted.push(stored.runId);
           continue;
         }
-        if ("drifted" in found) {
+        if (!blob) {
+          await this.store.markLost(stored.runId, "empty snapshot");
+          this.settledUnhosted(stored.runId, "lost", "empty snapshot");
+          lost.push(stored.runId);
+          this.tellRestored(stored.runId, "lost", this.labelOf(undefined), {
+            ...(stored.startedAt !== undefined ? { startedAt: stored.startedAt } : {}),
+            standing: false,
+          });
+          continue;
+        }
+
+        // Which Machine reads this snapshot (ADR-0069). One rule: a stamped blob restores from its
+        // Assembly; an unstamped blob restores from the registry; a stamped host never has unstamped
+        // blobs it can vouch for. So a publish strands nothing: the def comes from the Assembly the
+        // run started under, never from the current one. Drift is only "I can no longer read what I
+        // saved", and it keeps the snapshot (`markDrifted`), so `jr2 status` still reads the run.
+        let def: WorkflowDef;
+        try {
+          const found = await this.defFor(blob);
+          if ("lost" in found) {
+            const cut = this.unattached(stored.runId, blob);
+            await this.store.markLost(stored.runId, found.lost, cut);
+            this.tellUnattached(stored.runId, blob, cut);
+            this.settledUnhosted(stored.runId, "lost", found.lost, blob);
+            lost.push(stored.runId);
+            this.tellRestored(stored.runId, "lost", this.labelOf(blob.workflow), this.restoredEnd(stored, cut ?? blob));
+            continue;
+          }
+          if ("drifted" in found) {
+            const cut = this.unattached(stored.runId, blob);
+            await this.store.markDrifted(stored.runId, found.drifted, cut);
+            this.tellUnattached(stored.runId, blob, cut);
+            this.settledUnhosted(stored.runId, "drifted", found.drifted, blob);
+            drifted.push(stored.runId);
+            this.tellRestored(
+              stored.runId,
+              "drifted",
+              this.labelOf(blob.workflow),
+              this.restoredEnd(stored, cut ?? blob),
+            );
+            continue;
+          }
+          def = found;
+        } catch (err) {
+          // A fault while reading the Assembly, not a verdict on it: left live, as below.
+          this.onRestoreError?.(stored.runId, err);
+          failed.push(stored.runId);
+          this.tellRestored(stored.runId, "failed");
+          this.unhosted.set(stored.runId, blob.agents ?? {});
+          continue;
+        }
+
+        // The def is the Machine this snapshot names; this asks whether it is still the shape this
+        // snapshot was written by (ADR-0030). Inside one Assembly the same bytes give the same
+        // Machine, so this guards a hash collision or a hand-edited volume. Refused BEFORE
+        // `reconcile`, which talks to the cluster: there is no point proving a Sandbox is alive for
+        // a run that cannot be read.
+        const expected = fingerprintOf(def.machine);
+        if (blob.machine !== expected) {
+          const reason =
+            `workflow "${blob.workflow}"${def.assembly !== undefined ? ` in Assembly ${def.assembly}` : ""} changed shape since this run was saved ` +
+            `(saved under ${blob.machine ?? "an unstamped Machine"}, now ${expected})`;
           const cut = this.unattached(stored.runId, blob);
-          await this.store.markDrifted(stored.runId, found.drifted, cut);
+          await this.store.markDrifted(stored.runId, reason, cut);
           this.tellUnattached(stored.runId, blob, cut);
-          this.settledUnhosted(stored.runId, "drifted", found.drifted, blob);
+          this.settledUnhosted(stored.runId, "drifted", reason, blob);
           drifted.push(stored.runId);
           this.tellRestored(
             stored.runId,
             "drifted",
-            this.labelOf(blob.workflow),
-            this.restoredEnd(stored, cut ?? blob),
-          );
-          continue;
-        }
-        def = found;
-      } catch (err) {
-        // A fault while reading the Assembly, not a verdict on it: left live, as below.
-        this.onRestoreError?.(stored.runId, err);
-        failed.push(stored.runId);
-        this.tellRestored(stored.runId, "failed");
-        this.unhosted.set(stored.runId, blob.agents ?? {});
-        continue;
-      }
-
-      // The def is the Machine this snapshot names; this asks whether it is still the shape this
-      // snapshot was written by (ADR-0030). Inside one Assembly the same bytes give the same
-      // Machine, so this guards a hash collision or a hand-edited volume. Refused BEFORE
-      // `reconcile`, which talks to the cluster: there is no point proving a Sandbox is alive for
-      // a run that cannot be read.
-      const expected = fingerprintOf(def.machine);
-      if (blob.machine !== expected) {
-        const reason =
-          `workflow "${blob.workflow}"${def.assembly !== undefined ? ` in Assembly ${def.assembly}` : ""} changed shape since this run was saved ` +
-          `(saved under ${blob.machine ?? "an unstamped Machine"}, now ${expected})`;
-        const cut = this.unattached(stored.runId, blob);
-        await this.store.markDrifted(stored.runId, reason, cut);
-        this.tellUnattached(stored.runId, blob, cut);
-        this.settledUnhosted(stored.runId, "drifted", reason, blob);
-        drifted.push(stored.runId);
-        this.tellRestored(
-          stored.runId,
-          "drifted",
-          this.labelOf(blob.workflow, def),
-          this.restoredEnd(stored, cut ?? blob, def),
-        );
-        continue;
-      }
-
-      // The Charts the run binds (ADR-0070, D-B): the shape stamp is the wrapper's, and each Chart's
-      // identity is its text, kept in its body's snapshot. Each is admitted again against the Open
-      // body it binds and the lent set the Machine has now; one that no longer admits is drift.
-      const charts = chartDrift(def.machine, boundChartRoutesOf(blob.snapshot));
-      if (charts !== undefined) {
-        const cut = this.unattached(stored.runId, blob);
-        await this.store.markDrifted(stored.runId, charts, cut);
-        this.tellUnattached(stored.runId, blob, cut);
-        this.settledUnhosted(stored.runId, "drifted", charts, blob);
-        drifted.push(stored.runId);
-        this.tellRestored(
-          stored.runId,
-          "drifted",
-          this.labelOf(blob.workflow, def),
-          this.restoredEnd(stored, cut ?? blob, def),
-        );
-        continue;
-      }
-
-      // The run's place in a chain of dispatches comes back with it (ADR-0071): its key keeps
-      // answering a re-sent start, and its depth is the one it started at.
-      const record: RunRecord = {
-        runId: stored.runId,
-        workflow: blob.workflow,
-        instanceId: blob.instanceId,
-        // A blob written before the field has its row's start: its first save.
-        startedAt: blob.startedAt ?? stored.startedAt ?? new Date(this.now()).toISOString(),
-        ...(blob.dispatchedBy ? { dispatchedBy: blob.dispatchedBy } : {}),
-        ...(blob.startedBy ? { startedBy: blob.startedBy } : {}),
-        ...(blob.resumedBy ? { resumedBy: blob.resumedBy } : {}),
-      };
-
-      try {
-        if (!(await this.reconcile(record))) {
-          // The run's Sandbox is gone (ADR-0087): an Incident, in the same write as the mark.
-          const reason = "reconcile: live world absent";
-          const gone: Incident = {
-            kind: "sandbox-lost",
-            at: new Date(this.now()).toISOString(),
-            reason: "gone-at-restore",
-            message: reason,
-          };
-          const r = addIncident(blob.incidents, incidentKey.sandboxLost("gone-at-restore"), gone);
-          // The Usage that no read will count is not known, in the same write.
-          const cut = this.unattached(stored.runId, blob);
-          await this.store.markLost(stored.runId, reason, { ...(cut ?? blob), incidents: r.record });
-          this.tellUnattached(stored.runId, blob, cut);
-          const standing = standingPoolOf(def.machine) !== undefined;
-          if (r.added) {
-            printIncident(gone, { runId: stored.runId, workflow: blob.workflow });
-            this.tell(stored.runId, this.labelOf(blob.workflow, def), this.incidentEvent(stored.runId, gone), standing);
-          }
-          this.settledUnhosted(stored.runId, "lost", reason, blob);
-          lost.push(stored.runId);
-          this.tellRestored(
-            stored.runId,
-            "lost",
             this.labelOf(blob.workflow, def),
             this.restoredEnd(stored, cut ?? blob, def),
           );
           continue;
         }
 
-        // Re-attach every persisted Agent input in the TREE from the admission ledger
-        // (ADR-0016): iids are globally unique, so one flat map covers every nesting depth.
-        const agents = blob.agents ?? {};
-        const hydrated = reattachAgentRuns(blob.snapshot, agents);
+        // The Charts the run binds (ADR-0070, D-B): the shape stamp is the wrapper's, and each Chart's
+        // identity is its text, kept in its body's snapshot. Each is admitted again against the Open
+        // body it binds and the lent set the Machine has now; one that no longer admits is drift.
+        const charts = chartDrift(def.machine, boundChartRoutesOf(blob.snapshot));
+        if (charts !== undefined) {
+          const cut = this.unattached(stored.runId, blob);
+          await this.store.markDrifted(stored.runId, charts, cut);
+          this.tellUnattached(stored.runId, blob, cut);
+          this.settledUnhosted(stored.runId, "drifted", charts, blob);
+          drifted.push(stored.runId);
+          this.tellRestored(
+            stored.runId,
+            "drifted",
+            this.labelOf(blob.workflow, def),
+            this.restoredEnd(stored, cut ?? blob, def),
+          );
+          continue;
+        }
 
-        const actor = this.spawn(
-          this.assemble(def, blob.instanceId),
-          { snapshot: hydrated as never },
-          record,
-          // The def of the Assembly the run started under (ADR-0069), so every later save names
-          // that hash. The config the run provisions under is the CURRENT Assembly's all the same:
-          // the ports read it through the binding a publish replaces, and a held Assembly lends
-          // only its Machines (ADR-0069).
-          def,
-          agents,
-          // The burned conversations come back with the admissions (ADR-0057): a restored run's
-          // next `continue` must land where this run's last one did, not on a dead conversation.
-          blob.epochs ?? {},
-          // …and so do the undelivered notices (ADR-0062), reservations forgotten: a notice whose
-          // admission never reached the ledger is delivered again.
-          blob.notices,
-          // …and the outstanding picks (ADR-0024): the restored Machine says when each is answered.
-          blob.holds,
-          // …and the Effect ledger (ADR-0067): a restored Effect reads its row and never runs twice.
-          blob.effects ?? {},
-          // …and which Agent started each child (ADR-0067): its done event names the same Agent.
-          blob.childAgents ?? {},
-        );
-        // …and the answers to its Gates, with their Callers (ADR-0078): the record of who acted.
-        const restored = this.runs.get(stored.runId);
-        if (restored) restored.answers = [...(blob.answers ?? [])];
-        // …and when each of its open Gates opened (ADR-0011), before the actor starts and the
-        // Gates register again.
-        if (restored) restored.gatesOpenedAt = new Map(Object.entries(blob.gatesOpenedAt ?? {}));
-        // …and its Incidents and figures (ADR-0087), with one more: this Orchestrator restarted
-        // under it. Its key is this start's, so a second restore in this process adds nothing.
-        let counted: (() => void) | undefined;
-        if (restored) {
-          restored.incidents = blob.incidents;
-          restored.workspaces = blob.workspaces;
-          const restart: Incident = { kind: "orchestrator-restart", at: new Date(this.now()).toISOString() };
-          const r = addIncident(restored.incidents, incidentKey.orchestratorRestart(this.bootId), restart);
-          restored.incidents = r.record;
-          if (r.added) printIncident(restart, { runId: stored.runId, workflow: blob.workflow });
-          // …and its Usage (ADR-0087). No reader holds a read that was open at the last save, so
-          // each counts as not known: the next save records it.
-          restored.usage = this.restoredUsage(stored.runId, blob.usage);
-          // Counted once the run is hosted (below): a re-attach that throws leaves the row as it
-          // was, and holds neither fact.
-          const { label, usage } = restored;
-          counted = () => {
-            if (r.added) this.tell(stored.runId, label, this.incidentEvent(stored.runId, restart));
-            this.tellUnknown(stored.runId, label, blob.usage, usage);
-          };
+        // The run's place in a chain of dispatches comes back with it (ADR-0071): its key keeps
+        // answering a re-sent start, and its depth is the one it started at.
+        const record: RunRecord = {
+          runId: stored.runId,
+          workflow: blob.workflow,
+          instanceId: blob.instanceId,
+          // A blob written before the field has its row's start: its first save.
+          startedAt: blob.startedAt ?? stored.startedAt ?? new Date(this.now()).toISOString(),
+          ...(blob.dispatchedBy ? { dispatchedBy: blob.dispatchedBy } : {}),
+          ...(blob.startedBy ? { startedBy: blob.startedBy } : {}),
+          ...(blob.resumedBy ? { resumedBy: blob.resumedBy } : {}),
+        };
+
+        try {
+          if (!(await this.reconcile(record))) {
+            // The run's Sandbox is gone (ADR-0087): an Incident, in the same write as the mark.
+            const reason = "reconcile: live world absent";
+            const gone: Incident = {
+              kind: "sandbox-lost",
+              at: new Date(this.now()).toISOString(),
+              reason: "gone-at-restore",
+              message: reason,
+            };
+            const r = addIncident(blob.incidents, incidentKey.sandboxLost("gone-at-restore"), gone);
+            // The Usage that no read will count is not known, in the same write.
+            const cut = this.unattached(stored.runId, blob);
+            await this.store.markLost(stored.runId, reason, { ...(cut ?? blob), incidents: r.record });
+            this.tellUnattached(stored.runId, blob, cut);
+            const standing = standingPoolOf(def.machine) !== undefined;
+            if (r.added) {
+              printIncident(gone, { runId: stored.runId, workflow: blob.workflow });
+              this.tell(
+                stored.runId,
+                this.labelOf(blob.workflow, def),
+                this.incidentEvent(stored.runId, gone),
+                standing,
+              );
+            }
+            this.settledUnhosted(stored.runId, "lost", reason, blob);
+            lost.push(stored.runId);
+            this.tellRestored(
+              stored.runId,
+              "lost",
+              this.labelOf(blob.workflow, def),
+              this.restoredEnd(stored, cut ?? blob, def),
+            );
+            continue;
+          }
+
+          // Re-attach every persisted Agent input in the TREE from the admission ledger
+          // (ADR-0016): iids are globally unique, so one flat map covers every nesting depth.
+          const agents = blob.agents ?? {};
+          const hydrated = reattachAgentRuns(blob.snapshot, agents);
+
+          const actor = this.spawn(
+            this.assemble(def, blob.instanceId),
+            { snapshot: hydrated as never },
+            record,
+            // The def of the Assembly the run started under (ADR-0069), so every later save names
+            // that hash. The config the run provisions under is the CURRENT Assembly's all the same:
+            // the ports read it through the binding a publish replaces, and a held Assembly lends
+            // only its Machines (ADR-0069).
+            def,
+            agents,
+            // The burned conversations come back with the admissions (ADR-0057): a restored run's
+            // next `continue` must land where this run's last one did, not on a dead conversation.
+            blob.epochs ?? {},
+            // …and so do the undelivered notices (ADR-0062), reservations forgotten: a notice whose
+            // admission never reached the ledger is delivered again.
+            blob.notices,
+            // …and the outstanding picks (ADR-0024): the restored Machine says when each is answered.
+            blob.holds,
+            // …and the Effect ledger (ADR-0067): a restored Effect reads its row and never runs twice.
+            blob.effects ?? {},
+            // …and which Agent started each child (ADR-0067): its done event names the same Agent.
+            blob.childAgents ?? {},
+          );
+          // …and the answers to its Gates, with their Callers (ADR-0078): the record of who acted.
+          const restored = this.runs.get(stored.runId);
+          if (restored) restored.answers = [...(blob.answers ?? [])];
+          // …and when each of its open Gates opened (ADR-0011), before the actor starts and the
+          // Gates register again.
+          if (restored) restored.gatesOpenedAt = new Map(Object.entries(blob.gatesOpenedAt ?? {}));
+          // …and its Incidents and figures (ADR-0087), with one more: this Orchestrator restarted
+          // under it. Its key is this start's, so a second restore in this process adds nothing.
+          let counted: (() => void) | undefined;
+          if (restored) {
+            restored.incidents = blob.incidents;
+            restored.workspaces = blob.workspaces;
+            const restart: Incident = { kind: "orchestrator-restart", at: new Date(this.now()).toISOString() };
+            const r = addIncident(restored.incidents, incidentKey.orchestratorRestart(this.bootId), restart);
+            restored.incidents = r.record;
+            if (r.added) printIncident(restart, { runId: stored.runId, workflow: blob.workflow });
+            // …and its Usage (ADR-0087). No reader holds a read that was open at the last save, so
+            // each counts as not known: the next save records it.
+            restored.usage = this.restoredUsage(stored.runId, blob.usage);
+            // Counted once the run is hosted (below): a re-attach that throws leaves the row as it
+            // was, and holds neither fact.
+            const { label, usage } = restored;
+            counted = () => {
+              if (r.added) this.tell(stored.runId, label, this.incidentEvent(stored.runId, restart));
+              this.tellUnknown(stored.runId, label, blob.usage, usage);
+            };
+          }
+          // …and the deletes of stopped Workspaces' Sandboxes that a crash cut short (ADR-0012),
+          // BEFORE the start: a restored Workspace in `placing` that places a name being deleted asks
+          // `sandboxDeleting` as it starts, and must find the delete there.
+          for (const d of pending.get(stored.runId) ?? []) {
+            this.deleteStopped(stored.runId, d.name, { binding: restored?.binding, sent: d.sent });
+          }
+          pending.delete(stored.runId);
+          // `start()`, then the pending timers again (ADR-0007, see `startAndRearm`). The next save
+          // records them again.
+          startAndRearm(actor, blob.timers ?? [], this.now());
+          counted?.();
+          // A run an earlier restore left live to retry is hosted now.
+          this.unhosted.delete(stored.runId);
+          reattached.push(stored.runId);
+          this.tellRestored(stored.runId, "reattached");
+        } catch (err) {
+          // Left `live` on purpose — see the note above. The row is unchanged, so the next boot tries
+          // again; what must not happen is this taking the remaining runs down with it.
+          this.onRestoreError?.(stored.runId, err);
+          failed.push(stored.runId);
+          this.tellRestored(stored.runId, "failed");
+          this.unhosted.set(stored.runId, blob.agents ?? {});
         }
-        // …and the deletes of stopped Workspaces' Sandboxes that a crash cut short (ADR-0012),
-        // BEFORE the start: a restored Workspace in `placing` that places a name being deleted asks
-        // `sandboxDeleting` as it starts, and must find the delete there.
-        for (const d of pending.get(stored.runId) ?? []) {
-          this.deleteStopped(stored.runId, d.name, { binding: restored?.binding, sent: d.sent });
-        }
-        pending.delete(stored.runId);
-        // `start()`, then the pending timers again (ADR-0007, see `startAndRearm`). The next save
-        // records them again.
-        startAndRearm(actor, blob.timers ?? [], this.now());
-        counted?.();
-        // A run an earlier restore left live to retry is hosted now.
-        this.unhosted.delete(stored.runId);
-        reattached.push(stored.runId);
-        this.tellRestored(stored.runId, "reattached");
-      } catch (err) {
-        // Left `live` on purpose — see the note above. The row is unchanged, so the next boot tries
-        // again; what must not happen is this taking the remaining runs down with it.
-        this.onRestoreError?.(stored.runId, err);
-        failed.push(stored.runId);
-        this.tellRestored(stored.runId, "failed");
-        this.unhosted.set(stored.runId, blob.agents ?? {});
       }
+    } finally {
+      release();
     }
 
     // Every run this boot will host is live now, so the set is whole: state it, and keep stating it
@@ -2987,7 +3034,9 @@ export class RunHost {
     // `cancelled`, `error`, or `drifted` or `lost` just now — whose Workspace no tree holds again. A
     // run left live, whose restore a later boot or publish tries again, keeps its deletes for that
     // restore, which asks its own tree.
-    const stillLive = new Set(liveRows.map((r) => r.runId).filter((id) => !lost.includes(id) && !drifted.includes(id)));
+    const stillLive = new Set(
+      liveRows.map((r) => r.runId).filter((id) => !lost.includes(id) && !drifted.includes(id) && !faulted.includes(id)),
+    );
     for (const [runId, ds] of pending) {
       const run = this.runs.get(runId);
       if (!run && stillLive.has(runId)) continue;
@@ -3004,7 +3053,75 @@ export class RunHost {
     }
 
     this.#restorePending = false;
-    return { reattached, lost, drifted, failed };
+    return { reattached, lost, drifted, failed, faulted };
+  }
+
+  /** The run whose busy mark the restore holds now (ADR-0007): a transition in its restore does
+   * not clear it. */
+  #restoringRun: string | undefined;
+
+  /** {@link SnapshotStore.takeBusy} for this boot; 0 when the store fails (the restore goes on, and
+   * the run is restored as before the mark). */
+  private takeBusyMark(runId: string): number {
+    try {
+      return this.store.takeBusy(runId, this.bootId);
+    } catch (err) {
+      console.error(orchestratorLine("busy-mark-failed", ["run", runId], ["error", errorOf(err)]));
+      return 0;
+    }
+  }
+
+  /** {@link SnapshotStore.clearBusy} for this boot. A store that fails leaves the mark, which the
+   * close of this process clears. */
+  private clearBusyMark(runId: string): void {
+    try {
+      this.store.clearBusy(runId, this.bootId);
+    } catch {
+      // The save of the run says that the store fails.
+    }
+  }
+
+  /**
+   * End, with no restore, a run that held the busy mark when {@link BUSY_BOOTS_MAX} boots in a row
+   * ended (ADR-0007): its admission or its transitions end the process, so a restore would end this
+   * boot too, and every other run with it. The run ends `error`, with a fault that says why, and
+   * its Sandboxes are deleted, as a cancel's are: nothing will run in them again, and each holds its
+   * whole Size (ADR-0025). The record keeps what the run did.
+   */
+  private async setAside(stored: { runId: string; startedAt?: string }, blob: RunBlob, boots: number): Promise<void> {
+    const runId = stored.runId;
+    const fault =
+      `the Orchestrator process ended at ${boots} boots in a row while it restored this run or took it ` +
+      `through a transition, so this boot ended the run and restored the others (ADR-0007)`;
+    const cut = this.unattached(runId, blob);
+    const ended: RunBlob = { ...(cut ?? blob), fault };
+    try {
+      await this.store.save(runId, ended, "error");
+    } catch (err) {
+      console.error(orchestratorLine("save-failed", ["run", runId], ["error", errorOf(err)]));
+      this.tellSaveFailed("run", runId);
+    }
+    this.clearBusyMark(runId);
+    this.tellUnattached(runId, blob, cut);
+    console.error(orchestratorLine("restore-ended", ["run", runId], ["boots", boots], ["msg", fault]));
+    this.settledUnhosted(runId, "error", fault, ended);
+    this.tellRestored(runId, "faulted", this.labelOf(blob.workflow), this.restoredEnd(stored, ended));
+    // The run's Sandboxes, found by the run's label: the snapshot that names them is the one that
+    // this boot does not read again.
+    void (async () => {
+      const names = (await this.sandbox?.runSandboxes?.(runId)) ?? [];
+      await this.destroySandboxes(runId, names, "ended-at-restore");
+    })().catch((err: unknown) => {
+      console.error(
+        orchestratorLine(
+          "delete-failed",
+          ["run", runId],
+          ["after", "ended-at-restore"],
+          ["error", errorOf(err)],
+          ["msg", "agent-sandbox deletes the Sandbox at its shutdown time"],
+        ),
+      );
+    });
   }
 
   /** The runs that are not live and whose Usage is not complete (`store.incompleteUsage`): the
@@ -4141,7 +4258,7 @@ export class RunHost {
    * `drifted` (its snapshot is read back).
    * Only when something waits on it (ADR-0071).
    */
-  private settledUnhosted(runId: string, status: "lost" | "drifted", reason: string, blob?: RunBlob): void {
+  private settledUnhosted(runId: string, status: "lost" | "drifted" | "error", reason: string, blob?: RunBlob): void {
     // No Lease runs for a run that a restore ended without hosting it, so its Sandboxes (kept, as a
     // drift keeps them) are marked here, and `jr2 workspace rm` can remove them (ADR-0021).
     this.sandbox?.releaseRun?.(runId).catch((err: unknown) => {
@@ -4475,6 +4592,12 @@ export class RunHost {
     this.workflowListeners.clear();
     for (const hook of [...this.closeHooks]) hook();
     this.closeHooks.clear();
+    // A close is on purpose: it is no boot that ended in a run (ADR-0007, the busy mark).
+    try {
+      this.store.clearBusyOf(this.bootId);
+    } catch {
+      // A store that is closed already holds no mark of this boot that a restore could count.
+    }
   }
 
   private readonly closeHooks = new Set<() => void>();
@@ -4594,7 +4717,7 @@ export class RunHost {
   private async destroySandboxes(
     runId: string,
     sandboxes: readonly string[],
-    why: "cancel" | "stop" | "failed-run",
+    why: "cancel" | "stop" | "failed-run" | "ended-at-restore",
     binding?: RunBinding,
   ): Promise<void> {
     const port = this.sandbox;
@@ -5847,11 +5970,31 @@ export class RunHost {
     const childrenAfter = new WeakMap<AnyActorRef, Set<AnyActorRef>>();
     const childRefsOf = (snapshot: unknown): Set<AnyActorRef> =>
       new Set(Object.values((snapshot as { children?: Record<string, AnyActorRef> } | undefined)?.children ?? {}));
+    // The busy mark (ADR-0007): set before the first transition that a relay starts, cleared when the
+    // synchronous work of the step is over (the next microtask). A process that ends inside a
+    // transition leaves the mark, and the next boot counts it (`restore`).
+    let busy = false;
+    const markBusy = (): void => {
+      if (busy) return;
+      busy = true;
+      try {
+        this.store.markBusy(record.runId, this.bootId);
+      } catch {
+        // A store that fails says so at the save; the run goes on without its mark.
+      }
+      queueMicrotask(() => {
+        busy = false;
+        // The restore of this run holds the mark until its turn is over (`restore`).
+        if (this.#restoringRun !== record.runId) this.clearBusyMark(record.runId);
+      });
+    };
     const actor = createActor(machine, {
       // Each timer keeps the cause of the relay that armed it (`cause.ts`, ADR-0024).
       clock: causes.clockOver(this.clock),
       ...options,
       inspect: (ev) => {
+        // Before the Machine takes the event: `@xstate.event` is inspected before the transition.
+        if (ev.type === "@xstate.event") markBusy();
         // Bind the run's actor SYSTEM on the ROOT's creation event — the first inspection event,
         // fired inside createActor BEFORE any child of the initial state is constructed. That
         // ordering matters: jr2Setup's wrapped invoke inputs (iid minting — ADR-0016) run at child
