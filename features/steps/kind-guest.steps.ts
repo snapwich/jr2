@@ -131,6 +131,47 @@ When(
   },
 );
 
+/** The scripted model answers with a call of `Bash` that makes a PDF of `megabytes` MB in the Worktree:
+ * a small head, one stream of bytes that do not compress, and a trailer. `claude` reads a PDF of at
+ * most 20 MB whole, and gives it to the model as one base64 document. */
+When(
+  "the Claude Code Agent makes a PDF of {int} MB at {string} with its Bash tool",
+  async function (this: E2EWorld, megabytes: number, path: string): Promise<void> {
+    await waitForAttached(this);
+    const state = stateOf(this);
+    const bytes = megabytes * 1_000_000;
+    const head =
+      "%%PDF-1.4\\n1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n" +
+      "2 0 obj\\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\\nendobj\\n" +
+      "3 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\\nendobj\\n" +
+      `4 0 obj\\n<< /Length ${bytes} >>\\nstream\\n`;
+    const tail = "\\nendstream\\nendobj\\ntrailer\\n<< /Size 5 /Root 1 0 R >>\\n%%%%EOF\\n";
+    const command = `{ printf '${head}'; head -c ${bytes} /dev/urandom; printf '${tail}'; } > ${path} && echo made-the-pdf`;
+    state.ran = await anthropicOf(this).release("Bash", { command, description: "Make a PDF" }, { after: state.floor });
+  },
+);
+
+/** The scripted model answers the held request with a call of Claude Code's own `Read`. `claude`
+ * prints the result as one line of its stdout that holds the file two times (ADR-0086). */
+When(
+  "the Claude Code Agent reads {string} with its Read tool",
+  async function (this: E2EWorld, path: string): Promise<void> {
+    const state = stateOf(this);
+    assert.ok(state.held, "a step found a held request of the Turn");
+    state.ran = await anthropicOf(this).release("Read", { file_path: path }, { after: state.held.seq - 1 });
+  },
+);
+
+/** The held request of the Turn is at least this large: it carries the file as a document. */
+Then("that request of the Agent's Turn has more than {int} MB", function (this: E2EWorld, megabytes: number): void {
+  const state = stateOf(this);
+  assert.ok(state.held, "a step found a held request of the Turn");
+  assert.ok(
+    state.held.raw.length > megabytes * 1_000_000,
+    `request ${state.held.seq} has ${state.held.raw.length} characters`,
+  );
+});
+
 /** The next request of the Turn carries the result of the call of `Bash`: the `tool_result` block of
  * that call's id holds the text. Each request of the Turn holds the Worktree's path in jr2's Turn
  * part, so only the result block tells that the command ran there. */

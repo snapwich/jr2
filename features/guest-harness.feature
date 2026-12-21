@@ -53,6 +53,26 @@ Feature: an Agent whose guest harness is Claude Code works in a real Sandbox on 
       When the Claude Code Agent calls "finish" with summary "ok"
       Then the run's body is in "parked"
 
+  Rule: a Read of a large file does not fail the Turn
+    ADR-0086. `claude` prints a tool result as one line of its stdout, and that line holds the result
+    two times: a Read of a PDF of 13 MB is a line of about 35 MB. The Harness reads no tool result
+    from the stream, so its filter keeps no string of more than 4 MiB, and the Turn goes on. The model
+    gets the whole file: `claude` sends it through `proxy`.
+
+    Scenario: the scripted model reads a PDF of 13 MB with Read, and the Turn ends at its pick
+      Given the kind instance is serving
+      When I start the "guest-claude" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the scripted Anthropic model holds a request of the Agent's Turn that offers "finish"
+      When the Claude Code Agent makes a PDF of 13 MB at "large.pdf" with its Bash tool
+      Then the next request of the Agent's Turn holds the result "made-the-pdf"
+      When the Claude Code Agent reads "/work/app/feat-e2e-guest/large.pdf" with its Read tool
+      Then the next request of the Agent's Turn holds the result "PDF file read"
+      And that request of the Agent's Turn has more than 17 MB
+      When the Claude Code Agent calls "finish" with summary "ok"
+      Then the run's body is in "parked"
+      And the Harness reports 1 of the Agent's turns settled as "ended"
+
   Rule: the token of a Turn lets Workspace code spend only what the Turn admits, and only while the Turn is open
     ADR-0086's Consequences, ADR-0059. Workspace code can read the token from the env of `claude`,
     and spend it while the Turn is open. `proxy` refuses it for a model that the Turn did not admit,
