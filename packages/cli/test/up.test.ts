@@ -80,6 +80,7 @@ import type { Io } from "../src/output.ts";
 import type { WorkspaceFacts } from "../src/converged.ts";
 import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
 import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
+import { OPERATOR_BOUNDARY, operatorBoundaryObjects } from "../src/operator-boundary.ts";
 
 /** The version of the shipped kata-deploy manifest: the fake cluster's Kata is jr2's, of this version. */
 const KATA_VERSION = (await kataManifest()).version;
@@ -171,6 +172,13 @@ class FakeCluster implements KubeAdmin {
   }
   /** The names of the objects applied server-side (ADR-0059's trust bundles). */
   serverSide: string[] = [];
+  /** The admission policy that holds the operator's writes, with its binding (ADR-0001), as `jr2 cluster init` or an
+   * earlier `jr2 up` applied it. An apply of it replaces it. */
+  operatorBoundary: Array<Record<string, any>> = structuredClone(operatorBoundaryObjects().items) as Array<
+    Record<string, any>
+  >;
+  /** A list of the admission policies that the cluster refuses, with this text. */
+  policyListFails?: string;
   /** An apply this answers true for is refused, as a quota or an admission webhook refuses it. */
   refuseApply?: (manifest: string) => boolean | string;
   async apply(opts: { manifest: string; serverSide?: boolean }): Promise<void> {
@@ -182,6 +190,9 @@ class FakeCluster implements KubeAdmin {
     if (opts.manifest.includes('"jr2.dev/agent-sandbox":')) {
       this.agentSandboxApplies.push(opts.serverSide === true ? "server-side" : "client-side");
       this.setAgentSandbox(AGENT_SANDBOX_VERSION);
+    }
+    if (opts.manifest.includes('"name":"jr2-operator-boundary"')) {
+      this.operatorBoundary = (JSON.parse(opts.manifest) as { items: Array<Record<string, any>> }).items;
     }
     // jr2's admission policy of Docker access (ADR-0085).
     if (opts.manifest.includes('"name":"jr2-sandbox-privileged"')) this.dockerGuard = true;
@@ -536,10 +547,16 @@ class FakeCluster implements KubeAdmin {
       return (one ? [one] : []) as T[];
     }
     if (opts.kind === "validatingadmissionpolicy" || opts.kind === "validatingadmissionpolicybinding") {
+      if (this.policyListFails !== undefined) throw new Error(this.policyListFails);
+      const kind =
+        opts.kind === "validatingadmissionpolicy" ? "ValidatingAdmissionPolicy" : "ValidatingAdmissionPolicyBinding";
       return [
-        ...(this.sandboxPolicies ? ["jr2-sandbox-created-once"] : []),
-        ...(this.dockerGuard ? ["jr2-sandbox-privileged"] : []),
-      ].map((name) => ({ metadata: { name, labels: { "jr2.dev/version": KIT_VERSION } } })) as T[];
+        ...[
+          ...(this.sandboxPolicies ? ["jr2-sandbox-created-once"] : []),
+          ...(this.dockerGuard ? ["jr2-sandbox-privileged"] : []),
+        ].map((name) => ({ metadata: { name, labels: { "jr2.dev/version": KIT_VERSION } } })),
+        ...this.operatorBoundary.filter((o) => o.kind === kind),
+      ] as T[];
     }
     // A read of one namespace by name (the range claim's holder, ADR-0084): what `set` put there.
     if (opts.kind === "namespace" && opts.fieldSelector) {
@@ -1521,8 +1538,9 @@ test("operator: manage:false skips the layer — and the image build with it", a
   assert.equal(imagesOf(w1).operator, undefined);
 });
 
-test("jr2 up applies the policy that bounds the operator's writes before the operator, and none with operator.manage: false (ADR-0001)", async () => {
+test("jr2 up applies the policy that bounds the operator's writes before the operator; with operator.manage: false it reads the policy and its binding, and refuses while one does not hold (ADR-0001)", async () => {
   const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  w.kube.operatorBoundary = [];
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   const boundary = w.kube.applied.findIndex((m) => m.includes('"name":"jr2-operator-boundary"'));
   const operator = w.kube.applied.findIndex((m) => m.includes("name: jr2-controller-manager"));
@@ -1541,10 +1559,63 @@ test("jr2 up applies the policy that bounds the operator's writes before the ope
     /operator: jr2 cannot apply its admission policy jr2-operator-boundary/,
   );
   assert.ok(!refused.kube.applied.some((m) => m.includes("name: jr2-controller-manager")));
-  // The controller loop is somebody else's: no policy of jr2's names its ServiceAccount.
-  const skip = mkWorld(await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`));
+
+  // The controller loop is the admin's: jr2 up writes no policy, and converges with the one that `jr2 cluster init`
+  // applied.
+  const manual = `export default { name: "myinst", operator: { manage: false } };\n`;
+  const skip = mkWorld(await mkInstance(manual));
   assert.equal(await up(["--yes"], skip.io), 0, skip.err.join(""));
   assert.ok(!skip.kube.applied.some((m) => m.includes("jr2-operator-boundary")));
+  // With no policy, or no binding, or a policy that holds another ServiceAccount, or a binding that only warns: a
+  // refusal that says what to run, before any object of the Instance is applied.
+  const policy = () => structuredClone(operatorBoundaryObjects().items[0]) as Record<string, any>;
+  const binding = () => structuredClone(operatorBoundaryObjects().items[1]) as Record<string, any>;
+  const otherAccount = policy();
+  otherAccount.spec.matchConditions[0].expression = "request.userInfo.username == 'system:serviceaccount:ops:op'";
+  const warnOnly = binding();
+  warnOnly.spec.validationActions = ["Warn"];
+  const gaps: Array<[Array<Record<string, any>>, string]> = [
+    [[], `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} is absent`],
+    [[policy()], `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} is absent`],
+    [
+      [otherAccount, binding()],
+      `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} does not name the operator's ServiceAccount ` +
+        "system:serviceaccount:jr2-system:jr2-controller-manager",
+    ],
+    [
+      [policy(), warnOnly],
+      `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} does not bind the policy ${OPERATOR_BOUNDARY} ` +
+        "with the action Deny",
+    ],
+  ];
+  for (const [have, gap] of gaps) {
+    const none = mkWorld(await mkInstance(manual));
+    none.kube.operatorBoundary = have;
+    assert.equal(await up(["--yes"], none.io), 1, gap);
+    const said = none.err.join("");
+    assert.ok(
+      said.includes(
+        `refusing: ${gap}. With operator.manage: false, the cluster's admin runs the operator, and jr2 up does not ` +
+          "converge while that policy and its binding do not hold the writes of the operator's ServiceAccount " +
+          "jr2-controller-manager of jr2-system to the namespaces of the jr2 Instances (ADR-0001). Run " +
+          "`jr2 cluster init` on this context: it applies both. Then run jr2 up again.",
+      ),
+      said,
+    );
+    // The packaged manifest's Deployment makes no pod with no PriorityClass jr2-control (D-6): the refusal names it.
+    assert.match(said, /runs under the PriorityClass jr2-control, and makes no pod while it does not exist/);
+    assert.ok(!none.kube.applied.some((m) => m.includes("jr2-operator-boundary")), "jr2 up writes no policy here");
+    assert.ok(!none.kube.applied.some(isInstanceList), "no object of the Instance");
+  }
+  // A read that the cluster refuses names the right that the user of the context needs.
+  const unread = mkWorld(await mkInstance(manual));
+  unread.kube.policyListFails =
+    'validatingadmissionpolicies.admissionregistration.k8s.io is forbidden: User "dev" cannot list resource';
+  assert.equal(await up(["--yes"], unread.io), 1);
+  assert.match(
+    unread.err.join(""),
+    /refusing: jr2 cannot read the validatingadmissionpolicy jr2-operator-boundary \(validatingadmissionpolicies\.admissionregistration\.k8s\.io is forbidden: .*\)\. .* gives the user of this context `list` on validatingadmissionpolicies and validatingadmissionpolicybindings \(cluster-wide\)\./,
+  );
 });
 
 // --- kit images (ADR-0038): built from source in a checkout, published when installed -----------
@@ -2965,6 +3036,11 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
     for (const fact of ["the Secret", "`private.pem`", "the ConfigMap", "`public`"]) {
       assert.ok(said.includes(fact), `${what}: the refusal does not name ${fact}`);
     }
+    // The packaged manifest's Deployment makes no pod with no PriorityClass jr2-control (D-6): the refusal names it.
+    assert.match(
+      said,
+      /runs under the PriorityClass jr2-control, and makes no pod while it does not exist .*jr2 up makes it\./,
+    );
     assert.deepEqual(noneReads, [], `${what}: no Secret of jr2-system is read`);
     assert.equal(appliedObjects(none).get("ConfigMap/jr2-repo-cache"), undefined, what);
   }
@@ -3000,6 +3076,10 @@ test("the TSDoc of operator.manage, the source of the config Reference, names th
     "`private.pem`",
     "`public`",
     "no right on the Secrets",
+    // The policy that holds the admin's operator (ADR-0001), and the PriorityClass of the packaged manifest.
+    "`jr2-operator-boundary`",
+    "`jr2 cluster init` applies both",
+    "PriorityClass `jr2-control`",
     // The Isolation case with operator.manage: false (ADR-0085): no pod and no write in jr2-system, the record that
     // `jr2 cluster init` writes, and the trial pod in the Instance's namespace.
     "makes no pod and writes no object in `jr2-system`",

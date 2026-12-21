@@ -20,6 +20,7 @@ import {
   kataManifest,
 } from "../src/kata-install.ts";
 import type { KubeAdmin } from "../src/kube.ts";
+import { OPERATOR_BOUNDARY } from "../src/operator-boundary.ts";
 import { kitImageRefs, publishedKitRefs, type BuildPort } from "../src/build.ts";
 import { cluster } from "../src/commands/cluster.ts";
 import type { Io } from "../src/output.ts";
@@ -250,7 +251,12 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
     "Pod jr2-system/jr2-vsock-dial",
     "ConfigMap jr2-system/jr2-kata-nodes",
   ]);
-  assert.equal(writes.length, 7, writes.join("\n"));
+  // Then the admission policy that holds the operator's writes, with its binding (ADR-0001).
+  assert.deepEqual(writes.slice(7), [
+    `ValidatingAdmissionPolicy undefined/${OPERATOR_BOUNDARY}`,
+    `ValidatingAdmissionPolicyBinding undefined/${OPERATOR_BOUNDARY}`,
+  ]);
+  assert.equal(writes.length, 9, writes.join("\n"));
   const data = JSON.parse(writes[6]!.slice("data ".length)) as Record<string, string>;
   assert.deepEqual(Object.keys(data), ["a"]);
   const entry = JSON.parse(data.a!);
@@ -263,8 +269,9 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
   assert.equal(lines[0], NODE_READ_NOTICE);
   assert.match(lines[0]!, /loads the kernel module vsock_diag/);
   assert.match(lines[1]!, /^vsock: a: isolated —/);
-  assert.match(lines[2]!, /^cluster init: nothing to change — jr2's Kata is on a/);
-  assert.match(lines[3]!, /^ {2}left out: cp \(cordoned/);
+  assert.equal(lines[2], `operator: applying the admission policy ${OPERATOR_BOUNDARY} with its binding`);
+  assert.match(lines[3]!, /^cluster init: nothing to change — jr2's Kata is on a/);
+  assert.match(lines[4]!, /^ {2}left out: cp \(cordoned/);
 });
 
 test("jr2 cluster init reads again each node that its record names with no KVM before it refuses or leaves the node out, so a node that has KVM now is asked for, and a refusal comes from a fresh read (ADR-0085)", async () => {
@@ -320,6 +327,11 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
     assert.match(lines.join("\n"), /a: the node has no \/dev\/kvm now/);
     assert.doesNotMatch(lines.join("\n"), /a: no \/dev\/kvm$/m);
     assert.deepEqual(writes.slice(0, 2), ["Pod jr2-system/jr2-node-read", "ConfigMap jr2-system/jr2-kata-nodes"]);
+    // With no KVM, jr2 up still runs the operator: the refusal applies the policy that holds its writes (ADR-0001).
+    assert.deepEqual(writes.slice(3), [
+      `ValidatingAdmissionPolicy undefined/${OPERATOR_BOUNDARY}`,
+      `ValidatingAdmissionPolicyBinding undefined/${OPERATOR_BOUNDARY}`,
+    ]);
   }
 });
 

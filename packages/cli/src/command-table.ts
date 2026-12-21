@@ -282,12 +282,13 @@ const TABLE = [
     lines: [
       "the one jr2 command that installs on a node: jr2 up changes no node",
       "lists each part before it asks; containerd restarts on each node where it installs",
-      "with nothing to change, it says so in one line and changes nothing",
+      "with nothing to change, it says so in one line and changes no node",
       "refuses when no node has KVM: jr2 up then finds the node's-kernel case",
+      "applies the admission policy jr2-operator-boundary that holds the operator's writes; jr2 up with operator.manage: false reads it",
       "a cordoned or tainted node is left out, and named",
     ],
     output: ACTIVITY,
-    adrs: ["0085", "0019", "0010"],
+    adrs: ["0085", "0019", "0010", "0001"],
   },
   {
     verb: "cluster",

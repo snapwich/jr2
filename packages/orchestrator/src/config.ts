@@ -1218,6 +1218,15 @@ export type JR2Config = {
   operator?: {
     /** `false`: `jr2 up` does not converge the operator, and you run its controller yourself.
      *
+     * Your operator runs as the ServiceAccount `jr2-controller-manager` of `jr2-system`, which the
+     * packaged manifest `manifests/operator.yaml` names. Its ClusterRole writes pods and ConfigMaps
+     * in each namespace, so the admission policy `jr2-operator-boundary`, with its binding, holds
+     * those writes to the namespaces of the jr2 Instances. `jr2 cluster init` applies both. `jr2 up`
+     * reads both and refuses, and says to run `jr2 cluster init`, when one is absent or does not
+     * hold that ServiceAccount. The Deployment of the packaged manifest runs under the
+     * PriorityClass `jr2-control`, which `jr2 up` makes unless `priorityClasses.control` names
+     * another.
+     *
      * When a Machine composes a Sandbox, your operator signs each pair's capability at the Repo
      * cache with an Ed25519 key. Then the cluster's admin makes two objects in `jr2-system`: the
      * Secret `jr2-capability-key` with the key `private.pem`, the PKCS #8 PEM of the private key,

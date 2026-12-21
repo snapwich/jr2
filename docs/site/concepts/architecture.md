@@ -254,7 +254,11 @@ in the Fence, in the Custodian, and in the kernel boundary of its Isolation case
 
 The operator is jr2's Kubernetes operator. One copy serves the whole cluster: it runs in the namespace `jr2-system`, and
 each Instance on the cluster shares it. By default, `jr2 up` converges it. With `operator.manage: false`, you run it
-yourself.
+yourself. In both cases, the admission policy `jr2-operator-boundary` keeps the writes of the operator in the namespaces
+of the Instances. With `operator.manage: false`, `jr2 up` does not apply the policy:
+[`jr2 cluster init`](../reference/cli.md#cluster-init) applies it, and `jr2 up` refuses to converge while the policy or
+its binding is not on the cluster. The refusal tells you to run `jr2 cluster init`. The operator's manifest also needs
+the PriorityClass `jr2-control`, which `jr2 up` makes.
 
 From each Workspace object, the operator makes these objects, in this order: the NetworkPolicies of the pair and the
 Service of the Custodian; the ConfigMap of `proxy`; the Custodian pod; and, after the Custodian is Ready, the Sandbox

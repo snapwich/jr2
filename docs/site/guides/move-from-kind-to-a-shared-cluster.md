@@ -141,7 +141,9 @@ on each such node. Kata's runtime makes the folders `/run/kata` and `/run/kata-c
 `kata-jr2`. In `/run/kata-containers/shared/direct-volumes` it writes one folder of about 4 KiB for each block-plain
 emptyDir of each pod on `kata-jr2`: two to five for each Sandbox, and one for the trial pod of each `jr2 up` and
 `jr2 cluster init`. It does not remove them when the pod ends, so they stay until the node restarts. A later
-`jr2 cluster init` that finds Kata asks nothing, and says so in one line.
+`jr2 cluster init` that finds Kata asks nothing, and says so in one line. Each run that you do not abort also applies
+the admission policy `jr2-operator-boundary` with its binding, which keeps the writes of the operator in the namespaces
+of the Instances. It changes no node.
 
 The question comes before `jr2 cluster init` reads the nodes, so it lists the install for each node that has no Kata.
 After the question, a short pod in `jr2-system` reads each node: whether `/dev/kvm` is the KVM device, the size of

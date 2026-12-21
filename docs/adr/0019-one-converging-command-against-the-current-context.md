@@ -40,8 +40,9 @@ The layers of `up`:
   leaves it. The operator composes each Sandbox and its Custodian from an Instance's Workspace object and converged
   ConfigMap, so the versions of the two CRDs and the shape of that ConfigMap are the skew contract between an Instance
   and a newer operator. `operator.manage: false` skips the layer to run the controller loop in the foreground (kit
-  development); `up` then writes no object in `jr2-system` (ADR-0051, ADR-0085). With `metrics.serviceMonitor`, the
-  layer also has the operator's ServiceMonitor, which only `jr2 down --all` deletes
+  development); `up` then writes no object in `jr2-system` (ADR-0051, ADR-0085), and refuses while the admission policy
+  that holds the operator's writes is not on the cluster, which `jr2 cluster init` applies (ADR-0001). With
+  `metrics.serviceMonitor`, the layer also has the operator's ServiceMonitor, which only `jr2 down --all` deletes
   ([ADR-0087](0087-jr2-tells-what-it-does.md)).
 - **The lifecycle controller** (per-cluster, shared): agent-sandbox (ADR-0001), from the core manifest of its pinned
   release that the CLI ships: the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and
@@ -314,7 +315,9 @@ the keyboard.
   in a lower Isolation case, with a warning that names the command, and a managed cluster that brings its own runtime
   needs no run of it. With `operator.manage: false`, `up` reads the facts of each Sandbox node only from the record that
   this command writes, and it refuses an Instance whose Machines have a Workspace while no Sandbox node is read
-  (ADR-0085).
+  (ADR-0085). It also refuses while the admission policy `jr2-operator-boundary` and its binding are not on the cluster:
+  each run of this command that does not abort applies them (ADR-0001). They change no node, so no question comes before
+  them.
 - **It is the only command of jr2 that changes a node.** It installs Kata Containers with jr2's handler on each node
   that has KVM (ADR-0085). Before it applies anything, it lists each part: the objects in the cluster, the files and the
   kernel modules on each node, and that the install restarts containerd on each such node. It asks under its own

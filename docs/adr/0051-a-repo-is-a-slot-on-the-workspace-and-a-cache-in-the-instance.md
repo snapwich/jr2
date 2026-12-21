@@ -323,8 +323,10 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   makes both in the operator's namespace, each named `jr2-capability-key`: the Secret with `private.pem` for the
   operator, and the ConfigMap with `public` for `jr2 up`, before `jr2 up` converges an Instance whose Machines compose a
   Sandbox. Nothing checks that the two agree: with a ConfigMap of another key, the cache refuses each capability. The
-  cluster's admin also runs `jr2 cluster init` first, which reads each node and writes the record `jr2-kata-nodes` of
-  the operator's namespace
+  cluster's admin also runs `jr2 cluster init` first, which applies the admission policy that holds the operator's
+  writes
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)), and
+  reads each node and writes the record `jr2-kata-nodes` of the operator's namespace
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Then `jr2 up` makes
   no pod and writes no object in the operator's namespace: there it reads only the ConfigMaps `jr2-capability-key` and
   `jr2-kata-nodes`, so its user needs `list` on ConfigMaps there, and no right to make a pod there, which could mount
