@@ -96,12 +96,14 @@ const appliedMounts = (w: World): Record<string, string> =>
 
 /** A node as a kubelet reports it: with its kernel version, which the trial of jr2's Kata compares with the guest's
  * (ADR-0085). A fixture that sets none gets a kernel of the node, never the guest kernel of the scripted trial. */
-function asReported<N extends { status?: { nodeInfo?: object }; spec?: object }>(n: N): N {
+function asReported<N extends { metadata: { name: string }; status?: { nodeInfo?: object }; spec?: object }>(n: N): N {
   const info = (n.status?.nodeInfo ?? {}) as { kernelVersion?: string };
   // Each node states its pod range, as a kind node does: the converged facts read the cluster's ranges (ADR-0084).
   const spec = { podCIDRs: ["10.244.0.0/24"], ...(n.spec ?? {}) };
-  if (info.kernelVersion !== undefined) return { ...n, spec };
-  return { ...n, spec, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
+  // Each node has a uid, as the API gives it: jr2's record binds an entry to it (ADR-0085).
+  const metadata = { uid: `uid-${n.metadata.name}`, ...n.metadata };
+  if (info.kernelVersion !== undefined) return { ...n, metadata, spec };
+  return { ...n, metadata, spec, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
 }
 
 /** A scriptable cluster: `objects` keyed "namespace/kind/name" ("" namespace for cluster-scoped). */
@@ -2823,11 +2825,22 @@ test("an Instance with no Workspace installs nothing of agent-sandbox and makes 
 function recordedNodes(w: World): void {
   const at = "2026-12-01T10:00:00.000Z";
   w.kube.objects.set("jr2-system/configmap/jr2-kata-nodes", {
-    metadata: { name: "jr2-kata-nodes" },
+    metadata: { name: "jr2-kata-nodes", resourceVersion: "1" },
+    // Each entry is of its node: by the node's uid and kernel version, as the fake's nodes report them.
     data: Object.fromEntries(
       w.kube.nodes.map((n) => [
         n.metadata.name,
-        JSON.stringify({ kvm: "yes", vsockOk: true, vsock: [], vsockIsolated: true, shmBytes: 2 ** 34, at }),
+        JSON.stringify({
+          uid: `uid-${n.metadata.name}`,
+          kernel: "6.6.87",
+          kvm: "yes",
+          vsockOk: true,
+          vsock: [],
+          vsockIsolated: true,
+          vsockIsolatedAt: at,
+          shmBytes: 2 ** 34,
+          at,
+        }),
       ]),
     ),
   } as unknown as KubeObject);
@@ -6042,7 +6055,7 @@ test("the kernel boundary at jr2 up: it asks nothing of Kata and installs nothin
   // The node's-kernel case, with no RuntimeClass. No probe of the node.
   assert.deepEqual(isolationOf(none), { case: "node" });
   // jr2 recorded the node with no KVM, so a later converge does not ask again for it.
-  const record = none.kube.applied.find((m) => m.includes('"name":"jr2-kata-nodes"'))!;
+  const record = JSON.stringify(none.kube.objects.get("jr2-system/configmap/jr2-kata-nodes"));
   assert.match(record, /the node has no \/dev\/kvm/);
 });
 

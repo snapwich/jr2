@@ -143,6 +143,14 @@ function readingKube(
   const pods = new Map<string, unknown>();
   const podLogs = new Map<string, string>();
   let record = opts.record;
+  let recordVersion = 1;
+  /** A write of jr2's record names the version that it read (ADR-0085). */
+  const writeRecord = (o: { metadata: { namespace: string; name: string }; data: Record<string, string> }) => {
+    writes.push(`ConfigMap ${o.metadata.namespace}/${o.metadata.name}`);
+    writes.push(`data ${JSON.stringify(o.data)}`);
+    record = o.data;
+    recordVersion++;
+  };
   const answer = opts.answer ?? { kvm: "yes", vsockOk: true, shmBytes: 2 ** 30 };
   const kube = {
     context: async () => "kind-test",
@@ -152,7 +160,7 @@ function readingKube(
         : o.kind === "runtimeclass"
           ? classes
           : o.kind === "configmap" && record !== undefined
-            ? [{ metadata: { name: KATA_RECORD }, data: record }]
+            ? [{ metadata: { name: KATA_RECORD, resourceVersion: String(recordVersion) }, data: record }]
             : []) as any,
     getJson: async (opts: { kind: string; name: string }) =>
       opts.kind === "pod"
@@ -202,13 +210,23 @@ function readingKube(
       }
     },
     create: async (opts: { manifest: string }) => {
+      const o = JSON.parse(opts.manifest);
       // Each namespace is there, as `getJson` says: the API answers AlreadyExists, and nothing is written.
-      if ((JSON.parse(opts.manifest) as { kind: string }).kind === "Namespace") return "exists";
+      if (o.kind === "Namespace") return "exists";
+      if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) {
+        if (record !== undefined) return "exists";
+        writeRecord(o);
+        return "created";
+      }
       writes.push(`create ${opts.manifest}`);
       return "created";
     },
-    replace: async () => {
-      throw new Error("a replace");
+    replace: async (opts: { manifest: string }) => {
+      const o = JSON.parse(opts.manifest);
+      if (o.kind !== "ConfigMap" || o.metadata.name !== KATA_RECORD) throw new Error("a replace");
+      if (record === undefined || o.metadata.resourceVersion !== String(recordVersion)) return "changed";
+      writeRecord(o);
+      return "replaced";
     },
     deleteObject: async () => {},
     deleteIf: async () => {
@@ -274,11 +292,20 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
 test("jr2 cluster init reads again each node that its record names with no KVM before it refuses or leaves the node out, so a node that has KVM now is asked for, and a refusal comes from a fresh read (ADR-0085)", async () => {
   const m = await kataManifest();
   const stale = {
-    a: JSON.stringify({ uid: "ua", kvm: "no", kvmWhy: "no /dev/kvm", vsockOk: true, at: "2026-11-01T00:00:00Z" }),
+    a: JSON.stringify({
+      uid: "ua",
+      kernel: "6.6.87",
+      kvm: "no",
+      kvmWhy: "no /dev/kvm",
+      vsockOk: true,
+      at: "2026-11-01T00:00:00Z",
+    }),
   };
+  // The node as its kubelet reports it: the record's entry is its own by its uid and its kernel version (ADR-0085).
+  const nodeA = [{ metadata: { name: "a", uid: "ua" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } }];
   // The node has KVM now: the run reads it, records it, and asks to install there.
   {
-    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as unknown as NodeObject[], [], {
+    const { kube, writes } = readingKube(nodeA as unknown as NodeObject[], [], {
       record: { ...stale },
     });
     const lines: string[] = [];
@@ -307,7 +334,7 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
   }
   // The node still has no KVM: the refusal names the reason of this run's read, and the record is fresh.
   {
-    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as unknown as NodeObject[], [], {
+    const { kube, writes } = readingKube(nodeA as unknown as NodeObject[], [], {
       record: { ...stale },
       answer: { kvm: "no", kvmWhy: "the node has no /dev/kvm now", vsockOk: true },
     });

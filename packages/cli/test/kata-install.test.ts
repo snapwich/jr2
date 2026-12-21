@@ -117,7 +117,7 @@ class FakeKata {
   /** Each Namespace that `create` was asked for, made or found. */
   createdNamespaces: string[] = [];
   constructor(nodes: Array<string | NodeObject>) {
-    this.nodes = nodes.map((n) => (typeof n === "string" ? { metadata: { name: n, labels: {} } } : n));
+    this.nodes = nodes.map((n) => asReported(typeof n === "string" ? { metadata: { name: n, labels: {} } } : n));
   }
   async apply(opts: { manifest: string }): Promise<void> {
     if (this.refuse?.(opts.manifest)) throw new Error('error: jobs.batch "x" is forbidden: exceeded quota');
@@ -287,6 +287,13 @@ class FakeKata {
       this.namespaces.add(o.metadata.name);
       return "created";
     }
+    if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) {
+      if (this.record !== undefined) return "exists";
+      this.record = o.data;
+      this.recordVersion++;
+      this.recordWrites.push(o.data);
+      return "created";
+    }
     this.beforeCreate?.();
     this.created.push(opts.manifest);
     if (this.jobs.has(o.metadata.name)) return "exists";
@@ -306,10 +313,24 @@ class FakeKata {
   }
   /** Runs before each `replace`: another converge acts between this one's read and its write. */
   beforeReplace?: () => void;
+  /** Runs before each conditional write of jr2's record: another command writes it between this one's read and write. */
+  beforeRecordReplace?: () => void;
+  /** The version of jr2's record, which each write of it moves on. */
+  recordVersion = 1;
+  /** The data of each write of jr2's record. */
+  recordWrites: Array<Record<string, string>> = [];
   /** A write on the condition of the version that was read. */
   async replace(opts: { manifest: string }): Promise<"replaced" | "changed"> {
-    this.beforeReplace?.();
     const o = JSON.parse(opts.manifest) as Json;
+    if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) {
+      this.beforeRecordReplace?.();
+      if (this.record === undefined || o.metadata.resourceVersion !== String(this.recordVersion)) return "changed";
+      this.record = o.data;
+      this.recordVersion++;
+      this.recordWrites.push(o.data);
+      return "replaced";
+    }
+    this.beforeReplace?.();
     assert.equal(o.kind ?? "RuntimeClass", "RuntimeClass", "only jr2's RuntimeClass is replaced");
     const have = this.classes.find((c) => c.metadata.name === o.metadata.name);
     if (!have || have.metadata.resourceVersion !== o.metadata.resourceVersion) return "changed";
@@ -363,7 +384,11 @@ class FakeKata {
     if (opts.kind === "runtimeclass") return this.classes as T[];
     if (opts.kind === "node") return this.nodes.map(asReported) as T[];
     if (opts.kind === "configmap")
-      return (this.record ? [{ metadata: { name: KATA_RECORD }, data: this.record }] : []) as T[];
+      return (
+        this.record
+          ? [{ metadata: { name: KATA_RECORD, resourceVersion: String(this.recordVersion) }, data: this.record }]
+          : []
+      ) as T[];
     if (opts.kind === "pod") {
       this.podRequests.push(`list ${opts.namespace}/${(opts as { selector?: string }).selector}`);
       return this.leftPods.filter(
@@ -502,9 +527,18 @@ test("the plan: a cluster with no Kata reads each Sandbox node and asks; the que
   }
 });
 
-/** An entry of jr2's record, as a node read of `at` wrote it. */
+/** An entry of jr2's record, as a node read of `at` wrote it, of a node on the kernel that `asReported` gives. */
 const factsEntry = (uid: string, kvm: "yes" | "no", more: Json = {}) =>
-  JSON.stringify({ uid, kvm, vsockOk: true, vsock: [], shmBytes: 2 ** 30, at: "2026-12-01T10:00:00.000Z", ...more });
+  JSON.stringify({
+    uid,
+    kernel: "6.6.87",
+    kvm,
+    vsockOk: true,
+    vsock: [],
+    shmBytes: 2 ** 30,
+    at: "2026-12-01T10:00:00.000Z",
+    ...more,
+  });
 
 test("the plan: a node that jr2 read with no KVM, by its uid, is not asked for again; another uid, or an entry of another form, is not read", async () => {
   const k = new FakeKata([
@@ -697,8 +731,10 @@ test("the converge: Kata goes on the node with KVM, the node with none is record
   // The record holds the facts of each node that the read answered, with the time of the read.
   const at = (e: string) => JSON.parse(e).at as string;
   assert.ok(!Number.isNaN(Date.parse(at(k.record!.a!))));
+  // Each entry is bound to the node's uid and kernel version (ADR-0085), and a trial's result has the time of the trial.
   assert.deepEqual(JSON.parse(k.record!.b!), {
     uid: "ub",
+    kernel: "6.6.87",
     kvm: "no",
     kvmWhy: "the node has no /dev/kvm",
     vsock: [],
@@ -707,7 +743,9 @@ test("the converge: Kata goes on the node with KVM, the node with none is record
   });
   assert.deepEqual(JSON.parse(k.record!.a!), {
     uid: "ua",
+    kernel: "6.6.87",
     kvm: "yes",
+    vsockIsolatedAt: at(k.record!.a!),
     vsock: [{ cid: 4294967295, port: 1, type: "stream" }],
     vsockOk: true,
     vsockIsolated: true,

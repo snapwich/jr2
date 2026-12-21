@@ -282,8 +282,8 @@ export type KataPlan = {
   noKvm: Array<{ node: string; why: string }>;
   /** The record as read: each entry of the record's form (the node read writes it again). */
   record: Record<string, NodeFacts>;
-  /** The facts of each Sandbox node whose record entry is its own (the node's uid). A Sandbox node with none is not
-   * read. */
+  /** The facts of each Sandbox node whose record entry is its own (the node's uid and kernel version). A Sandbox node
+   * with none is not read. */
   read: Record<string, NodeFacts>;
   /** `jr2 cluster init` installs or changes Kata, so it asks. Always false in the plan of `jr2 up`. */
   asks: boolean;
@@ -353,7 +353,7 @@ export async function planKata(
   const read = byNode();
   for (const node of opts.nodes) {
     const entry = factsFor(record, node.metadata.name);
-    if (entry !== undefined && entry.uid === uidOf(node)) read[node.metadata.name] = entry;
+    if (entry !== undefined && isOwnEntry(entry, node)) read[node.metadata.name] = entry;
   }
   const unread: string[] = [];
   const noKvm: KataPlan["noKvm"] = [];
@@ -458,11 +458,19 @@ export type NodeRead = {
   shmWhy?: string;
 };
 
-/** jr2's record of one node (`KATA_RECORD`), as a node read answered it: the node's uid, its KVM (`yes` or `no`, never
- * unknown: a read that did not answer is not recorded), its vsock facts, the size of its /dev/shm, and the time of the
- * read (RFC 3339). An entry of another form names no node, and an entry whose uid is not the node's is of another node:
- * in both cases the node is not read (ADR-0085). */
-export type NodeFacts = Omit<NodeRead, "kvm"> & { uid?: string; kvm: "yes" | "no"; at: string };
+/** jr2's record of one node (`KATA_RECORD`), as a node read answered it: the node's uid and kernel version, its KVM
+ * (`yes` or `no`, never unknown: a read that did not answer is not recorded), its vsock facts with the time of the
+ * vsock-isolation trial (`vsockIsolatedAt`), the size of its /dev/shm, and the time of the read (RFC 3339). An entry of
+ * another form names no node, and an entry whose uid or kernel version is not the node's is of another node, or of the
+ * node before a change of its kernel: in each case the node is not read (ADR-0085). The entry is not bound to the
+ * node's boot: a restart on the same kernel keeps it. */
+export type NodeFacts = Omit<NodeRead, "kvm"> & {
+  uid?: string;
+  kernel?: string;
+  kvm: "yes" | "no";
+  at: string;
+  vsockIsolatedAt?: string;
+};
 
 const isString = (v: unknown): v is string => typeof v === "string";
 const optional = (v: unknown, is: (v: unknown) => boolean): boolean => v === undefined || is(v);
@@ -481,6 +489,8 @@ const isListener = (v: unknown): boolean => {
  * forms of text. */
 const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
+const isTime = (v: unknown): v is string => isString(v) && RFC3339.test(v) && !Number.isNaN(Date.parse(v));
+
 /** One entry of jr2's record, or undefined when it is not of the record's form. */
 export function nodeFactsOf(value: string): NodeFacts | undefined {
   let e: Record<string, unknown>;
@@ -493,14 +503,14 @@ export function nodeFactsOf(value: string): NodeFacts | undefined {
   const ok =
     (e.kvm === "yes" || e.kvm === "no") &&
     typeof e.vsockOk === "boolean" &&
-    isString(e.at) &&
-    RFC3339.test(e.at) &&
-    !Number.isNaN(Date.parse(e.at)) &&
+    isTime(e.at) &&
     optional(e.uid, isString) &&
     optional(e.kvmWhy, isString) &&
     optional(e.vsockWhy, isString) &&
     optional(e.vsockIsolated, (v) => typeof v === "boolean") &&
     optional(e.vsockIsolatedWhy, isString) &&
+    optional(e.vsockIsolatedAt, isTime) &&
+    optional(e.kernel, isString) &&
     optional(e.shmWhy, isString) &&
     optional(e.shmBytes, (v) => Number.isSafeInteger(v) && (v as number) >= 0) &&
     optional(e.vsock, (v) => Array.isArray(v) && v.every(isListener));
@@ -517,18 +527,42 @@ const factsFor = (facts: Readonly<Record<string, NodeFacts>>, node: string): Nod
   Object.hasOwn(facts, node) ? facts[node] : undefined;
 
 const uidOf = (n: NodeObject): string | undefined => (n.metadata as { uid?: string }).uid;
+const kernelOf = (n: NodeObject): string | undefined => n.status?.nodeInfo?.kernelVersion;
+
+/** Whether a record entry is of this node as it is now: its uid and its kernel version (ADR-0085). The entry of a
+ * node object that was made again, or of a node before its kernel changed, states facts that may not hold now. An
+ * entry with no uid or no kernel names no node. The boot is not part of it: a restart on the same kernel keeps the
+ * facts that the node read and the trial measure. */
+const isOwnEntry = (entry: NodeFacts, n: NodeObject): boolean =>
+  entry.uid !== undefined && entry.uid === uidOf(n) && entry.kernel !== undefined && entry.kernel === kernelOf(n);
 
 /** The facts of one node that a node read answered, for jr2's record. */
-function factsOf(node: NodeObject, read: NodeRead, at: string): NodeFacts | undefined {
+function factsOf(node: NodeObject, read: NodeRead & { vsockIsolatedAt?: string }, at: string): NodeFacts | undefined {
   if (read.kvm === "unknown") return undefined;
   const uid = uidOf(node);
-  return { ...(uid !== undefined ? { uid } : {}), ...read, kvm: read.kvm, at };
+  const kernel = kernelOf(node);
+  return {
+    ...(uid !== undefined ? { uid } : {}),
+    ...(kernel !== undefined ? { kernel } : {}),
+    ...read,
+    kvm: read.kvm,
+    at,
+  };
 }
 
 /** jr2's record as read: each entry of the record's form. An absent record has no entry. A record that jr2 cannot read
  * is a refusal that names it and the right that the cluster's admin grants: a node that jr2 cannot read the record of
  * is never taken for a node that was read. Each other failure throws. */
 async function readRecord(kube: Pick<KubeAdmin, "listJson">, ctx: Ctx): Promise<Record<string, NodeFacts>> {
+  return (await readRecordAt(kube, ctx)).record;
+}
+
+/** jr2's record as {@link readRecord} reads it, with the `resourceVersion` of the read: undefined when the record is
+ * absent. */
+async function readRecordAt(
+  kube: Pick<KubeAdmin, "listJson">,
+  ctx: Ctx,
+): Promise<{ record: Record<string, NodeFacts>; resourceVersion?: string }> {
   const got = await readConfigMap(kube, { namespace: OPERATOR_NAMESPACE, name: KATA_RECORD, ...ctx });
   if (got !== "missing" && "forbidden" in got) {
     throw new Error(
@@ -538,13 +572,14 @@ async function readRecord(kube: Pick<KubeAdmin, "listJson">, ctx: Ctx): Promise<
     );
   }
   const record = byNode();
-  if (got === "missing") return record;
+  if (got === "missing") return { record };
   for (const [node, value] of Object.entries(got.data ?? {})) {
     // An entry of another form names no node: the node is not read.
     const facts = nodeFactsOf(value);
     if (facts !== undefined) record[node] = facts;
   }
-  return record;
+  const resourceVersion = (got.metadata as { resourceVersion?: string } | undefined)?.resourceVersion;
+  return { record, ...(resourceVersion !== undefined ? { resourceVersion } : {}) };
 }
 
 /** A short, stable part of a pod name for a node: node names can be 253 characters long. */
@@ -1144,21 +1179,45 @@ export async function readNodes(
   return reads;
 }
 
-/** Write jr2's record of the nodes that a node read answered. */
-async function writeRecord(kube: Pick<KubeAdmin, "apply">, record: Record<string, NodeFacts>, ctx: Ctx): Promise<void> {
-  await kube.apply({
-    manifest: JSON.stringify({
+/** How many times a write of jr2's record reads it again after another command changed it between the read and the
+ * write. Two commands at once on one cluster change it once each; more is a loop that a refusal stops. */
+const RECORD_WRITE_ROUNDS = 5;
+
+/**
+ * Write the entries of `entries` in jr2's record, and keep each other entry as the record has it at the write (M-10).
+ * The write names the `resourceVersion` that it read (a create when the record is absent), so another command's write
+ * between the read and the write is never lost: the write reads the record again and puts its entries on that one.
+ */
+async function writeRecord(
+  kube: Pick<KubeAdmin, "listJson" | "create" | "replace">,
+  entries: Readonly<Record<string, NodeFacts>>,
+  ctx: Ctx,
+): Promise<void> {
+  for (let round = 0; round < RECORD_WRITE_ROUNDS; round++) {
+    const { record, resourceVersion } = await readRecordAt(kube, ctx);
+    for (const [node, facts] of Object.entries(entries)) record[node] = facts;
+    const manifest = JSON.stringify({
       apiVersion: "v1",
       kind: "ConfigMap",
       metadata: {
         name: KATA_RECORD,
         namespace: OPERATOR_NAMESPACE,
         labels: { "app.kubernetes.io/managed-by": "jr2" },
+        ...(resourceVersion !== undefined ? { resourceVersion } : {}),
       },
       data: Object.fromEntries(Object.entries(record).map(([k, v]) => [k, JSON.stringify(v)])),
-    }),
-    ...ctx,
-  });
+    });
+    const done =
+      resourceVersion === undefined
+        ? (await kube.create({ manifest, ...ctx })) === "created"
+        : (await kube.replace({ manifest, ...ctx })) === "replaced";
+    if (done) return;
+  }
+  throw new Error(
+    `kata: jr2's record of the nodes, the ConfigMap ${OPERATOR_NAMESPACE}/${KATA_RECORD}, changed ` +
+      `${RECORD_WRITE_ROUNDS} times between jr2's read of it and its write, so jr2 did not write it. Another command ` +
+      "writes it at the same time: run this command again when that one has ended (ADR-0085).",
+  );
 }
 
 /**
@@ -1168,7 +1227,7 @@ async function writeRecord(kube: Pick<KubeAdmin, "apply">, record: Record<string
  * (ADR-0085). The read changes no node, so `jr2 cluster init` makes it also when it has nothing to install.
  */
 export async function recordNodes(
-  kube: Pick<KubeAdmin, "apply" | "create" | "getJson" | "listJson" | "deleteObject">,
+  kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject">,
   plan: Pick<KataPlan, "record">,
   opts: { nodes: readonly NodeObject[]; image: string; context?: string; pollMs?: number; now?: () => number },
 ): Promise<Map<string, NodeRead>> {
@@ -1189,19 +1248,23 @@ export async function recordNodes(
   }
   const at = new Date((opts.now ?? Date.now)()).toISOString();
   const record = byNode();
-  for (const [node, entry] of Object.entries(plan.record)) if (!names.includes(node)) record[node] = entry;
   for (const n of opts.nodes) {
     const read = reads.get(n.metadata.name)!;
-    // Preserve any recorded vsock-isolation result for the same node uid until a fresh vsock trial overwrites it,
-    // so a converge with `sandbox.vsock: "warn"` does not erase what `jr2 cluster init` proved for `operator.manage: false`.
+    // The result of an earlier vsock-isolation trial stays until a fresh trial overwrites it, so a converge with
+    // `sandbox.vsock: "warn"` does not erase what `jr2 cluster init` proved for `operator.manage: false`. It is carried
+    // only from the node's own entry (its uid and its kernel version: an entry with neither carries nothing), and it
+    // keeps the time of its trial, never the time of this read (M-1).
     const prior = factsFor(plan.record, n.metadata.name);
-    const sameUid = prior !== undefined && (prior.uid === undefined || prior.uid === uidOf(n));
-    const merged: NodeRead =
-      read.vsockIsolated === undefined && sameUid && prior.vsockIsolated !== undefined
+    const merged: NodeRead & { vsockIsolatedAt?: string } =
+      read.vsockIsolated === undefined &&
+      prior !== undefined &&
+      isOwnEntry(prior, n) &&
+      prior.vsockIsolated !== undefined
         ? {
             ...read,
             vsockIsolated: prior.vsockIsolated,
             ...(prior.vsockIsolatedWhy !== undefined ? { vsockIsolatedWhy: prior.vsockIsolatedWhy } : {}),
+            vsockIsolatedAt: prior.vsockIsolatedAt ?? prior.at,
           }
         : read;
     reads.set(n.metadata.name, merged);
@@ -1370,7 +1433,7 @@ export async function trialVsockIsolation(
 
 /** Merge vsock-isolation trial results into `reads` and persist them in `jr2-system/jr2-kata-nodes`. */
 export async function recordVsockIsolation(
-  kube: Pick<KubeAdmin, "apply">,
+  kube: Pick<KubeAdmin, "listJson" | "create" | "replace">,
   plan: Pick<KataPlan, "record">,
   reads: Map<string, NodeRead & { at?: string }>,
   nodes: readonly NodeObject[],
@@ -1380,20 +1443,23 @@ export async function recordVsockIsolation(
   const ctx = ctxOf(opts.context);
   const at = new Date((opts.now ?? Date.now)()).toISOString();
   const record = byNode();
-  for (const [node, entry] of Object.entries(plan.record)) record[node] = entry;
   for (const n of nodes) {
     const name = n.metadata.name;
     const read = reads.get(name);
     const res = results.get(name);
     if (!read) continue;
-    const updated: NodeRead & { at?: string } = res
+    // A trial's result has the time of the trial; no result removes the earlier one and its time.
+    const updated: NodeRead & { at?: string; vsockIsolatedAt?: string } = res
       ? {
           ...read,
-          ...(res.isolated !== undefined ? { vsockIsolated: res.isolated } : {}),
+          ...(res.isolated !== undefined ? { vsockIsolated: res.isolated, vsockIsolatedAt: at } : {}),
           vsockIsolatedWhy: res.why,
         }
       : read;
-    if (res && res.isolated === undefined) delete updated.vsockIsolated;
+    if (res && res.isolated === undefined) {
+      delete updated.vsockIsolated;
+      delete updated.vsockIsolatedAt;
+    }
     reads.set(name, updated);
     const facts = factsOf(n, updated, at);
     if (facts !== undefined) record[name] = facts;
@@ -2037,6 +2103,13 @@ export function vsockLines(
   return out;
 }
 
+/** The setting of Linux 7.0 that isolates vsock for each network namespace, as a refusal names it. jr2 writes no kernel
+ * setting on a node. The value can be written once for each boot, so a value set by hand goes at the next restart, and
+ * jr2's record keeps the proof of the trial until the node's uid or kernel changes (ADR-0085). */
+const CHILD_NS_MODE_PERSISTENT =
+  "net.vsock.child_ns_mode = local, set at each boot: a file in /etc/sysctl.d, or a systemd that ships it; " +
+  "a value set by hand goes at the next restart";
+
 /** Whether a node already satisfies `sandbox.vsock: "no-listeners"` from its root-netns scan alone (non-kind,
  * read succeeded, zero listeners), without needing the vsock-isolation trial. */
 const passesNoListenersScan = (n: NodeObject, r: NodeRead | undefined): boolean =>
@@ -2099,7 +2172,7 @@ export function vsockRefusal(
     policy === "isolated"
       ? [
           'To satisfy "isolated", run kata-jr2 on a runtime whose guest cannot reach host AF_VSOCK listeners ' +
-            "(Cloud Hypervisor, Firecracker, or Linux 7.0+ with net.vsock.child_ns_mode = local)" +
+            `(Cloud Hypervisor, Firecracker, or Linux 7.0+ with ${CHILD_NS_MODE_PERSISTENT})` +
             (opts.fromRecord ? " and run `jr2 cluster init` to record it." : "."),
           'Or set `sandbox: { vsock: "no-listeners" }` in jr2.config.ts on a dedicated Linux cluster with no host ' +
             'vsock listeners, or `sandbox: { vsock: "warn" }` on kind or WSL2 (without Docker access, guest seccomp ' +
@@ -2108,7 +2181,7 @@ export function vsockRefusal(
         ]
       : [
           "Stop the host vsock listeners on those nodes, or use a vsock-isolated runtime (Cloud Hypervisor, " +
-            'Firecracker, or Linux 7.0+ with net.vsock.child_ns_mode = local), or set `sandbox: { vsock: "warn" }` ' +
+            `Firecracker, or Linux 7.0+ with ${CHILD_NS_MODE_PERSISTENT}), or set \`sandbox: { vsock: "warn" }\` ` +
             "in jr2.config.ts (required on kind and WSL2).",
         ];
   return new Error([head, ...failed, ...fix].join("\n"));
@@ -2155,7 +2228,7 @@ export function notReadLine(nodes: readonly string[]): string {
 
 /**
  * The refusal of `jr2 up` with `operator.manage: false` when jr2's record has no entry of any Sandbox node: no `jr2
- * cluster init` read them, the record is absent, or each node has another uid now. jr2 never falls to the node's-kernel
+ * cluster init` read them, the record is absent, or each node has another uid or kernel version now. jr2 never falls to the node's-kernel
  * case because it read nothing (ADR-0085). Undefined when at least one Sandbox node is read.
  */
 export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly string[]): Error | undefined {
@@ -2164,7 +2237,7 @@ export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly str
     [
       `kata: jr2 has read no Sandbox node: its record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of ` +
         `${nodes.join(", ")} (no \`jr2 cluster init\` read ${nodes.length === 1 ? "it" : "them"}, or a node has ` +
-        "another uid now). With operator.manage: false, jr2 up reads the facts of each Sandbox node from the record " +
+        "another uid or another kernel version now). With operator.manage: false, jr2 up reads the facts of each Sandbox node from the record " +
         "alone, and makes no pod in jr2-system. jr2 never takes a node that it did not read for a node with no KVM, so " +
         "it does not find the Isolation case (ADR-0085).",
       "The cluster's admin runs `jr2 cluster init`, which reads each node and records it. Then run `jr2 up` again. " +

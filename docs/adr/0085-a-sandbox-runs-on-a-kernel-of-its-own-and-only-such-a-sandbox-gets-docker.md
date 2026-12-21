@@ -126,13 +126,19 @@ cluster that cannot give that boundary.
   the read, and jr2 deletes it. A read that cannot tell whether a node has KVM is a refusal, and jr2 records nothing:
   jr2 never takes a node that it cannot read for a node with no KVM.
   - **The record.** jr2 writes the facts of each node that a read answered into the ConfigMap `jr2-kata-nodes` of
-    `jr2-system`, one entry for each node, by its name: the node's uid, its KVM (`yes`, or `no` with the reason), its
-    vsock facts (whether the read of the listeners succeeded, the listeners, the reason when it did not, and whether the
-    vsock-isolation trial proved that a guest on jr2's RuntimeClass cannot reach a host vsock listener, with the
-    reason), the size of its `/dev/shm` or the reason that it is not known, and the time of the read (RFC 3339). A write
-    keeps the entries of the other nodes. An entry of another form names no node, and an entry whose uid is not the
-    node's uid is of another node: in both cases the node is not read. jr2 finds the entry of a node only under a key of
-    the record that is the node's name. The install does not ask again for a node that the record names with no KVM.
+    `jr2-system`, one entry for each node, by its name: the node's uid and kernel version, its KVM (`yes`, or `no` with
+    the reason), its vsock facts (whether the read of the listeners succeeded, the listeners, the reason when it did
+    not, and whether the vsock-isolation trial proved that a guest on jr2's RuntimeClass cannot reach a host vsock
+    listener, with the reason and the time of that trial), the size of its `/dev/shm` or the reason that it is not
+    known, and the time of the read (RFC 3339). A write keeps the entries of the other nodes: it names the
+    `resourceVersion` of its read, and when another command wrote the record between the read and the write, it reads
+    the record again and puts its entries on that one (five times at most, then a refusal that names the record). An
+    entry of another form names no node, and an entry with no uid or no kernel version, or whose uid or kernel version
+    is not the node's, is of another node or of the node before a change of its kernel: in each case the node is not
+    read. The entry is not bound to the node's boot: a restart on the same kernel keeps it. A node read of `jr2 up`
+    keeps the result of an earlier trial, with the time of that trial, only from the node's own entry (its uid and its
+    kernel version), until a new trial replaces it. jr2 finds the entry of a node only under a key of the record that is
+    the node's name. The install does not ask again for a node that the record names with no KVM.
   - **`jr2 cluster init` reads each node of its list at each run that does not refuse or abort**, also when it has
     nothing to install. It asks nothing for the read: before a read that no question comes before, it prints one line
     that says what the read does on a node, the load of `vsock_diag` included. When its record names a node with no KVM,
@@ -145,10 +151,10 @@ cluster that cannot give that boundary.
     runs `jr2 cluster init`, which reads it. jr2 never takes such a node for a node with no KVM: with Kata, it gets the
     trial pod, which is its proof, and its `/dev/shm` is not judged; with no Kata, it is left out of the case, and the
     line that leaves it out says that it is not read. When no Sandbox node is read (no `jr2 cluster init` read them, the
-    record is absent, or each node has another uid), `jr2 up` refuses before it applies anything of the Instance, names
-    the nodes and `jr2 cluster init`, and never falls to the node's-kernel case. A read of the record that the cluster
-    refuses (Forbidden) is a refusal that names the ConfigMap and the right that the admin grants (`list` on ConfigMaps
-    in `jr2-system`).
+    record is absent, or each node has another uid or kernel version), `jr2 up` refuses before it applies anything of
+    the Instance, names the nodes and `jr2 cluster init`, and never falls to the node's-kernel case. A read of the
+    record that the cluster refuses (Forbidden) is a refusal that names the ConfigMap and the right that the admin
+    grants (`list` on ConfigMaps in `jr2-system`).
 - **A Kata of another owner is used as it is and never changed.** `jr2 up` takes a RuntimeClass `kata-jr2` as it finds
   it, whoever installed it, and judges it by what the trial pod sees. When a cluster has a Kata with no such
   RuntimeClass, the Instance is not in the VM case, and the warning prints the kata-deploy `customRuntimes` values that
@@ -198,7 +204,10 @@ cluster that cannot give that boundary.
     backed by a per-VM Unix-socket vsock VMM (Cloud Hypervisor or Firecracker), or QEMU on Linux 7.0+ with
     `net.vsock.child_ns_mode = local` (where Kata keeps `/dev/vhost-vsock` in the pod's isolated network namespace), or
     a node whose kernel has no `AF_VSOCK`, passes this trial. Stock QEMU on Linux 6.x fails it, so `jr2 up` refuses
-    before applying the Instance, naming each node and how to fix it or lower `sandbox.vsock`.
+    before applying the Instance, naming each node and how to fix it or lower `sandbox.vsock`. `net.vsock.child_ns_mode`
+    can be written once for each boot, and it acts only on the network namespaces made after the write, so it must be
+    set at each boot (a file in `/etc/sysctl.d`, or a systemd that ships it); the refusal and the docs say so. jr2
+    writes no kernel setting on a node.
   - **`"no-listeners"`:** admits a Sandbox node if it passed the vsock-isolation trial **or** if it is not a kind node
     and the node read's root-network-namespace scan succeeded with no vsock listener. Refuses a kind node (whose host
     listeners are unknown), a failed or missing read, or any node with a root-network-namespace listener.
@@ -453,6 +462,11 @@ cluster that cannot give that boundary.
   root-netns listeners; still blind to other pods' netnses and listeners started after converge) or `"warn"` (kind or
   WSL2), or until the cluster runs a runtime that passes the vsock-isolation trial (Cloud Hypervisor, Firecracker, or
   Linux 7.0+ with `net.vsock.child_ns_mode = local`).
+- **With `operator.manage: false`, a hand-set `net.vsock.child_ns_mode` that a restart drops is not seen.** The record
+  binds the trial's proof to the node's uid and kernel version, not to its boot, so that a restart does not ask for a
+  new `jr2 cluster init`. When the admin set the value by hand and not at each boot, the node is not isolated after a
+  restart, and the record still says that it is, until the next `jr2 cluster init`. With `operator.manage: true`, each
+  converge runs the trial again and sees it.
 - **Docker access gives Workspace code the whole guest kernel.** The node stays held by the guest's kernel boundary, and
   the Fence holds the network only as far as the CNI drops a forged source address (ADR-0084).
 - **A Workspace with Docker access costs one more block device and one more container.** Docker's data is one more

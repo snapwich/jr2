@@ -189,10 +189,15 @@ listener on the network of the node waits for the guest's dial. After the dial, 
 makes sure that the listener was still there and that it accepted nothing. A refusal with no such control is no result,
 because a port with no listener also refuses the guest. A node whose pods do not start in 3 minutes gets no result, and
 `jr2 up` refuses it with the reason. A Kata of another owner on Cloud Hypervisor or Firecracker, or Linux 7.0+ with
-`net.vsock.child_ns_mode = local`, passes this trial. Stock QEMU on Linux 6.x does not. On such a cluster, set
-`sandbox.vsock` in `jr2.config.ts` to `"no-listeners"` (dedicated Linux nodes with no root-network-namespace listeners)
-or `"warn"` (kind or WSL2). Without Docker access, guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit
-`socketcall` bypasses it); with Docker access, a privileged or unconfined container bypasses guest seccomp completely.
+`net.vsock.child_ns_mode = local`, passes this trial. Stock QEMU on Linux 6.x does not. Set
+`net.vsock.child_ns_mode = local` at each boot, with a file in `/etc/sysctl.d` or with a systemd that ships it: the
+kernel takes one write of it for each boot, and a value that you set by hand goes when the node restarts. jr2 writes no
+kernel setting on a node. With `operator.manage: false`, the record of `jr2 cluster init` keeps the result of the trial
+until the uid or the kernel version of the node changes. After a restart that dropped the value, run `jr2 cluster init`
+again. On a cluster where no node passes, set `sandbox.vsock` in `jr2.config.ts` to `"no-listeners"` (dedicated Linux
+nodes with no root-network-namespace listeners) or `"warn"` (kind or WSL2). Without Docker access, guest seccomp blocks
+`socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with Docker access, a privileged or unconfined
+container bypasses guest seccomp completely.
 
 For a node that is not proven isolated, `jr2 up` prints the vsock listeners that it finds on the network of the node,
 with the node and the port. A listener of a pod or a container with a network of its own is not in the list. Thus the

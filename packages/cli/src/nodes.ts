@@ -19,7 +19,7 @@ import {
 export type NodeObject = {
   metadata: { name: string; labels?: Record<string, string> };
   spec?: { unschedulable?: boolean; taints?: readonly Taint[] };
-  status?: { nodeInfo?: { architecture?: string }; allocatable?: Record<string, string> };
+  status?: { nodeInfo?: { architecture?: string; kernelVersion?: string }; allocatable?: Record<string, string> };
 };
 
 export type Taint = { key: string; value?: string; effect: string };
