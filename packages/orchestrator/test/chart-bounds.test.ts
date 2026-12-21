@@ -8,7 +8,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { UnknownActorLogic } from "xstate";
-import { admitChart, ChartRefusal, MAX_REPORT_LINE, MAX_REPORT_LINES } from "../src/chart.ts";
+import {
+  admitChart,
+  ChartRefusal,
+  ChartSizeFault,
+  jsonOver,
+  MAX_CONTEXT_SIZE,
+  MAX_PATH_INDEX,
+  MAX_REPORT_LINE,
+  MAX_REPORT_LINES,
+  resolveReferences,
+} from "../src/chart.ts";
 import { agent } from "../src/harness-client.ts";
 import type { LentParts, OpenBodyDeclaration } from "../src/open-body.ts";
 
@@ -113,6 +123,25 @@ test("rule 6: a dense graph of always edges over the most states is checked in a
   assert.ok(ms < 3000, `${Math.round(ms)} ms`);
 });
 
+// --- A path that writes at an index ----------------------------------------------------------------
+
+test("the door refuses a generic action's path with an index above the bound, and admits one at it", () => {
+  const chart = (index: number) =>
+    `initial = "a"\n[states.a]\ntype = "final"\n[[states.a.entry]]\ntype = "set"\npath = "a.${index}"\nfrom = 1\n`;
+  assert.deepEqual(door(chart(MAX_PATH_INDEX)).report, []);
+  assert.deepEqual(door(chart(100_000_000)).report, [
+    `states.a.entry.0.path: "a.100000000" writes at index 100000000; a path that a generic action writes indexes a list at most at ${MAX_PATH_INDEX}`,
+  ]);
+});
+
+test("jsonOver counts a list with holes by its length, and never visits the holes", () => {
+  const holes: unknown[] = [];
+  holes.length = 100_000_000;
+  const t0 = performance.now();
+  assert.equal(jsonOver({ a: holes }, MAX_CONTEXT_SIZE), true);
+  assert.ok(performance.now() - t0 < 50, `${Math.round(performance.now() - t0)} ms`);
+});
+
 // --- The refusal report ---------------------------------------------------------------------------
 
 test("the refusal report holds at most its lines, each cut, and counts the lines left out", () => {
@@ -143,4 +172,16 @@ test("a report line longer than the bound is cut, and says so", () => {
   // A cut never splits a surrogate pair.
   const [emoji] = new ChartRefusal(["\u{1F600}".repeat(MAX_REPORT_LINE)]).report;
   assert.ok(emoji!.startsWith("\u{1F600}".repeat(MAX_REPORT_LINE)));
+});
+
+// --- What one interpolation makes -----------------------------------------------------------------
+
+test("an interpolation that would make more than the context bound throws the size fault before it makes it", () => {
+  const scope = { context: { a: "x".repeat(3 * 1024 * 1024) }, event: undefined, input: undefined };
+  assert.throws(() => resolveReferences("{{context.a}}{{context.a}}", scope), ChartSizeFault);
+  assert.equal((resolveReferences("{{context.a}}!", scope) as string).length, 3 * 1024 * 1024 + 1);
+  // An object is measured before its JSON is made: shared references make 2^60 copies.
+  let shared: unknown = ["x"];
+  for (let i = 0; i < 60; i++) shared = [shared, shared];
+  assert.throws(() => resolveReferences("v: {{context.s}}", { ...scope, context: { s: shared } }), ChartSizeFault);
 });

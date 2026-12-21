@@ -71,7 +71,9 @@ limits:
 A Chart moves data with a [Reference](../reference/glossary.md#reference): a path that jr2 reads when the state starts.
 `{{input.topic}}` reads the input of the Chart, `{{context.notes}}` reads its context, and `{{event.summary}}` reads the
 pick that a transition handles. `{ "$ref" = "event.summary" }` is the same. A Reference is a path, not an expression:
-`{{context.round + 1}}` is refused. Four actions write the context: `set`, `append`, `increment` and `clear`.
+`{{context.round + 1}}` is refused. Four actions write the context: `set`, `append`, `increment` and `clear`. A list has
+no holes: a `set` at index 3 of a list of 3 items appends, and a `set` at index 4 stops the Chart, `refused`. A `path`
+has no index above 10 000.
 
 A placeholder in data stays text. When a ticket holds `{{context.notes}}`, the prompt gets those characters, not the
 notes.

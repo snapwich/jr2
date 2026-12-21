@@ -240,6 +240,12 @@ const THINKING: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "
 const NAME = /^[A-Za-z0-9_-]+$/;
 /** One segment of a path: an identifier, or an integer that indexes an array. */
 const SEGMENT = /^(?:[A-Za-z_][A-Za-z0-9_-]*|0|[1-9][0-9]*)$/;
+/**
+ * The largest index that a generic action's `path` may name. At run time a write at an index above
+ * the list's length is refused (a list has no holes); this bound refuses at the door a path
+ * that no list of a run's data can reach in practice.
+ */
+export const MAX_PATH_INDEX = 10_000;
 /** Segments a path may never walk: they reach the prototype, never the data. */
 const FORBIDDEN_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
 const ROOTS = ["context", "event", "input"] as const;
@@ -256,6 +262,14 @@ function pathFault(path: string): string | undefined {
     if (FORBIDDEN_SEGMENTS.has(s)) return `"${path}" walks "${s}", which no path may name`;
   }
   return undefined;
+}
+
+/** The fault of a context path that a generic action writes: an index above {@link MAX_PATH_INDEX}. */
+function indexFault(path: string): string | undefined {
+  const index = path.split(".").find((s) => /^[0-9]+$/.test(s) && Number(s) > MAX_PATH_INDEX);
+  return index === undefined
+    ? undefined
+    : `"${path}" writes at index ${index}; a path that a generic action writes indexes a list at most at ${MAX_PATH_INDEX}`;
 }
 
 /** The faults of a reference (`context.round`), or undefined when it is one. */
@@ -472,7 +486,7 @@ function grammar(narrow?: Narrow): z.ZodType<ParsedChart> {
   const contextPath = z
     .string()
     .superRefine((p, ctx) => {
-      const fault = pathFault(p);
+      const fault = pathFault(p) ?? indexFault(p);
       if (fault) ctx.addIssue({ code: "custom", message: fault });
     })
     .describe('A context path without the "context." root, like "round" or "ticket.notes".');
@@ -946,6 +960,69 @@ function lookup(ref: string, scope: { context: unknown; event: unknown; input: u
 }
 
 /**
+ * The most JSON a Chart's run data may hold, in bytes: its context (its `input` included) and its
+ * output. Reaching it settles the body with the `size` ceiling. A kit bound, not a declaration's:
+ * the run host saves, serves and feeds this JSON, so it is the host's limit. One interpolation makes
+ * at most this many characters too.
+ */
+export const MAX_CONTEXT_SIZE = 4 * 1024 * 1024;
+
+/**
+ * The size of the JSON of `value`, in bytes, or a number above `cap` once the count passes it. A
+ * walk with an explicit stack that stops at the cap, and counts a shared reference each time it
+ * occurs, as `JSON.stringify` writes it. A list is counted by its length before its items are
+ * visited, so a list with holes (a length of millions and no items) costs nothing to measure.
+ * `known` holds the sizes of objects that are measured whole: a run's data is never changed in
+ * place (the generic actions copy), so a part that a write did not touch is not measured again.
+ */
+export function jsonSize(value: unknown, cap: number, known?: WeakMap<object, number>): number {
+  let total = 0;
+  // An object's entry marks where its count starts; its exit records the count in `known`.
+  const stack: Array<{ v: unknown } | { done: object; from: number }> = [{ v: value }];
+  while (stack.length) {
+    const top = stack.pop()!;
+    if ("done" in top) {
+      known?.set(top.done, total - top.from);
+      continue;
+    }
+    const v = top.v;
+    if (typeof v === "string") total += v.length > cap ? v.length : Buffer.byteLength(JSON.stringify(v));
+    else if (typeof v === "object" && v !== null) {
+      const size = known?.get(v);
+      if (size !== undefined) total += size;
+      else if (Array.isArray(v)) {
+        const from = total;
+        total += 2 + v.length;
+        if (total > cap) return total;
+        if (known) stack.push({ done: v, from });
+        for (let i = v.length - 1; i >= 0; i--) stack.push({ v: v[i] });
+      } else {
+        const from = total;
+        const entries = Object.entries(v);
+        total += 2 + entries.length;
+        if (total > cap) return total;
+        if (known) stack.push({ done: v, from });
+        for (const [k, x] of entries) {
+          if (x === undefined || typeof x === "function") continue;
+          total += Buffer.byteLength(k) + 3;
+          stack.push({ v: x });
+        }
+      }
+    } else total += v === undefined ? 0 : String(v).length;
+    if (total > cap) return total;
+  }
+  return total;
+}
+
+/** Is the JSON of `value` more than `cap` bytes? {@link jsonSize}, which stops at the cap. */
+export function jsonOver(value: unknown, cap: number): boolean {
+  return jsonSize(value, cap) > cap;
+}
+
+/** Run data past {@link MAX_CONTEXT_SIZE}: the body settles with the `size` ceiling. */
+export class ChartSizeFault extends Error {}
+
+/**
  * Resolve a value's references against the run's `{ context, event, input }` (ADR-0070). A path walk and
  * string interpolation only: a string that is exactly one placeholder yields the value itself (so
  * an object can be passed); any other string interpolates each value (a string as itself, an
@@ -960,9 +1037,20 @@ export function resolveReferences(
   if (typeof value === "string") {
     const whole = WHOLE_PLACEHOLDER.exec(value);
     if (whole) return lookup(whole[1]!.trim(), scope);
+    // Each piece is counted before it is made: two placeholders of one value double it, and an
+    // `entry` of such `set`s doubled a string past the heap inside one transition.
+    let made = value.length;
+    const tooLarge = () =>
+      new ChartSizeFault(
+        `an interpolation makes more than ${MAX_CONTEXT_SIZE} characters; an Open body holds at most that`,
+      );
     return value.replace(PLACEHOLDER, (_m, ref: string) => {
       const v = lookup(ref.trim(), scope);
-      return typeof v === "string" ? v : typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
+      if (typeof v === "object" && v !== null && jsonOver(v, MAX_CONTEXT_SIZE - made)) throw tooLarge();
+      const piece = typeof v === "string" ? v : typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
+      made += piece.length;
+      if (made > MAX_CONTEXT_SIZE) throw tooLarge();
+      return piece;
     });
   }
   if (Array.isArray(value)) return value.map((v) => resolveReferences(v, scope));

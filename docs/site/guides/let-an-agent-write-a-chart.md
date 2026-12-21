@@ -141,6 +141,7 @@ it. Then the Chart ends, and the run ends with the status `done`.
   - ``<path>: <agent> works under a Workspace with Repo Slots, and a Turn there says where: `cwd` is a Worktree, or "/work"``
   - `agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: <names>`
   - `states: the Chart has <n> transitions; at most 2000`, and the same for `actions` and `invokes`
+  - `<path>.path: "<path>" writes at index <index>; a path that a generic action writes indexes a list at most at 10000`
 - A report has at most 50 lines. When the door finds more problems, the last line is
   `(chart): <n> more lines are not shown; a report shows at most 50: correct these faults, then send the Chart again`. A
   line longer than 1000 characters ends with `(the line is cut at 1000 characters)`, and a list of names that is too
@@ -154,6 +155,9 @@ it. Then the Chart ends, and the run ends with the status `done`.
   [`agent.fault`](../reference/mechanism-events.md#agent-fault), the Open body sends the event, unchanged, to this
   wrapper. The wrapper's root route takes it, as it takes the fault of `planner`, so the run ends `failed`.
 - A Chart that gets to a ceiling stops, and the Open body ends with `{ outcome: "ceiling", ceiling, detail }`.
+- A `set`, `append` or `increment` at an index above the length of a list stops the Chart. The Open body ends with
+  `{ outcome: "refused", report }`, and the line is
+  ``(run time): a `set` at context.<path> writes at index <index> of context.<list>, a list of <n> items; a write is at an index at most the list's length (the length appends), so a list has no holes``.
 
 ## Read next
 

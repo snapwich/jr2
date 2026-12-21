@@ -97,11 +97,13 @@ against by their own maintainers, and the escapes shipped in systems that used t
   from the Chart's own strings and never from data: a ticket body that contains `{{context.notes}}` lands in a prompt as
   those characters; a lone placeholder yields the value itself, and one inside a string writes an object as JSON. Four
   generic actions exist, `set { path, from }`, `append`, `increment` and `clear`, with `path` relative to the context;
-  everything else a Chart does is states, named guards and lent actions. The kit's own `task` builds its coder prompt
-  with a conditional on the round; in a Chart that is two states and a guard. A reference the door admitted but the
-  run's data lacks (a read before the state that writes it) settles the body `refused` with the reference named, never
-  as an error. A terminating, side-effect-free expression (CEL-class) is the named later addition, as a new reference
-  kind: adding one breaks no Chart, removing one would.
+  everything else a Chart does is states, named guards and lent actions. A list has no holes: a write at an index equal
+  to a list's length appends, a write above it settles the body `refused` with the path, and the door refuses a `path`
+  with an index above 10 000. A write at index 100 000 000 made a list of that length and ended the process. The kit's
+  own `task` builds its coder prompt with a conditional on the round; in a Chart that is two states and a guard. A
+  reference the door admitted but the run's data lacks (a read before the state that writes it) settles the body
+  `refused` with the reference named, never as an error. A terminating, side-effect-free expression (CEL-class) is the
+  named later addition, as a new reference kind: adding one breaks no Chart, removing one would.
 - **A Chart always runs under a Chart wrapper, and the Chart is the body actor's input.** Four doors, nothing else:
 
   | Who                            | One-shot                                                               | Named                                                                                                              |
@@ -279,9 +281,11 @@ against by their own maintainers, and the escapes shipped in systems that used t
   a lent Machine's included; wall clock, at most xstate's timer bound of 2^31-1 ms; transitions, one microstep budget
   for the whole run, since xstate has no loop guard; fan-out width, the children live at once; and the size of the
   Chart's text in bytes, at most 1 MiB. One bound is the kit's and not the declaration's: a context or an output above 4
-  MiB. A ceiling met settles the body `{ outcome: "ceiling", ceiling }`, its children stopped, and a Turn one past the
-  Turns ceiling never starts. A spend ceiling checked before each model call is the right next one; jr2 meters no spend
-  today, so it is named and deferred.
+  MiB. It is checked after each `set` and `append`, and one interpolation makes at most 4 MiB, because a check after the
+  whole transition comes too late: an `entry` of `set`s that each double a string filled the heap inside one transition.
+  A ceiling met settles the body `{ outcome: "ceiling", ceiling }`, its children stopped, and a Turn one past the Turns
+  ceiling never starts. A spend ceiling checked before each model call is the right next one; jr2 meters no spend today,
+  so it is named and deferred.
 - **The Console renders the run's Machine.** Every machine doc came from the definition, so a Chart's states would not
   render. A per-run doc route exists, `GET /workflows/<name>/runs/<id>/machine`, and the run view draws the bound
   Machine, keyed by the Charts the run binds now, so a planner's second Chart draws a second doc; a Chart the run cannot

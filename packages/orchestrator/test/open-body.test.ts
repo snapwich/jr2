@@ -926,6 +926,58 @@ test("ceiling: size — a context that doubles its JSON on each transition is se
   assert.equal(result2.outcome, "ceiling");
 });
 
+test("ceiling: size — strings that double inside one transition are settled at the first write past the bound", async () => {
+  // Each `set` doubles a real string; an `entry` of 24 of them made 1.46 GiB in one transition,
+  // before the check after the transition, and the restore of the run did it again at each boot.
+  const double = { type: "set", path: "a", from: "{{context.a}}{{context.a}}" };
+  const copies = Array.from({ length: 400 }, (_v, i) => ({ type: "set", path: `c${i}`, from: "{{context.a}} " }));
+  for (const entry of [Array(24).fill(double), [...Array(17).fill(double), ...copies]]) {
+    const { def } = rig();
+    const host = newHost({ store: await mkStore() });
+    host.register(def());
+    const before = process.memoryUsage().rss;
+    const chart: ParsedChart = {
+      context: { a: "0123456789abcdef" },
+      initial: "a",
+      states: { a: { entry, always: "b" }, b: { type: "final" } },
+    };
+    const runId = await started(host, chart);
+    const result = await ceilingOf(host, runId);
+    assert.equal(result.outcome, "ceiling");
+    assert.equal(result.ceiling, "size");
+    assert.match(String(result.detail), /more than \d+ (characters|bytes of JSON); an Open body holds at most that/);
+    assert.ok(process.memoryUsage().rss - before < 300 * 1024 * 1024, "no transition held more than a few bounds");
+  }
+});
+
+test("a `set` at an index above a list's length settles the body `refused` with the path; at the length it appends", async () => {
+  // A write at index 100 000 000 made a list of that length: the process ended at the write, and
+  // again at each restore of the run.
+  const chart = (path: string): ParsedChart => ({
+    context: { a: ["x"] },
+    initial: "a",
+    states: { a: { entry: [{ type: "set", path, from: "y" }], always: "b" }, b: { type: "final" } },
+    output: { a: "{{context.a}}" },
+  });
+  const { def } = rig();
+  const host = newHost({ store: await mkStore() });
+  host.register(def());
+  const refused = (await ceilingOf(host, await started(host, chart("a.5000")))) as unknown as {
+    outcome: string;
+    report: string[];
+  };
+  assert.equal(refused.outcome, "refused");
+  assert.deepEqual(refused.report, [
+    "(run time): a `set` at context.a.5000 writes at index 5000 of context.a, a list of 1 items; a write is at an index at most the list's length (the length appends), so a list has no holes",
+  ]);
+  const appended = (await ceilingOf(host, await started(host, chart("a.1")))) as unknown as {
+    outcome: string;
+    output: { a: string[] };
+  };
+  assert.equal(appended.outcome, "done");
+  assert.deepEqual(appended.output.a, ["x", "y"]);
+});
+
 test("jsonOver counts a shared reference each time, and stops at the cap", () => {
   let v: unknown = ["x"];
   for (let i = 0; i < 200; i++) v = [v, v];
