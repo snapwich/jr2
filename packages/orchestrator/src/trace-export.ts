@@ -4,6 +4,7 @@
 // for it: `add` never awaits and never throws. A span that cannot be sent is counted
 // (`jr2_dropped_spans`), and the first loss of a streak prints one line.
 
+import { boundedText } from "./bounded-read.ts";
 import { errorOf, orchestratorLine } from "./log.ts";
 import { isErrorSpan, OTLP_SPAN_KIND_INTERNAL, OTLP_STATUS_ERROR, type Span, type SpanAttributes } from "./trace.ts";
 
@@ -24,6 +25,11 @@ export const TRACE_CLOSE_TIMEOUT_MS = 2_000;
 /** The HTTP statuses after which a batch is sent again (OTLP/HTTP). Every other status that is not
  * 2xx drops the batch. */
 export const TRACE_RETRY_STATUSES: readonly number[] = [429, 502, 503, 504];
+/** The most bytes of a 2xx answer that the exporter reads. An OTLP answer is a short
+ * `partialSuccess` object; the collector, or a party on the path to it, chooses the length, and
+ * the Orchestrator is one process for the Instance, so the read has a bound. Beyond it the body is
+ * cancelled, and the batch counts as sent with no span rejected. */
+export const TRACE_ANSWER_MAX_BYTES = 64 * 1024;
 
 /**
  * The URL to which the spans are posted: `endpoint` as it is when its path ends in `/v1/traces`,
@@ -272,14 +278,18 @@ export function createTraceExporter(opts: TraceExporterOptions): TraceExporter {
   /** One POST. It never throws; it reads or cancels each answer's body. */
   const post = async (to: string, body: unknown, signal: AbortSignal): Promise<PostResult> => {
     try {
+      // A redirect is not followed: the spans go to the URL that the config names and to no other.
+      // A 3xx is refused, so the batch is dropped and the line names the status, which tells the
+      // operator to write the final URL.
       const res = await doFetch(to, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
         signal,
+        redirect: "manual",
       });
       if (res.ok) {
-        const text = await res.text().catch(() => "");
+        const text = (await boundedText(res, TRACE_ANSWER_MAX_BYTES).catch(() => undefined)) ?? "";
         return { kind: "ok", rejected: rejectedOf(text) };
       }
       await res.body?.cancel().catch(() => {});

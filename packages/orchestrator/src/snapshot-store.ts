@@ -146,6 +146,27 @@ export interface SnapshotStore {
   sandboxDeletes(): SandboxDelete[];
   /** Remove a Sandbox delete that is done, or that a live Workspace of the run took over. */
   dropSandboxDelete(runId: string, name: string): void;
+  /**
+   * Mark the run as busy in the process of `boot` (ADR-0007, the busy mark): the process is about to
+   * take the run through a transition. Synchronous, so the mark is on disk before the transition
+   * starts. A row that is not there is not marked: a run before its first save has nothing that a
+   * restore could read. The count of boots does not change.
+   */
+  markBusy(runId: string, boot: string): void;
+  /** Clear the busy mark that `boot` set on the run: the transition is over. The count of boots does
+   * not change: only {@link takeBusy} resets it. */
+  clearBusy(runId: string, boot: string): void;
+  /** Clear each busy mark that `boot` set: the process stops on purpose, so its end is no boot that
+   * ended in a run. */
+  clearBusyOf(boot: string): void;
+  /**
+   * At the restore of a run by the process of `boot`: count the boots in a row that ended while
+   * the run held the busy mark, the last boot included, and hold the mark for `boot` while the
+   * restore runs. A mark of another boot is one more such boot; no mark resets the count to 0; a
+   * mark of `boot` itself (a restore that a publish runs again) changes nothing. One synchronous
+   * step. Answers the count.
+   */
+  takeBusy(runId: string, boot: string): number;
   close(): Promise<void>;
 }
 
@@ -434,6 +455,44 @@ export class SqliteSnapshotStore implements SnapshotStore {
     if (!now.some((c) => c.name === "machine_key")) {
       this.db.exec(`ALTER TABLE machine_snapshots ADD COLUMN machine_key TEXT`);
     }
+    // The busy mark (ADR-0007): the boot that is taking the run through a transition or a restore
+    // now, and how many boots in a row ended while the run held the mark. Columns of their own, not
+    // fields of the blob: the mark is written before each transition, so it must cost one small
+    // write and never a copy of the snapshot.
+    if (!now.some((c) => c.name === "busy_boot")) {
+      this.db.exec(`ALTER TABLE machine_snapshots ADD COLUMN busy_boot TEXT`);
+    }
+    if (!now.some((c) => c.name === "busy_boots")) {
+      this.db.exec(`ALTER TABLE machine_snapshots ADD COLUMN busy_boots INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
+
+  markBusy(runId: string, boot: string): void {
+    this.db
+      .prepare(`UPDATE machine_snapshots SET busy_boot = ? WHERE run_id = ? AND busy_boot IS NOT ?`)
+      .run(boot, runId, boot);
+  }
+
+  clearBusy(runId: string, boot: string): void {
+    this.db
+      .prepare(`UPDATE machine_snapshots SET busy_boot = NULL WHERE run_id = ? AND busy_boot = ?`)
+      .run(runId, boot);
+  }
+
+  clearBusyOf(boot: string): void {
+    this.db.prepare(`UPDATE machine_snapshots SET busy_boot = NULL WHERE busy_boot = ?`).run(boot);
+  }
+
+  takeBusy(runId: string, boot: string): number {
+    const row = this.db
+      .prepare(
+        `UPDATE machine_snapshots SET
+           busy_boots = CASE WHEN busy_boot IS NULL THEN 0 WHEN busy_boot = ?1 THEN busy_boots ELSE busy_boots + 1 END,
+           busy_boot = ?1
+         WHERE run_id = ?2 RETURNING busy_boots`,
+      )
+      .get(boot, runId) as { busy_boots: number } | undefined;
+    return row?.busy_boots ?? 0;
   }
 
   /** A volume a store before the Workflow column wrote: copy the Workflow out of each keyed row, so

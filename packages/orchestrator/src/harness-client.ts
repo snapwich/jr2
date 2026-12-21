@@ -38,6 +38,7 @@
 // observability, though jr2 never reads it (the actor is stopped by then; see actor.ts).
 
 import { orchestratorLine } from "./log.ts";
+import { boundedText, jsonArrayElements } from "./bounded-read.ts";
 import { checkUsage } from "./usage.ts";
 import type { LogPair } from "./log-line.ts";
 import { agentActorWith } from "./actor.ts";
@@ -372,6 +373,29 @@ export function workspaceReportOf(v: unknown): WorkspaceReport | undefined {
 /** The longest answer of `GET /report` that is read: a report is a few hundred bytes. */
 const MAX_REPORT_BODY = 16 * 1024;
 
+/**
+ * The most characters of a Settlement's `error.message` that the Orchestrator keeps. The message
+ * is the fault's text: the Machine gets it as `agent.fault`'s reason, the run's record and the next
+ * Turn's notice carry it (ADR-0016, ADR-0062). A guest harness's message is text from the Sandbox,
+ * so its length is the Sandbox's choice. A provider's error is a few KiB at most.
+ */
+export const SETTLEMENT_MESSAGE_MAX = 16 * 1024;
+
+/**
+ * The bounds of the read of a stream answer (`GET` of a conversation's stream, ADR-0027). The
+ * answer carries each message's whole text, which the Orchestrator does not read: it reads the
+ * Settlements and the memory kills off it, which are small. So each string is cut to its first
+ * {@link STREAM_STRING_MAX} characters of JSON text (enough for {@link SETTLEMENT_MESSAGE_MAX}
+ * characters whatever their escapes), and an element larger than {@link STREAM_ELEMENT_MAX} after
+ * the cut is skipped. The read then holds about one element, whatever the answer's length: the
+ * text of a message is the Sandbox's choice for a guest harness (ADR-0086).
+ */
+export const STREAM_STRING_MAX = 6 * SETTLEMENT_MESSAGE_MAX + 6;
+/** See {@link STREAM_STRING_MAX}. */
+export const STREAM_ELEMENT_MAX = 4 * 1024 * 1024;
+/** The marker at the end of a message that the Orchestrator cut. */
+const CUT_MARK = " … (cut)";
+
 /** A string no longer than `max` characters. The bounds are the wire's (`wire.ts`), the same as
  * the Harness's: the Harness counts the bytes of the JSON text, which are never fewer, so a kill it
  * keeps is one this process keeps. An answer larger than `MAX_KILLS_BODY` is no list to act on:
@@ -605,7 +629,17 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
             throw new ReconnectableError(`harness stream read failed (${res.status})`);
           }
           nextOffset = res.headers.get(STREAM_NEXT_OFFSET_HEADER);
-          events = res.status === 204 ? [] : ((await res.json()) as StreamEvent[]);
+          events = [];
+          if (res.status !== 204 && res.body !== null) {
+            // Read as it comes, each string cut: only the two kinds of event below are kept.
+            for await (const event of jsonArrayElements(res.body, {
+              stringMax: STREAM_STRING_MAX,
+              elementMax: STREAM_ELEMENT_MAX,
+            })) {
+              const type = (event as { type?: unknown } | null)?.type;
+              if (type === "memory-limit" || type === "submission-settled") events.push(event as StreamEvent);
+            }
+          }
         } catch (err) {
           // Local abandon propagates untranslated (the stopped actor swallows it); a lost
           // conversation is final. Everything else is the network — reconnect from the SAME
@@ -661,7 +695,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
             );
           }
           if (event.outcome === "completed") return settlement;
-          throw new SettlementFault(faultMessage(event), settlement);
+          throw new SettlementFault(faultMessage(settlement), settlement);
         }
         if (nextOffset !== null) offset = nextOffset;
       }
@@ -712,9 +746,8 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
             await res.body?.cancel().catch(() => undefined);
             why = `the answer is larger than ${MAX_KILLS_BODY} bytes`;
           } else if (res.status === 200) {
-            const text = await res.text();
-            const kills =
-              text.length > MAX_KILLS_BODY ? undefined : (JSON.parse(text) as Partial<MemoryKillsResponse>).kills;
+            const text = await boundedText(res, MAX_KILLS_BODY);
+            const kills = text === undefined ? undefined : (JSON.parse(text) as Partial<MemoryKillsResponse>).kills;
             if (Array.isArray(kills)) {
               // A read that works ends the fault: the next fault is said again.
               killReadFaults.delete(baseUrl);
@@ -779,8 +812,8 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
           await res.body?.cancel().catch(() => undefined);
           return undefined;
         }
-        const text = await res.text();
-        return text.length > MAX_REPORT_BODY ? undefined : workspaceReportOf(JSON.parse(text));
+        const text = await boundedText(res, MAX_REPORT_BODY);
+        return text === undefined ? undefined : workspaceReportOf(JSON.parse(text));
       } catch {
         return undefined;
       }
@@ -1400,12 +1433,15 @@ function toSettlement(event: SubmissionSettledEvent): { settlement: Settlement; 
   const dropped: string[] = [];
   let kept: SettlementError | undefined;
   if (error) {
-    const { provider, boot, ...rest } = error;
+    // The wire's fields alone (`SettlementError`), each in its bound: a field that the wire does not
+    // name is not kept, and the message is cut at SETTLEMENT_MESSAGE_MAX.
+    const { type, message, provider, boot } = error;
     const limit = isRecord(provider) ? provider.limit : undefined;
     if (provider !== undefined && typeof limit !== "boolean") dropped.push("error.provider");
     if (boot !== undefined && !isBoot(boot)) dropped.push("error.boot");
     kept = {
-      ...rest,
+      type: cutText(String(type), SETTLEMENT_MESSAGE_MAX),
+      ...(typeof message === "string" ? { message: cutText(message, SETTLEMENT_MESSAGE_MAX) } : {}),
       ...(typeof limit === "boolean" ? { provider: { limit } } : {}),
       ...(isBoot(boot) ? { boot } : {}),
     };
@@ -1428,6 +1464,16 @@ function toSettlement(event: SubmissionSettledEvent): { settlement: Settlement; 
     },
     dropped,
   };
+}
+
+/** `text` when it has at most `max` characters, else its first `max` characters with a mark that
+ * says that it was cut. Never half of a surrogate pair. */
+function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max - CUT_MARK.length;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return text.slice(0, end) + CUT_MARK;
 }
 
 /** Best-effort error body for a non-OK answer (the wire's error shape is `{ error }`). */

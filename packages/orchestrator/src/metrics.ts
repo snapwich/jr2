@@ -142,7 +142,7 @@ export const HOOK_RESULTS = [
 /** The states of a standing Workflow (`StandingView.state`). */
 export const STANDING_STATES = ["live", "paused", "waiting"] as const;
 /** What a restore did with a run it found (`RestoreOutcome`). */
-export const RESTORE_OUTCOMES = ["reattached", "lost", "drifted", "failed"] as const;
+export const RESTORE_OUTCOMES = ["reattached", "lost", "drifted", "failed", "faulted"] as const;
 /** What failed to save: a run's save, or a write of its record (Incidents, figures, Usage). */
 export const SAVE_KINDS = ["run", "record"] as const;
 /** The classes of an HTTP status. */

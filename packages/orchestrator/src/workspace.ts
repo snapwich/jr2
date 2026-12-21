@@ -425,6 +425,12 @@ export interface SandboxPort {
    */
   releaseRun?(runId: string): Promise<void>;
   /**
+   * The names of every Sandbox of a run, found by its `jr2.dev/run` label: a restore ended the run
+   * with no read of its snapshot (ADR-0007, the busy mark), so its Sandboxes are deleted by name.
+   * Optional: a port with no cluster has none.
+   */
+  runSandboxes?(runId: string): Promise<string[]>;
+  /**
    * Hear this workspace's Continuity from the watch (ADR-0021, ADR-0063): once the watch has
    * listed, what it holds now, then again on every change the cluster reports — a Sandbox gone, or
    * one whose pod is gone or ended (Lost). A dropped watch reports NOTHING: unknown is never loss, and the

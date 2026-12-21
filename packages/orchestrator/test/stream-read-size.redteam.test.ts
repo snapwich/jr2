@@ -6,8 +6,9 @@
 // sets how much memory the Instance's one Orchestrator spends on a read, and how long the fault
 // text is that goes to the Machine.
 // The test serves a real HTTP answer on loopback, as a Harness would, and runs the real client.
-// Expected after a fix: the client refuses a stream answer above a bound (as it does for `/report`
-// and `/memory-kills`), and a Settlement's message is cut. Both assertions FAIL today.
+// The fix: the client reads the answer as it comes and keeps about one element of it, with each
+// string cut (`jsonArrayElements`, STREAM_STRING_MAX), and a Settlement's message is cut at
+// SETTLEMENT_MESSAGE_MAX. Both assertions failed before it.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,7 +18,7 @@ import { createHarnessClient } from "../src/harness-client.ts";
 
 const MIB = 1024 * 1024;
 
-test("REDTEAM G-3: a stream answer of any size is read whole, and a Settlement's message of any length is the fault", async () => {
+test("REDTEAM G-3: a stream answer of any size is read in bounded memory, and a Settlement's message is cut before it is the fault", async () => {
   const messageBytes = Number(process.env.REDTEAM_MESSAGE_BYTES ?? 200 * MIB);
   const errorBytes = Number(process.env.REDTEAM_ERROR_BYTES ?? 8 * MIB);
   // One `message-appended` event with a long text, then the Settlement with a long error message.

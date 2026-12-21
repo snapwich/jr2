@@ -24,7 +24,8 @@ Instance folder.
 The Orchestrator serves its metrics at `GET /metrics` on port 9464, in OpenMetrics text, with no token. It does this
 with no config. `jr2 up` names the port `metrics` on the Orchestrator's container and on its Service `jr2-orchestrator`.
 The Service has the label `app: jr2-orchestrator`. The NetworkPolicy of the Orchestrator admits port 9464 from each
-namespace, so a Prometheus in another namespace can scrape it.
+namespace, so a Prometheus in another namespace can scrape it. One text of the metrics answers each scrape for 1 s, and
+the port holds at most 64 connections.
 
 [Metrics](../reference/metrics.md) gives each metric, its labels and its sample names.
 

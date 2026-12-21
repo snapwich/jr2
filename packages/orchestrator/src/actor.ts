@@ -649,14 +649,21 @@ function runawayReason(err: unknown): string | undefined {
 const PROVIDER_LIMIT = "provider limit";
 
 /**
- * A provider limit (ADR-0064), read STRUCTURALLY like {@link runawayReason}: the Settlement's own
- * message, unwrapped, so the fault reason STARTS with the fixed prefix — as a memory kill's does
- * (ADR-0061) — and the Machine and `jr2 status` can key on it.
+ * A provider limit (ADR-0064), read STRUCTURALLY like {@link runawayReason}: the Settlement's
+ * `error.provider.limit`, which the Harness sets from what it counted of the provider's answers
+ * (`proxy`'s count for a guest harness, ADR-0086), never from the message. A guest harness's
+ * message is text from the Sandbox, so a message that starts with the prefix is not a provider
+ * limit by itself. The fault reason is the Settlement's own message, unwrapped, and it STARTS with
+ * the fixed prefix — as a memory kill's does (ADR-0061) — so the Machine and `jr2 status` can key
+ * on it.
  */
 function providerLimitReason(err: unknown): string | undefined {
   if (typeof err !== "object" || err === null) return undefined;
-  const message = (err as { settlement?: { error?: { message?: unknown } } }).settlement?.error?.message;
-  return typeof message === "string" && message.startsWith(PROVIDER_LIMIT) ? message : undefined;
+  const error = (err as { settlement?: { error?: { message?: unknown; provider?: { limit?: unknown } } } }).settlement
+    ?.error;
+  if (error?.provider?.limit !== true) return undefined;
+  const message = typeof error.message === "string" ? error.message : "";
+  return message.startsWith(PROVIDER_LIMIT) ? message : `${PROVIDER_LIMIT}: ${message}`;
 }
 
 /** The kubelet's reason for a container the kernel killed at its memory limit (ADR-0061). */
