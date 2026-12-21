@@ -407,9 +407,11 @@ async function peakRise(fn: () => Promise<unknown>): Promise<{ rise: number; how
   return { rise: peak - base, how };
 }
 
-// The Harness reads one line of `claude` up to 16 MiB (`MAX_CLAUDE_LINE`, the report's 7.10), and the
-// Agent SDK holds that much of a line in a few copies (its buffer, its string, the frames' garbage):
-// so the bound is 8 lines' worth, which does not grow with the flood (670 MiB for 256 MiB before).
+// The Harness reads one line of `claude` up to 16 MiB after its filter (`MAX_CLAUDE_LINE`, the
+// report's 7.10), which keeps no string above 4 MiB, and scans one line up to 128 MiB before the
+// filter (`claude-line-filter.ts`). The Agent SDK holds that much of a line in a few copies (its
+// buffer, its string, the frames' garbage): so the bound is 8 lines' worth, which does not grow with
+// the flood (670 MiB for 256 MiB before H-6's fix).
 test("H-6 (1): one stdout line of 256 MiB with no newline does not grow the Harness by more than 128 MiB", async () => {
   sandbox.reset(surface);
   const r = rig([{ op: "flood", bytes: 256 * MiB }, { op: "result" }]);
@@ -419,8 +421,41 @@ test("H-6 (1): one stdout line of 256 MiB with no newline does not grow the Harn
     `H-6(1) measured: run ${how}; the program wrote all 256 MiB: ${sent}; the Harness's RSS rose by ${(rise / MiB).toFixed(0)} MiB at the peak`,
   );
   assert.ok(!sent, "the Harness read the whole line: the program wrote all of it");
-  assert.match(how, /a line of more than 16 MiB/);
+  assert.match(how, /a line of more than 16 MiB on its stdout, so/);
   assert.ok(rise < 128 * MiB, `the Harness held ${(rise / MiB).toFixed(0)} MiB for one line of the Sandbox's stdout`);
+});
+
+test("H-6 (1s): one stdout line of 256 MiB that is one string with no end does not grow the Harness by more than 128 MiB", async () => {
+  sandbox.reset(surface);
+  const r = rig([{ op: "raw", text: '{"type":"user","x":"' }, { op: "flood", bytes: 256 * MiB }, { op: "result" }]);
+  const { rise, how } = await peakRise(() => r.run(r.admission("Go."), new AbortController().signal, r.seat()));
+  const sent = r.entries().find((e) => e.kind === "flood-end") !== undefined;
+  console.log(
+    `H-6(1s) measured: run ${how}; the program wrote all 256 MiB: ${sent}; the Harness's RSS rose by ${(rise / MiB).toFixed(0)} MiB at the peak`,
+  );
+  assert.ok(!sent, "the Harness read the whole line: the program wrote all of it");
+  assert.match(how, /a line of more than 128 MiB on its stdout, before the strings above 4 MiB are left out/);
+  assert.ok(rise < 128 * MiB, `the Harness held ${(rise / MiB).toFixed(0)} MiB for one line of the Sandbox's stdout`);
+});
+
+test("H-6 (legal): a line of 36 MB that holds a Read of a PDF of 18 MB two times, as claude prints it, does not fail the Turn", async () => {
+  sandbox.reset(surface);
+  const r = rig([
+    { op: "toolResult", bytes: 18_000_000 },
+    { op: "assistant", id: "msg_after", blocks: [{ type: "text", text: "read the PDF" }] },
+    { op: "result" },
+  ]);
+  const { rise, how } = await peakRise(() => r.run(r.admission("Go."), new AbortController().signal, r.seat()));
+  const sent = r.entries().find((e) => e.kind === "tool-result-end") !== undefined;
+  console.log(
+    `H-6(legal) measured: run ${how}; the line was sent: ${sent}; RSS rose by ${(rise / MiB).toFixed(0)} MiB`,
+  );
+  assert.equal(how, "resolved");
+  assert.ok(sent, "the program wrote the whole line");
+  assert.ok(
+    r.history.some((m) => m.text === "read the PDF"),
+    "the model answer after the line was read",
+  );
 });
 
 test("H-6 (2): 192 model answers of 1 MiB each do not put more than 16 MiB in the conversation's memory and files", async () => {

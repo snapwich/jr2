@@ -12,6 +12,7 @@ import { EventEmitter } from "node:events";
 import { Readable, Writable } from "node:stream";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk/core";
 import type { ChildPolicy } from "./children.ts";
+import { ClaudeLineFilter } from "./claude-line-filter.ts";
 import { EXIT_AFTER_KILL_MS, SpawnError, SpawnLostError, type Spawned, type SpawnExit } from "./spawner.ts";
 
 /**
@@ -98,15 +99,6 @@ export async function checkClaudeVersion(children: ChildPolicy, cwd: string): Pr
 /** How long a process has after SIGTERM before SIGKILL. */
 export const END_GRACE_MS = 5_000;
 
-/**
- * The longest line of the stdout of `claude` that the Harness reads, as `mcp-stdio.ts` bounds a
- * server's line. The Agent SDK reads the stream by lines, and holds a line until its newline, so a
- * line with no end filled the Harness's heap (H-6); Workspace code can write into the pipe. The
- * largest line of 447,671 lines of Claude Code sessions (2026-12-20), a tool result with an image,
- * was 1.3 MB: 16 MiB is far above a legal line.
- */
-export const MAX_CLAUDE_LINE = 16 * 1024 * 1024;
-
 /** A `claude` process in the Sandbox, as the Agent SDK takes it (`SpawnedProcess`). */
 export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
   readonly stdin: Writable;
@@ -120,14 +112,15 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
   #spawned: Spawned;
   /** The end of stderr, for the log and for a failure's text. */
   stderrTail = "";
-  /** Why the Harness ended the process for what it wrote (a line above `MAX_CLAUDE_LINE`). */
+  /** Why the Harness ended the process for what it wrote: a line above a bound of the filter. */
   fault: string | undefined;
-  /** The bytes of stdout since its last newline. */
-  #line = 0;
+  /** The filter of stdout: the SDK reads no string above its bound, and no line above its bounds. */
+  readonly #filter: ClaudeLineFilter;
 
-  constructor(spawned: Spawned) {
+  constructor(spawned: Spawned, filter: ClaudeLineFilter = new ClaudeLineFilter()) {
     super();
     this.#spawned = spawned;
+    this.#filter = filter;
     this.stdin = new Writable({
       write: (chunk: Buffer | string, _enc, done) => {
         spawned.write(chunk);
@@ -166,24 +159,17 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
     this.#settle(exit);
   }
 
-  /** Bytes of the process's stdout, from the spawner. */
+  /** Bytes of the process's stdout, from the spawner: through the filter (`claude-line-filter.ts`). */
   out(chunk: Buffer): void {
     if (this.#ended || this.fault !== undefined) return;
-    const last = chunk.lastIndexOf(0x0a);
-    let longest = this.#line + (last < 0 ? chunk.length : chunk.indexOf(0x0a));
-    for (let at = chunk.indexOf(0x0a); at >= 0 && at < last; ) {
-      const next = chunk.indexOf(0x0a, at + 1);
-      longest = Math.max(longest, next - at - 1);
-      at = next;
-    }
-    this.#line = last < 0 ? this.#line + chunk.length : chunk.length - last - 1;
-    if (Math.max(longest, this.#line) > MAX_CLAUDE_LINE) {
+    const bytes = this.#filter.write(chunk);
+    if (this.#filter.fault !== undefined) {
       // The line is not read: the process ends, and the Turn fails with the reason.
-      this.fault = `claude in the Sandbox wrote a line of more than ${MAX_CLAUDE_LINE / (1024 * 1024)} MiB on its stdout, so the Turn fails (ADR-0086)`;
+      this.fault = this.#filter.fault;
       void this.end(0);
       return;
     }
-    if (!this.stdout.push(chunk)) this.#spawned.pause();
+    if (bytes.length > 0 && !this.stdout.push(bytes)) this.#spawned.pause();
   }
 
   /** Bytes of the process's stderr: only the end is kept. */

@@ -13,6 +13,9 @@
 //   { op: "raw", text }                         bytes on stdout, as they are
 //   { op: "flood", bytes, newline? }            `bytes` of "a" on stdout, with no newline unless asked
 //   { op: "messages", count, size }             `count` assistant text messages of `size` bytes each
+//   { op: "toolResult", bytes }                 one `user` line as `claude` prints a Read of a PDF: a
+//                                               base64 `document` of `bytes` bytes, and the same again
+//                                               under `tool_use_result` (a legal line, not a hostile one)
 //   { op: "inits", count }                      `count` `system/init` messages with new session ids
 //   { op: "stderr", text }                      text on stderr; `${TOKEN}` is the Turn's token
 //   { op: "result", subtype?, is_error?, text? } a `result` message
@@ -207,6 +210,24 @@ async function run(ops, round = 0) {
         );
       }
       log({ kind: "messages-end", count: op.count, size: op.size });
+    } else if (op.op === "toolResult") {
+      const data = Buffer.alloc(op.bytes, 0x51).toString("latin1");
+      const source = { type: "base64", media_type: "application/pdf", data };
+      const content = [
+        { type: "text", text: "PDF file read: /work/big.pdf" },
+        { type: "document", source },
+      ];
+      await writeAll(
+        `${JSON.stringify({
+          type: "user",
+          message: { role: "user", content: [{ tool_use_id: "toolu_read1", type: "tool_result", content }] },
+          parent_tool_use_id: null,
+          session_id: sessionId,
+          uuid: randomUUID(),
+          tool_use_result: { type: "pdf", file: { filePath: "/work/big.pdf", base64: data, originalSize: op.bytes } },
+        })}\n`,
+      );
+      log({ kind: "tool-result-end", bytes: op.bytes });
     } else if (op.op === "inits") {
       for (let k = 0; k < op.count; k++) {
         await writeAll(`${JSON.stringify({ type: "system", subtype: "init", session_id: randomUUID(), tools: [] })}\n`);
