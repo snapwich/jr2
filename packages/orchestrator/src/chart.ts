@@ -1029,35 +1029,49 @@ export class ChartSizeFault extends Error {}
  * object or a list as its JSON, anything else through `String`). `{{` inside DATA is never
  * resolved: the walk reads only the value's own strings, and an inserted value is never read
  * again.
+ *
+ * What the interpolations of one value make, all its strings together, is at most
+ * {@link MAX_CONTEXT_SIZE} characters ({@link ChartSizeFault} past it). Each piece is counted
+ * before it is made: two placeholders of one string double it, so an `entry` of such `set`s
+ * doubled a string past the heap inside one transition; and a list of many strings that each
+ * interpolate one large value made a copy for each string.
  */
 export function resolveReferences(
   value: unknown,
   scope: { context: unknown; event: unknown; input: unknown },
 ): unknown {
+  return resolveWithin(value, scope, { made: 0 });
+}
+
+function resolveWithin(
+  value: unknown,
+  scope: { context: unknown; event: unknown; input: unknown },
+  budget: { made: number },
+): unknown {
   if (typeof value === "string") {
     const whole = WHOLE_PLACEHOLDER.exec(value);
+    // One placeholder alone gives the value itself: it makes nothing new.
     if (whole) return lookup(whole[1]!.trim(), scope);
-    // Each piece is counted before it is made: two placeholders of one value double it, and an
-    // `entry` of such `set`s doubled a string past the heap inside one transition.
-    let made = value.length;
     const tooLarge = () =>
       new ChartSizeFault(
         `an interpolation makes more than ${MAX_CONTEXT_SIZE} characters; an Open body holds at most that`,
       );
+    budget.made += value.length;
+    if (budget.made > MAX_CONTEXT_SIZE) throw tooLarge();
     return value.replace(PLACEHOLDER, (_m, ref: string) => {
       const v = lookup(ref.trim(), scope);
-      if (typeof v === "object" && v !== null && jsonOver(v, MAX_CONTEXT_SIZE - made)) throw tooLarge();
+      if (typeof v === "object" && v !== null && jsonOver(v, MAX_CONTEXT_SIZE - budget.made)) throw tooLarge();
       const piece = typeof v === "string" ? v : typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
-      made += piece.length;
-      if (made > MAX_CONTEXT_SIZE) throw tooLarge();
+      budget.made += piece.length;
+      if (budget.made > MAX_CONTEXT_SIZE) throw tooLarge();
       return piece;
     });
   }
-  if (Array.isArray(value)) return value.map((v) => resolveReferences(v, scope));
+  if (Array.isArray(value)) return value.map((v) => resolveWithin(v, scope, budget));
   if (typeof value === "object" && value !== null) {
     const ref = (value as { $ref?: unknown }).$ref;
     if (typeof ref === "string" && Object.keys(value).length === 1) return lookup(ref, scope);
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveReferences(v, scope)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveWithin(v, scope, budget)]));
   }
   return value;
 }

@@ -281,9 +281,10 @@ against by their own maintainers, and the escapes shipped in systems that used t
   a lent Machine's included; wall clock, at most xstate's timer bound of 2^31-1 ms; transitions, one microstep budget
   for the whole run, since xstate has no loop guard; fan-out width, the children live at once; and the size of the
   Chart's text in bytes, at most 1 MiB. One bound is the kit's and not the declaration's: a context or an output above 4
-  MiB. It is checked after each `set` and `append`, and one interpolation makes at most 4 MiB, because a check after the
-  whole transition comes too late: an `entry` of `set`s that each double a string filled the heap inside one transition.
-  A ceiling met settles the body `{ outcome: "ceiling", ceiling }`, its children stopped, and a Turn one past the Turns
+  MiB. It is checked after each `set` and `append`, and the interpolations of one value make at most 4 MiB together,
+  because a check after the whole transition comes too late: an `entry` of `set`s that each double a string filled the
+  heap inside one transition, and a list of strings that each interpolate one large value made a copy for each string. A
+  ceiling met settles the body `{ outcome: "ceiling", ceiling }`, its children stopped, and a Turn one past the Turns
   ceiling never starts. A spend ceiling checked before each model call is the right next one; jr2 meters no spend today,
   so it is named and deferred.
 - **The Console renders the run's Machine.** Every machine doc came from the definition, so a Chart's states would not

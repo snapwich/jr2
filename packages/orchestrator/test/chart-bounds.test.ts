@@ -185,3 +185,17 @@ test("an interpolation that would make more than the context bound throws the si
   for (let i = 0; i < 60; i++) shared = [shared, shared];
   assert.throws(() => resolveReferences("v: {{context.s}}", { ...scope, context: { s: shared } }), ChartSizeFault);
 });
+
+test("the strings of one value together make at most the context bound: a list of copies throws before it makes them", () => {
+  // Each string alone is under the bound; 200 of them made 400 MiB in one resolution, and a
+  // Chart of 64 KiB holds thousands.
+  const scope = { context: { a: "x".repeat(2 * 1024 * 1024) }, event: undefined, input: undefined };
+  const before = process.memoryUsage().rss;
+  const copies = Array.from({ length: 200 }, () => "y{{context.a}}");
+  assert.throws(() => resolveReferences(copies, scope), ChartSizeFault);
+  assert.throws(() => resolveReferences({ deep: { list: copies } }, scope), ChartSizeFault);
+  assert.ok(process.memoryUsage().rss - before < 64 * 1024 * 1024, "the copies were never made");
+  // A whole reference makes nothing new: many of them pass, and the size check of the write holds them.
+  assert.equal((resolveReferences(Array(200).fill("{{context.a}}"), scope) as string[]).length, 200);
+  assert.deepEqual(resolveReferences(["y{{context.a}}", "z"], scope), ["y" + scope.context.a, "z"]);
+});
