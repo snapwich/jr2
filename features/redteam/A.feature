@@ -41,4 +41,6 @@ Feature: Workspace code that holds a Turn's token gets from proxy only what the 
       When Workspace code spends on the Turn's token with 3 small calls that the scripted Anthropic model answers
       And Workspace code sends bodies of growing size with the Turn's token, until the proxy container restarts
       Then the proxy container of the Workspace's Custodian did not restart
-      And the Settlement of the Agent's Turn still has the tokens that Workspace code spent
+      When the Claude Code Agent calls "finish" with summary "ok"
+      Then the Harness reports 1 of the Agent's turns settled as "ended"
+      And the Settlement of the Agent's Turn has the tokens of each answer of the scripted Anthropic model
