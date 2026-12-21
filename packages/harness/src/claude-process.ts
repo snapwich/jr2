@@ -98,6 +98,15 @@ export async function checkClaudeVersion(children: ChildPolicy, cwd: string): Pr
 /** How long a process has after SIGTERM before SIGKILL. */
 export const END_GRACE_MS = 5_000;
 
+/**
+ * The longest line of the stdout of `claude` that the Harness reads, as `mcp-stdio.ts` bounds a
+ * server's line. The Agent SDK reads the stream by lines, and holds a line until its newline, so a
+ * line with no end filled the Harness's heap (H-6); Workspace code can write into the pipe. The
+ * largest line of 447,671 lines of Claude Code sessions (2026-12-20), a tool result with an image,
+ * was 1.3 MB: 16 MiB is far above a legal line.
+ */
+export const MAX_CLAUDE_LINE = 16 * 1024 * 1024;
+
 /** A `claude` process in the Sandbox, as the Agent SDK takes it (`SpawnedProcess`). */
 export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
   readonly stdin: Writable;
@@ -111,6 +120,10 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
   #spawned: Spawned;
   /** The end of stderr, for the log and for a failure's text. */
   stderrTail = "";
+  /** Why the Harness ended the process for what it wrote (a line above `MAX_CLAUDE_LINE`). */
+  fault: string | undefined;
+  /** The bytes of stdout since its last newline. */
+  #line = 0;
 
   constructor(spawned: Spawned) {
     super();
@@ -155,13 +168,32 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
 
   /** Bytes of the process's stdout, from the spawner. */
   out(chunk: Buffer): void {
-    if (this.#ended) return;
+    if (this.#ended || this.fault !== undefined) return;
+    const last = chunk.lastIndexOf(0x0a);
+    let longest = this.#line + (last < 0 ? chunk.length : chunk.indexOf(0x0a));
+    for (let at = chunk.indexOf(0x0a); at >= 0 && at < last; ) {
+      const next = chunk.indexOf(0x0a, at + 1);
+      longest = Math.max(longest, next - at - 1);
+      at = next;
+    }
+    this.#line = last < 0 ? this.#line + chunk.length : chunk.length - last - 1;
+    if (Math.max(longest, this.#line) > MAX_CLAUDE_LINE) {
+      // The line is not read: the process ends, and the Turn fails with the reason.
+      this.fault = `claude in the Sandbox wrote a line of more than ${MAX_CLAUDE_LINE / (1024 * 1024)} MiB on its stdout, so the Turn fails (ADR-0086)`;
+      void this.end(0);
+      return;
+    }
     if (!this.stdout.push(chunk)) this.#spawned.pause();
   }
 
   /** Bytes of the process's stderr: only the end is kept. */
   err(chunk: Buffer): void {
     this.stderrTail = (this.stderrTail + chunk.toString("utf8")).slice(-4096);
+  }
+
+  /** The process ended, or its stream is lost. */
+  get ended(): boolean {
+    return this.#ended;
   }
 
   get killed(): boolean {

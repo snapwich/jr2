@@ -362,6 +362,9 @@ step. Then jr2 starts the Turn again one time, with the same prompt, on a new co
 Runaway, jr2 sends `agent.fault`. jr2 does not start the Turn again when it continues a conversation, or when the Agent
 already made a pick in it. Then it sends `agent.fault` immediately.
 
+A Turn of a [guest harness](../reference/glossary.md#guest-harness) is also a Runaway when the Harness keeps more than 8
+MiB of its model answers and tool calls, or more than 4096 of its tool calls and decisions.
+
 You cannot change these limits. They are a part of jr2.
 
 ## Compaction
