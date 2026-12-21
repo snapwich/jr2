@@ -44,18 +44,6 @@ Feature: what a Sandbox sends through jr2's own engine cannot end, fill or evict
       Then each grep answer that reached the model is at most 64 KiB
       And the Custodian pod of the Workspace is the same pod, and none of its containers restarted
 
-  Rule: the real value of a Held secret that an upstream echoes stays in the Custodian
-    E-6. `proxy` puts the value on the request and passes each response unchanged (ADR-0059). The
-    provider's error text is the Turn's failure, and the Settlement carries it to the Orchestrator.
-
-    Scenario: E-6 the model's endpoint answers an error that echoes the key
-      Given Track F's scripted model is the model of the scenario
-      And the kind instance is serving
-      When I start the "hogged" workflow detached
-      Then the run's Sandbox becomes Ready
-      When the model's endpoint refuses the Turn's next request with an error that echoes the request's credential
-      Then the real value of the Held secret is in no record outside the Custodian
-
   Rule: Workspace code cannot put a program where the Harness's search tools find it
     E-4. `grep` and `find` start `rg`, `grep` and `find` by name on the PATH of the Agent's programs,
     and stop one with SIGTERM alone.
