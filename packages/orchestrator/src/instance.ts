@@ -75,6 +75,8 @@ import { partsOf } from "./parts.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AddressInfo } from "node:net";
+import type { Server as HttpServer } from "node:http";
+import { boundConnections } from "./connection-bound.ts";
 import { serve } from "@hono/node-server";
 import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush, harnessDialRetries } from "./harness-client.ts";
@@ -343,9 +345,11 @@ export function watchEventLoopLag(windowMs = LAG_WINDOW_MS): { read(): number | 
 /**
  * The most connections that the API listener holds at one time (M-6, B-3). Its open band needs no
  * token, and any pod that is not a Sandbox reaches the port, so with no bound a client could hold
- * sockets until the process ends. Above it the kernel's backlog holds new connections, and Node
- * closes each one that comes past the bound. It is above the event streams' bound
- * (`EVENT_STREAMS_MAX`), so the requests of the CLI and the Console still get in beside them.
+ * sockets until the process ends. Past it the oldest connection with no answer in progress goes, and
+ * the new one stays (`boundConnections`): the kubelet's probe of `/healthz` comes on this port, and
+ * a bound that closed the new connection would let idle sockets make the probe fail. It is above
+ * the event streams' bound (`EVENT_STREAMS_MAX`), so a connection that can go is always there, and
+ * the requests of the CLI and the Console still get in beside the streams.
  */
 export const API_MAX_CONNECTIONS = 4096;
 /**
@@ -924,7 +928,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
     hostname,
     serverOptions: API_LISTENER_TIMEOUTS,
   });
-  server.maxConnections = API_MAX_CONNECTIONS;
+  boundConnections(server as HttpServer, API_MAX_CONNECTIONS);
   const port = await new Promise<number>((resolve) => {
     server.once("listening", () => resolve((server.address() as AddressInfo).port));
   });
