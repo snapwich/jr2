@@ -1508,6 +1508,9 @@ export type RunHostOptions = {
   standing?: StandingOptions;
   /** The Instance's tap (ADR-0087): the host tells it what its runs do. Absent: nothing is told. */
   tap?: Tap;
+  /** The cache of the stored Charts that the doc of a run compiles again (ADR-0014). Tests give one
+   * that counts its compiles. Default: a cache at {@link STORED_COMPILE_BOUNDS}. */
+  storedCompiles?: StoredCompiles;
 };
 
 /** The bound of a standing run, and the wait before a hand-over from a run in which no item that
@@ -2061,6 +2064,8 @@ export class RunHost {
   /** The models that the Usage metrics name (`modelLabel`); undefined until the next count after a
    * change of the registry or the config. */
   #usageModels: Set<string> | undefined;
+  /** The stored Charts that {@link runMachine} compiled again, for the open band (ADR-0014). */
+  readonly #storedCompiles: StoredCompiles;
   /** This start of the Orchestrator: the key of the `orchestrator-restart` Incident of each run it
    * re-attaches (ADR-0087). */
   private readonly bootId = randomUUID();
@@ -2094,6 +2099,7 @@ export class RunHost {
         : undefined;
     this.liveSetIntervalMs = opts.liveSetIntervalMs ?? DEFAULT_LEASE_INTERVAL_MS;
     this.now = opts.now ?? Date.now;
+    this.#storedCompiles = opts.storedCompiles ?? new StoredCompiles();
     this.standingOpts = {
       dispatches: opts.standing?.dispatches ?? STANDING_BOUND.dispatches,
       ageMs: opts.standing?.ageMs ?? STANDING_BOUND.ageMs,
@@ -2312,6 +2318,7 @@ export class RunHost {
     const wrapper = def.wrapper ?? wrapperOf(def.machine);
     this.workflowDefs.set(def.name, wrapper ? { ...def, wrapper } : def);
     this.#usageModels = undefined;
+    this.#storedCompiles.clear();
   }
 
   /** The `workflow` labels of the Workflows registered now (ADR-0087): their counts of runs and
@@ -2380,6 +2387,7 @@ export class RunHost {
   unregister(name: string): void {
     this.workflowDefs.delete(name);
     this.#usageModels = undefined;
+    this.#storedCompiles.clear();
   }
 
   /** The names of every registered workflow (the `GET /workflows` listing — ADR-0009). */
@@ -2428,7 +2436,10 @@ export class RunHost {
     return this.boundDoc(
       blob.workflow,
       def.machine,
-      boundChartRoutesOf(blob.snapshot).map((route) => ({ route, compiled: compileStored(def.machine, route) })),
+      boundChartRoutesOf(blob.snapshot).map((route) => ({
+        route,
+        compiled: this.#storedCompiles.get(def.machine, route),
+      })),
     );
   }
 
@@ -6555,9 +6566,75 @@ function childrenOfRef(ref: AnyActorRef): Record<string, AnyActorRef> {
   return (ref.getSnapshot() as { children?: Record<string, AnyActorRef> } | undefined)?.children ?? {};
 }
 
+/** The bounds of {@link StoredCompiles}: the entries, and the UTF-8 bytes of their Charts' texts
+ * and refusals together. A Chart is at most 1 MiB (`MAX_CHART_SIZE`), so each one fits. */
+export const STORED_COMPILE_BOUNDS = { entries: 64, bytes: 8 * 1024 * 1024 } as const;
+
+/**
+ * The stored Charts that the doc of a run compiled again, each with its result: the compiled Machine,
+ * or why the door refuses it. The doc of a stored run is on the open band (ADR-0014), and the door
+ * can take a second to admit a large Chart, so each request after the first for one Chart under one
+ * Machine takes the kept result. The result is decided by the Workflow's Machine object (an Assembly
+ * that a publish loads has its own objects), the slots to the Open body and the Chart's text, so
+ * these are the key. Bounded by entries and by bytes: past a bound, the oldest use goes. A
+ * registration of a Workflow clears it.
+ */
+export class StoredCompiles {
+  readonly #entries = new Map<string, { result: AnyStateMachine | string; bytes: number }>();
+  readonly #machines = new WeakMap<AnyStateMachine, number>();
+  #nextMachine = 0;
+  #bytes = 0;
+  readonly #bounds: { entries: number; bytes: number };
+  readonly #compile: (machine: AnyStateMachine, route: BoundChartRoute) => AnyStateMachine | string;
+
+  constructor(
+    bounds: { entries: number; bytes: number } = STORED_COMPILE_BOUNDS,
+    compile: (machine: AnyStateMachine, route: BoundChartRoute) => AnyStateMachine | string = compileStored,
+  ) {
+    this.#bounds = bounds;
+    this.#compile = compile;
+  }
+
+  /** The entries that it holds now. */
+  get size(): number {
+    return this.#entries.size;
+  }
+
+  /** The compiled Chart of `route` under `machine`, or why it is not: kept, or compiled now. */
+  get(machine: AnyStateMachine, route: BoundChartRoute): AnyStateMachine | string {
+    let id = this.#machines.get(machine);
+    if (id === undefined) this.#machines.set(machine, (id = this.#nextMachine++));
+    const text = createHash("sha256").update(route.chart).digest("hex");
+    const key = JSON.stringify([id, route.srcs, route.src, text]);
+    const kept = this.#entries.get(key);
+    if (kept) {
+      this.#entries.delete(key);
+      this.#entries.set(key, kept);
+      return kept.result;
+    }
+    const result = this.#compile(machine, route);
+    const bytes = Buffer.byteLength(route.chart, "utf8") + (typeof result === "string" ? Buffer.byteLength(result) : 0);
+    if (bytes > this.#bounds.bytes || this.#bounds.entries < 1) return result;
+    this.#entries.set(key, { result, bytes });
+    this.#bytes += bytes;
+    for (const [oldest, entry] of this.#entries) {
+      if (this.#entries.size <= this.#bounds.entries && this.#bytes <= this.#bounds.bytes) break;
+      this.#entries.delete(oldest);
+      this.#bytes -= entry.bytes;
+    }
+    return result;
+  }
+
+  /** Forget each entry. */
+  clear(): void {
+    this.#entries.clear();
+    this.#bytes = 0;
+  }
+}
+
 /** A stored run's bound Chart, compiled again from its text under the Open body it binds, for the
  * run's doc — or why it is not: the doc then keeps the slot's subgraph and names the reason. */
-function compileStored(machine: AnyStateMachine, route: BoundChartRoute): AnyStateMachine | string {
+export function compileStored(machine: AnyStateMachine, route: BoundChartRoute): AnyStateMachine | string {
   let at: AnyStateMachine = machine;
   for (const src of route.srcs.slice(0, -1)) {
     const logic = (at.implementations.actors as Record<string, unknown>)[src];

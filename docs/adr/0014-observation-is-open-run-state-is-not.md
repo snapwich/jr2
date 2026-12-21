@@ -103,9 +103,12 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   progress goes and the new one stays, so idle sockets cannot keep the kubelet's probe of `/healthz` out. It holds at
   most 2048 event streams, of each band, and the open band holds at most 1024 of them, so clients with no token never
   take the streams of a Caller. A stream past a bound is 503 with `retry-after`, and the client asks again. Each route
-  that reads a body reads it with a bound above what the route accepts, and a body above it is 413. There is no bound
-  for each source address: a NAT or an ingress shows many clients as one. The metrics port has its own bounds
-  (ADR-0087).
+  that reads a body reads it with a bound above what the route accepts, and a body above it is 413. The doc of a stored
+  run (`GET /workflows/:name/runs/:runId/machine`) compiles each Chart that the run binds again from its text, and the
+  door can take a second for a large Chart. So the Orchestrator keeps each result, the compiled Chart or the door's
+  refusal, by the Workflow's Machine, the slots to the Open body and the Chart's text. It keeps at most 64 results, and
+  at most 8 MiB of their texts. A registration of a Workflow, as a publish makes, forgets them. There is no bound for
+  each source address: a NAT or an ingress shows many clients as one. The metrics port has its own bounds (ADR-0087).
 - **The trace store is outside the bands too (ADR-0087).** When the config names a trace endpoint, the Orchestrator
   sends it the spans of each run with no token of jr2's: run ids, Turn IDs, Instance IDs, state names, the names of the
   Machine, the id of a Pool's item that started a run, and the Usage of each run and Turn. The Instance ID is kept out

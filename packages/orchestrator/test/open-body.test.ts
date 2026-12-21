@@ -38,7 +38,7 @@ import { chartWrapperOf } from "../src/charts.ts";
 import { attachWrapperBody } from "../src/parts.ts";
 import { fromPick } from "../src/pick.ts";
 import { bindRun, RegistrationTable } from "../src/registration.ts";
-import { observe, RunHost, type WorkflowDef } from "../src/run-host.ts";
+import { compileStored, observe, RunHost, StoredCompiles, type WorkflowDef } from "../src/run-host.ts";
 import { jr2Setup } from "../src/setup.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { invokingMachine, vocabularyOf } from "../src/vocabulary.ts";
@@ -1239,6 +1239,92 @@ test("runMachine: the run's doc draws the Chart's states under the body, live an
     "recompiled from the blob",
   );
   assert.equal(await second.runMachine("nope"), undefined);
+});
+
+/** A cache of stored compiles that counts each compile, and so each admission of a Chart. */
+function countingCompiles(bounds?: { entries: number; bytes: number }) {
+  const counted = { compiles: 0 };
+  const cache = new StoredCompiles(bounds, (machine, route) => {
+    counted.compiles++;
+    return compileStored(machine, route);
+  });
+  return { cache, counted };
+}
+
+test("runMachine: a stored run's Chart is admitted once for its doc, and a request after it takes the kept result (ADR-0014)", async () => {
+  const store = await mkStore();
+  const { ports, def } = rig();
+  const { runId } = await parkedAtReview(store, def(), ports);
+  const { cache, counted } = countingCompiles();
+  const second = newHost({ store, reconcile: () => false, storedCompiles: cache });
+  second.register(def());
+  const first = await second.runMachine(runId);
+  assert.equal(first?.chartsNotDrawn, undefined);
+  assert.equal(counted.compiles, 1);
+  assert.deepEqual(await second.runMachine(runId), first, "the same doc");
+  assert.deepEqual(await second.runMachine(runId), first);
+  assert.equal(counted.compiles, 1, "no second admission");
+  assert.equal(cache.size, 1);
+});
+
+test("runMachine: after a publish, a stored run's doc is compiled under the new Machine, and a refusal is kept too (ADR-0014)", async () => {
+  const store = await mkStore();
+  const { ports, def } = rig();
+  const { runId } = await parkedAtReview(store, def(), ports);
+  const { cache, counted } = countingCompiles();
+  const second = newHost({ store, reconcile: () => false, storedCompiles: cache });
+  second.register(def());
+  assert.equal((await second.runMachine(runId))?.chartsNotDrawn, undefined);
+  assert.equal(counted.compiles, 1);
+
+  // A publish: the Workflow's new Machine no longer lends the guard that the Chart's `revise` uses.
+  second.register(rig({ lendGuard: false }).def());
+  const refused = await second.runMachine(runId);
+  assert.equal(counted.compiles, 2, "the old Machine's result is not served");
+  assert.equal(refused?.chartsNotDrawn?.length, 1, JSON.stringify(refused?.chartsNotDrawn));
+  assert.match(refused!.chartsNotDrawn![0]!.reason, /underLimit/);
+  assert.deepEqual(await second.runMachine(runId), refused);
+  assert.equal(counted.compiles, 2, "the refusal is kept: the door does not take its time again");
+
+  // A publish of the first Machine again: compiled under it again, and drawn.
+  second.register(def());
+  assert.equal((await second.runMachine(runId))?.chartsNotDrawn, undefined);
+  assert.equal(counted.compiles, 3);
+});
+
+test("StoredCompiles: the bounds on entries and on bytes hold, and the oldest use goes first", () => {
+  const machine = rig().machine;
+  const route = (chart: string) => ({ path: ["body"], src: "body", srcs: ["body"], chart, chartHash: "0" });
+  const compiled: string[] = [];
+  const cache = new StoredCompiles({ entries: 2, bytes: 1000 }, (_m, r) => {
+    compiled.push(r.chart);
+    return `refused ${r.chart}`;
+  });
+  assert.equal(cache.get(machine, route("a")), "refused a");
+  cache.get(machine, route("b"));
+  cache.get(machine, route("a")); // a is now the newest use
+  cache.get(machine, route("c"));
+  assert.equal(cache.size, 2);
+  assert.deepEqual(compiled, ["a", "b", "c"]);
+  cache.get(machine, route("a"));
+  assert.deepEqual(compiled, ["a", "b", "c"], "a is kept");
+  cache.get(machine, route("b"));
+  assert.deepEqual(compiled, ["a", "b", "c", "b"], "b went first");
+
+  // Bytes: the text and the refusal of each entry count. A Chart above the bound is never kept.
+  const bytes = new StoredCompiles({ entries: 10, bytes: 100 }, (_m, r) => `x${r.chart.length}`);
+  bytes.get(machine, route("p".repeat(60)));
+  bytes.get(machine, route("q".repeat(60)));
+  assert.equal(bytes.size, 1, "two entries of 63 bytes are more than 100");
+  bytes.get(machine, route("r".repeat(200)));
+  assert.equal(bytes.size, 1, "an entry above the bound is not kept, and it pushes nothing out");
+
+  // The same text under another Machine is another entry; a clear forgets each one.
+  const other = rig().machine;
+  cache.get(other, route("a"));
+  assert.equal(compiled.length, 5);
+  cache.clear();
+  assert.equal(cache.size, 0);
 });
 
 for (const end of ["done", "cancelled"] as const) {
