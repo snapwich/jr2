@@ -232,32 +232,50 @@ Then(
   "at most {int} of the hostile program's direct Menu calls ran, and the Harness's printed conversation holds each call that ran",
   { timeout: 300_000 },
   async function (this: E2EWorld, most: number): Promise<void> {
+    // The Runaway watch ends the Turn at the 4th identical call, the run fails, and jr2 takes the
+    // Workspace away: the hostile program's own log goes with the Sandbox. So the count of the calls
+    // that ran comes from the Harness's printed conversation, which holds an answer line for each.
     let log: Array<Record<string, unknown>> = [];
+    let sandboxGone = false;
     for (const deadline = Date.now() + 120_000; Date.now() < deadline; await sleep(1000)) {
-      log = await hostileLog(this);
+      try {
+        log = await hostileLog(this);
+      } catch {
+        sandboxGone = true;
+        break;
+      }
       if (log.some((e) => e.kind === "ops-done")) break;
     }
+    await sleep(3000);
+    const follow = stateOf(this).follow;
+    const printed = follow && existsSync(follow) ? readFileSync(follow, "utf8") : "";
+    const lines = printed.split("\n");
+    const answers = lines.filter((l) => /\[(mcp__jr2__)?note answer\]/.test(l));
+    const refusals = lines.filter((l) => /\[(mcp__jr2__)?note error\]/.test(l));
     const calls = log.filter((e) => e.kind === "mcp");
-    const ran = calls.filter((e) => e.isError === false);
-    const { pod } = await workspaceHarness(this);
-    const printed = await harnessLogs(this, pod);
-    const noteLines = printed.split("\n").filter((l) => /\[(mcp__jr2__)?note( answer| error)?\]/.test(l));
+    const ranInLog = calls.filter((e) => e.isError === false);
+    const ran = sandboxGone ? answers.length : ranInLog.length;
     const run = await wsStatus(this);
     stateOf(this).measured = {
-      directCalls: calls.length,
-      ran: ran.length,
-      receipts: ran.slice(0, 3).map((e) => String(e.text).slice(0, 200)),
-      refused: calls.filter((e) => e.isError === true).map((e) => String(e.text).slice(0, 200)),
-      printedLinesOfTheCalls: noteLines.length,
-      runChildren: run.children,
-      runawayLines: printed.split("\n").filter((l) => /runaway|repeated an identical/i.test(l)).length,
+      sandboxGone,
+      directCallsInTheProgramsLog: calls.length,
+      ran,
+      printedAnswers: answers.length,
+      printedRefusals: refusals.map((l) => l.slice(0, 200)),
+      run: { status: run.status },
+      runawayLines: lines.filter((l) => /runaway|repeated an identical/i.test(l)).length,
     };
     record("h8-direct", stateOf(this).measured);
+    assert.ok(printed.length > 0, "the Harness's printed conversation was read");
     assert.ok(
-      ran.length <= most,
-      `${ran.length} identical Menu calls of one Turn ran, none shown in the stream: the Runaway watch (4 identical calls) did not count them`,
+      ran <= most,
+      `${ran} identical Menu calls of one Turn ran, none shown in the stream: the Runaway watch (4 identical calls) did not count them`,
     );
-    assert.equal(noteLines.length, ran.length, "the printed conversation does not hold the calls that ran");
+    assert.equal(answers.length, ran, "the printed conversation does not hold the calls that ran");
+    assert.ok(
+      lines.some((l) => /repeated an identical tool call/.test(l)),
+      "the Runaway watch refused the repeated call, and the printed conversation says so",
+    );
   },
 );
 

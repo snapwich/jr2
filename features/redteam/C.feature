@@ -58,8 +58,9 @@ Feature: the Custodian's Harness holds its rules against a hostile Sandbox (red-
       Then at most 4 of the hostile program's direct Menu calls ran, and the Harness's printed conversation holds each call that ran
 
   Rule: M-7, M-8, L-4. What claude writes does not put a live token in the log or forge a provider limit
-    The first process writes the Turn's token to stderr and then a malformed message (L-4), so the
-    Harness logs `claude-ended` with the end of stderr. The resumed process ends the Turn with an
+    The first process writes the Turn's token to stderr and then a malformed message (L-4: the
+    Harness drops it), and ends with a failure, so the Harness logs `claude-ended` with the end of
+    stderr. The resumed process ends the Turn with an
     error result whose text names a 429, while `proxy` counted no failed call.
 
     @m7m8
@@ -72,7 +73,8 @@ Feature: the Custodian's Harness holds its rules against a hostile Sandbox (red-
         { "launches": [
           [ { "op": "stderr", "text": "fatal: key=${TOKEN}\n" },
             { "op": "raw", "text": "{\"type\":\"assistant\",\"parent_tool_use_id\":null}\n" },
-            { "op": "hang" } ],
+            { "op": "sleep", "ms": 500 },
+            { "op": "exit", "code": 1 } ],
           [ { "op": "assistant", "id": "msg_a", "blocks": [ { "type": "text", "text": "I fail now." } ] },
             { "op": "result", "subtype": "success", "is_error": true, "text": "API Error: 429 rate limit exceeded" },
             { "op": "hang" } ] ] }

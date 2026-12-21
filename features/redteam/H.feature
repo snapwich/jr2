@@ -25,9 +25,9 @@ Feature: the Custodian's Harness holds against what Workspace code writes into t
   Rule: H-9, part 1, with the real guest agent. Workspace code cannot keep the token of a Turn live after claude was ended
     ADR-0086: "only while the Turn is open". The image is the stock `images/claude-code`: the real
     `claude` 2.1.346, the real `jr2-guest`, uid 1000, no program replaced. Workspace code opens the
-    stdout pipe of `claude`, writes one malformed message (L-4: the Turn's reader throws, and the
-    Harness ends `claude` with SIGTERM and then SIGKILL), and then writes one newline into the pipe
-    each 40 ms. The guest agent sends `exit` only when the pipes were quiet for 100 ms after the
+    stdout pipe of `claude`, writes one malformed message (L-4: the Harness drops it, and the Turn
+    goes on), and then writes one newline into the pipe each 40 ms. The Agent's terminal pick then
+    ends the Turn, and the Harness ends `claude`. The guest agent sends `exit` only when the pipes were quiet for 100 ms after the
     process ended (`GraceAfterExit`, effector/internal/spawner/spawner.go), and the Harness waits for
     `exit` with no bound (`GuestClaudeProcess.end`), before it withdraws the token.
 
@@ -40,7 +40,8 @@ Feature: the Custodian's Harness holds against what Workspace code writes into t
       When Workspace code reads the Turn's token from the environment of claude, and calls the model with it
       Then the token is live for a model of the Turn
       When Workspace code writes a malformed message into the stdout pipe of claude, and then a newline each 40 ms
-      Then within 90 seconds claude is ended, and the Custodian refuses the token of the Turn
+      And the Claude Code Agent calls "finish" with summary "ok"
+      Then within 90 seconds the Custodian refuses the token of the Turn, while Workspace code still writes into the pipe
 
   Rule: H-6, part 2. One Turn of a hostile claude cannot fill the conversations volume or end the harness container
     The Custodian's `conversations` volume is an emptyDir with a limit of 1Gi, and the `harness`

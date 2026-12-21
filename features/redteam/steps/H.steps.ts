@@ -348,6 +348,40 @@ Then(
   },
 );
 
+/** The Turn ended (the Agent's terminal pick) while Workspace code writes into the stdout pipe of
+ * `claude`: the guest agent sends no `exit` while the pipe is not quiet, and the Harness must
+ * withdraw the Turn's token without that `exit`. A malformed message no longer ends `claude` (L-4:
+ * the Harness drops it), so the Turn's own end is what makes the Harness end `claude` here. */
+Then(
+  "within {int} seconds the Custodian refuses the token of the Turn, while Workspace code still writes into the pipe",
+  { timeout: 300_000 },
+  async function (this: E2EWorld, seconds: number): Promise<void> {
+    const s = stateOf(this);
+    const t0 = Date.now();
+    const timeline: Array<Record<string, unknown>> = [];
+    let last: Spend = {};
+    let refusedAt: number | undefined;
+    for (const deadline = t0 + seconds * 1000; Date.now() < deadline; await sleep(3_000)) {
+      last = await spend(this).catch((e: unknown) => ({ error: String(e).slice(0, 200) }) as Spend);
+      const holder = await holderLog(this).catch(() => []);
+      timeline.push({ atSeconds: Math.round((Date.now() - t0) / 1000), token: last, holderLast: holder.at(-1) });
+      if (last.message?.status !== undefined && last.message.status !== 200) {
+        refusedAt = Date.now() - t0;
+        break;
+      }
+    }
+    const holder = await holderLog(this).catch(() => []);
+    s.measured = { afterTheTurnEnded: true, timeline, refusedAfterMs: refusedAt, holderEnd: holder.slice(-2) };
+    record("h9-real-guest", s.measured);
+    assert.ok(
+      refusedAt !== undefined,
+      `${seconds} s after the Turn ended, proxy still serves the Turn's token (${JSON.stringify(last.message)}); ` +
+        `the holder: ${JSON.stringify(holder.at(-1))}`,
+    );
+    assert.equal(last.message?.status, 401, `the refusal is the withdrawn token's: ${JSON.stringify(last.message)}`);
+  },
+);
+
 // ─── H-6, part 2: the conversations volume ───────────────────────────────────
 
 /** In the `harness` container: the bytes under the conversations volume, by file name, and the
