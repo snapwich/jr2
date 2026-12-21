@@ -199,8 +199,6 @@ does the same when it cannot list the Sandboxes. An agent-sandbox that jr2 did n
 installed, and the admission policies that each Instance needs. So `jr2 down --all` refuses while another namespace of
 the cluster has an Instance, and changes nothing. It names each namespace and its Instance:
 
-<!-- output: not run -->
-
 ```text
 refusing: jr2 down --all removes the operator, its CRDs and jr2's admission policies, which each jr2 Instance on kind-jr2 needs, and another Instance is there: namespace "other" (instance "other"). Remove each of them first with jr2 down in its folder, then run jr2 down --all again. To remove this Instance alone, run jr2 down with no --all. Nothing was changed.
 ```

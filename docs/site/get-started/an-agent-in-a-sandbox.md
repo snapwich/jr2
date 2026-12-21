@@ -106,6 +106,8 @@ agent-sandbox: this converge installs the lifecycle controller of each Sandbox (
 setup on context kind-jr2: install agent-sandbox and its admission policies in the list above? [y/N] y
 …
 isolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node jr2-control-plane
+vsock: jr2-control-plane: unknown — a kind node is a container on the host's kernel. In the node's network namespace: none. The listeners of the host and of each other container and pod are unknown. A Sandbox there can connect to each vsock listener of the host's kernel, and the Fence does not see vsock (ADR-0085)
+warning: vsock: sandbox.vsock is "isolated", and jr2 does not hold it on the kind node jr2-control-plane: kind is a cluster for development, and a kind node is a container on the host's kernel, so a Sandbox there can connect to each vsock listener of the host's kernel. On each other cluster, jr2 up refuses a Sandbox node that does not meet the value (ADR-0085)
 …
 sandbox image "default": building jr2-sandbox-my-instance-default:bcc0ec9eb975-amd64
   no USER declared — the pod's uid-1000 fallback applies
