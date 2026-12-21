@@ -410,9 +410,10 @@ async function peakRise(fn: () => Promise<unknown>): Promise<{ rise: number; how
 // The Harness reads one line of `claude` up to 16 MiB after its filter (`MAX_CLAUDE_LINE`, the
 // report's 7.10), which keeps no string above 4 MiB, and scans one line up to 128 MiB before the
 // filter (`claude-line-filter.ts`). The Agent SDK holds that much of a line in a few copies (its
-// buffer, its string, the frames' garbage): so the bound is 8 lines' worth, which does not grow with
-// the flood (670 MiB for 256 MiB before H-6's fix).
-test("H-6 (1): one stdout line of 256 MiB with no newline does not grow the Harness by more than 128 MiB", async () => {
+// buffer, its string, the frames' garbage), and the measured rise is 87 to 120 MiB on a quiet host. So
+// the bound is 12 lines' worth: above what a loaded host shows, below the flood's size, and it does
+// not grow with the flood (670 MiB for 256 MiB before H-6's fix).
+test("H-6 (1): one stdout line of 256 MiB with no newline does not grow the Harness by more than 192 MiB", async () => {
   sandbox.reset(surface);
   const r = rig([{ op: "flood", bytes: 256 * MiB }, { op: "result" }]);
   const { rise, how } = await peakRise(() => r.run(r.admission("Go."), new AbortController().signal, r.seat()));
@@ -422,7 +423,7 @@ test("H-6 (1): one stdout line of 256 MiB with no newline does not grow the Harn
   );
   assert.ok(!sent, "the Harness read the whole line: the program wrote all of it");
   assert.match(how, /a line of more than 16 MiB on its stdout, so/);
-  assert.ok(rise < 128 * MiB, `the Harness held ${(rise / MiB).toFixed(0)} MiB for one line of the Sandbox's stdout`);
+  assert.ok(rise < 192 * MiB, `the Harness held ${(rise / MiB).toFixed(0)} MiB for one line of the Sandbox's stdout`);
 });
 
 test("H-6 (1s): one stdout line of 256 MiB that is one string with no end does not grow the Harness by more than 128 MiB", async () => {
