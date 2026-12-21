@@ -282,8 +282,9 @@ export async function clusterInit(
   }
   if (plan.kind === "done") {
     // Nothing to install, and still a read of each node (and the trials on Kata nodes, and jr2's labels), which install
-    // nothing on a node, so it asks nothing: a label is the API's metadata of a node, which the next run corrects; the record of each node's facts is fresh after each run, and `jr2 up` with
-    // operator.manage: false reads it alone (ADR-0085).
+    // nothing on a node, so it asks nothing: a label is the API's metadata of a node, which the next run corrects; the
+    // record of each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone
+    // (ADR-0085).
     const image = await getImage();
     if (!recorded) {
       opts.log(NODE_READ_NOTICE);
@@ -295,9 +296,10 @@ export async function clusterInit(
       await recordVsockIsolation(kube, kata, recorded, nodes, results, { ...ctx, ...poll });
       for (const line of vsockLines(kataNodes, recorded)) opts.log(line);
     }
+    // The boundary before the trial of the runtime, whose failure is a refusal: the run applies it also then.
+    await boundary();
     // jr2's labels of the nodes that pass its trials: a Sandbox is placed only on such a node (ADR-0085).
     await trialAndLabelKataNodes(kube, { nodes, kataNodes, reads: recorded, image, ...ctx, ...poll, log: opts.log });
-    await boundary();
     for (const line of plan.lines) opts.log(line);
     return 0;
   }

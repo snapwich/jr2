@@ -279,16 +279,16 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
     "ConfigMap jr2-system/jr2-kata-nodes",
   ]);
   const data = JSON.parse(writes[7]!.slice("data ".length)) as Record<string, string>;
-  // The trial of jr2's runtime on the node, and then jr2's labels of each sandbox.vsock value that the node meets: a
-  // Sandbox is placed only on a node with the label of its Instance's value (ADR-0085). Then the admission policy that
-  // holds the operator's writes, with its binding (ADR-0001).
+  // The admission policy that holds the operator's writes, with its binding (ADR-0001). Then the trial of jr2's runtime
+  // on the node, and jr2's labels of each sandbox.vsock value that the node meets: a Sandbox is placed only on a node
+  // with the label of its Instance's value (ADR-0085).
   assert.deepEqual(writes.slice(8), [
+    `ValidatingAdmissionPolicy undefined/${OPERATOR_BOUNDARY}`,
+    `ValidatingAdmissionPolicyBinding undefined/${OPERATOR_BOUNDARY}`,
     "Pod jr2-system/jr2-kata-trial",
     `label a ${vsockNodeLabel("isolated")}=true`,
     `label a ${vsockNodeLabel("no-listeners")}=true`,
     `label a ${vsockNodeLabel("warn")}=true`,
-    `ValidatingAdmissionPolicy undefined/${OPERATOR_BOUNDARY}`,
-    `ValidatingAdmissionPolicyBinding undefined/${OPERATOR_BOUNDARY}`,
   ]);
   assert.deepEqual(Object.keys(data), ["a"]);
   const entry = JSON.parse(data.a!);
@@ -301,8 +301,8 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
   assert.equal(lines[0], NODE_READ_NOTICE);
   assert.match(lines[0]!, /loads the kernel module vsock_diag/);
   assert.match(lines[1]!, /^vsock: a: isolated —/);
-  assert.match(lines[2]!, /^kata: a: labeled sandbox-vsock\.jr2\.dev\/isolated, /);
-  assert.equal(lines[3], `operator: applying the admission policy ${OPERATOR_BOUNDARY} with its binding`);
+  assert.equal(lines[2], `operator: applying the admission policy ${OPERATOR_BOUNDARY} with its binding`);
+  assert.match(lines[3]!, /^kata: a: labeled sandbox-vsock\.jr2\.dev\/isolated, /);
   assert.match(lines[4]!, /^cluster init: nothing to change — jr2's Kata is on a/);
   assert.match(lines[5]!, /^ {2}left out: cp \(cordoned/);
 });
