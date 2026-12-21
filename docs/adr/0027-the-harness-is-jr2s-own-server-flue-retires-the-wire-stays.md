@@ -73,6 +73,13 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   call. Each call waits for its turn in the line inside its execution. Then it asks `beforeToolRun`, runs, and tells its
   `tool_end` before its place goes. pi gives the results (`message_end`) in the model's order after the last call ends.
 
+  **The bound on results.** The Turn bounds the result of each tool that it offers, beside each tool's own bound
+  (`tool-result-bound.ts`). A result's text holds at most 128 KiB, above each tool's own bound, and the model reads
+  `[jr2 cut this result at 128 KiB]` at a cut. The results of one model answer hold at most 32 MiB together, their text
+  and the base64 of their images: the largest request of the Anthropic Messages API. A result past it is cut, and an
+  image that does not fit is one line of jr2's text. The calls of one model answer end before the next request, and
+  their results stay in the Harness's memory together: so the bound is on the model answer, not on one result.
+
   The reason for the order is a measurement on the real Anthropic API (Haiku 5.5, 2026-10-22), in the `@model` claim
   `continue-after-signed-push`
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). The model sent
@@ -176,7 +183,10 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   reads as Node's error for the same system call, so the model reads the text that pi's own `fs` calls would give. A
   second engine keeps this rule: it is the Harness's, not pi's.
   - `grep` is jr2's. pi's own `grep` starts `rg` in the Harness process, outside the Sandbox, and it can download `rg`.
-    jr2's `grep` runs `rg` in the Sandbox: the image's own, else the one that jr2 brings (ADR-0037).
+    jr2's `grep` runs `rg` in the Sandbox: the image's own, else the one that jr2 brings (ADR-0037). Its answer has pi's
+    grep's bounds: at most 200 lines and 50 KB, each line cut at 500 characters, with pi's words for each cut. A
+    minified bundle or a log has lines of megabytes, and the calls of one model answer to `grep` run at the same time,
+    so an answer bounded in lines alone could exhaust the Harness.
   - `find` is pi's, with jr2's search: `rg --files` in the Sandbox, by pi's rules for a pattern and pi's ignore list.
   - jr2 changes what pi does in three places, each for a reason of the Sandbox or of the Harness process. `~` in a path
     is the `HOME` of the image's user in the Sandbox, not the Harness's (ADR-0076). `read` sends an image as its bytes

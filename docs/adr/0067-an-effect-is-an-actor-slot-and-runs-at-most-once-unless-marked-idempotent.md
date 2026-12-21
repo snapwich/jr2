@@ -366,10 +366,13 @@ through the run host and holds no secret.
   tree (it reads no signature), answers `busy` when a rebase of the branch, or a merge, cherry-pick, revert or sequence
   in a worktree whose HEAD is the branch, is in progress, and otherwise copies each commit the Agent made after the
   source as its raw object with only its parents changed, then moves the branch with one `git update-ref <new> <old>` —
-  a compare-and-swap, tried again from the new tip at most 3 times — so files, index, HEAD and stash do not change. Its
-  answer is a field of the push's output beside the outcome: `sync: synced | already | skipped | busy | not-synced`,
-  with `syncReason` when it moved nothing (a push that published the Agent's own commit is `skipped`, with no call and
-  no bundle; every other push is synced, one that published nothing new included, so a plain push of the slot after a
+  a compare-and-swap, tried again from the new tip at most 3 times — so files, index, HEAD and stash do not change. It
+  copies at most 1000 commits, and the whole sync has 5 minutes: each commit costs two git processes in the Sandbox, the
+  Harness runs one sync at a time, and Workspace code can put any count of commits on the branch. Past either bound the
+  sync is `not-synced` with the reason, and moves nothing; the next push decides, as for a rewritten branch. Its answer
+  is a field of the push's output beside the outcome: `sync: synced | already | skipped | busy | not-synced`, with
+  `syncReason` when it moved nothing (a push that published the Agent's own commit is `skipped`, with no call and no
+  bundle; every other push is synced, one that published nothing new included, so a plain push of the slot after a
   squash is a fast-forward of the squashed commit). A Harness that cannot be reached answers `not-synced`; the push
   stays `pushed`. When the last push of a (slot, branch) answered `busy` or `not-synced`, jr2 runs its sync again before
   the next push of that key, in the Worktree of that push and with its bundle, which its row keeps until a sync finished

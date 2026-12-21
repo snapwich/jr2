@@ -115,7 +115,10 @@ as another, whatever it writes.
 - **The file tools reach what `bash` reaches.** Their I/O is the guest agent's, at the container's uid. `~` in a path is
   the Sandbox's `HOME`, as it is for `bash`. The checks of a path that the engine's tools make (whether a name is there,
   where a link points) go through the guest agent too. The file that holds the full output of a `bash` call is a file of
-  the Sandbox, in its `/tmp`, and the model reads it by the path in the result, with `read` or `bash`.
+  the Sandbox, in its `/tmp`, and the model reads it by the path in the result, with `read` or `bash`. It holds at most
+  32 MiB: the first MiB of the output, a line that says how many bytes are not kept, and the last bytes. The Harness
+  writes the output to its own `/tmp` while the call runs, a disk volume with a size limit, past which the kubelet
+  evicts the Workspace's Custodian; so the Harness keeps no more than that bound there, at any time.
 - **The project context is read from the Sandbox, as data.** The Harness reads an Agent's `AGENTS.md`, `CLAUDE.md` and
   skills, and the image user's context (`~/.pi/agent`), through the guest agent, as Workspace code left them
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). It reads at most 256 KiB, and it runs

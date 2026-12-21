@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 import {
   goneToolText,
   inputRequiredText,
+  MCP_LIST_PAGES,
+  MCP_TOOL_BYTES,
   MCP_CUT_MARK,
   McpHost,
   resultImages,
@@ -528,4 +530,59 @@ test("a Harness with no domain starts no stdio server: the first Turn fails with
       ),
     /notes did not answer: it is a stdio server, and this Harness has no Sandbox to start it in/,
   );
+});
+
+test("a list of pages is read whole, page by page (ADR-0079)", async () => {
+  const notes = new FakeMcpServer(["a", "b", "c", "d", "e"].map((n) => tool(n)));
+  notes.pageSize = 2;
+  const host = hostOver({ notes }, { notes: remote() });
+  const offered = await host.conversation("k", memorySeat()).tools([agentServer("notes", "*")], "/work", never);
+  assert.deepEqual(
+    offered.map((t) => t.tool),
+    ["a", "b", "c", "d", "e"],
+  );
+  assert.equal(notes.requests.filter((r) => r.method === "tools/list").length, 3);
+  await host.close();
+});
+
+test("a list of more than 100 pages fails the first Turn with jr2's words, and nothing is recorded (G-1)", async () => {
+  const notes = new FakeMcpServer(Array.from({ length: MCP_LIST_PAGES + 50 }, (_, i) => tool(`t${i}`)));
+  notes.pageSize = 1;
+  const host = hostOver({ notes }, { notes: remote() });
+  const seat = memorySeat();
+  await assert.rejects(host.conversation("k", seat).tools([agentServer("notes", "*")], "/work", never), {
+    message: "the tool list of the MCP server notes has more than 100 pages, so jr2 offers none of its tools",
+  });
+  assert.equal(seat.read(), undefined);
+  assert.equal(notes.requests.filter((r) => r.method === "tools/list").length, MCP_LIST_PAGES);
+  await host.close();
+});
+
+test("a tool whose declaration is more than 64 KiB is not offered, and the log says so; the others are (G-1)", async () => {
+  const notes = new FakeMcpServer([tool("small"), tool("huge", { description: "d".repeat(MCP_TOOL_BYTES) })]);
+  const said: string[] = [];
+  const host = hostOver({ notes }, { notes: remote() }, { say: (line) => said.push(line) });
+  const offered = await host.conversation("k", memorySeat()).tools([agentServer("notes", "*")], "/work", never);
+  assert.deepEqual(
+    offered.map((t) => t.tool),
+    ["small"],
+  );
+  assert.match(said.join("\n"), /action=tool-not-offered .*tool=huge .*more than 64 KiB/);
+  await host.close();
+});
+
+test("the deadline of a list cancels the page in flight and asks for no other page (G-1)", async () => {
+  const notes = new FakeMcpServer(Array.from({ length: 50 }, (_, i) => tool(`t${i}`)));
+  notes.pageSize = 1;
+  notes.pageDelayMs = 40;
+  const host = hostOver({ notes }, { notes: remote("https://mcp.example/mcp", 300) });
+  const spec = { ...agentServer("notes", "*"), timeoutMs: 300 };
+  await assert.rejects(host.conversation("k", memorySeat()).tools([spec], "/work", never), {
+    message: "notes did not answer: no answer in 0.3 s",
+  });
+  const asked = notes.requests.filter((r) => r.method === "tools/list").length;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(notes.requests.filter((r) => r.method === "tools/list").length, asked, "no page after the Turn failed");
+  assert.equal(notes.cancelled.length, 1, "the page in flight is cancelled");
+  await host.close();
 });

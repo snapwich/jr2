@@ -106,7 +106,10 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
   ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)) — on
   `POST /attach { slots }`, signed like every Harness call (ADR-0058). No stream per Workspace crosses the API server,
   and **`pods/exec` leaves the Orchestrator's RBAC**. It also binds work late: a pod already running receives its Repos,
-  the shape standby Sandboxes and Agent Substrate need.
+  the shape standby Sandboxes and Agent Substrate need. Each step of the attach but the clone and the checkout has 30 s:
+  from the second attach on, its git reads a clone's config that the Agent writes, and one line there (an `include` of a
+  FIFO) would hold git, and so the attach and each later attach of the Workspace, with no end. A step past its time
+  fails the attach with its command. The clone and the checkout take the time of the Repo's size.
 
 ## Considered options
 

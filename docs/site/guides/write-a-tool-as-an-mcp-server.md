@@ -131,6 +131,12 @@ To use a tool from those, run it as a remote server, and declare its `url`.
   fails before the model reads anything, and the Machine gets
   [`agent.fault`](../reference/mechanism-events.md#agent-fault) with the reason `<server> did not answer: <reason>`.
 - A line on stdout that is longer than 16 MiB stops the server.
+- The tool list has at most 100 pages and 1 MiB of JSON. A list that is larger fails the first Turn with the reason
+  `the tool list of the MCP server <server> is more than 1 MiB, so jr2 offers none of its tools` (or
+  `has more than 100 pages`). The server's `timeout` is for the whole list, not for each page.
+- A tool whose declaration (its name, its description and its `inputSchema`, as JSON) is more than 64 KiB is not given
+  to the model. The Harness writes one line in its log:
+  `jr2.harness action=tool-not-offered server=<server> tool=<tool> bytes=<n> msg="its declaration is more than 64 KiB: the tool is not offered (ADR-0079)"`
 - `jr2 up` refuses a `tools` list on a stdio server:
   `refusing: workflow "<workflow>": Agent "<slot>" gives a tools list for the stdio MCP server "<server>" — a stdio server takes none: the Agent gets every tool, because the server runs as Workspace code, and a list would guard nothing. Write { server: "<server>" } (ADR-0079)`
 - `jr2 up` refuses a stdio server on a Menu-only Agent:
