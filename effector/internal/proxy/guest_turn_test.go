@@ -937,6 +937,20 @@ func TestGuestWithdrawalOfAClientThatStoppedReading(t *testing.T) {
 					}
 					return 0
 				}, 1)
+				if !stream {
+					// The usage of a JSON answer is its last key. The upstream has written it, but
+					// `proxy` reads at its own pace: wait until `proxy` has read it, because a
+					// DELETE before that counts the answer's `max_tokens`, as for each cut answer.
+					turn := g.srv.guest.lookup(tok)
+					waitLen(t, func() int {
+						turn.mu.Lock()
+						defer turn.mu.Unlock()
+						if m := turn.usage["m-main"]; m != nil && m.Input == 5 {
+							return 1
+						}
+						return 0
+					}, 1)
+				}
 				start := time.Now()
 				code, by := g.withdraw("t1")
 				took := time.Since(start)
