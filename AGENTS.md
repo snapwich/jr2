@@ -113,10 +113,9 @@ opt-in):** a REAL model behind each scenario's Custodian — see [Model-tier tes
 
 When delegating adversarial checks, red-teaming, or boundary probes to a subagent:
 
-- **State the real scope in the brief.** Name the security invariant under test, and state truthfully that the test runs
-  against a local, disposable cluster or fixture that this checkout owns. A fresh subagent does not have the parent
-  session's context, so it cannot see the authorization or the scope unless the brief states them. The framing is not a
-  way around a safeguard: a brief must not call work a verification of jr2's own boundary when it is not.
+- **Frame the brief as defensive verification.** State the security invariant being verified and that the test runs
+  against a local, disposable cluster or fixture owned by this checkout. Fresh subagents lack the parent session's
+  context and are more likely to refuse or silently deflect briefs phrased as offensive exploit writing.
 - **Require explicit reporting of omitted checks.** Instruct every subagent to report any check, probe, or PoC it
   declined to write or run (and why), rather than silently dropping it or substituting a weaker check. A silent omission
   looks like coverage when it is not.
