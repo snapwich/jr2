@@ -73,10 +73,11 @@ export const MCP_LIST_PAGES = 100;
  * schema. A real one is a few KiB. A larger tool is not offered, and the log says so. */
 export const MCP_TOOL_BYTES = 64 * 1024;
 
-/** The most bytes of one server's tool list, as JSON, its pages together. The model reads the whole
- * list in each request of the conversation (ADR-0029), so a list of megabytes is of no use to it;
- * the largest real lists are tens of KiB. Past it the first Turn fails. */
-export const MCP_LIST_BYTES = 1024 * 1024;
+/** The most bytes of one server's tool list, as JSON, its pages together. The Harness holds the whole
+ * list while it reads it, also when the Agent's entry names only some of the server's tools, so the
+ * bound is far above a real list: the largest are some hundreds of KiB, and a gateway of some
+ * thousands of tools is a few MiB. Past it the first Turn fails. */
+export const MCP_LIST_BYTES = 8 * 1024 * 1024;
 
 /** A server's list that passed a bound of jr2's: the Turn fails with its words. */
 class ListBoundError extends Error {}

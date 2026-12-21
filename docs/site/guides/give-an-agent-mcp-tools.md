@@ -201,9 +201,9 @@ Machine gets [`agent.fault`](../reference/mechanism-events.md#agent-fault), and 
 `<server> did not answer: <reason>`. In the example, `agent.fault` goes to `failed`, and the run ends `failed` with that
 reason. At a later call, the model reads the same text, and the Turn goes on.
 
-The Harness reads a tool list of at most 100 pages and 1 MiB of JSON, and the server's `timeout` is for the whole list,
+The Harness reads a tool list of at most 100 pages and 8 MiB of JSON, and the server's `timeout` is for the whole list,
 not for each page. A larger list fails the first Turn in the same way, with the reason
-`the tool list of the MCP server <server> is more than 1 MiB, so jr2 offers none of its tools` (or
+`the tool list of the MCP server <server> is more than 8 MiB, so jr2 offers none of its tools` (or
 `has more than 100 pages`). A tool whose declaration is more than 64 KiB of JSON is not given to the model, and the
 Harness writes one line in its log that names it
 ([Write a tool as an MCP server](write-a-tool-as-an-mcp-server.md#rules) gives the line).

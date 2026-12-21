@@ -131,8 +131,8 @@ To use a tool from those, run it as a remote server, and declare its `url`.
   fails before the model reads anything, and the Machine gets
   [`agent.fault`](../reference/mechanism-events.md#agent-fault) with the reason `<server> did not answer: <reason>`.
 - A line on stdout that is longer than 16 MiB stops the server.
-- The tool list has at most 100 pages and 1 MiB of JSON. A list that is larger fails the first Turn with the reason
-  `the tool list of the MCP server <server> is more than 1 MiB, so jr2 offers none of its tools` (or
+- The tool list has at most 100 pages and 8 MiB of JSON. A list that is larger fails the first Turn with the reason
+  `the tool list of the MCP server <server> is more than 8 MiB, so jr2 offers none of its tools` (or
   `has more than 100 pages`). The server's `timeout` is for the whole list, not for each page.
 - A tool whose declaration (its name, its description and its `inputSchema`, as JSON) is more than 64 KiB is not given
   to the model. The Harness writes one line in its log:
