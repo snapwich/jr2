@@ -329,8 +329,9 @@ the keyboard.
   kernel modules on each node, and that the install restarts containerd on each such node. It asks under its own
   confirmation, which `--yes` answers. Each run that does not refuse or abort reads each node with a short pod and
   records its facts. The read asks nothing, and before a read that no question comes before, the command prints what the
-  read does on a node (ADR-0085). A run that finds each part asks nothing, writes one line, and changes no node. A node
-  that joins later has no Kata until the next run.
+  read does on a node (ADR-0085). A run that finds each part asks nothing and installs nothing on a node: it reads and
+  tries each node of jr2's Kata again, and puts or takes off jr2's labels of `sandbox.vsock` (ADR-0085). A node that
+  joins later has no Kata until the next run.
 - **It targets the current context**, as each command does, and it reads no instance: it needs no `jr2.config.ts`, so
   the owner of a cluster can run it before an Instance exists.
 - **It creates no cluster, and installs no CNI.** A kind cluster needs node settings that only a kind config file can

@@ -482,7 +482,9 @@ cluster that cannot give that boundary.
   binds the trial's proof to the node's uid and kernel version, not to its boot, so that a restart does not ask for a
   new `jr2 cluster init`. When the admin set the value by hand and not at each boot, the node is not isolated after a
   restart, and the record still says that it is, until the next `jr2 cluster init`. With `operator.manage: true`, each
-  converge runs the trial again and sees it.
+  converge of an Instance with `sandbox.vsock: "isolated"` runs the trial again and sees it. A converge with another
+  value runs no trial where it needs none: it carries the earlier result from the node's own entry, and with it the
+  label `sandbox-vsock.jr2.dev/isolated`, until a trial replaces it.
 - **Docker access gives Workspace code the whole guest kernel.** The node stays held by the guest's kernel boundary, and
   the Fence holds the network only as far as the CNI drops a forged source address (ADR-0084).
 - **A Workspace with Docker access costs one more block device and one more container.** Docker's data is one more
