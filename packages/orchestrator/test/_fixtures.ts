@@ -215,10 +215,10 @@ export class MockFlueClient implements AgentRunPort {
   /** Simulate a settlement with a TYPED `SettlementError` — the rejection carries `settlement`
    * the way the wire client's `SettlementFault` does, so the actor can switch on `error.type`
    * (ADR-0035's runaway class) without this suite touching the wire. */
-  faultSettled(type: string, message: string): void {
+  faultSettled(type: string, message: string, more: Record<string, unknown> = {}): void {
     this.pending.pop()?.reject(
       Object.assign(new Error(`submission settled failed: ${message}`), {
-        settlement: { submissionId: `sub-${this.seq}`, outcome: "failed", error: { type, message } },
+        settlement: { submissionId: `sub-${this.seq}`, outcome: "failed", error: { type, message, ...more } },
       }),
     );
   }
