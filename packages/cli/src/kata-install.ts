@@ -1027,7 +1027,9 @@ async function deleteLeftPods(
   for (const p of pods) {
     const born = Date.parse(p.metadata.creationTimestamp ?? "");
     if (Number.isNaN(born) || opts.now() - born < (opts.leftMs ?? SHORT_POD_LEFT_MS)) continue;
-    await kube.deleteObject({ kind: "pod", name: p.metadata.name, namespace: opts.namespace, ...ctx }).catch(() => {});
+    await kube
+      .deleteObject({ kind: "pod", name: p.metadata.name, namespace: opts.namespace, wait: false, ...ctx })
+      .catch(() => {});
   }
 }
 
@@ -1133,7 +1135,9 @@ async function runShortPods(
     }
   } finally {
     for (const name of names.values()) {
-      await kube.deleteObject({ kind: "pod", name, namespace: opts.namespace, ...ctx }).catch(() => {});
+      // No wait for the pod to go: a pod on a node whose kubelet does not answer stays Terminating, and the command
+      // would wait for it with no end. The next command deletes a pod that stays (`deleteLeftPods`).
+      await kube.deleteObject({ kind: "pod", name, namespace: opts.namespace, wait: false, ...ctx }).catch(() => {});
     }
   }
   return out;
@@ -1425,7 +1429,10 @@ export async function trialVsockIsolation(
     for (const [node, result] of judged) results.set(node, result);
   } finally {
     for (const name of listenNames.values()) {
-      await kube.deleteObject({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => {});
+      // No wait, as for each short pod: a listener on a node whose kubelet does not answer stays Terminating.
+      await kube
+        .deleteObject({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, wait: false, ...ctx })
+        .catch(() => {});
     }
   }
   return results;
