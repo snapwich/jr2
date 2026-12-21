@@ -666,7 +666,7 @@ func (s *Server) guestRefuse(w http.ResponseWriter, status int, kind, reason, te
 }
 
 func writeAnthropicError(w http.ResponseWriter, status int, kind, text string) {
-	body, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": text}})
+	body, _ := json.Marshal(map[string]any{keyType: "error", "error": map[string]string{keyType: kind, "message": text}})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(append(body, '\n'))
@@ -764,7 +764,7 @@ func (g *guestCall) settle(s *Server) {
 // output is the call's `max_tokens`, the most that it can have spent.
 func (g *guestCall) logUsage(s *Server, bound bool) {
 	line := func(model string, u guestUsage, bound bool) {
-		s.log.Line("action", "guest-usage", "turn", g.turn.id, "model", model,
+		s.log.Line("action", "guest-usage", "turn", g.turn.id, keyModel, model,
 			"input", strconv.FormatInt(u.input, 10), "output", strconv.FormatInt(u.output, 10),
 			"cache_read", strconv.FormatInt(u.cacheRead, 10), "cache_write", strconv.FormatInt(u.cacheWrite, 10),
 			"bound", strconv.FormatBool(bound))
@@ -901,7 +901,6 @@ func (s *Server) serveGuestModel(w http.ResponseWriter, r *http.Request) {
 	// with it: a stream may last minutes after that.
 	r.Body = &sentBody{b: body, done: free}
 	r.ContentLength = int64(len(body))
-	body = nil
 	r.TransferEncoding = nil
 	// The token never goes upstream: the Stand-in takes its place, and the target's swap puts the
 	// key on. Each other credential header is removed by the check.
@@ -915,7 +914,7 @@ func (s *Server) serveGuestModel(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del("Accept-Encoding")
 	t := turn.target
 	c := &call{label: GuestModelName, scheme: t.scheme, host: t.host, port: t.port, path: t.base + path, query: query,
-		exact: true, extra: []string{"turn", turn.id, "upstream", t.id, "model", model},
+		exact: true, extra: []string{"turn", turn.id, "upstream", t.id, keyModel, model},
 		guest: gc}
 	g := gate{label: GuestModelName, port: "443", bound: t.secrets, open: len(t.secrets) == 0, path: c.path}
 	if !s.check(w, r, g, c) {

@@ -14,7 +14,7 @@ func TestTheJudgeReadsARefusedShapeInEachSpelling(t *testing.T) {
 	many := `{"type":"image",` +
 		func() string {
 			var b strings.Builder
-			for i := 0; i < 3000; i++ {
+			for i := range 3000 {
 				b.WriteString(`"k` + strings.Repeat("x", i%7) + `":1,`)
 			}
 			return b.String()

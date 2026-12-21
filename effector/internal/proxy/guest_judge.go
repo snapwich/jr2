@@ -16,6 +16,13 @@ import (
 	"strings"
 )
 
+// The keys of a Messages body that the judge and the route name.
+const (
+	keyModel   = "model"
+	keyType    = "type"
+	keyContent = "content"
+)
+
 // The bounds of the judge.
 const (
 	// maxGuestKeys bounds the top-level keys of a body. The judge keeps the hash of each top-level
@@ -31,7 +38,7 @@ const (
 	maxJSONDepth = 1000
 	// maxJudgedKey is the longest raw key that can name a judged key, with each of its characters
 	// written as `\uXXXX`: a longer key names no key that the judge reads.
-	maxJudgedKey = 6 * len("content")
+	maxJudgedKey = 6 * len(keyContent)
 	// maxJudgedValue is the longest raw value of a judged string (a type) that the judge decodes.
 	// A longer one is compared as it is written: it names no type of the API.
 	maxJudgedValue = 4096
@@ -69,7 +76,7 @@ func judgeGuestRequest(body []byte, models []string) (
 		if j.model != nil && *j.model != "" {
 			what = "the model " + strconv.Quote(*j.model) + " is not a model of this Turn"
 		}
-		return "", 0, http.StatusForbidden, errPermission, "model", what + ": " + admitted
+		return "", 0, http.StatusForbidden, errPermission, keyModel, what + ": " + admitted
 	}
 	// The count of a call that the withdrawal of its token cuts uses it (guestCall.settle), so it
 	// must be a value that `proxy` reads as the upstream does.
@@ -170,7 +177,7 @@ var (
 func (j *guestJudge) topValue(key string) error {
 	s := &j.s
 	switch key {
-	case "model":
+	case keyModel:
 		if s.peek() != '"' {
 			// Not a string: no model of the Turn.
 			j.model = new(string)
@@ -265,7 +272,7 @@ func (j *guestJudge) tools() error {
 		}
 		var typ []byte
 		err := j.judgedObject(2, func(key string, d int) error {
-			if key != "type" || s.peek() != '"' {
+			if key != keyType || s.peek() != '"' {
 				return s.skip(d)
 			}
 			raw, err := s.str()
@@ -274,7 +281,7 @@ func (j *guestJudge) tools() error {
 			}
 			typ, err = judgedValue(raw)
 			return err
-		}, "type")
+		}, keyType)
 		if errors.Is(err, errKeyTwice) {
 			return errToolNotObject
 		}
@@ -299,11 +306,11 @@ func (j *guestJudge) messages() error {
 			return s.skip(2)
 		}
 		return j.judgedObject(2, func(key string, depth int) error {
-			if key == "content" {
+			if key == keyContent {
 				return j.blocks(depth)
 			}
 			return s.skip(depth)
-		}, "content")
+		}, keyContent)
 	})
 }
 
@@ -330,7 +337,7 @@ func (j *guestJudge) block(depth int) error {
 	var typ []byte
 	return j.judgedObject(depth, func(key string, d int) error {
 		switch key {
-		case "type":
+		case keyType:
 			if s.peek() != '"' {
 				return s.skip(d)
 			}
@@ -351,11 +358,11 @@ func (j *guestJudge) block(depth int) error {
 				return s.skip(d)
 			}
 			return j.source(d)
-		case "content":
+		case keyContent:
 			return j.blocks(d)
 		}
 		return s.skip(d)
-	}, "type", "source", "content")
+	}, keyType, "source", keyContent)
 }
 
 // source reads the `source` object of a block: its `type` `url` or `file` is refused, and its
@@ -364,7 +371,7 @@ func (j *guestJudge) source(depth int) error {
 	s := &j.s
 	return j.judgedObject(depth, func(key string, d int) error {
 		switch key {
-		case "type":
+		case keyType:
 			if s.peek() != '"' {
 				return s.skip(d)
 			}
@@ -385,11 +392,11 @@ func (j *guestJudge) source(depth int) error {
 					"a file that the model provider stores for each holder of the key, outside the Sandbox"))
 			}
 			return nil
-		case "content":
+		case keyContent:
 			return j.blocks(d)
 		}
 		return s.skip(d)
-	}, "type", "content")
+	}, keyType, keyContent)
 }
 
 // judgedObject reads an object at depth, and gives the value of each key to value: the key's name
@@ -667,7 +674,7 @@ func (s *jsonScan) str() ([]byte, error) {
 				return nil, errJSON
 			}
 			for _, h := range b[i+2 : i+6] {
-				if !('0' <= h && h <= '9' || 'a' <= h && h <= 'f' || 'A' <= h && h <= 'F') {
+				if (h < '0' || h > '9') && (h < 'a' || h > 'f') && (h < 'A' || h > 'F') {
 					return nil, errJSON
 				}
 			}

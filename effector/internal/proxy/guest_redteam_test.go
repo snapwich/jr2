@@ -211,9 +211,7 @@ func TestRedteamH2ConcurrentLargestBodiesStayFarBelowTheMemoryLimit(t *testing.T
 		peak := peakHeap(func() {
 			var wg sync.WaitGroup
 			for i := range n {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					req, _ := http.NewRequestWithContext(context.Background(), "POST", guestBase+guestMessages,
 						bytes.NewReader(body))
 					req.Header.Set("x-api-key", tok)
@@ -225,7 +223,7 @@ func TestRedteamH2ConcurrentLargestBodiesStayFarBelowTheMemoryLimit(t *testing.T
 					_, _ = io.Copy(io.Discard, res.Body)
 					_ = res.Body.Close()
 					codes.Store(i, res.StatusCode)
-				}()
+				})
 			}
 			wg.Wait()
 		})
@@ -311,9 +309,7 @@ func TestRedteamH2MemoryOfLargestBodiesThatAreNotHostile(t *testing.T) {
 		peak := peakHeap(func() {
 			var wg sync.WaitGroup
 			for range n {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					req, _ := http.NewRequestWithContext(context.Background(), "POST", guestBase+guestMessages,
 						bytes.NewReader(body))
 					req.Header.Set("x-api-key", tok)
@@ -321,7 +317,7 @@ func TestRedteamH2MemoryOfLargestBodiesThatAreNotHostile(t *testing.T) {
 						_, _ = io.Copy(io.Discard, res.Body)
 						_ = res.Body.Close()
 					}
-				}()
+				})
 			}
 			wg.Wait()
 		})

@@ -34,15 +34,15 @@ var testAuth = "Basic " + base64.StdEncoding.EncodeToString([]byte(testUser+":"+
 
 // tokenWorld is a world whose one entry, "*", names a clone Secret with the
 // test's token, mounted as the pod mounts it.
-func tokenWorld(t *testing.T, rm *remote, change ...func(*Options)) *world {
+func tokenWorld(t *testing.T, rm *remote) *world {
 	t.Helper()
 	secrets := t.TempDir()
 	write(t, filepath.Join(secrets, "jr2-git-tok", secretKeyUsername), []byte(testUser+"\n"))
 	write(t, filepath.Join(secrets, "jr2-git-tok", secretKeyPassword), []byte(testPassword+"\n"))
-	return newWorldOn(t, rm, append([]func(*Options){func(o *Options) {
+	return newWorldOn(t, rm, func(o *Options) {
 		o.SecretsDir = secrets
 		o.Config = Config{Credentials: []CredentialEntry{{Match: "*", TokenSecret: "jr2-git-tok"}}}
-	}}, change...)...)
+	})
 }
 
 func commitFile(t *testing.T, work, name string, content []byte) {

@@ -98,10 +98,7 @@ func runVsockListen(ctx context.Context, token string, timeout time.Duration, on
 		if rem <= 0 {
 			break
 		}
-		waitMs := min(int(rem.Milliseconds()), 250)
-		if waitMs < 1 {
-			waitMs = 1
-		}
+		waitMs := max(min(int(rem.Milliseconds()), 250), 1)
 		pfds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 		n, err := unix.Poll(pfds, waitMs)
 		if err != nil {
@@ -143,10 +140,7 @@ func runVsockDial(cid, port uint32, token string, timeout time.Duration) (outcom
 
 	err = unix.Connect(fd, &unix.SockaddrVM{CID: cid, Port: port})
 	if err == unix.EINPROGRESS {
-		waitMs := int(timeout.Milliseconds())
-		if waitMs < 1 {
-			waitMs = 1
-		}
+		waitMs := max(int(timeout.Milliseconds()), 1)
 		pfds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
 		n, pollErr := unix.Poll(pfds, waitMs)
 		if pollErr != nil {
