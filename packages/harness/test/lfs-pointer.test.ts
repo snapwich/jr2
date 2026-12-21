@@ -61,6 +61,8 @@ function realGit(dir: string): NetGit {
       child.stdout.on("data", (c: Buffer) => out.push(c));
       child.stderr.on("data", (c: Buffer) => (err += c.toString()));
       child.on("close", (code) => resolve({ code: code ?? 1, out: Buffer.concat(out), err }));
+      // A git that reads no stdin can end before the write: that EPIPE is not a failure of the call.
+      child.stdin.on("error", () => {});
       child.stdin.end(opts?.stdin ?? "");
     });
 }
