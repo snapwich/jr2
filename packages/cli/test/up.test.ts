@@ -1785,7 +1785,7 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
   assert.ok(w.kube.created.includes("jr2-system/secret/jr2-capability-key"), "the key is created, never applied");
   assert.deepEqual(config, {
     credentials: [{ match: "e.test/", tokenSecret: gitTokenSecretName("e.test/"), sshSecret: "jr2-git-ssh" }],
-    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
+    clusterCidrs: ["10.96.0.0/16", "10.244.0.0/24"],
     capabilityKey: Buffer.from(keySecret.data.public!, "base64").toString(),
     namespace: "myinst",
   });
@@ -5006,7 +5006,7 @@ test("an mcp Effect places its server's secret in the Instance Effector, and eff
     targets: [{ scheme: "https", host: "mcp.slack.example", port: 443, secrets: ["SLACK_TOKEN"] }],
     mcp: { "slack-acme": { url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN", timeoutMs: 90_000 } },
     // The cluster's ranges, for the Effector's dial guard (ADR-0059).
-    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
+    clusterCidrs: ["10.96.0.0/16", "10.244.0.0/24"],
   });
   assert.equal(custodian.pod.terminationGracePeriodSeconds, 120, "the server's timeout, plus the read margin");
 });
@@ -5065,7 +5065,7 @@ test("an http Effect places its secret in the Instance Effector, a container of 
     placement: "instance",
     targets: [{ scheme: "https", host: "jira.example.com", port: 443, secrets: ["jira"] }],
     // The cluster's ranges, for the Effector's dial guard (ADR-0059).
-    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
+    clusterCidrs: ["10.96.0.0/16", "10.244.0.0/24"],
   });
   const { pod, effector } = custodian;
   assert.equal(pod.terminationGracePeriodSeconds, 150, "the longest Effect timeout, plus the read margin");
