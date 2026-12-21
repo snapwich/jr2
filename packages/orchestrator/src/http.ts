@@ -611,7 +611,6 @@ async function filterAsync<T>(items: readonly T[], keep: (item: T) => Promise<bo
  * PICK is the point, so the listing goes deeper before it truncates. */
 const RESOLVE_LIMIT = 10;
 
-/** Read a request body as JSON, tolerating an empty body (→ {}) and malformed JSON (→ {}). */
 /**
  * The body of `c` as text, read with the bound `max` (`limitedBody`), or the 413 that refuses it.
  * `what` names the body in the refusal, and `refused` (default: nothing was done) says what did not
@@ -630,6 +629,7 @@ async function boundedBody(
   return new TextDecoder().decode(bytes);
 }
 
+/** Read a request body as JSON, tolerating an empty body (→ {}) and malformed JSON (→ {}). */
 async function readJson(text: Promise<string>): Promise<Record<string, unknown>> {
   try {
     const raw = await text;
