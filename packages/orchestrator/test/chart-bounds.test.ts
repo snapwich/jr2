@@ -1,0 +1,75 @@
+// The Chart door's bounds (ADR-0070): what one Chart may cost the Orchestrator to admit, and what
+// its refusal report may hold. A planner Agent's pick reaches the door with no token, and the door
+// admits a Chart again at each restore of a parked run, so each check must stay linear in the text.
+// Each Chart here is one that held the event loop for minutes or ended the process before its bound
+// (the red-team validation of v0.12.0); each time bound is far above the bounded cost and far below
+// the unbounded one, so a regression fails it.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { UnknownActorLogic } from "xstate";
+import { admitChart, ChartRefusal } from "../src/chart.ts";
+import { agent } from "../src/harness-client.ts";
+import type { LentParts, OpenBodyDeclaration } from "../src/open-body.ts";
+
+const decl = (size = 65536): OpenBodyDeclaration => ({
+  lends: { agents: ["coder"], guards: ["underLimit"] },
+  allows: { models: ["stub/model"], workspace: ["none", "write"] },
+  ceilings: { turns: 6, wallClock: "10m", transitions: 500, fanOut: 2, size },
+});
+const lent: LentParts = {
+  actors: { coder: agent({ model: "stub/model", instructions: "You code." }) as unknown as UnknownActorLogic },
+  guards: { underLimit: () => true },
+  actions: {},
+  delays: {},
+};
+
+/** The door's report and its time: `[]` when it admits. */
+function door(text: string, size = 65536): { report: string[]; ms: number } {
+  const t0 = performance.now();
+  try {
+    admitChart(text, decl(size), lent);
+    return { report: [], ms: performance.now() - t0 };
+  } catch (err) {
+    assert.ok(err instanceof ChartRefusal, `not a ChartRefusal: ${String(err)}`);
+    return { report: err.report, ms: performance.now() - t0 };
+  }
+}
+
+const set = (state: string, path: string, from: string) =>
+  `[[states.${state}.entry]]\ntype = "set"\npath = "${path}"\nfrom = "${from}"\n`;
+
+// --- The dataflow check: linear in the writes, refused or admitted --------------------------------
+
+/** K writes of `a` from a reference of itself, and one read below it: K^9 calls with no memo. */
+const selfWrites = (k: number): string =>
+  `initial = "a"\n[states.a]\n${set("a", "a", "{{context.a}}").repeat(k)}` +
+  `[states.a.on.done]\ntarget = "b"\n[states.a.invoke]\nsrc = "coder"\n[states.a.invoke.input]\nprompt = "{{context.a.x}}"\n` +
+  `[states.b]\ntype = "final"\n[events.done.input]\ntype = "object"\n`;
+
+/** The form that the door admits: the last write supplies the read, so each restore admits it again. */
+const admittedSelfWrites = (k: number): string =>
+  `initial = "a"\n[context]\nb = 0\n[output]\nv = "{{context.a.x}}"\n[states.a]\n` +
+  set("a", "a", "{{context.b}}") +
+  set("a", "b", "{{context.b}}").repeat(k) +
+  `[[states.a.entry]]\ntype = "set"\npath = "a.x"\nfrom = 1\n[states.a.after.540000]\ntarget = "z"\n[states.z]\ntype = "final"\n`;
+
+test("rule 7: writes of a path from a reference of itself are checked in linear time, and still refused", () => {
+  // With no memo, K=7 took 36 s and K=10 kept the event loop for 5 minutes.
+  for (const k of [10, 200]) {
+    const { report, ms } = door(selfWrites(k));
+    assert.equal(report.length, 1, report.join("\n"));
+    assert.match(report[0]!, /^states\.a\.invoke\.input: context\.a\.x is supplied by nothing/);
+    assert.ok(ms < 2000, `K=${k}: ${Math.round(ms)} ms`);
+  }
+});
+
+test("rule 7: the admitted form is admitted in linear time, so a restore of its parked run is fast", () => {
+  // With no memo, K=12 held the event loop for 193 s at the door and past the liveness window at
+  // each boot, because the restore admits the Chart again.
+  for (const k of [12, 500]) {
+    const { report, ms } = door(admittedSelfWrites(k));
+    assert.deepEqual(report, []);
+    assert.ok(ms < 2000, `K=${k}: ${Math.round(ms)} ms`);
+  }
+});

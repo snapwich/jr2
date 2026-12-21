@@ -1345,6 +1345,10 @@ class Door {
     /** The action's path in the Chart, for a line that names the write. */
     at: string;
   }> = [];
+  /** {@link written} by the first segment of each path, made at the first dataflow question. */
+  private writtenByFirst: Map<string, Door["written"]> | undefined;
+  /** The answers of {@link contextSupplies}, by depth and path. */
+  private readonly supplies = new Map<string, ContextSupply>();
   /** Every reference, checked once the walk has seen every write (rule 7). */
   private readonly refs: Array<{ ref: string; path: string; scope: EventScope; optionalOk: boolean }> = [];
   /** Every `always` edge, for the cycle check. */
@@ -2214,15 +2218,44 @@ class Door {
     }
   }
 
-  /** Is a context path always there: in the initial context, at or above a path a write supplies,
-   * or below a `set` whose one reference supplies the rest? */
-  /** True when something always supplies the path; false when nothing writes it; or the one
-   * write that would, whose source a pick may leave out (the first such write, in Chart order). */
-  private contextSupplies(
-    rest: Array<string | number>,
-    depth: number,
-  ): boolean | { kind: string; at: string; source: string; why: string } {
+  /**
+   * Is a context path always there: in the initial context, at or above a path a write supplies,
+   * or below a `set` whose one reference supplies the rest? True when something always supplies the
+   * path; false when nothing writes it; or the one write that would, whose source a pick may leave
+   * out (the first such write, in Chart order).
+   *
+   * The answer for one path at one depth is the same each time it is asked, so it is kept: with no
+   * memo, K writes of one path from a reference of itself ask the same questions K^9 times, and a
+   * Chart of 1 KiB held the event loop for minutes, at the door and again at each restore. The
+   * depth is part of the key, so the memo gives exactly the answers of the walk with no
+   * memo, and the walk cannot meet a path whose answer it is still finding.
+   */
+  private contextSupplies(rest: Array<string | number>, depth: number): ContextSupply {
     if (depth > MAX_NESTING) return false;
+    const key = `${depth}:${rest.join(".")}`;
+    const known = this.supplies.get(key);
+    if (known !== undefined) return known;
+    const answer = this.contextSuppliesOnce(rest, depth);
+    this.supplies.set(key, answer);
+    return answer;
+  }
+
+  /** The writes whose path starts at `first`, in Chart order; every write when there is none. */
+  private writtenUnder(first: string | number | undefined): Door["written"] {
+    if (first === undefined) return this.written;
+    if (!this.writtenByFirst) {
+      this.writtenByFirst = new Map();
+      for (const w of this.written) {
+        const k = String(w.path[0]);
+        const ws = this.writtenByFirst.get(k);
+        if (ws) ws.push(w);
+        else this.writtenByFirst.set(k, [w]);
+      }
+    }
+    return this.writtenByFirst.get(String(first)) ?? [];
+  }
+
+  private contextSuppliesOnce(rest: Array<string | number>, depth: number): ContextSupply {
     let v: unknown = this.chart.context ?? {};
     let inContext = true;
     for (const seg of rest) {
@@ -2236,7 +2269,8 @@ class Door {
     const isPrefix = (a: Array<string | number>, b: Array<string | number>) =>
       a.length <= b.length && a.every((s, i) => String(b[i]) === String(s));
     let optional: { kind: string; at: string; source: string; why: string } | undefined;
-    for (const w of this.written) {
+    // A write supplies a path at, above or below it: each shares the path's first segment.
+    for (const w of this.writtenUnder(rest[0])) {
       const atOrAbove = isPrefix(rest, w.path);
       if (!atOrAbove && !(w.kind === "set" && isPrefix(w.path, rest))) continue;
       const source = w.kind === "increment" ? undefined : wholeRefOf(w.from);
@@ -2658,6 +2692,8 @@ function subsetFaults(
 /** A reference's fault, or undefined when it is always supplied. `optional`: the one fault is a
  * field that may be absent, which a `set` or `append` from it alone may read. */
 type RefCheck = { fault: string; optional?: true } | undefined;
+/** What {@link Door.contextSupplies} finds for one path. */
+type ContextSupply = boolean | { kind: string; at: string; source: string; why: string };
 
 /** The reference a value is, when it is one reference alone. */
 function wholeRefOf(v: unknown): string | undefined {
