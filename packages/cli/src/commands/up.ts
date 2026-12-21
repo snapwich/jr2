@@ -3,8 +3,9 @@
 // writes is an object of the Kubernetes API. Layers in order: the AGENTS.md block (ADR-0072: a file in the Instance
 // folder, not the cluster) → typecheck → the Machine walk → staging the Assembly (ADR-0069) → the Kubernetes floor
 // (ADR-0037) → ownership → the state volume → the nodes, and what the cluster has of Kata (read only, ADR-0085) →
-// first contact → the namespace → the admission policy of Docker access → the PriorityClasses → image resolution →
-// the operator image → the Isolation case (a node read in jr2-system, or with `operator.manage: false` jr2's record of
+// with `operator.manage: false`, the operator's admission policy (read only, ADR-0001) → first contact → the namespace
+// → the admission policy of Docker access → the PriorityClasses → image resolution → the operator image → the
+// Isolation case (a node read in jr2-system, or with `operator.manage: false` jr2's record of
 // the nodes alone, and a trial pod on each Sandbox node in the Instance's namespace; found and printed, never
 // installed: `jr2 cluster init` installs Kata, ADR-0085) → the other Kit images → Sandbox Images → Secrets (+
 // preflight of referenced Secrets) → the namespace's NetworkPolicies of the Fence and its check (ADR-0084) → the
@@ -539,6 +540,24 @@ export async function up(args: string[], io: Io): Promise<number> {
   // so the first converge that applies them asks in the same question; a converge that finds them asks nothing.
   const dockerList =
     docker.length > 0 && (await planDockerGuard(kube, ctx)) === "install" ? describeDockerGuard() : undefined;
+  // --- the operator's boundary (ADR-0001), with operator.manage: false: before the first write -------------------
+  // The admin's operator runs with no policy of jr2's unless the admin applied it (`jr2 cluster init` does): with no
+  // boundary its ServiceAccount writes pods and ConfigMaps in each namespace, jr2-system and kube-system too. So jr2 up
+  // reads the policy and its binding here, after the reads above and before the question and the namespace, and
+  // refuses while one is not the one that this Kit applies: a converge that is refused writes nothing.
+  if (config.operator?.manage === false) {
+    let boundaryGap: string | undefined;
+    try {
+      boundaryGap = await readOperatorBoundary(kube, ctx);
+    } catch (err) {
+      activity(io, `refusing: ${err instanceof Error ? err.message : String(err)} Nothing was applied.`);
+      return 1;
+    }
+    if (boundaryGap !== undefined) {
+      activity(io, `refusing: ${boundaryGap} ${operatorPriorityLine(config.priorityClasses)} Nothing was applied.`);
+      return 1;
+    }
+  }
 
   if (!ns || !owner || sandboxList !== undefined || dockerList !== undefined) {
     for (const line of [...(sandboxList ?? []), ...(dockerList ?? [])]) activity(io, line);
@@ -1374,20 +1393,7 @@ export async function up(args: string[], io: Io): Promise<number> {
             "`jr2 cluster init` writes (ADR-0085)"
           : ""),
     );
-    // The admin's operator runs with no policy of jr2's unless the admin applied it (`jr2 cluster init` does): with no
-    // boundary its ServiceAccount writes pods and ConfigMaps in each namespace, jr2-system and kube-system too
-    // (ADR-0001). So jr2 up reads the policy and its binding, and refuses while one does not hold.
-    let boundaryGap: string | undefined;
-    try {
-      boundaryGap = await readOperatorBoundary(kube, ctx);
-    } catch (err) {
-      activity(io, `refusing: ${err instanceof Error ? err.message : String(err)}`);
-      return 1;
-    }
-    if (boundaryGap !== undefined) {
-      activity(io, `refusing: ${boundaryGap} ${operatorPriorityLine(config.priorityClasses)}`);
-      return 1;
-    }
+    // The operator's boundary was read before the first write of this converge (above).
     if (carried.composesSandbox) {
       try {
         capabilityKey = await readCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });

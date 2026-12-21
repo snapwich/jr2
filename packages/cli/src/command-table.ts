@@ -284,7 +284,7 @@ const TABLE = [
       "lists each part before it asks; containerd restarts on each node where it installs",
       "with nothing to install, it says so, and only reads, tries and labels the nodes again",
       "refuses when no node has KVM: jr2 up then finds the node's-kernel case",
-      "applies the admission policy jr2-operator-boundary that holds the operator's writes; jr2 up with operator.manage: false reads it",
+      "applies the admission policy jr2-operator-boundary that holds the operator's writes; jr2 up with operator.manage: false refuses one that is not this Kit's, so run it again after an upgrade",
       "a cordoned or tainted node is left out, and named",
     ],
     output: ACTIVITY,

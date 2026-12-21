@@ -144,7 +144,9 @@ emptyDir of each pod on `kata-jr2`: two to five for each Sandbox, and one for th
 `jr2 cluster init` that finds Kata asks nothing: it reads and tries each node again, puts or takes off jr2's labels of
 `sandbox.vsock` (below), and says so. Each run that you do not abort also applies the admission policy
 `jr2-operator-boundary` with its binding, which keeps the writes of the operator in the namespaces of the Instances. The
-policy changes no node.
+policy changes no node. With `operator.manage: false`, `jr2 up` refuses to converge, and writes nothing, while the
+policy or its binding is not the one that the Kit of the Instance applies. So after you upgrade the Kit, the cluster's
+admin runs `jr2 cluster init` of the new version again.
 
 The question comes before `jr2 cluster init` reads the nodes, so it lists the install for each node that has no Kata.
 After the question, a short pod in `jr2-system` reads each node: whether `/dev/kvm` is the KVM device, the size of

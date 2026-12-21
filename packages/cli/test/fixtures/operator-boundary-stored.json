@@ -1,0 +1,98 @@
+{
+  "//": "The ValidatingAdmissionPolicy jr2-operator-boundary and its binding as the API server of Kubernetes v1.36.1 (kind) stores them after jr2 cluster init of jr2 v0.12.0 (kubectl get -o json). The API server added matchPolicy, namespaceSelector and objectSelector.",
+  "policy": {
+    "apiVersion": "admissionregistration.k8s.io/v1",
+    "kind": "ValidatingAdmissionPolicy",
+    "metadata": {
+      "annotations": {
+        "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"admissionregistration.k8s.io/v1\",\"kind\":\"ValidatingAdmissionPolicy\",\"metadata\":{\"annotations\":{},\"labels\":{\"app.kubernetes.io/managed-by\":\"jr2\",\"jr2.dev/version\":\"0.12.0\"},\"name\":\"jr2-operator-boundary\"},\"spec\":{\"failurePolicy\":\"Fail\",\"matchConditions\":[{\"expression\":\"request.userInfo.username == 'system:serviceaccount:jr2-system:jr2-controller-manager'\",\"name\":\"operator\"}],\"matchConstraints\":{\"resourceRules\":[{\"apiGroups\":[\"\"],\"apiVersions\":[\"*\"],\"operations\":[\"CREATE\",\"UPDATE\",\"DELETE\"],\"resources\":[\"pods\",\"pods/*\",\"services\",\"services/*\",\"configmaps\",\"configmaps/*\"],\"scope\":\"Namespaced\"},{\"apiGroups\":[\"networking.k8s.io\"],\"apiVersions\":[\"*\"],\"operations\":[\"CREATE\",\"UPDATE\",\"DELETE\"],\"resources\":[\"networkpolicies\",\"networkpolicies/*\"],\"scope\":\"Namespaced\"},{\"apiGroups\":[\"agents.x-k8s.io\"],\"apiVersions\":[\"*\"],\"operations\":[\"CREATE\",\"UPDATE\",\"DELETE\"],\"resources\":[\"sandboxes\",\"sandboxes/*\"],\"scope\":\"Namespaced\"},{\"apiGroups\":[\"jr2.dev\"],\"apiVersions\":[\"*\"],\"operations\":[\"CREATE\",\"UPDATE\",\"DELETE\"],\"resources\":[\"workspaces\",\"workspaces/*\",\"commands\",\"commands/*\"],\"scope\":\"Namespaced\"}]},\"validations\":[{\"expression\":\"namespaceObject.metadata.?labels[?'jr2.dev/instance'].orValue('') != ''\",\"messageExpression\":\"'jr2: the operator writes only in the namespace of a jr2 Instance (the label jr2.dev/instance with a value), and ' + request.namespace + ' has no such label (ADR-0001)'\",\"reason\":\"Forbidden\"}]}}\n"
+      },
+      "creationTimestamp": "2026-12-21T01:01:11Z",
+      "generation": 1,
+      "labels": {
+        "app.kubernetes.io/managed-by": "jr2",
+        "jr2.dev/version": "0.12.0"
+      },
+      "name": "jr2-operator-boundary",
+      "resourceVersion": "696324",
+      "uid": "d3932071-8365-4f02-9954-6d1d9be8c021"
+    },
+    "spec": {
+      "failurePolicy": "Fail",
+      "matchConditions": [
+        {
+          "expression": "request.userInfo.username == 'system:serviceaccount:jr2-system:jr2-controller-manager'",
+          "name": "operator"
+        }
+      ],
+      "matchConstraints": {
+        "matchPolicy": "Equivalent",
+        "namespaceSelector": {},
+        "objectSelector": {},
+        "resourceRules": [
+          {
+            "apiGroups": [""],
+            "apiVersions": ["*"],
+            "operations": ["CREATE", "UPDATE", "DELETE"],
+            "resources": ["pods", "pods/*", "services", "services/*", "configmaps", "configmaps/*"],
+            "scope": "Namespaced"
+          },
+          {
+            "apiGroups": ["networking.k8s.io"],
+            "apiVersions": ["*"],
+            "operations": ["CREATE", "UPDATE", "DELETE"],
+            "resources": ["networkpolicies", "networkpolicies/*"],
+            "scope": "Namespaced"
+          },
+          {
+            "apiGroups": ["agents.x-k8s.io"],
+            "apiVersions": ["*"],
+            "operations": ["CREATE", "UPDATE", "DELETE"],
+            "resources": ["sandboxes", "sandboxes/*"],
+            "scope": "Namespaced"
+          },
+          {
+            "apiGroups": ["jr2.dev"],
+            "apiVersions": ["*"],
+            "operations": ["CREATE", "UPDATE", "DELETE"],
+            "resources": ["workspaces", "workspaces/*", "commands", "commands/*"],
+            "scope": "Namespaced"
+          }
+        ]
+      },
+      "validations": [
+        {
+          "expression": "namespaceObject.metadata.?labels[?'jr2.dev/instance'].orValue('') != ''",
+          "messageExpression": "'jr2: the operator writes only in the namespace of a jr2 Instance (the label jr2.dev/instance with a value), and ' + request.namespace + ' has no such label (ADR-0001)'",
+          "reason": "Forbidden"
+        }
+      ]
+    },
+    "status": {
+      "observedGeneration": 1,
+      "typeChecking": {}
+    }
+  },
+  "binding": {
+    "apiVersion": "admissionregistration.k8s.io/v1",
+    "kind": "ValidatingAdmissionPolicyBinding",
+    "metadata": {
+      "annotations": {
+        "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"admissionregistration.k8s.io/v1\",\"kind\":\"ValidatingAdmissionPolicyBinding\",\"metadata\":{\"annotations\":{},\"labels\":{\"app.kubernetes.io/managed-by\":\"jr2\",\"jr2.dev/version\":\"0.12.0\"},\"name\":\"jr2-operator-boundary\"},\"spec\":{\"policyName\":\"jr2-operator-boundary\",\"validationActions\":[\"Deny\"]}}\n"
+      },
+      "creationTimestamp": "2026-12-21T01:01:11Z",
+      "generation": 1,
+      "labels": {
+        "app.kubernetes.io/managed-by": "jr2",
+        "jr2.dev/version": "0.12.0"
+      },
+      "name": "jr2-operator-boundary",
+      "resourceVersion": "696323",
+      "uid": "ae34cf5f-cbad-428c-a7ae-49ea259fb150"
+    },
+    "spec": {
+      "policyName": "jr2-operator-boundary",
+      "validationActions": ["Deny"]
+    }
+  }
+}

@@ -138,9 +138,14 @@ Leases and Events alone, and no right on its ConfigMaps: jr2's record of the nod
 key are there. When `jr2 up` converges the operator, it applies the policy first, and it stops when the cluster refuses
 the policy; `jr2 down --all` removes it after the operator. `jr2 cluster init` applies it too. With
 `operator.manage: false`, the cluster's admin runs the operator, and `jr2 up` writes no policy: it reads the policy and
-its binding, and refuses to converge while one is absent, does not name the operator's ServiceAccount, or does not deny.
-An operator with no policy writes pods in each namespace, `kube-system` too, so the policy is not optional in either
-mode. The ServiceAccount's name is fixed, `jr2-system/jr2-controller-manager`, as the packaged manifest names it.
+its binding before its first write, and refuses to converge while one is absent or is not the one that its Kit applies.
+It compares each field that decides what they deny (the match conditions, the match constraints, the validations, the
+failure policy, and the binding's policy name, actions and match resources), with the defaults of the API server filled
+in. So a policy of an older Kit, which can leave out a kind that a newer operator writes, is refused, and the cluster's
+admin runs `jr2 cluster init` again after each upgrade of the Kit. An object of a newer Kit, which `jr2 cluster init`
+does not downgrade, must only name the operator's ServiceAccount, fail closed and deny. An operator with no policy
+writes pods in each namespace, `kube-system` too, so the policy is not optional in either mode. The ServiceAccount's
+name is fixed, `jr2-system/jr2-controller-manager`, as the packaged manifest names it.
 
 ## The Custodian's images are the kit's; the Sandbox's are the author's
 

@@ -1605,13 +1605,13 @@ test("jr2 up applies the policy that bounds the operator's writes before the ope
     [[policy()], `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} is absent`],
     [
       [otherAccount, binding()],
-      `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} does not name the operator's ServiceAccount ` +
-        "system:serviceaccount:jr2-system:jr2-controller-manager",
+      `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} (of jr2 v${KIT_VERSION}) is not the one that ` +
+        `jr2 v${KIT_VERSION} applies: its spec.matchConditions is different`,
     ],
     [
       [policy(), warnOnly],
-      `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} does not bind the policy ${OPERATOR_BOUNDARY} ` +
-        "with the action Deny",
+      `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} (of jr2 v${KIT_VERSION}) is not the one that ` +
+        `jr2 v${KIT_VERSION} applies: its spec.validationActions is different`,
     ],
   ];
   for (const [have, gap] of gaps) {
@@ -1623,13 +1623,16 @@ test("jr2 up applies the policy that bounds the operator's writes before the ope
       said.includes(
         `refusing: ${gap}. With operator.manage: false, the cluster's admin runs the operator, and jr2 up does not ` +
           "converge while that policy and its binding do not hold the writes of the operator's ServiceAccount " +
-          "jr2-controller-manager of jr2-system to the namespaces of the jr2 Instances (ADR-0001). Run " +
-          "`jr2 cluster init` on this context: it applies both. Then run jr2 up again.",
+          `jr2-controller-manager of jr2-system to the namespaces of the jr2 Instances as jr2 v${KIT_VERSION} ` +
+          `applies them (ADR-0001). The cluster's admin runs \`jr2 cluster init\` of jr2 v${KIT_VERSION} on this ` +
+          "context: it applies both. Then run jr2 up again.",
       ),
       said,
     );
     // The packaged manifest's Deployment makes no pod with no PriorityClass jr2-control (D-6): the refusal names it.
     assert.match(said, /runs under the PriorityClass jr2-control, and makes no pod while it does not exist/);
+    assert.match(said, /Nothing was applied\.\n/);
+    assert.equal(said.split("\n").filter((l) => l.startsWith("refusing:")).length, 1, "the refusal is one line");
     assert.ok(!none.kube.applied.some((m) => m.includes("jr2-operator-boundary")), "jr2 up writes no policy here");
     assert.ok(!none.kube.applied.some(isInstanceList), "no object of the Instance");
   }
@@ -1640,8 +1643,41 @@ test("jr2 up applies the policy that bounds the operator's writes before the ope
   assert.equal(await up(["--yes"], unread.io), 1);
   assert.match(
     unread.err.join(""),
-    /refusing: jr2 cannot read the validatingadmissionpolicy jr2-operator-boundary \(validatingadmissionpolicies\.admissionregistration\.k8s\.io is forbidden: .*\)\. .* gives the user of this context `list` on validatingadmissionpolicies and validatingadmissionpolicybindings \(cluster-wide\)\./,
+    /refusing: jr2 cannot read the validatingadmissionpolicy jr2-operator-boundary \(validatingadmissionpolicies\.admissionregistration\.k8s\.io is forbidden: .*\)\. .* gives the user of this context `list` on validatingadmissionpolicies and validatingadmissionpolicybindings \(cluster-wide\)\. Nothing was applied\./,
   );
+  assert.deepEqual(unread.kube.applied, [], "a refused read writes nothing");
+});
+
+test("with operator.manage: false, jr2 up reads the operator's boundary before its first write: a converge that it refuses applies, labels, creates, replaces and deletes nothing, also with a Workspace and Kata, and asks no question (ADR-0001, ADR-0019)", async () => {
+  const manual = `export default { name: "myinst", operator: { manage: false } };\n`;
+  const stale = structuredClone(operatorBoundaryObjects().items) as Array<Record<string, any>>;
+  // A policy of an older Kit, whose rules do not match a kind that this Kit's operator writes.
+  stale[0]!.metadata.labels["jr2.dev/version"] = "0.0.1";
+  stale[0]!.spec.matchConstraints.resourceRules = stale[0]!.spec.matchConstraints.resourceRules.filter(
+    (r: { apiGroups: string[] }) => !r.apiGroups.includes("networking.k8s.io"),
+  );
+  for (const [root, have] of [
+    [await mkInstance(manual), []],
+    [await withWorkspace(await mkInstance(manual)), []],
+    [await withWorkspace(await mkInstance(manual)), stale],
+  ] as const) {
+    // No --yes: a first contact that reached the question would ask it, and the fake answers no.
+    const w = mkWorld(root, { confirm: false });
+    adminCapabilityKey(w);
+    recordedNodes(w);
+    w.kube.operatorBoundary = [...have];
+    assert.equal(await up([], w.io), 1, w.err.join(""));
+    const said = w.err.join("");
+    assert.match(said, /refusing: the ValidatingAdmissionPolicy jr2-operator-boundary /);
+    assert.doesNotMatch(said, /first contact|aborted/, "the refusal comes before the question");
+    assert.deepEqual(w.kube.applied, [], "no apply: no namespace, no Fence, no trial pod of jr2's Kata");
+    assert.deepEqual(w.kube.labeled, []);
+    assert.deepEqual(w.kube.created, []);
+    assert.deepEqual(w.kube.replaced, []);
+    assert.deepEqual(w.kube.deleted, []);
+    // The Assembly is staged on this host before any read of the cluster (its `bundle`); no image is built.
+    assert.deepEqual(w.built, ["bundle"], "no image is built");
+  }
 });
 
 // --- kit images (ADR-0038): built from source in a checkout, published when installed -----------

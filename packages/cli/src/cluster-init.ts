@@ -272,8 +272,9 @@ export async function clusterInit(
   const install = describeKataInstall(kata, manifest);
   const plan = clusterInitPlan({ kata, excluded, ...(install ? { install } : {}) });
   // The admission policy that holds the operator's writes to the namespaces of the Instances, with its binding
-  // (ADR-0001): `jr2 up` with operator.manage: false reads it and does not converge without it, and the cluster's
-  // admin, who runs the operator in that mode, runs this command. It changes no node, so only the install asks first.
+  // (ADR-0001): `jr2 up` with operator.manage: false reads it and does not converge without the one of its Kit, and
+  // the cluster's admin, who runs the operator in that mode, runs this command, again after each upgrade of the Kit. It
+  // changes no node, so only the install asks first.
   const boundary = () => applyOperatorBoundary(kube, { ...ctx, log: opts.log });
   if (plan.kind === "refuse") {
     await boundary();

@@ -6,12 +6,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { OPERATOR_NAMESPACE } from "../src/deploy.ts";
+import { KIT_VERSION, OPERATOR_NAMESPACE } from "../src/deploy.ts";
 import {
   OPERATOR_BOUNDARY,
   OPERATOR_SERVICE_ACCOUNT,
   applyOperatorBoundary,
   operatorBoundaryObjects,
+  readOperatorBoundary,
   removeOperatorBoundary,
 } from "../src/operator-boundary.ts";
 import { policyCluster } from "./support/policy-cluster.ts";
@@ -157,4 +158,192 @@ test("the removal deletes the binding, then the policy, and a failed delete warn
     `validatingadmissionpolicy/${OPERATOR_BOUNDARY}`,
   ]);
   assert.match(lines.join("\n"), /warning: jr2 could not delete the validatingadmissionpolicy jr2-operator-boundary/);
+});
+
+// --- the read of `jr2 up` with operator.manage: false (ADR-0001) ---------------------------------------------------
+
+/** The policy and its binding as the API server of a kind cluster stored them after `jr2 cluster init` of this Kit
+ * (`kubectl get -o json`): with the fields that the API server adds, such as `matchPolicy` and the empty selectors. */
+const stored = JSON.parse(
+  await readFile(fileURLToPath(new URL("./fixtures/operator-boundary-stored.json", import.meta.url)), "utf8"),
+) as { policy: Record<string, any>; binding: Record<string, any> };
+
+/** A cluster that lists these objects as the two kinds. */
+const listing = (policy: Record<string, any> | undefined, binding: Record<string, any> | undefined) => ({
+  async listJson<T>(o: { kind: string }): Promise<T[]> {
+    const one = o.kind === "validatingadmissionpolicy" ? policy : binding;
+    return (one ? [one] : []) as T[];
+  },
+});
+/** The gap that the refusal names: its first sentence. */
+const read = async (policy: Record<string, any> | undefined, binding: Record<string, any> | undefined) =>
+  (await readOperatorBoundary(listing(policy, binding), {}))?.split(". With operator.manage: false")[0];
+
+test("the stored form of the policy and its binding that jr2 cluster init of this Kit applied passes, and so does the built form", async () => {
+  assert.equal(await read(stored.policy, stored.binding), undefined);
+  const [policy, binding] = operatorBoundaryObjects().items;
+  assert.equal(await read(policy, binding), undefined);
+  // The same spec with the label of an older Kit passes: the label decides no denial.
+  const older = structuredClone(stored.policy);
+  older.metadata.labels["jr2.dev/version"] = "0.0.1";
+  assert.equal(await read(older, stored.binding), undefined);
+  // A binding whose matchResources the API server filled with its defaults matches what the policy matches.
+  const defaulted = structuredClone(stored.binding);
+  defaulted.spec.matchResources = { matchPolicy: "Equivalent", namespaceSelector: {}, objectSelector: {} };
+  assert.equal(await read(stored.policy, defaulted), undefined);
+  // The order of a list that the API server reads as a set decides nothing.
+  const reordered = structuredClone(stored.policy);
+  reordered.spec.matchConstraints.resourceRules.reverse();
+  reordered.spec.matchConstraints.resourceRules[0].operations.reverse();
+  assert.equal(await read(reordered, stored.binding), undefined);
+});
+
+test("each field that decides what the policy or its binding denies, changed or removed, is refused with a line that names it", async () => {
+  const policy = (change: (spec: Record<string, any>) => void) => {
+    const p = structuredClone(stored.policy);
+    change(p.spec);
+    return p;
+  };
+  const binding = (change: (spec: Record<string, any>) => void) => {
+    const b = structuredClone(stored.binding);
+    change(b.spec);
+    return b;
+  };
+  const P = `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} (of jr2 v0.12.0) is not the one that jr2 v${KIT_VERSION} applies: its `;
+  const B = `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} (of jr2 v0.12.0) is not the one that jr2 v${KIT_VERSION} applies: its `;
+  const cases: Array<[string, Record<string, any>, Record<string, any>, string]> = [
+    [
+      "a validation that admits each namespace",
+      policy((s) => (s.validations[0].expression = "true")),
+      stored.binding,
+      `${P}spec.validations is different`,
+    ],
+    ["no validation", policy((s) => delete s.validations), stored.binding, `${P}spec.validations is different`],
+    [
+      "a resource that the rules do not match",
+      policy((s) => {
+        s.matchConstraints.resourceRules = s.matchConstraints.resourceRules.filter(
+          (r: { apiGroups: string[] }) => !r.apiGroups.includes("networking.k8s.io"),
+        );
+      }),
+      stored.binding,
+      `${P}spec.matchConstraints is different (it does not match networking.k8s.io/networkpolicies, ` +
+        "networking.k8s.io/networkpolicies/*)",
+    ],
+    [
+      "an operation that the rules do not match",
+      policy((s) => (s.matchConstraints.resourceRules[0].operations = ["CREATE", "UPDATE"])),
+      stored.binding,
+      `${P}spec.matchConstraints is different`,
+    ],
+    [
+      "a namespace selector that leaves namespaces out",
+      policy((s) => (s.matchConstraints.namespaceSelector = { matchLabels: { team: "a" } })),
+      stored.binding,
+      `${P}spec.matchConstraints is different`,
+    ],
+    [
+      "a failure policy that admits when the policy fails",
+      policy((s) => (s.failurePolicy = "Ignore")),
+      stored.binding,
+      `${P}spec.failurePolicy is different`,
+    ],
+    [
+      "a match condition of another ServiceAccount",
+      policy((s) => (s.matchConditions[0].expression = "request.userInfo.username == 'system:serviceaccount:a:b'")),
+      stored.binding,
+      `${P}spec.matchConditions is different`,
+    ],
+    [
+      "two fields",
+      policy((s) => {
+        s.failurePolicy = "Ignore";
+        s.validations = [];
+      }),
+      stored.binding,
+      `${P}spec.failurePolicy, spec.validations are different`,
+    ],
+    [
+      "a binding that only warns",
+      stored.policy,
+      binding((s) => (s.validationActions = ["Warn"])),
+      `${B}spec.validationActions is different`,
+    ],
+    [
+      "a binding with no action",
+      stored.policy,
+      binding((s) => delete s.validationActions),
+      `${B}spec.validationActions is different`,
+    ],
+    [
+      "a binding of another policy",
+      stored.policy,
+      binding((s) => (s.policyName = "other")),
+      `${B}spec.policyName is different`,
+    ],
+    [
+      "a binding that matches fewer namespaces",
+      stored.policy,
+      binding((s) => (s.matchResources = { namespaceSelector: { matchLabels: { team: "a" } } })),
+      `${B}spec.matchResources is different`,
+    ],
+  ];
+  for (const [what, p, b, gap] of cases) assert.equal(await read(p, b), gap, what);
+  assert.equal(await read(undefined, stored.binding), `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} is absent`);
+  assert.equal(
+    await read(stored.policy, undefined),
+    `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} is absent`,
+  );
+});
+
+test("a policy or a binding of a newer Kit, which jr2 cluster init of this Kit does not downgrade, is held to the minimum that each Kit's policy has", async () => {
+  const newer = (o: Record<string, any>, change: (spec: Record<string, any>) => void = () => {}) => {
+    const n = structuredClone(o);
+    n.metadata.labels["jr2.dev/version"] = "999.0.0";
+    change(n.spec);
+    return n;
+  };
+  // A newer Kit's rules can match one more kind.
+  const more = newer(stored.policy, (s) =>
+    s.matchConstraints.resourceRules.push({
+      apiGroups: ["apps"],
+      apiVersions: ["*"],
+      operations: ["CREATE"],
+      resources: ["deployments"],
+      scope: "Namespaced",
+    }),
+  );
+  assert.equal(await read(more, newer(stored.binding)), undefined);
+  assert.equal(
+    await read(
+      newer(stored.policy, (s) => (s.failurePolicy = "Ignore")),
+      stored.binding,
+    ),
+    `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} of jr2 v999.0.0 does not fail closed`,
+  );
+  assert.equal(
+    await read(
+      newer(stored.policy, (s) => (s.matchConditions = [])),
+      stored.binding,
+    ),
+    `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} of jr2 v999.0.0 does not name the operator's ServiceAccount ` +
+      "system:serviceaccount:jr2-system:jr2-controller-manager",
+  );
+  // The fix names the newer Kit: jr2 cluster init of this Kit does not downgrade the object.
+  const said = await readOperatorBoundary(
+    listing(
+      stored.policy,
+      newer(stored.binding, (s) => (s.validationActions = ["Audit"])),
+    ),
+    {},
+  );
+  assert.match(said!, /The cluster's admin runs `jr2 cluster init` of jr2 v999\.0\.0 on this context/);
+  assert.equal(
+    await read(
+      stored.policy,
+      newer(stored.binding, (s) => (s.validationActions = ["Audit"])),
+    ),
+    `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} of jr2 v999.0.0 does not bind the policy ` +
+      `${OPERATOR_BOUNDARY} with the action Deny`,
+  );
 });

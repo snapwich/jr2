@@ -1227,10 +1227,11 @@ export type JR2Config = {
      * packaged manifest `manifests/operator.yaml` names. Its ClusterRole writes pods and ConfigMaps
      * in each namespace, so the admission policy `jr2-operator-boundary`, with its binding, holds
      * those writes to the namespaces of the jr2 Instances. `jr2 cluster init` applies both. `jr2 up`
-     * reads both and refuses, and says to run `jr2 cluster init`, when one is absent or does not
-     * hold that ServiceAccount. The Deployment of the packaged manifest runs under the
-     * PriorityClass `jr2-control`, which `jr2 up` makes unless `priorityClasses.control` names
-     * another.
+     * reads both before its first write and refuses, and says to run `jr2 cluster init`, when one
+     * is absent or is not the one that the Instance's Kit applies: after an upgrade of the Kit, the
+     * cluster's admin runs `jr2 cluster init` again. The Deployment of the packaged manifest runs
+     * under the PriorityClass `jr2-control`, which `jr2 up` makes unless `priorityClasses.control`
+     * names another.
      *
      * When a Machine composes a Sandbox, your operator signs each pair's capability at the Repo
      * cache with an Ed25519 key. Then the cluster's admin makes two objects in `jr2-system`: the
