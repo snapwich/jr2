@@ -249,9 +249,14 @@ Claude Code is the one guest harness that jr2 runs.
 - **The record comes from the stream, and the usage comes from `proxy`.** The Harness prints the conversation and keeps
   the history from the stream (ADR-0023), and prints each Menu and MCP call, with its answer, when it reaches its SDK
   MCP server. The stream is data of the Sandbox. The Harness checks the shape of each message and drops one that does
-  not fit. It reads a line of at most 16 MiB: a longer line ends `claude`, and the Turn fails with that reason, with no
-  resume. It keeps at most 8 MiB of the record of one Turn and 4096 tool calls and decisions: a Turn above that fails as
-  a Runaway ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)). What passes through has no bound.
+  not fit. The Harness reads no tool result from the stream, and a line that holds a tool result can be large: `claude`
+  prints the result two times in its line, so a Read of a PDF of 20 MB makes a line of about 54 MB. Thus a filter before
+  the Agent SDK puts a short text (`[jr2: a string of <n> bytes is not kept]`) in place of each JSON string of more than
+  4 MiB. The model never reads that text: `claude` makes each request from its own state. After the filter, a line has
+  at most 16 MiB, and before it at most 128 MiB, so a string with no end also stops. A longer line ends `claude`, and
+  the Turn fails with that reason, with no resume. The filter holds at most one string of 4 MiB, for any input. The
+  Harness keeps at most 8 MiB of the record of one Turn and 4096 tool calls and decisions: a Turn above that fails as a
+  Runaway ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)). What passes through has no bound.
   After the Turn is no longer live, it keeps nothing more of the stream. The stream comes from a process beside
   Workspace code, so the printed conversation says so: each Turn starts with a `[guest harness]` line, which names the
   version of `claude`, the model and the effort, and says that the lines of the Turn come from a program in the Sandbox.
@@ -336,6 +341,9 @@ Claude Code is the one guest harness that jr2 runs.
 - **Steering, notices and the Allowed picks as a streamed user message (priority `next`).** Rejected: Claude Code frames
   it as `The user sent a new message while you were working`, which is false for a text of the machine. The hooks give
   the same text in a frame that names the hook.
+- **A bound of 16 MiB on each line of the stream, with no filter.** Rejected: a legal line holds a tool result two
+  times, so a whole Read of a PDF of about 6 MB to 20 MB failed the Turn (measured with claude 2.1.353: a PDF of 13 MB
+  made a line of 36.4 MB). A larger bound alone lets the Agent SDK hold each such line in several copies.
 
 ## Consequences
 

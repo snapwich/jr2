@@ -294,8 +294,11 @@ A Turn that cannot start `claude` fails. The run gets `agent.fault`, and its rea
   `claude ended twice in the middle of one Turn, so the Turn fails as a fault of the machine (ADR-0016, ADR-0061)`
 - the Harness could not read the stream of `claude` two times in one Turn, while `claude` ran:
   `the stream of claude from the Sandbox broke twice in one Turn (<error>), so the Turn fails (ADR-0086)`
-- `claude` wrote a line of more than 16 MiB on its stdout:
+- `claude` wrote a line of more than 16 MiB on its stdout. A JSON string of more than 4 MiB, such as a large tool
+  result, counts as a short text:
   `claude in the Sandbox wrote a line of more than 16 MiB on its stdout, so the Turn fails (ADR-0086)`
+- `claude` wrote a line of more than 128 MiB on its stdout, with all its strings counted:
+  `claude in the Sandbox wrote a line of more than 128 MiB on its stdout, before the strings above 4 MiB are left out, so the Turn fails (ADR-0086)`
 
 A Turn that keeps more than 8 MiB of model answers and tool calls, or more than 4096 tool calls and decisions, fails as
 a Runaway, as a Turn that runs past the step budget does. Its reason is
