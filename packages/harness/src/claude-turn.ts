@@ -595,6 +595,8 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     /** Why the stream of the last `claude` broke, when the Sandbox's bytes broke it and the process
      * did not end: a fault of what the Sandbox sent, not of the machine (C-3). */
     broke: undefined as string | undefined,
+    /** How each `claude` of this Turn ended in the middle of it, as `exitWords` gives it. */
+    ends: [] as string[],
   };
   /** Per Submission: the calls that run, and how many of them only poll a pick's answer (`turn.ts`'s
    * `work`): a stopping Harness cuts a Turn that waits only on a pick (ADR-0031). */
@@ -1066,6 +1068,7 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
       turn.broke = proc.fault;
       return "broken";
     }
+    turn.ends.push(exitWords(proc));
     return "ended";
   };
 
@@ -1097,6 +1100,7 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     turn.kept = 0;
     turn.token = "";
     turn.broke = undefined;
+    turn.ends = [];
 
     const definition = resolveDefinition(submission.definition, submission);
     const guestHarness = definition.guestHarness;
@@ -1258,7 +1262,9 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
           throw new Error(
             broke !== undefined
               ? `the stream of claude from the Sandbox broke twice in one Turn (${broke.slice(0, 300)}), so the Turn fails (ADR-0086)`
-              : "claude ended twice in the middle of one Turn, so the Turn fails as a fault of the machine (ADR-0016, ADR-0061)",
+              : // Workspace code runs as the user of `claude` and can end it: the Harness does not know
+                // the cause, so the text gives only what it saw (C-3).
+                `claude in the Sandbox ended two times in the middle of one Turn (${turn.ends.join(", then ")}), so the Turn fails (ADR-0061)`,
           );
         }
         kept = turn.read;
@@ -1291,6 +1297,15 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
       keep?.kick();
     }
   };
+}
+
+/** How a `claude` process ended, as the Harness saw it: its exit code or its signal. */
+function exitWords(proc: GuestClaudeProcess | undefined): string {
+  if (proc === undefined) return "it did not start";
+  const by = proc.killed ? ", which the Harness sent" : "";
+  if (proc.signalCode !== null) return `signal ${proc.signalCode}${by}`;
+  if (proc.exitCode !== null) return `exit code ${proc.exitCode}`;
+  return "no exit status";
 }
 
 /** The distinct models of a Turn. */

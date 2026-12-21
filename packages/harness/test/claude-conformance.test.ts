@@ -786,10 +786,17 @@ test("a claude that ends in the first Turn before the model answered is resumed 
   assert.deepEqual(sandbox.delivered, [{ type: "finish", summary: "ok" }]);
 });
 
-test("a claude that ends twice in one Turn fails the Submission", async () => {
+test("a claude that ends twice in one Turn fails the Submission with each exit, and names no cause (C-3)", async () => {
   sandbox.reset(surface);
-  const r = rig([{ exit: 1 }, { exit: 1 }]);
-  await assert.rejects(r.run(r.admission("Go."), new AbortController().signal, r.seat()), /ended twice/);
+  const r = rig([{ exit: 1 }, { exit: 2 }]);
+  // Workspace code can end `claude`: the text says what the Harness saw, not that the machine failed.
+  await assert.rejects(r.run(r.admission("Go."), new AbortController().signal, r.seat()), (err: Error) => {
+    assert.equal(
+      err.message,
+      "claude in the Sandbox ended two times in the middle of one Turn (exit code 1, then exit code 2), so the Turn fails (ADR-0061)",
+    );
+    return true;
+  });
   assert.ok(withdrawn.includes(registered.at(-1)!.id));
 });
 

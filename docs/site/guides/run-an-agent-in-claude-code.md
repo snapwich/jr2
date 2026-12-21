@@ -291,7 +291,9 @@ A Turn that cannot start `claude` fails. The run gets `agent.fault`, and its rea
 - `claude --version` gives no version:
   `` `claude --version` in the Sandbox said "<output>", which is no version; jr2 needs 2.1.327 or newer, below 3.0.0 (ADR-0086) ``
 - `claude` ended two times in one Turn:
-  `claude ended twice in the middle of one Turn, so the Turn fails as a fault of the machine (ADR-0016, ADR-0061)`
+  `claude in the Sandbox ended two times in the middle of one Turn (<end>, then <end>), so the Turn fails (ADR-0061)`.
+  Each `<end>` is `exit code <code>`, `signal <signal>`, `signal <signal>, which the Harness sent`, `no exit status` or
+  `it did not start`. The Harness does not know why `claude` ended: Workspace code in the Sandbox can end it too.
 - the Harness could not read the stream of `claude` two times in one Turn, while `claude` ran:
   `the stream of claude from the Sandbox broke twice in one Turn (<error>), so the Turn fails (ADR-0086)`
 - `claude` wrote a line of more than 16 MiB on its stdout. A JSON string of more than 4 MiB, such as a large tool
