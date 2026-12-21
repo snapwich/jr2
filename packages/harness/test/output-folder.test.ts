@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OutputFolder } from "../src/output-folder.ts";
+import { OutputBound, OutputFolder } from "../src/output-folder.ts";
 import { pruning } from "../src/working-tools.ts";
 
 /** A file of `size` bytes, last changed `ageMs` ago. */
@@ -67,4 +67,35 @@ test("pruning wraps bash: the folder is pruned after the call, also after a call
   await assert.rejects(bash.execute("2", { n: 2 } as never), /exit 1/);
   assert.deepEqual(readdirSync(dir), ["2.log"]);
   assert.equal(calls.length, 2);
+});
+
+/** What an `OutputBound` of `head` and `tail` gives on, for `chunks`. */
+function bounded(chunks: string[], head: number, tail: number): string {
+  const sent: Buffer[] = [];
+  const bound = new OutputBound((data) => sent.push(Buffer.from(data)), head, tail);
+  for (const c of chunks) bound.data(Buffer.from(c));
+  bound.end();
+  bound.data(Buffer.from("late"));
+  return Buffer.concat(sent).toString("utf8");
+}
+
+test("an output below the bound goes on whole, with no line of jr2's", () => {
+  assert.equal(bounded(["one\n", "two\n", "three\n"], 8, 8), "one\ntwo\nthree\n");
+  assert.equal(bounded(["0123456789abcdef"], 8, 8), "0123456789abcdef", "head and tail together hold it");
+});
+
+test("an output above the bound keeps its head and its last bytes, and says how many it did not keep", () => {
+  const out = bounded(["head-", "x".repeat(100), "-the-end"], 5, 8);
+  assert.equal(
+    out,
+    "head-\n[jr2: 100 bytes of this output after its first 5 are not kept: the file keeps its first 5 and its last 8]\n-the-end",
+  );
+});
+
+test("the bound cuts at the start of a character", () => {
+  // "é" is two bytes: the head ends before it, and the tail starts after a cut one.
+  const out = bounded(["ab\u00e9", "y".repeat(20), "\u00e9z"], 3, 2);
+  assert.ok(out.startsWith("ab\n[jr2: "), out);
+  assert.ok(out.endsWith("]\nz"), out);
+  assert.ok(!out.includes("\ufffd"), "no character is cut in two");
 });
