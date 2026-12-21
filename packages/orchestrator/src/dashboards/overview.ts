@@ -117,7 +117,7 @@ export const overview: Dashboard = {
         bars({
           title: "Runs ended by status",
           description:
-            "The runs that ended in each interval, by Run status. Many failed, error, lost or drifted runs tell you to read those runs with `jr2 status <run>`. `jr2 runs --status lost,drifted` lists the runs that a restore ended.",
+            "The runs that ended in each interval, by Run status. Many failed, error, lost or drifted runs tell you to read those runs with `jr2 status <run>`. `jr2 runs --status lost,drifted` lists the runs that a restore ended as lost or drifted; a run that it ended with a fault has the status `error`.",
           w: 12,
           h: 8,
           unit: "short",

@@ -68,8 +68,10 @@ test("REDTEAM G-3: a stream answer of any size is read in bounded memory, and a 
   );
   assert.ok(fault, "the Settlement is `failed`, so `wait` throws its fault");
   assert.ok(fault.message.length <= 64 * 1024, `the fault's message is ${fault.message.length} characters`);
+  // The bound is below the answer's size and far above what a bounded read holds (about 35 MiB alone, about 80 MiB
+  // when the other packages' tests load the host): a read of the whole answer holds more than its 208 MiB.
   assert.ok(
-    peak - before <= 64 * MIB,
+    peak - before <= 128 * MIB,
     `the read raised the Orchestrator's rss by ${Math.round((peak - before) / MIB)} MiB`,
   );
 });
