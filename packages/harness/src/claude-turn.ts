@@ -791,8 +791,15 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
     }
   };
 
-  /** Run one query of the Turn, until its result or the end of its process: "result" or "ended". */
-  const runOnce = async (text: string, options: Options, signal: AbortSignal): Promise<"result" | "ended"> => {
+  /** Run one query of the Turn, until its result or the end of its process: "result" or "ended".
+   * `last`: no resume follows an end of this process, so the Turn's token is withdrawn before any
+   * wait on the process. */
+  const runOnce = async (
+    text: string,
+    options: Options,
+    signal: AbortSignal,
+    last: boolean,
+  ): Promise<"result" | "ended"> => {
     // The Turn may have ended since the token was given (an abort, a cut): `claude` does not start.
     if (!live()) return "result";
     let finish!: () => void;
@@ -882,14 +889,24 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
       clearTimeout(exitTimer);
       signal.removeEventListener("abort", onAbort);
       turn.run = undefined;
-      if (stopping) await within(turn.end?.() ?? Promise.resolve(), graceMs);
-      finish();
-      // The input ended, so `claude` exits; one that does not is ended.
-      if (proc) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([proc.exited, new Promise((r) => (timer = setTimeout(r, graceMs)))]);
-        clearTimeout(timer);
-        await proc.end(graceMs);
+      // While the Harness waits on the process, an abort withdraws the token at once. The listener
+      // stays until the waits end.
+      const onLateAbort = (): void => void turn.end?.();
+      signal.addEventListener("abort", onLateAbort, { once: true });
+      try {
+        // The token is withdrawn before any wait on the process (H-9): a process whose exit does not
+        // come keeps no token live. Only a resume of this Turn, which uses the token, keeps it.
+        const resumes = !result && !stopping && !last && live();
+        if (!resumes || signal.aborted) await within(turn.end?.() ?? Promise.resolve(), graceMs);
+        finish();
+        // The input ended, so `claude` exits; one that does not is ended. Each wait is bounded
+        // (`GuestClaudeProcess.end`).
+        if (proc) {
+          await within(proc.exited, graceMs);
+          await proc.end(graceMs);
+        }
+      } finally {
+        signal.removeEventListener("abort", onLateAbort);
       }
     }
     return result || stopping ? "result" : "ended";
@@ -1068,7 +1085,7 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
           deps.appendMessage({ role: "user", text });
         }
         turn.read = false;
-        const ended = await runOnce(text, options(session.id), signal);
+        const ended = await runOnce(text, options(session.id), signal, restarts >= 1);
         if (ended === "result" || !live()) break;
         if (restarts >= 1) {
           throw new Error(

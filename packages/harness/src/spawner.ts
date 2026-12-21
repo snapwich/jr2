@@ -94,6 +94,21 @@ export class SpawnerGoneError extends Error {
   readonly code = "ESPAWNER";
 }
 
+/**
+ * How long the Harness waits for a spawn's `exit` after it sent SIGKILL. The guest agent sends
+ * `exit` only when the process ended AND its pipes were quiet for a short grace, so a process outside
+ * the killed group that holds the pipe and writes into it (a child that called `setsid`, or Workspace
+ * code that opened `/proc/<pid>/fd/1`) keeps `exit` away for as long as it writes (TH-1). The kill of
+ * a group takes milliseconds; this bound is far above that, and short enough that a Turn, a tool call
+ * or a step that killed its process ends.
+ */
+export const EXIT_AFTER_KILL_MS = 5_000;
+
+/** A spawn that the Harness killed, whose `exit` did not come in `EXIT_AFTER_KILL_MS`: the Harness
+ * reads none of its output now (`exited` rejects with this). The connection stays, and the other
+ * calls on it go on. */
+export class SpawnLostError extends SpawnerGoneError {}
+
 /** The code of a `read` whose file is longer than its `max`: no errno has it (the spawner's
  * contract). The Harness words its message itself. */
 export const TOO_LARGE = "ETOOLARGE";
@@ -291,6 +306,11 @@ type SpawnCall = {
   state: "starting" | "running";
   handlers: SpawnHandlers;
   proc: SpawnedProcess;
+  /** The bound on the wait for `exit` after SIGKILL (`EXIT_AFTER_KILL_MS`). */
+  killTimer?: ReturnType<typeof setTimeout>;
+  /** The bound passed: `exited` rejected, and each later frame of the spawn is dropped. The call
+   * stays open, so that its frames, and its `exit` when it comes, are no frame for no open call. */
+  lost?: boolean;
 };
 type FileCall = {
   kind: "read" | "write" | "stat" | "lstat" | "readdir" | "unlink" | "env";
@@ -326,6 +346,10 @@ type ReadCall = {
   rejectOpened: (err: Error) => void;
   body: Readable;
   timer?: ReturnType<typeof setTimeout>;
+  /** The time that the client waited on the serving side, in all, and when its wait now began
+   * (`streamBudgetMs`). */
+  waitedMs?: number;
+  armedAt?: number;
 };
 /** A stream write: its state on the client's side. */
 type WriteCall = {
@@ -350,6 +374,8 @@ type WriteCall = {
   onClosed?: (err: Error | undefined, bytes?: number) => void;
   failed?: Error;
   timer?: ReturnType<typeof setTimeout>;
+  waitedMs?: number;
+  armedAt?: number;
 };
 type Call = SpawnCall | FileCall | SafeCall | ReadCall | WriteCall;
 type TimedCall = FileCall | SafeCall | ReadCall | WriteCall;
@@ -429,6 +455,7 @@ class SpawnedProcess implements Spawned {
     // after its exit. When that connection is gone, nothing is sent: the pid is the Sandbox's word,
     // and in the Harness's pod it could name the Harness's own group (ADR-0084).
     this.#owner.sendOn(this.#live, { op: "signal", id: this.#id, signal });
+    if (signal === "SIGKILL") this.#owner.killSent(this.#live, this.#id);
   }
 }
 
@@ -827,20 +854,64 @@ export class Spawner implements FileOps {
     });
   }
 
-  /** Start (again) the time limit of a call that waits for an answer (`fileOpMs`). */
+  /** Start (again) the time limit of a call that waits for an answer (`fileOpMs`). A stream's
+   * limit is also inside its budget for the whole stream (`streamBudgetMs`): a frame re-arms the
+   * limit, and never past the budget. */
   #arm(live: Live, id: string, call: TimedCall): void {
     if (call.timer !== undefined) clearTimeout(call.timer);
     call.timer = undefined;
     const ms = this.#transport.fileOpMs;
     if (ms === undefined) return;
-    call.timer = setTimeout(() => this.#late(live, id, call, ms), ms);
+    let wait = ms;
+    if (call.kind === "stream-read" || call.kind === "stream-write") {
+      const now = Date.now();
+      call.waitedMs = (call.waitedMs ?? 0) + (call.armedAt !== undefined ? now - call.armedAt : 0);
+      call.armedAt = now;
+      const moved = call.kind === "stream-read" ? call.received : call.acked;
+      wait = Math.max(0, Math.min(ms, streamBudgetMs(ms, moved) - call.waitedMs));
+    }
+    call.timer = setTimeout(() => this.#late(live, id, call, ms), wait);
     call.timer.unref?.();
+  }
+
+  /**
+   * SIGKILL went to the spawn `id` (`SpawnedProcess.signal` alone calls this): its `exit` must come in
+   * `EXIT_AFTER_KILL_MS`, else the spawn is lost. Each wait on a killed process (a Turn's `claude`, a
+   * tool call, a step's git, a `command` Effect) ends in a bounded time.
+   */
+  killSent(live: Live | undefined, id: string): void {
+    if (live === undefined || live.dead) return;
+    const call = live.calls.get(id);
+    if (call?.kind !== "spawn" || call.killTimer !== undefined || call.lost) return;
+    call.killTimer = setTimeout(() => this.#lose(live, id, call), EXIT_AFTER_KILL_MS);
+    call.killTimer.unref?.();
+  }
+
+  /** The bound after SIGKILL passed with no `exit`: the spawn's stream is lost. */
+  #lose(live: Live, id: string, call: SpawnCall): void {
+    call.killTimer = undefined;
+    if (live.dead || live.calls.get(id) !== call) return;
+    call.lost = true;
+    call.handlers = {};
+    const why = `the guest agent sent no exit of ${call.file.slice(0, 200)} in ${EXIT_AFTER_KILL_MS / 1000} s after SIGKILL: a process outside its group holds its output, and the Harness reads that output no more`;
+    this.#log(
+      logLine("harness", [
+        ["action", "spawn-lost"],
+        ["msg", why],
+      ]),
+    );
+    this.#hold(live);
+    call.proc.fail(new SpawnLostError(why));
   }
 
   /** Stop the time limit of a call that waits for nothing now: a stream whose reader reads nothing. */
   #disarm(call: TimedCall): void {
     if (call.timer !== undefined) clearTimeout(call.timer);
     call.timer = undefined;
+    if ((call.kind === "stream-read" || call.kind === "stream-write") && call.armedAt !== undefined) {
+      call.waitedMs = (call.waitedMs ?? 0) + (Date.now() - call.armedAt);
+      call.armedAt = undefined;
+    }
   }
 
   /** Give a stream read more credit, up to its window, when less than half of it is left. */
@@ -964,7 +1035,15 @@ export class Spawner implements FileOps {
 
   /** The event loop waits for the channel only while a call is open on it. */
   #hold(live: Live): void {
-    live.channel.hold(live.calls.size > 0 && !live.dead);
+    // A lost spawn holds nothing: no one waits for it now.
+    let open = false;
+    for (const call of live.calls.values()) {
+      if (call.kind !== "spawn" || !call.lost) {
+        open = true;
+        break;
+      }
+    }
+    live.channel.hold(open && !live.dead);
   }
 
   #ended(live: Live, why: string): void {
@@ -999,6 +1078,7 @@ export class Spawner implements FileOps {
     this.#hold(live);
     for (const call of calls) {
       if (call.kind === "spawn") {
+        if (call.killTimer !== undefined) clearTimeout(call.killTimer);
         const ran = call.state === "running" ? "; the process may still run" : "";
         call.proc.fail(new SpawnerGoneError(`${why} before the answer came${ran}`));
       } else {
@@ -1198,7 +1278,9 @@ export class Spawner implements FileOps {
       typeof f.mtimeMs !== "number" ||
       !Number.isFinite(f.mtimeMs) ||
       typeof f.realpath !== "string" ||
-      !f.realpath.startsWith("/")
+      !f.realpath.startsWith("/") ||
+      Buffer.byteLength(f.realpath) > PATH_MAX ||
+      f.realpath.includes("\0")
     ) {
       return this.#broken(live, "a stat answer with wrong fields");
     }
@@ -1252,7 +1334,9 @@ export class Spawner implements FileOps {
           return this.#broken(live, "more bytes than the credit it was given");
         if (call.received + bytes.length > call.max) return this.#broken(live, "more bytes than the read's max");
         call.received += bytes.length;
-        if (call.granted === call.received && !call.cancelling) this.#disarm(call);
+        // While a cancel is in progress, its own limit stands: a frame does not move it (H-9).
+        if (call.cancelling) return;
+        if (call.granted === call.received) this.#disarm(call);
         else this.#arm(live, id, call);
         if (!call.cancelling && !call.body.destroyed) call.body.push(bytes);
         return;
@@ -1293,8 +1377,11 @@ export class Spawner implements FileOps {
         }
         call.acked = f.bytes;
         while (call.ends.length > 0 && call.ends[0]! <= call.acked) call.ends.shift();
-        if (call.acked === call.sent && !call.closing) this.#disarm(call);
-        else this.#arm(live, id, call);
+        // While a cancel is in progress (`failed`), its own limit stands.
+        if (call.failed === undefined) {
+          if (call.acked === call.sent && !call.closing) this.#disarm(call);
+          else this.#arm(live, id, call);
+        }
         call.onRoom?.();
         return;
       }
@@ -1311,6 +1398,11 @@ export class Spawner implements FileOps {
   }
 
   #onSpawnFrame(live: Live, id: string, call: SpawnCall, f: Record<string, unknown>): void {
+    // A lost spawn's frames are dropped, and its `exit` closes the call.
+    if (call.lost) {
+      if (f.op === "exit") this.#settle(live, id);
+      return;
+    }
     switch (f.op) {
       case "started": {
         if (call.state !== "starting" || !isCount(f.pid) || f.pid < 2) {
@@ -1362,6 +1454,7 @@ export class Spawner implements FileOps {
   #settle(live: Live, id: string): void {
     const call = live.calls.get(id);
     if (call !== undefined && call.kind !== "spawn" && call.timer !== undefined) clearTimeout(call.timer);
+    if (call?.kind === "spawn" && call.killTimer !== undefined) clearTimeout(call.killTimer);
     live.calls.delete(id);
     this.#hold(live);
   }
@@ -1387,6 +1480,17 @@ function isStartEnv(v: unknown): v is Record<string, string> {
   return true;
 }
 
+/**
+ * The time that a stream may wait on its serving side, in all: `fileOpMs`, and `fileOpMs` more for
+ * each MiB that moved. The time counts only while the client waits for the serving side (a reader
+ * that does not read stops it), so a slow reader in the Harness is no late guest agent. A guest agent
+ * that sends one byte inside each `fileOpMs` once held a read of 64 MiB open for years (H-9); a real
+ * one sends a MiB in milliseconds.
+ */
+export function streamBudgetMs(fileOpMs: number, movedBytes: number): number {
+  return fileOpMs * (1 + Math.floor(movedBytes / (1024 * 1024)));
+}
+
 /** The most credit that one frame gives (the contract's 1 GiB). */
 const MAX_CREDIT = 1024 * 1024 * 1024;
 
@@ -1406,8 +1510,23 @@ function sizeWords(bytes: number): string {
   return `${bytes} bytes`;
 }
 
+/** The longest name of one folder entry, in bytes: Linux's NAME_MAX. A longer one is no name, and
+ * the bytes of an answer are the Sandbox's (M-9). */
+const NAME_MAX = 255;
+
+/** The longest path that a `stat` answers as its realpath, in bytes: Linux's PATH_MAX. */
+const PATH_MAX = 4096;
+
 function isEntryName(v: unknown): v is string {
-  return typeof v === "string" && v !== "" && v !== "." && v !== ".." && !v.includes("/") && !v.includes("\0");
+  return (
+    typeof v === "string" &&
+    v !== "" &&
+    v !== "." &&
+    v !== ".." &&
+    !v.includes("/") &&
+    !v.includes("\0") &&
+    Buffer.byteLength(v) <= NAME_MAX
+  );
 }
 
 function isCount(v: unknown): v is number {

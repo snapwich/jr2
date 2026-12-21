@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 import { Readable, Writable } from "node:stream";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk/core";
 import type { ChildPolicy } from "./children.ts";
-import { SpawnError, type Spawned, type SpawnExit } from "./spawner.ts";
+import { EXIT_AFTER_KILL_MS, SpawnError, SpawnLostError, type Spawned, type SpawnExit } from "./spawner.ts";
 
 /**
  * The versions of `claude` that the pinned Agent SDK (0.3.346, built with Claude Code 2.1.346)
@@ -72,6 +72,10 @@ export async function checkClaudeVersion(children: ChildPolicy, cwd: string): Pr
         `the Sandbox Image has no claude program on its PATH, and an Agent with a guest harness needs ${claudeRangeText()} (ADR-0086)`,
       );
     }
+    // Killed at its time limit, and its exit did not come in the spawner's bound after SIGKILL.
+    if (err instanceof SpawnLostError) {
+      throw new Error(`\`claude --version\` in the Sandbox did not end within ${VERSION_MS / 1000} s: ${err.message}`);
+    }
     throw err;
   } finally {
     clearTimeout(timer);
@@ -99,6 +103,7 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
   readonly stdin: Writable;
   readonly stdout: Readable;
   readonly exited: Promise<SpawnExit>;
+  #settle!: (exit: SpawnExit) => void;
   #killed = false;
   #exitCode: number | null = null;
   #signalCode: NodeJS.Signals | null = null;
@@ -122,28 +127,35 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
     });
     // Back pressure: a reader that does not take the bytes pauses the process's output.
     this.stdout = new Readable({ read: () => spawned.resume() });
-    this.exited = spawned.exited.then(
+    this.exited = new Promise((resolve) => (this.#settle = resolve));
+    spawned.exited.then(
       (exit) => {
+        if (this.#ended) return;
         this.#exitCode = exit.code;
         this.#signalCode = exit.signal;
-        this.#ended = true;
-        this.stdout.push(null);
-        this.emit("exit", exit.code, exit.signal);
-        return exit;
+        this.#finish(exit);
       },
       (err: unknown) => {
-        this.#ended = true;
-        this.stdout.push(null);
+        if (this.#ended) return;
         const error = err instanceof Error ? err : new Error(String(err));
         if (this.listenerCount("error") > 0) this.emit("error", error);
-        this.emit("exit", null, null);
-        return { code: null, signal: null };
+        this.#finish({ code: null, signal: null });
       },
     );
   }
 
+  /** The process ended, or its stream is lost: once. */
+  #finish(exit: SpawnExit): void {
+    if (this.#ended) return;
+    this.#ended = true;
+    this.stdout.push(null);
+    this.emit("exit", exit.code, exit.signal);
+    this.#settle(exit);
+  }
+
   /** Bytes of the process's stdout, from the spawner. */
   out(chunk: Buffer): void {
+    if (this.#ended) return;
     if (!this.stdout.push(chunk)) this.#spawned.pause();
   }
 
@@ -168,18 +180,29 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
     return true;
   }
 
-  /** End the process: SIGTERM, then SIGKILL after `graceMs`. Resolves when it has exited. */
+  /**
+   * End the process: SIGTERM, then SIGKILL after `graceMs`. Resolves when it has exited, or when its
+   * exit did not come within `EXIT_AFTER_KILL_MS` after SIGKILL: then its stream is lost, and the
+   * Harness reads it no more (TH-1: a process outside the group can hold the pipe, and a guest agent
+   * that does not answer sends no exit).
+   */
   async end(graceMs = END_GRACE_MS): Promise<void> {
     if (this.#ended) return;
     this.kill("SIGTERM");
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), graceMs)));
-    const first = await Promise.race([this.exited, late]);
+    if ((await within(this.exited, graceMs)) !== "late") return;
+    this.kill("SIGKILL");
+    if ((await within(this.exited, EXIT_AFTER_KILL_MS)) === "late") this.#finish({ code: null, signal: "SIGKILL" });
+  }
+}
+
+/** `promise`'s value, or "late" after `ms`. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | "late"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), ms)));
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
     clearTimeout(timer);
-    if (first === "late") {
-      this.kill("SIGKILL");
-      await this.exited;
-    }
   }
 }
 
