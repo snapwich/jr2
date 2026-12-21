@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { UnknownActorLogic } from "xstate";
-import { admitChart, ChartRefusal } from "../src/chart.ts";
+import { admitChart, ChartRefusal, MAX_REPORT_LINE, MAX_REPORT_LINES } from "../src/chart.ts";
 import { agent } from "../src/harness-client.ts";
 import type { LentParts, OpenBodyDeclaration } from "../src/open-body.ts";
 
@@ -72,4 +72,36 @@ test("rule 7: the admitted form is admitted in linear time, so a restore of its 
     assert.deepEqual(report, []);
     assert.ok(ms < 2000, `K=${k}: ${Math.round(ms)} ms`);
   }
+});
+
+// --- The refusal report ---------------------------------------------------------------------------
+
+test("the refusal report holds at most its lines, each cut, and counts the lines left out", () => {
+  // Each bad target names every sibling state: 190 such lines under 150 states of long keys gave
+  // a report of 200 MB for a Chart of 60 KB.
+  const key = (i: number) => `s${String(i).padStart(3, "0")}${"x".repeat(146)}`;
+  const siblings = Array.from({ length: 149 }, (_v, i) => `[states.${key(i + 1)}]\ntype="final"\n`).join("");
+  const text = `initial = "a"\n[states.a]\nalways = [${Array(190).fill(`"z"`).join(",")}]\n${siblings}`;
+  const { report, ms } = door(text);
+  assert.equal(report.length, MAX_REPORT_LINES);
+  assert.match(
+    report[0]!,
+    /^states\.a\.always\.0: target "z" resolves to no state; siblings: a, s001x+, .*, and \d+ more$/,
+  );
+  for (const line of report) assert.ok(line.length <= MAX_REPORT_LINE + 60, `a line of ${line.length}`);
+  assert.equal(
+    report.at(-1),
+    `(chart): 141 more lines are not shown; a report shows at most ${MAX_REPORT_LINES}: correct these faults, then send the Chart again`,
+  );
+  assert.ok(report.join("\n").length < 64 * 1024);
+  assert.ok(ms < 2000, `${Math.round(ms)} ms`);
+});
+
+test("a report line longer than the bound is cut, and says so", () => {
+  const long = "x".repeat(MAX_REPORT_LINE * 3);
+  const [line] = new ChartRefusal([long]).report;
+  assert.equal(line, `${"x".repeat(MAX_REPORT_LINE)} (the line is cut at ${MAX_REPORT_LINE} characters)`);
+  // A cut never splits a surrogate pair.
+  const [emoji] = new ChartRefusal(["\u{1F600}".repeat(MAX_REPORT_LINE)]).report;
+  assert.ok(emoji!.startsWith("\u{1F600}".repeat(MAX_REPORT_LINE)));
 });

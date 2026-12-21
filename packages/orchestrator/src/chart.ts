@@ -996,13 +996,43 @@ export function resolveSource(
 
 // --- The door -------------------------------------------------------------------------------------
 
-/** The door's refusal: one line per fault, each starting with the path in the Chart. */
+/**
+ * The most lines one refusal report holds, and the most characters of one line. The report goes to
+ * the Caller, to a planner's context, to the store and to the log: with no bound, a Chart of 60 KB
+ * whose faults each named every sibling state gave a report of 200 MB. A planner corrects a few
+ * faults at a time, so it loses nothing that it can use.
+ */
+export const MAX_REPORT_LINES = 50;
+export const MAX_REPORT_LINE = 1000;
+
+/** A line cut at {@link MAX_REPORT_LINE} characters, by code points, so a cut never splits a pair. */
+function reportLine(line: string): string {
+  if (line.length <= MAX_REPORT_LINE) return line;
+  const points = Array.from(line.slice(0, MAX_REPORT_LINE * 2));
+  if (points.length <= MAX_REPORT_LINE) return line;
+  return `${points.slice(0, MAX_REPORT_LINE).join("")} (the line is cut at ${MAX_REPORT_LINE} characters)`;
+}
+
+/** A report held to {@link MAX_REPORT_LINES} lines, each cut; a last line counts the lines left out. */
+function boundedReport(report: readonly string[]): string[] {
+  if (report.length <= MAX_REPORT_LINES) return report.map(reportLine);
+  const shown = report.slice(0, MAX_REPORT_LINES - 1).map(reportLine);
+  const more = report.length - shown.length;
+  return [
+    ...shown,
+    `(chart): ${more} more lines are not shown; a report shows at most ${MAX_REPORT_LINES}: correct these faults, then send the Chart again`,
+  ];
+}
+
+/** The door's refusal: one line per fault, each starting with the path in the Chart. The report is
+ * bounded ({@link MAX_REPORT_LINES}, {@link MAX_REPORT_LINE}). */
 export class ChartRefusal extends Error {
   readonly report: string[];
-  constructor(report: string[]) {
-    super(`Chart refused:\n${report.map((line) => `- ${line}`).join("\n")}`);
+  constructor(report: readonly string[]) {
+    const bounded = boundedReport(report);
+    super(`Chart refused:\n${bounded.map((line) => `- ${line}`).join("\n")}`);
     this.name = "ChartRefusal";
-    this.report = report;
+    this.report = bounded;
   }
 }
 
@@ -1151,7 +1181,17 @@ const at = (doc: string, rest: string): string => (doc ? `${doc}.${rest}` : rest
 const list = <T>(v: T | T[] | undefined): T[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 const listAt = <T>(v: T | T[] | undefined, path: string): Array<[T, string]> =>
   v === undefined ? [] : Array.isArray(v) ? v.map((x, i) => [x, `${path}.${i}`]) : [[v, path]];
-const names = (xs: readonly string[]): string => (xs.length ? xs.join(", ") : "none");
+/** Names for a report line, joined; past {@link MAX_REPORT_LINE} characters, the rest are counted. */
+const names = (xs: readonly string[]): string => {
+  if (!xs.length) return "none";
+  let text = "";
+  for (let i = 0; i < xs.length; i++) {
+    const next = i === 0 ? xs[i]! : `${text}, ${xs[i]}`;
+    if (next.length > MAX_REPORT_LINE) return `${text}, and ${xs.length - i} more`;
+    text = next;
+  }
+  return text;
+};
 
 /** The longest part of a source line that a parse error's line shows. */
 const SOURCE_LINE_MAX = 120;
@@ -1394,7 +1434,8 @@ class Door {
   }
 
   private fail(rule: number, line: string): void {
-    this.lines.push({ rule, line });
+    // Cut here too, so the lines that the report leaves out hold no more than it would.
+    this.lines.push({ rule, line: reportLine(line) });
   }
 
   private index(key: string, doc: string, state: ChartState, parent: Node | undefined, kind?: Node["kind"]): Node {

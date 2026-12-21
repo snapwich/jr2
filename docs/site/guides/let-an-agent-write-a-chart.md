@@ -140,6 +140,10 @@ it. Then the Chart ends, and the run ends with the status `done`.
   - ``<path>.cwd: "<cwd>" is a Repo Slot's folder, not a Worktree; `cwd` is a Worktree that a cut made, "/work/<slot>/<name>", or "/work/<slot>/default" to read, or "/work"``
   - ``<path>: <agent> works under a Workspace with Repo Slots, and a Turn there says where: `cwd` is a Worktree, or "/work"``
   - `agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: <names>`
+- A report has at most 50 lines. When the door finds more problems, the last line is
+  `(chart): <n> more lines are not shown; a report shows at most 50: correct these faults, then send the Chart again`. A
+  line longer than 1000 characters ends with `(the line is cut at 1000 characters)`, and a list of names that is too
+  long ends with `and <n> more`.
 - The door then compiles the Chart as the Open body does. A line of this last check starts with `(chart):`, as a line of
   the read of the text does. It names a state by its [xstate](https://xstate.js.org) id (for example `body.writing`),
   not by its path in the Chart.

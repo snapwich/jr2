@@ -123,6 +123,9 @@ gives the line and the column. Then it reads the whole Chart, and gives one line
 - each loop with no guard, and each Agent state that nothing can end
 - each Reference that nothing supplies, such as `{{context.summary}}` when no `set` writes `summary`
 
+A report has at most 50 lines, and a line has at most 1000 characters. When there are more problems, the last line gives
+the number of lines that the report does not show.
+
 A refusal is the output of the Open body: `{ outcome: "refused", report }`. The Chart wrapper routes it. Usually it goes
 back to the planner as the answer to its pick, and the planner sends a corrected Chart. The other outputs are
 `{ outcome: "done", output }` when the Chart ends, and `{ outcome: "ceiling", ceiling, detail }` when it gets to a

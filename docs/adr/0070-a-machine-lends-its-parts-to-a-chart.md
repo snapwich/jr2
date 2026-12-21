@@ -177,8 +177,10 @@ against by their own maintainers, and the escapes shipped in systems that used t
   ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)), and a seat whose Menu
   holds no Chart pick reads not a word of it. The cost is the author's to scope: a seat whose Menu holds a Chart pick
   carries the briefing in its tool parameters on every Turn, so an author who wants a planner that only sometimes writes
-  a Chart gives the pick to a seat of its own. The door's report stays complete, one line per fault, as the second
-  teacher.
+  a Chart gives the pick to a seat of its own. The door's report is the second teacher: one line per fault, at most 50
+  lines of at most 1000 characters each, and a last line that counts the lines it leaves out. The report goes to the
+  Caller, to the planner's context, to the store and to the log, and a Chart of 60 KB gave a report of 200 MB with no
+  bound. A planner corrects a few faults at a time, so it loses no line that it can use.
 
 - **A Chart under a name is a Workflow and a child of its wrapper, from one of two origins.** Its name is
   `<wrapper>/<name>`, one rule for both, and `<name>` is lower-case letters, digits and hyphens, 63 at most. A **Chart
