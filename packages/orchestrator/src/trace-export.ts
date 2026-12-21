@@ -4,6 +4,7 @@
 // for it: `add` never awaits and never throws. A span that cannot be sent is counted
 // (`jr2_dropped_spans`), and the first loss of a streak prints one line.
 
+import { boundedText } from "./bounded-read.ts";
 import { errorOf, orchestratorLine } from "./log.ts";
 import { isErrorSpan, OTLP_SPAN_KIND_INTERNAL, OTLP_STATUS_ERROR, type Span, type SpanAttributes } from "./trace.ts";
 
@@ -288,7 +289,7 @@ export function createTraceExporter(opts: TraceExporterOptions): TraceExporter {
         redirect: "manual",
       });
       if (res.ok) {
-        const text = await boundedText(res, TRACE_ANSWER_MAX_BYTES).catch(() => "");
+        const text = (await boundedText(res, TRACE_ANSWER_MAX_BYTES).catch(() => undefined)) ?? "";
         return { kind: "ok", rejected: rejectedOf(text) };
       }
       await res.body?.cancel().catch(() => {});
@@ -360,31 +361,6 @@ export function createTraceExporter(opts: TraceExporterOptions): TraceExporter {
       lose(waiting.length, "closed");
     },
   };
-}
-
-/** The text of an answer's body when it is at most `max` bytes; else "" and the body is
- * cancelled, after at most `max` bytes were read. */
-async function boundedText(res: Response, max: number): Promise<string> {
-  if (res.body === null) return "";
-  const declared = Number(res.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > max) {
-    await res.body.cancel().catch(() => {});
-    return "";
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => {});
-      return "";
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 /** The `partialSuccess.rejectedSpans` of an answer's body, or 0. */

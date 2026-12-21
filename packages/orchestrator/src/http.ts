@@ -85,6 +85,7 @@ import {
 import type { Scope } from "./config.ts";
 import { callerRecord } from "./callers.ts";
 import { STEERING_TEXT_MAX } from "./steer.ts";
+import { MAX_CHART_SIZE } from "./open-body.ts";
 import {
   GateRefused,
   observe,
@@ -238,7 +239,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "instanceOnly",
     summary:
       "Admit and keep a runtime Chart under a name. Its Workflow is `<wrapper>/<name>`. The volume keeps the text as given.",
-    body: "the Chart's TOML text alone (send it as `text/plain` or `application/toml`)",
+    body: "the Chart's TOML text alone (send it as `text/plain` or `application/toml`), at most 2 MiB",
     response: "201 { name, origin, hash } when new, 200 when it replaced one; 422 { error, report } when refused",
     stream: false,
     adrs: ["0070"],
@@ -258,7 +259,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "guarded",
     scope: "start",
     summary: "Start a run of a named Chart, as `POST /workflows/<wrapper>%2F<name>/runs` does.",
-    body: "the Chart wrapper's input, without the Chart",
+    body: "the Chart wrapper's input, without the Chart, at most 16 MiB",
     response: "201 { runId, instanceId }; 409 when the named Chart cannot run now",
     stream: false,
     adrs: ["0070", "0078"],
@@ -307,7 +308,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "start",
     summary:
       "Start a run of a registered workflow. A `dispatch` from another Orchestrator sends the header `jr2-dispatched-by`, and a repeated start with its key answers the run that it started. With the header `jr2-key-only: true` too, the start is a key-only ask: it answers the run under the key, and starts nothing. For a standing Workflow, jr2 starts the run: the start only resumes a paused one, and `?drop-held=true` resumes it with no held item.",
-    body: "the workflow's input, checked against its declared input schema; a Chart in it is its TOML text, a string",
+    body: "the workflow's input, checked against its declared input schema, at most 16 MiB; a Chart in it is its TOML text, a string",
     response:
       "201 { runId, instanceId }; 201 { runId, instanceId, resumed: true } for a resumed standing Workflow; 200 { runId, instanceId, existing: true } for a repeated dispatch; 200 { existing: false } for a key-only ask with no run under the key; 409 for a standing Workflow that is not paused, or a dispatch to one; 422 { error, report } when the door refuses a Chart in the input",
     stream: false,
@@ -447,7 +448,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "answer",
     summary:
       "Deliver an event to an open Gate of a run. A Caller whose `answer` names single Gates of the Workflow is refused 403 for another Gate.",
-    body: "{ type, ...payload }, checked against the Gate's schema for that event",
+    body: "{ type, ...payload }, checked against the Gate's schema for that event, at most 4 MiB",
     response: "{ ok: true }; 409 { error, acceptsNow } when the run does not take it now",
     stream: false,
     adrs: ["0011", "0013", "0078"],
@@ -502,7 +503,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "guarded",
     scope: "cancel",
     summary: "Cancel a run: it ends, and its Workspaces go unless `keep` is true.",
-    body: '{ type: "CANCEL", keep?: boolean }',
+    body: '{ type: "CANCEL", keep?: boolean }, at most 64 KiB',
     response: "{ ok: true }",
     stream: false,
     adrs: ["0002", "0025", "0078"],
@@ -525,7 +526,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "steer",
     summary:
       "Send a Steering message to one Agent slot of a live run: its open Turn hears it at a step boundary, or else its next Turn.",
-    body: "{ agent, text }, `text` at most 16 KiB",
+    body: "{ agent, text }, `text` at most 16 KiB, the body at most 128 KiB",
     response:
       "202 { id, agent, open }; 413 for a longer text; 409 { error, agents? } when no live Machine instance holds the slot; 403 when the Agent is not steerable",
     stream: false,
@@ -546,7 +547,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     path: "/agents/:instanceId/events",
     band: "authenticated",
     summary: "Deliver an Agent's pick into the state that invoked it.",
-    body: "{ type, ...payload }, checked against the pick's input schema",
+    body: "{ type, ...payload }, checked against the pick's input schema, at most 8 MiB",
     response: 'AgentDeliveryReceipt; 409 { refused: "outstanding", outstanding?, allowed }',
     stream: false,
     adrs: ["0013", "0024", "0029"],
@@ -566,7 +567,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "authenticated",
     summary:
       "Acknowledge the notices and Steering messages a step boundary appended to the Turn: they are heard in its conversation.",
-    body: "{ heard: string[] }",
+    body: "{ heard: string[] }, at most 1 MiB",
     response: "{ heard: number }",
     stream: false,
     adrs: ["0062", "0076"],
@@ -611,6 +612,24 @@ async function filterAsync<T>(items: readonly T[], keep: (item: T) => Promise<bo
 const RESOLVE_LIMIT = 10;
 
 /** Read a request body as JSON, tolerating an empty body (→ {}) and malformed JSON (→ {}). */
+/**
+ * The body of `c` as text, read with the bound `max` (`limitedBody`), or the 413 that refuses it.
+ * `what` names the body in the refusal, and `refused` (default: nothing was done) says what did not
+ * happen.
+ */
+async function boundedBody(
+  c: Context<JR2Env>,
+  max: number,
+  what: string,
+  refused = "nothing was done",
+): Promise<string | Response> {
+  const bytes = await limitedBody(c.req.raw)(max);
+  if (bytes === undefined) {
+    return c.json({ error: `${what} is larger than ${max} bytes, the most that is read; ${refused}` }, 413);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 async function readJson(text: Promise<string>): Promise<Record<string, unknown>> {
   try {
     const raw = await text;
@@ -834,6 +853,32 @@ const CONVERSATION_PAGE_MAX = 5_000;
 const CONVERSATION_BATCH_MAX = 4 * 1024 * 1024;
 /** How long a followed conversation that is not open stays followed for a late batch. */
 const FOLLOW_GRACE_MS = 5_000;
+
+// The bound of each body that a route reads (M-4). A route reads its body as `limitedBody` does: a
+// `content-length` above the bound reads nothing, and a stream is cut at the bound, so one request
+// never holds more of the Orchestrator's memory than its route's bound. Each bound is above what the
+// route accepts. A body above it is 413, with the bound in the text.
+
+/** A start's input (ADR-0009, ADR-0033): 16 MiB. A Chart field holds at most 1 MiB of TOML
+ * (`MAX_CHART_SIZE`), which is at most 6 MiB as a JSON string; the run data of an Open body is at
+ * most 4 MiB (`MAX_CONTEXT_SIZE`); a foreign dispatch sends at most 4 MiB (`MAX_START_BYTES`). */
+export const START_BODY_MAX = 16 * 1024 * 1024;
+/** A named Chart's TOML text (ADR-0070): twice the most that an Open body may allow, so the door's
+ * own refusal, with its report, still answers each text that it refuses for its size. */
+export const CHART_BODY_MAX = 2 * MAX_CHART_SIZE;
+/** A Gate's answer (ADR-0011): 4 MiB, twice a Hook's delivery (`HOOK_BODY_MAX`). The payload goes
+ * into the run's data, which each save writes. */
+export const GATE_BODY_MAX = 4 * 1024 * 1024;
+/** A run event (`{ type: "CANCEL", keep }`, ADR-0025): a few bytes. */
+export const RUN_EVENT_BODY_MAX = 64 * 1024;
+/** A Steering message (ADR-0002): its text is at most STEERING_TEXT_MAX bytes, and each byte is at
+ * most 6 characters of JSON. */
+export const STEERING_BODY_MAX = 8 * STEERING_TEXT_MAX;
+/** An Agent's pick (ADR-0013, ADR-0024): 8 MiB. A pick that carries a Chart carries at most 1 MiB of
+ * TOML, at most 6 MiB as a JSON string. */
+export const PICK_BODY_MAX = 8 * 1024 * 1024;
+/** The acknowledgment of a step boundary's notices (ADR-0062): a list of ids. */
+export const NOTICES_BODY_MAX = 1024 * 1024;
 
 /** A batch of a conversation's entries, as the Harness sends it (ADR-0023). */
 const conversationBatch = z.object({
@@ -1288,7 +1333,8 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // 200 when it replaced one: a live run of the old text holds its own.
   app.put("/workflows/:wrapper/charts/:name", instanceOnly, async (c) => {
     if (!opts.charts) return noCharts(c);
-    const text = await c.req.text();
+    const text = await boundedBody(c, CHART_BODY_MAX, "the Chart");
+    if (text instanceof Response) return text;
     try {
       const put = await opts.charts.put(c.req.param("wrapper"), c.req.param("name"), text);
       // `unrunnable`: a publish bound a wrapper that refuses the text while it was written. It is
@@ -1379,7 +1425,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
         return c.json({ error: errMessage(err) }, 500);
       }
     }
-    const input = await readJson(c.req.text());
+    const text = await boundedBody(c, START_BODY_MAX, "the start's input");
+    if (text instanceof Response) return text;
+    const input = await readJson(Promise.resolve(text));
     try {
       // The run records its Caller (ADR-0078). A foreign dispatch's too: the Caller is the one whose
       // credential the other Instance sent, with the party it says the start acts for.
@@ -1749,8 +1797,11 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     const runId = c.req.param("runId");
     const gate = c.req.param("gate");
     // The body first: no `await` comes between the scope check and the delivery below, so a Gate
-    // that opens while the body is in flight is checked too (ADR-0078).
-    const body = await readJson(c.req.text());
+    // that opens while the body is in flight is checked too (ADR-0078). It is read with its bound,
+    // so a Caller with `answer` for any Gate cannot spend more than that before the check.
+    const text = await boundedBody(c, GATE_BODY_MAX, "the Gate's answer");
+    if (text instanceof Response) return text;
+    const body = await readJson(Promise.resolve(text));
     const caller = callerOf(c);
     const live = host.status(runId);
     if (live) {
@@ -1872,7 +1923,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
       const refused = mayFor(c, "cancel", known.workflow);
       if (refused) return refused;
     }
-    const body = (await readJson(c.req.text())) as RunEventBody;
+    const text = await boundedBody(c, RUN_EVENT_BODY_MAX, "the run event");
+    if (text instanceof Response) return text;
+    const body = (await readJson(Promise.resolve(text))) as RunEventBody;
     if (body.type !== "CANCEL") {
       return c.json({ error: `unknown event type "${body.type ?? ""}" (accepts: CANCEL)` }, 400);
     }
@@ -1906,7 +1959,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     if (!known) return c.json({ error: `no run "${runId}"` }, 404);
     const refused = mayFor(c, "steer", known.workflow);
     if (refused) return refused;
-    const body = (await readJson(c.req.text())) as { agent?: unknown; text?: unknown };
+    const raw = await boundedBody(c, STEERING_BODY_MAX, "the Steering message");
+    if (raw instanceof Response) return raw;
+    const body = (await readJson(Promise.resolve(raw))) as { agent?: unknown; text?: unknown };
     if (typeof body.agent !== "string" || body.agent === "") {
       return c.json(
         { error: `a Steering message names an Agent slot: { agent, text } (see GET /runs/${runId}/agents)` },
@@ -2147,7 +2202,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   app.post("/agents/:instanceId/notices", authenticated, async (c) => {
     const { error } = agentRegistration(c);
     if (error) return error;
-    const body = await readJson(c.req.text());
+    const text = await boundedBody(c, NOTICES_BODY_MAX, "the acknowledgment");
+    if (text instanceof Response) return text;
+    const body = await readJson(Promise.resolve(text));
     const heard = (body as { heard?: unknown }).heard;
     if (!Array.isArray(heard) || heard.some((id) => typeof id !== "string")) {
       return c.json({ error: "an acknowledgment names the notices heard: { heard: string[] }" }, 400);
@@ -2172,10 +2229,11 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
         403,
       );
     }
-    const text = await c.req.text();
-    if (Buffer.byteLength(text) > CONVERSATION_BATCH_MAX) {
+    const bytes = await limitedBody(c.req.raw)(CONVERSATION_BATCH_MAX);
+    if (bytes === undefined) {
       return c.json({ error: `a batch is at most ${CONVERSATION_BATCH_MAX} bytes: send fewer entries` }, 413);
     }
+    const text = new TextDecoder().decode(bytes);
     const parsed = conversationBatch.safeParse(await readJson(Promise.resolve(text)));
     if (!parsed.success) {
       return c.json(
@@ -2212,7 +2270,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   app.post("/agents/:instanceId/events", authenticated, async (c) => {
     const { error } = agentRegistration(c);
     if (error) return error;
-    const body = await readJson(c.req.text());
+    const text = await boundedBody(c, PICK_BODY_MAX, "the pick", "nothing was delivered");
+    if (text instanceof Response) return text;
+    const body = await readJson(Promise.resolve(text));
     try {
       return c.json(host.sendToAgent(c.req.param("instanceId"), body));
     } catch (err) {
