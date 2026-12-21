@@ -227,7 +227,16 @@ async function syncIn(
         return { sync: "not-synced", reason: "the moved branch would not hold your files — a jr2 defect" };
       }
       await seams.beforeMove?.();
-      const moved = await git(["update-ref", "-m", `jr2 sync to ${req.published}`, ref, next, t]);
+      if (signal.aborted) return { sync: "not-synced", reason: "the sync stopped at its deadline" };
+      // The move is not stopped by the deadline, only by its own 120 s: a stop between git's write
+      // of the ref and its exit would answer "moved nothing" for a branch that moved.
+      const moved = await run(
+        seams.children,
+        req.worktree,
+        env,
+        [...CLEAN, "update-ref", "-m", `jr2 sync to ${req.published}`, ref, next, t],
+        undefined,
+      );
       if (moved.code !== 0) continue; // the Agent committed while the sync ran: again, from its new tip
       const now = (await git(["rev-parse", ref])).out;
       return { sync: "synced", from: t, to: SHA.test(now) ? now : next, replayed: commits.length, tries };
@@ -312,13 +321,13 @@ async function run(
   cwd: string,
   env: NodeJS.ProcessEnv,
   args: string[],
-  signal: AbortSignal,
+  signal: AbortSignal | undefined,
   input?: string,
 ): Promise<{ code: number; out: string; raw: string }> {
   const r = await runIn(children, ["git", ...args], {
     cwd,
     env,
-    signal,
+    ...(signal !== undefined ? { signal } : {}),
     maxBuffer: 64 << 20,
     timeoutMs: 120_000,
     encoding: "latin1",

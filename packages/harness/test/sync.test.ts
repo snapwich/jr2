@@ -288,3 +288,15 @@ test("a sync past its deadline moves nothing, and says so (E-3)", async () => {
   assert.match(answer.sync === "not-synced" ? answer.reason : "", /did not end in 0 s/);
   assert.equal(p.git(p.tree, "rev-parse", "jr2/work"), now);
 });
+
+test("a deadline that passes before the move starts no move: the branch stays, and the answer says so (E-3)", async () => {
+  const p = await pod({ deadlineMs: 300 });
+  const tip = await p.commit("one", "a.txt", "a\n");
+  const signed = p.sign(tip);
+  const now = p.git(p.tree, "rev-parse", "jr2/work");
+  p.hooks.beforeMove = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const answer = await p.sync({ worktree: p.tree, branch: "jr2/work", ...signed });
+  assert.equal(answer.sync, "not-synced", JSON.stringify(answer));
+  assert.match(answer.sync === "not-synced" ? answer.reason : "", /did not end in 0 s, so jr2 moved nothing/);
+  assert.equal(p.git(p.tree, "rev-parse", "jr2/work"), now, "the branch did not move");
+});
