@@ -992,6 +992,10 @@ export function checkMetrics(metrics: unknown, where: string): void {
  * a public CA, or of the cluster's own CA. No `caBundle` of the config applies. In the cluster,
  * `http:` is the usual form.
  *
+ * The Orchestrator follows no redirect: write the final URL. An endpoint that answers 3xx refuses
+ * each batch, and the line `spans-dropped reason=refused` gives the status. It reads at most 64 KiB
+ * of an answer.
+ *
  * What the trace store receives: run ids, Turn IDs, Instance IDs, effect ids, Workspace names,
  * the names of the Machine (its Workflow, Agents, Gates and states, and the state names of a Chart
  * as its planner wrote them), the id of a Pool's item (which the author's `itemId` gives), outcome

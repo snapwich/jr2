@@ -726,15 +726,18 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 - **The sends never hold a run.** The exporter keeps a buffer of 2048 spans. A batch of at most 256 goes every 2 s, or
   when 256 wait, one POST at a time, with a bound of 10 s. A POST that answers 429, 502, 503 or 504, or that fails on
   the network or at its bound, is tried again with a backoff of up to 30 s; every other answer drops its batch, because
-  it would fail each time. A span that comes to a full buffer is dropped. `jr2_dropped_spans` counts every span that is
-  lost: at a full buffer, in a dropped batch, in the `rejectedSpans` of a partial success, when a publish removes the
-  endpoint, and at a close that cannot send. One line, `jr2.orchestrator action=spans-dropped`, says when a streak of
-  drops starts, and one, `action=spans-resumed`, says when the sends work again. A defect in the span builder, in its
-  send or in the exporter prints `trace-builder-failed`, `trace-send-failed` or `spans-failed` once each, as
-  `tap-listener-failed` is printed. Nothing of a run waits for the builder or for a send, and a tap site never throws or
-  awaits. A publish that changes the endpoint sends the later spans to the new one. At the Instance's close, after the
-  run host closes, the exporter ends the POST in flight and sends what waits in batches, one at a time, within 2 s; what
-  is left at 2 s is dropped and counted. In a backoff, a span that comes does not move the retry.
+  it would fail each time. The exporter follows no redirect: a 3xx answer drops its batch as a refusal, so the spans go
+  to the URL of the config and to no other, and the line names the status. It reads at most 64 KiB of an answer (an OTLP
+  answer is a short `partialSuccess`); beyond that it cancels the body and counts no span rejected. A span that comes to
+  a full buffer is dropped. `jr2_dropped_spans` counts every span that is lost: at a full buffer, in a dropped batch, in
+  the `rejectedSpans` of a partial success, when a publish removes the endpoint, and at a close that cannot send. One
+  line, `jr2.orchestrator action=spans-dropped`, says when a streak of drops starts, and one, `action=spans-resumed`,
+  says when the sends work again. A defect in the span builder, in its send or in the exporter prints
+  `trace-builder-failed`, `trace-send-failed` or `spans-failed` once each, as `tap-listener-failed` is printed. Nothing
+  of a run waits for the builder or for a send, and a tap site never throws or awaits. A publish that changes the
+  endpoint sends the later spans to the new one. At the Instance's close, after the run host closes, the exporter ends
+  the POST in flight and sends what waits in batches, one at a time, within 2 s; what is left at 2 s is dropped and
+  counted. In a backoff, a span that comes does not move the retry.
 
 - **The endpoint has no credential, and the trace store is as trusted as the cluster's log store.** jr2 sends no header
   but the content type, and no key. The trace store gets run ids, Turn IDs, Instance IDs, state names, the names of the

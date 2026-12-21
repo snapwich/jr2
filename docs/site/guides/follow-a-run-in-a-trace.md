@@ -167,8 +167,9 @@ jr2.orchestrator action=spans-resumed dropped=37
 ```
 
 `reason=` is `full`, `refused`, `rejected`, `removed`, `closed`, `no-endpoint` or `unencodable`. With `refused`, the
-line also gives the HTTP status of the store in `status=`. An exemplar of a run whose spans were lost names a trace that
-is not complete.
+line also gives the HTTP status of the store in `status=`. The Orchestrator follows no redirect. A store that answers
+with a redirect, such as `status=307` or `status=308`, refuses each batch: write its final URL in `traces.endpoint`. An
+exemplar of a run whose spans were lost names a trace that is not complete.
 
 ## Rules
 

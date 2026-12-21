@@ -24,6 +24,11 @@ export const TRACE_CLOSE_TIMEOUT_MS = 2_000;
 /** The HTTP statuses after which a batch is sent again (OTLP/HTTP). Every other status that is not
  * 2xx drops the batch. */
 export const TRACE_RETRY_STATUSES: readonly number[] = [429, 502, 503, 504];
+/** The most bytes of a 2xx answer that the exporter reads. An OTLP answer is a short
+ * `partialSuccess` object; the collector, or a party on the path to it, chooses the length, and
+ * the Orchestrator is one process for the Instance, so the read has a bound. Beyond it the body is
+ * cancelled, and the batch counts as sent with no span rejected. */
+export const TRACE_ANSWER_MAX_BYTES = 64 * 1024;
 
 /**
  * The URL to which the spans are posted: `endpoint` as it is when its path ends in `/v1/traces`,
@@ -272,14 +277,18 @@ export function createTraceExporter(opts: TraceExporterOptions): TraceExporter {
   /** One POST. It never throws; it reads or cancels each answer's body. */
   const post = async (to: string, body: unknown, signal: AbortSignal): Promise<PostResult> => {
     try {
+      // A redirect is not followed: the spans go to the URL that the config names and to no other.
+      // A 3xx is refused, so the batch is dropped and the line names the status, which tells the
+      // operator to write the final URL.
       const res = await doFetch(to, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
         signal,
+        redirect: "manual",
       });
       if (res.ok) {
-        const text = await res.text().catch(() => "");
+        const text = await boundedText(res, TRACE_ANSWER_MAX_BYTES).catch(() => "");
         return { kind: "ok", rejected: rejectedOf(text) };
       }
       await res.body?.cancel().catch(() => {});
@@ -351,6 +360,31 @@ export function createTraceExporter(opts: TraceExporterOptions): TraceExporter {
       lose(waiting.length, "closed");
     },
   };
+}
+
+/** The text of an answer's body when it is at most `max` bytes; else "" and the body is
+ * cancelled, after at most `max` bytes were read. */
+async function boundedText(res: Response, max: number): Promise<string> {
+  if (res.body === null) return "";
+  const declared = Number(res.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body.cancel().catch(() => {});
+    return "";
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return "";
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 /** The `partialSuccess.rejectedSpans` of an answer's body, or 0. */

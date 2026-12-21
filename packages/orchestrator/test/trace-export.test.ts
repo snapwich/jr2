@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   createTraceExporter,
   encodeSpans,
+  TRACE_ANSWER_MAX_BYTES,
   TRACE_BACKOFF_MAX_MS,
   TRACE_BATCH_SPANS,
   TRACE_BUFFER_SPANS,
@@ -575,4 +576,86 @@ test("a span that cannot be encoded is counted once, not at each retry, removal 
   assert.equal(ex.dropped(), 2);
   await ex.close();
   assert.equal(ex.dropped(), 2);
+});
+
+test("M-5: a redirect is not followed: a 3xx drops its batch as a refusal that names the status (ADR-0087)", async () => {
+  const timers = fakeTimers();
+  const inits: Array<RequestInit | undefined> = [];
+  const f = (async (_input: string | URL | Request, init?: RequestInit) => {
+    inits.push(init);
+    return new Response(null, { status: 307, headers: { location: "http://elsewhere/other-target" } });
+  }) as typeof fetch;
+  const lines: string[] = [];
+  const ex = createTraceExporter({
+    endpoint: "http://c",
+    resource: RESOURCE,
+    fetch: f,
+    timer: timers.timer,
+    log: (l) => lines.push(l),
+  });
+  ex.add(span(0));
+  timers.fire();
+  await settle();
+  assert.equal(inits.length, 1, "one POST, to the endpoint of the config");
+  assert.equal(inits[0]?.redirect, "manual");
+  assert.equal(ex.dropped(), 1);
+  assert.equal(ex.held(), 0, "a redirect is not tried again");
+  assert.deepEqual(lines, ["jr2.orchestrator action=spans-dropped reason=refused spans=1 status=307"]);
+});
+
+test("M-5: a real 307 from a listener is not followed (ADR-0087)", async () => {
+  const { createServer } = await import("node:http");
+  const hits: string[] = [];
+  const server = createServer((req, res) => {
+    hits.push(req.url ?? "");
+    req.resume();
+    if (req.url === "/v1/traces") res.writeHead(307, { location: "/other-target" }).end();
+    else res.writeHead(200).end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const timers = fakeTimers();
+  const ex = createTraceExporter({
+    endpoint: `http://127.0.0.1:${port}`,
+    resource: RESOURCE,
+    timer: timers.timer,
+    log: () => {},
+  });
+  ex.add(span(0));
+  timers.fire();
+  for (let i = 0; i < 50 && ex.held() > 0; i++) await new Promise((r) => setTimeout(r, 10));
+  server.close();
+  assert.deepEqual(hits, ["/v1/traces"]);
+  assert.equal(ex.dropped(), 1);
+});
+
+test("M-5: the exporter reads at most 64 KiB of an answer, and then cancels the body (ADR-0087)", async () => {
+  const timers = fakeTimers();
+  let pulled = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(16 * 1024).fill(0x20);
+  const endless = new ReadableStream<Uint8Array>({
+    pull(c) {
+      pulled += chunk.byteLength;
+      c.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const f = fakeFetch([new Response(endless, { status: 200 })]);
+  const ex = createTraceExporter({
+    endpoint: "http://c",
+    resource: RESOURCE,
+    fetch: f.fetch,
+    timer: timers.timer,
+    log: () => {},
+  });
+  ex.add(span(0));
+  timers.fire();
+  for (let i = 0; i < 20 && ex.held() > 0; i++) await settle();
+  assert.ok(cancelled, "the body is cancelled");
+  assert.ok(pulled <= TRACE_ANSWER_MAX_BYTES + 3 * chunk.byteLength, `pulled ${pulled} bytes`);
+  assert.equal(ex.held(), 0, "the batch counts as sent");
+  assert.equal(ex.dropped(), 0, "with no span rejected");
 });
