@@ -38,7 +38,7 @@ import {
   withdrawLeftTokens,
   withdrawnOf,
 } from "../src/guest-turns.ts";
-import { guestModelsFor, guestCatalogOf } from "../src/guest-models.ts";
+import { admittedModelIds, guestModelsFor, guestCatalogOf } from "../src/guest-models.ts";
 import { modelsFor, resolveModel } from "../src/provider.ts";
 import { resolveDefinition } from "../src/spec.ts";
 import type { ChildPolicy } from "../src/children.ts";
@@ -674,13 +674,19 @@ test("the launch env is the domain's, with each variable that routes elsewhere o
   assert.equal(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
   assert.equal(settingsEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
   // `WebFetch` asks no host but the one that it fetches, no settings file runs a command for the
-  // key (the Turn's token is the key), and no settings file turns on fast mode (ADR-0086).
+  // key (the Turn's token is the key), no settings file turns on fast mode, and no settings file
+  // sends another id in place of a model of the Turn (ADR-0086).
   assert.deepEqual(options.settings, {
     env: claudeModelEnv("tok", guest, "cheaper", "low"),
     skipWebFetchPreflight: true,
     apiKeyHelper: "",
     fastMode: false,
+    modelOverrides: Object.fromEntries(admittedModelIds(guest).map((id) => [id, id])),
   });
+  assert.equal(
+    (options.settings as { modelOverrides: Record<string, string> }).modelOverrides["claude-sonnet-5-5"],
+    "claude-sonnet-5-5",
+  );
   assert.equal(options.settingsDelivery, "initialize");
   assert.equal(options.strictMcpConfig, true);
   assert.deepEqual(options.settingSources, ["user", "project", "local"]);

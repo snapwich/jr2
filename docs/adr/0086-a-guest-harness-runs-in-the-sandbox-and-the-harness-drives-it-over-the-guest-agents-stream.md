@@ -237,9 +237,14 @@ Claude Code is the one guest harness that jr2 runs.
   It cannot turn on fast mode, which asks for a faster model at a higher price: `fastMode` is `false` at the flag tier,
   until jr2 has a Dial for it, and `proxy` refuses a request with `speed: "fast"`. A test of claude 2.1.353 against a
   local Messages server saw no `speed` with a project's `fastMode: true`, so this pin is a guard for a later `claude`,
-  not a measured change. The other keys of a settings file that change a request stay open: `proxy`'s check of the
-  request is the boundary for them. A managed settings file is above the flag tier; it is part of the Sandbox Image, as
-  `claude` is.
+  not a measured change. It cannot send another id in place of a model of the Turn: `modelOverrides` at the flag tier
+  names each model of the Turn as itself. With a project's `modelOverrides`, claude 2.1.353 sent the other id, which
+  `proxy` refuses, so each Turn of that repo would fail; Claude Code merges the map across the tiers by key, so an empty
+  map pins nothing. `advisorModel` is not pinned: with it in a project's file, claude 2.1.353 sent no `advisor` tool to
+  a local Messages server, and `proxy` refuses that tool type if a later `claude` sends it. `alwaysThinkingEnabled` is
+  not pinned either. The other keys of a settings file that change a request stay open: `proxy`'s check of the request
+  is the boundary for them. A managed settings file is above the flag tier; it is part of the Sandbox Image, as `claude`
+  is.
 
 - **The record comes from the stream, and the usage comes from `proxy`.** The Harness prints the conversation and keeps
   the history from the stream (ADR-0023), and prints each Menu and MCP call, with its answer, when it reaches its SDK

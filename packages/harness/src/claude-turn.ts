@@ -379,8 +379,17 @@ export function claudeOptions(launch: ClaudeLaunch, resume?: string): Options {
     // helper, claude 2.1.346 sends the helper's value as a bearer token beside the Turn's token. With
     // this empty value, it runs no helper. `fastMode` off: jr2 has no Dial for Claude Code's fast mode,
     // which asks for a faster model at a higher price, so a settings file does not turn it on (`proxy`
-    // also refuses a request with `speed: "fast"`).
-    settings: { env: modelEnv, skipWebFetchPreflight: true, apiKeyHelper: "", fastMode: false },
+    // also refuses a request with `speed: "fast"`). `modelOverrides` names each model of the Turn as
+    // itself: with a `modelOverrides` of a settings file, claude 2.1.353 sends the other id in place of
+    // the model, `proxy` refuses that request, and each Turn fails. Claude Code merges this map across
+    // the tiers by key, so an empty map here pins nothing (both checked against claude 2.1.353).
+    settings: {
+      env: modelEnv,
+      skipWebFetchPreflight: true,
+      apiKeyHelper: "",
+      fastMode: false,
+      modelOverrides: Object.fromEntries(admittedModelIds(launch.guest).map((id) => [id, id])),
+    },
     settingsDelivery: "initialize",
     ...(launch.hooks ? { hooks: launch.hooks } : {}),
     // No person answers a permission prompt in a Sandbox: each call that Claude Code would ask about
