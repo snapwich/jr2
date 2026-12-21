@@ -119,6 +119,7 @@ import {
   namedExtraModels,
   type GuestHarnessSpec,
   serviceMonitorLabels,
+  SANDBOX_VSOCK_DEFAULT,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
 import { checkFence, fenceRefusal } from "../fence-check.ts";
@@ -813,8 +814,13 @@ export async function up(args: string[], io: Io): Promise<number> {
     );
   }
   // In the Kata case the Sandbox nodes are the nodes where jr2's Kata runs (ADR-0085): the pods that stand for a
-  // Sandbox's placement select them as jr2's RuntimeClass does, by kata-deploy's node label.
-  const sandboxPlacement = isolation?.case === "kata" ? withKataNodes(config.sandbox) : config.sandbox;
+  // Sandbox's placement select them as jr2's RuntimeClass does, by kata-deploy's node label, and only those that
+  // passed jr2's trials and meet the Instance's sandbox.vsock, by jr2's label. The Kata case that the Orchestrator
+  // keeps from an earlier converge selects them too.
+  const sandboxPlacement =
+    (isolation ?? keptIsolation)?.case === "kata"
+      ? withKataNodes(config.sandbox, config.sandbox?.vsock ?? SANDBOX_VSOCK_DEFAULT)
+      : config.sandbox;
   // Docker access needs a Sandbox on a kernel of its own (ADR-0085): its daemon's container is privileged, which on
   // the node's kernel is root on the node. Each such Machine is refused by name, never given less in silence.
   if (docker.length > 0 && isolation?.case === "node") {

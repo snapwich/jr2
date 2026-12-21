@@ -49,7 +49,11 @@ import {
 } from "../src/kata-install.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
-import type { NodeObject } from "../src/nodes.ts";
+import { vsockNodeLabel, type NodeObject } from "../src/nodes.ts";
+
+const ISOLATED = vsockNodeLabel("isolated");
+const NO_LISTENERS = vsockNodeLabel("no-listeners");
+const WARN = vsockNodeLabel("warn");
 
 const m: KataManifest = await kataManifest();
 
@@ -419,6 +423,23 @@ class FakeKata {
     if (this.refuse?.(opts.manifest))
       throw new Error("error: the server has asked for the client to provide credentials");
     this.deletedManifests.push(opts.manifest);
+  }
+  /** Each `kubectl label` of a node, as `<node> <key>=<value>` or `<node> <key>-`. */
+  labeled: string[] = [];
+  /** A label of a node that this answers true for throws, as kubectl does with no `patch` on nodes. */
+  labelFails?: (node: string) => boolean;
+  async label(opts: { kind: string; name: string; labels: Record<string, string | null> }): Promise<void> {
+    if (opts.kind !== "node") throw new Error(`label of a ${opts.kind}`);
+    if (this.labelFails?.(opts.name)) throw new Error('nodes "x" is forbidden: cannot patch resource "nodes"');
+    const node = this.nodes.find((n) => n.metadata.name === opts.name);
+    if (!node) throw new Error(`nodes "${opts.name}" not found`);
+    const labels = { ...node.metadata.labels };
+    for (const [k, v] of Object.entries(opts.labels)) {
+      this.labeled.push(v === null ? `${opts.name} ${k}-` : `${opts.name} ${k}=${v}`);
+      if (v === null) delete labels[k];
+      else labels[k] = v;
+    }
+    node.metadata.labels = labels;
   }
   async logs(opts?: { pod?: string }): Promise<string> {
     return opts?.pod ? (this.podLogs.get(opts.pod) ?? "") : "";
@@ -1120,8 +1141,9 @@ test("from the record alone (operator.manage: false): no Sandbox node read is a 
 
 test("from the record alone (operator.manage: false): a Sandbox node that is not read is named, tried when it has Kata, left out when it has none, never taken for a node with no KVM, and its /dev/shm is not judged (ADR-0085)", async () => {
   const k = new FakeKata([
-    { metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject,
-    { metadata: { name: "b", uid: "ub", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject,
+    // jr2's label of sandbox.vsock "warn", as `jr2 cluster init` put it on each (ADR-0085).
+    { metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true", [WARN]: "true" } } } as NodeObject,
+    { metadata: { name: "b", uid: "ub", labels: { [KATA_NODE_LABEL]: "true", [WARN]: "true" } } } as NodeObject,
     { metadata: { name: "c", uid: "uc" } } as NodeObject,
   ]);
   k.classes = [jr2Class()];
@@ -1160,6 +1182,8 @@ test("from the record alone (operator.manage: false): a Sandbox node that is not
   assert.ok(!k.podRequests.some((r) => r.includes(NODE_READ_APP)), k.podRequests.join("\n"));
   assert.ok(!k.podRequests.some((r) => r.includes(" jr2-system/")), k.podRequests.join("\n"));
   assert.deepEqual(k.record, before);
+  // No label: with operator.manage: false, `jr2 cluster init` writes jr2's labels, never `jr2 up`.
+  assert.deepEqual(k.labeled, []);
   // The trial tries the node of Kata that is not read, as each other.
   assert.equal(k.podRequests.filter((r) => r === `apply myinst/${KATA_TRIAL_APP}`).length, 2);
   const text = lines.join("\n");
@@ -1280,8 +1304,11 @@ test("vsock lines: the listeners of the node's network namespace, never 'no list
   }
 });
 
-test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects; a Kata of another owner stays", async () => {
-  const k = new FakeKata(["a"]);
+test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects and jr2's node labels; a Kata of another owner stays", async () => {
+  const k = new FakeKata([
+    "a",
+    { metadata: { name: "b", labels: { [WARN]: "true", [ISOLATED]: "true", other: "x" } } } as NodeObject,
+  ]);
   k.classes = [
     {
       metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } },
@@ -1298,6 +1325,9 @@ test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects; a
   assert.match(lines.at(-1)!, /the empty folder \/run\/kata, \/run\/kata-containers\/shared\/direct-volumes with /);
   assert.ok(lines.at(-1)!.includes(KATA_DIRECT_VOLUME_FOLDERS));
   assert.match(lines.at(-1)!, /vhost_vsock, and vsock_diag, which jr2's read of each node loads/);
+  // jr2's labels of the sandbox.vsock values go with its Kata (ADR-0085); a label of another owner stays.
+  assert.deepEqual([...k.labeled].sort(), [`b ${ISOLATED}-`, `b ${WARN}-`]);
+  assert.deepEqual(k.nodes[1]!.metadata.labels, { other: "x" });
   const other = new FakeKata(["a"]);
   other.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];
   await uninstallKata(asKube(other), { log: () => {}, ...quiet });
@@ -2142,6 +2172,146 @@ test("convergeKata enforces sandbox.vsock default (isolated), no-listeners, and 
     ...quiet,
   });
   assert.ok(!k4.podRequests.some((r) => r.includes(VSOCK_LISTEN_APP)), "warn skips vsock trial");
+
+  // jr2's labels (ADR-0085), put before the refusal: the node that the guest reached the host from meets "no-listeners"
+  // by its read (not of kind, no listener) and "warn", never "isolated"; on a kind node, "warn" alone.
+  assert.deepEqual(k1.labeled, [`a ${NO_LISTENERS}=true`, `a ${WARN}=true`]);
+  assert.deepEqual(k2.labeled, [`a ${NO_LISTENERS}=true`, `a ${WARN}=true`]);
+  assert.deepEqual(k3.labeled, [`a ${WARN}=true`]);
+  assert.deepEqual(k4.labeled, [`a ${WARN}=true`]);
+});
+
+test("M-10: a Sandbox is placed only on a node with jr2's label of its sandbox.vsock, which the converge puts on each node that passed its trials and takes off each node that no longer does (ADR-0085)", async () => {
+  const node = (name: string, labels: Record<string, string>) =>
+    ({
+      metadata: { name, uid: `u${name}`, labels: { [KATA_NODE_LABEL]: "true", ...labels } },
+      status: { nodeInfo: { kernelVersion: "6.6.87" } },
+    }) as unknown as NodeObject;
+  const fake = (nodes: NodeObject[]) => {
+    const k = new FakeKata(nodes);
+    k.classes = [jr2Class()];
+    for (const n of nodes) k.reads[n.metadata.name] = { kvm: "yes", vsock: [], vsockOk: true, shmBytes: 32 * 2 ** 30 };
+    return k;
+  };
+  const converge = async (k: FakeKata, extra: Partial<Parameters<typeof convergeKata>[2]> = {}) => {
+    const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+    const lines: string[] = [];
+    const found = await convergeKata(asKube(k), plan, {
+      manifest: m,
+      nodes: k.nodes,
+      image: "op",
+      log: (l) => lines.push(l),
+      ...quiet,
+      ...extra,
+    });
+    return { found, lines };
+  };
+  const labelsOf = (k: FakeKata, name: string) =>
+    Object.keys(k.nodes.find((n) => n.metadata.name === name)!.metadata.labels ?? {})
+      .filter((l) => l.startsWith("sandbox-vsock.jr2.dev/"))
+      .sort();
+
+  // A node whose guest the trial refused gets each label; a node from a Kata of another time with a stale "isolated"
+  // label, whose guest reached the host now, loses it before the refusal.
+  const k = fake([node("a", {}), node("b", { [ISOLATED]: "true", [NO_LISTENERS]: "true", [WARN]: "true" })]);
+  k.vsockDials.b =
+    'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","matched":true,"why":"reached host"}';
+  await assert.rejects(converge(k), /sandbox\.vsock is "isolated"/);
+  assert.deepEqual(labelsOf(k, "a"), [ISOLATED, NO_LISTENERS, WARN]);
+  assert.deepEqual(labelsOf(k, "b"), [NO_LISTENERS, WARN]);
+  assert.deepEqual(k.labeled, [`a ${ISOLATED}=true`, `a ${NO_LISTENERS}=true`, `a ${WARN}=true`, `b ${ISOLATED}-`]);
+
+  // A converge whose labels are right writes none.
+  const same = fake([node("a", { [ISOLATED]: "true", [NO_LISTENERS]: "true", [WARN]: "true" })]);
+  const ran = await converge(same);
+  assert.equal(ran.found.case, "kata");
+  assert.deepEqual(same.labeled, []);
+
+  // A node that fails the trial of the runtime loses each label, before the refusal.
+  const failed = fake([node("a", { [ISOLATED]: "true", [NO_LISTENERS]: "true", [WARN]: "true" })]);
+  failed.checks.a = 'jr2.kata-trial {"kernel":"6.6.87","seccomp":"2","emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}';
+  await assert.rejects(converge(failed), /jr2's Kata cannot run a pod there/);
+  assert.deepEqual(labelsOf(failed, "a"), []);
+
+  // A Sandbox node with no Kata now loses each label: kata-deploy's label went, and jr2's label goes with it.
+  const gone = fake([node("a", {}), node("b", { [WARN]: "true" })]);
+  delete gone.nodes[1]!.metadata.labels![KATA_NODE_LABEL];
+  await converge(gone);
+  assert.deepEqual(labelsOf(gone, "b"), []);
+  assert.deepEqual(labelsOf(gone, "a"), [ISOLATED, NO_LISTENERS, WARN]);
+
+  // A label that jr2 cannot write is a refusal that names the node and the right.
+  const denied = fake([node("a", {})]);
+  denied.labelFails = () => true;
+  await assert.rejects(
+    converge(denied),
+    /kata: jr2 cannot label the node a \(.*forbidden.*\)[\s\S]*needs `patch` on nodes/,
+  );
+});
+
+test("M-10: with operator.manage: false, jr2 up writes no label; a node of jr2's Kata with no label of the Instance's sandbox.vsock is left out and named, and with none left the converge refuses (ADR-0085)", async () => {
+  const node = (name: string, labels: Record<string, string>) =>
+    ({
+      metadata: { name, uid: `u${name}`, labels: { [KATA_NODE_LABEL]: "true", ...labels } },
+      status: { nodeInfo: { kernelVersion: "6.6.87" } },
+    }) as unknown as NodeObject;
+  const k = new FakeKata([node("a", { [WARN]: "true", [ISOLATED]: "true" }), node("b", { [WARN]: "true" })]);
+  k.classes = [jr2Class()];
+  k.record = {
+    a: factsEntry("ua", "yes", { vsockIsolated: true }),
+    b: factsEntry("ub", "yes", { vsockIsolated: false, vsockWhy: "guest reached the host" }),
+  };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: (l) => lines.push(l),
+    ...quiet,
+    trialNamespace: "myinst",
+    fromRecord: true,
+  });
+  assert.equal(found.case, "kata");
+  assert.deepEqual(found.case === "kata" ? found.nodes : [], ["a"]);
+  assert.deepEqual(found.case === "kata" ? found.left : [], [
+    {
+      node: "b",
+      why:
+        `no label ${ISOLATED}: \`jr2 cluster init\` puts it on a node that passed jr2's trials and meets this ` +
+        "sandbox.vsock",
+    },
+  ]);
+  assert.deepEqual(k.labeled, []);
+  // The trial of the runtime runs on the labeled node alone.
+  const tried = k.applied.filter((a) => a.includes(KATA_TRIAL_APP)).join("\n");
+  assert.ok(tried.includes('"nodeName":"a"') && !tried.includes('"nodeName":"b"'), tried);
+
+  const none = new FakeKata([node("b", { [WARN]: "true" })]);
+  none.classes = [jr2Class()];
+  none.record = { b: factsEntry("ub", "yes", {}) };
+  const p2 = await planKata(asKube(none), { nodes: none.nodes, manifest: m });
+  await assert.rejects(
+    convergeKata(asKube(none), p2, {
+      manifest: m,
+      nodes: none.nodes,
+      image: "op",
+      log: () => {},
+      ...quiet,
+      trialNamespace: "myinst",
+      fromRecord: true,
+      vsock: "no-listeners",
+    }),
+    (err: Error) => {
+      assert.match(
+        err.message,
+        /no Sandbox node of jr2's Kata has the label sandbox-vsock\.jr2\.dev\/no-listeners \(b\)/,
+      );
+      assert.match(err.message, /The cluster's admin runs `jr2 cluster init`\. Then run `jr2 up` again\./);
+      return true;
+    },
+  );
+  assert.ok(!none.applied.some((a) => a.includes(KATA_TRIAL_APP)), "no trial, no pod");
 });
 
 void (null as unknown as KubeObject);

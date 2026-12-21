@@ -27,7 +27,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { NodeObject } from "../src/nodes.ts";
+import { vsockNodeLabel, type NodeObject } from "../src/nodes.ts";
 import { COMMANDS, commandNamed } from "../src/command-table.ts";
 
 const none: ClusterInitFacts["kata"] = {
@@ -232,6 +232,11 @@ function readingKube(
     deleteIf: async () => {
       throw new Error("a delete");
     },
+    // A label of a node: `label <node> <key>=<value>` or `label <node> <key>-`, in the order of the keys.
+    label: async (o: { kind: string; name: string; labels: Record<string, string | null> }) => {
+      for (const [k, v] of Object.entries(o.labels))
+        writes.push(`label ${o.name} ${v === null ? `${k}-` : `${k}=${v}`}`);
+    },
     logs: async (o: { pod?: string }) => (o?.pod ? (podLogs.get(o.pod) ?? "") : ""),
   } as unknown as KubeAdmin;
   return { kube, writes, images };
@@ -272,8 +277,15 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
     "Pod jr2-system/jr2-vsock-control",
     "ConfigMap jr2-system/jr2-kata-nodes",
   ]);
-  assert.equal(writes.length, 8, writes.join("\n"));
   const data = JSON.parse(writes[7]!.slice("data ".length)) as Record<string, string>;
+  // The trial of jr2's runtime on the node, and then jr2's labels of each sandbox.vsock value that the node meets: a
+  // Sandbox is placed only on a node with the label of its Instance's value (ADR-0085).
+  assert.deepEqual(writes.slice(8), [
+    "Pod jr2-system/jr2-kata-trial",
+    `label a ${vsockNodeLabel("isolated")}=true`,
+    `label a ${vsockNodeLabel("no-listeners")}=true`,
+    `label a ${vsockNodeLabel("warn")}=true`,
+  ]);
   assert.deepEqual(Object.keys(data), ["a"]);
   const entry = JSON.parse(data.a!);
   assert.equal(entry.uid, "ua");
@@ -285,8 +297,9 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
   assert.equal(lines[0], NODE_READ_NOTICE);
   assert.match(lines[0]!, /loads the kernel module vsock_diag/);
   assert.match(lines[1]!, /^vsock: a: isolated —/);
-  assert.match(lines[2]!, /^cluster init: nothing to change — jr2's Kata is on a/);
-  assert.match(lines[3]!, /^ {2}left out: cp \(cordoned/);
+  assert.match(lines[2]!, /^kata: a: labeled sandbox-vsock\.jr2\.dev\/isolated, /);
+  assert.match(lines[3]!, /^cluster init: nothing to change — jr2's Kata is on a/);
+  assert.match(lines[4]!, /^ {2}left out: cp \(cordoned/);
 });
 
 test("jr2 cluster init reads again each node that its record names with no KVM before it refuses or leaves the node out, so a node that has KVM now is asked for, and a refusal comes from a fresh read (ADR-0085)", async () => {
@@ -450,7 +463,7 @@ async function initFrom(kitDir: string, opts: { context?: string; held?: string[
     [
       {
         metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } },
-        status: { nodeInfo: { architecture: "amd64" } },
+        status: { nodeInfo: { architecture: "amd64", kernelVersion: "6.6.87" } },
       },
     ] as unknown as NodeObject[],
     [{ metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } }, handler: "kata-jr2" }],
@@ -490,7 +503,11 @@ test("jr2 cluster init in a kit checkout runs its node read on the operator imag
     `build ${ref} linux/amd64 -f ${join(CHECKOUT, "operator", "Dockerfile")}`,
     `kind-load ${ref} → test`,
   ]);
-  assert.deepEqual(images, [ref, ref, ref, ref], "the node read and vsock trial run the image of the checkout");
+  assert.deepEqual(
+    images,
+    [ref, ref, ref, ref, ref],
+    "the node read, the vsock trial and the trial of the runtime run the image of the checkout",
+  );
   assert.ok(err().includes(`images: kit checkout at ${CHECKOUT.replace(/\/$/, "")} — building the Kit image operator`));
   assert.ok(err().includes(`operator image: building ${ref}\n`), err());
 });
@@ -500,7 +517,7 @@ test("jr2 cluster init in a kit checkout loads the operator image that the host 
   const { run, images, docker, err } = await initFrom(CHECKOUT, { held: [ref] });
   assert.equal(await run, 0, err());
   assert.deepEqual(docker, [`kind-load ${ref} → test`]);
-  assert.deepEqual(images, [ref, ref, ref, ref]);
+  assert.deepEqual(images, [ref, ref, ref, ref, ref]);
   // The command has no --force, so the line names none.
   assert.ok(err().includes(`operator image: ${ref} (host-built — build skipped, delivering)\n`), err());
 });
@@ -510,7 +527,7 @@ test("jr2 cluster init installed from npm runs its node read on the published op
   const { run, images, docker, err } = await initFrom(installed);
   assert.equal(await run, 0, err());
   assert.deepEqual(docker, []);
-  assert.deepEqual(images, Array(4).fill(publishedKitRefs().operator));
+  assert.deepEqual(images, Array(5).fill(publishedKitRefs().operator));
 });
 
 test("jr2 cluster init in a kit checkout refuses a context that is not a kind cluster, before it builds or writes anything", async () => {

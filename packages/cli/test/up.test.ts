@@ -80,6 +80,14 @@ import type { Io } from "../src/output.ts";
 import type { WorkspaceFacts } from "../src/converged.ts";
 import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
 import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
+import { vsockNodeLabel } from "../src/nodes.ts";
+
+/** jr2's label of each sandbox.vsock value on a node (ADR-0085). */
+const VSOCK_LABELS: Record<string, string> = {
+  [vsockNodeLabel("isolated")]: "true",
+  [vsockNodeLabel("no-listeners")]: "true",
+  [vsockNodeLabel("warn")]: "true",
+};
 
 /** The version of the shipped kata-deploy manifest: the fake cluster's Kata is jr2's, of this version. */
 const KATA_VERSION = (await kataManifest()).version;
@@ -197,6 +205,18 @@ class FakeCluster implements KubeAdmin {
   }
   async label(opts: Record<string, unknown>): Promise<void> {
     this.labeled.push(opts);
+    // A label of a node changes the node, as the API does (jr2's labels of the vsock policy, ADR-0085).
+    if (opts.kind === "node") {
+      const node = this.nodes.find((n) => n.metadata.name === opts.name);
+      if (node) {
+        const labels = { ...node.metadata.labels };
+        for (const [k, v] of Object.entries(opts.labels as Record<string, string | null>)) {
+          if (v === null) delete labels[k];
+          else labels[k] = v;
+        }
+        node.metadata.labels = labels;
+      }
+    }
   }
   /** The kernel boundary (ADR-0085): each node read and trial pod has ended when it is applied. `kvm` is what the
    * node read finds on each node (default: KVM), and `kataTrial` what the trial pod prints (default: a guest kernel
@@ -469,7 +489,8 @@ class FakeCluster implements KubeAdmin {
     status?: { nodeInfo?: { architecture?: string }; allocatable?: Record<string, string> };
   }> = [
     {
-      metadata: { name: "kind-test-control-plane", labels: { [KATA_NODE_LABEL]: "true" } },
+      // jr2's Kata, and jr2's labels of a node that passed each sandbox.vsock value, as an earlier converge put them.
+      metadata: { name: "kind-test-control-plane", labels: { [KATA_NODE_LABEL]: "true", ...VSOCK_LABELS } },
       status: { nodeInfo: { architecture: "amd64" } },
     },
   ];
@@ -2618,6 +2639,33 @@ test("`sandbox.nodeSelector`/`tolerations` choose the Sandbox nodes, and the San
   // tainted and untolerated, is not a platform this instance owes an image.
   assert.match(err, /platforms: linux\/amd64 \(from 2 schedulable node\(s\)\)/);
   assert.match(err, /^sandbox nodes: gpu-1$/m);
+});
+
+test("M-10: in the VM case the Sandbox placement selects kata-deploy's label and jr2's label of the Instance's sandbox.vsock, which this converge put on the node that passed its trials (ADR-0085)", async () => {
+  const placementOf = (w: ReturnType<typeof mkWorld>) => {
+    const [, cm] = [...w.kube.objects].find(([k]) => k.startsWith("myinst/configmap/jr2-converged-"))!;
+    return (
+      JSON.parse((cm as unknown as { data: Record<string, string> }).data["converged.json"]!) as {
+        placement: { nodeSelector?: Record<string, string> };
+      }
+    ).placement;
+  };
+  const root = await withWorkspace(
+    await mkInstance(`export default { name: "myinst", sandbox: { vsock: "no-listeners" } };\n`),
+  );
+  const w = mkWorld(root);
+  // A node of jr2's Kata that no trial of jr2's labeled yet.
+  w.kube.nodes[0]!.metadata.labels = { [KATA_NODE_LABEL]: "true" };
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual(placementOf(w).nodeSelector, {
+    [KATA_NODE_LABEL]: "true",
+    [vsockNodeLabel("no-listeners")]: "true",
+  });
+  assert.equal(w.kube.nodes[0]!.metadata.labels?.[vsockNodeLabel("no-listeners")], "true");
+  assert.ok(
+    w.kube.labeled.some((l) => l.kind === "node" && l.name === "kind-test-control-plane"),
+    "the converge labeled the node",
+  );
 });
 
 test("no Sandbox node right now is a warning, never a refusal — the set moves (ADR-0052)", async () => {

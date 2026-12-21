@@ -20,7 +20,9 @@ are containers on the user's own host that jr2 reaches through docker: `up` deli
 **`jr2 up` is the one command that an Instance needs, and it changes no node.** It converges the target namespace to
 match the instance, every layer, with a line for each, and it is safe to run again. All that it writes is an object of
 the Kubernetes API. It installs no runtime, writes no file on a node, loads no kernel module and restarts no service of
-a node. So a person who may not change the nodes of a cluster can converge an Instance there, and a cluster that permits
+a node. In the VM case it puts jr2's label of the vsock trial on a node's API object, unless `operator.manage: false`
+([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). So a person who may not
+change the nodes of a cluster can converge an Instance there with `operator.manage: false`, and a cluster that permits
 no change of its nodes can run one. What a cluster lacks decides how an Instance runs, never whether `up` changes the
 cluster: the Isolation case follows the runtimes that the cluster has
 ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and a cluster whose CNI

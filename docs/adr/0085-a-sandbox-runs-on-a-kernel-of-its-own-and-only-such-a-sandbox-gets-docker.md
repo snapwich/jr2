@@ -46,9 +46,23 @@ cluster that cannot give that boundary.
   names each node that it leaves out, and why. A node of jr2's Kata that is cordoned or tainted is not a Sandbox node:
   when it is the only one, the case is a lower one, and the warning of that case names the node with the cordon or the
   taint. jr2's RuntimeClass carries the `nodeSelector` that kata-deploy sets on each node where it installs
-  (`katacontainers.io/kata-runtime`), so the scheduler keeps a Sandbox off a node with no Kata, and jr2 writes no node
-  label of its own
-  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)).
+  (`katacontainers.io/kata-runtime`), so the scheduler keeps a Sandbox off a node with no Kata. A person labels no node
+  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)); jr2 labels the
+  nodes that passed its trials (below).
+- **A Sandbox is placed only on a node with jr2's label of its Instance's `sandbox.vsock`.** The label is
+  `sandbox-vsock.jr2.dev/<value>` with the value `true`, one for each value of `sandbox.vsock` (`isolated`,
+  `no-listeners`, `warn`). The key is the config key that it answers, in jr2's domain: a label of a fact that a trial
+  proved, not an opt-in of a person. `jr2 up` (unless `operator.manage: false`) and `jr2 cluster init` put each label on
+  each node of jr2's Kata that passed the trial of the runtime and what that value asks (below): `warn` asks nothing
+  more, `no-listeners` the vsock-isolation trial or a read with no listener on a node that is not of kind, and
+  `isolated` the vsock-isolation trial. They take each label off a node that no longer meets it, before a refusal: a
+  node that fails a trial, and a Sandbox node with no Kata now. The Sandbox pod, Command pods and the Fence's check pod
+  select the label of the Instance's value in the VM case, also when the Orchestrator keeps the case of an earlier
+  converge. So a node that no trial of jr2's tried gets no Sandbox: a node that joins with a Kata of another owner that
+  labels it, or a node whose proof a change of its kernel made void. With `operator.manage: false`, `jr2 up` writes no
+  label: it leaves out and names each node of jr2's Kata with no label of the Instance's value, and refuses when none
+  has it, with `jr2 cluster init` as the fix. A label that jr2 cannot write (no `patch` on nodes) is a refusal.
+  `jr2 cluster remove` takes the labels off with jr2's Kata.
 - **jr2's handler is a custom runtime of kata-deploy, named `kata-jr2`.** Its base is the `qemu-runtime-rs`
   configuration, and its drop-in sets `emptydir_mode = "block-plain"`, `disable_guest_seccomp = false`, a measured
   `overhead_memory` and a measured `reconnect_timeout_ms` (below), and the kernel parameter
@@ -400,8 +414,8 @@ cluster that cannot give that boundary.
 - **kata-deploy in its DaemonSet mode.** Rejected: it keeps a privileged pod on each node, and it reverts Kata on a node
   each time that pod stops. The job mode runs its privileged Jobs once at install and once at removal.
 - **`jr2 up` installs Kata itself, after it asks.** Rejected: the install writes files on each node and restarts its
-  containerd. `jr2 up` changes no node (ADR-0019), so that a person with rights in one namespace can run it, and so that
-  it runs on a managed cluster, which refuses the install.
+  containerd. `jr2 up` changes no node (ADR-0019), so that a person with rights in one namespace can run it (with
+  `operator.manage: false`), and so that it runs on a managed cluster, which refuses the install.
 - **A refusal for a node that has KVM and no Kata.** Rejected: the person who runs `jr2 up` may have no right to change
   the node, and could then run nothing. The lower case runs, and its warning names `jr2 cluster init`.
 - **The node read and the trial get a namespace of their own**, where the user of `jr2 up` with `operator.manage: false`
@@ -461,7 +475,9 @@ cluster that cannot give that boundary.
   6.x is refused until the Instance explicitly sets `sandbox.vsock` to `"no-listeners"` (dedicated Linux nodes with no
   root-netns listeners; still blind to other pods' netnses and listeners started after converge) or `"warn"` (kind or
   WSL2), or until the cluster runs a runtime that passes the vsock-isolation trial (Cloud Hypervisor, Firecracker, or
-  Linux 7.0+ with `net.vsock.child_ns_mode = local`).
+  Linux 7.0+ with `net.vsock.child_ns_mode = local`). Measured on one kind node (Linux 6.6, WSL2): `kata-jr2` on
+  `qemu-runtime-rs` connects to the host listener, and `kata-jr2` on `clh-runtime-rs` (Cloud Hypervisor) is isolated,
+  with the listener alive at the control.
 - **With `operator.manage: false`, a hand-set `net.vsock.child_ns_mode` that a restart drops is not seen.** The record
   binds the trial's proof to the node's uid and kernel version, not to its boot, so that a restart does not ask for a
   new `jr2 cluster init`. When the admin set the value by hand and not at each boot, the node is not isolated after a
@@ -481,7 +497,9 @@ cluster that cannot give that boundary.
   says it.
 - **A node that joins later has no Kata until the next `jr2 cluster init`.** The RuntimeClass keeps Sandboxes off it, so
   they wait in Placing ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). With `operator.manage: false` it is also
-  not read until then, so `jr2 up` names it as not read. A new run of the node's provisioning that writes containerd's
+  not read until then, so `jr2 up` names it as not read. A node that joins with Kata (a Kata of another owner, or a pool
+  whose image has it) gets no Sandbox until a converge tries it and puts jr2's label on it: the next `jr2 up`, or with
+  `operator.manage: false` the next `jr2 cluster init`. A new run of the node's provisioning that writes containerd's
   configuration again drops kata-deploy's `imports` line, and the node keeps kata-deploy's label; a Kata pod there then
   fails, and the trial pod of the next `jr2 up` refuses the node, with the fix: `jr2 cluster init` installs there again.
 - **Each block-plain emptyDir costs ext4 metadata on the node's disk** in proportion to the size of that disk: 834 MiB,

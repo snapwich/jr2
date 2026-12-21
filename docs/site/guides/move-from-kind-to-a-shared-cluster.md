@@ -141,7 +141,8 @@ on each such node. Kata's runtime makes the folders `/run/kata` and `/run/kata-c
 `kata-jr2`. In `/run/kata-containers/shared/direct-volumes` it writes one folder of about 4 KiB for each block-plain
 emptyDir of each pod on `kata-jr2`: two to five for each Sandbox, and one for the trial pod of each `jr2 up` and
 `jr2 cluster init`. It does not remove them when the pod ends, so they stay until the node restarts. A later
-`jr2 cluster init` that finds Kata asks nothing, and says so in one line.
+`jr2 cluster init` that finds Kata asks nothing: it reads and tries each node again, puts or takes off jr2's labels of
+`sandbox.vsock` (below), and says so.
 
 The question comes before `jr2 cluster init` reads the nodes, so it lists the install for each node that has no Kata.
 After the question, a short pod in `jr2-system` reads each node: whether `/dev/kvm` is the KVM device, the size of
@@ -198,6 +199,15 @@ again. On a cluster where no node passes, set `sandbox.vsock` in `jr2.config.ts`
 nodes with no root-network-namespace listeners) or `"warn"` (kind or WSL2). Without Docker access, guest seccomp blocks
 `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with Docker access, a privileged or unconfined
 container bypasses guest seccomp completely.
+
+A Sandbox lands only on a node with jr2's label of the Instance's `sandbox.vsock`: `sandbox-vsock.jr2.dev/isolated`,
+`sandbox-vsock.jr2.dev/no-listeners` or `sandbox-vsock.jr2.dev/warn`, with the value `true`. `jr2 up` and
+`jr2 cluster init` put each label on each node of jr2's Kata that passed the trial of the runtime and what that value
+asks, and take it off a node that no longer does. You do not put these labels on a node. A node that joins with Kata
+gets no Sandbox until the next `jr2 up` tries it. With `operator.manage: false`, `jr2 up` writes no label: it leaves out
+each node with no label of the Instance's value, and names it. When no node has it, `jr2 up` refuses, and the admin of
+the cluster runs `jr2 cluster init`. The user of `jr2 up` with `operator.manage: true`, and of `jr2 cluster init`, needs
+`patch` on nodes. `jr2 cluster remove` takes the labels off.
 
 For a node that is not proven isolated, `jr2 up` prints the vsock listeners that it finds on the network of the node,
 with the node and the port. A listener of a pod or a container with a network of its own is not in the list. Thus the

@@ -49,10 +49,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { SANDBOX_VSOCK_DEFAULT, type SandboxVsock } from "@jr2/orchestrator/internal";
+import { SANDBOX_VSOCK_DEFAULT, SANDBOX_VSOCK_VALUES, type SandboxVsock } from "@jr2/orchestrator/internal";
 import { KIT_POD_SIZES, OPERATOR_NAMESPACE } from "./deploy.ts";
 import { failedSandbox, NAMESPACE_SA_WAIT_MS, readConfigMap, type KubeAdmin, type KubeObject } from "./kube.ts";
-import { KATA_NODE_LABEL, type NodeObject } from "./nodes.ts";
+import { KATA_NODE_LABEL, VSOCK_NODE_LABEL_PREFIX, vsockNodeLabel, type NodeObject } from "./nodes.ts";
 
 /** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. On jr2's
  * RuntimeClass it names the version of the last install that ended Complete, or it is `installing <token>`
@@ -422,15 +422,17 @@ export function describeKataInstall(plan: KataPlan, m: KataManifest): string[] |
       "ClusterRole and a ClusterRoleBinding;",
     `  - the RuntimeClass ${KATA_RUNTIME_CLASS}, whose overhead the scheduler adds to each Sandbox, and the node ` +
       `labels ${KATA_NODE_LABEL}, kata-deploy.katacontainers.io/default and kata-deploy-job-dispatcher/result, ` +
-      "and the node annotation kata-deploy-job-dispatcher/finished-at;",
+      "and the node annotation kata-deploy-job-dispatcher/finished-at; and jr2's node labels " +
+      `${VSOCK_NODE_LABEL_PREFIX}isolated, no-listeners and warn, on each node that passes jr2's trials and meets ` +
+      "that value of sandbox.vsock: a Sandbox is placed only on a node with the label of its Instance's value;",
     "  - on each such node: /opt/kata, an imports line in containerd's config.toml and a drop-in, files in " +
       "/etc/modules-load.d and the kernel modules vhost, vhost_net and vhost_vsock, an empty /etc/crio and " +
       "/run/lock where the node has none, and the empty lock file /run/lock/kata-deploy.lock. kata-deploy restarts " +
       `containerd on each such node. Kata's runtime makes the folders /run/kata and /run/kata-containers at the ` +
       `first pod on ${KATA_RUNTIME_CLASS} (the trial pod of this command), and it writes, in ` +
       `${KATA_DIRECT_VOLUMES}, ${KATA_DIRECT_VOLUME_FOLDERS}.`,
-    "  jr2 up changes no node, and uses this Kata as it is. A later jr2 cluster init asks before it changes it. " +
-      "jr2 cluster remove removes it, and restarts containerd on each " +
+    "  jr2 up changes no node but jr2's labels, and uses this Kata as it is. A later jr2 cluster init asks before it changes it. " +
+      "jr2 cluster remove removes it and jr2's labels, and restarts containerd on each " +
       "such node once more; it leaves an empty imports = [] line in config.toml, the empty folders /opt/kata and " +
       `/etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, the folders in ` +
       `${KATA_DIRECT_VOLUMES} (in /run, until the node restarts), and the loaded modules vhost, vhost_net and ` +
@@ -2194,6 +2196,106 @@ export function vsockRefusal(
   return new Error([head, ...failed, ...fix].join("\n"));
 }
 
+/** Whether a node meets what `sandbox.vsock: <policy>` asks, from its read (ADR-0085): `isolated`, the vsock-isolation
+ * trial; `no-listeners`, the trial or a read with no listener on a node that is not of kind; `warn`, nothing more. The
+ * same rule as {@link vsockRefusal}. */
+const meetsVsock = (policy: SandboxVsock, n: NodeObject, r: NodeRead | undefined): boolean =>
+  r?.vsockIsolated === true || policy === "warn" || (policy === "no-listeners" && passesNoListenersScan(n, r));
+
+/** jr2's labels of one node (ADR-0085): for each value of `sandbox.vsock`, `true` when the node passed jr2's trial of
+ * the runtime (`tried`) and meets what that value asks, and null (taken off) when it does not. */
+export function vsockNodeLabelsOf(
+  n: NodeObject,
+  r: NodeRead | undefined,
+  tried: boolean,
+): Record<string, "true" | null> {
+  return Object.fromEntries(
+    SANDBOX_VSOCK_VALUES.map((v) => [vsockNodeLabel(v), tried && meetsVsock(v, n, r) ? "true" : null]),
+  );
+}
+
+/**
+ * Put jr2's labels on each node of `tried` (it passed jr2's trial of the runtime in this command) for each value of
+ * `sandbox.vsock` that it meets, and take each one off that it does not meet; take each of them off each node of
+ * `untried` (ADR-0085). A node whose labels are already right is not written. A label that jr2 cannot write is a
+ * refusal that names the node and the right: a Sandbox then could land on a node that no longer meets its Instance's
+ * value. Each change is a line.
+ */
+export async function labelVsockNodes(
+  kube: Pick<KubeAdmin, "label">,
+  opts: {
+    tried: readonly NodeObject[];
+    untried: readonly NodeObject[];
+    reads: ReadonlyMap<string, NodeRead>;
+    context?: string;
+    log: (line: string) => void;
+  },
+): Promise<void> {
+  const ctx = ctxOf(opts.context);
+  const each = [
+    ...opts.tried.map((n) => [n, vsockNodeLabelsOf(n, opts.reads.get(n.metadata.name), true)] as const),
+    ...opts.untried.map((n) => [n, vsockNodeLabelsOf(n, undefined, false)] as const),
+  ];
+  for (const [n, want] of each) {
+    const have = n.metadata.labels ?? {};
+    const change = Object.fromEntries(
+      Object.entries(want).filter(([k, v]) => (v === null ? Object.hasOwn(have, k) : have[k] !== v)),
+    );
+    if (Object.keys(change).length === 0) continue;
+    try {
+      await kube.label({ kind: "node", name: n.metadata.name, labels: change, ...ctx });
+    } catch (err) {
+      throw new Error(
+        `kata: jr2 cannot label the node ${n.metadata.name} (${firstLine(err)}). jr2 puts the label ` +
+          `${VSOCK_NODE_LABEL_PREFIX}<value> of sandbox.vsock on each node of its Kata that passed its trials, and a ` +
+          "Sandbox is placed only on a node with the label of its Instance's value (ADR-0085). The user of this " +
+          "command needs `patch` on nodes; then run the command again.",
+      );
+    }
+    const put = Object.keys(change).filter((k) => change[k] !== null);
+    const off = Object.keys(change).filter((k) => change[k] === null);
+    opts.log(
+      `kata: ${n.metadata.name}: ` +
+        [
+          ...(put.length > 0 ? [`labeled ${put.join(", ")}`] : []),
+          ...(off.length > 0 ? [`took off ${off.join(", ")}`] : []),
+        ].join("; ") +
+        " (the sandbox.vsock values that the node meets after jr2's trials, ADR-0085)",
+    );
+  }
+}
+
+/**
+ * The labels of `jr2 cluster init` when it has nothing to install (ADR-0085): the trial of jr2's runtime on each node
+ * of jr2's Kata, in `jr2-system`, then jr2's labels from `reads` (its node read and its vsock-isolation trial) on each
+ * node that passed, and off each other node of `nodes`. A node that fails the trial is a refusal, after its labels are
+ * taken off.
+ */
+export async function trialAndLabelKataNodes(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "label">,
+  opts: {
+    nodes: readonly NodeObject[];
+    kataNodes: readonly NodeObject[];
+    reads: ReadonlyMap<string, NodeRead>;
+    image: string;
+    context?: string;
+    pollMs?: number;
+    now?: () => number;
+    log: (line: string) => void;
+  },
+): Promise<void> {
+  const { gaps } = await trialKata(kube, { ...opts, nodes: opts.kataNodes, namespace: OPERATOR_NAMESPACE });
+  const failed = new Set(gaps.map((g) => g.node));
+  await labelVsockNodes(kube, {
+    tried: opts.kataNodes.filter((n) => !failed.has(n.metadata.name)),
+    untried: opts.nodes.filter((n) => failed.has(n.metadata.name) || !opts.kataNodes.includes(n)),
+    reads: opts.reads,
+    ...(opts.context !== undefined ? { context: opts.context } : {}),
+    log: opts.log,
+  });
+  if (gaps.length > 0) throw kataRefusal(gaps, new Set(opts.nodes.filter(isKind).map((n) => n.metadata.name)));
+}
+
 /** The line of the case, and of each node that it leaves out. */
 export function caseLines(found: IsolationCase): string[] {
   if (found.case === "kata") {
@@ -2221,6 +2323,24 @@ export function caseLines(found: IsolationCase): string[] {
 
 /** Why a Sandbox node that jr2's record has no entry of is left out: it is not read, never a node with no KVM. */
 const NOT_READ = `not read: jr2's record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of the node; \`jr2 cluster init\` reads it`;
+
+/** Why a node of jr2's Kata with no label of the Instance's `sandbox.vsock` is left out, with `operator.manage: false`. */
+const unlabeledWhy = (label: string): string =>
+  `no label ${label}: \`jr2 cluster init\` puts it on a node that passed jr2's trials and meets this sandbox.vsock`;
+
+/** The refusal of `jr2 up` with `operator.manage: false` when no node of jr2's Kata has the label of the Instance's
+ * `sandbox.vsock` (ADR-0085): no Sandbox could be placed, and jr2 never falls to the node's-kernel case for it. */
+function unlabeledRefusal(label: string, nodes: readonly NodeObject[]): Error {
+  return new Error(
+    [
+      `kata: no Sandbox node of jr2's Kata has the label ${label} (${nodes.map((n) => n.metadata.name).join(", ")}). ` +
+        "A Sandbox is placed only on a node with the label of its Instance's sandbox.vsock, which jr2 puts on each " +
+        "node that passed its trials and meets that value. With operator.manage: false, jr2 up writes no label: " +
+        "`jr2 cluster init` puts them (ADR-0085).",
+      "The cluster's admin runs `jr2 cluster init`. Then run `jr2 up` again.",
+    ].join("\n"),
+  );
+}
 
 /** The line of `jr2 up` with `operator.manage: false` that names each Sandbox node that jr2's record has no entry of. */
 export function notReadLine(nodes: readonly string[]): string {
@@ -2262,7 +2382,10 @@ export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly str
  * a failed install, or a node that jr2's Kata cannot serve.
  */
 export async function convergeKata(
-  kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs">,
+  kube: Pick<
+    KubeAdmin,
+    "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs" | "label"
+  >,
   plan: KataPlan,
   opts: {
     manifest: KataManifest;
@@ -2395,9 +2518,22 @@ export async function convergeKata(
   const fresh = new Map(
     (await kube.listJson<NodeObject>({ kind: "node", ...ctx })).map((n) => [n.metadata.name, n] as const),
   );
-  const kataNodes = opts.nodes
-    .map((n) => fresh.get(n.metadata.name) ?? n)
-    .filter((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true");
+  const current = opts.nodes.map((n) => fresh.get(n.metadata.name) ?? n);
+  let kataNodes = current.filter((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true");
+  const vsockPolicy: SandboxVsock = opts.vsock ?? SANDBOX_VSOCK_DEFAULT;
+  // jr2's labels follow its trials (ADR-0085): a converge that labels takes them off each Sandbox node that has no Kata
+  // now, and off each node that fails a trial, before its refusal. `jr2 up` with operator.manage: false writes none.
+  const labels = opts.fromRecord !== true;
+  const unlabel = async (names: readonly string[]): Promise<void> => {
+    if (!labels || names.length === 0) return;
+    await labelVsockNodes(kube, {
+      tried: [],
+      untried: current.filter((n) => names.includes(n.metadata.name)),
+      reads,
+      ...ctx,
+      log: opts.log,
+    });
+  };
   const left = opts.nodes
     .filter((n) => !kataNodes.some((k) => k.metadata.name === n.metadata.name))
     .map((n) => {
@@ -2421,6 +2557,7 @@ export async function convergeKata(
   const kvmNoKata = withKvm.filter((n) => !kataNodes.some((k) => k.metadata.name === n));
   // `jr2 up` installs nothing, so it refuses no node for its lack of Kata: the lower case runs, and its line names
   // `jr2 cluster init` (ADR-0085). A refusal here is only for the nodes that `jr2 cluster init` installed on.
+  await unlabel(current.filter((n) => !kataNodes.includes(n)).map((n) => n.metadata.name));
   if (opts.install === true && plan.owner !== "foreign" && kvmNoKata.length > 0) {
     throw kataRefusal(
       kvmNoKata.map((n) => ({
@@ -2456,6 +2593,16 @@ export async function convergeKata(
     for (const line of caseLines(found)) opts.log(line);
     return found;
   }
+  // With operator.manage: false, jr2's labels are those of `jr2 cluster init` (ADR-0085): a node of jr2's Kata with no
+  // label of the Instance's sandbox.vsock gets no Sandbox, so it is left out and named; with no such node left, the
+  // converge refuses, and never falls to the node's-kernel case.
+  if (opts.fromRecord === true) {
+    const label = vsockNodeLabel(vsockPolicy);
+    const unlabeled = kataNodes.filter((n) => n.metadata.labels?.[label] !== "true");
+    if (unlabeled.length === kataNodes.length) throw unlabeledRefusal(label, unlabeled);
+    for (const n of unlabeled) left.push({ node: n.metadata.name, why: unlabeledWhy(label) });
+    kataNodes = kataNodes.filter((n) => !unlabeled.includes(n));
+  }
   // A node with Kata and no KVM (a Kata of another owner there) cannot start a VM: the RuntimeClass would place
   // Sandboxes there.
   const noKvm: KataGap[] = kataNodes
@@ -2478,8 +2625,10 @@ export async function convergeKata(
         }
       : g,
   );
-  if (noKvm.length + named.length > 0) throw kataRefusal([...noKvm, ...named], kindNodes);
-  const vsockPolicy: SandboxVsock = opts.vsock ?? SANDBOX_VSOCK_DEFAULT;
+  if (noKvm.length + named.length > 0) {
+    await unlabel([...noKvm, ...named].map((g) => g.node));
+    throw kataRefusal([...noKvm, ...named], kindNodes);
+  }
   // Run the vsock-isolation trial in `jr2-system` when needed (`jr2 cluster init` always runs it on every Kata node
   // to populate `jr2-kata-nodes`; `jr2 up` with `operator.manage: true` runs it when `sandbox.vsock` needs it;
   // `operator.manage: false` makes no pod in `jr2-system` and reads `vsockIsolated` from the record alone).
@@ -2499,6 +2648,9 @@ export async function convergeKata(
       });
       await recordVsockIsolation(kube, plan, reads, opts.nodes, results, { ...ctx, ...pollOpts(opts) });
     }
+    // Each node of the case passed the trial of the runtime: its labels follow what its read and its vsock-isolation
+    // trial (this converge's, or the one that its own record entry carries) give, before a refusal of sandbox.vsock.
+    await labelVsockNodes(kube, { tried: kataNodes, untried: [], reads, ...ctx, log: opts.log });
   }
   const found: IsolationCase = {
     case: "kata",
@@ -2567,7 +2719,7 @@ const objectNames = (list: string): string =>
  * another owner.
  */
 export async function uninstallKata(
-  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "deleteManifest" | "logs">,
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "deleteManifest" | "logs" | "label">,
   opts: { kitRegistry?: string; context?: string; log: (line: string) => void; pollMs?: number; now?: () => number },
 ): Promise<void> {
   const ctx = ctxOf(opts.context);
@@ -2639,6 +2791,25 @@ export async function uninstallKata(
     }
   }
   if (!removed) return;
+  // jr2's labels of the sandbox.vsock values (ADR-0085) go with its Kata: no node of the cluster passes a trial now.
+  try {
+    for (const n of await kube.listJson<NodeObject>({ kind: "node", ...ctx })) {
+      const ours = Object.keys(n.metadata.labels ?? {}).filter((k) => k.startsWith(VSOCK_NODE_LABEL_PREFIX));
+      if (ours.length === 0) continue;
+      await kube.label({
+        kind: "node",
+        name: n.metadata.name,
+        labels: Object.fromEntries(ours.map((k) => [k, null])),
+        ...ctx,
+      });
+    }
+  } catch (err) {
+    opts.log(
+      `warning: jr2 could not take its labels ${VSOCK_NODE_LABEL_PREFIX}<value> off each node (${firstLine(err)}); ` +
+        `take them off with kubectl label node <node> ${VSOCK_NODE_LABEL_PREFIX}isolated- ` +
+        `${VSOCK_NODE_LABEL_PREFIX}no-listeners- ${VSOCK_NODE_LABEL_PREFIX}warn-`,
+    );
+  }
   opts.log(
     "kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders " +
       "/opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, " +

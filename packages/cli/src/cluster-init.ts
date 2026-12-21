@@ -15,7 +15,9 @@
 //
 //   the VM case     a node has KVM: Kata goes on each node with KVM and no Kata of jr2's, and a trial pod on
 //                   `kata-jr2` checks each node that has it. A second run with nothing to install asks nothing,
-//                   reads each node again into the record, says so in one line, and changes no node.
+//                   reads each node again into the record, tries jr2's runtime on each node of jr2's Kata, puts
+//                   jr2's labels of sandbox.vsock on the nodes that pass (`trialAndLabelKataNodes`), and says so;
+//                   it installs nothing on a node.
 //   no KVM          no node has KVM: a refusal that names each node and why, and says what `jr2 up` finds there:
 //                   the node's-kernel case, where a Sandbox shares the node's kernel (ADR-0085).
 //   unknown KVM     a node whose KVM jr2 cannot read: a refusal, because a fact that jr2 cannot read is never
@@ -38,6 +40,7 @@ import {
 import { OPERATOR_NAMESPACE } from "./deploy.ts";
 import {
   convergeKata,
+  trialAndLabelKataNodes,
   describeKataInstall,
   KATA_RECORD,
   KATA_RUNTIME_CLASS,
@@ -235,7 +238,10 @@ function checkoutNotKind(context: string): Error {
 
 /** Run `jr2 cluster init`. Returns the exit code. */
 export async function clusterInit(
-  kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs">,
+  kube: Pick<
+    KubeAdmin,
+    "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs" | "label"
+  >,
   opts: ClusterInitOpts,
 ): Promise<number> {
   const ctx = opts.context ? { context: opts.context } : {};
@@ -268,8 +274,8 @@ export async function clusterInit(
     return 1;
   }
   if (plan.kind === "done") {
-    // Nothing to install, and still a read of each node (and vsock-isolation trial on Kata nodes), which changes no
-    // node, so it asks nothing: the record of each node's facts is fresh after each run, and `jr2 up` with
+    // Nothing to install, and still a read of each node (and the trials on Kata nodes, and jr2's labels), which install
+    // nothing on a node, so it asks nothing: a label is the API's metadata of a node, which the next run corrects; the record of each node's facts is fresh after each run, and `jr2 up` with
     // operator.manage: false reads it alone (ADR-0085).
     const image = await getImage();
     if (!recorded) {
@@ -282,6 +288,8 @@ export async function clusterInit(
       await recordVsockIsolation(kube, kata, recorded, nodes, results, { ...ctx, ...poll });
       for (const line of vsockLines(kataNodes, recorded)) opts.log(line);
     }
+    // jr2's labels of the nodes that pass its trials: a Sandbox is placed only on such a node (ADR-0085).
+    await trialAndLabelKataNodes(kube, { nodes, kataNodes, reads: recorded, image, ...ctx, ...poll, log: opts.log });
     for (const line of plan.lines) opts.log(line);
     return 0;
   }

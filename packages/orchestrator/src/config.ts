@@ -598,8 +598,9 @@ export type Toleration = {
 // about placement: a node label is a deployment fact (ADR-0050). These two are the default class;
 // a per-Machine `classes` map is the deferred extension.
 /** Which nodes are Sandbox nodes: the nodes on which this Instance's Sandboxes may run. Absent, a
- * Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. No
- * jr2 label is ever needed. The Repo cache agent runs on the same nodes, and `jr2 up` reports the
+ * Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. A
+ * person puts no jr2 label on a node; in the VM case `jr2 up` adds jr2's own label of the nodes
+ * that passed its trials (ADR-0085). The Repo cache agent runs on the same nodes, and `jr2 up` reports the
  * set and warns when it is empty. */
 export type SandboxPlacement = {
   /** The pod's `nodeSelector`: a Sandbox node must have every one of these labels. Default: none. */

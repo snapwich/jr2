@@ -280,9 +280,9 @@ const TABLE = [
     summary:
       "install Kata Containers with jr2's handler on each node with KVM, so that each Sandbox has a kernel of its own",
     lines: [
-      "the one jr2 command that installs on a node: jr2 up changes no node",
+      "the one jr2 command that installs on a node: jr2 up changes no node, and writes only jr2's node labels",
       "lists each part before it asks; containerd restarts on each node where it installs",
-      "with nothing to change, it says so in one line and changes nothing",
+      "with nothing to install, it says so, and only reads, tries and labels the nodes again",
       "refuses when no node has KVM: jr2 up then finds the node's-kernel case",
       "a cordoned or tainted node is left out, and named",
     ],

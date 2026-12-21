@@ -1,8 +1,9 @@
 // Which nodes are an Instance's Sandbox nodes (ADR-0052), read off the cluster's nodes with the
 // scheduler's own rules: not cordoned, every label of `sandbox.nodeSelector` present, and every
-// NoSchedule/NoExecute taint tolerated by `sandbox.tolerations`. No jr2 label exists — taints and
-// cordons already say "not for ordinary work" for every workload, and jr2 reads them instead of
-// asking for a second, jr2-only opt-in. The predicate is pure and mirrors what the Sandbox pod and
+// NoSchedule/NoExecute taint tolerated by `sandbox.tolerations`. A person puts no jr2 label on a
+// node — taints and cordons already say "not for ordinary work" for every workload, and jr2 reads
+// them instead of asking for a second, jr2-only opt-in. In the VM case jr2 itself labels each node
+// that passed its trials (`vsockNodeLabel`, ADR-0085). The predicate is pure and mirrors what the Sandbox pod and
 // the cache agent's DaemonSet carry, so the set `jr2 up` reports is the set the scheduler will use —
 // at the moment of the read. The set moves (a pool autoscales, a node is cordoned), which is why an
 // empty set is reported and never refused.
@@ -12,6 +13,7 @@ import {
   memoryBytes,
   type ResolvedSize,
   type SandboxPlacement,
+  type SandboxVsock,
   type Toleration,
 } from "@jr2/orchestrator/internal";
 
@@ -54,12 +56,30 @@ export function buildNodes(nodes: readonly NodeObject[], placement: SandboxPlace
 /** The label that kata-deploy puts on each node where it installed Kata, and that jr2's RuntimeClass selects. */
 export const KATA_NODE_LABEL = "katacontainers.io/kata-runtime";
 
+/** The start of jr2's node label of each `sandbox.vsock` value (ADR-0085): `sandbox-vsock.jr2.dev/<value>`. */
+export const VSOCK_NODE_LABEL_PREFIX = "sandbox-vsock.jr2.dev/";
+
 /**
- * The Sandbox placement of the Kata case (ADR-0085): the Instance's own predicate, and the node label of jr2's Kata, so
- * that a pod that is not on jr2's RuntimeClass lands on the nodes that the RuntimeClass selects.
+ * jr2's label of the nodes that meet `sandbox.vsock: <value>` (ADR-0085), with the value `true`. `jr2 up` (unless
+ * `operator.manage: false`) and `jr2 cluster init` put it on each node of jr2's Kata that passed jr2's trial of the
+ * runtime and what that value asks: `warn` asks nothing more, `no-listeners` asks the vsock-isolation trial or a read
+ * with no vsock listener on a node that is not of kind, and `isolated` asks the vsock-isolation trial. They take it off
+ * a node that no longer does. A Sandbox is placed only on a node with the label of its Instance's value, so a node
+ * that no trial of jr2's tried (a node that joined later, with a Kata of another owner that labels it) gets no
+ * Sandbox until a converge tries it.
  */
-export function withKataNodes(placement: SandboxPlacement | undefined): SandboxPlacement {
-  return { ...placement, nodeSelector: { ...placement?.nodeSelector, [KATA_NODE_LABEL]: "true" } };
+export const vsockNodeLabel = (vsock: SandboxVsock): string => `${VSOCK_NODE_LABEL_PREFIX}${vsock}`;
+
+/**
+ * The Sandbox placement of the Kata case (ADR-0085): the Instance's own predicate, the node label of jr2's Kata, so
+ * that a pod that is not on jr2's RuntimeClass lands on the nodes that the RuntimeClass selects, and jr2's label of
+ * the nodes that passed what the Instance's `sandbox.vsock` asks.
+ */
+export function withKataNodes(placement: SandboxPlacement | undefined, vsock: SandboxVsock): SandboxPlacement {
+  return {
+    ...placement,
+    nodeSelector: { ...placement?.nodeSelector, [KATA_NODE_LABEL]: "true", [vsockNodeLabel(vsock)]: "true" },
+  };
 }
 
 /** Why `node` is not a Sandbox node under `placement`, or undefined when it is. */
