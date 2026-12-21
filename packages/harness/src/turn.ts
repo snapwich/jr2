@@ -665,8 +665,9 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
         output: deps.output,
       }),
       ...(mcp ? mcpTools(mcp.conversation, mcpList) : []),
-      ...(menuTools(menu) as EngineTool[]),
     ].map((tool) => answerResults.bound(tool));
+    // A pick's answer is the Machine's words: only the model answer's bound holds it.
+    tools.push(...(menuTools(menu) as EngineTool[]).map((tool) => answerResults.bound(tool, false)));
     // The context the model reads after the system prompt: the engine part's context — the
     // conversation so far, a Compaction's summary in place of what it cut.
     const context = part.context();

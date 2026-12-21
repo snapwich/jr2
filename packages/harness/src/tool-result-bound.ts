@@ -4,6 +4,10 @@
 // bound cuts nothing that a tool answers as it should. It holds when a tool's own bound does not:
 // a tool that has none, a defect in one, or a result's images, which no tool bounds in count.
 //
+// A Menu pick's answer has no bound of one result: its words are the Machine's (an `answer` value
+// that the workflow wrote, a reply's payload), which no Sandbox writes, and a workflow can answer
+// with more than 128 KiB. It counts in the model answer's bound only.
+//
 // A model answer's calls end before the next request, and each result stays in the engine part,
 // in the next request and in the Harness's memory, together: so the calls of ONE model answer
 // decide what the Harness holds at once. Seven `grep` answers of 7.68 MB in one model answer took
@@ -55,8 +59,11 @@ export class AnswerResults {
     this.#left = this.#limit;
   }
 
-  /** `tool`, whose result and whose error text this count cuts. */
-  bound<T extends EngineTool>(tool: T): T {
+  /** `tool`, whose result and whose error text this count cuts. `ofOne: false`: the tool's result
+   * has no bound of its own here, only the model answer's (a Menu pick, whose words are the
+   * Machine's). */
+  bound<T extends EngineTool>(tool: T, ofOne = true): T {
+    const textLimit = ofOne ? this.#textLimit : Number.POSITIVE_INFINITY;
     return {
       ...tool,
       execute: async (toolCallId, params, signal) => {
@@ -66,18 +73,18 @@ export class AnswerResults {
         } catch (err) {
           // The engine makes a throw's message the error result that the model reads.
           if (!(err instanceof Error)) throw err;
-          const text = this.#text(err.message, this.#textLimit);
+          const text = this.#text(err.message, textLimit);
           if (text === err.message) throw err;
           throw new Error(text, { cause: err });
         }
-        return { ...result, content: this.content(result.content) };
+        return { ...result, content: this.content(result.content, textLimit) };
       },
     };
   }
 
-  /** One result's content, cut to what this count still holds. */
-  content(content: EngineToolResult["content"]): EngineToolResult["content"] {
-    let textLeft = this.#textLimit;
+  /** One result's content, cut to what this count still holds, and its text to `textLimit`. */
+  content(content: EngineToolResult["content"], textLimit = this.#textLimit): EngineToolResult["content"] {
+    let textLeft = textLimit;
     const out: (TextContent | ImageContent)[] = [];
     for (const block of content) {
       if (block.type === "text") {

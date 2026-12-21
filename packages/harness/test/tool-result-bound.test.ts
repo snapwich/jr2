@@ -83,3 +83,14 @@ test("an image that does not fit in the model answer's bound is a line of jr2's 
   );
   assert.equal((out.content[2] as { text: string }).text, ANSWER_IMAGE_TEXT);
 });
+
+test("a Menu pick's answer has no bound of one result: past 128 KiB it stays whole, and only the model answer's bound cuts it", async () => {
+  const results = new AnswerResults(TOOL_RESULT_TEXT_BYTES * 4);
+  const long = "z".repeat(TOOL_RESULT_TEXT_BYTES * 2);
+  const out = await results.bound(tool(text(long)), false).execute("c", {} as never);
+  assert.equal((out.content[0] as { text: string }).text, long);
+  const cut = await results.bound(tool(text(long + long)), false).execute("c", {} as never);
+  const left = (cut.content[0] as { text: string }).text;
+  assert.ok(left.endsWith(`\n${ANSWER_CUT_MARK}`), "the model answer's bound cuts it, with its mark");
+  assert.ok(Buffer.byteLength(left) <= TOOL_RESULT_TEXT_BYTES * 2, `${Buffer.byteLength(left)} bytes`);
+});
