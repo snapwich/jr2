@@ -50,7 +50,8 @@ A Chart is a TOML document. Its tables hold [xstate](https://xstate.js.org)'s ow
 the full path of its table, such as `[states.review.invoke]`, so a long Chart needs no closing braces. A Chart has these
 limits:
 
-- States, transitions, `after` delays, and nested and parallel states. A Chart has 200 states at most, 8 levels deep.
+- States, transitions, `after` delays, and nested and parallel states. A Chart has 200 states at most, 8 levels deep,
+  and at most 2000 transitions, 2000 actions and 2000 invokes.
 - Each `invoke.src` is a lent slot key or an Agent of the Chart. Each guard, action and delay is a lent name. Each Chart
   also has the guard `jr2.failure`, which is true on an `onError` when the error is a Failure, the guard `jr2.ready`,
   which is true on an `onDone` when the cut is `ready`, and the guard `jr2.sentBy` with `params = { id }`, which is

@@ -26,11 +26,13 @@ against by their own maintainers, and the escapes shipped in systems that used t
   body places every Agent Turn its Chart starts from its own input, as its wrapper placed it (the stub tier's explicit
   `endpoint`, or the ambient `workspace()`). The grammar of that data is version 1 of a kit schema, not xstate's config
   whole: a state's own `onDone`, a parallel join, an `emit` action and a state's `output` are not in it, and a Chart is
-  at most 200 states, 8 deep. A Chart has no state `onDone` to read a state's output, so a state's output could only
-  repeat the Chart's root `output`. The grammar passes a state `output` on, and the door refuses it with a line that
-  says where `output` goes, in one report with each other fault. A spike against xstate 5.32.2 bound such a chart as a
-  child of a hand-written wrapper, with lent actors, named guards and actions reading `params`, `sendParent`, `onDone`
-  output and a snapshot round-trip.
+  at most 200 states, 8 deep, with at most 2000 transitions, 2000 actions and 2000 invokes. The door's checks cost more
+  than linear time in each of these, and a Chart of a few KiB with thousands of them held the event loop or the heap;
+  200 states with ten of each are 2000. A Chart has no state `onDone` to read a state's output, so a state's output
+  could only repeat the Chart's root `output`. The grammar passes a state `output` on, and the door refuses it with a
+  line that says where `output` goes, in one report with each other fault. A spike against xstate 5.32.2 bound such a
+  chart as a child of a hand-written wrapper, with lent actors, named guards and actions reading `params`, `sendParent`,
+  `onDone` output and a snapshot round-trip.
 - **The text is TOML at each door, because its author is a model.** A pick's field, an Open body's input, a one-shot
   start, a `PUT`, a Chart file and the body's snapshot each hold the Chart as one TOML document, and no door takes a
   Chart as a JSON object. A planner writes a Chart as one argument of a pick. As a JSON object of about 1.5 KB, the

@@ -74,6 +74,45 @@ test("rule 7: the admitted form is admitted in linear time, so a restore of its 
   }
 });
 
+// --- The parts of one Chart, and the always-cycle check -------------------------------------------
+
+test("the door refuses a Chart with more transitions, actions or invokes than one Chart may have", () => {
+  const edges = (n: number) => `initial = "a"\n[states.a]\nalways = [${Array(n).fill(`"a"`).join(",")}]\n`;
+  assert.deepEqual(door(edges(2001)).report, ["states: the Chart has 2001 transitions; at most 2000"]);
+  const actions = (n: number) =>
+    `initial = "a"\n[states.a]\ntype = "final"\n${'[[states.a.entry]]\ntype = "increment"\npath = "n"\n'.repeat(n)}`;
+  assert.deepEqual(door(actions(2000), 1 << 20).report, []);
+  assert.deepEqual(door(actions(2001), 1 << 20).report, ["states: the Chart has 2001 actions; at most 2000"]);
+  const invokes = (n: number) =>
+    `initial = "a"\n[states.a]\n${'[[states.a.invoke]]\nsrc = "coder"\n'.repeat(n)}[states.b]\ntype = "final"\n`;
+  assert.deepEqual(door(invokes(2001), 1 << 20).report, ["states: the Chart has 2001 invokes; at most 2000"]);
+});
+
+test("rule 6: copies of one always edge are one step of the cycle check: one line, no quadratic cost", () => {
+  // Edge by edge, 8 000 copies took 890 MiB and 5.9 s; 10 000 ended the process.
+  const t0 = performance.now();
+  const before = process.memoryUsage().rss;
+  const { report } = door(`initial = "a"\n[states.a]\nalways = [${Array(2000).fill(`"a"`).join(",")}]\n`);
+  assert.deepEqual(report, [
+    "states.a.always.0: an `always` cycle (a -> a) has an unguarded edge; it would never end: guard every edge of it",
+  ]);
+  assert.ok(performance.now() - t0 < 2000, `${Math.round(performance.now() - t0)} ms`);
+  assert.ok(process.memoryUsage().rss - before < 200 * 1024 * 1024, "the check holds no edge-by-edge table");
+});
+
+test("rule 6: a dense graph of always edges over the most states is checked in a bounded time", () => {
+  const states = 199;
+  let text = `initial = "s0"\n`;
+  for (let i = 0; i < states; i++) {
+    const targets = Array.from({ length: 10 }, (_v, j) => `"s${(i * 7 + j * 13 + 1) % states}"`);
+    text += `[states.s${i}]\nalways = [${targets.join(",")}]\n`;
+  }
+  const { report, ms } = door(text);
+  assert.equal(report.length, MAX_REPORT_LINES);
+  assert.match(report[0]!, /^states\.s0\.always\.0: an `always` cycle \(s0 -> .* -> s0\) has an unguarded edge/);
+  assert.ok(ms < 3000, `${Math.round(ms)} ms`);
+});
+
 // --- The refusal report ---------------------------------------------------------------------------
 
 test("the refusal report holds at most its lines, each cut, and counts the lines left out", () => {

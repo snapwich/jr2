@@ -1082,6 +1082,17 @@ const MAX_STATES = 200;
 /** The longest delay a timer holds: Node clamps a longer `setTimeout` to 1 ms. */
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_NESTING = 8;
+/**
+ * The most transitions (each arm of an `on`, `always`, `after`, `onDone` and `onError`), actions
+ * (each of an `entry`, an `exit` and a transition's `actions`) and invokes one Chart may have. The
+ * door's checks cost more than linear time in each (the party check pairs the invokes, the dataflow
+ * check meets each write for each reference), so a Chart of a few KiB with thousands of them held
+ * the event loop or the heap. Each bound is what {@link MAX_STATES} states with ten of each
+ * would need, so no Chart that a planner writes for a task meets it.
+ */
+const MAX_TRANSITIONS = 2000;
+const MAX_ACTIONS = 2000;
+const MAX_INVOKES = 2000;
 
 type Line = { rule: number; line: string };
 
@@ -1329,7 +1340,43 @@ export function admitChart(
   // fault), never their fields: it refuses the table with `agentsLine` alone.
   const table = typeof agents === "object" && agents !== null && !Array.isArray(agents);
   const chart = mintless ? ({ ...parsed.data, ...(table ? { agents } : {}) } as ParsedChart) : parsed.data;
+  const counted = partsFaults(chart);
+  if (counted.length) throw new ChartRefusal(agentsLine ? [agentsLine, ...counted] : counted);
   return new Door(chart, text as string, decl, lent, options, agentsLine).admit(size);
+}
+
+/** The lines of a Chart with more transitions, actions or invokes than one Chart may have. */
+function partsFaults(chart: ParsedChart): string[] {
+  let transitions = 0;
+  let actions = 0;
+  let invokes = 0;
+  const arms = (ts: ChartTransitions | undefined): void => {
+    for (const t of list(ts)) {
+      transitions++;
+      if (typeof t !== "string") actions += t.actions?.length ?? 0;
+    }
+  };
+  const walk = (s: ChartState): void => {
+    actions += (s.entry?.length ?? 0) + (s.exit?.length ?? 0);
+    for (const inv of list(s.invoke)) {
+      invokes++;
+      arms(inv.onDone);
+      arms(inv.onError);
+    }
+    for (const ts of Object.values(s.on ?? {})) arms(ts);
+    arms(s.always);
+    for (const ts of Object.values(s.after ?? {})) arms(ts);
+    for (const child of Object.values(s.states ?? {})) walk(child);
+  };
+  for (const s of Object.values(chart.states)) walk(s);
+  const out: string[] = [];
+  const over = (n: number, max: number, what: string) => {
+    if (n > max) out.push(`states: the Chart has ${n} ${what}; at most ${max}`);
+  };
+  over(transitions, MAX_TRANSITIONS, "transitions");
+  over(actions, MAX_ACTIONS, "actions");
+  over(invokes, MAX_INVOKES, "invokes");
+  return out;
 }
 
 /** The line of a grammar that overflows the stack: a list or a table with too many wrong values. */
@@ -1945,47 +1992,93 @@ class Door {
    * region's loop is no cycle.
    */
   private checkAlwaysCycles(): void {
-    const edges = this.alwaysEdges;
-    const entered = edges.map((e) => this.enteredBy(e));
-    const kept = edges.map((e) => this.keptBy(e));
-    const live = new Set(edges.map((_e, i) => i));
+    // The search is over states, not over edges: the edges of one source with the same targets
+    // enter the same states, so they are one step. A Chart of 40 KB with ten thousand copies of
+    // one edge made the edge-by-edge search quadratic in memory and ended the process.
+    type Step = { from: Node; entered: Set<Node>; kept: Set<Node>; unguarded?: string };
+    const steps = new Map<string, Step>();
+    for (const e of this.alwaysEdges) {
+      const key = `${e.from.doc}|${e.reenter}|${e.targets.map((t) => t.doc).join("|")}`;
+      let step = steps.get(key);
+      if (!step) {
+        step = { from: e.from, entered: this.enteredBy(e), kept: this.keptBy(e) };
+        steps.set(key, step);
+      }
+      if (!e.guarded) step.unguarded ??= e.doc;
+    }
+    const all = [...steps.values()];
+    // A source that no live step enters fires at most once: drop it, until none drops.
+    const enteredFrom = new Map<Node, Set<Node>>();
+    for (const st of all) {
+      for (const n of st.entered) {
+        if (!enteredFrom.has(n)) enteredFrom.set(n, new Set());
+        enteredFrom.get(n)!.add(st.from);
+      }
+    }
+    const live = new Set(all.map((st) => st.from));
     for (let changed = true; changed; ) {
       changed = false;
-      for (const i of [...live]) {
-        if (![...live].some((j) => entered[j]!.has(edges[i]!.from))) {
-          live.delete(i);
+      for (const n of [...live]) {
+        if (![...(enteredFrom.get(n) ?? [])].some((m) => live.has(m))) {
+          live.delete(n);
           changed = true;
         }
       }
     }
-    const next = edges.map((_e, i) =>
-      [...live].filter((j) => entered[i]!.has(edges[j]!.from) || kept[i]!.has(edges[j]!.from)),
-    );
-    const reported = new Set<number>();
-    edges.forEach((e, i) => {
-      if (e.guarded || reported.has(i) || !live.has(i)) return;
-      // Search from this unguarded edge for a way back to it.
-      const seen = new Set<number>();
-      const stack: Array<{ at: number; trail: number[] }> = [{ at: i, trail: [i] }];
-      while (stack.length) {
-        const { at: cur, trail } = stack.pop()!;
-        for (const j of next[cur]!) {
-          if (j === i) {
-            for (const k of trail) if (!edges[k]!.guarded) reported.add(k);
-            const states = trail.map((k) => edges[k]!.from.doc.replace(/^states\./, "").replace(/\.states\./g, "."));
-            this.fail(
-              6,
-              `${e.doc}: an \`always\` cycle (${[...states, states[0]].join(" -> ")}) has an unguarded edge; it would never end: guard every edge of it`,
-            );
-            return;
-          }
-          if (!seen.has(j)) {
-            seen.add(j);
-            stack.push({ at: j, trail: [...trail, j] });
-          }
+    // The live sources that each step can be followed by, and the same for each source.
+    const nextOf = (st: Step): Set<Node> => new Set([...live].filter((n) => st.entered.has(n) || st.kept.has(n)));
+    const stepNext = new Map(all.map((st) => [st, nextOf(st)] as const));
+    const after = new Map<Node, Set<Node>>();
+    const stepsFrom = new Map<Node, Step[]>();
+    for (const st of all) {
+      if (!live.has(st.from)) continue;
+      if (!after.has(st.from)) after.set(st.from, new Set());
+      for (const n of stepNext.get(st)!) after.get(st.from)!.add(n);
+      if (st.unguarded !== undefined) stepsFrom.set(st.from, [...(stepsFrom.get(st.from) ?? []), st]);
+    }
+    const reported = new Set<Step>();
+    for (const st of all) {
+      if (st.unguarded === undefined || reported.has(st) || !live.has(st.from)) continue;
+      // The shortest way from this step back to its source, one parent link for each state.
+      const home = st.from;
+      const parent = new Map<Node, Node | undefined>();
+      const queue: Node[] = [];
+      for (const n of stepNext.get(st)!) {
+        if (!parent.has(n)) {
+          parent.set(n, undefined);
+          queue.push(n);
         }
       }
-    });
+      let last: Node | undefined;
+      for (let qi = 0; qi < queue.length && last === undefined; qi++) {
+        const cur = queue[qi]!;
+        if (cur === home) {
+          last = cur;
+          break;
+        }
+        for (const n of after.get(cur) ?? []) {
+          if (parent.has(n)) continue;
+          parent.set(n, cur);
+          queue.push(n);
+        }
+      }
+      if (last === undefined) continue;
+      // The cycle's states: the source, then each state after it, back to the source.
+      const way: Node[] = [];
+      for (let n: Node | undefined = parent.get(home); n !== undefined; n = parent.get(n)) way.unshift(n);
+      const cycle = [home, ...way];
+      // Each unguarded step from a state of the cycle to the next one is in this line.
+      cycle.forEach((n, i) => {
+        const to = cycle[(i + 1) % cycle.length]!;
+        for (const other of stepsFrom.get(n) ?? []) if (stepNext.get(other)!.has(to)) reported.add(other);
+      });
+      reported.add(st);
+      const states = cycle.map((n) => n.doc.replace(/^states\./, "").replace(/\.states\./g, "."));
+      this.fail(
+        6,
+        `${st.unguarded}: an \`always\` cycle (${[...states, states[0]].join(" -> ")}) has an unguarded edge; it would never end: guard every edge of it`,
+      );
+    }
   }
 
   // --- the walk: rules 3, 6, 7 and 8 per state -------------------------------------------------------
