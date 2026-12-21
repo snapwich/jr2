@@ -180,7 +180,11 @@ Sandbox hold Stand-ins.
     Stand-in gets the value as its password: `proxy` decodes the pair, puts the value in place of the password, keeps
     the user, and encodes the pair again, as git sends a token. A Basic pair whose password is already the value of such
     a secret is carried unchanged, toward that secret's own host alone: the host handed back the product of the swap, as
-    an LFS server puts the batch request's pair into its upload and verify actions. No other form is swapped: a scheme
+    an LFS server puts the batch request's pair into its upload and verify actions. Each other pair is answered by
+    `proxy` itself, so the compare with the value is a test of a guess that the host never sees. So the compare is in
+    constant time, and it is bounded for each such secret: after 16 wrong pairs, one compare comes back each second, and
+    a pair beyond that gets a 429 before any compare. A right pair gives its compare back, so a client that sends only
+    right pairs is never slowed. No other form is swapped: a scheme
     that is neither in the list nor stated (`Negotiate <Stand-in>`), a Basic pair of a secret that does not ride one,
     and `Basic` with a bare Stand-in. Such a header is not the product of a swap (below), so the upstream gets neither
     the Stand-in nor the value in a form that the config does not state. Nothing else is rewritten. The Stand-in chooses

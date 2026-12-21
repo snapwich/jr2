@@ -225,6 +225,13 @@ func (s *Server) check(w http.ResponseWriter, r *http.Request, g gate, c *call) 
 			if !need {
 				continue
 			}
+			if errors.Is(err, errGuessBound) {
+				s.refuse(w, g.label, g.port, http.StatusTooManyRequests, "guesses",
+					g.label+" got more than "+strconv.Itoa(guessBurst)+" Basic credentials of "+sec.name+
+						" that were wrong: "+strconv.Itoa(guessRate)+" more is checked each second",
+					"Retry-After", "1")
+				return false
+			}
 			if err != nil {
 				s.log.Refuse("action", "refuse", "target", g.label, "port", g.port, "secret", sec.name,
 					"reason", "value", "status", "503")
