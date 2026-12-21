@@ -274,7 +274,8 @@ class FakeCluster implements KubeAdmin {
     const check = manifest.includes(`"app":"jr2-kata-trial"`);
     const vsockListen = manifest.includes(`"app":"jr2-vsock-listen"`);
     const vsockDial = manifest.includes(`"app":"jr2-vsock-dial"`);
-    if (!read && !check && !vsockListen && !vsockDial) return;
+    const vsockControl = manifest.includes(`"app":"jr2-vsock-control"`);
+    if (!read && !check && !vsockListen && !vsockDial && !vsockControl) return;
     for (const pod of (JSON.parse(manifest) as { items: Array<Record<string, any>> }).items) {
       const node = pod.spec.nodeName as string;
       if (vsockListen) {
@@ -294,14 +295,15 @@ class FakeCluster implements KubeAdmin {
             spec: { nodeName: node },
             status: { phase: "Running" },
           } as Partial<KubeObject>);
-          this.podLogs[pod.metadata.name] = scripted ?? 'jr2.vsock-listen {"port":41234}\n';
+          this.podLogs[pod.metadata.name] = scripted ?? 'jr2.vsock-listen {"port":41234,"control":40001}\n';
         }
         continue;
       }
-      if (vsockDial) {
-        const message =
-          this.vsockDial[node] ??
-          'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"connect refused (ECONNREFUSED)"}';
+      if (vsockDial || vsockControl) {
+        const message = vsockControl
+          ? 'jr2.vsock-control {"port":41234,"listening":true,"accepted":0}'
+          : (this.vsockDial[node] ??
+            'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"connect refused (ECONNREFUSED)"}');
         this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
           metadata: { name: pod.metadata.name },
           spec: { nodeName: node },
@@ -334,7 +336,8 @@ class FakeCluster implements KubeAdmin {
   }
   /** Scripted vsock-listen log or termination message per node; unset -> Running with port 41234. */
   vsockListen: Record<string, string | { terminated: string }> = {};
-  /** Scripted vsock-dial termination message per node; unset -> isolated VM with seccomp 0. */
+  /** Scripted vsock-dial termination message per node; unset -> a refused dial in a VM with seccomp 0, which the
+   * listener's control after it makes the proof. */
   vsockDial: Record<string, string> = {};
   /** Whether the cluster has jr2's admission policies of agent-sandbox and their bindings (ADR-0021, ADR-0051). */
   sandboxPolicies = true;
@@ -6536,12 +6539,15 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
     const items = appliedItems(w).map(({ item }) => item);
     assert.ok(items.length > 10, "the converge applied its objects");
-    // The two short-pod exceptions that ADR-0085 names in jr2-system: the node read (hostNetwork + read-only /dev)
-    // and the vsock-isolation trial listener (hostNetwork, no hostPath). Both run non-root with no capabilities.
+    // The short-pod exceptions that ADR-0085 names in jr2-system: the node read (hostNetwork + read-only /dev), and
+    // the vsock-isolation trial's listener and its control (hostNetwork, no hostPath). Each runs non-root with no
+    // capabilities.
     const isNodeRead = (i: Record<string, any>) =>
       i.kind === "Pod" && i.metadata.labels?.app === "jr2-node-read" && i.metadata.namespace === "jr2-system";
     const isVsockListen = (i: Record<string, any>) =>
-      i.kind === "Pod" && i.metadata.labels?.app === "jr2-vsock-listen" && i.metadata.namespace === "jr2-system";
+      i.kind === "Pod" &&
+      ["jr2-vsock-listen", "jr2-vsock-control"].includes(i.metadata.labels?.app) &&
+      i.metadata.namespace === "jr2-system";
     for (const item of items.filter((i) => !isNodeRead(i) && !isVsockListen(i))) {
       assert.deepEqual(forbidden(item), [], `${item.kind}/${item.metadata?.name}`);
     }

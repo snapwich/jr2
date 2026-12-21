@@ -70,14 +70,15 @@ cluster that cannot give that boundary.
   new namespace until the cluster makes its ServiceAccount `default`, so a command applies its short pods again while
   the API gives that refusal, for at most 60 s; it reads no ServiceAccount. Before it applies them, a command deletes
   each short pod of the same kind in that namespace that is older than 6 minutes, two times the 3 minutes that a command
-  waits for its own pod: an interrupted command left it. `jr2 down` removes the Instance's namespace with the rest. In
-  the VM case the pod must start, run on a kernel other than the node's (a node that reports no kernel version fails
-  it), have the seccomp mode 2, and see its emptyDir as a block device of the guest. A wrong section of a handler's
-  configuration fails open, with no error, so the trial checks what the guest does, not the file. A node that fails the
-  trial is a refusal, with the node and the fact. When the pod cannot start, the cause is the runtime's event for it,
-  from the runtime's second failure: the kubelet makes the pod again after one, and one can be a guest that started late
-  (below). The pod of the Fence's check counts the same way, and only the events of its own pod, by the pod's uid. The
-  check of the Fence runs on the case's RuntimeClass too, so it proves the runtime and the Fence together (ADR-0084).
+  waits for its own pod (for the listener of the vsock-isolation trial, two times its deadline): an interrupted command
+  left it. `jr2 down` removes the Instance's namespace with the rest. In the VM case the pod must start, run on a kernel
+  other than the node's (a node that reports no kernel version fails it), have the seccomp mode 2, and see its emptyDir
+  as a block device of the guest. A wrong section of a handler's configuration fails open, with no error, so the trial
+  checks what the guest does, not the file. A node that fails the trial is a refusal, with the node and the fact. When
+  the pod cannot start, the cause is the runtime's event for it, from the runtime's second failure: the kubelet makes
+  the pod again after one, and one can be a guest that started late (below). The pod of the Fence's check counts the
+  same way, and only the events of its own pod, by the pod's uid. The check of the Fence runs on the case's RuntimeClass
+  too, so it proves the runtime and the Fence together (ADR-0084).
 - **`jr2 cluster init` installs Kata, after it asks. `jr2 up` does not.** A person runs `jr2 cluster init` against a
   cluster whose nodes they may change (ADR-0019). On each node with KVM that has no Kata with jr2's handler, it applies
   the kata-deploy 4.3.1 chart, which jr2 renders at its build into a manifest that the CLI ships, with kubectl alone.
@@ -207,13 +208,24 @@ cluster that cannot give that boundary.
   `"warn"`, and explaining that without Docker access guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit
   `socketcall` bypasses it), whereas Docker access bypasses guest seccomp completely.
 
-  **The vsock-isolation trial** runs two short non-root pods with no Linux capabilities and `seccompProfile: Unconfined`
-  in `jr2-system`: a host-network listener (`/manager vsock-listen`) that binds an ephemeral unprivileged port
-  (`>= 1024`) on `VMADDR_CID_ANY` and writes a per-trial token on accept (or exits immediately with `noVsock: true` on
-  `EAFNOSUPPORT`/`ENODEV`/`EPROTONOSUPPORT`), and a guest dialer (`/manager vsock-dial`) on `RuntimeClass: kata-jr2`
-  that verifies its kernel differs from the node's and its seccomp mode is `0`, then dials `(CID 2, port)`. A refused or
-  unreachable connect proves `vsockIsolated: true`; a connected socket proves `vsockIsolated: false`; any other failure
-  (such as `EPERM` or a pod that could not start) leaves isolation unknown and is never taken as isolated.
+  **The vsock-isolation trial** runs three short non-root pods with no Linux capabilities in `jr2-system` on each node:
+  a host-network listener (`/manager vsock-listen`, `seccompProfile: Unconfined`) that binds an ephemeral unprivileged
+  port (`>= 1024`) on `VMADDR_CID_ANY`, writes a per-trial token on accept and counts each connection that it accepts,
+  with its CID (or exits immediately with `noVsock: true` on `EAFNOSUPPORT`/`ENODEV`/`EPROTONOSUPPORT`); a guest dialer
+  (`/manager vsock-dial`, `seccompProfile: Unconfined`) on `RuntimeClass: kata-jr2` that verifies its kernel differs
+  from the node's and its seccomp mode is `0`, then dials `(CID 2, port)`; and, after the dialer ended, a host-network
+  control (`/manager vsock-control`) that asks the listener, on a TCP port of the node's loopback and with the token,
+  whether its vsock socket still listens and what it accepted. The listener ends at the control. A node is
+  `vsockIsolated: true` only when all three are true: the guest's dial was refused, the listener answered the control
+  after the dial with its socket still listening on the port that the guest dialed, and it accepted nothing from a
+  guest. The errno alone is never the proof: a host that isolates its guests and a port with no listener both answer a
+  connect with a reset (seen on Linux 6.6 with QEMU). A connected socket, or a connection that the listener accepted
+  from a guest's CID, proves `vsockIsolated: false`. Any other result (a dial that got no answer in its bound, `EPERM`,
+  a pod that could not start, a listener that did not answer the control) leaves isolation unknown and is never taken as
+  isolated. Each node's trial goes on its own: its dialer starts when its own listener is ready, so a slow node holds
+  back no other node. The listener serves for 9 minutes at most, three times the 3 minutes that a command waits for each
+  short pod, so it outlives the dialer and the control after it. The control is on TCP, not vsock, because a connect to
+  a vsock listener from the host's own side needs the module `vsock_loopback`, which jr2 does not load.
   `jr2 cluster init` runs the trial on every Kata node (including a Kata of another owner) and records `vsockIsolated`
   in `jr2-system/jr2-kata-nodes`. `jr2 up` with `operator.manage: true` runs it when `sandbox.vsock` needs it and
   updates the record; with `operator.manage: false`, `jr2 up` makes no pod in `jr2-system` and reads `vsockIsolated`

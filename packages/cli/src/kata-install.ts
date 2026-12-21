@@ -76,9 +76,11 @@ export const NODE_READ_APP = "jr2-node-read";
 export const KATA_TRIAL_APP = "jr2-kata-trial";
 export const VSOCK_LISTEN_APP = "jr2-vsock-listen";
 export const VSOCK_DIAL_APP = "jr2-vsock-dial";
+export const VSOCK_CONTROL_APP = "jr2-vsock-control";
 /** The start of the vsock-isolation trial's output lines (`operator/internal/nodefacts`). */
 export const VSOCK_LISTEN_PREFIX = "jr2.vsock-listen ";
 export const VSOCK_DIAL_PREFIX = "jr2.vsock-dial ";
+export const VSOCK_CONTROL_PREFIX = "jr2.vsock-control ";
 /** Where Kata's runtime keeps the mount information of each block-plain emptyDir on the node (ADR-0085). Kata 4.3.1
  * does not remove a folder there when its pod ends, so the folders stay until the node restarts, also after `jr2 down
  * --all`. jr2 does not delete files that Kata owns. */
@@ -104,6 +106,14 @@ const POD_WAIT_MS = 180_000;
 /** How long a pod may wait before the kubelet's reason for it counts. */
 const POD_GRACE_MS = 20_000;
 const POLL_MS = 2_000;
+/** How long the listener of the vsock-isolation trial serves after it is ready (ADR-0085). It must outlive the guest's
+ * dial and the control after it, each a short pod that may take {@link POD_WAIT_MS}, and the polls between them: with a
+ * life no longer than the dialer's bound, a dialer that started late met no listener, and its refusal read as proof.
+ * The listener ends at its control, so the normal trial does not wait for this bound. */
+const VSOCK_LISTEN_LIFE_MS = 3 * POD_WAIT_MS;
+/** The deadline of the listener's pod: its own start, which the trial waits for up to {@link POD_WAIT_MS}, and its
+ * life. */
+const VSOCK_LISTEN_DEADLINE_MS = POD_WAIT_MS + VSOCK_LISTEN_LIFE_MS;
 /** The API's refusal of a pod in a namespace that has no ServiceAccount `default` yet. */
 const NO_SERVICE_ACCOUNT = /error looking up service account [^\s:]+\/default: serviceaccount "default" not found/;
 /** How many times the install reads the dispatcher again after another converge changed it. */
@@ -675,7 +685,8 @@ export function kataTrialPod(opts: { name: string; node: string; image: string; 
 }
 
 /** The host-side listener pod of the vsock-isolation trial (ADR-0085): non-root, no capabilities, `Unconfined`
- * seccomp so `socket(AF_VSOCK)` is permitted, on the node's network in `jr2-system`. */
+ * seccomp so `socket(AF_VSOCK)` is permitted, on the node's network in `jr2-system`. It serves its vsock port, and its
+ * control on the node's loopback, until the control comes or {@link VSOCK_LISTEN_LIFE_MS}. */
 export function vsockListenPod(opts: { name: string; node: string; image: string; token: string }): Json {
   return {
     apiVersion: "v1",
@@ -689,7 +700,7 @@ export function vsockListenPod(opts: { name: string; node: string; image: string
     spec: {
       nodeName: opts.node,
       restartPolicy: "Never",
-      activeDeadlineSeconds: POD_WAIT_MS / 1000,
+      activeDeadlineSeconds: VSOCK_LISTEN_DEADLINE_MS / 1000,
       automountServiceAccountToken: false,
       enableServiceLinks: false,
       hostNetwork: true,
@@ -705,7 +716,7 @@ export function vsockListenPod(opts: { name: string; node: string; image: string
           name: "listen",
           image: opts.image,
           imagePullPolicy: "IfNotPresent",
-          command: ["/manager", "vsock-listen", "--token", opts.token, "--timeout", `${POD_WAIT_MS / 1000}s`],
+          command: ["/manager", "vsock-listen", "--token", opts.token, "--timeout", `${VSOCK_LISTEN_LIFE_MS / 1000}s`],
           terminationMessagePolicy: "FallbackToLogsOnError",
           resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "32Mi" } },
           securityContext: restricted,
@@ -758,8 +769,57 @@ export function vsockDialPod(opts: { name: string; node: string; image: string; 
   };
 }
 
-/** What `/manager vsock-listen` wrote. */
-export type VsockListenRead = { port?: number; noVsock?: boolean; why?: string; error?: string };
+/** The control pod of the vsock-isolation trial (ADR-0085), after the guest's dial: on the node's network in
+ * `jr2-system`, it asks the listener on the node's loopback whether its vsock socket still listens and what it accepted.
+ * Non-root, no capabilities, the runtime's seccomp profile: it makes a TCP connection alone. */
+export function vsockControlPod(opts: {
+  name: string;
+  node: string;
+  image: string;
+  port: number;
+  token: string;
+}): Json {
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name: opts.name,
+      namespace: OPERATOR_NAMESPACE,
+      labels: { app: VSOCK_CONTROL_APP, "app.kubernetes.io/managed-by": "jr2" },
+      annotations: { "jr2.dev/node": opts.node },
+    },
+    spec: {
+      nodeName: opts.node,
+      restartPolicy: "Never",
+      activeDeadlineSeconds: POD_WAIT_MS / 1000,
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      // The listener's control is on the node's loopback.
+      hostNetwork: true,
+      tolerations: [{ operator: "Exists" }],
+      securityContext: {
+        runAsUser: USER,
+        runAsGroup: USER,
+        runAsNonRoot: true,
+        seccompProfile: { type: "RuntimeDefault" },
+      },
+      containers: [
+        {
+          name: "control",
+          image: opts.image,
+          imagePullPolicy: "IfNotPresent",
+          command: ["/manager", "vsock-control", "--port", String(opts.port), "--token", opts.token],
+          terminationMessagePolicy: "FallbackToLogsOnError",
+          resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "32Mi" } },
+          securityContext: restricted,
+        },
+      ],
+    },
+  };
+}
+
+/** What `/manager vsock-listen` wrote: its vsock port and the TCP port of its control. */
+export type VsockListenRead = { port?: number; control?: number; noVsock?: boolean; why?: string; error?: string };
 
 /** Parse the last `jr2.vsock-listen` line in `text`. */
 export function vsockListenOf(text: string | undefined): VsockListenRead | undefined {
@@ -788,15 +848,46 @@ export function vsockDialOf(text: string | undefined): VsockDialRead | undefined
   }
 }
 
+/** What the listener answered to the control after the guest's dial (`/manager vsock-control`). */
+export type VsockControlRead = {
+  port?: number;
+  listening?: boolean;
+  accepted?: number;
+  peers?: number[];
+  error?: string;
+};
+
+/** Parse the last `jr2.vsock-control` line in `text`. */
+export function vsockControlOf(text: string | undefined): VsockControlRead | undefined {
+  const s = text ?? "";
+  const at = s.lastIndexOf(VSOCK_CONTROL_PREFIX);
+  if (at < 0) return undefined;
+  try {
+    return JSON.parse(s.slice(at + VSOCK_CONTROL_PREFIX.length).split("\n")[0]!) as VsockControlRead;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The CID of a host: a connection from a CID above it is of a guest (VMADDR_CID_HOST). */
+const VSOCK_CID_HOST = 2;
+
 /** What the vsock-isolation trial concluded for one node. `isolated` is undefined when isolation could not be
  * judged (never taken for isolated). */
 export type VsockIsolationResult = { isolated?: boolean; why: string };
 
-/** Judge one guest dialer's result against the node's kernel: the dialer must have run in a VM (`kernel !== nodeKernel`)
- * with seccomp mode 0 (`Unconfined`) so a refusal proves VMM/host isolation rather than guest seccomp (ADR-0085). */
+/**
+ * Judge one node's trial (ADR-0085). The dialer must have run in a VM (`kernel !== nodeKernel`) with seccomp mode 0
+ * (`Unconfined`), so that a refusal is not of guest seccomp. A connected dial is `isolated: false`. A refused dial is
+ * `isolated: true` only with the control of the listener after it: the listener answered, its vsock socket still
+ * listened, it had the port that the guest dialed, and it accepted nothing from a guest. The errno alone is never the
+ * proof: a host that isolates its guests and a port with no listener both answer with a reset. Each other result
+ * (no answer in the dial's bound among them) is no result, which is never taken for isolated.
+ */
 export function vsockIsolationOf(
   ended: { pod?: ShortPod; stuck?: string } | undefined,
   nodeKernel: string | undefined,
+  control?: { ended?: { pod?: ShortPod; stuck?: string }; port: number },
 ): VsockIsolationResult {
   if (ended?.stuck) return { why: `the vsock dialer pod could not start: ${ended.stuck}` };
   const t = ended?.pod?.status?.containerStatuses?.[0]?.state?.terminated;
@@ -817,13 +908,42 @@ export function vsockIsolationOf(
       why: `the vsock dialer had seccomp mode ${d.seccomp || "unknown"}, not 0 (Unconfined), so a blocked socket would not prove VMM/host isolation`,
     };
   }
-  if (d.outcome === "isolated") {
-    return { isolated: true, why: d.why ?? "connect to host vsock listener was refused" };
-  }
   if (d.outcome === "connected") {
     return { isolated: false, why: d.why ?? "guest reached the host vsock listener" };
   }
-  return { why: d.why ?? "vsock dial failed with an unexpected error" };
+  if (d.outcome !== "refused") {
+    return { why: d.why ?? "vsock dial failed with an unexpected error" };
+  }
+  const refused = d.why ?? "connect to host vsock listener was refused";
+  const noControl = (cause: string): VsockIsolationResult => ({
+    why: `${refused}, and ${cause}: a refusal proves nothing when no listener is there`,
+  });
+  if (control === undefined) return noControl("the listener had no control after the dial");
+  if (control.ended?.stuck) return noControl(`the control pod after the dial could not start (${control.ended.stuck})`);
+  const ct = control.ended?.pod?.status?.containerStatuses?.[0]?.state?.terminated;
+  const c = vsockControlOf(ct?.message);
+  if (c === undefined) {
+    return noControl(
+      `the control pod after the dial ended with no result (${ct?.reason ?? control.ended?.pod?.status?.phase ?? "unknown"})`,
+    );
+  }
+  if (c.error !== undefined) return noControl(`the listener did not answer the control after the dial (${c.error})`);
+  if (c.port !== control.port) {
+    return noControl(`the listener that answered the control had the port ${c.port ?? "none"}, not ${control.port}`);
+  }
+  if (c.listening !== true)
+    return noControl("the listener's vsock socket did not listen at the control after the dial");
+  const guests = (c.peers ?? []).filter((cid) => cid > VSOCK_CID_HOST);
+  if (guests.length > 0) {
+    return {
+      isolated: false,
+      why: `the host vsock listener on port ${control.port} accepted a connection from the guest cid ${guests.join(", ")}`,
+    };
+  }
+  if ((c.accepted ?? 0) > 0) {
+    return { why: `${refused}, and the listener accepted ${c.accepted} connection(s) during the trial` };
+  }
+  return { isolated: true, why: `${refused}; the listener answered the control after the dial and accepted nothing` };
 }
 
 /** What the trial pod read in its guest (`/manager guest-read`). */
@@ -858,7 +978,7 @@ export const SHORT_POD_LEFT_MS = 2 * POD_WAIT_MS;
  * or a delete that fails leaves the pods for the next command: it stops no command. */
 async function deleteLeftPods(
   kube: Pick<KubeAdmin, "listJson" | "deleteObject">,
-  opts: { app: string; namespace: string; now: () => number },
+  opts: { app: string; namespace: string; now: () => number; leftMs?: number },
   ctx: Ctx,
 ): Promise<void> {
   const pods = await kube
@@ -871,7 +991,7 @@ async function deleteLeftPods(
     .catch(() => []);
   for (const p of pods) {
     const born = Date.parse(p.metadata.creationTimestamp ?? "");
-    if (Number.isNaN(born) || opts.now() - born < SHORT_POD_LEFT_MS) continue;
+    if (Number.isNaN(born) || opts.now() - born < (opts.leftMs ?? SHORT_POD_LEFT_MS)) continue;
     await kube.deleteObject({ kind: "pod", name: p.metadata.name, namespace: opts.namespace, ...ctx }).catch(() => {});
   }
 }
@@ -1094,7 +1214,10 @@ export async function recordNodes(
 
 /**
  * Run the vsock-isolation trial on each Kata node in `jr2-system` (ADR-0085): a non-root host-network listener binds
- * an ephemeral AF_VSOCK port, and a non-root unconfined dialer on `kata-jr2` tries `connect(AF_VSOCK, CID=2, port)`.
+ * an ephemeral AF_VSOCK port, a non-root unconfined dialer on `kata-jr2` tries `connect(AF_VSOCK, CID=2, port)`, and
+ * after the dial a control pod on the node's network asks the listener whether it still listens and what it accepted
+ * ({@link vsockIsolationOf}). Each node's trial goes on its own: its dialer starts when its own listener is ready, so a
+ * slow node holds back no other node, and the listener outlives the dialer's bound ({@link VSOCK_LISTEN_LIFE_MS}).
  */
 export async function trialVsockIsolation(
   kube: Pick<KubeAdmin, "apply" | "create" | "getJson" | "listJson" | "deleteObject" | "logs">,
@@ -1114,7 +1237,12 @@ export async function trialVsockIsolation(
     manifest: JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name: OPERATOR_NAMESPACE } }),
     ...ctx,
   });
-  await deleteLeftPods(kube, { app: VSOCK_LISTEN_APP, namespace: OPERATOR_NAMESPACE, now: Date.now }, ctx);
+  // A listener lives longer than other short pods, so only one older than twice its deadline was left.
+  await deleteLeftPods(
+    kube,
+    { app: VSOCK_LISTEN_APP, namespace: OPERATOR_NAMESPACE, now: Date.now, leftMs: 2 * VSOCK_LISTEN_DEADLINE_MS },
+    ctx,
+  );
 
   const suffix = randomBytes(4).toString("hex");
   const listenNames = new Map(
@@ -1144,93 +1272,94 @@ export async function trialVsockIsolation(
     }
   }
 
-  const ports = new Map<string, number>();
-  try {
+  /** Wait for the listener of one node: its ports, or the result of a listener that cannot serve. */
+  const listenerOf = async (node: string): Promise<{ port: number; control: number } | VsockIsolationResult> => {
+    const name = listenNames.get(node)!;
     const started = now();
-    while (results.size + ports.size < opts.nodes.length) {
-      for (const n of opts.nodes) {
-        const node = n.metadata.name;
-        if (results.has(node) || ports.has(node)) continue;
-        const name = listenNames.get(node)!;
-        const pod = await kube.getJson<ShortPod>({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx });
-        const phase = pod?.status?.phase;
-        if (phase === "Succeeded" || phase === "Failed") {
-          const t = pod?.status?.containerStatuses?.[0]?.state?.terminated;
-          const parsed =
-            vsockListenOf(t?.message) ??
-            vsockListenOf(await kube.logs({ pod: name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => ""));
-          if (parsed?.noVsock) {
-            results.set(node, { isolated: true, why: parsed.why ?? "node kernel has no AF_VSOCK" });
-          } else {
-            results.set(node, {
-              why:
-                parsed?.error ??
-                `the vsock listener pod ended before listening (${t?.reason ?? phase}): ${(t?.message ?? "").trim().slice(-300)}`,
-            });
-          }
-          continue;
-        }
-        if (phase === "Running") {
-          const log = await kube.logs({ pod: name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => "");
-          const parsed = vsockListenOf(log);
-          if (parsed?.port && parsed.port > 0) {
-            ports.set(node, parsed.port);
-            continue;
-          }
-          if (parsed?.noVsock) {
-            results.set(node, { isolated: true, why: parsed.why ?? "node kernel has no AF_VSOCK" });
-            continue;
-          }
-          if (parsed?.error) {
-            results.set(node, { why: parsed.error });
-            continue;
-          }
-        }
-        const waited = now() - started;
-        const waiting = pod?.status?.containerStatuses?.[0]?.state?.waiting;
-        if (
-          waiting?.reason &&
-          /ImagePullBackOff|ErrImagePull|CreateContainerConfigError|InvalidImageName/.test(waiting.reason)
-        ) {
-          if (waited >= POD_GRACE_MS) {
-            results.set(node, {
-              why: `the vsock listener pod could not start: ${waiting.reason}: ${waiting.message ?? ""}`.trim(),
-            });
-          }
-          continue;
-        }
-        if (waited >= POD_WAIT_MS) {
-          results.set(node, {
-            why: `the vsock listener pod did not become ready in ${POD_WAIT_MS / 1000} s (${waiting?.reason ?? phase ?? "no pod"})`,
-          });
-        }
+    for (;;) {
+      const pod = await kube.getJson<ShortPod>({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx });
+      const phase = pod?.status?.phase;
+      if (phase === "Succeeded" || phase === "Failed") {
+        const t = pod?.status?.containerStatuses?.[0]?.state?.terminated;
+        const parsed =
+          vsockListenOf(t?.message) ??
+          vsockListenOf(await kube.logs({ pod: name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => ""));
+        if (parsed?.noVsock) return { isolated: true, why: parsed.why ?? "node kernel has no AF_VSOCK" };
+        return {
+          why:
+            parsed?.error ??
+            `the vsock listener pod ended before listening (${t?.reason ?? phase}): ${(t?.message ?? "").trim().slice(-300)}`,
+        };
       }
-      if (results.size + ports.size < opts.nodes.length) await sleep(opts.pollMs ?? POLL_MS);
+      if (phase === "Running") {
+        const parsed = vsockListenOf(
+          await kube.logs({ pod: name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => ""),
+        );
+        if (parsed?.port && parsed.port > 0) {
+          if (!parsed.control || parsed.control <= 0) {
+            return { why: "the vsock listener reported no port of its control, so no refusal can be proven" };
+          }
+          return { port: parsed.port, control: parsed.control };
+        }
+        if (parsed?.noVsock) return { isolated: true, why: parsed.why ?? "node kernel has no AF_VSOCK" };
+        if (parsed?.error) return { why: parsed.error };
+      }
+      const waited = now() - started;
+      const waiting = pod?.status?.containerStatuses?.[0]?.state?.waiting;
+      if (
+        waiting?.reason &&
+        /ImagePullBackOff|ErrImagePull|CreateContainerConfigError|InvalidImageName/.test(waiting.reason) &&
+        waited >= POD_GRACE_MS
+      ) {
+        return { why: `the vsock listener pod could not start: ${waiting.reason}: ${waiting.message ?? ""}`.trim() };
+      }
+      if (waited >= POD_WAIT_MS) {
+        return {
+          why: `the vsock listener pod did not become ready in ${POD_WAIT_MS / 1000} s (${waiting?.reason ?? phase ?? "no pod"})`,
+        };
+      }
+      await sleep(opts.pollMs ?? POLL_MS);
     }
+  };
 
-    const toDial = opts.nodes.filter((n) => ports.has(n.metadata.name));
-    if (toDial.length > 0) {
-      const ended = await runShortPods(kube, {
-        nodes: toDial.map((n) => n.metadata.name),
-        prefix: VSOCK_DIAL_APP,
-        namespace: OPERATOR_NAMESPACE,
-        pod: (name, node) =>
-          vsockDialPod({
-            name,
-            node,
-            image: opts.image,
-            port: ports.get(node)!,
-            token: tokens.get(node)!,
-          }),
-        ...ctx,
-        ...pollOpts(opts),
-      });
-      for (const n of toDial) {
-        const node = n.metadata.name;
-        const nodeKernel = (n.status as { nodeInfo?: { kernelVersion?: string } } | undefined)?.nodeInfo?.kernelVersion;
-        results.set(node, vsockIsolationOf(ended.get(node), nodeKernel));
-      }
+  /** The whole trial of one node: its listener, its dialer, and the control after the dial. */
+  const trialOf = async (n: NodeObject): Promise<VsockIsolationResult> => {
+    const node = n.metadata.name;
+    const listener = await listenerOf(node);
+    if (!("port" in listener)) return listener;
+    const token = tokens.get(node)!;
+    const one = async (prefix: string, pod: (name: string) => Json) =>
+      (
+        await runShortPods(kube, {
+          nodes: [node],
+          prefix,
+          namespace: OPERATOR_NAMESPACE,
+          pod: (name) => pod(name),
+          ...ctx,
+          ...pollOpts(opts),
+        })
+      ).get(node);
+    const dialed = await one(VSOCK_DIAL_APP, (name) =>
+      vsockDialPod({ name, node, image: opts.image, port: listener.port, token }),
+    );
+    const nodeKernel = (n.status as { nodeInfo?: { kernelVersion?: string } } | undefined)?.nodeInfo?.kernelVersion;
+    const judged = vsockIsolationOf(dialed, nodeKernel);
+    // Only a refusal needs the control: a connected dial is its own proof, and each other result is no result.
+    if (
+      judged.isolated !== undefined ||
+      vsockDialOf(dialed?.pod?.status?.containerStatuses?.[0]?.state?.terminated?.message)?.outcome !== "refused"
+    ) {
+      return judged;
     }
+    const controlled = await one(VSOCK_CONTROL_APP, (name) =>
+      vsockControlPod({ name, node, image: opts.image, port: listener.control, token }),
+    );
+    return vsockIsolationOf(dialed, nodeKernel, { ended: controlled, port: listener.port });
+  };
+
+  try {
+    const judged = await Promise.all(opts.nodes.map(async (n) => [n.metadata.name, await trialOf(n)] as const));
+    for (const [node, result] of judged) results.set(node, result);
   } finally {
     for (const name of listenNames.values()) {
       await kube.deleteObject({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => {});

@@ -169,14 +169,16 @@ function readingKube(
           const app = o.metadata.labels?.app;
           if (app === "jr2-vsock-listen") {
             pods.set(o.metadata.name, { status: { phase: "Running" } });
-            podLogs.set(o.metadata.name, 'jr2.vsock-listen {"port":41234}\n');
+            podLogs.set(o.metadata.name, 'jr2.vsock-listen {"port":41234,"control":40001}\n');
           } else {
             const message =
               app === "jr2-vsock-dial"
-                ? 'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"connect refused"}'
-                : app === "jr2-kata-trial"
-                  ? 'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}'
-                  : `jr2.node-read ${JSON.stringify(answer)}`;
+                ? 'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"connect refused"}'
+                : app === "jr2-vsock-control"
+                  ? 'jr2.vsock-control {"port":41234,"listening":true,"accepted":0}'
+                  : app === "jr2-kata-trial"
+                    ? 'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}'
+                    : `jr2.node-read ${JSON.stringify(answer)}`;
             pods.set(o.metadata.name, {
               status: {
                 phase: "Succeeded",
@@ -245,13 +247,15 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
   assert.deepEqual(asked, []);
   // The node read's pod, the vsock-isolation trial pods on the Kata node, and the record writes in jr2-system.
   assert.deepEqual(writes.slice(0, 2), ["Pod jr2-system/jr2-node-read", "ConfigMap jr2-system/jr2-kata-nodes"]);
-  assert.deepEqual(writes.slice(3, 6), [
+  // The control after the dial proves that the listener was alive at it (ADR-0085).
+  assert.deepEqual(writes.slice(3, 7), [
     "Pod jr2-system/jr2-vsock-listen",
     "Pod jr2-system/jr2-vsock-dial",
+    "Pod jr2-system/jr2-vsock-control",
     "ConfigMap jr2-system/jr2-kata-nodes",
   ]);
-  assert.equal(writes.length, 7, writes.join("\n"));
-  const data = JSON.parse(writes[6]!.slice("data ".length)) as Record<string, string>;
+  assert.equal(writes.length, 8, writes.join("\n"));
+  const data = JSON.parse(writes[7]!.slice("data ".length)) as Record<string, string>;
   assert.deepEqual(Object.keys(data), ["a"]);
   const entry = JSON.parse(data.a!);
   assert.equal(entry.uid, "ua");
@@ -459,7 +463,7 @@ test("jr2 cluster init in a kit checkout runs its node read on the operator imag
     `build ${ref} linux/amd64 -f ${join(CHECKOUT, "operator", "Dockerfile")}`,
     `kind-load ${ref} → test`,
   ]);
-  assert.deepEqual(images, [ref, ref, ref], "the node read and vsock trial run the image of the checkout");
+  assert.deepEqual(images, [ref, ref, ref, ref], "the node read and vsock trial run the image of the checkout");
   assert.ok(err().includes(`images: kit checkout at ${CHECKOUT.replace(/\/$/, "")} — building the Kit image operator`));
   assert.ok(err().includes(`operator image: building ${ref}\n`), err());
 });
@@ -469,7 +473,7 @@ test("jr2 cluster init in a kit checkout loads the operator image that the host 
   const { run, images, docker, err } = await initFrom(CHECKOUT, { held: [ref] });
   assert.equal(await run, 0, err());
   assert.deepEqual(docker, [`kind-load ${ref} → test`]);
-  assert.deepEqual(images, [ref, ref, ref]);
+  assert.deepEqual(images, [ref, ref, ref, ref]);
   // The command has no --force, so the line names none.
   assert.ok(err().includes(`operator image: ${ref} (host-built — build skipped, delivering)\n`), err());
 });
@@ -479,7 +483,7 @@ test("jr2 cluster init installed from npm runs its node read on the published op
   const { run, images, docker, err } = await initFrom(installed);
   assert.equal(await run, 0, err());
   assert.deepEqual(docker, []);
-  assert.deepEqual(images, [publishedKitRefs().operator, publishedKitRefs().operator, publishedKitRefs().operator]);
+  assert.deepEqual(images, Array(4).fill(publishedKitRefs().operator));
 });
 
 test("jr2 cluster init in a kit checkout refuses a context that is not a kind cluster, before it builds or writes anything", async () => {

@@ -35,8 +35,10 @@ import {
   planKata,
   trialVsockIsolation,
   uninstallKata,
+  VSOCK_CONTROL_APP,
   VSOCK_DIAL_APP,
   VSOCK_LISTEN_APP,
+  vsockControlPod,
   vsockDialPod,
   vsockIsolationOf,
   vsockLines,
@@ -70,8 +72,13 @@ class FakeKata {
   checks: Record<string, string> = {};
   /** Scripted vsock-listen log or termination message per node; unset -> Running with port 41234. */
   vsockListens: Record<string, string | { terminated: string }> = {};
-  /** Scripted vsock-dial termination message per node; unset -> isolated VM with seccomp 0. */
+  /** Scripted vsock-dial termination message per node; unset -> a refused dial in a VM with seccomp 0. */
   vsockDials: Record<string, string> = {};
+  /** Scripted vsock-control termination message per node; unset -> the listener of port 41234 listens and accepted
+   * nothing. */
+  vsockControls: Record<string, string> = {};
+  /** The order of the trial pods of each node, as they were applied. */
+  trialOrder: string[] = [];
   podLogs = new Map<string, string>();
   installFails = false;
   applied: string[] = [];
@@ -159,20 +166,30 @@ class FakeKata {
             metadata: { name: o.metadata.name },
             status: { phase: "Running" },
           });
-          this.podLogs.set(o.metadata.name, scripted ?? 'jr2.vsock-listen {"port":41234}\n');
+          this.podLogs.set(o.metadata.name, scripted ?? 'jr2.vsock-listen {"port":41234,"control":40001}\n');
         }
       }
       if (o.kind === "Pod" && o.metadata.labels?.app === VSOCK_DIAL_APP) {
         const node = o.spec.nodeName as string;
         const said =
           this.vsockDials[node] ??
-          'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"connect refused (ECONNREFUSED)"}';
+          'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"connect refused (ECONNREFUSED)"}';
+        this.trialOrder.push(`dial ${node}`);
         this.pods.set(o.metadata.name, {
           metadata: { name: o.metadata.name },
           status: {
             phase: "Succeeded",
             containerStatuses: [{ state: { terminated: { message: said } } }],
           },
+        });
+      }
+      if (o.kind === "Pod" && o.metadata.labels?.app === VSOCK_CONTROL_APP) {
+        const node = o.spec.nodeName as string;
+        const said = this.vsockControls[node] ?? 'jr2.vsock-control {"port":41234,"listening":true,"accepted":0}';
+        this.trialOrder.push(`control ${node}`);
+        this.pods.set(o.metadata.name, {
+          metadata: { name: o.metadata.name },
+          status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: said } } }] },
         });
       }
       if (o.kind === "Pod" && o.metadata.labels?.app === KATA_TRIAL_APP) {
@@ -694,7 +711,8 @@ test("the converge: Kata goes on the node with KVM, the node with none is record
     vsock: [{ cid: 4294967295, port: 1, type: "stream" }],
     vsockOk: true,
     vsockIsolated: true,
-    vsockIsolatedWhy: "connect refused (ECONNREFUSED)",
+    vsockIsolatedWhy:
+      "connect refused (ECONNREFUSED); the listener answered the control after the dial and accepted nothing",
     at: at(k.record!.a!),
   });
   const text = lines.join("\n");
@@ -1780,12 +1798,14 @@ test("vsockIsolationOf judges the dialer pod strictly: must run in a VM with sec
   const mk = (msg: string) => ({
     pod: { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: msg } } }] } },
   });
+  const listening = { ended: mk('jr2.vsock-control {"port":41234,"listening":true,"accepted":0}'), port: 41234 };
   assert.deepEqual(
     vsockIsolationOf(
-      mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"refused"}'),
+      mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"refused"}'),
       "6.6.87",
+      listening,
     ),
-    { isolated: true, why: "refused" },
+    { isolated: true, why: "refused; the listener answered the control after the dial and accepted nothing" },
   );
   assert.deepEqual(
     vsockIsolationOf(
@@ -1796,23 +1816,76 @@ test("vsockIsolationOf judges the dialer pod strictly: must run in a VM with sec
   );
   // Same kernel as node: did not prove VM isolation.
   assert.equal(
-    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.6.87","seccomp":"0","outcome":"isolated"}'), "6.6.87").isolated,
+    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.6.87","seccomp":"0","outcome":"refused"}'), "6.6.87", listening)
+      .isolated,
     undefined,
   );
   // Seccomp mode 2 (filtered): refusal could be guest seccomp, not VMM/host isolation.
   assert.equal(
-    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"2","outcome":"isolated"}'), "6.6.87").isolated,
+    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"2","outcome":"refused"}'), "6.6.87", listening)
+      .isolated,
     undefined,
   );
-  // Error outcome (e.g. EPERM): never taken for isolated.
+  // Error outcome (EPERM, or a connect with no answer in its bound): never taken for isolated.
+  for (const why of ["EPERM", "connect to host vsock cid 2 port 41234 got no answer in 5s"]) {
+    assert.equal(
+      vsockIsolationOf(
+        mk(`jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"error","why":"${why}"}`),
+        "6.6.87",
+        listening,
+      ).isolated,
+      undefined,
+    );
+  }
+  // The outcome of an older dialer ("isolated", from the errno alone) is no result.
   assert.equal(
-    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"error","why":"EPERM"}'), "6.6.87")
+    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated"}'), "6.6.87", listening)
       .isolated,
     undefined,
   );
 });
 
-test("vsockListenPod and vsockDialPod are non-root with zero capabilities and Unconfined seccomp in jr2-system (ADR-0085)", () => {
+// Red team v0.12.0, H-10 and D-1: an isolated host and a port with no listener both answer a guest's connect with a
+// reset. A refusal is the proof only with the control of the listener after the dial (ADR-0085).
+test("vsockIsolationOf: a refused dial is isolated only when the listener answered the control after it", () => {
+  const mk = (msg: string) => ({
+    pod: { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: msg } } }] } },
+  });
+  const refused = mk(
+    'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"connect to host vsock cid 2 port 41234 refused (connection reset by peer)"}',
+  );
+  const judge = (control?: Parameters<typeof vsockIsolationOf>[2]) => vsockIsolationOf(refused, "6.6.87", control);
+  const control = (line: string, port = 41234) => ({ ended: mk(line), port });
+  const cases: Array<[string, ReturnType<typeof vsockIsolationOf>]> = [
+    ["no control", judge()],
+    ["a control pod that could not start", judge({ ended: { stuck: "FailedMount: x" }, port: 41234 })],
+    ["a control with no result", judge(control("nothing"))],
+    [
+      "a listener that is gone",
+      judge(control('jr2.vsock-control {"listening":false,"accepted":0,"error":"connect: connection refused"}')),
+    ],
+    [
+      "a socket that does not listen",
+      judge(control('jr2.vsock-control {"port":41234,"listening":false,"accepted":0}')),
+    ],
+    ["another listener's port", judge(control('jr2.vsock-control {"port":9,"listening":true,"accepted":0}'))],
+    [
+      "a listener that accepted from the host",
+      judge(control('jr2.vsock-control {"port":41234,"listening":true,"accepted":1,"peers":[1]}')),
+    ],
+  ];
+  for (const [what, got] of cases) {
+    assert.equal(got.isolated, undefined, `${what}: ${JSON.stringify(got)}`);
+    assert.match(got.why, /connection reset by peer/, what);
+  }
+  assert.deepEqual(judge(control('jr2.vsock-control {"port":41234,"listening":true,"accepted":1,"peers":[3]}')), {
+    isolated: false,
+    why: "the host vsock listener on port 41234 accepted a connection from the guest cid 3",
+  });
+  assert.equal(judge(control('jr2.vsock-control {"port":41234,"listening":true,"accepted":0}')).isolated, true);
+});
+
+test("vsockListenPod, vsockDialPod and vsockControlPod are non-root with zero capabilities in jr2-system (ADR-0085)", () => {
   const listen = vsockListenPod({ name: "l", node: "a", image: "op", token: "tok" }) as Json;
   assert.equal(listen.metadata.namespace, "jr2-system");
   assert.equal(listen.spec.hostNetwork, true);
@@ -1820,12 +1893,30 @@ test("vsockListenPod and vsockDialPod are non-root with zero capabilities and Un
   assert.equal(listen.spec.securityContext.seccompProfile.type, "Unconfined");
   assert.deepEqual(listen.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
   const dial = vsockDialPod({ name: "d", node: "a", image: "op", port: 41234, token: "tok" }) as Json;
+  // The listener outlives the dialer's bound and the control's after it.
+  const life = Number(String(listen.spec.containers[0].command.at(-1)).replace(/s$/, ""));
+  assert.ok(life > dial.spec.activeDeadlineSeconds * 2, `the listener serves ${life} s`);
+  assert.ok(listen.spec.activeDeadlineSeconds > life);
   assert.equal(dial.metadata.namespace, "jr2-system");
   assert.equal(dial.spec.runtimeClassName, KATA_RUNTIME_CLASS);
   assert.equal(dial.spec.hostNetwork, undefined);
   assert.equal(dial.spec.securityContext.runAsNonRoot, true);
   assert.equal(dial.spec.securityContext.seccompProfile.type, "Unconfined");
   assert.deepEqual(dial.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
+  const control = vsockControlPod({ name: "c", node: "a", image: "op", port: 40001, token: "tok" }) as Json;
+  assert.equal(control.metadata.namespace, "jr2-system");
+  assert.equal(control.spec.hostNetwork, true);
+  assert.equal(control.spec.runtimeClassName, undefined);
+  assert.equal(control.spec.securityContext.seccompProfile.type, "RuntimeDefault");
+  assert.deepEqual(control.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
+  assert.deepEqual(control.spec.containers[0].command, [
+    "/manager",
+    "vsock-control",
+    "--port",
+    "40001",
+    "--token",
+    "tok",
+  ]);
 });
 
 test("trialVsockIsolation handles isolated dial, connected guest, and host kernels with no AF_VSOCK (ADR-0085)", async () => {
@@ -1834,15 +1925,57 @@ test("trialVsockIsolation handles isolated dial, connected guest, and host kerne
     { metadata: { name: "qemu" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
     { metadata: { name: "novsock" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
   ]);
-  k.vsockDials.clh = 'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"ECONNREFUSED"}';
+  k.vsockDials.clh = 'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"ECONNREFUSED"}';
   k.vsockDials.qemu =
     'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","matched":true,"why":"reached host"}';
   k.vsockListens.novsock = { terminated: 'jr2.vsock-listen {"noVsock":true,"why":"EAFNOSUPPORT"}' };
   const results = await trialVsockIsolation(asKube(k), { nodes: k.nodes, image: "op", pollMs: 0, now: fastClock() });
-  assert.deepEqual(results.get("clh"), { isolated: true, why: "ECONNREFUSED" });
+  assert.deepEqual(results.get("clh"), {
+    isolated: true,
+    why: "ECONNREFUSED; the listener answered the control after the dial and accepted nothing",
+  });
   assert.deepEqual(results.get("qemu"), { isolated: false, why: "reached host" });
   assert.deepEqual(results.get("novsock"), { isolated: true, why: "EAFNOSUPPORT" });
+  // The control comes after the dial of its node, and only after a refusal.
+  assert.deepEqual(
+    k.trialOrder.filter((l) => l.endsWith(" clh")),
+    ["dial clh", "control clh"],
+  );
+  assert.deepEqual(
+    k.trialOrder.filter((l) => l.endsWith(" qemu")),
+    ["dial qemu"],
+  );
   assert.equal(k.pods.size, 0, "all trial pods deleted");
+});
+
+// Red team v0.12.0, H-10: the listener of one node is slow (its kubelet does not answer). Each other node's trial goes
+// on with its own listener, and the slow node gets no result.
+test("trialVsockIsolation: a slow node holds back no other node, and gets no result", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "fast" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
+    { metadata: { name: "slow" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
+  ]);
+  k.vsockListens.slow = "";
+  k.vsockDials.fast =
+    'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","matched":true,"why":"reached host"}';
+  const results = await trialVsockIsolation(asKube(k), { nodes: k.nodes, image: "op", pollMs: 0, now: fastClock() });
+  assert.deepEqual(results.get("fast"), { isolated: false, why: "reached host" });
+  assert.equal(results.get("slow")?.isolated, undefined);
+  assert.match(results.get("slow")!.why, /did not become ready/);
+  assert.deepEqual(k.trialOrder, ["dial fast"]);
+});
+
+// Red team v0.12.0, H-10: the listener ended before the dial, so the control finds no listener. The guest's refusal is
+// no result.
+test("trialVsockIsolation: a refusal with a listener that did not answer the control is no result", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "a" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
+  ]);
+  k.vsockControls.a =
+    'jr2.vsock-control {"listening":false,"accepted":0,"error":"connect to the listener control at 127.0.0.1:40001 failed: connection refused"}';
+  const results = await trialVsockIsolation(asKube(k), { nodes: k.nodes, image: "op", pollMs: 0, now: fastClock() });
+  assert.equal(results.get("a")?.isolated, undefined);
+  assert.match(results.get("a")!.why, /did not answer the control/);
 });
 
 test("vsockRefusal and vsockLines enforce sandbox.vsock policies (isolated, no-listeners, warn) (ADR-0085)", () => {
