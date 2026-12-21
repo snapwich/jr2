@@ -921,8 +921,16 @@ export type CommandOptions = {
    * is not a positive duration (like "90s", "10m", "1h")`.
    */
   timeout?: Duration;
-  /** The number of characters that `tail` keeps from the end of what the command wrote. Default
-   * 4096. */
+  /**
+   * The number of characters that `tail` keeps from the end of what the command wrote. Default
+   * 4096. A credentialed command keeps at most 65536.
+   *
+   * `0` keeps no tail: the output says how the command ended, with its exit code, and nothing of
+   * what it wrote. Set it on a credentialed command whose argv runs a file of the commit, such as
+   * `npm publish`, `make release` or `./scripts/deploy.sh`. The Agent writes that commit, so the
+   * file can write a secret of `env` in a form that no scrub finds, and the tail gives it to your
+   * Machine and to each Agent that your Machine gives the output to (ADR-0068).
+   */
   tail?: number;
   // Naming a secret is the placement (ADR-0067, ADR-0068): there is no placement key.
   /**

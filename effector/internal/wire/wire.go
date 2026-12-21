@@ -969,8 +969,8 @@ func (c *CommandSpec) validate() error {
 			return fmt.Errorf("command.env.%s names %q, which is no secret name", name, ref.Secret)
 		}
 	}
-	if c.Tail <= 0 || c.Tail > MaxCommandTail {
-		return fmt.Errorf("command.tail is not 1 to %d characters", MaxCommandTail)
+	if c.Tail < 0 || c.Tail > MaxCommandTail {
+		return fmt.Errorf("command.tail is not 0 to %d characters", MaxCommandTail)
 	}
 	if c.Value != "" && !commandValue.MatchString(c.Value) {
 		return errors.New("command.value is not 16 to 200 characters of [A-Za-z0-9._~+/=-]")
@@ -978,7 +978,9 @@ func (c *CommandSpec) validate() error {
 	return nil
 }
 
-// MaxCommandTail is the most characters that a command's tail may keep. The Effector holds the
+// MaxCommandTail is the most characters that a command's tail may keep. A tail of 0 keeps none: the
+// author's choice for a command whose argv runs a file of the commit, whose output can hold a secret
+// in a form that no scrubber knows (ADR-0068); the output then holds how the command ended alone. The Effector holds the
 // bytes of the tail in memory while the command runs (4 bytes for each character at most), and the
 // output is the Command pod's, so the bound is the wire's, not the author's alone (ADR-0067).
 const MaxCommandTail = 64 << 10
