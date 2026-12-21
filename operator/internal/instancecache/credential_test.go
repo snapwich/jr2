@@ -209,18 +209,23 @@ func TestTheTokensScopeIsTheReposOwnPath(t *testing.T) {
 			t.Fatalf("%s: the scopes are %q, want %q", raw, got, want)
 		}
 		for url, under := range map[string]bool{
-			"https://git.example/org/app.git/info/lfs":      true,
-			"https://git.example/org/app/info/lfs":          true,
-			"https://GIT.example/org/app.git/info/lfs/":     true,
-			"https://git.example/org/app.git":               true,
-			"https://git.example/secret/vault.git/info/lfs": false,
-			"https://git.example/org/app.gitx/info/lfs":     false,
-			"https://git.example/org/apps.git/info/lfs":     false,
-			"https://git.example/org":                       false,
-			"http://git.example/org/app.git/info/lfs":       false,
-			"https://git.example:8443/org/app.git/info/lfs": false,
-			"https://other.example/org/app.git/info/lfs":    false,
-			"https://git.example/org/app.git/info/lfs?x=1":  false,
+			"https://git.example/org/app.git/info/lfs":                        true,
+			"https://git.example/org/app/info/lfs":                            true,
+			"https://GIT.example/org/app.git/info/lfs/":                       true,
+			"https://git.example/org/app.git":                                 true,
+			"https://git.example/secret/vault.git/info/lfs":                   false,
+			"https://git.example/org/app.gitx/info/lfs":                       false,
+			"https://git.example/org/apps.git/info/lfs":                       false,
+			"https://git.example/org":                                         false,
+			"http://git.example/org/app.git/info/lfs":                         false,
+			"https://git.example:8443/org/app.git/info/lfs":                   false,
+			"https://other.example/org/app.git/info/lfs":                      false,
+			"https://git.example/org/app.git/info/lfs?x=1":                    false,
+			"https://git.example/org/app.git/../../secret/vault.git/info/lfs": false,
+			"https://git.example/org/app.git/%2e%2e/x.git/info/lfs":           false,
+			"https://git.example/org/app.git/./info/lfs":                      false,
+			"https://git.example/org/app.git%2F..%2F..%2Fsecret/info/lfs":     false,
+			"https://git.example/org/app.git/..\\..\\secret/info/lfs":         false,
 		} {
 			if got := r.underOwnPath(url); got != under {
 				t.Errorf("%s: underOwnPath(%s) = %v, want %v", raw, url, got, under)

@@ -479,6 +479,10 @@ func (c *call) lfsUploadHTTP(ctx context.Context, api *lfsAPI, objects []lfsObje
 	hrefs := c.lfsClient(c.hrefExact)
 	hrefs.CheckRedirect = c.checkRedirect
 	auth := ""
+	// The hrefs of a batch answer get the push token only when the batch API is under the push url's
+	// own path: the hrefs of another server, which an `.lfsconfig` of the Agent's commit can name,
+	// could send it to any path of the origin (ADR-0051).
+	own := c.underPushPath(api.href + "/objects/batch")
 	for chunk := range slices.Chunk(objects, lfsBatchSize) {
 		answer, err := c.lfsBatch(ctx, batches, api, "upload", chunk, &auth)
 		if err != nil {
@@ -502,11 +506,11 @@ func (c *call) lfsUploadHTTP(ctx context.Context, api *lfsAPI, objects []lfsObje
 			case a.Actions["upload"] == nil:
 				continue
 			}
-			if err := c.lfsPut(ctx, hrefs, o, a.Actions["upload"], &auth); err != nil {
+			if err := c.lfsPut(ctx, hrefs, o, a.Actions["upload"], own, &auth); err != nil {
 				return err
 			}
 			if v := a.Actions["verify"]; v != nil {
-				if err := c.lfsVerify(ctx, hrefs, o, v, &auth); err != nil {
+				if err := c.lfsVerify(ctx, hrefs, o, v, own, &auth); err != nil {
 					return err
 				}
 			}
@@ -516,14 +520,16 @@ func (c *call) lfsUploadHTTP(ctx context.Context, api *lfsAPI, objects []lfsObje
 }
 
 // lfsPut sends the bytes of o to the href of its upload action.
-func (c *call) lfsPut(ctx context.Context, client *http.Client, o lfsObject, up *lfsAction, auth *string) error {
+func (c *call) lfsPut(ctx context.Context, client *http.Client, o lfsObject, up *lfsAction, own bool,
+	auth *string) error {
 	file := c.stagedFile(o)
 	body := func() (io.ReadCloser, error) { return os.Open(file) }
-	return c.lfsSend(ctx, client, http.MethodPut, up, body, o.size, "application/octet-stream", auth)
+	return c.lfsSend(ctx, client, http.MethodPut, up, body, o.size, "application/octet-stream", own, auth)
 }
 
 // lfsVerify posts the oid and the size of o to its verify action, as the batch API states.
-func (c *call) lfsVerify(ctx context.Context, client *http.Client, o lfsObject, v *lfsAction, auth *string) error {
+func (c *call) lfsVerify(ctx context.Context, client *http.Client, o lfsObject, v *lfsAction, own bool,
+	auth *string) error {
 	raw, err := json.Marshal(struct {
 		Oid  string `json:"oid"`
 		Size int64  `json:"size"`
@@ -532,15 +538,15 @@ func (c *call) lfsVerify(ctx context.Context, client *http.Client, o lfsObject, 
 		return err
 	}
 	body := func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(raw)), nil }
-	return c.lfsSend(ctx, client, http.MethodPost, v, body, int64(len(raw)), lfsMediaType, auth)
+	return c.lfsSend(ctx, client, http.MethodPost, v, body, int64(len(raw)), lfsMediaType, own, auth)
 }
 
 // lfsSend sends one request to an action's href with the action's own headers, and reads at most
 // lfsErrorMax bytes of its answer. A 401 of an href on the push url's own origin asks the
 // credential helper once, and sends again with the pair that it gives; an href on another origin
-// gets no token.
+// gets no token, and nor does an href of a batch API outside the push url's own path (own false).
 func (c *call) lfsSend(ctx context.Context, client *http.Client, method string, a *lfsAction,
-	body func() (io.ReadCloser, error), size int64, contentType string, auth *string) error {
+	body func() (io.ReadCloser, error), size int64, contentType string, own bool, auth *string) error {
 	u, err := url.Parse(a.Href)
 	if err != nil {
 		return errors.New("the server's batch answer names an href that is not a url")
@@ -552,6 +558,7 @@ func (c *call) lfsSend(ctx context.Context, client *http.Client, method string, 
 		return fmt.Errorf("an action of the server's batch answer is refused: %w", err)
 	}
 	target := withoutQueries(a.Href)
+	onOrigin := own && c.onPushOrigin(a.Href)
 	for attempt := 0; ; attempt++ {
 		r, err := body()
 		if err != nil {
@@ -571,7 +578,7 @@ func (c *call) lfsSend(ctx context.Context, client *http.Client, method string, 
 			req.Header.Set(k, v)
 		}
 		sentToken := false
-		if *auth != "" && req.Header.Get("Authorization") == "" && c.onPushOrigin(a.Href) {
+		if *auth != "" && req.Header.Get("Authorization") == "" && onOrigin {
 			req.Header.Set("Authorization", *auth)
 			sentToken = true
 		}
@@ -588,7 +595,7 @@ func (c *call) lfsSend(ctx context.Context, client *http.Client, method string, 
 			return nil
 		}
 		if res.StatusCode == http.StatusUnauthorized && attempt == 0 && !sentToken && c.holdsToken() &&
-			c.onPushOrigin(a.Href) && req.Header.Get("Authorization") == "" {
+			onOrigin && req.Header.Get("Authorization") == "" {
 			if *auth == "" {
 				*auth = c.lfsCredential(ctx, a.Href)
 			}
@@ -596,18 +603,26 @@ func (c *call) lfsSend(ctx context.Context, client *http.Client, method string, 
 				continue
 			}
 		}
-		why := fmt.Sprintf("the %s to %s answered %d", method, target, res.StatusCode)
-		switch {
-		case res.StatusCode == http.StatusUnauthorized && c.holdsToken() && !c.onPushOrigin(a.Href):
-			why += ": a url on another origin asked for a credential, and " + originRule
-		case res.StatusCode == http.StatusUnauthorized, res.StatusCode == http.StatusForbidden:
-			why += ": the server refused the credential"
-		}
+		why := fmt.Sprintf("the %s to %s answered %d", method, target, res.StatusCode) +
+			c.hrefRule(res.StatusCode, a.Href, own)
 		if m := lfsMessage(answer); m != "" {
 			why += " (" + m + ")"
 		}
 		return errors.New(why)
 	}
+}
+
+// hrefRule is the rule that an href's refusal names after its status, or "".
+func (c *call) hrefRule(status int, href string, own bool) string {
+	switch {
+	case status == http.StatusUnauthorized && c.holdsToken() && !c.onPushOrigin(href):
+		return ": a url on another origin asked for a credential, and " + originRule
+	case status == http.StatusUnauthorized && c.holdsToken() && !own:
+		return ": a url of an LFS server outside the push url's path asked for a credential, and " + pathRule
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return ": the server refused the credential"
+	}
+	return ""
 }
 
 // unwrapURLError is the cause of a *url.Error: its own text repeats the method and the url.
@@ -1016,11 +1031,12 @@ const pathRule = "jr2 sends the push token to an LFS server only under the push 
 	"and the path with or without .git)"
 
 // underPushPath reports that raw is under the push url's own path: its origin, and its path, with or
-// without `.git`, or a path below it at a `/`. A url with a query is not.
+// without `.git`, or a path below it at a `/`. A url with a query is not, and nor is a path that a
+// server could read as another path (plainPath).
 func (c *call) underPushPath(raw string) bool {
 	a, errA := url.Parse(raw)
 	b, errB := url.Parse(strings.TrimSpace(c.spec.URL))
-	if errA != nil || errB != nil || a.RawQuery != "" || !c.onPushOrigin(raw) {
+	if errA != nil || errB != nil || a.RawQuery != "" || !c.onPushOrigin(raw) || !plainPath(a) {
 		return false
 	}
 	own := strings.TrimSuffix(strings.TrimRight(b.Path, "/"), ".git")
@@ -1034,6 +1050,22 @@ func (c *call) underPushPath(raw string) bool {
 		}
 	}
 	return false
+}
+
+// plainPath reports a url whose path a server reads as it is written: no `.` or `..` segment (also
+// spelled with `%2e`), no escaped form that differs from the plain one (an escaped `/`), and no `\`.
+// A server resolves such a path before it routes it, so a prefix of the push url's path could lead
+// to another repository of the origin (ADR-0051).
+func plainPath(u *url.URL) bool {
+	if u.RawPath != "" || strings.Contains(u.Path, "\\") {
+		return false
+	}
+	for seg := range strings.SplitSeq(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // holdsToken reports that the push holds a token: its url is https (ADR-0051).

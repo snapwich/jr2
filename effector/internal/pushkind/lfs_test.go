@@ -964,11 +964,12 @@ func TestAnHrefOnTheBindingsOriginGetsTheTokenAfterA401(t *testing.T) {
 	}
 }
 
-// The token that an href on the push url's origin gets after a 401 goes to no batch API on another
-// origin: `.lfsconfig` names a batch API on another port, its hrefs are on the push url's origin,
-// and the push has more objects than one batch holds, so a second upload batch follows the PUT
-// that got the token (ADR-0051).
-func TestTheTokenOfAnHrefGoesToNoLaterBatchOnAnotherOrigin(t *testing.T) {
+// The hrefs of a batch API on another origin get no token, also where they are on the push url's
+// origin: that server is not the Repo's own, and it chooses the path of each href (ADR-0051).
+// `.lfsconfig` names a batch API on another port, its hrefs are on the push url's origin and ask for
+// a credential, and the push has more objects than one batch holds, so a second upload batch would
+// follow a PUT that got the token.
+func TestTheHrefsOfABatchAPIOnAnotherOriginGetNoToken(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
 	srv, want := httpsLFS(t, f, lfs)
@@ -991,25 +992,22 @@ func TestTheTokenOfAnHrefGoesToNoLaterBatchOnAnotherOrigin(t *testing.T) {
 	req := f.lfsRequest(false)
 	req.Push.URL = srv.URL + "/" + filepath.Base(f.pod.Remote)
 	out := f.runner.Run(t.Context(), req)
-	t.Logf("%s %s", out.Outcome, out.Reason)
-	put := false
-	for _, r := range puts(lfs.requests()) {
-		put = put || r.Auth == want
+	if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, pathRule) {
+		t.Fatalf("got %s %s, want a refusal that names the path rule", out.Outcome, out.Reason)
 	}
-	if !put {
-		t.Fatalf("no PUT on the push url's origin carried the token: %+v", lfs.requests())
+	ps := puts(lfs.requests())
+	if len(ps) == 0 {
+		t.Fatalf("no PUT came to the href on the push url's origin, so the test shows nothing: %+v", lfs.requests())
 	}
-	batches := 0
-	for _, r := range foreign.requests() {
-		if strings.HasSuffix(r.Path, "/objects/batch") {
-			batches++
+	for _, r := range ps {
+		if r.Auth != "" {
+			t.Fatalf("an href of a batch API on another origin got an Authorization: %+v", r)
 		}
+	}
+	for _, r := range foreign.requests() {
 		if r.Auth != "" {
 			t.Fatalf("the batch API on another origin got an Authorization: %+v", r)
 		}
-	}
-	if batches < 2 {
-		t.Fatalf("the batch API on another origin got %d batches: %+v", batches, foreign.requests())
 	}
 }
 

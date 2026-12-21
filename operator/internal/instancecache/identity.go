@@ -233,10 +233,12 @@ func (r Repo) credentialScopes() []string {
 
 // underOwnPath reports a url that is under the Repo's own path, as
 // credentialScopes states it: the Repo's scheme and host, and its path or a
-// path below it. A url that is not is given no token.
+// path below it. A url that is not is given no token, and nor is a path that a
+// server could read as another path (plainPath).
 func (r Repo) underOwnPath(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || !strings.EqualFold(u.Scheme, r.Scheme) || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Host == "" || !strings.EqualFold(u.Scheme, r.Scheme) || u.RawQuery != "" || u.Fragment != "" ||
+		!plainPath(u) {
 		return false
 	}
 	target := r.Scheme + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
@@ -246,4 +248,22 @@ func (r Repo) underOwnPath(raw string) bool {
 		}
 	}
 	return false
+}
+
+// plainPath reports a url whose path a server reads as it is written: no `.`
+// or `..` segment (also spelled with `%2e`), no escaped form that differs from
+// the plain one (an escaped `/`), and no `\`. A server resolves such a path
+// before it routes it, so a prefix of the Repo's own path could lead to another
+// repository of the origin, and git-lfs sends the path as it is written
+// (ADR-0051).
+func plainPath(u *url.URL) bool {
+	if u.RawPath != "" || strings.Contains(u.Path, "\\") {
+		return false
+	}
+	for seg := range strings.SplitSeq(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }

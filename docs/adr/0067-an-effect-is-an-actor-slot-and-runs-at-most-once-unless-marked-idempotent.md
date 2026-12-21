@@ -262,14 +262,16 @@ through the run host and holds no secret.
   upload, else the one that git-lfs derives from the push url. A push url is honored because a repository that names one
   can read from a server that takes no upload, a mirror; the same scheme and host rule applies to it. The upload spends
   the push credential and follows ADR-0051's LFS rule: an ssh server only on the push url's host; the token goes to a
-  batch API only under the push url's own path (scheme, host, port, and the path with or without `.git`), so an
-  `.lfsconfig` that names another repository of the same origin gets none; an upload href of the batch answer gets the
-  token, after a 401, only on the push url's own origin (scheme, host and port), since the server that gives it is the
-  Repo's own; and an href on any other origin gets only the headers of the batch answer. When a batch API outside the
-  push url's path asks for a credential, the refusal says that jr2 sends the token only under that path; when an href on
-  another origin asks, it says that jr2 sends the token only to the push url's origin. An ssh server is asked as git-lfs
-  asks it with `lfs.sshtransfer=negotiate`, git-lfs's default: over the pure SSH protocol (`git-lfs-transfer`, with
-  `put-object` and `verify-object`) when the server speaks it, else over https, at the href and with the headers that
+  batch API only under the push url's own path (scheme, host, port, and the path with or without `.git`; a path with a
+  `.` or `..` segment, an escaped `/` or a `\` is not under it), so an `.lfsconfig` that names another repository of the
+  same origin gets none; an upload href of the batch answer of that batch API gets the token, after a 401, only on the
+  push url's own origin (scheme, host and port), since the server that gives it is the Repo's own; an href of a batch
+  API outside the push url's path gets no token, also on that origin, since that server chooses its path; and an href on
+  any other origin gets only the headers of the batch answer. When a batch API outside the push url's path asks for a
+  credential, the refusal says that jr2 sends the token only under that path; when an href on another origin asks, it
+  says that jr2 sends the token only to the push url's origin. An ssh server is asked as git-lfs asks it with
+  `lfs.sshtransfer=negotiate`, git-lfs's default: over the pure SSH protocol (`git-lfs-transfer`, with `put-object` and
+  `verify-object`) when the server speaks it, else over https, at the href and with the headers that
   `git-lfs-authenticate` gives. Each question goes through the push's ssh command, so a server that speaks only one of
   the two takes the push, and the scrubber gets each value that `git-lfs-authenticate` gives. The cache's own git-lfs
   sets the same `lfs.sshtransfer`.

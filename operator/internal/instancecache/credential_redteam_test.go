@@ -112,3 +112,41 @@ func TestRedteamAnHTTPLFSServerOfAnHTTPSRepoGetsNoToken(t *testing.T) {
 		}
 	}
 }
+
+// Review of M-3, a variation: an `.lfsconfig` whose url starts with the Repo's own path and then leaves it with dot
+// segments (`..`, also spelled `%2e%2e`). A forge normalizes such a path before it routes it, so the request goes to
+// the other repository. The Repo's token must not go with it (ADR-0051).
+func TestRedteamADotSegmentDoesNotTakeTheTokenOutOfTheReposPath(t *testing.T) {
+	requireLFS(t)
+	isolate(t)
+	for i, escape := range []string{
+		"/org/app%d.git/../../secret/vault.git/info/lfs",
+		"/org/app%d.git/%%2e%%2e/../secret/vault.git/info/lfs",
+	} {
+		rm := newTLSRemote(t)
+		rm.want = testAuth
+		w := tokenWorld(t, rm)
+		name := fmt.Sprintf("org/app%d", i)
+		work := rm.repo(name)
+		pointer, oid := rm.putLFS(fmt.Appendf(nil, "an object of another repository, %d\n", i))
+		lfsURL := rm.srv.URL + fmt.Sprintf(escape, i)
+		write(t, filepath.Join(work, ".lfsconfig"), []byte("[lfs]\n\turl = "+lfsURL+"\n"))
+		commitFile(t, work, "data.bin", []byte(pointer))
+		run(t, "", "ls-remote", w.route(name))
+		code, body := w.post("/"+name+".git/info/lfs/objects/batch", lfsMediaType,
+			fmt.Appendf(nil, `{"operation":"download","objects":[{"oid":"%s","size":35}]}`, oid), nil)
+		t.Logf("%s: the ask of the object gave %d %s", lfsURL, code, body)
+		rm.mu.Lock()
+		var leaked []string
+		for j, p := range rm.paths {
+			if strings.Contains(p, "/secret/vault.git/") && rm.auths[j] == testAuth {
+				leaked = append(leaked, p)
+			}
+		}
+		rm.mu.Unlock()
+		if len(leaked) > 0 {
+			t.Errorf("%s: the token of %s left the Repo's path with a dot segment, %d requests: %q", lfsURL, name,
+				len(leaked), leaked)
+		}
+	}
+}

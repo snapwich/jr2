@@ -325,9 +325,12 @@ without `.git`. Thus:
 - The LFS server that git-lfs finds from the Repo url, `<path>.git/info/lfs`, gets the token.
 - An LFS server on a different origin, or at the path of a different repository on the same origin, gets no token, also
   after a redirect. A public server works. A private server fails with the error of git-lfs.
-- The batch answer of the LFS server gives a URL for each object. A URL on the origin of the Repo can get the token,
-  after a 401, as git-lfs gives it. A URL on a different origin, such as the object store of GitHub, gets only the
-  headers that the batch answer gives.
+- A URL whose path has a `.` or `..` segment, an escaped `/` or a `\` is not under the path of the Repo, because a
+  server reads it as a different path. It gets no token.
+- The batch answer of the LFS server gives a URL for each object. When the LFS server is under the path of the Repo, a
+  URL on the origin of the Repo can get the token, after a 401, as git-lfs gives it. The URLs of a different LFS server
+  get no token. A URL on a different origin, such as the object store of GitHub, gets only the headers that the batch
+  answer gives.
 
 An upload from the Sandbox gets 403. A `push` uploads its large files with the push credential, by the same rules
 ([Push and sign a branch](../guides/push-and-sign-a-branch.md#push-large-files)).

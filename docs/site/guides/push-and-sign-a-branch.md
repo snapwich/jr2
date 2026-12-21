@@ -227,14 +227,15 @@ not speak it, the Effector uses `git-lfs-authenticate`. Thus a server that speak
 
 The upload uses the push credential. The batch request gets the token only when the LFS server is under the path of the
 push URL: its scheme, its host, its port, and its path with or without `.git`. Thus an LFS server at the path of a
-different repository on the same host gets no token. An upload URL of the batch answer gets the token only on the origin
-of the push URL: its scheme, its host and its port. A URL on a different origin in the batch answer, such as the object
-store of GitHub, gets only the batch answer's headers. The [Custodian](../reference/glossary.md#custodian) holds the
-token of a push over https. An LFS server on the push URL's host that puts the push's own credential into its upload
-actions, as Gitea does, takes the upload: the Custodian sends that credential back to the same host only. An LFS server
-that makes a different credential for its upload actions does not take the upload over https. The push is `rejected`
-with `stage` `upload`. Push to such a server over ssh.
-[Architecture](../concepts/architecture.md#large-files-in-the-repo-cache) gives the same rule for the clone.
+different repository on the same host gets no token, and so does a URL whose path has a `.` or `..` segment, an escaped
+`/` or a `\`. When the LFS server is under the path of the push URL, an upload URL of its batch answer gets the token
+only on the origin of the push URL: its scheme, its host and its port. The upload URLs of a different LFS server get no
+token. A URL on a different origin in the batch answer, such as the object store of GitHub, gets only the batch answer's
+headers. The [Custodian](../reference/glossary.md#custodian) holds the token of a push over https. An LFS server on the
+push URL's host that puts the push's own credential into its upload actions, as Gitea does, takes the upload: the
+Custodian sends that credential back to the same host only. An LFS server that makes a different credential for its
+upload actions does not take the upload over https. The push is `rejected` with `stage` `upload`. Push to such a server
+over ssh. [Architecture](../concepts/architecture.md#large-files-in-the-repo-cache) gives the same rule for the clone.
 
 When an upload fails, the push is `rejected` with `stage` `upload`, and jr2 pushes nothing. The branch does not move,
 but an object that went up stays on the server. See [Rules](#rules).
@@ -346,8 +347,9 @@ ends `and <n> more` when there are more:
   or one of these:
   - `the <method> to <url> did not finish: the timeout passed`
   - `the <method> to <url> answered <status>[: <rule>][ (<message>)]`. `<rule>` is `the server refused the credential`,
+    `a url on another origin asked for a credential, and jr2 sends the push token only to the push url's origin (scheme, host, port)`,
     or
-    `a url on another origin asked for a credential, and jr2 sends the push token only to the push url's origin (scheme, host, port)`.
+    `a url of an LFS server outside the push url's path asked for a credential, and jr2 sends the push token to an LFS server only under the push url's own path (scheme, host, port, and the path with or without .git)`.
 
 When jr2 cannot ask the batch API, `<why>` tells the cause:
 

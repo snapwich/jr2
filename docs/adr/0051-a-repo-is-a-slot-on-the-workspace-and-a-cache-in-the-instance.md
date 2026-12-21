@@ -214,13 +214,15 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   cache gives the token only to an LFS server under the Repo's own path, such as the one that git-lfs derives
   (`<path>.git/info/lfs`). git-lfs asks for the credential of the Repo's git url for each LFS server on the same origin,
   whatever its path, so the helper's key alone cannot hold the token there: the cache runs git-lfs with no token for a
-  server outside the Repo's path. So an LFS server on another origin, or at another path of the same origin
+  server outside the Repo's path. A path with a `.` or `..` segment, an escaped `/` or a `\` is outside it: a server
+  resolves such a path before it routes it. So an LFS server on another origin, or at another path of the same origin
   (`/<other>.git/info/lfs`), gets no token, also after a redirect: a public one works, and a private one fails, at the
   cache with git-lfs's error and at a push with the Effector's reason, which names this rule (ADR-0067). An href in the
   batch answer of the Repo's own LFS server, on the Repo's own origin, can get the token, as git-lfs gives it after a
-  401: that server is the Repo's own forge. An href on any other origin, as GitHub's object store is, gets only the
-  headers of the batch answer. The server cannot change what a file holds, because the cache checks each object against
-  its oid. An evicted cache takes its LFS objects with it.
+  401: that server is the Repo's own forge. An href in the answer of any other LFS server gets no token, also on the
+  Repo's own origin: that server chooses the path of each href. An href on any other origin, as GitHub's object store
+  is, gets only the headers of the batch answer. The server cannot change what a file holds, because the cache checks
+  each object against its oid. An evicted cache takes its LFS objects with it.
 - **An entry may carry a push credential and a signing key** (ADR-0067), checked by shape when the config loads:
   `push?: { sshKey } | { token }`, the credential a `push()` to a Binding under the entry spends — absent, the clone
   credential pushes, and an entry with no credential admits a clone, never a push; a token goes Basic over https through
