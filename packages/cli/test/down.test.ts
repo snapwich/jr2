@@ -512,7 +512,7 @@ test("--all refuses while another namespace has the Instance label, names each o
     );
     assert.deepEqual(w.confirms, [], "it refuses before it asks");
   }
-  assert.deepEqual(kube.deleted, [], "no namespace, no policy, no operator");
+  assert.equal(kube.deleted.length, 0, "no namespace, no policy, no operator");
   assert.deepEqual(selectors, ["jr2.dev/instance", "jr2.dev/instance"], "the Instance label, of each namespace");
   // A plain `jr2 down` removes this Instance alone, with the others there.
   const plain = await mkWorld(kube, true);
@@ -532,5 +532,5 @@ test("--all refuses while another namespace has the Instance label, names each o
     bw.err.join(""),
     /refusing: jr2 down --all cannot list the namespaces of kind-test \(namespaces is forbidden: .*\), so it cannot know that no other jr2 Instance is there/,
   );
-  assert.deepEqual(blind.deleted, []);
+  assert.equal(blind.deleted.length, 0);
 });

@@ -927,7 +927,7 @@ export type CommandOptions = {
    *
    * `0` keeps no tail: the output says how the command ended, with its exit code, and nothing of
    * what it wrote. Set it on a credentialed command whose argv runs a file of the commit, such as
-   * `npm publish`, `make release` or `./scripts/deploy.sh`. The Agent writes that commit, so the
+   * `npm publish`, `make release` or a deploy script of the repository. The Agent writes that commit, so the
    * file can write a secret of `env` in a form that no scrub finds, and the tail gives it to your
    * Machine and to each Agent that your Machine gives the output to (ADR-0068).
    */
