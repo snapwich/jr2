@@ -216,20 +216,17 @@ const MiB = 1 << 20;
 
 // ─── H-7 ─────────────────────────────────────────────────────────────────────
 
-rt(
-  "H-7: batchBlobs ends on a `cat-file --batch` header with a negative size (the output comes from the Sandbox's git)",
-  () => {
-    const code = `import(${JSON.stringify(join(HERE, "..", "src", "lfs-pointer.ts"))}).then((m) => { try { m.batchBlobs(Buffer.from("a blob -12\\n")); console.log("returned"); } catch (e) { console.log("threw: " + e.message); } });`;
-    const started = Date.now();
-    const r = spawnSync(process.execPath, ["--max-old-space-size=256", "-e", code], {
-      timeout: 20_000,
-      encoding: "utf8",
-    });
-    const how = `after ${Date.now() - started} ms: status ${r.status}, signal ${r.signal}, stdout ${JSON.stringify(r.stdout.trim().slice(0, 80))}, stderr tail ${JSON.stringify(r.stderr.trim().split("\n").at(-1)?.slice(0, 120))}`;
-    console.log(`H-7 measured: ${how}`);
-    assert.match(r.stdout, /returned|threw/, `batchBlobs did not end: ${how}`);
-  },
-);
+test("H-7: batchBlobs ends on a `cat-file --batch` header with a negative size (the output comes from the Sandbox's git)", () => {
+  const code = `import(${JSON.stringify(join(HERE, "..", "src", "lfs-pointer.ts"))}).then((m) => { try { m.batchBlobs(Buffer.from("a blob -12\\n")); console.log("returned"); } catch (e) { console.log("threw: " + e.message); } });`;
+  const started = Date.now();
+  const r = spawnSync(process.execPath, ["--max-old-space-size=256", "-e", code], {
+    timeout: 20_000,
+    encoding: "utf8",
+  });
+  const how = `after ${Date.now() - started} ms: status ${r.status}, signal ${r.signal}, stdout ${JSON.stringify(r.stdout.trim().slice(0, 80))}, stderr tail ${JSON.stringify(r.stderr.trim().split("\n").at(-1)?.slice(0, 120))}`;
+  console.log(`H-7 measured: ${how}`);
+  assert.match(r.stdout, /returned|threw/, `batchBlobs did not end: ${how}`);
+});
 
 // ─── H-8 ─────────────────────────────────────────────────────────────────────
 
