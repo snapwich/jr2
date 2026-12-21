@@ -228,7 +228,7 @@ const TABLE = [
       {
         name: "all",
         description:
-          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy; Kata stays",
+          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy; Kata stays. Refuses while another namespace of the cluster has an Instance, and names each one",
       },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       NAMESPACE_FLAG,

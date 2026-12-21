@@ -294,6 +294,10 @@ The layers of `up`:
     Custodian's gives for calls out, and admits nothing in.
 
 **`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
+refuses, before it asks and with no change, while another namespace has the label `jr2.dev/instance`, or when it cannot
+list the namespaces, and it names each such namespace with its Instance. What it removes is what each Instance on the
+cluster needs: with no admission policy of Docker access, a namespace that Docker access made `privileged` admits a
+privileged pod on the node's kernel. No flag overrides the refusal; the user removes each other Instance first. `--all`
 takes the operator too, with its CRDs and its namespace `jr2-system` (and so the operator's ServiceMonitor), and jr2's
 admission policies with their bindings, also when the agent-sandbox is another owner's. It takes the agent-sandbox that
 jr2 installed (the namespace `agent-sandbox-system` with the controller's leader-election Lease, the ClusterRole and its

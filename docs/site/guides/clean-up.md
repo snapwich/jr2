@@ -195,13 +195,18 @@ agent-sandbox: the definition and the controller. Without the controller, such a
 writes a warning that names those Sandboxes, and gives the commands that remove agent-sandbox when nothing uses it. It
 does the same when it cannot list the Sandboxes. An agent-sandbox that jr2 did not install stays.
 
-::: danger
+`--all` deletes the Workspace and Command resource types, the Sandbox resource type of the agent-sandbox that jr2
+installed, and the admission policies that each Instance needs. So `jr2 down --all` refuses while another namespace of
+the cluster has an Instance, and changes nothing. It names each namespace and its Instance:
 
-Use `--all` only when no other Instance is on the cluster. `--all` deletes the Workspace and Command resource types, and
-the Sandbox resource type of the agent-sandbox that jr2 installed. Thus the Sandboxes, the Workspace objects and the
-Command objects of each Instance on the cluster go with them. `jr2 down --all` does not look for another Instance.
+<!-- output: not run -->
 
-:::
+```text
+refusing: jr2 down --all removes the operator, its CRDs and jr2's admission policies, which each jr2 Instance on kind-jr2 needs, and another Instance is there: namespace "other" (instance "other"). Remove each of them first with jr2 down in its folder, then run jr2 down --all again. To remove this Instance alone, run jr2 down with no --all. Nothing was changed.
+```
+
+No flag overrides the refusal. Remove each other Instance with `jr2 down` in its folder first. When your kubectl user
+cannot list the namespaces of the cluster, `jr2 down --all` refuses too, because it cannot see the other Instances.
 
 `jr2 down --all` removes the operator and the other shared parts only while the namespace of the Instance is on the
 cluster. After a plain `jr2 down`, it refuses with `not deployed here …`. To remove them then, run `jr2 up` again. Then
