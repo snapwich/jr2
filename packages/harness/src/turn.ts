@@ -78,6 +78,7 @@ import { resolveDefinition, type ResolvedDefinition } from "./spec.ts";
 import type { HistoryMessage, SubmissionUsage } from "./wire.ts";
 import type { MemoryKills } from "./kill-board.ts";
 import { workingToolsFor } from "./working-tools.ts";
+import { AnswerResults } from "./tool-result-bound.ts";
 import { hasProjectContext, projectContexts, type ContextOptions } from "./project-context.ts";
 
 /** What one conversation's turn loop needs. `appendMessage` is the Conversation's stream seam —
@@ -339,6 +340,9 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
    * engine tells the user message's end. Reset when each Submission starts; a steer that never
    * drained is never acknowledged, and its reservation is released at the Turn's end. */
   const unacked = new Map<string, string[]>();
+  /** The bound on the tool results of one model answer (`tool-result-bound.ts`): every tool of the
+   * Turn is bounded by it, and each model answer starts a new count. */
+  const answerResults = new AnswerResults();
 
   return async (submission, signal, seat) => {
     // Whose conversation this is, as the Orchestrator registered it (ADR-0076): stated on each
@@ -625,6 +629,8 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
         if (event.message.role === "assistant") {
           turn.last = event.message;
           turn.answerPick = undefined;
+          // The engine runs a model answer's calls after it ends: their results are a new count.
+          answerResults.answer();
           // What the model answer spent: the Submission's Settlement carries the sum (ADR-0027).
           // A failure shell is no model answer, so it adds no usage.
           if (!isFailureShell(event.message)) work.seat?.spent(usageOf(event.message.usage, current.definition.model));
@@ -649,7 +655,8 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
     // said in the Turn part below, and enforced at delivery.
     const menu = seat ? read.menu.map((item) => cutWith(item, seat.cut)) : read.menu;
     // The tools block's order is fixed (ADR-0029, ADR-0079): the Working tools, then the MCP tools,
-    // then the Menu.
+    // then the Menu. Each one's results are under the model answer's bound (`AnswerResults`), which
+    // changes no declaration.
     const tools: EngineTool[] = [
       ...workingToolsFor(definition, definition.cwd, {
         guard: deps.guard,
@@ -659,7 +666,7 @@ export function runSubmissionFor(deps: TurnDeps): RunSubmission {
       }),
       ...(mcp ? mcpTools(mcp.conversation, mcpList) : []),
       ...(menuTools(menu) as EngineTool[]),
-    ];
+    ].map((tool) => answerResults.bound(tool));
     // The context the model reads after the system prompt: the engine part's context — the
     // conversation so far, a Compaction's summary in place of what it cut.
     const context = part.context();

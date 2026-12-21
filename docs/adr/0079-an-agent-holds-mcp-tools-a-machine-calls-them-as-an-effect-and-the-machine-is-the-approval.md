@@ -106,9 +106,11 @@ second approval in the Harness would be a state that the Machine cannot see.
   Other content (audio, a resource) is replaced by one line of jr2's text that names its kind. A result with `isError`
   reaches the model as an error. A result longer than 64 KiB is cut, and the model reads
   `[jr2 cut this result at 64 KiB]` at the cut. The text of a failure that holds the server's words, such as a JSON-RPC
-  error's message, is cut in the same way. A call past the server's `timeout` is cancelled, and the model reads jr2's
-  text. The Harness gives the server no elicitation capability, and a call that asks for input fails with jr2's text.
-  Not in v1: elicitation, tool search, sampling, roots, and an Agent's resources and prompts (Later).
+  error's message, is cut in the same way. The results of one model answer hold at most 32 MiB, as each tool's do
+  ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)): an image past it is one line of
+  jr2's text. A call past the server's `timeout` is cancelled, and the model reads jr2's text. The Harness gives the
+  server no elicitation capability, and a call that asks for input fails with jr2's text. Not in v1: elicitation, tool
+  search, sampling, roots, and an Agent's resources and prompts (Later).
 - **The `mcp` Effect has the shape of `http`.** `mcp.call(server, tool, { input })`, `mcp.read(server, uri)` and
   `mcp.prompt(server, name, { input })`. `server` and `tool` can each be Open and bind under
   `customize(machine, { effects: { <slot>: { server } | { tool } } })`, one object with both keys when both are Open, as

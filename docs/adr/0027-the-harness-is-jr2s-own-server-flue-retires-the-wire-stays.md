@@ -73,6 +73,13 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   call. Each call waits for its turn in the line inside its execution. Then it asks `beforeToolRun`, runs, and tells its
   `tool_end` before its place goes. pi gives the results (`message_end`) in the model's order after the last call ends.
 
+  **The bound on results.** The Turn bounds the result of each tool that it offers, beside each tool's own bound
+  (`tool-result-bound.ts`). A result's text holds at most 128 KiB, above each tool's own bound, and the model reads
+  `[jr2 cut this result at 128 KiB]` at a cut. The results of one model answer hold at most 32 MiB together, their text
+  and the base64 of their images: the largest request of the Anthropic Messages API. A result past it is cut, and an
+  image that does not fit is one line of jr2's text. The calls of one model answer end before the next request, and
+  their results stay in the Harness's memory together: so the bound is on the model answer, not on one result.
+
   The reason for the order is a measurement on the real Anthropic API (Haiku 5.5, 2026-10-22), in the `@model` claim
   `continue-after-signed-push`
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). The model sent

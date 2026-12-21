@@ -357,3 +357,93 @@ test("an adapter whose engine runs in the domain is refused; pi's runs in the Ha
   assert.throws(() => refuseEngineInDomain({ ...piAdapter, loop: undefined } as unknown as EngineAdapter), /ADR-0076/);
   assert.equal(refuseEngineInDomain(piAdapter), piAdapter);
 });
+
+test("the Turn bounds every tool's result: an MCP result of 1 MiB reaches the engine cut at 128 KiB, with jr2's mark", async () => {
+  const { RESULT_CUT_MARK, TOOL_RESULT_TEXT_BYTES } = await import("../src/tool-result-bound.ts");
+  let read: string | undefined;
+  const adapter: EngineAdapter = {
+    loop: "harness",
+    open: (seat, first) => openEnginePart(seat, "fake", first),
+    make: (options): Engine => {
+      const listeners: EngineListener[] = [];
+      const emit = async (event: Parameters<EngineListener>[0]) => {
+        for (const listener of listeners) await listener(event, new AbortController().signal);
+      };
+      return {
+        async run(run) {
+          await options.hooks.beforeRequest(undefined);
+          const answer: AssistantMessage = {
+            role: "assistant",
+            content: [{ type: "toolCall", id: "c1", name: "mcp__big__dump", arguments: {} }],
+            api: run.model.api,
+            provider: run.model.provider,
+            model: run.model.id,
+            usage: {
+              input: 1,
+              output: 1,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 2,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: "stop",
+            timestamp: 2,
+          };
+          await emit({ type: "message_end", message: answer });
+          const dump = run.tools.find((t) => t.name === "mcp__big__dump");
+          assert.ok(dump, "the MCP tool is offered");
+          const result = await dump.execute("c1", {} as never);
+          const first = result.content[0];
+          assert.ok(first?.type === "text");
+          read = first.text;
+        },
+        steer: () => {},
+        abort: () => {},
+        subscribe(listener) {
+          listeners.push(listener);
+          return () => listeners.splice(listeners.indexOf(listener), 1);
+        },
+      };
+    },
+  };
+  let recorded: Awaited<ReturnType<import("../src/mcp.ts").McpConversation["tools"]>> | undefined;
+  const turn = runSubmissionFor({
+    models,
+    menu: { url: "https://orchestrator.test:9443", fetch: fetchSurface },
+    children,
+    mcp: {
+      servers: { mcp: { big: { command: "big-server", args: [], timeoutMs: 1000 } } },
+      conversation: {
+        tools: async () =>
+          (recorded ??= [
+            {
+              name: "mcp__big__dump",
+              server: "big",
+              tool: "dump",
+              description: "d",
+              inputSchema: { type: "object", properties: {} },
+            },
+          ]),
+        // A server's result that no bound of the MCP path cut.
+        call: async () => ({ text: "z".repeat(1024 * 1024), isError: false }),
+        end: async () => {},
+      },
+    },
+    agentName: "coder",
+    instanceId: "i",
+    appendMessage: () => {},
+    printerOut: { write: () => {} },
+    engineAdapter: adapter,
+  });
+  await turn(
+    {
+      message: "go",
+      cwd: "/w",
+      definition: { model: "fake/m", instructions: "be brief", mcp: [{ server: "big" }] },
+    },
+    new AbortController().signal,
+  );
+  assert.ok(read !== undefined, "the engine ran the call");
+  assert.ok(Buffer.byteLength(read) <= TOOL_RESULT_TEXT_BYTES, `${Buffer.byteLength(read)} bytes`);
+  assert.ok(read.endsWith(RESULT_CUT_MARK));
+});
