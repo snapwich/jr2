@@ -844,6 +844,8 @@ function closer(resolve: () => void) {
 
 /** How often an otherwise-silent feed writes a ping. */
 const PING_MS = 15_000;
+/** The `retry-after` of an event stream that the bound refuses, in seconds. */
+const STREAM_RETRY_AFTER_S = 5;
 
 /** How many entries one read of a kept conversation gives when the query names no `limit`, and the
  * most it can name (ADR-0023). */
@@ -858,6 +860,19 @@ const FOLLOW_GRACE_MS = 5_000;
 // `content-length` above the bound reads nothing, and a stream is cut at the bound, so one request
 // never holds more of the Orchestrator's memory than its route's bound. Each bound is above what the
 // route accepts. A body above it is 413, with the bound in the text.
+
+/**
+ * The most event streams (SSE, ADR-0022) that the API listener holds open at one time, of every
+ * band (B-3). Each holds a socket and a subscription for as long as its client stays, and the open
+ * band needs no token, so with no bound any pod that reaches the Service could open streams until
+ * the heap ends (18 310 streams did, in under 10 s). A stream past the bound is 503, and the
+ * client asks again. No bound is kept for each source address: a NAT or an ingress shows many
+ * clients as one.
+ */
+export const EVENT_STREAMS_MAX = 2048;
+/** The most of {@link EVENT_STREAMS_MAX} that the open band (no token, ADR-0014) holds, so that
+ * clients with no token never take the streams of a Caller (`jr2 run`, `jr2 watch`, `jr2 logs`). */
+export const OPEN_EVENT_STREAMS_MAX = 1024;
 
 /** A start's input (ADR-0009, ADR-0033): 16 MiB. A Chart field holds at most 1 MiB of TOML
  * (`MAX_CHART_SIZE`), which is at most 6 MiB as a JSON string; the run data of an Open body is at
@@ -1020,6 +1035,9 @@ export type CreateAppOptions = {
   /** How long a followed conversation that is not open waits for a late batch before its feed
    * ends (ADR-0023). Tests shorten it. */
   followGraceMs?: number;
+  /** The bounds of the open event streams ({@link EVENT_STREAMS_MAX}, {@link OPEN_EVENT_STREAMS_MAX}).
+   * Tests lower them. */
+  streams?: { max: number; openMax: number };
   /**
    * The publish door and the current Assembly (ADR-0069). Absent for the in-process tests that
    * build an app straight over a host: `GET /assembly` then answers no current Assembly, and
@@ -1072,6 +1090,50 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   const pingMs = opts.pingMs ?? PING_MS;
   const followGraceMs = opts.followGraceMs ?? FOLLOW_GRACE_MS;
   const app = new Hono<JR2Env>();
+
+  // The event streams that are open now (B-3): every band, and the open band's part of them.
+  const streamBounds = opts.streams ?? { max: EVENT_STREAMS_MAX, openMax: OPEN_EVENT_STREAMS_MAX };
+  const streams = { all: 0, open: 0 };
+  /**
+   * `streamSSE`, inside the bounds of the event streams: past them, 503 with `retry-after`, and no
+   * stream. The count goes down when the stream's handler ends (the client went, or the feed ended).
+   */
+  const boundedSSE = (
+    c: Context<JR2Env>,
+    band: "open" | "token",
+    run: Parameters<typeof streamSSE>[1],
+  ): Response | Promise<Response> => {
+    const full =
+      streams.all >= streamBounds.max
+        ? `the Orchestrator holds ${streamBounds.max} event streams, the most that it holds`
+        : band === "open" && streams.open >= streamBounds.openMax
+          ? `the Orchestrator holds ${streamBounds.openMax} event streams with no token, the most that it holds`
+          : undefined;
+    if (full !== undefined) {
+      return c.json({ error: `${full}: ask again later` }, 503, { "retry-after": String(STREAM_RETRY_AFTER_S) });
+    }
+    streams.all++;
+    if (band === "open") streams.open++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      streams.all--;
+      if (band === "open") streams.open--;
+    };
+    try {
+      return streamSSE(c, async (stream) => {
+        try {
+          await run(stream);
+        } finally {
+          release();
+        }
+      });
+    } catch (err) {
+      release();
+      throw err;
+    }
+  };
 
   /** Authenticate, or refuse. There is no anonymous principal (ADR-0013) — an open surface would
    * hand every Agent in the cluster a delivery API, which is the hole this ADR exists to close. */
@@ -1576,7 +1638,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
    */
   app.get("/workflows/:name/events", async (c) => {
     const name = c.req.param("name");
-    return streamSSE(c, async (stream) => {
+    return boundedSSE(c, "open", async (stream) => {
       await new Promise<void>((resolve) => {
         const exit = closer(resolve);
         const sub = subscriber(stream);
@@ -1633,7 +1695,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     // LIVE runs only, and only through the workflow that owns them. A settled run's terminal status
     // is a read-through into the store (`host.read`) — that is the Instance's feed, not this one.
     if (!live || live.workflow !== name) return c.json({ error: `no live run "${runId}" of "${name}"` }, 404);
-    return streamSSE(c, async (stream) => {
+    return boundedSSE(c, "open", async (stream) => {
       await new Promise<void>((resolve) => {
         const exit = closer(resolve);
         const sub = subscriber(stream);
@@ -1869,12 +1931,12 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
       if (!finalStatus) return c.json({ error: `no run "${runId}"` }, 404);
       const refused = mayFor(c, "read", finalStatus.workflow);
       if (refused) return refused;
-      return streamSSE(c, async (stream) => {
+      return boundedSSE(c, "token", async (stream) => {
         await stream.writeSSE({ event: "status", data: JSON.stringify(finalStatus) });
         await sayGoneIfParked(stream, finalStatus);
       });
     }
-    return streamSSE(c, async (stream) => {
+    return boundedSSE(c, "token", async (stream) => {
       await new Promise<void>((resolve) => {
         const exit = closer(resolve);
         const sub = subscriber(stream);
@@ -2072,7 +2134,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     if (!store || (!known && !conversationOpen(runId, instanceId))) {
       return c.json({ error: `run "${runId}" keeps no conversation "${instanceId}"` }, 404);
     }
-    return streamSSE(c, async (stream) => {
+    return boundedSSE(c, "token", async (stream) => {
       await new Promise<void>((resolve) => {
         const exit = closer(resolve);
         const sub = subscriber(stream);

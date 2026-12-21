@@ -483,6 +483,12 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   gave the last value of each bucket. The port is not port 4000, so a route that a person makes to the API (an ingress,
   a port-forward) does not take the metrics with it.
 
+  The listener shares the event loop of the API, so a flood of scrapes must not slow the API: one text of the metrics
+  answers each scrape for 1 s, so the text is made at most once a second, whatever the count of scrapes. A scraper asks
+  each 15 s or more, so a text of up to 1 s ago is as current as a new one. The listener holds at most 64 connections,
+  and a request has 5 s for its headers and 10 s in all. No token is added and no source is refused: the bounds are for
+  all clients together.
+
 - **jr2 writes the text itself, from one table.** `METRICS` (`metrics.ts`) is the only source of each metric's name,
   type, unit, labels, fixed words, buckets, help text and reader. The registry, the writer and the Reference page
   "Metrics" read it, and the page lists each metric with the sample names that a query uses. A counter's sample is

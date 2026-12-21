@@ -97,6 +97,13 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   (ADR-0087). A sum of the Usage by Workflow, Agent and model is thus open to whoever can reach that port. A histogram's
   bucket line also names the run id of its last value, and its trace id: an id that the observation feed already shows,
   which opens nothing without `read`.
+- **Open is not unbounded.** A client with no token takes work from the process that serves every run, so each open
+  route has a bound, and the bounds hold for the token bands too. The API listener holds at most 4096 connections, and a
+  request has 10 s for its headers and 300 s for its body. It holds at most 2048 event streams, of each band, and the
+  open band holds at most 1024 of them, so clients with no token never take the streams of a Caller. A stream past a
+  bound is 503 with `retry-after`, and the client asks again. Each route that reads a body reads it with a bound above
+  what the route accepts, and a body above it is 413. There is no bound for each source address: a NAT or an ingress
+  shows many clients as one. The metrics port has its own bounds (ADR-0087).
 - **The trace store is outside the bands too (ADR-0087).** When the config names a trace endpoint, the Orchestrator
   sends it the spans of each run with no token of jr2's: run ids, Turn IDs, Instance IDs, state names, the names of the
   Machine, the id of a Pool's item that started a run, and the Usage of each run and Turn. The Instance ID is kept out

@@ -7,7 +7,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
-import { listenMetrics } from "../src/metrics-listener.ts";
+import { listenMetrics, METRICS_CACHE_MS, METRICS_MAX_CONNECTIONS, METRICS_TIMEOUTS } from "../src/metrics-listener.ts";
 import { OPENMETRICS_CONTENT_TYPE } from "../src/metrics.ts";
 import { startInstance } from "../src/instance.ts";
 import { SqliteSnapshotStore } from "../src/snapshot-store.ts";
@@ -27,7 +27,12 @@ test("METRICS_PORT is 9464", () => {
 
 test("GET /metrics answers the text with the OpenMetrics content type; another path 404, another method 405", async () => {
   let scrapes = 0;
-  const listener = await listenMetrics({ text: () => `n ${++scrapes}\n# EOF\n`, port: 0, hostname: "127.0.0.1" });
+  const listener = await listenMetrics({
+    text: () => `n ${++scrapes}\n# EOF\n`,
+    port: 0,
+    hostname: "127.0.0.1",
+    cacheMs: 0,
+  });
   try {
     const base = `http://127.0.0.1:${listener.address.port}`;
     const ok = await fetch(`${base}/metrics`);
@@ -130,5 +135,57 @@ test("a later step of the boot that throws closes the metrics listener", async (
     assert.equal(servers(), before);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("M-6: one text of the metrics answers each scrape for METRICS_CACHE_MS, so a flood of scrapes makes one text a second", async () => {
+  let made = 0;
+  let clock = 1_000_000;
+  const listener = await listenMetrics({
+    text: () => `n ${++made}\n# EOF\n`,
+    port: 0,
+    hostname: "127.0.0.1",
+    now: () => clock,
+  });
+  try {
+    const url = `http://127.0.0.1:${listener.address.port}/metrics`;
+    const texts = await Promise.all(Array.from({ length: 50 }, () => fetch(url).then((r) => r.text())));
+    assert.equal(made, 1, "fifty scrapes in one second made one text");
+    assert.ok(texts.every((t) => t === "n 1\n# EOF\n"));
+    clock += METRICS_CACHE_MS - 1;
+    assert.equal(await (await fetch(url)).text(), "n 1\n# EOF\n");
+    clock += 1;
+    assert.equal(await (await fetch(url)).text(), "n 2\n# EOF\n", "a text one second old is made again");
+    clock -= 10_000;
+    assert.equal(await (await fetch(url)).text(), "n 3\n# EOF\n", "a clock that went back makes it again");
+  } finally {
+    await listener.close();
+  }
+});
+
+test("M-6: the listener holds at most METRICS_MAX_CONNECTIONS connections, and a slow request has a bound on its time", async () => {
+  assert.equal(METRICS_MAX_CONNECTIONS, 64);
+  assert.deepEqual(METRICS_TIMEOUTS, { headersTimeout: 5_000, requestTimeout: 10_000 });
+  const listener = await listenMetrics({ text: () => "# EOF\n", port: 0, hostname: "127.0.0.1" });
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    // Each idle connection holds a place; past the bound, Node closes the new one at once.
+    const closed: boolean[] = [];
+    for (let i = 0; i < METRICS_MAX_CONNECTIONS + 5; i++) {
+      const s = connect(listener.address.port, "127.0.0.1");
+      const at = i;
+      closed[at] = false;
+      s.on("close", () => (closed[at] = true));
+      s.on("error", () => {});
+      sockets.push(s);
+      await new Promise((r) => s.once("connect", r));
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    const over = closed.slice(METRICS_MAX_CONNECTIONS).filter(Boolean).length;
+    assert.equal(over, 5, "each connection past the bound is closed");
+    assert.equal(closed.slice(0, METRICS_MAX_CONNECTIONS).filter(Boolean).length, 0);
+  } finally {
+    for (const s of sockets) s.destroy();
+    await listener.close();
   }
 });

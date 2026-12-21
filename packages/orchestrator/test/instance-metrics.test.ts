@@ -42,7 +42,12 @@ test("countedFetch counts each answer's status, and a throw as a 500 that goes o
 test("each answer of the API listener counts by its class; the scrape of the metrics is not one", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jr2-metrics-"));
   try {
-    const inst = await startInstance({ dir, store: new SqliteSnapshotStore(":memory:"), signingKey: KEY });
+    const inst = await startInstance({
+      dir,
+      store: new SqliteSnapshotStore(":memory:"),
+      signingKey: KEY,
+      metricsCacheMs: 0,
+    });
     try {
       const before = await scrape(inst.metricsUrl);
       const ok0 = sample(before, 'jr2_http_responses_total{class="2xx"}') ?? 0;
