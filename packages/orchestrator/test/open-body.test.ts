@@ -931,7 +931,14 @@ test("ceiling: size — strings that double inside one transition are settled at
   // before the check after the transition, and the restore of the run did it again at each boot.
   const double = { type: "set", path: "a", from: "{{context.a}}{{context.a}}" };
   const copies = Array.from({ length: 400 }, (_v, i) => ({ type: "set", path: `c${i}`, from: "{{context.a}} " }));
-  for (const entry of [Array(24).fill(double), [...Array(17).fill(double), ...copies]]) {
+  // One `set` whose source is a list of strings that each interpolate the 2 MiB string: each string
+  // alone is under the bound, and the list was 400 MiB.
+  const listed = { type: "set", path: "l", from: Array.from({ length: 200 }, () => "y{{context.a}}") };
+  for (const entry of [
+    Array(24).fill(double),
+    [...Array(17).fill(double), ...copies],
+    [...Array(17).fill(double), listed],
+  ]) {
     const { def } = rig();
     const host = newHost({ store: await mkStore() });
     host.register(def());
