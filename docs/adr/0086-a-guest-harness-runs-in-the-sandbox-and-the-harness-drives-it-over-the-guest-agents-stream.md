@@ -139,7 +139,8 @@ Claude Code is the one guest harness that jr2 runs.
   until `proxy` answers, and on the way of the interrupt at most a grace. When `claude` ends in the middle of a Turn,
   the token stays for the resume, and the Harness withdraws it when the Turn ends. A restart of the Harness's container
   ends its Turns, and `proxy` does not restart with it. So the Harness of a Sandbox's Custodian withdraws each token
-  that `proxy` holds when it starts, before it admits a Turn (`DELETE /_jr2/guest-turns`). Kubernetes sends SIGTERM to
+  that `proxy` holds when it starts, before it admits a Turn (`DELETE /_jr2/guest-turns`). `proxy` answers the usage
+  of each Turn that it withdrew; `proxy` writes the count of each answer to its log as it counts it. Kubernetes sends SIGTERM to
   each container of the Custodian's pod at once, for example when the Workspace ends after the Turn's terminal pick. The
   Turn withdraws its token when the guest harness stops at the step boundary, at most a grace after the Turn ends, so
   `proxy` serves on while a token is live: the Turn's model calls and the withdraw, at most 25 s, within the pod's grace
@@ -207,9 +208,10 @@ Claude Code is the one guest harness that jr2 runs.
     sends the query's result while the task runs, does not exit, and, when the task ends, starts a turn of its own on a
     token that the Turn withdrew (measured with claude 2.1.346 and a fake Messages server). `WebSearch` is off, because
     it runs on Anthropic's servers, where the Egress list does not apply. `proxy` refuses such a server tool in any
-    request, and each other server tool that reaches the network or runs code on Anthropic's servers (`web_fetch`,
-    `mcp_toolset`, `code_execution`, by prefix), so Workspace code with the Turn's token cannot use one either
-    (ADR-0059). `WebFetch` stays: it fetches from the Sandbox, and the Fence decides
+    request, and each other server tool that reaches the network, runs code or runs another model on Anthropic's
+    servers (`web_fetch`, `mcp_toolset`, `code_execution`, `advisor`, by prefix). It also refuses a content block whose
+    source is a URL or a stored file, a `container_upload` block, and the top-level `fallbacks`, `container` and a
+    `speed` other than `"standard"`. So Workspace code with the Turn's token cannot use one either (ADR-0059). `WebFetch` stays: it fetches from the Sandbox, and the Fence decides
     ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). With `workspace: "read"`, `Edit`, `Write` and
     `NotebookEdit` are off, and `Bash` stays
     ([ADR-0028](0028-what-an-agent-may-do-to-the-workspace-is-part-of-its-definition.md)).

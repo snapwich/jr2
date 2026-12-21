@@ -92,29 +92,56 @@ Sandbox hold Stand-ins.
   the settings that it starts it with. It withdraws the token when the Turn ends (`DELETE /_jr2/guest-turns/<id>`), and
   gets the usage in the answer. `proxy` then refuses the token: a request that waits gets 401, and a request in flight
   is cancelled. When the Harness starts, before it admits a Turn, it withdraws each token that is live
-  (`DELETE /_jr2/guest-turns`), so that no token of a Turn that a restart of the Harness cut stays live. The resolver
+  (`DELETE /_jr2/guest-turns`), so that no token of a Turn that a restart of the Harness cut stays live. That answer
+  gives the usage of each Turn that it withdrew, by its id: the Harness that ran those Turns is gone. The resolver
   answers the name, and it is an Intercepted host (ADR-0084), only when an Agent of the Instance has a guest harness:
   `jr2 up` then sets `guestModel` in the config of `proxy`. Otherwise the name is unknown, as any other name that is not
   on the Egress list. There `proxy` serves only the routes that the guest harness's model calls need (for Claude Code,
   `POST /v1/messages` and `POST /v1/messages/count_tokens`), and only with a live token. It reads the `model` of each
-  request and refuses an id that the Turn does not admit, with a 403 that names the ids that it admits. It also refuses
-  a request that asks the model's servers to reach the network or to run code: a server tool whose type starts with
-  `web_search`, `web_fetch`, `mcp_toolset` or `code_execution`, and an `mcp_servers` list. Workspace code that holds the
-  token could otherwise reach past the Fence through those servers. Code execution also runs outside the Sandbox, and
-  the provider bills its container time, which the token count does not show. `proxy` refuses these types by their
-  prefix, not each type that it does not know: a new tool type of a guest harness that runs in the Sandbox must not stop
-  each Turn. It runs at most 4 requests of one token at a time, and up to 16 more wait. It refuses a request beyond
+  request and refuses an id that the Turn does not admit, with a 403 that names the ids that it admits. It also refuses,
+  with a 403 that names what it refuses, a request that asks the model's servers to reach the network, to read a stored
+  object, to run code, or to run or bill what the Turn does not admit:
+  - a server tool whose type starts with `web_search`, `web_fetch`, `mcp_toolset`, `code_execution` or `advisor`, and
+    an `mcp_servers` list. `tool_search_tool_*` passes: it reaches no network and runs no code of the caller;
+  - a content block, at any depth of `messages` and `system` (in a `tool_result`'s `content` too), whose `source` is an
+    object of type `url` (the model's servers fetch the URL) or `file` (it reads a file that the provider stores for
+    each holder of the key's API workspace), and a `container_upload` block. A `source` that is a string (a
+    `search_result`'s) passes. A `tool_use` block's `input` is the model's own JSON, and is not read as blocks;
+  - the top-level `fallbacks` (it runs another model), `container` (a container on the provider's servers) and a
+    `speed` other than `"standard"` (`"fast"` is billed at a premium rate that the count does not price; jr2 has no
+    Dial for it).
+
+  Workspace code that holds the token could otherwise reach past the Fence through those servers: a URL that the
+  provider fetches carries bytes of the Workspace out, and its answer carries the web in. Code execution also runs
+  outside the Sandbox, and the provider bills its container time, which the token count does not show. `proxy` refuses
+  these by name, not each key, type or beta that it does not know: a new key or tool type of a guest harness must not
+  stop each Turn, so the list must follow each new server feature of the API. A beta header alone turns on nothing
+  without its field of the body, so the betas, the other headers and the query of a request pass, and the body is the
+  place to judge. As a second layer, the operator can turn off **Allow images and PDFs by URL**, web search, web fetch
+  and the MCP connector for the organization of the key, on the Capabilities page of the provider's Console. The judge
+  reads the body once, as tokens, and keeps only what it judges: a top-level key that is there twice, and a judged key
+  of a tool, a block or a source that is there twice, get a 400, so that `proxy` and the provider cannot read two
+  values of one key. A body of more than 64 top-level keys, a `tools` of more than 4,096 entries and values that nest
+  deeper than 1,000 levels get a 400 too, so that the work of a judge has a bound. A body is at most 32 MiB. The
+  bodies that `proxy` holds at one time, of all tokens together, are at most 128 MiB (four of the largest), and a
+  request whose body does not fit waits in order: the container of `proxy` has a memory limit of 1Gi, and a Sandbox has
+  a token for each Agent that works in it. It runs at most 4 requests of one token at a time, and up to 16 more wait. It refuses a request beyond
   those with a 429. The subagents of one model answer run at the same time, so one request at a time would make them
   wait in turn. The call goes to the target that the Harness registered, never to a host that the request names, and
   `proxy` puts the model key on the call with the swap of that target. It counts the usage of each answer of
-  `/v1/messages`, by model, when it reads the answer from the upstream. It reads at the upstream's pace and not at the
+  `/v1/messages`, by model, when it reads the answer from the upstream. When an answer's usage has `iterations` (the
+  inferences of an advisor, a fallback or a compaction), `proxy` counts each entry, by the model that it names: the
+  top-level fields then describe one inference alone. It writes the count of each answer to its log as it counts it
+  (`action=guest-usage`), because the count of a Turn is in its memory until the withdraw, and a restart of `proxy`
+  loses it. It reads at the upstream's pace and not at the
   client's, and gives the bytes to the client through a buffer of 1 MiB. When a client stops reading and the buffer is
   full, `proxy` ends that client's answer. When a client goes away, the call does not end. In each case `proxy` reads
   the upstream's answer to its end, and the request keeps its place of the 4 until then. So a client that stops reading,
   or that goes away, hides no usage. Only the withdrawal of the token ends the call. A stream gives its output only at
   its end, and the provider bills the output that the model made before a cut. So when the withdrawal cuts a call of
   `/v1/messages` before its last usage or its answer comes, `proxy` counts the call's `max_tokens` as its output: the
-  most that it can have spent. Workspace code that starts long calls just before the Turn ends therefore cannot hide
+  most that it can have spent. It does the same for each other 2xx answer whose last usage it did not read: an answer
+  that broke, and a stream that ended whole but whose last usage line is longer than the 64 KiB that the count reads. Workspace code that starts long calls just before the Turn ends therefore cannot hide
   their output. So `proxy` refuses with a 400 a request to `/v1/messages` with no `max_tokens`, and a `max_tokens` that
   is not an integer from 1 to 1,048,576, which is above the output limit of each model: no count can be larger than a
   model can spend, and no sum of counts can wrap. The count of such a call is high and never low; only its input is not
@@ -501,8 +528,12 @@ Sandbox hold Stand-ins.
   then the key itself stays in `proxy`. A key with admin rights can mint a new key, and a minted key is one the Agent
   can take away: use a key with no admin rights, and narrow `paths`. The User Container is in the same Sandbox, and a
   human in it cannot read a key either.
-- **Response echo.** Responses pass unchanged. An upstream that echoes the full credential in a response hands it to the
-  Agent. Providers mask keys in errors; jr2 does not scrub responses.
+- **Response echo.** Responses pass unchanged, their headers too: on the model route of a guest harness, the
+  provider's answer headers (its request id, the organization id, the rate-limit state of the key) reach the Sandbox.
+  An upstream that echoes the full credential in a response hands it to the Agent. The echo goes further than the
+  Agent: an error text of a provider goes into the Settlement, an Incident, the Orchestrator's log and the store
+  unchanged. Providers mask keys in errors; jr2 does not scrub responses: a compressed answer passes any scrub, and a
+  scrub with holes invites a trust that it does not earn.
 - **A Stand-in is worth nothing away from its listener.** Sent to a Tunneled host, it arrives as it left. A caller that
   sends a Stand-in to the Orchestrator gets 401 on every route (`auth.test.ts`).
 - **jr2 owns the edges of HTTP at the boundary.** Go's standard library parses TLS and HTTP, and jr2's code decides each

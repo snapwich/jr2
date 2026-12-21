@@ -451,7 +451,7 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
     provider reported before the end. An `openai-completions` provider reports its usage in its last chunk, so such an
     answer adds nothing, and its Settlement (`failed`, with `usage`) reads as known. The engine keeps only the last
     attempt of a request that it retried, so the Usage of each earlier attempt is not counted. A guest call that a cut
-    ended counts its `max_tokens` as its output
+    ended, and a guest call whose last usage `proxy` could not read, count their `max_tokens` as their output
     ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), so its output can be too high.
   - A Submission whose run ended and that waits for its sweep is kept by the Harness only by its id. When the Harness
     restarts in that wait, the Submission's Usage is lost and counts as not known.
