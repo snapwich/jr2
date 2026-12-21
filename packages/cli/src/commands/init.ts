@@ -183,7 +183,8 @@ export default defineConfig({
     // Host AF_VSOCK isolation in the VM case (ADR-0085): "isolated" (the default) requires a runtime whose guest
     // cannot reach host AF_VSOCK listeners (Cloud Hypervisor, Firecracker, or Linux 7.0+ local vsock namespaces).
     // \`jr2 cluster init\` installs QEMU on vhost-vsock today, which does not isolate vsock on Linux 6.x — switch to
-    // "no-listeners" on a dedicated Linux cluster with no host vsock listeners, or "warn" on kind/WSL2. Without
+    // "no-listeners" on a dedicated Linux cluster with no host vsock listeners, or "warn" on WSL2. On a kind node,
+    // jr2 does not hold this value: \`jr2 up\` warns and goes on, because kind is a cluster for development. Without
     // Docker access, guest seccomp blocks \`socket(AF_VSOCK)\` (on x86-64 a 32-bit \`socketcall\` bypasses it); with
     // Docker access, a privileged or unconfined container bypasses guest seccomp completely.
     // See docs/adr/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md.

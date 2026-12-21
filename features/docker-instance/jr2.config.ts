@@ -21,8 +21,8 @@ export default defineConfig({
   name: "jr2-e2e-docker",
   git: { credentials: [{ match: "seed.jr2-e2e-seed.svc.cluster.local/" }] },
   // A Sandbox with Docker access needs more than the kind tier's 1Gi: the daemon and its images use
-  // the Size of the Sandbox. Runs on kind + QEMU vhost-vsock (Linux 6.x), so vsock is "warn" (ADR-0085).
-  sandbox: { vsock: "warn", resources: { limits: { memory: "2Gi", cpu: "1" } } },
+  // the Size of the Sandbox.
+  sandbox: { resources: { limits: { memory: "2Gi", cpu: "1" } } },
   egress: ["public.ecr.aws", "*.cloudfront.net", "example.com"],
   harness: {
     provider: {

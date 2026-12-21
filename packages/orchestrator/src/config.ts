@@ -667,6 +667,10 @@ export type SandboxConfig = SandboxPlacement & {
    *   guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with
    *   Docker access, a privileged or unconfined container bypasses guest seccomp completely.
    *
+   * jr2 does not hold this value on a kind node: kind is a cluster for development, and a kind
+   * node is a container on the host's kernel, so no value can be proven there. On a kind node that
+   * does not meet the value, `jr2 up` prints a warning and goes on. On each other node, it refuses.
+   *
    * Applies in the VM case only. The config load refuses any other value:
    * `<file> at sandbox.vsock: <value> is not a vsock policy — expected "isolated", "no-listeners" or "warn" (ADR-0085)`. */
   vsock?: SandboxVsock;

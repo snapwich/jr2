@@ -424,7 +424,8 @@ export function describeKataInstall(plan: KataPlan, m: KataManifest): string[] |
       `labels ${KATA_NODE_LABEL}, kata-deploy.katacontainers.io/default and kata-deploy-job-dispatcher/result, ` +
       "and the node annotation kata-deploy-job-dispatcher/finished-at; and jr2's node labels " +
       `${VSOCK_NODE_LABEL_PREFIX}isolated, no-listeners and warn, on each node that passes jr2's trials and meets ` +
-      "that value of sandbox.vsock: a Sandbox is placed only on a node with the label of its Instance's value;",
+      "that value of sandbox.vsock, and each of them on a kind node that passes, because jr2 does not hold " +
+      "sandbox.vsock on kind: a Sandbox is placed only on a node with the label of its Instance's value;",
     "  - on each such node: /opt/kata, an imports line in containerd's config.toml and a drop-in, files in " +
       "/etc/modules-load.d and the kernel modules vhost, vhost_net and vhost_vsock, an empty /etc/crio and " +
       "/run/lock where the node has none, and the empty lock file /run/lock/kata-deploy.lock. kata-deploy restarts " +
@@ -2124,9 +2125,17 @@ const CHILD_NS_MODE_PERSISTENT =
 const passesNoListenersScan = (n: NodeObject, r: NodeRead | undefined): boolean =>
   !isKind(n) && r?.vsockOk === true && (r.vsock?.length ?? 0) === 0;
 
+/** Whether a node meets what `sandbox.vsock: <policy>` asks, as jr2 proves it on a node that is not of kind
+ * (ADR-0085): `isolated`, the vsock-isolation trial; `no-listeners`, the trial or a read with no listener on a node
+ * that is not of kind; `warn`, nothing more. */
+const provesVsock = (policy: SandboxVsock, n: NodeObject, r: NodeRead | undefined): boolean =>
+  r?.vsockIsolated === true || policy === "warn" || (policy === "no-listeners" && passesNoListenersScan(n, r));
+
 /**
  * Enforce `sandbox.vsock` across the Kata Sandbox nodes (ADR-0085). Returns an Error when any node fails the policy,
- * or undefined when all pass (or when `policy === "warn"`).
+ * or undefined when all pass (or when `policy === "warn"`). jr2 does not hold `sandbox.vsock` on a kind node: kind is
+ * a cluster for development, and a kind node is a container on the host's kernel, so no value can be proven or held
+ * there. {@link vsockKindLine} says so.
  */
 export function vsockRefusal(
   policy: SandboxVsock,
@@ -2139,7 +2148,7 @@ export function vsockRefusal(
   for (const n of nodes) {
     const name = n.metadata.name;
     const r = reads.get(name);
-    if (r?.vsockIsolated === true) continue;
+    if (isKind(n) || r?.vsockIsolated === true) continue;
     if (policy === "isolated") {
       if (r?.vsockIsolated === false) {
         failed.push(
@@ -2163,10 +2172,6 @@ export function vsockRefusal(
       failed.push(`  ${name}: not read — jr2's record has no entry of the node; \`jr2 cluster init\` reads it`);
     } else if (!r.vsockOk) {
       failed.push(`  ${name}: vsock listeners unknown (${r.vsockWhy ?? "read failed"})`);
-    } else if (isKind(n)) {
-      failed.push(
-        `  ${name}: a kind node is a container on the host's kernel, so the host's vsock listeners are unknown`,
-      );
     } else {
       const listed = (r.vsock ?? []).map((l) => `${l.port}${l.cid === 0xffffffff ? "" : ` (cid ${l.cid})`}`);
       failed.push(`  ${name}: open vsock listener(s) in the node's network namespace: port ${listed.join(", ")}`);
@@ -2184,39 +2189,63 @@ export function vsockRefusal(
             `(Cloud Hypervisor, Firecracker, or Linux 7.0+ with ${CHILD_NS_MODE_PERSISTENT})` +
             (opts.fromRecord ? " and run `jr2 cluster init` to record it." : "."),
           'Or set `sandbox: { vsock: "no-listeners" }` in jr2.config.ts on a dedicated Linux cluster with no host ' +
-            'vsock listeners, or `sandbox: { vsock: "warn" }` on kind or WSL2 (without Docker access, guest seccomp ' +
-            "blocks socket(AF_VSOCK), though on x86-64 a 32-bit socketcall bypasses it; with Docker access, a " +
-            "privileged or unconfined container bypasses guest seccomp completely).",
+            'vsock listeners, or `sandbox: { vsock: "warn" }` on a node whose host has vsock listeners, such as ' +
+            "WSL2 (without Docker access, guest seccomp blocks socket(AF_VSOCK), though on x86-64 a 32-bit " +
+            "socketcall bypasses it; with Docker access, a privileged or unconfined container bypasses guest " +
+            "seccomp completely).",
         ]
       : [
           "Stop the host vsock listeners on those nodes, or use a vsock-isolated runtime (Cloud Hypervisor, " +
             `Firecracker, or Linux 7.0+ with ${CHILD_NS_MODE_PERSISTENT}), or set \`sandbox: { vsock: "warn" }\` ` +
-            "in jr2.config.ts (required on kind and WSL2).",
+            "in jr2.config.ts (required on WSL2, whose host always has vsock listeners).",
         ];
   return new Error([head, ...failed, ...fix].join("\n"));
 }
 
-/** Whether a node meets what `sandbox.vsock: <policy>` asks, from its read (ADR-0085): `isolated`, the vsock-isolation
- * trial; `no-listeners`, the trial or a read with no listener on a node that is not of kind; `warn`, nothing more. The
- * same rule as {@link vsockRefusal}. */
-const meetsVsock = (policy: SandboxVsock, n: NodeObject, r: NodeRead | undefined): boolean =>
-  r?.vsockIsolated === true || policy === "warn" || (policy === "no-listeners" && passesNoListenersScan(n, r));
+/** Whether jr2 admits a node for `sandbox.vsock: <policy>` (ADR-0085): a kind node for each value, because jr2 does not
+ * hold `sandbox.vsock` on kind, and each other node when it meets what the value asks ({@link provesVsock}). The same
+ * rule as {@link vsockRefusal}. */
+const admitsVsock = (policy: SandboxVsock, n: NodeObject, r: NodeRead | undefined): boolean =>
+  isKind(n) || provesVsock(policy, n, r);
+
+/**
+ * The warning of `jr2 up` when jr2 does not hold the Instance's `sandbox.vsock` on a Sandbox node of the Kata case
+ * because it is a kind node (ADR-0085): the value is not `warn`, and the node does not meet what the value asks. A
+ * kind node that passed the vsock-isolation trial gets no line. Undefined when there is no such node.
+ */
+export function vsockKindLine(
+  policy: SandboxVsock,
+  nodes: readonly NodeObject[],
+  reads: ReadonlyMap<string, NodeRead>,
+): string | undefined {
+  if (policy === "warn") return undefined;
+  const lax = nodes.filter((n) => isKind(n) && !provesVsock(policy, n, reads.get(n.metadata.name)));
+  if (lax.length === 0) return undefined;
+  const names = lax.map((n) => n.metadata.name).join(", ");
+  return (
+    `warning: vsock: sandbox.vsock is "${policy}", and jr2 does not hold it on the kind ` +
+    `node${lax.length === 1 ? "" : "s"} ${names}: kind is a cluster for development, and a kind node is a container ` +
+    "on the host's kernel, so a Sandbox there can connect to each vsock listener of the host's kernel. On each other " +
+    "cluster, jr2 up refuses a Sandbox node that does not meet the value (ADR-0085)"
+  );
+}
 
 /** jr2's labels of one node (ADR-0085): for each value of `sandbox.vsock`, `true` when the node passed jr2's trial of
- * the runtime (`tried`) and meets what that value asks, and null (taken off) when it does not. */
+ * the runtime (`tried`) and jr2 admits it for that value ({@link admitsVsock}: a kind node for each value, another node
+ * when it meets what the value asks), and null (taken off) when not. */
 export function vsockNodeLabelsOf(
   n: NodeObject,
   r: NodeRead | undefined,
   tried: boolean,
 ): Record<string, "true" | null> {
   return Object.fromEntries(
-    SANDBOX_VSOCK_VALUES.map((v) => [vsockNodeLabel(v), tried && meetsVsock(v, n, r) ? "true" : null]),
+    SANDBOX_VSOCK_VALUES.map((v) => [vsockNodeLabel(v), tried && admitsVsock(v, n, r) ? "true" : null]),
   );
 }
 
 /**
  * Put jr2's labels on each node of `tried` (it passed jr2's trial of the runtime in this command) for each value of
- * `sandbox.vsock` that it meets, and take each one off that it does not meet; take each of them off each node of
+ * `sandbox.vsock` that jr2 admits it for, and take each other one off; take each of them off each node of
  * `untried` (ADR-0085). A node whose labels are already right is not written. A label that jr2 cannot write is a
  * refusal that names the node and the right: a Sandbox then could land on a node that no longer meets its Instance's
  * value. Each change is a line.
@@ -2260,7 +2289,7 @@ export async function labelVsockNodes(
           ...(put.length > 0 ? [`labeled ${put.join(", ")}`] : []),
           ...(off.length > 0 ? [`took off ${off.join(", ")}`] : []),
         ].join("; ") +
-        " (the sandbox.vsock values that the node meets after jr2's trials, ADR-0085)",
+        " (the sandbox.vsock values that jr2 admits the node for after its trials, ADR-0085)",
     );
   }
 }
@@ -2326,7 +2355,8 @@ const NOT_READ = `not read: jr2's record ${OPERATOR_NAMESPACE}/${KATA_RECORD} ha
 
 /** Why a node of jr2's Kata with no label of the Instance's `sandbox.vsock` is left out, with `operator.manage: false`. */
 const unlabeledWhy = (label: string): string =>
-  `no label ${label}: \`jr2 cluster init\` puts it on a node that passed jr2's trials and meets this sandbox.vsock`;
+  `no label ${label}: \`jr2 cluster init\` puts it on a node that passed jr2's trials and meets this sandbox.vsock, ` +
+  "or is a kind node";
 
 /** The refusal of `jr2 up` with `operator.manage: false` when no node of jr2's Kata has the label of the Instance's
  * `sandbox.vsock` (ADR-0085): no Sandbox could be placed, and jr2 never falls to the node's-kernel case for it. */
@@ -2335,7 +2365,8 @@ function unlabeledRefusal(label: string, nodes: readonly NodeObject[]): Error {
     [
       `kata: no Sandbox node of jr2's Kata has the label ${label} (${nodes.map((n) => n.metadata.name).join(", ")}). ` +
         "A Sandbox is placed only on a node with the label of its Instance's sandbox.vsock, which jr2 puts on each " +
-        "node that passed its trials and meets that value. With operator.manage: false, jr2 up writes no label: " +
+        "node that passed its trials and meets that value, or is a kind node. With operator.manage: false, jr2 up " +
+        "writes no label: " +
         "`jr2 cluster init` puts them (ADR-0085).",
       "The cluster's admin runs `jr2 cluster init`. Then run `jr2 up` again.",
     ].join("\n"),
@@ -2631,14 +2662,19 @@ export async function convergeKata(
   }
   // Run the vsock-isolation trial in `jr2-system` when needed (`jr2 cluster init` always runs it on every Kata node
   // to populate `jr2-kata-nodes`; `jr2 up` with `operator.manage: true` runs it when `sandbox.vsock` needs it;
-  // `operator.manage: false` makes no pod in `jr2-system` and reads `vsockIsolated` from the record alone).
+  // `operator.manage: false` makes no pod in `jr2-system` and reads `vsockIsolated` from the record alone). jr2 does
+  // not hold sandbox.vsock on a kind node, so there the trial gives only the vsock line and the warning: `jr2 up` does
+  // not run it again on a kind node whose own record entry already gives its result.
   if (opts.fromRecord !== true) {
-    const needVsockTrial =
+    const want = (n: NodeObject): boolean =>
+      opts.install === true || !isKind(n) || reads.get(n.metadata.name)?.vsockIsolated === undefined;
+    const needVsockTrial = (
       opts.install === true || vsockPolicy === "isolated"
         ? kataNodes
         : vsockPolicy === "no-listeners"
           ? kataNodes.filter((n) => !passesNoListenersScan(n, reads.get(n.metadata.name)))
-          : [];
+          : []
+    ).filter(want);
     if (needVsockTrial.length > 0) {
       const results = await trialVsockIsolation(kube, {
         nodes: needVsockTrial,
@@ -2661,6 +2697,8 @@ export async function convergeKata(
   for (const line of caseLines(found)) opts.log(line);
   for (const line of vsockLines(kataNodes, reads)) opts.log(line);
   if (opts.install !== true) {
+    const lax = vsockKindLine(vsockPolicy, kataNodes, reads);
+    if (lax !== undefined) opts.log(lax);
     const refused = vsockRefusal(vsockPolicy, kataNodes, reads, {
       ...(opts.fromRecord !== undefined ? { fromRecord: opts.fromRecord } : {}),
     });

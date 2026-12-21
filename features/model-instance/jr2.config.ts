@@ -37,9 +37,8 @@ export default defineConfig({
     ],
   },
   // The @kind Size (ADR-0060): small enough for several trials in flight on one node, and the
-  // ceiling the `noticed` claim's memory kill is measured against (ADR-0061). Runs on kind + QEMU
-  // vhost-vsock (Linux 6.x), so vsock is "warn" (ADR-0085).
-  sandbox: { vsock: "warn", resources: { limits: { memory: "1Gi", cpu: "500m" } } },
+  // ceiling the `noticed` claim's memory kill is measured against (ADR-0061).
+  sandbox: { resources: { limits: { memory: "1Gi", cpu: "500m" } } },
   // The `mcp-then-pick` claim's order system (ADR-0079): a fake MCP server the tier serves on the
   // host (`features/steps/fake-mcp.ts`), at a url that rides env, as the @kind tier's provider url
   // does: it is deployment-varying, and no definition reads it. This tier has no CA of its own, so

@@ -55,14 +55,15 @@ cluster that cannot give that boundary.
   proved, not an opt-in of a person. `jr2 up` (unless `operator.manage: false`) and `jr2 cluster init` put each label on
   each node of jr2's Kata that passed the trial of the runtime and what that value asks (below): `warn` asks nothing
   more, `no-listeners` the vsock-isolation trial or a read with no listener on a node that is not of kind, and
-  `isolated` the vsock-isolation trial. They take each label off a node that no longer meets it, before a refusal: a
-  node that fails a trial, and a Sandbox node with no Kata now. The Sandbox pod, Command pods and the Fence's check pod
-  select the label of the Instance's value in the VM case, also when the Orchestrator keeps the case of an earlier
-  converge. So a node that no trial of jr2's tried gets no Sandbox: a node that joins with a Kata of another owner that
-  labels it, or a node whose proof a change of its kernel made void. With `operator.manage: false`, `jr2 up` writes no
-  label: it leaves out and names each node of jr2's Kata with no label of the Instance's value, and refuses when none
-  has it, with `jr2 cluster init` as the fix. A label that jr2 cannot write (no `patch` on nodes) is a refusal.
-  `jr2 cluster remove` takes the labels off with jr2's Kata.
+  `isolated` the vsock-isolation trial. A kind node that passed the trial of the runtime gets the label of each value,
+  because jr2 does not hold `sandbox.vsock` on kind (below). They take each label off a node that no longer meets it,
+  before a refusal: a node that fails a trial, and a Sandbox node with no Kata now. The Sandbox pod, Command pods and
+  the Fence's check pod select the label of the Instance's value in the VM case, also when the Orchestrator keeps the
+  case of an earlier converge. So a node that no trial of jr2's tried gets no Sandbox: a node that joins with a Kata of
+  another owner that labels it, or a node whose proof a change of its kernel made void. With `operator.manage: false`,
+  `jr2 up` writes no label: it leaves out and names each node of jr2's Kata with no label of the Instance's value, and
+  refuses when none has it, with `jr2 cluster init` as the fix. A label that jr2 cannot write (no `patch` on nodes) is a
+  refusal. `jr2 cluster remove` takes the labels off with jr2's Kata.
 - **jr2's handler is a custom runtime of kata-deploy, named `kata-jr2`.** Its base is the `qemu-runtime-rs`
   configuration, and its drop-in sets `emptydir_mode = "block-plain"`, `disable_guest_seccomp = false`, a measured
   `overhead_memory` and a measured `reconnect_timeout_ms` (below), and the kernel parameter
@@ -223,13 +224,22 @@ cluster that cannot give that boundary.
     set at each boot (a file in `/etc/sysctl.d`, or a systemd that ships it); the refusal and the docs say so. jr2
     writes no kernel setting on a node.
   - **`"no-listeners"`:** admits a Sandbox node if it passed the vsock-isolation trial **or** if it is not a kind node
-    and the node read's root-network-namespace scan succeeded with no vsock listener. Refuses a kind node (whose host
-    listeners are unknown), a failed or missing read, or any node with a root-network-namespace listener.
+    and the node read's root-network-namespace scan succeeded with no vsock listener. Refuses a failed or missing read,
+    or any node with a root-network-namespace listener.
   - **`"warn"`:** prints the vsock line for each Sandbox node at each converge and never refuses.
 
+  **jr2 does not hold `sandbox.vsock` on a kind node** (a node whose `spec.providerID` starts with `kind://`). Kind is a
+  cluster for development, not for production. A kind node is a container on the host's kernel, so its host's listeners
+  are unknown, and no value can be proven or held there. On a kind node that does not meet the Instance's value,
+  `jr2 up` does not refuse: it prints one warning that names the value and the nodes, and says that on each other
+  cluster it refuses such a node. Each other node of the same Instance is judged as before. So the first `jr2 up` of
+  `jr2 init`'s config on kind converges, and the Get started tutorial runs as it is. The cost: on kind, the value in
+  `jr2.config.ts` is not held. It takes effect when the Instance moves to a cluster that is not of kind.
+
   `jr2 init` writes `sandbox: { vsock: "isolated" }` into `jr2.config.ts` with a comment naming `"no-listeners"` and
-  `"warn"`, and explaining that without Docker access guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit
-  `socketcall` bypasses it), whereas Docker access bypasses guest seccomp completely.
+  `"warn"`, saying that jr2 does not hold the value on kind, and explaining that without Docker access guest seccomp
+  blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it), whereas Docker access bypasses guest seccomp
+  completely.
 
   **The vsock-isolation trial** runs three short non-root pods with no Linux capabilities in `jr2-system` on each node:
   a host-network listener (`/manager vsock-listen`, `seccompProfile: Unconfined`) that binds an ephemeral unprivileged
@@ -251,8 +261,9 @@ cluster that cannot give that boundary.
   a vsock listener from the host's own side needs the module `vsock_loopback`, which jr2 does not load.
   `jr2 cluster init` runs the trial on every Kata node (including a Kata of another owner) and records `vsockIsolated`
   in `jr2-system/jr2-kata-nodes`. `jr2 up` with `operator.manage: true` runs it when `sandbox.vsock` needs it and
-  updates the record; with `operator.manage: false`, `jr2 up` makes no pod in `jr2-system` and reads `vsockIsolated`
-  from the record alone.
+  updates the record. On a kind node the result decides no refusal, only the vsock line and the warning, so `jr2 up`
+  does not run the trial again where the node's own record entry already gives its result; with
+  `operator.manage: false`, `jr2 up` makes no pod in `jr2-system` and reads `vsockIsolated` from the record alone.
 
   At each converge in the VM case, `jr2 up` still prints a vsock line for each Sandbox node: `isolated` when
   `vsockIsolated` is `true`, and otherwise the port of each vsock listener in the node's network namespace, stating that
@@ -437,7 +448,13 @@ cluster that cannot give that boundary.
 - **Always refusing when a Sandbox node has a vsock listener, with no opt-out.** Rejected: it stops each developer on
   WSL2, whose host always has vsock listeners, and on kind, whose host listeners are unknown. `sandbox.vsock` defaults
   to `"isolated"` (fail-closed by default) and lets an Instance explicitly choose `"no-listeners"` (for a dedicated
-  Linux cluster on stock QEMU with no host listeners) or `"warn"` (for kind or WSL2).
+  Linux cluster on stock QEMU with no host listeners) or `"warn"` (for WSL2). On kind, jr2 does not hold the value.
+- **On kind, the docs tell the reader to set `sandbox: { vsock: "warn" }`.** Rejected: the first `jr2 up` of the Get
+  started tutorial then refuses until the reader edits a config that `jr2 init` wrote for them, and the tiers that run
+  on kind would keep a value that no reader has.
+- **`jr2 init` writes `"warn"` when the kubectl context is a kind cluster.** Rejected: the context at `jr2 init` is not
+  the cluster of each later `jr2 up`, so the config would keep `"warn"` after the Instance leaves kind, with no word
+  from jr2.
 - **Defaulting `sandbox.vsock` to `"warn"` instead of `"isolated"`.** Rejected: an Instance would then converge with an
   open vsock channel silently. Defaulting to `"isolated"`, with `jr2 init` writing `sandbox: { vsock: "isolated" }` and
   a comment explaining `"no-listeners"` and `"warn"`, makes any lower setting an explicit, reviewable choice in
@@ -473,18 +490,21 @@ cluster that cannot give that boundary.
   container with Docker's default profile, and gives a socket in a container with `--security-opt seccomp=unconfined` or
   `--privileged`. Because `sandbox.vsock` defaults to `"isolated"`, a cluster using `jr2 cluster init`'s QEMU on Linux
   6.x is refused until the Instance explicitly sets `sandbox.vsock` to `"no-listeners"` (dedicated Linux nodes with no
-  root-netns listeners; still blind to other pods' netnses and listeners started after converge) or `"warn"` (kind or
-  WSL2), or until the cluster runs a runtime that passes the vsock-isolation trial (Cloud Hypervisor, Firecracker, or
-  Linux 7.0+ with `net.vsock.child_ns_mode = local`). Measured on one kind node (Linux 6.6, WSL2): `kata-jr2` on
-  `qemu-runtime-rs` connects to the host listener, and `kata-jr2` on `clh-runtime-rs` (Cloud Hypervisor) is isolated,
-  with the listener alive at the control.
+  root-netns listeners; still blind to other pods' netnses and listeners started after converge) or `"warn"` (WSL2), or
+  until the cluster runs a runtime that passes the vsock-isolation trial (Cloud Hypervisor, Firecracker, or Linux 7.0+
+  with `net.vsock.child_ns_mode = local`). Measured on one kind node (Linux 6.6, WSL2): `kata-jr2` on `qemu-runtime-rs`
+  connects to the host listener, and `kata-jr2` on `clh-runtime-rs` (Cloud Hypervisor) is isolated, with the listener
+  alive at the control.
+- **On kind, `sandbox.vsock` is not held.** A Sandbox on a kind node can reach each vsock listener of the host's kernel
+  when the runtime does not isolate vsock, whatever the value in `jr2.config.ts`. `jr2 up` says so at each converge. The
+  tiers that run on kind keep the default value, as a reader does.
 - **With `operator.manage: false`, a hand-set `net.vsock.child_ns_mode` that a restart drops is not seen.** The record
   binds the trial's proof to the node's uid and kernel version, not to its boot, so that a restart does not ask for a
   new `jr2 cluster init`. When the admin set the value by hand and not at each boot, the node is not isolated after a
   restart, and the record still says that it is, until the next `jr2 cluster init`. With `operator.manage: true`, each
-  converge of an Instance with `sandbox.vsock: "isolated"` runs the trial again and sees it. A converge with another
-  value runs no trial where it needs none: it carries the earlier result from the node's own entry, and with it the
-  label `sandbox-vsock.jr2.dev/isolated`, until a trial replaces it.
+  converge of an Instance with `sandbox.vsock: "isolated"` runs the trial again on each node that is not of kind, and
+  sees it. A converge with another value runs no trial where it needs none: it carries the earlier result from the
+  node's own entry, and with it the label `sandbox-vsock.jr2.dev/isolated`, until a trial replaces it.
 - **Docker access gives Workspace code the whole guest kernel.** The node stays held by the guest's kernel boundary, and
   the Fence holds the network only as far as the CNI drops a forged source address (ADR-0084).
 - **A Workspace with Docker access costs one more block device and one more container.** Docker's data is one more

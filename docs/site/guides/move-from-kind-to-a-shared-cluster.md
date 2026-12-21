@@ -188,30 +188,33 @@ there again.
 - A node has KVM, and it has no label `katacontainers.io/kata-runtime` after the install of jr2's Kata.
 
 At each converge in the VM case, `jr2 up` enforces `sandbox.vsock` (default `"isolated"`) and prints the vsock state of
-each Sandbox node. With `"isolated"`, each Sandbox node must pass the vsock-isolation trial: three short non-root pods
-in `jr2-system` prove that a guest on `kata-jr2` with no seccomp filter cannot connect to a host vsock listener. A
-listener on the network of the node waits for the guest's dial. After the dial, a control on the network of the node
-makes sure that the listener was still there and that it accepted nothing. A refusal with no such control is no result,
-because a port with no listener also refuses the guest. A node whose pods do not start in 3 minutes gets no result, and
-`jr2 up` refuses it with the reason. A Kata of another owner on Cloud Hypervisor or Firecracker, or Linux 7.0+ with
-`net.vsock.child_ns_mode = local`, passes this trial. Stock QEMU on Linux 6.x does not. Set
-`net.vsock.child_ns_mode = local` at each boot, with a file in `/etc/sysctl.d` or with a systemd that ships it: the
-kernel takes one write of it for each boot, and a value that you set by hand goes when the node restarts. jr2 writes no
-kernel setting on a node. With `operator.manage: false`, the record of `jr2 cluster init` keeps the result of the trial
-until the uid or the kernel version of the node changes. After a restart that dropped the value, run `jr2 cluster init`
-again. On a cluster where no node passes, set `sandbox.vsock` in `jr2.config.ts` to `"no-listeners"` (dedicated Linux
-nodes with no root-network-namespace listeners) or `"warn"` (kind or WSL2). Without Docker access, guest seccomp blocks
-`socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with Docker access, a privileged or unconfined
-container bypasses guest seccomp completely.
+each Sandbox node. On kind, `jr2 up` did not enforce it: a kind node is a container on the kernel of your computer, so
+jr2 cannot prove or hold a value there, and `jr2 up` only warned. On this cluster, the value of your `jr2.config.ts`
+takes effect, and `jr2 up` refuses a Sandbox node that does not meet it. With `"isolated"`, each Sandbox node must pass
+the vsock-isolation trial: three short non-root pods in `jr2-system` prove that a guest on `kata-jr2` with no seccomp
+filter cannot connect to a host vsock listener. A listener on the network of the node waits for the guest's dial. After
+the dial, a control on the network of the node makes sure that the listener was still there and that it accepted
+nothing. A refusal with no such control is no result, because a port with no listener also refuses the guest. A node
+whose pods do not start in 3 minutes gets no result, and `jr2 up` refuses it with the reason. A Kata of another owner on
+Cloud Hypervisor or Firecracker, or Linux 7.0+ with `net.vsock.child_ns_mode = local`, passes this trial. Stock QEMU on
+Linux 6.x does not. Set `net.vsock.child_ns_mode = local` at each boot, with a file in `/etc/sysctl.d` or with a systemd
+that ships it: the kernel takes one write of it for each boot, and a value that you set by hand goes when the node
+restarts. jr2 writes no kernel setting on a node. With `operator.manage: false`, the record of `jr2 cluster init` keeps
+the result of the trial until the uid or the kernel version of the node changes. After a restart that dropped the value,
+run `jr2 cluster init` again. On a cluster where no node passes, set `sandbox.vsock` in `jr2.config.ts` to
+`"no-listeners"` (dedicated Linux nodes with no root-network-namespace listeners) or `"warn"` (WSL2). Without Docker
+access, guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with Docker access, a
+privileged or unconfined container bypasses guest seccomp completely.
 
 A Sandbox lands only on a node with jr2's label of the Instance's `sandbox.vsock`: `sandbox-vsock.jr2.dev/isolated`,
 `sandbox-vsock.jr2.dev/no-listeners` or `sandbox-vsock.jr2.dev/warn`, with the value `true`. `jr2 up` and
 `jr2 cluster init` put each label on each node of jr2's Kata that passed the trial of the runtime and what that value
-asks, and take it off a node that no longer does. You do not put these labels on a node. A node that joins with Kata
-gets no Sandbox until the next `jr2 up` tries it. With `operator.manage: false`, `jr2 up` writes no label: it leaves out
-each node with no label of the Instance's value, and names it. When no node has it, `jr2 up` refuses, and the admin of
-the cluster runs `jr2 cluster init`. The user of `jr2 up` with `operator.manage: true`, and of `jr2 cluster init`, needs
-`patch` on nodes. `jr2 cluster remove` takes the labels off.
+asks, and take it off a node that no longer does. On kind, they put each label on a node that passed the trial of the
+runtime. You do not put these labels on a node. A node that joins with Kata gets no Sandbox until the next `jr2 up`
+tries it. With `operator.manage: false`, `jr2 up` writes no label: it leaves out each node with no label of the
+Instance's value, and names it. When no node has it, `jr2 up` refuses, and the admin of the cluster runs
+`jr2 cluster init`. The user of `jr2 up` with `operator.manage: true`, and of `jr2 cluster init`, needs `patch` on
+nodes. `jr2 cluster remove` takes the labels off.
 
 For a node that is not proven isolated, `jr2 up` prints the vsock listeners that it finds on the network of the node,
 with the node and the port. A listener of a pod or a container with a network of its own is not in the list. Thus the

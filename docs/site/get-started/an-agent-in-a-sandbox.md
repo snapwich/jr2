@@ -130,6 +130,11 @@ This `jr2 up` does these things too:
 - It prints the [Isolation case](../reference/glossary.md#isolation-case) of the Instance. `jr2 cluster init` installed
   Kata Containers on the kind node in [Install](install.md), when the node has KVM, so each Sandbox runs on a kernel of
   its own. When the node has no KVM, each Sandbox uses the kernel of the node, and the line is a warning.
+- On a kernel of its own, it prints a `vsock:` line for the node, and a warning that it does not hold `sandbox.vsock` on
+  a kind node. `jr2 init` wrote `vsock: "isolated"` in `jr2.config.ts`, which asks that a Sandbox cannot reach the vsock
+  listeners of your computer. A kind node is a container on the kernel of your computer, so jr2 cannot prove that. kind
+  is a cluster for development, so `jr2 up` warns and continues. On a shared cluster, the value takes effect
+  ([Move from kind to a shared cluster](../guides/move-from-kind-to-a-shared-cluster.md)).
 - It installs agent-sandbox, the controller of the life of each Sandbox, with an admission policy of jr2 that refuses a
   second pod for a Sandbox. These are parts of the cluster, so `jr2 up` lists each part and asks you first. Type `y` to
   install.

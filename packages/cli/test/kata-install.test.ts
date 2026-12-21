@@ -41,7 +41,9 @@ import {
   vsockControlPod,
   vsockDialPod,
   vsockIsolationOf,
+  vsockKindLine,
   vsockLines,
+  vsockNodeLabelsOf,
   vsockListenPod,
   vsockRefusal,
   type KataManifest,
@@ -2086,18 +2088,67 @@ test("vsockRefusal and vsockLines enforce sandbox.vsock policies (isolated, no-l
   );
   assert.match(vsockRefusal("isolated", [linux], new Map(), { fromRecord: true })!.message, /jr2 cluster init/);
 
-  // no-listeners: passes if isolated OR non-kind with 0 listeners; refuses kind or open listeners.
+  // no-listeners: passes if isolated OR non-kind with 0 listeners; refuses open listeners.
   assert.equal(vsockRefusal("no-listeners", [linux], isolated), undefined);
   assert.equal(vsockRefusal("no-listeners", [linux], exposedClean), undefined);
   assert.match(vsockRefusal("no-listeners", [linux], exposedOpen)!.message, /open vsock listener\(s\).*port 1024/);
-  assert.match(
-    vsockRefusal("no-listeners", [kind], exposedKind)!.message,
-    /kind node is a container on the host's kernel/,
-  );
 
   // warn: never refuses.
   assert.equal(vsockRefusal("warn", [linux], exposedOpen), undefined);
   assert.equal(vsockRefusal("warn", [kind], exposedKind), undefined);
+
+  // On a kind node jr2 does not hold sandbox.vsock: no value refuses it, read or not, from the record or not, and the
+  // warning names the value and the node. A node that is not of kind beside it is judged as before.
+  for (const policy of ["isolated", "no-listeners"] as const) {
+    assert.equal(vsockRefusal(policy, [kind], exposedKind), undefined, policy);
+    assert.equal(vsockRefusal(policy, [kind], new Map(), { fromRecord: true }), undefined, policy);
+    assert.equal(
+      vsockKindLine(policy, [kind], exposedKind),
+      `warning: vsock: sandbox.vsock is "${policy}", and jr2 does not hold it on the kind node k: kind is a cluster ` +
+        "for development, and a kind node is a container on the host's kernel, so a Sandbox there can connect to " +
+        "each vsock listener of the host's kernel. On each other cluster, jr2 up refuses a Sandbox node that does " +
+        "not meet the value (ADR-0085)",
+    );
+    const both = new Map([...exposedKind, ...exposedOpen]);
+    assert.match(vsockRefusal(policy, [kind, linux], both)!.message, /^vsock: sandbox\.vsock is .*\n  a: [^\n]*$/m);
+    assert.doesNotMatch(vsockRefusal(policy, [kind, linux], both)!.message, /^  k:/m);
+    assert.match(vsockKindLine(policy, [kind, linux], both)!, /on the kind node k:/);
+  }
+  // No line for "warn", for a node that is not of kind, or for a kind node that passed the vsock-isolation trial.
+  assert.equal(vsockKindLine("warn", [kind], exposedKind), undefined);
+  assert.equal(vsockKindLine("isolated", [linux], exposedOpen), undefined);
+  const kindIsolated = new Map<string, NodeRead>([
+    ["k", { kvm: "yes", vsockOk: true, vsock: [], vsockIsolated: true }],
+  ]);
+  assert.equal(vsockKindLine("isolated", [kind], kindIsolated), undefined);
+  assert.equal(vsockKindLine("no-listeners", [kind], kindIsolated), undefined);
+  const two = [
+    kind,
+    { metadata: { name: "k2" }, spec: { providerID: "kind://docker/jr2/k2" } } as unknown as NodeObject,
+  ];
+  assert.match(vsockKindLine("isolated", two, new Map())!, /on the kind nodes k, k2:/);
+
+  // jr2's labels: a kind node that passed the trial of the runtime gets the label of each value; a node that is not
+  // of kind gets the label of each value that it meets; a node that was not tried gets none.
+  const ON = { [ISOLATED]: "true", [NO_LISTENERS]: "true", [WARN]: "true" };
+  assert.deepEqual(vsockNodeLabelsOf(kind, exposedKind.get("k"), true), ON);
+  assert.deepEqual(vsockNodeLabelsOf(kind, undefined, true), ON);
+  assert.deepEqual(vsockNodeLabelsOf(kind, exposedKind.get("k"), false), {
+    [ISOLATED]: null,
+    [NO_LISTENERS]: null,
+    [WARN]: null,
+  });
+  assert.deepEqual(vsockNodeLabelsOf(linux, exposedOpen.get("a"), true), {
+    [ISOLATED]: null,
+    [NO_LISTENERS]: null,
+    [WARN]: "true",
+  });
+  assert.deepEqual(vsockNodeLabelsOf(linux, exposedClean.get("a"), true), {
+    [ISOLATED]: null,
+    [NO_LISTENERS]: "true",
+    [WARN]: "true",
+  });
+  assert.deepEqual(vsockNodeLabelsOf(linux, isolated.get("a"), true), ON);
 });
 
 test("convergeKata enforces sandbox.vsock default (isolated), no-listeners, and warn (ADR-0085)", async () => {
@@ -2145,20 +2196,67 @@ test("convergeKata enforces sandbox.vsock default (isolated), no-listeners, and 
     "no extra vsock trial needed for clean non-kind node",
   );
 
-  // "no-listeners" refuses a kind node when unisolated (after trying isolation and seeing connected).
+  // "no-listeners" does not refuse a kind node: the trial runs (its record has no result), sees connected, and the
+  // converge warns and goes on.
   const k3 = mkNode(true);
   const p3 = await planKata(asKube(k3), { nodes: k3.nodes, manifest: m });
-  await assert.rejects(
-    convergeKata(asKube(k3), p3, {
-      manifest: m,
-      nodes: k3.nodes,
-      image: "op",
-      log: () => {},
-      vsock: "no-listeners",
-      ...quiet,
-    }),
-    /sandbox\.vsock is "no-listeners"[\s\S]*kind node/,
+  const l3: string[] = [];
+  await convergeKata(asKube(k3), p3, {
+    manifest: m,
+    nodes: k3.nodes,
+    image: "op",
+    log: (l) => l3.push(l),
+    vsock: "no-listeners",
+    ...quiet,
+  });
+  assert.ok(
+    k3.podRequests.some((r) => r.includes(VSOCK_LISTEN_APP)),
+    "the trial gives the vsock line",
   );
+  assert.ok(
+    l3.some((l) => /^vsock: a: unknown — a kind node is a container on the host's kernel/.test(l)),
+    l3.join("\n"),
+  );
+  assert.ok(
+    l3.some((l) =>
+      l.startsWith('warning: vsock: sandbox.vsock is "no-listeners", and jr2 does not hold it on the kind node a:'),
+    ),
+    l3.join("\n"),
+  );
+
+  // The default ("isolated") does not refuse a kind node either. Its own record entry gives the result of an earlier
+  // trial, so the converge runs no vsock-isolation trial again, and warns.
+  const k5 = mkNode(true);
+  k5.record = { a: factsEntry("ua", "yes", { vsockIsolated: false, vsockIsolatedWhy: "reached host" }) };
+  const p5 = await planKata(asKube(k5), { nodes: k5.nodes, manifest: m });
+  const l5: string[] = [];
+  const f5 = await convergeKata(asKube(k5), p5, {
+    manifest: m,
+    nodes: k5.nodes,
+    image: "op",
+    log: (l) => l5.push(l),
+    ...quiet,
+  });
+  assert.equal(f5.case, "kata");
+  assert.ok(!k5.podRequests.some((r) => r.includes(VSOCK_LISTEN_APP)), "the record gives the result: no trial");
+  assert.ok(
+    l5.some((l) =>
+      l.startsWith('warning: vsock: sandbox.vsock is "isolated", and jr2 does not hold it on the kind node a:'),
+    ),
+    l5.join("\n"),
+  );
+
+  // A kind node whose record proves isolation gets no warning.
+  const k6 = mkNode(true);
+  k6.record = { a: factsEntry("ua", "yes", { vsockIsolated: true }) };
+  const p6 = await planKata(asKube(k6), { nodes: k6.nodes, manifest: m });
+  const l6: string[] = [];
+  await convergeKata(asKube(k6), p6, { manifest: m, nodes: k6.nodes, image: "op", log: (l) => l6.push(l), ...quiet });
+  assert.ok(
+    l6.some((l) => /^vsock: a: isolated/.test(l)),
+    l6.join("\n"),
+  );
+  assert.ok(!l6.some((l) => l.startsWith("warning: vsock:")), l6.join("\n"));
 
   // "warn" skips the vsock trial and succeeds on an unisolated kind node.
   const k4 = mkNode(true);
@@ -2174,11 +2272,12 @@ test("convergeKata enforces sandbox.vsock default (isolated), no-listeners, and 
   assert.ok(!k4.podRequests.some((r) => r.includes(VSOCK_LISTEN_APP)), "warn skips vsock trial");
 
   // jr2's labels (ADR-0085), put before the refusal: the node that the guest reached the host from meets "no-listeners"
-  // by its read (not of kind, no listener) and "warn", never "isolated"; on a kind node, "warn" alone.
+  // by its read (not of kind, no listener) and "warn", never "isolated"; a kind node gets the label of each value,
+  // because jr2 does not hold sandbox.vsock there.
   assert.deepEqual(k1.labeled, [`a ${NO_LISTENERS}=true`, `a ${WARN}=true`]);
   assert.deepEqual(k2.labeled, [`a ${NO_LISTENERS}=true`, `a ${WARN}=true`]);
-  assert.deepEqual(k3.labeled, [`a ${WARN}=true`]);
-  assert.deepEqual(k4.labeled, [`a ${WARN}=true`]);
+  for (const k of [k3, k4, k5])
+    assert.deepEqual(k.labeled, [`a ${ISOLATED}=true`, `a ${NO_LISTENERS}=true`, `a ${WARN}=true`]);
 });
 
 test("M-10: a Sandbox is placed only on a node with jr2's label of its sandbox.vsock, which the converge puts on each node that passed its trials and takes off each node that no longer does (ADR-0085)", async () => {
@@ -2279,7 +2378,7 @@ test("M-10: with operator.manage: false, jr2 up writes no label; a node of jr2's
       node: "b",
       why:
         `no label ${ISOLATED}: \`jr2 cluster init\` puts it on a node that passed jr2's trials and meets this ` +
-        "sandbox.vsock",
+        "sandbox.vsock, or is a kind node",
     },
   ]);
   assert.deepEqual(k.labeled, []);
@@ -2312,6 +2411,37 @@ test("M-10: with operator.manage: false, jr2 up writes no label; a node of jr2's
     },
   );
   assert.ok(!none.applied.some((a) => a.includes(KATA_TRIAL_APP)), "no trial, no pod");
+
+  // A kind node that `jr2 cluster init` labeled for each value, whose record says that a guest reached the host: the
+  // converge from the record does not refuse it, writes no label, and warns.
+  const kind = new FakeKata([
+    {
+      ...node("k", { [ISOLATED]: "true", [NO_LISTENERS]: "true", [WARN]: "true" }),
+      spec: { providerID: "kind://docker/jr2/k" },
+    } as unknown as NodeObject,
+  ]);
+  kind.classes = [jr2Class()];
+  kind.record = { k: factsEntry("uk", "yes", { vsockIsolated: false, vsockIsolatedWhy: "reached host" }) };
+  const pk = await planKata(asKube(kind), { nodes: kind.nodes, manifest: m });
+  const lk: string[] = [];
+  const fk = await convergeKata(asKube(kind), pk, {
+    manifest: m,
+    nodes: kind.nodes,
+    image: "op",
+    log: (l) => lk.push(l),
+    ...quiet,
+    trialNamespace: "myinst",
+    fromRecord: true,
+  });
+  assert.deepEqual(fk.case === "kata" ? fk.nodes : [], ["k"]);
+  assert.deepEqual(kind.labeled, []);
+  assert.ok(!kind.podRequests.some((r) => r.includes(VSOCK_LISTEN_APP)), "no vsock trial from the record");
+  assert.ok(
+    lk.some((l) =>
+      l.startsWith('warning: vsock: sandbox.vsock is "isolated", and jr2 does not hold it on the kind node k:'),
+    ),
+    lk.join("\n"),
+  );
 });
 
 void (null as unknown as KubeObject);

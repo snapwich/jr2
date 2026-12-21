@@ -7951,14 +7951,20 @@ test("sandbox.vsock defaults to isolated, refuses unisolated Kata nodes, and hon
   wNoListenersClean.kube.vsockDial["kind-test-control-plane"] = connected;
   assert.equal(await up(["--yes"], wNoListenersClean.io), 0, wNoListenersClean.err.join(""));
 
-  // Explicit `sandbox: { vsock: "no-listeners" }` refuses a kind node when unisolated.
-  const wNoListenersKind = mkWorld(
-    await withWorkspace(await mkInstance(`export default { name: "myinst", sandbox: { vsock: "no-listeners" } };\n`)),
-  );
-  wNoListenersKind.kube.nodes[0]!.spec = {
-    ...wNoListenersKind.kube.nodes[0]!.spec,
-    providerID: "kind://docker/test/kind-test-control-plane",
-  } as never;
-  wNoListenersKind.kube.vsockDial["kind-test-control-plane"] = connected;
-  await assert.rejects(up(["--yes"], wNoListenersKind.io), /sandbox\.vsock is "no-listeners"[\s\S]*kind node/);
+  // On a kind node jr2 does not hold sandbox.vsock: the default and "no-listeners" warn, and go on.
+  for (const config of [`{ name: "myinst" }`, `{ name: "myinst", sandbox: { vsock: "no-listeners" } }`]) {
+    const wKind = mkWorld(await withWorkspace(await mkInstance(`export default ${config};\n`)));
+    wKind.kube.nodes[0]!.spec = {
+      ...wKind.kube.nodes[0]!.spec,
+      providerID: "kind://docker/test/kind-test-control-plane",
+    } as never;
+    wKind.kube.vsockDial["kind-test-control-plane"] = connected;
+    assert.equal(await up(["--yes"], wKind.io), 0, wKind.err.join(""));
+    const out = wKind.err.join("");
+    assert.match(
+      out,
+      /warning: vsock: sandbox\.vsock is "(isolated|no-listeners)", and jr2 does not hold it on the kind node kind-test-control-plane: kind is a cluster for development/,
+    );
+    assert.doesNotMatch(out, /sandbox\.vsock is "[a-z-]+", and (a Sandbox node|\d+ Sandbox nodes)/);
+  }
 });
