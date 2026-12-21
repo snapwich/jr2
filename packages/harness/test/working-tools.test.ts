@@ -127,6 +127,45 @@ test("grep: falls back to plain grep when rg is absent from PATH", async () => {
   }
 });
 
+/** A grep over one file of `content`, in a folder of its own. */
+async function grepOver(content: string, pattern: string): Promise<string> {
+  const work = mkdtempSync(join(tmpdir(), "jr2-grep-bound-"));
+  writeFileSync(join(work, "f.txt"), content);
+  const grep = workingToolsFor(definition, work, { children: testChildren({ work }) }).find((t) => t.name === "grep");
+  assert.ok(grep);
+  return output(grep, { pattern });
+}
+
+test("grep: a long line is cut at 500 characters, with pi's words", async () => {
+  const out = await grepOver(`needle${"x".repeat(2000)}\n`, "needle");
+  const [line, notice] = out.split("\n");
+  // rg names the file `./f.txt` when it searches `.`.
+  const head = line!.slice(0, line!.indexOf("needle"));
+  assert.equal(line, `${head}needle${"x".repeat(500 - `${head}needle`.length)}... [truncated]`);
+  assert.equal(notice, "Some lines truncated to 500 chars. Use read tool to see full lines");
+});
+
+test("grep: the answer is at most 50 KB, and says that more lines were cut", async () => {
+  // 150 lines of 400 characters: below the line bound, above the byte bound.
+  const out = await grepOver(`needle${"x".repeat(400)}\n`.repeat(150), "needle");
+  assert.ok(Buffer.byteLength(out) <= 50 * 1024 + 200, `${Buffer.byteLength(out)} bytes`);
+  assert.match(out, /\n… \d+ more lines truncated \(50KB limit\) — narrow the search$/);
+});
+
+test("grep: more than 200 short lines keep the line bound and its words", async () => {
+  const out = await grepOver("needle\n".repeat(250), "needle");
+  const lines = out.split("\n");
+  assert.equal(lines.length, 201);
+  assert.equal(lines.at(-1), "… 50 more lines truncated — narrow the search");
+});
+
+test("grep: an output past the search's buffer answers its first lines, not an error", async () => {
+  // 6 MiB of matching lines: past the 4 MiB that the Harness keeps of the search.
+  const out = await grepOver(`needle${"y".repeat(1000)}\n`.repeat(6 * 1024), "needle");
+  assert.match(out, /^(?:\.\/)?f\.txt:1:needle/);
+  assert.match(out, /… more lines truncated \(50KB limit\) — narrow the search\n/);
+});
+
 test("grep: a broken pattern throws — pi renders the message as the isError result", async () => {
   await assert.rejects(output(tool("grep"), { pattern: "[unclosed" }));
 });
