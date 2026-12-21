@@ -967,8 +967,8 @@ export function runClaudeCodeSubmissionFor(deps: ClaudeTurnDeps): RunSubmission 
           const spent = priceGuestUsage(withdrawn.byModel, modelsOf(guest));
           if (spent) seat?.spent(spent);
         } catch (err) {
-          // The Usage of the Turn did not come: its Settlement carries no usage.
-          seat?.lost();
+          // The Usage of the Turn did not come: its Settlement carries no usage, and says why.
+          seat?.lost(`proxy gave no count of the Turn: ${err instanceof Error ? err.message : String(err)} (ADR-0086)`);
           log(
             logLine("harness", [
               ["action", "withdraw-failed"],

@@ -95,7 +95,9 @@ export type WorkspaceReport = {
  * what the providers reported: an answer that a sweep, a cut or a provider error ended adds only
  * what came before the end, and an attempt that the engine retried adds nothing. The Orchestrator
  * adds a known `usage` to the run's record and counts an absent one as not known (`usage.ts`); the
- * @model tier also records it for each trial (ADR-0066). `report`: the
+ * @model tier also records it for each trial (ADR-0066). `usageUnknown`: present when `usage` is
+ * absent, and says why the Usage is not known (a restart of the Harness, a withdraw of a guest
+ * harness's token that gave no count, a run that did not report in time). `report`: the
  * Workspace's figures as the Harness of a Sandbox held them when it settled (ADR-0087); the
  * Instance Harness sends none, and one out of its shape is dropped (`harness-client.ts`). */
 export type Settlement = {
@@ -103,6 +105,7 @@ export type Settlement = {
   outcome: SettlementOutcome;
   error?: SettlementError;
   usage?: SubmissionUsage;
+  usageUnknown?: string;
   report?: WorkspaceReport;
 };
 
