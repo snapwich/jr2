@@ -252,7 +252,7 @@ test("each refusal of the guest route is proxy's status, kind and words (guest_t
   // A model that the Turn did not admit.
   has('what = "the model " + strconv.Quote(*j.model) + " is not a model of this Turn"', "the model's words");
   has('admitted := "this Turn admits " + strings.Join(models, ", ")', "the admitted models' words");
-  has('return "", 0, http.StatusForbidden, errPermission, "model", what + ": " + admitted', "the model's status");
+  has('return "", 0, http.StatusForbidden, errPermission, keyModel, what + ": " + admitted', "the model's status");
   assert.deepEqual(guestRefusals.model("claude-opus-5-5", ["claude-sonnet-5-5", "claude-haiku-5-5"]), {
     status: 403,
     body: {
