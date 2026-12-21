@@ -28,13 +28,22 @@ export function pointerOf(text: string): { oid: string; size: number } | undefin
  * answer, and this throws. A size of -12 once moved the reader back for ever and filled the heap.
  */
 export function batchBlobs(out: Buffer): Buffer[] {
-  const blobs: Buffer[] = [];
+  return batchBlobsById(out).map((b) => b.blob);
+}
+
+/**
+ * Each blob of `cat-file --batch`'s output, with the object id that its own header names, as
+ * `batchBlobs` reads it. A caller that pairs an answer with its request pairs it by this id, never
+ * by its position: a `<sha> missing` line, or a line that Workspace code wrote, moves the position.
+ */
+export function batchBlobsById(out: Buffer): { id: string; blob: Buffer }[] {
+  const blobs: { id: string; blob: Buffer }[] = [];
   let at = 0;
   while (at < out.length) {
     const nl = out.indexOf(0x0a, at);
     if (nl < 0) break;
     const header = out.subarray(at, nl).toString("latin1");
-    const [, type, size] = header.split(" ");
+    const [id, type, size] = header.split(" ");
     if (type === undefined || size === undefined) {
       at = nl + 1; // `<input> missing`
       continue;
@@ -45,7 +54,7 @@ export function batchBlobs(out: Buffer): Buffer[] {
         `git cat-file --batch gave a malformed answer: the header "${shown(header)}" names no object of the output`,
       );
     }
-    if (type === "blob") blobs.push(out.subarray(nl + 1, nl + 1 + n));
+    if (type === "blob") blobs.push({ id: id!, blob: out.subarray(nl + 1, nl + 1 + n) });
     at = nl + 1 + n + 1;
   }
   return blobs;
