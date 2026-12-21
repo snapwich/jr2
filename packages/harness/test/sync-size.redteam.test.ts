@@ -4,7 +4,8 @@
 // abort. The branch is the Sandbox's: Workspace code can commit on it at any time. (A commit object
 // of 48 MiB was also tried on 2026-12-20: the sync answered `not-synced` and the Harness's rss rose
 // by 34 MiB, so the size of one commit is no defect.)
-// Expected after a fix: a bound on the count of the commits that a sync copies, or on its time.
+// Fixed: a sync copies at most `SYNC_MAX_COMMITS` (1000) commits, and above that it answers
+// `not-synced` with the reason at once; the whole sync has `SYNC_DEADLINE_MS`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { syncer } from "../src/sync.ts";
+import { SYNC_MAX_COMMITS, syncer } from "../src/sync.ts";
 import { testChildren } from "./support/children.ts";
 
 const AGENT = {
@@ -57,7 +58,7 @@ async function pod() {
   return { root, tree, git, source, published, sync, env };
 }
 
-test("REDTEAM E-3a: the sync copies every commit after the pushed one, two git processes each, with no bound", async () => {
+test("REDTEAM E-3a: a sync of more commits after the pushed one than its bound moves nothing, at once", async () => {
   const p = await pod();
   const COMMITS = Number(process.env.REDTEAM_COMMITS ?? 2000);
   // Workspace code commits on the branch after the pin: `git fast-import` makes them quickly.
@@ -75,7 +76,12 @@ test("REDTEAM E-3a: the sync copies every commit after the pushed one, two git p
     `E-3a: ${COMMITS} commits after the pushed one: sync ${JSON.stringify(answer).slice(0, 120)} in ${ms} ms ` +
       `(${(ms / COMMITS).toFixed(1)} ms for each commit; one sync at a time in this Harness)`,
   );
-  assert.equal(answer.sync, "synced");
-  // A bound would refuse or stop this; today the time grows with the count, with no limit.
+  // Above the bound the sync moves nothing, and says why; below it, it copies them.
+  if (COMMITS > SYNC_MAX_COMMITS) {
+    assert.equal(answer.sync, "not-synced");
+    assert.match((answer as { reason: string }).reason, /more than 1000 commits after the pushed commit/);
+  } else {
+    assert.equal(answer.sync, "synced");
+  }
   assert.ok(ms < 5_000, `the sync held the Harness's sync queue for ${ms} ms for ${COMMITS} commits`);
 });
