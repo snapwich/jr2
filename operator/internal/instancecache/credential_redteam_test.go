@@ -15,8 +15,9 @@ import (
 
 // Red team v0.12.0, M-3. Invariant: the credential of a Repo is used for that Repo alone (ADR-0051).
 // Who can push to the Binding's base writes `.lfsconfig`. The helper's scope is the origin (scheme and host), so an
-// `.lfsconfig` that names the LFS path of ANOTHER repository on the same origin gets the Repo's token there.
-// This test FAILS today: the remote gets the token on `/secret/vault.git/info/lfs/...`.
+// `.lfsconfig` that names the LFS path of ANOTHER repository on the same origin got the Repo's token there. The helper
+// is keyed on the Repo's own path now (7.10: "A Repo's credential is valid only for URLs under the Repo's own path"):
+// the other path gets no token, and the Repo's own LFS path, derived or named in `.lfsconfig`, still gets it.
 func TestRedteamTheTokenOfARepoStaysOnTheReposOwnPath(t *testing.T) {
 	requireLFS(t)
 	isolate(t)
@@ -44,6 +45,38 @@ func TestRedteamTheTokenOfARepoStaysOnTheReposOwnPath(t *testing.T) {
 	if len(leaked) > 0 {
 		t.Fatalf("the token of org/app went to the path of another repository of the origin, %d requests: %q", len(leaked), leaked)
 	}
+	rm.mu.Unlock()
+
+	// The control: the Repo's own LFS path, as git-lfs derives it and as an `.lfsconfig` names it with `.git`, gets
+	// the token, and the object comes. Without it the first half would pass for a helper that answers for nothing.
+	for i, lfsconfig := range []string{"", "[lfs]\n\turl = " + rm.srv.URL + "/org/own%d.git/info/lfs\n"} {
+		name := fmt.Sprintf("org/own%d", i)
+		own := rm.repo(name)
+		content := fmt.Appendf(nil, "an object of the repository itself, %d\n", i)
+		pointer, oid := rm.putLFS(content)
+		if lfsconfig != "" {
+			write(t, filepath.Join(own, ".lfsconfig"), fmt.Appendf(nil, lfsconfig, i))
+		}
+		commitFile(t, own, "data.bin", []byte(pointer))
+		run(t, "", "ls-remote", w.route(name))
+		code, body := w.post("/"+name+".git/info/lfs/objects/batch", lfsMediaType,
+			fmt.Appendf(nil, `{"operation":"download","objects":[{"oid":"%s","size":%d}]}`, oid, len(content)), nil)
+		if code != 200 || !strings.Contains(body, `"download"`) {
+			t.Fatalf("%s (.lfsconfig %q): the ask of its own object gave %d %s", name, lfsconfig, code, body)
+		}
+		rm.mu.Lock()
+		got := false
+		for j, p := range rm.paths {
+			if strings.Contains(p, " /"+name+".git/info/lfs/") && rm.auths[j] == testAuth {
+				got = true
+			}
+		}
+		rm.mu.Unlock()
+		if !got {
+			t.Fatalf("%s: its own LFS server never got the token", name)
+		}
+	}
+	rm.mu.Lock()
 }
 
 // Red team v0.12.0, M-3, second statement: an `.lfsconfig` of an https Repo that names an `http://` LFS server on the

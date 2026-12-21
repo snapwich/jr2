@@ -878,7 +878,9 @@ func (c *call) lfsBatch(ctx context.Context, client *http.Client, api *lfsAPI, o
 	} else if err := c.hrefRefusal(u); err != nil {
 		return nil, fmt.Errorf("the LFS server's batch url is refused: %w", err)
 	}
-	onOrigin := c.onPushOrigin(target)
+	// The batch API gets the token only under the push url's own path: an `.lfsconfig` that names
+	// another repository of the same origin gets none (ADR-0051).
+	onOrigin := c.underPushPath(target)
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(raw))
 		if err != nil {
@@ -917,7 +919,7 @@ func (c *call) lfsBatch(ctx context.Context, client *http.Client, api *lfsAPI, o
 			// The origin rule is why only when the push holds a token that the rule withheld.
 			case res.StatusCode == http.StatusUnauthorized && !sentToken && !api.authenticated && c.holdsToken() &&
 				!onOrigin:
-				why += ": " + originRule + ", and the LFS server is on another origin"
+				why += ": " + pathRule + ", and the LFS server is not under it"
 			case res.StatusCode == http.StatusUnauthorized, res.StatusCode == http.StatusForbidden:
 				why += ": the server refused the credential"
 			}
@@ -1008,6 +1010,31 @@ func lfsParse(objects []lfsAnswer) map[string]lfsState {
 
 // originRule is why jr2 gave no token for a url on another origin (ADR-0051).
 const originRule = "jr2 sends the push token only to the push url's origin (scheme, host, port)"
+
+// pathRule is why jr2 gave no token to a batch API outside the push url's own path (ADR-0051).
+const pathRule = "jr2 sends the push token to an LFS server only under the push url's own path (scheme, host, port, " +
+	"and the path with or without .git)"
+
+// underPushPath reports that raw is under the push url's own path: its origin, and its path, with or
+// without `.git`, or a path below it at a `/`. A url with a query is not.
+func (c *call) underPushPath(raw string) bool {
+	a, errA := url.Parse(raw)
+	b, errB := url.Parse(strings.TrimSpace(c.spec.URL))
+	if errA != nil || errB != nil || a.RawQuery != "" || !c.onPushOrigin(raw) {
+		return false
+	}
+	own := strings.TrimSuffix(strings.TrimRight(b.Path, "/"), ".git")
+	if own == "" {
+		return false
+	}
+	path := strings.TrimRight(a.Path, "/")
+	for _, p := range []string{own, own + ".git"} {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
+	}
+	return false
+}
 
 // holdsToken reports that the push holds a token: its url is https (ADR-0051).
 func (c *call) holdsToken() bool {

@@ -189,19 +189,20 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   entry itself and reads only that entry's Secret; a token entry with no clone Secret gets none, and the clone is
   anonymous. The Orchestrator, the operator and a Custodian hold no clone credential (ADR-0068). The Secret uses Flux's
   key names (`username`/`password`; `identity`, `identity.pub`, `known_hosts`), so a Flux or Argo user reuses the Secret
-  they have. With a token, the cache's helper answers for the Repo's own origin alone (scheme, host and port), and its
-  clone, probe and fetch follow no redirect, so the token never reaches an origin outside the entry. A repository that
-  moved, and that its old url redirects to, is cloned by its new url. **The list is also the match.** A per-run url, a
-  run input or a ticket field, is otherwise a way to spend the cluster's credential against any host: one that matches
-  no entry is refused at attach, naming the list, and the operator and the cache each refuse it again
+  they have. With a token, the cache's helper answers for the urls under the Repo's own path alone (scheme, host and
+  port, and the Repo's path with and without `.git`), and its clone, probe and fetch follow no redirect, so the token
+  never reaches an origin outside the entry, nor another repository of the same origin. A repository that moved, and
+  that its old url redirects to, is cloned by its new url. **The list is also the match.** A per-run url, a run input or
+  a ticket field, is otherwise a way to spend the cluster's credential against any host: one that matches no entry is
+  refused at attach, naming the list, and the operator and the cache each refuse it again
   ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)). A
   static binding is code the Instance typechecked and deployed, so it is admitted without a match and cloned
   anonymously; a private one then fails at the cache with git's error. `jr2 init` scaffolds one wildcard entry,
   `{ match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" }`, with a comment saying to narrow it before anything
   untrusted can start a run, and that it also pushes: a `push()` whose Repo Slot url it matches, a per-run url included,
   spends the same token or key. So the open match is in the user's file and commit, never implied.
-- **A Repo's LFS objects live in its cache, and its token stays on its own origin.** A Repo that stores files with Git
-  LFS needs no declaration: the commit's `.gitattributes` says so. The cache keeps the LFS objects beside the bare
+- **A Repo's LFS objects live in its cache, and its token stays on its own path.** A Repo that stores files with Git LFS
+  needs no declaration: the commit's `.gitattributes` says so. The cache keeps the LFS objects beside the bare
   repository, in its `lfs/objects`, and gets only the objects that a Sandbox asks for and that a commit of the cache
   names (ADR-0053), never the whole history. The LFS server is the one that `.lfsconfig` names at the Binding's base, or
   else the one that git-lfs derives from the url. The base comes from the Workspace's facts, through its Custodian, for
@@ -210,12 +211,16 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   first slot's base names the server for the cache's ask, and a push reads `.lfsconfig` at the Binding's base of its own
   slot. Who can push to that base writes its `.lfsconfig`, so the cache accepts only an http(s) server, or an ssh server
   on the host of an ssh Repo's url: never a path of its own disk, and the Repo's ssh key never goes to another host. The
-  credential helper still answers only for the Repo's own origin (scheme, host and port), so an LFS server on another
-  origin gets no token, also after a redirect: a public one works, and a private one fails, at the cache with git-lfs's
-  error and at a push with the Effector's reason, which names this rule (ADR-0067). An href in the server's batch answer
-  on the Repo's own origin can get the token, as git-lfs gives it after a 401. An href on any other origin, as GitHub's
-  object store is, gets only the headers of the batch answer. The server cannot change what a file holds, because the
-  cache checks each object against its oid. An evicted cache takes its LFS objects with it.
+  cache gives the token only to an LFS server under the Repo's own path, such as the one that git-lfs derives
+  (`<path>.git/info/lfs`). git-lfs asks for the credential of the Repo's git url for each LFS server on the same origin,
+  whatever its path, so the helper's key alone cannot hold the token there: the cache runs git-lfs with no token for a
+  server outside the Repo's path. So an LFS server on another origin, or at another path of the same origin
+  (`/<other>.git/info/lfs`), gets no token, also after a redirect: a public one works, and a private one fails, at the
+  cache with git-lfs's error and at a push with the Effector's reason, which names this rule (ADR-0067). An href in the
+  batch answer of the Repo's own LFS server, on the Repo's own origin, can get the token, as git-lfs gives it after a
+  401: that server is the Repo's own forge. An href on any other origin, as GitHub's object store is, gets only the
+  headers of the batch answer. The server cannot change what a file holds, because the cache checks each object against
+  its oid. An evicted cache takes its LFS objects with it.
 - **An entry may carry a push credential and a signing key** (ADR-0067), checked by shape when the config loads:
   `push?: { sshKey } | { token }`, the credential a `push()` to a Binding under the entry spends — absent, the clone
   credential pushes, and an entry with no credential admits a clone, never a push; a token goes Basic over https through

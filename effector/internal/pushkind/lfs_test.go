@@ -1039,7 +1039,7 @@ func TestAnLFSServerOnAnotherHostGetsNoToken(t *testing.T) {
 	req := f.lfsRequest(false)
 	req.Push.URL = srv.URL + "/" + filepath.Base(f.pod.Remote)
 	out := f.runner.Run(t.Context(), req)
-	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" || !strings.Contains(out.Reason, originRule) ||
+	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" || !strings.Contains(out.Reason, pathRule) ||
 		strings.Contains(out.Reason, "refused the credential") {
 		t.Fatalf("got %+v %+v", out, out.Push)
 	}
@@ -1408,5 +1408,38 @@ func TestTheBatchAPIOfAnHTTPSPushIsNamedExactlyOnlyOnItsHostAndPort(t *testing.T
 		if got := c.apiExact(tc.host, tc.port); got != tc.want {
 			t.Errorf("push %s, %s:%s: got %v, want %v", tc.push, tc.host, tc.port, got, tc.want)
 		}
+	}
+}
+
+// M-3: a private LFS server that `.lfsconfig` names on the push url's own origin, at the path of
+// another repository, gets no token: a Repo's credential is valid only under the Repo's own path
+// (ADR-0051). The batch answers 401, the reason names the path rule, and nothing is pushed.
+func TestAnLFSServerAtAnotherPathOfTheOriginGetsNoToken(t *testing.T) {
+	f := lfsFixture(t, "")
+	lfs := newLFSServer(t, f)
+	srv, want := httpsLFS(t, f, lfs)
+	lfs.want = want
+	lfsConfigAtBase(t, f, srv.URL+"/secret/vault.git/info/lfs")
+	before := remoteRef(f)
+	largeFile(t, f, "big.bin", "private\n", true)
+
+	req := f.lfsRequest(false)
+	req.Push.URL = srv.URL + "/" + filepath.Base(f.pod.Remote)
+	out := f.runner.Run(t.Context(), req)
+	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" || !strings.Contains(out.Reason, pathRule) {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	asked := false
+	for _, r := range lfs.requests() {
+		asked = asked || strings.Contains(r.Path, "/secret/vault.git/")
+		if r.Auth != "" {
+			t.Fatalf("the LFS server at another path of the origin got an Authorization: %+v", r)
+		}
+	}
+	if !asked {
+		t.Fatalf("the LFS server at the other path got no request, so the test shows nothing: %+v", lfs.requests())
+	}
+	if after := remoteRef(f); after != before {
+		t.Fatalf("the remote moved from %s to %s", before, after)
 	}
 }

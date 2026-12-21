@@ -195,3 +195,35 @@ func TestAClientThatStopsReadingIsCutAtTheUploadPackBound(t *testing.T) {
 func contains(list []string, s string) bool {
 	return slices.Contains(list, s)
 }
+
+// TestTheTokensScopeIsTheReposOwnPath: the helper's keys and the check of an
+// LFS server hold the Repo's path, with and without `.git`, at a `/`.
+func TestTheTokensScopeIsTheReposOwnPath(t *testing.T) {
+	for _, raw := range []string{"https://Git.Example/org/app.git", "https://git.example/org/app", "https://git.example/org/app/"} {
+		r, err := ParseRepo(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := r.credentialScopes(), []string{"https://git.example/org/app", "https://git.example/org/app.git"}; !slices.Equal(got, want) {
+			t.Fatalf("%s: the scopes are %q, want %q", raw, got, want)
+		}
+		for url, under := range map[string]bool{
+			"https://git.example/org/app.git/info/lfs":      true,
+			"https://git.example/org/app/info/lfs":          true,
+			"https://GIT.example/org/app.git/info/lfs/":     true,
+			"https://git.example/org/app.git":               true,
+			"https://git.example/secret/vault.git/info/lfs": false,
+			"https://git.example/org/app.gitx/info/lfs":     false,
+			"https://git.example/org/apps.git/info/lfs":     false,
+			"https://git.example/org":                       false,
+			"http://git.example/org/app.git/info/lfs":       false,
+			"https://git.example:8443/org/app.git/info/lfs": false,
+			"https://other.example/org/app.git/info/lfs":    false,
+			"https://git.example/org/app.git/info/lfs?x=1":  false,
+		} {
+			if got := r.underOwnPath(url); got != under {
+				t.Errorf("%s: underOwnPath(%s) = %v, want %v", raw, url, got, under)
+			}
+		}
+	}
+}

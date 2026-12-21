@@ -153,11 +153,12 @@ var errNoSecret = errors.New("the entry's Secret is not mounted")
 // git-lfs that the cache runs against the Repo's remote. The url's scheme
 // picks the entry's field; an entry with no Secret for that scheme, or no
 // entry, gives an anonymous fetch. For a token, the helper answers for the
-// Repo's own origin alone, and git follows no redirect, so the token never
-// reaches another origin (ADR-0051). The cache reads only that entry's
+// urls under the Repo's own path alone (credentialScopes), and git follows no
+// redirect, so the token reaches no other origin, and no other repository of
+// the same origin, such as an LFS server that an `.lfsconfig` names (ADR-0051). The cache reads only that entry's
 // Secret. sshArgs are the options of ssh's command line past the key and the
 // host keys; remoteEnv adds the address that the guard judged.
-func (s *Server) credentialEnv(r Repo) (env []string, cfg [][2]string, sshArgs string, err error) {
+func (s *Server) credentialEnv(r Repo, token bool) (env []string, cfg [][2]string, sshArgs string, err error) {
 	env = []string{"GIT_TERMINAL_PROMPT=0"}
 	cfg = [][2]string{{"http.followRedirects", gitFalse}}
 	sshArgs = "-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -F /dev/null"
@@ -169,7 +170,7 @@ func (s *Server) credentialEnv(r Repo) (env []string, cfg [][2]string, sshArgs s
 	case schemeHTTPS:
 		// A token goes over https alone: over http it would be the token
 		// in the clear. An http url is fetched with no credential.
-		if entry.TokenSecret == "" {
+		if entry.TokenSecret == "" || !token {
 			break
 		}
 		dir := filepath.Join(s.opts.SecretsDir, entry.TokenSecret)
@@ -181,7 +182,15 @@ func (s *Server) credentialEnv(r Repo) (env []string, cfg [][2]string, sshArgs s
 		env = append(env,
 			envUsername+"="+strings.TrimSpace(string(username)),
 			envPassword+"="+strings.TrimSpace(string(password)))
-		cfg = append(cfg, [2]string{"credential." + r.origin() + ".helper", credentialHelper})
+		// git matches the helper's key against the url with its path. git-lfs
+		// sends the path to `git credential fill` only when useHttpPath holds
+		// for the url, so the same key sets it: with no path, a key with a path
+		// matches nothing, and the Repo's own LFS server gets no token.
+		for _, scope := range r.credentialScopes() {
+			cfg = append(cfg,
+				[2]string{"credential." + scope + ".helper", credentialHelper},
+				[2]string{"credential." + scope + ".useHttpPath", "true"})
+		}
 	case schemeSSH:
 		if entry.SSHSecret == "" {
 			break
@@ -220,7 +229,16 @@ func (s *Server) credentialEnv(r Repo) (env []string, cfg [][2]string, sshArgs s
 // git-lfs go through a connector of their own, which done stops; ssh goes to
 // the address of the Repo's host that the guard judged.
 func (s *Server) remoteEnv(ctx context.Context, r Repo) (env []string, done func(), err error) {
-	env, cfg, sshArgs, err := s.credentialEnv(r)
+	return s.remoteEnvWith(ctx, r, true)
+}
+
+// remoteEnvWith is remoteEnv; with token false, an https Repo's token is not
+// in it. An LFS fetch from a server outside the Repo's own path runs so:
+// git-lfs asks for the credential of the Repo's git url for each LFS server
+// of the same origin, whatever its path, so the helper's key cannot keep the
+// token from it (ADR-0051).
+func (s *Server) remoteEnvWith(ctx context.Context, r Repo, token bool) (env []string, done func(), err error) {
+	env, cfg, sshArgs, err := s.credentialEnv(r, token)
 	if err != nil {
 		return nil, nil, err
 	}
