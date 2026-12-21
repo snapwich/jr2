@@ -248,8 +248,10 @@ Sandbox hold Stand-ins.
     each pod and Service range of the cluster, unless the person who wrote the config named the target exactly: an exact
     name of the Egress list, or the URL of a model, an MCP server or an Effect in the config. `jr2 up` reads the
     cluster's ranges, each node's `podCIDRs` and each ServiceCIDR object, and writes them into the config of each
-    Custodian and of the Repo cache. A `*.` entry and `["*"]` never reach such an address, because the owner of the
-    name, not the person who wrote the list, chooses its address.
+    Custodian and of the Repo cache. The config holds at most 16 ranges, and no range is cut: the Service ranges come
+    first, and while there are more than 16, the pod ranges or the Service ranges of one family, whichever are more,
+    become the one smallest range that holds them. A `*.` entry and `["*"]` never reach such an address, because the
+    owner of the name, not the person who wrote the list, chooses its address.
 
   `proxy` and the Effector use one guard. The Repo cache's guard has the same rules, the pod's own addresses included,
   in a copy that one table of cases tests with this one

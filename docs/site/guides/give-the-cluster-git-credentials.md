@@ -171,9 +171,10 @@ A Repo that keeps its large files with Git LFS needs no other entry. The Repo ca
 credential, and a `push` uploads them with the push credential. The `.lfsconfig` at the base of the
 [Binding](../reference/glossary.md#binding) names the LFS server.
 
-The token goes only to the origin of the Repo url: its scheme, its host and its port. An LFS server on a different
-origin gets no token. A public server works, and a private server fails. An ssh key goes only to the host of the Repo
-url. [Architecture](../concepts/architecture.md#large-files-in-the-repo-cache) gives the full rule.
+The token goes only to the URLs under the path of the Repo url: its scheme, its host, its port, and its path with or
+without `.git`. An LFS server on a different origin, or at the path of a different repository on the same host, gets no
+token. A public server works, and a private server fails. An ssh key goes only to the host of the Repo url.
+[Architecture](../concepts/architecture.md#large-files-in-the-repo-cache) gives the full rule.
 
 An ssh LFS server can speak the pure SSH protocol of Git LFS (`git-lfs-transfer`), or give the url of an http(s) LFS
 server through `git-lfs-authenticate`. The Repo cache and a `push` try `git-lfs-transfer` first, as git-lfs does by

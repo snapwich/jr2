@@ -59,7 +59,7 @@ func init() {
 }
 
 // subcommands are the first arguments that run another program of this binary instead of the manager.
-var subcommands = []string{"instance-cache", "node-read", "guest-read", "vsock-listen", "vsock-dial"}
+var subcommands = []string{"instance-cache", "node-read", "guest-read", "vsock-listen", "vsock-dial", "vsock-control"}
 
 // nolint:gocyclo
 func main() {
@@ -82,6 +82,10 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "vsock-dial" {
 		os.Exit(nodefacts.VsockDialMain(os.Args[2:]))
+	}
+	// The trial's control, on the node's network, after the guest's dial: the listener was alive (ADR-0085).
+	if len(os.Args) > 1 && os.Args[1] == "vsock-control" {
+		os.Exit(nodefacts.VsockControlMain(os.Args[2:]))
 	}
 
 	var metricsAddr string

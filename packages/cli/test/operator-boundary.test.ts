@@ -100,10 +100,19 @@ test("the policy's rules cover each write that the operator's ClusterRole grants
   // Leader election (leases, events, in the operator's own namespace) is not matched: a policy that does not load
   // cannot stop it.
   for (const rule of rulesOf("Role", "jr2-leader-election-role")) {
-    for (const resource of rule.resources.filter((r) => r !== "configmaps")) {
+    for (const resource of rule.resources) {
       for (const group of rule.apiGroups) assert.ok(!covered(group, resource), `${group}/${resource}`);
     }
   }
+});
+
+test("the operator's Role in jr2-system gives no right on its ConfigMaps: the election uses Leases, and jr2's record of the nodes and the public half of the capability key are there (H-11)", () => {
+  const rules = rulesOf("Role", "jr2-leader-election-role");
+  assert.deepEqual(
+    rules.flatMap((r) => r.resources).sort(),
+    ["events", "leases"],
+    "the Role names Leases and Events alone",
+  );
 });
 
 test("the apply: an absent object is applied when the other is a newer Kit's, and a newer one stays", async () => {

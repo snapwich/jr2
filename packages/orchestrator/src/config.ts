@@ -598,8 +598,9 @@ export type Toleration = {
 // about placement: a node label is a deployment fact (ADR-0050). These two are the default class;
 // a per-Machine `classes` map is the deferred extension.
 /** Which nodes are Sandbox nodes: the nodes on which this Instance's Sandboxes may run. Absent, a
- * Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. No
- * jr2 label is ever needed. The Repo cache agent runs on the same nodes, and `jr2 up` reports the
+ * Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. A
+ * person puts no jr2 label on a node; in the VM case `jr2 up` adds jr2's own label of the nodes
+ * that passed its trials (ADR-0085). The Repo cache agent runs on the same nodes, and `jr2 up` reports the
  * set and warns when it is empty. */
 export type SandboxPlacement = {
   /** The pod's `nodeSelector`: a Sandbox node must have every one of these labels. Default: none. */
@@ -1221,6 +1222,15 @@ export type JR2Config = {
   /** Settings of the operator layer, for kit development. */
   operator?: {
     /** `false`: `jr2 up` does not converge the operator, and you run its controller yourself.
+     *
+     * Your operator runs as the ServiceAccount `jr2-controller-manager` of `jr2-system`, which the
+     * packaged manifest `manifests/operator.yaml` names. Its ClusterRole writes pods and ConfigMaps
+     * in each namespace, so the admission policy `jr2-operator-boundary`, with its binding, holds
+     * those writes to the namespaces of the jr2 Instances. `jr2 cluster init` applies both. `jr2 up`
+     * reads both and refuses, and says to run `jr2 cluster init`, when one is absent or does not
+     * hold that ServiceAccount. The Deployment of the packaged manifest runs under the
+     * PriorityClass `jr2-control`, which `jr2 up` makes unless `priorityClasses.control` names
+     * another.
      *
      * When a Machine composes a Sandbox, your operator signs each pair's capability at the Repo
      * cache with an Ed25519 key. Then the cluster's admin makes two objects in `jr2-system`: the

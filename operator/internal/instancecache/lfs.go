@@ -403,7 +403,10 @@ func (s *Server) fetchLFS(repo Repo, base string, objs []lfsObject) string {
 	if err := s.guardLFSServer(ctx, endpoint, repo); err != nil {
 		return err.Error()
 	}
-	env, done, err := s.remoteEnv(ctx, repo)
+	// The Repo's token goes only to an LFS server under the Repo's own path
+	// (ADR-0051). An ssh server is the Repo's own host, with its key.
+	token := repo.Scheme != schemeHTTPS || repo.underOwnPath(endpoint)
+	env, done, err := s.remoteEnvWith(ctx, repo, token)
 	if err != nil {
 		return err.Error()
 	}
@@ -530,8 +533,8 @@ func derivedLFSURL(repo Repo) string {
 }
 
 // lfsServerAllowed reports an LFS server that the cache may use: http(s) on
-// any host (the credential helper answers for the Repo's origin alone, so
-// another host gets no token), or ssh on the host of an ssh Repo's url
+// any host (the Repo's token goes only to a server under the Repo's own path,
+// so another host or another path gets no token), or ssh on the host of an ssh Repo's url
 // (git-lfs runs ssh with the Repo's key). A path, `file://`, a `<helper>::`
 // form and each other scheme are refused.
 func lfsServerAllowed(raw string, repo Repo) bool {

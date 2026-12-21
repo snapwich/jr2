@@ -30,8 +30,9 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 }
 
 // newTailBuffer keeps the bytes of the last n characters of a stream: at most 4 bytes each in
-// UTF-8. The wire bounds n (wire.MaxCommandTail), so the product cannot overflow; a bound out of
-// range is a defect, and keeps nothing, never all (ADR-0067).
+// UTF-8. The wire bounds n (wire.MaxCommandTail), so the product cannot overflow. n = 0 is the
+// author's choice to keep no tail (ADR-0068); a bound out of range is a defect, and keeps nothing,
+// never all (ADR-0067).
 func newTailBuffer(n int, s *scrub.Stream) *tailBuffer {
 	limit := 0
 	if n > 0 && n <= wire.MaxCommandTail {
@@ -42,7 +43,8 @@ func newTailBuffer(n int, s *scrub.Stream) *tailBuffer {
 
 func (t *tailBuffer) keep(p []byte) {
 	if t.limit <= 0 {
-		// A defect of jr2: no bound is never "keep all" of a stream that a pod writes.
+		// No tail (the author's tail: 0), or a defect of jr2: no bound is never "keep all" of a stream
+		// that a pod writes.
 		t.buf = nil
 		return
 	}

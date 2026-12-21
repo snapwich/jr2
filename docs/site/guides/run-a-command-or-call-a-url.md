@@ -62,7 +62,8 @@ The options:
 
 - `timeout`: how long the program can run, such as `"90s"`, `"10m"` or `"1h"`. The default is `"10m"`. After it, jr2
   kills the process group, and the outcome is `timeout`.
-- `tail`: how many characters of the end of the output the Machine gets. The default is 4096.
+- `tail`: how many characters of the end of the output the Machine gets. The default is 4096. `0` gives no tail: the
+  output then has the outcome and the exit code alone.
 
 The input of the Effect says where the program runs. Under [Repo Slots](../reference/glossary.md#repo-slot), `worktree`
 is required: the path of a Worktree that a cut made, or `/work/<slot>/default`. The program starts in the root of that
@@ -109,6 +110,12 @@ The Command pod runs the Sandbox Image, or the image of the `effector` option of
 hold the program, and `git`. The pod has the [Size](../reference/glossary.md#size) of the Workspace, and it reaches out
 only through the Custodian of the Workspace, with the same [Egress list](../reference/glossary.md#egress-list) as the
 Sandbox. Thus the program can send its secret to each host that the list permits.
+
+When the program runs a file of the commit, such as `npm publish`, `make release` or `./scripts/deploy.sh`, that file
+gets the secret, and the Agent wrote it. The file can write the secret in a changed form that the Effector does not
+remove, and the `tail` gives it to the Machine, and so to an Agent. For such a command, set `tail: 0`: the output then
+has the outcome and the exit code, and no tail. Read
+[Secrets and trust](../concepts/secrets-and-trust.md#effect-secrets).
 
 The program gets the files of the commit in a copy of its own. In that copy, each Git LFS file is its pointer, not its
 contents. Thus a program that must read a large file cannot run as a `command` with an Effect secret. Read

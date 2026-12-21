@@ -49,10 +49,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { SANDBOX_VSOCK_DEFAULT, type SandboxVsock } from "@jr2/orchestrator/internal";
+import { SANDBOX_VSOCK_DEFAULT, SANDBOX_VSOCK_VALUES, type SandboxVsock } from "@jr2/orchestrator/internal";
 import { KIT_POD_SIZES, OPERATOR_NAMESPACE } from "./deploy.ts";
 import { failedSandbox, NAMESPACE_SA_WAIT_MS, readConfigMap, type KubeAdmin, type KubeObject } from "./kube.ts";
-import { KATA_NODE_LABEL, type NodeObject } from "./nodes.ts";
+import { KATA_NODE_LABEL, VSOCK_NODE_LABEL_PREFIX, vsockNodeLabel, type NodeObject } from "./nodes.ts";
 
 /** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. On jr2's
  * RuntimeClass it names the version of the last install that ended Complete, or it is `installing <token>`
@@ -76,9 +76,11 @@ export const NODE_READ_APP = "jr2-node-read";
 export const KATA_TRIAL_APP = "jr2-kata-trial";
 export const VSOCK_LISTEN_APP = "jr2-vsock-listen";
 export const VSOCK_DIAL_APP = "jr2-vsock-dial";
+export const VSOCK_CONTROL_APP = "jr2-vsock-control";
 /** The start of the vsock-isolation trial's output lines (`operator/internal/nodefacts`). */
 export const VSOCK_LISTEN_PREFIX = "jr2.vsock-listen ";
 export const VSOCK_DIAL_PREFIX = "jr2.vsock-dial ";
+export const VSOCK_CONTROL_PREFIX = "jr2.vsock-control ";
 /** Where Kata's runtime keeps the mount information of each block-plain emptyDir on the node (ADR-0085). Kata 4.3.1
  * does not remove a folder there when its pod ends, so the folders stay until the node restarts, also after `jr2 down
  * --all`. jr2 does not delete files that Kata owns. */
@@ -104,6 +106,14 @@ const POD_WAIT_MS = 180_000;
 /** How long a pod may wait before the kubelet's reason for it counts. */
 const POD_GRACE_MS = 20_000;
 const POLL_MS = 2_000;
+/** How long the listener of the vsock-isolation trial serves after it is ready (ADR-0085). It must outlive the guest's
+ * dial and the control after it, each a short pod that may take {@link POD_WAIT_MS}, and the polls between them: with a
+ * life no longer than the dialer's bound, a dialer that started late met no listener, and its refusal read as proof.
+ * The listener ends at its control, so the normal trial does not wait for this bound. */
+const VSOCK_LISTEN_LIFE_MS = 3 * POD_WAIT_MS;
+/** The deadline of the listener's pod: its own start, which the trial waits for up to {@link POD_WAIT_MS}, and its
+ * life. */
+const VSOCK_LISTEN_DEADLINE_MS = POD_WAIT_MS + VSOCK_LISTEN_LIFE_MS;
 /** The API's refusal of a pod in a namespace that has no ServiceAccount `default` yet. */
 const NO_SERVICE_ACCOUNT = /error looking up service account [^\s:]+\/default: serviceaccount "default" not found/;
 /** How many times the install reads the dispatcher again after another converge changed it. */
@@ -272,8 +282,8 @@ export type KataPlan = {
   noKvm: Array<{ node: string; why: string }>;
   /** The record as read: each entry of the record's form (the node read writes it again). */
   record: Record<string, NodeFacts>;
-  /** The facts of each Sandbox node whose record entry is its own (the node's uid). A Sandbox node with none is not
-   * read. */
+  /** The facts of each Sandbox node whose record entry is its own (the node's uid and kernel version). A Sandbox node
+   * with none is not read. */
   read: Record<string, NodeFacts>;
   /** `jr2 cluster init` installs or changes Kata, so it asks. Always false in the plan of `jr2 up`. */
   asks: boolean;
@@ -343,7 +353,7 @@ export async function planKata(
   const read = byNode();
   for (const node of opts.nodes) {
     const entry = factsFor(record, node.metadata.name);
-    if (entry !== undefined && entry.uid === uidOf(node)) read[node.metadata.name] = entry;
+    if (entry !== undefined && isOwnEntry(entry, node)) read[node.metadata.name] = entry;
   }
   const unread: string[] = [];
   const noKvm: KataPlan["noKvm"] = [];
@@ -412,15 +422,17 @@ export function describeKataInstall(plan: KataPlan, m: KataManifest): string[] |
       "ClusterRole and a ClusterRoleBinding;",
     `  - the RuntimeClass ${KATA_RUNTIME_CLASS}, whose overhead the scheduler adds to each Sandbox, and the node ` +
       `labels ${KATA_NODE_LABEL}, kata-deploy.katacontainers.io/default and kata-deploy-job-dispatcher/result, ` +
-      "and the node annotation kata-deploy-job-dispatcher/finished-at;",
+      "and the node annotation kata-deploy-job-dispatcher/finished-at; and jr2's node labels " +
+      `${VSOCK_NODE_LABEL_PREFIX}isolated, no-listeners and warn, on each node that passes jr2's trials and meets ` +
+      "that value of sandbox.vsock: a Sandbox is placed only on a node with the label of its Instance's value;",
     "  - on each such node: /opt/kata, an imports line in containerd's config.toml and a drop-in, files in " +
       "/etc/modules-load.d and the kernel modules vhost, vhost_net and vhost_vsock, an empty /etc/crio and " +
       "/run/lock where the node has none, and the empty lock file /run/lock/kata-deploy.lock. kata-deploy restarts " +
       `containerd on each such node. Kata's runtime makes the folders /run/kata and /run/kata-containers at the ` +
       `first pod on ${KATA_RUNTIME_CLASS} (the trial pod of this command), and it writes, in ` +
       `${KATA_DIRECT_VOLUMES}, ${KATA_DIRECT_VOLUME_FOLDERS}.`,
-    "  jr2 up changes no node, and uses this Kata as it is. A later jr2 cluster init asks before it changes it. " +
-      "jr2 cluster remove removes it, and restarts containerd on each " +
+    "  jr2 up changes no node but jr2's labels, and uses this Kata as it is. A later jr2 cluster init asks before it changes it. " +
+      "jr2 cluster remove removes it and jr2's labels, and restarts containerd on each " +
       "such node once more; it leaves an empty imports = [] line in config.toml, the empty folders /opt/kata and " +
       `/etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, the folders in ` +
       `${KATA_DIRECT_VOLUMES} (in /run, until the node restarts), and the loaded modules vhost, vhost_net and ` +
@@ -448,11 +460,19 @@ export type NodeRead = {
   shmWhy?: string;
 };
 
-/** jr2's record of one node (`KATA_RECORD`), as a node read answered it: the node's uid, its KVM (`yes` or `no`, never
- * unknown: a read that did not answer is not recorded), its vsock facts, the size of its /dev/shm, and the time of the
- * read (RFC 3339). An entry of another form names no node, and an entry whose uid is not the node's is of another node:
- * in both cases the node is not read (ADR-0085). */
-export type NodeFacts = Omit<NodeRead, "kvm"> & { uid?: string; kvm: "yes" | "no"; at: string };
+/** jr2's record of one node (`KATA_RECORD`), as a node read answered it: the node's uid and kernel version, its KVM
+ * (`yes` or `no`, never unknown: a read that did not answer is not recorded), its vsock facts with the time of the
+ * vsock-isolation trial (`vsockIsolatedAt`), the size of its /dev/shm, and the time of the read (RFC 3339). An entry of
+ * another form names no node, and an entry whose uid or kernel version is not the node's is of another node, or of the
+ * node before a change of its kernel: in each case the node is not read (ADR-0085). The entry is not bound to the
+ * node's boot: a restart on the same kernel keeps it. */
+export type NodeFacts = Omit<NodeRead, "kvm"> & {
+  uid?: string;
+  kernel?: string;
+  kvm: "yes" | "no";
+  at: string;
+  vsockIsolatedAt?: string;
+};
 
 const isString = (v: unknown): v is string => typeof v === "string";
 const optional = (v: unknown, is: (v: unknown) => boolean): boolean => v === undefined || is(v);
@@ -471,6 +491,8 @@ const isListener = (v: unknown): boolean => {
  * forms of text. */
 const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
+const isTime = (v: unknown): v is string => isString(v) && RFC3339.test(v) && !Number.isNaN(Date.parse(v));
+
 /** One entry of jr2's record, or undefined when it is not of the record's form. */
 export function nodeFactsOf(value: string): NodeFacts | undefined {
   let e: Record<string, unknown>;
@@ -483,14 +505,14 @@ export function nodeFactsOf(value: string): NodeFacts | undefined {
   const ok =
     (e.kvm === "yes" || e.kvm === "no") &&
     typeof e.vsockOk === "boolean" &&
-    isString(e.at) &&
-    RFC3339.test(e.at) &&
-    !Number.isNaN(Date.parse(e.at)) &&
+    isTime(e.at) &&
     optional(e.uid, isString) &&
     optional(e.kvmWhy, isString) &&
     optional(e.vsockWhy, isString) &&
     optional(e.vsockIsolated, (v) => typeof v === "boolean") &&
     optional(e.vsockIsolatedWhy, isString) &&
+    optional(e.vsockIsolatedAt, isTime) &&
+    optional(e.kernel, isString) &&
     optional(e.shmWhy, isString) &&
     optional(e.shmBytes, (v) => Number.isSafeInteger(v) && (v as number) >= 0) &&
     optional(e.vsock, (v) => Array.isArray(v) && v.every(isListener));
@@ -507,18 +529,42 @@ const factsFor = (facts: Readonly<Record<string, NodeFacts>>, node: string): Nod
   Object.hasOwn(facts, node) ? facts[node] : undefined;
 
 const uidOf = (n: NodeObject): string | undefined => (n.metadata as { uid?: string }).uid;
+const kernelOf = (n: NodeObject): string | undefined => n.status?.nodeInfo?.kernelVersion;
+
+/** Whether a record entry is of this node as it is now: its uid and its kernel version (ADR-0085). The entry of a
+ * node object that was made again, or of a node before its kernel changed, states facts that may not hold now. An
+ * entry with no uid or no kernel names no node. The boot is not part of it: a restart on the same kernel keeps the
+ * facts that the node read and the trial measure. */
+const isOwnEntry = (entry: NodeFacts, n: NodeObject): boolean =>
+  entry.uid !== undefined && entry.uid === uidOf(n) && entry.kernel !== undefined && entry.kernel === kernelOf(n);
 
 /** The facts of one node that a node read answered, for jr2's record. */
-function factsOf(node: NodeObject, read: NodeRead, at: string): NodeFacts | undefined {
+function factsOf(node: NodeObject, read: NodeRead & { vsockIsolatedAt?: string }, at: string): NodeFacts | undefined {
   if (read.kvm === "unknown") return undefined;
   const uid = uidOf(node);
-  return { ...(uid !== undefined ? { uid } : {}), ...read, kvm: read.kvm, at };
+  const kernel = kernelOf(node);
+  return {
+    ...(uid !== undefined ? { uid } : {}),
+    ...(kernel !== undefined ? { kernel } : {}),
+    ...read,
+    kvm: read.kvm,
+    at,
+  };
 }
 
 /** jr2's record as read: each entry of the record's form. An absent record has no entry. A record that jr2 cannot read
  * is a refusal that names it and the right that the cluster's admin grants: a node that jr2 cannot read the record of
  * is never taken for a node that was read. Each other failure throws. */
 async function readRecord(kube: Pick<KubeAdmin, "listJson">, ctx: Ctx): Promise<Record<string, NodeFacts>> {
+  return (await readRecordAt(kube, ctx)).record;
+}
+
+/** jr2's record as {@link readRecord} reads it, with the `resourceVersion` of the read: undefined when the record is
+ * absent. */
+async function readRecordAt(
+  kube: Pick<KubeAdmin, "listJson">,
+  ctx: Ctx,
+): Promise<{ record: Record<string, NodeFacts>; resourceVersion?: string }> {
   const got = await readConfigMap(kube, { namespace: OPERATOR_NAMESPACE, name: KATA_RECORD, ...ctx });
   if (got !== "missing" && "forbidden" in got) {
     throw new Error(
@@ -528,13 +574,14 @@ async function readRecord(kube: Pick<KubeAdmin, "listJson">, ctx: Ctx): Promise<
     );
   }
   const record = byNode();
-  if (got === "missing") return record;
+  if (got === "missing") return { record };
   for (const [node, value] of Object.entries(got.data ?? {})) {
     // An entry of another form names no node: the node is not read.
     const facts = nodeFactsOf(value);
     if (facts !== undefined) record[node] = facts;
   }
-  return record;
+  const resourceVersion = (got.metadata as { resourceVersion?: string } | undefined)?.resourceVersion;
+  return { record, ...(resourceVersion !== undefined ? { resourceVersion } : {}) };
 }
 
 /** A short, stable part of a pod name for a node: node names can be 253 characters long. */
@@ -675,7 +722,8 @@ export function kataTrialPod(opts: { name: string; node: string; image: string; 
 }
 
 /** The host-side listener pod of the vsock-isolation trial (ADR-0085): non-root, no capabilities, `Unconfined`
- * seccomp so `socket(AF_VSOCK)` is permitted, on the node's network in `jr2-system`. */
+ * seccomp so `socket(AF_VSOCK)` is permitted, on the node's network in `jr2-system`. It serves its vsock port, and its
+ * control on the node's loopback, until the control comes or {@link VSOCK_LISTEN_LIFE_MS}. */
 export function vsockListenPod(opts: { name: string; node: string; image: string; token: string }): Json {
   return {
     apiVersion: "v1",
@@ -689,7 +737,7 @@ export function vsockListenPod(opts: { name: string; node: string; image: string
     spec: {
       nodeName: opts.node,
       restartPolicy: "Never",
-      activeDeadlineSeconds: POD_WAIT_MS / 1000,
+      activeDeadlineSeconds: VSOCK_LISTEN_DEADLINE_MS / 1000,
       automountServiceAccountToken: false,
       enableServiceLinks: false,
       hostNetwork: true,
@@ -705,7 +753,7 @@ export function vsockListenPod(opts: { name: string; node: string; image: string
           name: "listen",
           image: opts.image,
           imagePullPolicy: "IfNotPresent",
-          command: ["/manager", "vsock-listen", "--token", opts.token, "--timeout", `${POD_WAIT_MS / 1000}s`],
+          command: ["/manager", "vsock-listen", "--token", opts.token, "--timeout", `${VSOCK_LISTEN_LIFE_MS / 1000}s`],
           terminationMessagePolicy: "FallbackToLogsOnError",
           resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "32Mi" } },
           securityContext: restricted,
@@ -758,8 +806,57 @@ export function vsockDialPod(opts: { name: string; node: string; image: string; 
   };
 }
 
-/** What `/manager vsock-listen` wrote. */
-export type VsockListenRead = { port?: number; noVsock?: boolean; why?: string; error?: string };
+/** The control pod of the vsock-isolation trial (ADR-0085), after the guest's dial: on the node's network in
+ * `jr2-system`, it asks the listener on the node's loopback whether its vsock socket still listens and what it accepted.
+ * Non-root, no capabilities, the runtime's seccomp profile: it makes a TCP connection alone. */
+export function vsockControlPod(opts: {
+  name: string;
+  node: string;
+  image: string;
+  port: number;
+  token: string;
+}): Json {
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name: opts.name,
+      namespace: OPERATOR_NAMESPACE,
+      labels: { app: VSOCK_CONTROL_APP, "app.kubernetes.io/managed-by": "jr2" },
+      annotations: { "jr2.dev/node": opts.node },
+    },
+    spec: {
+      nodeName: opts.node,
+      restartPolicy: "Never",
+      activeDeadlineSeconds: POD_WAIT_MS / 1000,
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      // The listener's control is on the node's loopback.
+      hostNetwork: true,
+      tolerations: [{ operator: "Exists" }],
+      securityContext: {
+        runAsUser: USER,
+        runAsGroup: USER,
+        runAsNonRoot: true,
+        seccompProfile: { type: "RuntimeDefault" },
+      },
+      containers: [
+        {
+          name: "control",
+          image: opts.image,
+          imagePullPolicy: "IfNotPresent",
+          command: ["/manager", "vsock-control", "--port", String(opts.port), "--token", opts.token],
+          terminationMessagePolicy: "FallbackToLogsOnError",
+          resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "32Mi" } },
+          securityContext: restricted,
+        },
+      ],
+    },
+  };
+}
+
+/** What `/manager vsock-listen` wrote: its vsock port and the TCP port of its control. */
+export type VsockListenRead = { port?: number; control?: number; noVsock?: boolean; why?: string; error?: string };
 
 /** Parse the last `jr2.vsock-listen` line in `text`. */
 export function vsockListenOf(text: string | undefined): VsockListenRead | undefined {
@@ -788,15 +885,46 @@ export function vsockDialOf(text: string | undefined): VsockDialRead | undefined
   }
 }
 
+/** What the listener answered to the control after the guest's dial (`/manager vsock-control`). */
+export type VsockControlRead = {
+  port?: number;
+  listening?: boolean;
+  accepted?: number;
+  peers?: number[];
+  error?: string;
+};
+
+/** Parse the last `jr2.vsock-control` line in `text`. */
+export function vsockControlOf(text: string | undefined): VsockControlRead | undefined {
+  const s = text ?? "";
+  const at = s.lastIndexOf(VSOCK_CONTROL_PREFIX);
+  if (at < 0) return undefined;
+  try {
+    return JSON.parse(s.slice(at + VSOCK_CONTROL_PREFIX.length).split("\n")[0]!) as VsockControlRead;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The CID of a host: a connection from a CID above it is of a guest (VMADDR_CID_HOST). */
+const VSOCK_CID_HOST = 2;
+
 /** What the vsock-isolation trial concluded for one node. `isolated` is undefined when isolation could not be
  * judged (never taken for isolated). */
 export type VsockIsolationResult = { isolated?: boolean; why: string };
 
-/** Judge one guest dialer's result against the node's kernel: the dialer must have run in a VM (`kernel !== nodeKernel`)
- * with seccomp mode 0 (`Unconfined`) so a refusal proves VMM/host isolation rather than guest seccomp (ADR-0085). */
+/**
+ * Judge one node's trial (ADR-0085). The dialer must have run in a VM (`kernel !== nodeKernel`) with seccomp mode 0
+ * (`Unconfined`), so that a refusal is not of guest seccomp. A connected dial is `isolated: false`. A refused dial is
+ * `isolated: true` only with the control of the listener after it: the listener answered, its vsock socket still
+ * listened, it had the port that the guest dialed, and it accepted nothing from a guest. The errno alone is never the
+ * proof: a host that isolates its guests and a port with no listener both answer with a reset. Each other result
+ * (no answer in the dial's bound among them) is no result, which is never taken for isolated.
+ */
 export function vsockIsolationOf(
   ended: { pod?: ShortPod; stuck?: string } | undefined,
   nodeKernel: string | undefined,
+  control?: { ended?: { pod?: ShortPod; stuck?: string }; port: number },
 ): VsockIsolationResult {
   if (ended?.stuck) return { why: `the vsock dialer pod could not start: ${ended.stuck}` };
   const t = ended?.pod?.status?.containerStatuses?.[0]?.state?.terminated;
@@ -817,13 +945,42 @@ export function vsockIsolationOf(
       why: `the vsock dialer had seccomp mode ${d.seccomp || "unknown"}, not 0 (Unconfined), so a blocked socket would not prove VMM/host isolation`,
     };
   }
-  if (d.outcome === "isolated") {
-    return { isolated: true, why: d.why ?? "connect to host vsock listener was refused" };
-  }
   if (d.outcome === "connected") {
     return { isolated: false, why: d.why ?? "guest reached the host vsock listener" };
   }
-  return { why: d.why ?? "vsock dial failed with an unexpected error" };
+  if (d.outcome !== "refused") {
+    return { why: d.why ?? "vsock dial failed with an unexpected error" };
+  }
+  const refused = d.why ?? "connect to host vsock listener was refused";
+  const noControl = (cause: string): VsockIsolationResult => ({
+    why: `${refused}, and ${cause}: a refusal proves nothing when no listener is there`,
+  });
+  if (control === undefined) return noControl("the listener had no control after the dial");
+  if (control.ended?.stuck) return noControl(`the control pod after the dial could not start (${control.ended.stuck})`);
+  const ct = control.ended?.pod?.status?.containerStatuses?.[0]?.state?.terminated;
+  const c = vsockControlOf(ct?.message);
+  if (c === undefined) {
+    return noControl(
+      `the control pod after the dial ended with no result (${ct?.reason ?? control.ended?.pod?.status?.phase ?? "unknown"})`,
+    );
+  }
+  if (c.error !== undefined) return noControl(`the listener did not answer the control after the dial (${c.error})`);
+  if (c.port !== control.port) {
+    return noControl(`the listener that answered the control had the port ${c.port ?? "none"}, not ${control.port}`);
+  }
+  if (c.listening !== true)
+    return noControl("the listener's vsock socket did not listen at the control after the dial");
+  const guests = (c.peers ?? []).filter((cid) => cid > VSOCK_CID_HOST);
+  if (guests.length > 0) {
+    return {
+      isolated: false,
+      why: `the host vsock listener on port ${control.port} accepted a connection from the guest cid ${guests.join(", ")}`,
+    };
+  }
+  if ((c.accepted ?? 0) > 0) {
+    return { why: `${refused}, and the listener accepted ${c.accepted} connection(s) during the trial` };
+  }
+  return { isolated: true, why: `${refused}; the listener answered the control after the dial and accepted nothing` };
 }
 
 /** What the trial pod read in its guest (`/manager guest-read`). */
@@ -858,7 +1015,7 @@ export const SHORT_POD_LEFT_MS = 2 * POD_WAIT_MS;
  * or a delete that fails leaves the pods for the next command: it stops no command. */
 async function deleteLeftPods(
   kube: Pick<KubeAdmin, "listJson" | "deleteObject">,
-  opts: { app: string; namespace: string; now: () => number },
+  opts: { app: string; namespace: string; now: () => number; leftMs?: number },
   ctx: Ctx,
 ): Promise<void> {
   const pods = await kube
@@ -871,8 +1028,10 @@ async function deleteLeftPods(
     .catch(() => []);
   for (const p of pods) {
     const born = Date.parse(p.metadata.creationTimestamp ?? "");
-    if (Number.isNaN(born) || opts.now() - born < SHORT_POD_LEFT_MS) continue;
-    await kube.deleteObject({ kind: "pod", name: p.metadata.name, namespace: opts.namespace, ...ctx }).catch(() => {});
+    if (Number.isNaN(born) || opts.now() - born < (opts.leftMs ?? SHORT_POD_LEFT_MS)) continue;
+    await kube
+      .deleteObject({ kind: "pod", name: p.metadata.name, namespace: opts.namespace, wait: false, ...ctx })
+      .catch(() => {});
   }
 }
 
@@ -978,7 +1137,9 @@ async function runShortPods(
     }
   } finally {
     for (const name of names.values()) {
-      await kube.deleteObject({ kind: "pod", name, namespace: opts.namespace, ...ctx }).catch(() => {});
+      // No wait for the pod to go: a pod on a node whose kubelet does not answer stays Terminating, and the command
+      // would wait for it with no end. The next command deletes a pod that stays (`deleteLeftPods`).
+      await kube.deleteObject({ kind: "pod", name, namespace: opts.namespace, wait: false, ...ctx }).catch(() => {});
     }
   }
   return out;
@@ -1024,21 +1185,45 @@ export async function readNodes(
   return reads;
 }
 
-/** Write jr2's record of the nodes that a node read answered. */
-async function writeRecord(kube: Pick<KubeAdmin, "apply">, record: Record<string, NodeFacts>, ctx: Ctx): Promise<void> {
-  await kube.apply({
-    manifest: JSON.stringify({
+/** How many times a write of jr2's record reads it again after another command changed it between the read and the
+ * write. Two commands at once on one cluster change it once each; more is a loop that a refusal stops. */
+const RECORD_WRITE_ROUNDS = 5;
+
+/**
+ * Write the entries of `entries` in jr2's record, and keep each other entry as the record has it at the write (M-10).
+ * The write names the `resourceVersion` that it read (a create when the record is absent), so another command's write
+ * between the read and the write is never lost: the write reads the record again and puts its entries on that one.
+ */
+async function writeRecord(
+  kube: Pick<KubeAdmin, "listJson" | "create" | "replace">,
+  entries: Readonly<Record<string, NodeFacts>>,
+  ctx: Ctx,
+): Promise<void> {
+  for (let round = 0; round < RECORD_WRITE_ROUNDS; round++) {
+    const { record, resourceVersion } = await readRecordAt(kube, ctx);
+    for (const [node, facts] of Object.entries(entries)) record[node] = facts;
+    const manifest = JSON.stringify({
       apiVersion: "v1",
       kind: "ConfigMap",
       metadata: {
         name: KATA_RECORD,
         namespace: OPERATOR_NAMESPACE,
         labels: { "app.kubernetes.io/managed-by": "jr2" },
+        ...(resourceVersion !== undefined ? { resourceVersion } : {}),
       },
       data: Object.fromEntries(Object.entries(record).map(([k, v]) => [k, JSON.stringify(v)])),
-    }),
-    ...ctx,
-  });
+    });
+    const done =
+      resourceVersion === undefined
+        ? (await kube.create({ manifest, ...ctx })) === "created"
+        : (await kube.replace({ manifest, ...ctx })) === "replaced";
+    if (done) return;
+  }
+  throw new Error(
+    `kata: jr2's record of the nodes, the ConfigMap ${OPERATOR_NAMESPACE}/${KATA_RECORD}, changed ` +
+      `${RECORD_WRITE_ROUNDS} times between jr2's read of it and its write, so jr2 did not write it. Another command ` +
+      "writes it at the same time: run this command again when that one has ended (ADR-0085).",
+  );
 }
 
 /**
@@ -1048,7 +1233,7 @@ async function writeRecord(kube: Pick<KubeAdmin, "apply">, record: Record<string
  * (ADR-0085). The read changes no node, so `jr2 cluster init` makes it also when it has nothing to install.
  */
 export async function recordNodes(
-  kube: Pick<KubeAdmin, "apply" | "create" | "getJson" | "listJson" | "deleteObject">,
+  kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject">,
   plan: Pick<KataPlan, "record">,
   opts: { nodes: readonly NodeObject[]; image: string; context?: string; pollMs?: number; now?: () => number },
 ): Promise<Map<string, NodeRead>> {
@@ -1069,19 +1254,23 @@ export async function recordNodes(
   }
   const at = new Date((opts.now ?? Date.now)()).toISOString();
   const record = byNode();
-  for (const [node, entry] of Object.entries(plan.record)) if (!names.includes(node)) record[node] = entry;
   for (const n of opts.nodes) {
     const read = reads.get(n.metadata.name)!;
-    // Preserve any recorded vsock-isolation result for the same node uid until a fresh vsock trial overwrites it,
-    // so a converge with `sandbox.vsock: "warn"` does not erase what `jr2 cluster init` proved for `operator.manage: false`.
+    // The result of an earlier vsock-isolation trial stays until a fresh trial overwrites it, so a converge with
+    // `sandbox.vsock: "warn"` does not erase what `jr2 cluster init` proved for `operator.manage: false`. It is carried
+    // only from the node's own entry (its uid and its kernel version: an entry with neither carries nothing), and it
+    // keeps the time of its trial, never the time of this read (M-1).
     const prior = factsFor(plan.record, n.metadata.name);
-    const sameUid = prior !== undefined && (prior.uid === undefined || prior.uid === uidOf(n));
-    const merged: NodeRead =
-      read.vsockIsolated === undefined && sameUid && prior.vsockIsolated !== undefined
+    const merged: NodeRead & { vsockIsolatedAt?: string } =
+      read.vsockIsolated === undefined &&
+      prior !== undefined &&
+      isOwnEntry(prior, n) &&
+      prior.vsockIsolated !== undefined
         ? {
             ...read,
             vsockIsolated: prior.vsockIsolated,
             ...(prior.vsockIsolatedWhy !== undefined ? { vsockIsolatedWhy: prior.vsockIsolatedWhy } : {}),
+            vsockIsolatedAt: prior.vsockIsolatedAt ?? prior.at,
           }
         : read;
     reads.set(n.metadata.name, merged);
@@ -1094,7 +1283,10 @@ export async function recordNodes(
 
 /**
  * Run the vsock-isolation trial on each Kata node in `jr2-system` (ADR-0085): a non-root host-network listener binds
- * an ephemeral AF_VSOCK port, and a non-root unconfined dialer on `kata-jr2` tries `connect(AF_VSOCK, CID=2, port)`.
+ * an ephemeral AF_VSOCK port, a non-root unconfined dialer on `kata-jr2` tries `connect(AF_VSOCK, CID=2, port)`, and
+ * after the dial a control pod on the node's network asks the listener whether it still listens and what it accepted
+ * ({@link vsockIsolationOf}). Each node's trial goes on its own: its dialer starts when its own listener is ready, so a
+ * slow node holds back no other node, and the listener outlives the dialer's bound ({@link VSOCK_LISTEN_LIFE_MS}).
  */
 export async function trialVsockIsolation(
   kube: Pick<KubeAdmin, "apply" | "create" | "getJson" | "listJson" | "deleteObject" | "logs">,
@@ -1114,7 +1306,12 @@ export async function trialVsockIsolation(
     manifest: JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name: OPERATOR_NAMESPACE } }),
     ...ctx,
   });
-  await deleteLeftPods(kube, { app: VSOCK_LISTEN_APP, namespace: OPERATOR_NAMESPACE, now: Date.now }, ctx);
+  // A listener lives longer than other short pods, so only one older than twice its deadline was left.
+  await deleteLeftPods(
+    kube,
+    { app: VSOCK_LISTEN_APP, namespace: OPERATOR_NAMESPACE, now: Date.now, leftMs: 2 * VSOCK_LISTEN_DEADLINE_MS },
+    ctx,
+  );
 
   const suffix = randomBytes(4).toString("hex");
   const listenNames = new Map(
@@ -1144,96 +1341,100 @@ export async function trialVsockIsolation(
     }
   }
 
-  const ports = new Map<string, number>();
-  try {
+  /** Wait for the listener of one node: its ports, or the result of a listener that cannot serve. */
+  const listenerOf = async (node: string): Promise<{ port: number; control: number } | VsockIsolationResult> => {
+    const name = listenNames.get(node)!;
     const started = now();
-    while (results.size + ports.size < opts.nodes.length) {
-      for (const n of opts.nodes) {
-        const node = n.metadata.name;
-        if (results.has(node) || ports.has(node)) continue;
-        const name = listenNames.get(node)!;
-        const pod = await kube.getJson<ShortPod>({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx });
-        const phase = pod?.status?.phase;
-        if (phase === "Succeeded" || phase === "Failed") {
-          const t = pod?.status?.containerStatuses?.[0]?.state?.terminated;
-          const parsed =
-            vsockListenOf(t?.message) ??
-            vsockListenOf(await kube.logs({ pod: name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => ""));
-          if (parsed?.noVsock) {
-            results.set(node, { isolated: true, why: parsed.why ?? "node kernel has no AF_VSOCK" });
-          } else {
-            results.set(node, {
-              why:
-                parsed?.error ??
-                `the vsock listener pod ended before listening (${t?.reason ?? phase}): ${(t?.message ?? "").trim().slice(-300)}`,
-            });
-          }
-          continue;
-        }
-        if (phase === "Running") {
-          const log = await kube.logs({ pod: name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => "");
-          const parsed = vsockListenOf(log);
-          if (parsed?.port && parsed.port > 0) {
-            ports.set(node, parsed.port);
-            continue;
-          }
-          if (parsed?.noVsock) {
-            results.set(node, { isolated: true, why: parsed.why ?? "node kernel has no AF_VSOCK" });
-            continue;
-          }
-          if (parsed?.error) {
-            results.set(node, { why: parsed.error });
-            continue;
-          }
-        }
-        const waited = now() - started;
-        const waiting = pod?.status?.containerStatuses?.[0]?.state?.waiting;
-        if (
-          waiting?.reason &&
-          /ImagePullBackOff|ErrImagePull|CreateContainerConfigError|InvalidImageName/.test(waiting.reason)
-        ) {
-          if (waited >= POD_GRACE_MS) {
-            results.set(node, {
-              why: `the vsock listener pod could not start: ${waiting.reason}: ${waiting.message ?? ""}`.trim(),
-            });
-          }
-          continue;
-        }
-        if (waited >= POD_WAIT_MS) {
-          results.set(node, {
-            why: `the vsock listener pod did not become ready in ${POD_WAIT_MS / 1000} s (${waiting?.reason ?? phase ?? "no pod"})`,
-          });
-        }
+    for (;;) {
+      const pod = await kube.getJson<ShortPod>({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx });
+      const phase = pod?.status?.phase;
+      if (phase === "Succeeded" || phase === "Failed") {
+        const t = pod?.status?.containerStatuses?.[0]?.state?.terminated;
+        const parsed =
+          vsockListenOf(t?.message) ??
+          vsockListenOf(await kube.logs({ pod: name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => ""));
+        if (parsed?.noVsock) return { isolated: true, why: parsed.why ?? "node kernel has no AF_VSOCK" };
+        return {
+          why:
+            parsed?.error ??
+            `the vsock listener pod ended before listening (${t?.reason ?? phase}): ${(t?.message ?? "").trim().slice(-300)}`,
+        };
       }
-      if (results.size + ports.size < opts.nodes.length) await sleep(opts.pollMs ?? POLL_MS);
+      if (phase === "Running") {
+        const parsed = vsockListenOf(
+          await kube.logs({ pod: name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => ""),
+        );
+        if (parsed?.port && parsed.port > 0) {
+          if (!parsed.control || parsed.control <= 0) {
+            return { why: "the vsock listener reported no port of its control, so no refusal can be proven" };
+          }
+          return { port: parsed.port, control: parsed.control };
+        }
+        if (parsed?.noVsock) return { isolated: true, why: parsed.why ?? "node kernel has no AF_VSOCK" };
+        if (parsed?.error) return { why: parsed.error };
+      }
+      const waited = now() - started;
+      const waiting = pod?.status?.containerStatuses?.[0]?.state?.waiting;
+      if (
+        waiting?.reason &&
+        /ImagePullBackOff|ErrImagePull|CreateContainerConfigError|InvalidImageName/.test(waiting.reason) &&
+        waited >= POD_GRACE_MS
+      ) {
+        return { why: `the vsock listener pod could not start: ${waiting.reason}: ${waiting.message ?? ""}`.trim() };
+      }
+      if (waited >= POD_WAIT_MS) {
+        return {
+          why: `the vsock listener pod did not become ready in ${POD_WAIT_MS / 1000} s (${waiting?.reason ?? phase ?? "no pod"})`,
+        };
+      }
+      await sleep(opts.pollMs ?? POLL_MS);
     }
+  };
 
-    const toDial = opts.nodes.filter((n) => ports.has(n.metadata.name));
-    if (toDial.length > 0) {
-      const ended = await runShortPods(kube, {
-        nodes: toDial.map((n) => n.metadata.name),
-        prefix: VSOCK_DIAL_APP,
-        namespace: OPERATOR_NAMESPACE,
-        pod: (name, node) =>
-          vsockDialPod({
-            name,
-            node,
-            image: opts.image,
-            port: ports.get(node)!,
-            token: tokens.get(node)!,
-          }),
-        ...ctx,
-        ...pollOpts(opts),
-      });
-      for (const n of toDial) {
-        const node = n.metadata.name;
-        const nodeKernel = (n.status as { nodeInfo?: { kernelVersion?: string } } | undefined)?.nodeInfo?.kernelVersion;
-        results.set(node, vsockIsolationOf(ended.get(node), nodeKernel));
-      }
+  /** The whole trial of one node: its listener, its dialer, and the control after the dial. */
+  const trialOf = async (n: NodeObject): Promise<VsockIsolationResult> => {
+    const node = n.metadata.name;
+    const listener = await listenerOf(node);
+    if (!("port" in listener)) return listener;
+    const token = tokens.get(node)!;
+    const one = async (prefix: string, pod: (name: string) => Json) =>
+      (
+        await runShortPods(kube, {
+          nodes: [node],
+          prefix,
+          namespace: OPERATOR_NAMESPACE,
+          pod: (name) => pod(name),
+          ...ctx,
+          ...pollOpts(opts),
+        })
+      ).get(node);
+    const dialed = await one(VSOCK_DIAL_APP, (name) =>
+      vsockDialPod({ name, node, image: opts.image, port: listener.port, token }),
+    );
+    const nodeKernel = (n.status as { nodeInfo?: { kernelVersion?: string } } | undefined)?.nodeInfo?.kernelVersion;
+    const judged = vsockIsolationOf(dialed, nodeKernel);
+    // Only a refusal needs the control: a connected dial is its own proof, and each other result is no result.
+    if (
+      judged.isolated !== undefined ||
+      vsockDialOf(dialed?.pod?.status?.containerStatuses?.[0]?.state?.terminated?.message)?.outcome !== "refused"
+    ) {
+      return judged;
     }
+    const controlled = await one(VSOCK_CONTROL_APP, (name) =>
+      vsockControlPod({ name, node, image: opts.image, port: listener.control, token }),
+    );
+    return vsockIsolationOf(dialed, nodeKernel, { ended: controlled, port: listener.port });
+  };
+
+  try {
+    const judged = await Promise.all(opts.nodes.map(async (n) => [n.metadata.name, await trialOf(n)] as const));
+    for (const [node, result] of judged) results.set(node, result);
   } finally {
     for (const name of listenNames.values()) {
-      await kube.deleteObject({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => {});
+      // No wait, as for each short pod: a listener on a node whose kubelet does not answer stays Terminating.
+      await kube
+        .deleteObject({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, wait: false, ...ctx })
+        .catch(() => {});
     }
   }
   return results;
@@ -1241,7 +1442,7 @@ export async function trialVsockIsolation(
 
 /** Merge vsock-isolation trial results into `reads` and persist them in `jr2-system/jr2-kata-nodes`. */
 export async function recordVsockIsolation(
-  kube: Pick<KubeAdmin, "apply">,
+  kube: Pick<KubeAdmin, "listJson" | "create" | "replace">,
   plan: Pick<KataPlan, "record">,
   reads: Map<string, NodeRead & { at?: string }>,
   nodes: readonly NodeObject[],
@@ -1251,20 +1452,23 @@ export async function recordVsockIsolation(
   const ctx = ctxOf(opts.context);
   const at = new Date((opts.now ?? Date.now)()).toISOString();
   const record = byNode();
-  for (const [node, entry] of Object.entries(plan.record)) record[node] = entry;
   for (const n of nodes) {
     const name = n.metadata.name;
     const read = reads.get(name);
     const res = results.get(name);
     if (!read) continue;
-    const updated: NodeRead & { at?: string } = res
+    // A trial's result has the time of the trial; no result removes the earlier one and its time.
+    const updated: NodeRead & { at?: string; vsockIsolatedAt?: string } = res
       ? {
           ...read,
-          ...(res.isolated !== undefined ? { vsockIsolated: res.isolated } : {}),
+          ...(res.isolated !== undefined ? { vsockIsolated: res.isolated, vsockIsolatedAt: at } : {}),
           vsockIsolatedWhy: res.why,
         }
       : read;
-    if (res && res.isolated === undefined) delete updated.vsockIsolated;
+    if (res && res.isolated === undefined) {
+      delete updated.vsockIsolated;
+      delete updated.vsockIsolatedAt;
+    }
     reads.set(name, updated);
     const facts = factsOf(n, updated, at);
     if (facts !== undefined) record[name] = facts;
@@ -1908,6 +2112,13 @@ export function vsockLines(
   return out;
 }
 
+/** The setting of Linux 7.0 that isolates vsock for each network namespace, as a refusal names it. jr2 writes no kernel
+ * setting on a node. The value can be written once for each boot, so a value set by hand goes at the next restart, and
+ * jr2's record keeps the proof of the trial until the node's uid or kernel changes (ADR-0085). */
+const CHILD_NS_MODE_PERSISTENT =
+  "net.vsock.child_ns_mode = local, set at each boot: a file in /etc/sysctl.d, or a systemd that ships it; " +
+  "a value set by hand goes at the next restart";
+
 /** Whether a node already satisfies `sandbox.vsock: "no-listeners"` from its root-netns scan alone (non-kind,
  * read succeeded, zero listeners), without needing the vsock-isolation trial. */
 const passesNoListenersScan = (n: NodeObject, r: NodeRead | undefined): boolean =>
@@ -1970,7 +2181,7 @@ export function vsockRefusal(
     policy === "isolated"
       ? [
           'To satisfy "isolated", run kata-jr2 on a runtime whose guest cannot reach host AF_VSOCK listeners ' +
-            "(Cloud Hypervisor, Firecracker, or Linux 7.0+ with net.vsock.child_ns_mode = local)" +
+            `(Cloud Hypervisor, Firecracker, or Linux 7.0+ with ${CHILD_NS_MODE_PERSISTENT})` +
             (opts.fromRecord ? " and run `jr2 cluster init` to record it." : "."),
           'Or set `sandbox: { vsock: "no-listeners" }` in jr2.config.ts on a dedicated Linux cluster with no host ' +
             'vsock listeners, or `sandbox: { vsock: "warn" }` on kind or WSL2 (without Docker access, guest seccomp ' +
@@ -1979,10 +2190,110 @@ export function vsockRefusal(
         ]
       : [
           "Stop the host vsock listeners on those nodes, or use a vsock-isolated runtime (Cloud Hypervisor, " +
-            'Firecracker, or Linux 7.0+ with net.vsock.child_ns_mode = local), or set `sandbox: { vsock: "warn" }` ' +
+            `Firecracker, or Linux 7.0+ with ${CHILD_NS_MODE_PERSISTENT}), or set \`sandbox: { vsock: "warn" }\` ` +
             "in jr2.config.ts (required on kind and WSL2).",
         ];
   return new Error([head, ...failed, ...fix].join("\n"));
+}
+
+/** Whether a node meets what `sandbox.vsock: <policy>` asks, from its read (ADR-0085): `isolated`, the vsock-isolation
+ * trial; `no-listeners`, the trial or a read with no listener on a node that is not of kind; `warn`, nothing more. The
+ * same rule as {@link vsockRefusal}. */
+const meetsVsock = (policy: SandboxVsock, n: NodeObject, r: NodeRead | undefined): boolean =>
+  r?.vsockIsolated === true || policy === "warn" || (policy === "no-listeners" && passesNoListenersScan(n, r));
+
+/** jr2's labels of one node (ADR-0085): for each value of `sandbox.vsock`, `true` when the node passed jr2's trial of
+ * the runtime (`tried`) and meets what that value asks, and null (taken off) when it does not. */
+export function vsockNodeLabelsOf(
+  n: NodeObject,
+  r: NodeRead | undefined,
+  tried: boolean,
+): Record<string, "true" | null> {
+  return Object.fromEntries(
+    SANDBOX_VSOCK_VALUES.map((v) => [vsockNodeLabel(v), tried && meetsVsock(v, n, r) ? "true" : null]),
+  );
+}
+
+/**
+ * Put jr2's labels on each node of `tried` (it passed jr2's trial of the runtime in this command) for each value of
+ * `sandbox.vsock` that it meets, and take each one off that it does not meet; take each of them off each node of
+ * `untried` (ADR-0085). A node whose labels are already right is not written. A label that jr2 cannot write is a
+ * refusal that names the node and the right: a Sandbox then could land on a node that no longer meets its Instance's
+ * value. Each change is a line.
+ */
+export async function labelVsockNodes(
+  kube: Pick<KubeAdmin, "label">,
+  opts: {
+    tried: readonly NodeObject[];
+    untried: readonly NodeObject[];
+    reads: ReadonlyMap<string, NodeRead>;
+    context?: string;
+    log: (line: string) => void;
+  },
+): Promise<void> {
+  const ctx = ctxOf(opts.context);
+  const each = [
+    ...opts.tried.map((n) => [n, vsockNodeLabelsOf(n, opts.reads.get(n.metadata.name), true)] as const),
+    ...opts.untried.map((n) => [n, vsockNodeLabelsOf(n, undefined, false)] as const),
+  ];
+  for (const [n, want] of each) {
+    const have = n.metadata.labels ?? {};
+    const change = Object.fromEntries(
+      Object.entries(want).filter(([k, v]) => (v === null ? Object.hasOwn(have, k) : have[k] !== v)),
+    );
+    if (Object.keys(change).length === 0) continue;
+    try {
+      await kube.label({ kind: "node", name: n.metadata.name, labels: change, ...ctx });
+    } catch (err) {
+      throw new Error(
+        `kata: jr2 cannot label the node ${n.metadata.name} (${firstLine(err)}). jr2 puts the label ` +
+          `${VSOCK_NODE_LABEL_PREFIX}<value> of sandbox.vsock on each node of its Kata that passed its trials, and a ` +
+          "Sandbox is placed only on a node with the label of its Instance's value (ADR-0085). The user of this " +
+          "command needs `patch` on nodes; then run the command again.",
+      );
+    }
+    const put = Object.keys(change).filter((k) => change[k] !== null);
+    const off = Object.keys(change).filter((k) => change[k] === null);
+    opts.log(
+      `kata: ${n.metadata.name}: ` +
+        [
+          ...(put.length > 0 ? [`labeled ${put.join(", ")}`] : []),
+          ...(off.length > 0 ? [`took off ${off.join(", ")}`] : []),
+        ].join("; ") +
+        " (the sandbox.vsock values that the node meets after jr2's trials, ADR-0085)",
+    );
+  }
+}
+
+/**
+ * The labels of `jr2 cluster init` when it has nothing to install (ADR-0085): the trial of jr2's runtime on each node
+ * of jr2's Kata, in `jr2-system`, then jr2's labels from `reads` (its node read and its vsock-isolation trial) on each
+ * node that passed, and off each other node of `nodes`. A node that fails the trial is a refusal, after its labels are
+ * taken off.
+ */
+export async function trialAndLabelKataNodes(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "label">,
+  opts: {
+    nodes: readonly NodeObject[];
+    kataNodes: readonly NodeObject[];
+    reads: ReadonlyMap<string, NodeRead>;
+    image: string;
+    context?: string;
+    pollMs?: number;
+    now?: () => number;
+    log: (line: string) => void;
+  },
+): Promise<void> {
+  const { gaps } = await trialKata(kube, { ...opts, nodes: opts.kataNodes, namespace: OPERATOR_NAMESPACE });
+  const failed = new Set(gaps.map((g) => g.node));
+  await labelVsockNodes(kube, {
+    tried: opts.kataNodes.filter((n) => !failed.has(n.metadata.name)),
+    untried: opts.nodes.filter((n) => failed.has(n.metadata.name) || !opts.kataNodes.includes(n)),
+    reads: opts.reads,
+    ...(opts.context !== undefined ? { context: opts.context } : {}),
+    log: opts.log,
+  });
+  if (gaps.length > 0) throw kataRefusal(gaps, new Set(opts.nodes.filter(isKind).map((n) => n.metadata.name)));
 }
 
 /** The line of the case, and of each node that it leaves out. */
@@ -2013,6 +2324,24 @@ export function caseLines(found: IsolationCase): string[] {
 /** Why a Sandbox node that jr2's record has no entry of is left out: it is not read, never a node with no KVM. */
 const NOT_READ = `not read: jr2's record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of the node; \`jr2 cluster init\` reads it`;
 
+/** Why a node of jr2's Kata with no label of the Instance's `sandbox.vsock` is left out, with `operator.manage: false`. */
+const unlabeledWhy = (label: string): string =>
+  `no label ${label}: \`jr2 cluster init\` puts it on a node that passed jr2's trials and meets this sandbox.vsock`;
+
+/** The refusal of `jr2 up` with `operator.manage: false` when no node of jr2's Kata has the label of the Instance's
+ * `sandbox.vsock` (ADR-0085): no Sandbox could be placed, and jr2 never falls to the node's-kernel case for it. */
+function unlabeledRefusal(label: string, nodes: readonly NodeObject[]): Error {
+  return new Error(
+    [
+      `kata: no Sandbox node of jr2's Kata has the label ${label} (${nodes.map((n) => n.metadata.name).join(", ")}). ` +
+        "A Sandbox is placed only on a node with the label of its Instance's sandbox.vsock, which jr2 puts on each " +
+        "node that passed its trials and meets that value. With operator.manage: false, jr2 up writes no label: " +
+        "`jr2 cluster init` puts them (ADR-0085).",
+      "The cluster's admin runs `jr2 cluster init`. Then run `jr2 up` again.",
+    ].join("\n"),
+  );
+}
+
 /** The line of `jr2 up` with `operator.manage: false` that names each Sandbox node that jr2's record has no entry of. */
 export function notReadLine(nodes: readonly string[]): string {
   return (
@@ -2026,7 +2355,7 @@ export function notReadLine(nodes: readonly string[]): string {
 
 /**
  * The refusal of `jr2 up` with `operator.manage: false` when jr2's record has no entry of any Sandbox node: no `jr2
- * cluster init` read them, the record is absent, or each node has another uid now. jr2 never falls to the node's-kernel
+ * cluster init` read them, the record is absent, or each node has another uid or kernel version now. jr2 never falls to the node's-kernel
  * case because it read nothing (ADR-0085). Undefined when at least one Sandbox node is read.
  */
 export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly string[]): Error | undefined {
@@ -2035,7 +2364,7 @@ export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly str
     [
       `kata: jr2 has read no Sandbox node: its record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of ` +
         `${nodes.join(", ")} (no \`jr2 cluster init\` read ${nodes.length === 1 ? "it" : "them"}, or a node has ` +
-        "another uid now). With operator.manage: false, jr2 up reads the facts of each Sandbox node from the record " +
+        "another uid or another kernel version now). With operator.manage: false, jr2 up reads the facts of each Sandbox node from the record " +
         "alone, and makes no pod in jr2-system. jr2 never takes a node that it did not read for a node with no KVM, so " +
         "it does not find the Isolation case (ADR-0085).",
       "The cluster's admin runs `jr2 cluster init`, which reads each node and records it. Then run `jr2 up` again. " +
@@ -2053,7 +2382,10 @@ export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly str
  * a failed install, or a node that jr2's Kata cannot serve.
  */
 export async function convergeKata(
-  kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs">,
+  kube: Pick<
+    KubeAdmin,
+    "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs" | "label"
+  >,
   plan: KataPlan,
   opts: {
     manifest: KataManifest;
@@ -2186,9 +2518,22 @@ export async function convergeKata(
   const fresh = new Map(
     (await kube.listJson<NodeObject>({ kind: "node", ...ctx })).map((n) => [n.metadata.name, n] as const),
   );
-  const kataNodes = opts.nodes
-    .map((n) => fresh.get(n.metadata.name) ?? n)
-    .filter((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true");
+  const current = opts.nodes.map((n) => fresh.get(n.metadata.name) ?? n);
+  let kataNodes = current.filter((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true");
+  const vsockPolicy: SandboxVsock = opts.vsock ?? SANDBOX_VSOCK_DEFAULT;
+  // jr2's labels follow its trials (ADR-0085): a converge that labels takes them off each Sandbox node that has no Kata
+  // now, and off each node that fails a trial, before its refusal. `jr2 up` with operator.manage: false writes none.
+  const labels = opts.fromRecord !== true;
+  const unlabel = async (names: readonly string[]): Promise<void> => {
+    if (!labels || names.length === 0) return;
+    await labelVsockNodes(kube, {
+      tried: [],
+      untried: current.filter((n) => names.includes(n.metadata.name)),
+      reads,
+      ...ctx,
+      log: opts.log,
+    });
+  };
   const left = opts.nodes
     .filter((n) => !kataNodes.some((k) => k.metadata.name === n.metadata.name))
     .map((n) => {
@@ -2212,6 +2557,7 @@ export async function convergeKata(
   const kvmNoKata = withKvm.filter((n) => !kataNodes.some((k) => k.metadata.name === n));
   // `jr2 up` installs nothing, so it refuses no node for its lack of Kata: the lower case runs, and its line names
   // `jr2 cluster init` (ADR-0085). A refusal here is only for the nodes that `jr2 cluster init` installed on.
+  await unlabel(current.filter((n) => !kataNodes.includes(n)).map((n) => n.metadata.name));
   if (opts.install === true && plan.owner !== "foreign" && kvmNoKata.length > 0) {
     throw kataRefusal(
       kvmNoKata.map((n) => ({
@@ -2247,6 +2593,16 @@ export async function convergeKata(
     for (const line of caseLines(found)) opts.log(line);
     return found;
   }
+  // With operator.manage: false, jr2's labels are those of `jr2 cluster init` (ADR-0085): a node of jr2's Kata with no
+  // label of the Instance's sandbox.vsock gets no Sandbox, so it is left out and named; with no such node left, the
+  // converge refuses, and never falls to the node's-kernel case.
+  if (opts.fromRecord === true) {
+    const label = vsockNodeLabel(vsockPolicy);
+    const unlabeled = kataNodes.filter((n) => n.metadata.labels?.[label] !== "true");
+    if (unlabeled.length === kataNodes.length) throw unlabeledRefusal(label, unlabeled);
+    for (const n of unlabeled) left.push({ node: n.metadata.name, why: unlabeledWhy(label) });
+    kataNodes = kataNodes.filter((n) => !unlabeled.includes(n));
+  }
   // A node with Kata and no KVM (a Kata of another owner there) cannot start a VM: the RuntimeClass would place
   // Sandboxes there.
   const noKvm: KataGap[] = kataNodes
@@ -2269,8 +2625,10 @@ export async function convergeKata(
         }
       : g,
   );
-  if (noKvm.length + named.length > 0) throw kataRefusal([...noKvm, ...named], kindNodes);
-  const vsockPolicy: SandboxVsock = opts.vsock ?? SANDBOX_VSOCK_DEFAULT;
+  if (noKvm.length + named.length > 0) {
+    await unlabel([...noKvm, ...named].map((g) => g.node));
+    throw kataRefusal([...noKvm, ...named], kindNodes);
+  }
   // Run the vsock-isolation trial in `jr2-system` when needed (`jr2 cluster init` always runs it on every Kata node
   // to populate `jr2-kata-nodes`; `jr2 up` with `operator.manage: true` runs it when `sandbox.vsock` needs it;
   // `operator.manage: false` makes no pod in `jr2-system` and reads `vsockIsolated` from the record alone).
@@ -2290,6 +2648,9 @@ export async function convergeKata(
       });
       await recordVsockIsolation(kube, plan, reads, opts.nodes, results, { ...ctx, ...pollOpts(opts) });
     }
+    // Each node of the case passed the trial of the runtime: its labels follow what its read and its vsock-isolation
+    // trial (this converge's, or the one that its own record entry carries) give, before a refusal of sandbox.vsock.
+    await labelVsockNodes(kube, { tried: kataNodes, untried: [], reads, ...ctx, log: opts.log });
   }
   const found: IsolationCase = {
     case: "kata",
@@ -2358,7 +2719,7 @@ const objectNames = (list: string): string =>
  * another owner.
  */
 export async function uninstallKata(
-  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "deleteManifest" | "logs">,
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "deleteManifest" | "logs" | "label">,
   opts: { kitRegistry?: string; context?: string; log: (line: string) => void; pollMs?: number; now?: () => number },
 ): Promise<void> {
   const ctx = ctxOf(opts.context);
@@ -2430,6 +2791,25 @@ export async function uninstallKata(
     }
   }
   if (!removed) return;
+  // jr2's labels of the sandbox.vsock values (ADR-0085) go with its Kata: no node of the cluster passes a trial now.
+  try {
+    for (const n of await kube.listJson<NodeObject>({ kind: "node", ...ctx })) {
+      const ours = Object.keys(n.metadata.labels ?? {}).filter((k) => k.startsWith(VSOCK_NODE_LABEL_PREFIX));
+      if (ours.length === 0) continue;
+      await kube.label({
+        kind: "node",
+        name: n.metadata.name,
+        labels: Object.fromEntries(ours.map((k) => [k, null])),
+        ...ctx,
+      });
+    }
+  } catch (err) {
+    opts.log(
+      `warning: jr2 could not take its labels ${VSOCK_NODE_LABEL_PREFIX}<value> off each node (${firstLine(err)}); ` +
+        `take them off with kubectl label node <node> ${VSOCK_NODE_LABEL_PREFIX}isolated- ` +
+        `${VSOCK_NODE_LABEL_PREFIX}no-listeners- ${VSOCK_NODE_LABEL_PREFIX}warn-`,
+    );
+  }
   opts.log(
     "kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders " +
       "/opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, " +

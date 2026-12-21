@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -194,4 +195,82 @@ func TestAClientThatStopsReadingIsCutAtTheUploadPackBound(t *testing.T) {
 
 func contains(list []string, s string) bool {
 	return slices.Contains(list, s)
+}
+
+// TestTheTokensScopeIsTheReposOwnPath: the helper's keys and the check of an
+// LFS server hold the Repo's path, with and without `.git`, at a `/`.
+func TestTheTokensScopeIsTheReposOwnPath(t *testing.T) {
+	for _, raw := range []string{"https://Git.Example/org/app.git", "https://git.example/org/app", "https://git.example/org/app/"} {
+		r, err := ParseRepo(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := r.credentialScopes(), []string{"https://git.example/org/app", "https://git.example/org/app.git"}; !slices.Equal(got, want) {
+			t.Fatalf("%s: the scopes are %q, want %q", raw, got, want)
+		}
+		for url, under := range map[string]bool{
+			"https://git.example/org/app.git/info/lfs":                        true,
+			"https://git.example/org/app/info/lfs":                            true,
+			"https://GIT.example/org/app.git/info/lfs/":                       true,
+			"https://git.example/org/app.git":                                 true,
+			"https://git.example/secret/vault.git/info/lfs":                   false,
+			"https://git.example/org/app.gitx/info/lfs":                       false,
+			"https://git.example/org/apps.git/info/lfs":                       false,
+			"https://git.example/org":                                         false,
+			"http://git.example/org/app.git/info/lfs":                         false,
+			"https://git.example:8443/org/app.git/info/lfs":                   false,
+			"https://other.example/org/app.git/info/lfs":                      false,
+			"https://git.example/org/app.git/info/lfs?x=1":                    false,
+			"https://git.example/org/app.git/../../secret/vault.git/info/lfs": false,
+			"https://git.example/org/app.git/%2e%2e/x.git/info/lfs":           false,
+			"https://git.example/org/app.git/./info/lfs":                      false,
+			"https://git.example/org/app.git%2F..%2F..%2Fsecret/info/lfs":     false,
+			"https://git.example/org/app.git/..\\..\\secret/info/lfs":         false,
+		} {
+			if got := r.underOwnPath(url); got != under {
+				t.Errorf("%s: underOwnPath(%s) = %v, want %v", raw, url, got, under)
+			}
+		}
+	}
+}
+
+// TestWritePrivateReplacesTheFileWhole: a key that is there, of a wider
+// mode, is replaced by a file of mode 0600 with the new bytes, by a rename,
+// and no temporary file stays (L-5).
+func TestWritePrivateReplacesTheFileWhole(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ssh")
+	path := filepath.Join(dir, "jr2-git-ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("the old key, longer than the new one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(path, []byte("new\n")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "new\n" {
+		t.Fatalf("the file holds %q (%v)", got, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the file's mode is %v (%v)", info.Mode().Perm(), err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("the folder holds %d files, want the key alone", len(entries))
+	}
+}
+
+// TestProbeReadsEachArgumentAfterTheEndOfFlagsAsAURL: `probe -- <url>...`
+// gives a line for each url, also for one that starts with `-`, which the
+// url check refuses (L-5).
+func TestProbeReadsEachArgumentAfterTheEndOfFlagsAsAURL(t *testing.T) {
+	var out, errOut strings.Builder
+	code := Main([]string{"probe", "--cache-dir", t.TempDir(), "--config", filepath.Join(t.TempDir(), "none.json"),
+		"--", "-cache-dir=/x"}, &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), `"url":"-cache-dir=/x"`) || !strings.Contains(out.String(), `"ok":false`) {
+		t.Fatalf("probe gave %d, out %q, err %q", code, out.String(), errOut.String())
+	}
 }

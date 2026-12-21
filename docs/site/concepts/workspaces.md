@@ -474,8 +474,9 @@ A Sandbox lands where an ordinary pod lands. These nodes are the Sandbox nodes o
 them, and the set changes when nodes join or leave the cluster. When a Sandbox runs on a kernel of its own, it lands
 only on such a node that has Kata, which [`jr2 cluster init`](../reference/cli.md#cluster-init) installs on each node
 that has KVM. `jr2 up` installs no Kata. A node that joins the cluster after the last `jr2 cluster init` gets no Sandbox
-until `jr2 cluster init` runs again and installs Kata there. To limit the nodes, set
-[`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
+until `jr2 cluster init` runs again and installs Kata there. Of those nodes, a Sandbox lands only on a node that passed
+jr2's trials of host vsock, which carries jr2's label of the Instance's `sandbox.vsock`. jr2 puts that label; you do
+not. To limit the nodes, set [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`. After Placing, the pod has 120
 seconds to become ready.
 

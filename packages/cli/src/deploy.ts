@@ -269,6 +269,21 @@ export async function operatorManifest(image: string, controlClass = PRIORITY_CL
     .replace(classLine, `priorityClassName: ${controlClass}`);
 }
 
+/** What the refusals of `jr2 up` with `operator.manage: false` say of the PriorityClass that the packaged operator
+ * manifest names: its Deployment makes no pod while the class does not exist (ADR-0060). jr2 up makes the class unless
+ * the Instance's `priorityClasses.control` names its own. */
+export function operatorPriorityLine(classes: PriorityClasses | undefined): string {
+  const own = classes?.control;
+  return (
+    `The Deployment of the packaged operator manifest (manifests/operator.yaml of @jr2/cli) runs under the ` +
+    `PriorityClass ${PRIORITY_CLASS_CONTROL}, and makes no pod while it does not exist (ADR-0060): ` +
+    (own === undefined
+      ? "jr2 up makes it."
+      : `jr2 up does not make it while priorityClasses.control names "${own}", so make it, or set the ` +
+        `Deployment's priorityClassName to "${own}".`)
+  );
+}
+
 /** Compare dotted versions: negative when a < b, 0 when equal, positive when a > b. */
 export function compareVersions(a: string, b: string): number {
   const pa = a.split(/[.-]/).map((s) => Number(s) || 0);

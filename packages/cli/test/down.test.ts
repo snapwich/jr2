@@ -481,3 +481,56 @@ test("--all removes no Kata: what jr2 cluster init installed stays until jr2 clu
   assert.doesNotMatch(w.err.join(""), /kata/);
   assert.match(w.err.join(""), /\nremoved\n/);
 });
+
+test("--all refuses while another namespace has the Instance label, names each one, and changes nothing; no flag overrides it (L-1)", async () => {
+  const kube = mkKube(ownNs);
+  const list = kube.listJson.bind(kube);
+  const selectors: Array<string | undefined> = [];
+  kube.listJson = (async (o: Parameters<typeof list>[0]) => {
+    if (o.kind !== "namespace") return list(o);
+    selectors.push(o.selector);
+    return [
+      { metadata: { name: "myinst", labels: { "jr2.dev/instance": "myinst" } } },
+      { metadata: { name: "rt-d-inst", labels: { "jr2.dev/instance": "docker-instance" } } },
+      { metadata: { name: "team-b", labels: { "jr2.dev/instance": "team-b" } } },
+    ];
+  }) as typeof kube.listJson;
+  for (const args of [["--all"], ["--all", "--yes"]]) {
+    const w = await mkWorld(kube, true);
+    assert.equal(await down(args, w.io), 1, args.join(" "));
+    assert.ok(
+      w.err
+        .join("")
+        .includes(
+          "refusing: jr2 down --all removes the operator, its CRDs and jr2's admission policies, which each jr2 " +
+            'Instance on kind-test needs, and other Instances are there: namespace "rt-d-inst" (instance ' +
+            '"docker-instance"), namespace "team-b" (instance "team-b"). Remove each of them first with jr2 down in ' +
+            "its folder, then run jr2 down --all again. To remove this Instance alone, run jr2 down with no --all. " +
+            "Nothing was changed.",
+        ),
+      w.err.join(""),
+    );
+    assert.deepEqual(w.confirms, [], "it refuses before it asks");
+  }
+  assert.equal(kube.deleted.length, 0, "no namespace, no policy, no operator");
+  assert.deepEqual(selectors, ["jr2.dev/instance", "jr2.dev/instance"], "the Instance label, of each namespace");
+  // A plain `jr2 down` removes this Instance alone, with the others there.
+  const plain = await mkWorld(kube, true);
+  assert.equal(await down([], plain.io), 0);
+  assert.equal(kube.deleted[0], "/Namespace/myinst");
+  assert.ok(!kube.deleted.some((d) => d.includes("validatingadmissionpolicy")));
+
+  // A list that the cluster refuses is a refusal too: --all cannot know that it is the last Instance.
+  const blind = mkKube(ownNs);
+  blind.listJson = (async (o: { kind: string }) => {
+    if (o.kind === "namespace") throw new Error('namespaces is forbidden: User "dev" cannot list resource');
+    return [];
+  }) as typeof blind.listJson;
+  const bw = await mkWorld(blind, true);
+  assert.equal(await down(["--all", "--yes"], bw.io), 1);
+  assert.match(
+    bw.err.join(""),
+    /refusing: jr2 down --all cannot list the namespaces of kind-test \(namespaces is forbidden: .*\), so it cannot know that no other jr2 Instance is there/,
+  );
+  assert.equal(blind.deleted.length, 0);
+});

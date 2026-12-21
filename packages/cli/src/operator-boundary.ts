@@ -11,7 +11,9 @@
 // which its Role there grants) is not matched either, so a policy that fails to load (`failurePolicy: Fail` refuses
 // each matched write) cannot stop the election. agent-sandbox's controller, which makes the pod of each Sandbox, is
 // not bounded here: a Sandbox of another owner can be on the cluster. `jr2 up` applies the policy with the operator,
-// and `jr2 down --all` removes it with the operator.
+// and `jr2 down --all` removes it with the operator. `jr2 cluster init` applies it too, because with
+// `operator.manage: false` the cluster's admin runs the operator, and `jr2 up` then only reads the policy and its
+// binding, and refuses to converge while one is absent or does not hold the operator's ServiceAccount.
 
 import { KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION, OPERATOR_NAMESPACE, policyItemsToApply } from "./deploy.ts";
 import type { KubeAdmin } from "./kube.ts";
@@ -117,6 +119,56 @@ export async function applyOperatorBoundary(
         "cluster to run `jr2 up` once; then run `jr2 up` again.",
     );
   }
+}
+
+/** The username of the operator's ServiceAccount, as the API server gives it to an admission policy. */
+const OPERATOR_USERNAME = `system:serviceaccount:${OPERATOR_NAMESPACE}:${OPERATOR_SERVICE_ACCOUNT}`;
+
+type Read = Labeled & { spec?: Json };
+
+/**
+ * The check of `jr2 up` with `operator.manage: false`, where the cluster's admin runs the operator: the policy and its
+ * binding are on the cluster, the policy holds the requests of the operator's ServiceAccount, and the binding denies.
+ * Gives the refusal's reason, or undefined when both hold. A read that the cluster refuses throws, with the right
+ * that the user of the context needs. jr2 up writes neither object in this mode.
+ */
+export async function readOperatorBoundary(kube: Pick<KubeAdmin, "listJson">, opts: Ctx): Promise<string | undefined> {
+  const ctx = opts.context !== undefined ? { context: opts.context } : {};
+  const read = async (kind: string): Promise<Read | undefined> => {
+    try {
+      return (await kube.listJson<Read>({ kind, ...ctx })).find((o) => o.metadata.name === OPERATOR_BOUNDARY);
+    } catch (err) {
+      throw new Error(
+        `jr2 cannot read the ${kind} ${OPERATOR_BOUNDARY} (${firstLine(err)}). With operator.manage: false, jr2 up ` +
+          `reads the admission policy that holds the operator's writes, and its binding, before it converges ` +
+          "(ADR-0001). The cluster's admin gives the user of this context `list` on validatingadmissionpolicies and " +
+          "validatingadmissionpolicybindings (cluster-wide).",
+      );
+    }
+  };
+  const policy = await read("validatingadmissionpolicy");
+  const binding = await read("validatingadmissionpolicybinding");
+  const conditions = (policy?.spec?.matchConditions ?? []) as Array<{ expression?: unknown }>;
+  const actions = (binding?.spec?.validationActions ?? []) as unknown[];
+  const gap =
+    policy === undefined
+      ? `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} is absent`
+      : !conditions.some((c) => typeof c.expression === "string" && c.expression.includes(`'${OPERATOR_USERNAME}'`))
+        ? `the ValidatingAdmissionPolicy ${OPERATOR_BOUNDARY} does not name the operator's ServiceAccount ` +
+          OPERATOR_USERNAME
+        : binding === undefined
+          ? `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} is absent`
+          : binding.spec?.policyName !== OPERATOR_BOUNDARY || !actions.includes("Deny")
+            ? `the ValidatingAdmissionPolicyBinding ${OPERATOR_BOUNDARY} does not bind the policy ` +
+              `${OPERATOR_BOUNDARY} with the action Deny`
+            : undefined;
+  if (gap === undefined) return undefined;
+  return (
+    `${gap}. With operator.manage: false, the cluster's admin runs the operator, and jr2 up does not converge ` +
+    "while that policy and its binding do not hold the writes of the operator's ServiceAccount " +
+    `${OPERATOR_SERVICE_ACCOUNT} of ${OPERATOR_NAMESPACE} to the namespaces of the jr2 Instances (ADR-0001). Run ` +
+    "`jr2 cluster init` on this context: it applies both. Then run jr2 up again."
+  );
 }
 
 /** Delete the binding and the policy (`jr2 down --all`), and say so. A delete that fails warns. */

@@ -55,6 +55,7 @@ test("the cache's config names each entry's Secrets and holds no value; probe's 
     "/manager",
     "instance-cache",
     "probe",
+    "--",
     "https://github.com/acme/app.git",
   ]);
   assert.deepEqual(

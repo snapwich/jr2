@@ -119,6 +119,7 @@ import {
   namedExtraModels,
   type GuestHarnessSpec,
   serviceMonitorLabels,
+  SANDBOX_VSOCK_DEFAULT,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
 import { checkFence, fenceRefusal } from "../fence-check.ts";
@@ -205,6 +206,7 @@ import {
   OPERATOR_NAMESPACE,
   OPERATOR_SELECTOR,
   operatorManifest,
+  operatorPriorityLine,
   priorityClassNames,
   priorityClassObjects,
   STATE_PVC,
@@ -234,7 +236,7 @@ import { userContainerWarnings } from "../docker-access.ts";
 import { guestHarnessNotice } from "../guest-harness.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
 import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
-import { applyOperatorBoundary } from "../operator-boundary.ts";
+import { applyOperatorBoundary, readOperatorBoundary } from "../operator-boundary.ts";
 import {
   hasServiceMonitorCrd,
   noServiceMonitorCrdRefusal,
@@ -813,8 +815,13 @@ export async function up(args: string[], io: Io): Promise<number> {
     );
   }
   // In the Kata case the Sandbox nodes are the nodes where jr2's Kata runs (ADR-0085): the pods that stand for a
-  // Sandbox's placement select them as jr2's RuntimeClass does, by kata-deploy's node label.
-  const sandboxPlacement = isolation?.case === "kata" ? withKataNodes(config.sandbox) : config.sandbox;
+  // Sandbox's placement select them as jr2's RuntimeClass does, by kata-deploy's node label, and only those that
+  // passed jr2's trials and meet the Instance's sandbox.vsock, by jr2's label. The Kata case that the Orchestrator
+  // keeps from an earlier converge selects them too.
+  const sandboxPlacement =
+    (isolation ?? keptIsolation)?.case === "kata"
+      ? withKataNodes(config.sandbox, config.sandbox?.vsock ?? SANDBOX_VSOCK_DEFAULT)
+      : config.sandbox;
   // Docker access needs a Sandbox on a kernel of its own (ADR-0085): its daemon's container is privileged, which on
   // the node's kernel is root on the node. Each such Machine is refused by name, never given less in silence.
   if (docker.length > 0 && isolation?.case === "node") {
@@ -1367,6 +1374,20 @@ export async function up(args: string[], io: Io): Promise<number> {
             "`jr2 cluster init` writes (ADR-0085)"
           : ""),
     );
+    // The admin's operator runs with no policy of jr2's unless the admin applied it (`jr2 cluster init` does): with no
+    // boundary its ServiceAccount writes pods and ConfigMaps in each namespace, jr2-system and kube-system too
+    // (ADR-0001). So jr2 up reads the policy and its binding, and refuses while one does not hold.
+    let boundaryGap: string | undefined;
+    try {
+      boundaryGap = await readOperatorBoundary(kube, ctx);
+    } catch (err) {
+      activity(io, `refusing: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    if (boundaryGap !== undefined) {
+      activity(io, `refusing: ${boundaryGap} ${operatorPriorityLine(config.priorityClasses)}`);
+      return 1;
+    }
     if (carried.composesSandbox) {
       try {
         capabilityKey = await readCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
@@ -1383,7 +1404,8 @@ export async function up(args: string[], io: Io): Promise<number> {
             `${OPERATOR_NAMESPACE}: the Secret ${CAPABILITY_KEY_SECRET} with \`private.pem\` (the PKCS #8 PEM of an ` +
             `Ed25519 key), which your operator mounts; and the ConfigMap ${CAPABILITY_KEY_CONFIGMAP} with \`public\` ` +
             "(the base64 of the 32 bytes of its public key), which jr2 up reads for the Repo cache. jr2 up reads no " +
-            "Secret there. Or remove operator.manage, and jr2 up makes both (ADR-0051).",
+            "Secret there. Or remove operator.manage, and jr2 up makes both (ADR-0051). " +
+            operatorPriorityLine(config.priorityClasses),
         );
         return 1;
       }

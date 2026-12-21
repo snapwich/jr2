@@ -35,8 +35,10 @@ import {
   planKata,
   trialVsockIsolation,
   uninstallKata,
+  VSOCK_CONTROL_APP,
   VSOCK_DIAL_APP,
   VSOCK_LISTEN_APP,
+  vsockControlPod,
   vsockDialPod,
   vsockIsolationOf,
   vsockLines,
@@ -47,7 +49,11 @@ import {
 } from "../src/kata-install.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
-import type { NodeObject } from "../src/nodes.ts";
+import { vsockNodeLabel, type NodeObject } from "../src/nodes.ts";
+
+const ISOLATED = vsockNodeLabel("isolated");
+const NO_LISTENERS = vsockNodeLabel("no-listeners");
+const WARN = vsockNodeLabel("warn");
 
 const m: KataManifest = await kataManifest();
 
@@ -70,8 +76,13 @@ class FakeKata {
   checks: Record<string, string> = {};
   /** Scripted vsock-listen log or termination message per node; unset -> Running with port 41234. */
   vsockListens: Record<string, string | { terminated: string }> = {};
-  /** Scripted vsock-dial termination message per node; unset -> isolated VM with seccomp 0. */
+  /** Scripted vsock-dial termination message per node; unset -> a refused dial in a VM with seccomp 0. */
   vsockDials: Record<string, string> = {};
+  /** Scripted vsock-control termination message per node; unset -> the listener of port 41234 listens and accepted
+   * nothing. */
+  vsockControls: Record<string, string> = {};
+  /** The order of the trial pods of each node, as they were applied. */
+  trialOrder: string[] = [];
   podLogs = new Map<string, string>();
   installFails = false;
   applied: string[] = [];
@@ -110,7 +121,7 @@ class FakeKata {
   /** Each Namespace that `create` was asked for, made or found. */
   createdNamespaces: string[] = [];
   constructor(nodes: Array<string | NodeObject>) {
-    this.nodes = nodes.map((n) => (typeof n === "string" ? { metadata: { name: n, labels: {} } } : n));
+    this.nodes = nodes.map((n) => asReported(typeof n === "string" ? { metadata: { name: n, labels: {} } } : n));
   }
   async apply(opts: { manifest: string }): Promise<void> {
     if (this.refuse?.(opts.manifest)) throw new Error('error: jobs.batch "x" is forbidden: exceeded quota');
@@ -159,20 +170,30 @@ class FakeKata {
             metadata: { name: o.metadata.name },
             status: { phase: "Running" },
           });
-          this.podLogs.set(o.metadata.name, scripted ?? 'jr2.vsock-listen {"port":41234}\n');
+          this.podLogs.set(o.metadata.name, scripted ?? 'jr2.vsock-listen {"port":41234,"control":40001}\n');
         }
       }
       if (o.kind === "Pod" && o.metadata.labels?.app === VSOCK_DIAL_APP) {
         const node = o.spec.nodeName as string;
         const said =
           this.vsockDials[node] ??
-          'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"connect refused (ECONNREFUSED)"}';
+          'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"connect refused (ECONNREFUSED)"}';
+        this.trialOrder.push(`dial ${node}`);
         this.pods.set(o.metadata.name, {
           metadata: { name: o.metadata.name },
           status: {
             phase: "Succeeded",
             containerStatuses: [{ state: { terminated: { message: said } } }],
           },
+        });
+      }
+      if (o.kind === "Pod" && o.metadata.labels?.app === VSOCK_CONTROL_APP) {
+        const node = o.spec.nodeName as string;
+        const said = this.vsockControls[node] ?? 'jr2.vsock-control {"port":41234,"listening":true,"accepted":0}';
+        this.trialOrder.push(`control ${node}`);
+        this.pods.set(o.metadata.name, {
+          metadata: { name: o.metadata.name },
+          status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: said } } }] },
         });
       }
       if (o.kind === "Pod" && o.metadata.labels?.app === KATA_TRIAL_APP) {
@@ -270,6 +291,13 @@ class FakeKata {
       this.namespaces.add(o.metadata.name);
       return "created";
     }
+    if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) {
+      if (this.record !== undefined) return "exists";
+      this.record = o.data;
+      this.recordVersion++;
+      this.recordWrites.push(o.data);
+      return "created";
+    }
     this.beforeCreate?.();
     this.created.push(opts.manifest);
     if (this.jobs.has(o.metadata.name)) return "exists";
@@ -289,10 +317,24 @@ class FakeKata {
   }
   /** Runs before each `replace`: another converge acts between this one's read and its write. */
   beforeReplace?: () => void;
+  /** Runs before each conditional write of jr2's record: another command writes it between this one's read and write. */
+  beforeRecordReplace?: () => void;
+  /** The version of jr2's record, which each write of it moves on. */
+  recordVersion = 1;
+  /** The data of each write of jr2's record. */
+  recordWrites: Array<Record<string, string>> = [];
   /** A write on the condition of the version that was read. */
   async replace(opts: { manifest: string }): Promise<"replaced" | "changed"> {
-    this.beforeReplace?.();
     const o = JSON.parse(opts.manifest) as Json;
+    if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) {
+      this.beforeRecordReplace?.();
+      if (this.record === undefined || o.metadata.resourceVersion !== String(this.recordVersion)) return "changed";
+      this.record = o.data;
+      this.recordVersion++;
+      this.recordWrites.push(o.data);
+      return "replaced";
+    }
+    this.beforeReplace?.();
     assert.equal(o.kind ?? "RuntimeClass", "RuntimeClass", "only jr2's RuntimeClass is replaced");
     const have = this.classes.find((c) => c.metadata.name === o.metadata.name);
     if (!have || have.metadata.resourceVersion !== o.metadata.resourceVersion) return "changed";
@@ -346,7 +388,11 @@ class FakeKata {
     if (opts.kind === "runtimeclass") return this.classes as T[];
     if (opts.kind === "node") return this.nodes.map(asReported) as T[];
     if (opts.kind === "configmap")
-      return (this.record ? [{ metadata: { name: KATA_RECORD }, data: this.record }] : []) as T[];
+      return (
+        this.record
+          ? [{ metadata: { name: KATA_RECORD, resourceVersion: String(this.recordVersion) }, data: this.record }]
+          : []
+      ) as T[];
     if (opts.kind === "pod") {
       this.podRequests.push(`list ${opts.namespace}/${(opts as { selector?: string }).selector}`);
       return this.leftPods.filter(
@@ -377,6 +423,23 @@ class FakeKata {
     if (this.refuse?.(opts.manifest))
       throw new Error("error: the server has asked for the client to provide credentials");
     this.deletedManifests.push(opts.manifest);
+  }
+  /** Each `kubectl label` of a node, as `<node> <key>=<value>` or `<node> <key>-`. */
+  labeled: string[] = [];
+  /** A label of a node that this answers true for throws, as kubectl does with no `patch` on nodes. */
+  labelFails?: (node: string) => boolean;
+  async label(opts: { kind: string; name: string; labels: Record<string, string | null> }): Promise<void> {
+    if (opts.kind !== "node") throw new Error(`label of a ${opts.kind}`);
+    if (this.labelFails?.(opts.name)) throw new Error('nodes "x" is forbidden: cannot patch resource "nodes"');
+    const node = this.nodes.find((n) => n.metadata.name === opts.name);
+    if (!node) throw new Error(`nodes "${opts.name}" not found`);
+    const labels = { ...node.metadata.labels };
+    for (const [k, v] of Object.entries(opts.labels)) {
+      this.labeled.push(v === null ? `${opts.name} ${k}-` : `${opts.name} ${k}=${v}`);
+      if (v === null) delete labels[k];
+      else labels[k] = v;
+    }
+    node.metadata.labels = labels;
   }
   async logs(opts?: { pod?: string }): Promise<string> {
     return opts?.pod ? (this.podLogs.get(opts.pod) ?? "") : "";
@@ -485,9 +548,18 @@ test("the plan: a cluster with no Kata reads each Sandbox node and asks; the que
   }
 });
 
-/** An entry of jr2's record, as a node read of `at` wrote it. */
+/** An entry of jr2's record, as a node read of `at` wrote it, of a node on the kernel that `asReported` gives. */
 const factsEntry = (uid: string, kvm: "yes" | "no", more: Json = {}) =>
-  JSON.stringify({ uid, kvm, vsockOk: true, vsock: [], shmBytes: 2 ** 30, at: "2026-12-01T10:00:00.000Z", ...more });
+  JSON.stringify({
+    uid,
+    kernel: "6.6.87",
+    kvm,
+    vsockOk: true,
+    vsock: [],
+    shmBytes: 2 ** 30,
+    at: "2026-12-01T10:00:00.000Z",
+    ...more,
+  });
 
 test("the plan: a node that jr2 read with no KVM, by its uid, is not asked for again; another uid, or an entry of another form, is not read", async () => {
   const k = new FakeKata([
@@ -680,8 +752,10 @@ test("the converge: Kata goes on the node with KVM, the node with none is record
   // The record holds the facts of each node that the read answered, with the time of the read.
   const at = (e: string) => JSON.parse(e).at as string;
   assert.ok(!Number.isNaN(Date.parse(at(k.record!.a!))));
+  // Each entry is bound to the node's uid and kernel version (ADR-0085), and a trial's result has the time of the trial.
   assert.deepEqual(JSON.parse(k.record!.b!), {
     uid: "ub",
+    kernel: "6.6.87",
     kvm: "no",
     kvmWhy: "the node has no /dev/kvm",
     vsock: [],
@@ -690,11 +764,14 @@ test("the converge: Kata goes on the node with KVM, the node with none is record
   });
   assert.deepEqual(JSON.parse(k.record!.a!), {
     uid: "ua",
+    kernel: "6.6.87",
     kvm: "yes",
+    vsockIsolatedAt: at(k.record!.a!),
     vsock: [{ cid: 4294967295, port: 1, type: "stream" }],
     vsockOk: true,
     vsockIsolated: true,
-    vsockIsolatedWhy: "connect refused (ECONNREFUSED)",
+    vsockIsolatedWhy:
+      "connect refused (ECONNREFUSED); the listener answered the control after the dial and accepted nothing",
     at: at(k.record!.a!),
   });
   const text = lines.join("\n");
@@ -1064,8 +1141,9 @@ test("from the record alone (operator.manage: false): no Sandbox node read is a 
 
 test("from the record alone (operator.manage: false): a Sandbox node that is not read is named, tried when it has Kata, left out when it has none, never taken for a node with no KVM, and its /dev/shm is not judged (ADR-0085)", async () => {
   const k = new FakeKata([
-    { metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject,
-    { metadata: { name: "b", uid: "ub", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject,
+    // jr2's label of sandbox.vsock "warn", as `jr2 cluster init` put it on each (ADR-0085).
+    { metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true", [WARN]: "true" } } } as NodeObject,
+    { metadata: { name: "b", uid: "ub", labels: { [KATA_NODE_LABEL]: "true", [WARN]: "true" } } } as NodeObject,
     { metadata: { name: "c", uid: "uc" } } as NodeObject,
   ]);
   k.classes = [jr2Class()];
@@ -1104,6 +1182,8 @@ test("from the record alone (operator.manage: false): a Sandbox node that is not
   assert.ok(!k.podRequests.some((r) => r.includes(NODE_READ_APP)), k.podRequests.join("\n"));
   assert.ok(!k.podRequests.some((r) => r.includes(" jr2-system/")), k.podRequests.join("\n"));
   assert.deepEqual(k.record, before);
+  // No label: with operator.manage: false, `jr2 cluster init` writes jr2's labels, never `jr2 up`.
+  assert.deepEqual(k.labeled, []);
   // The trial tries the node of Kata that is not read, as each other.
   assert.equal(k.podRequests.filter((r) => r === `apply myinst/${KATA_TRIAL_APP}`).length, 2);
   const text = lines.join("\n");
@@ -1224,8 +1304,11 @@ test("vsock lines: the listeners of the node's network namespace, never 'no list
   }
 });
 
-test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects; a Kata of another owner stays", async () => {
-  const k = new FakeKata(["a"]);
+test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects and jr2's node labels; a Kata of another owner stays", async () => {
+  const k = new FakeKata([
+    "a",
+    { metadata: { name: "b", labels: { [WARN]: "true", [ISOLATED]: "true", other: "x" } } } as NodeObject,
+  ]);
   k.classes = [
     {
       metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } },
@@ -1242,6 +1325,9 @@ test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects; a
   assert.match(lines.at(-1)!, /the empty folder \/run\/kata, \/run\/kata-containers\/shared\/direct-volumes with /);
   assert.ok(lines.at(-1)!.includes(KATA_DIRECT_VOLUME_FOLDERS));
   assert.match(lines.at(-1)!, /vhost_vsock, and vsock_diag, which jr2's read of each node loads/);
+  // jr2's labels of the sandbox.vsock values go with its Kata (ADR-0085); a label of another owner stays.
+  assert.deepEqual([...k.labeled].sort(), [`b ${ISOLATED}-`, `b ${WARN}-`]);
+  assert.deepEqual(k.nodes[1]!.metadata.labels, { other: "x" });
   const other = new FakeKata(["a"]);
   other.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];
   await uninstallKata(asKube(other), { log: () => {}, ...quiet });
@@ -1780,12 +1866,14 @@ test("vsockIsolationOf judges the dialer pod strictly: must run in a VM with sec
   const mk = (msg: string) => ({
     pod: { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: msg } } }] } },
   });
+  const listening = { ended: mk('jr2.vsock-control {"port":41234,"listening":true,"accepted":0}'), port: 41234 };
   assert.deepEqual(
     vsockIsolationOf(
-      mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"refused"}'),
+      mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"refused"}'),
       "6.6.87",
+      listening,
     ),
-    { isolated: true, why: "refused" },
+    { isolated: true, why: "refused; the listener answered the control after the dial and accepted nothing" },
   );
   assert.deepEqual(
     vsockIsolationOf(
@@ -1796,23 +1884,76 @@ test("vsockIsolationOf judges the dialer pod strictly: must run in a VM with sec
   );
   // Same kernel as node: did not prove VM isolation.
   assert.equal(
-    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.6.87","seccomp":"0","outcome":"isolated"}'), "6.6.87").isolated,
+    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.6.87","seccomp":"0","outcome":"refused"}'), "6.6.87", listening)
+      .isolated,
     undefined,
   );
   // Seccomp mode 2 (filtered): refusal could be guest seccomp, not VMM/host isolation.
   assert.equal(
-    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"2","outcome":"isolated"}'), "6.6.87").isolated,
+    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"2","outcome":"refused"}'), "6.6.87", listening)
+      .isolated,
     undefined,
   );
-  // Error outcome (e.g. EPERM): never taken for isolated.
+  // Error outcome (EPERM, or a connect with no answer in its bound): never taken for isolated.
+  for (const why of ["EPERM", "connect to host vsock cid 2 port 41234 got no answer in 5s"]) {
+    assert.equal(
+      vsockIsolationOf(
+        mk(`jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"error","why":"${why}"}`),
+        "6.6.87",
+        listening,
+      ).isolated,
+      undefined,
+    );
+  }
+  // The outcome of an older dialer ("isolated", from the errno alone) is no result.
   assert.equal(
-    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"error","why":"EPERM"}'), "6.6.87")
+    vsockIsolationOf(mk('jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated"}'), "6.6.87", listening)
       .isolated,
     undefined,
   );
 });
 
-test("vsockListenPod and vsockDialPod are non-root with zero capabilities and Unconfined seccomp in jr2-system (ADR-0085)", () => {
+// Red team v0.12.0, H-10 and D-1: an isolated host and a port with no listener both answer a guest's connect with a
+// reset. A refusal is the proof only with the control of the listener after the dial (ADR-0085).
+test("vsockIsolationOf: a refused dial is isolated only when the listener answered the control after it", () => {
+  const mk = (msg: string) => ({
+    pod: { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: msg } } }] } },
+  });
+  const refused = mk(
+    'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"connect to host vsock cid 2 port 41234 refused (connection reset by peer)"}',
+  );
+  const judge = (control?: Parameters<typeof vsockIsolationOf>[2]) => vsockIsolationOf(refused, "6.6.87", control);
+  const control = (line: string, port = 41234) => ({ ended: mk(line), port });
+  const cases: Array<[string, ReturnType<typeof vsockIsolationOf>]> = [
+    ["no control", judge()],
+    ["a control pod that could not start", judge({ ended: { stuck: "FailedMount: x" }, port: 41234 })],
+    ["a control with no result", judge(control("nothing"))],
+    [
+      "a listener that is gone",
+      judge(control('jr2.vsock-control {"listening":false,"accepted":0,"error":"connect: connection refused"}')),
+    ],
+    [
+      "a socket that does not listen",
+      judge(control('jr2.vsock-control {"port":41234,"listening":false,"accepted":0}')),
+    ],
+    ["another listener's port", judge(control('jr2.vsock-control {"port":9,"listening":true,"accepted":0}'))],
+    [
+      "a listener that accepted from the host",
+      judge(control('jr2.vsock-control {"port":41234,"listening":true,"accepted":1,"peers":[1]}')),
+    ],
+  ];
+  for (const [what, got] of cases) {
+    assert.equal(got.isolated, undefined, `${what}: ${JSON.stringify(got)}`);
+    assert.match(got.why, /connection reset by peer/, what);
+  }
+  assert.deepEqual(judge(control('jr2.vsock-control {"port":41234,"listening":true,"accepted":1,"peers":[3]}')), {
+    isolated: false,
+    why: "the host vsock listener on port 41234 accepted a connection from the guest cid 3",
+  });
+  assert.equal(judge(control('jr2.vsock-control {"port":41234,"listening":true,"accepted":0}')).isolated, true);
+});
+
+test("vsockListenPod, vsockDialPod and vsockControlPod are non-root with zero capabilities in jr2-system (ADR-0085)", () => {
   const listen = vsockListenPod({ name: "l", node: "a", image: "op", token: "tok" }) as Json;
   assert.equal(listen.metadata.namespace, "jr2-system");
   assert.equal(listen.spec.hostNetwork, true);
@@ -1820,12 +1961,30 @@ test("vsockListenPod and vsockDialPod are non-root with zero capabilities and Un
   assert.equal(listen.spec.securityContext.seccompProfile.type, "Unconfined");
   assert.deepEqual(listen.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
   const dial = vsockDialPod({ name: "d", node: "a", image: "op", port: 41234, token: "tok" }) as Json;
+  // The listener outlives the dialer's bound and the control's after it.
+  const life = Number(String(listen.spec.containers[0].command.at(-1)).replace(/s$/, ""));
+  assert.ok(life > dial.spec.activeDeadlineSeconds * 2, `the listener serves ${life} s`);
+  assert.ok(listen.spec.activeDeadlineSeconds > life);
   assert.equal(dial.metadata.namespace, "jr2-system");
   assert.equal(dial.spec.runtimeClassName, KATA_RUNTIME_CLASS);
   assert.equal(dial.spec.hostNetwork, undefined);
   assert.equal(dial.spec.securityContext.runAsNonRoot, true);
   assert.equal(dial.spec.securityContext.seccompProfile.type, "Unconfined");
   assert.deepEqual(dial.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
+  const control = vsockControlPod({ name: "c", node: "a", image: "op", port: 40001, token: "tok" }) as Json;
+  assert.equal(control.metadata.namespace, "jr2-system");
+  assert.equal(control.spec.hostNetwork, true);
+  assert.equal(control.spec.runtimeClassName, undefined);
+  assert.equal(control.spec.securityContext.seccompProfile.type, "RuntimeDefault");
+  assert.deepEqual(control.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
+  assert.deepEqual(control.spec.containers[0].command, [
+    "/manager",
+    "vsock-control",
+    "--port",
+    "40001",
+    "--token",
+    "tok",
+  ]);
 });
 
 test("trialVsockIsolation handles isolated dial, connected guest, and host kernels with no AF_VSOCK (ADR-0085)", async () => {
@@ -1834,15 +1993,57 @@ test("trialVsockIsolation handles isolated dial, connected guest, and host kerne
     { metadata: { name: "qemu" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
     { metadata: { name: "novsock" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
   ]);
-  k.vsockDials.clh = 'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"isolated","why":"ECONNREFUSED"}';
+  k.vsockDials.clh = 'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"refused","why":"ECONNREFUSED"}';
   k.vsockDials.qemu =
     'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","matched":true,"why":"reached host"}';
   k.vsockListens.novsock = { terminated: 'jr2.vsock-listen {"noVsock":true,"why":"EAFNOSUPPORT"}' };
   const results = await trialVsockIsolation(asKube(k), { nodes: k.nodes, image: "op", pollMs: 0, now: fastClock() });
-  assert.deepEqual(results.get("clh"), { isolated: true, why: "ECONNREFUSED" });
+  assert.deepEqual(results.get("clh"), {
+    isolated: true,
+    why: "ECONNREFUSED; the listener answered the control after the dial and accepted nothing",
+  });
   assert.deepEqual(results.get("qemu"), { isolated: false, why: "reached host" });
   assert.deepEqual(results.get("novsock"), { isolated: true, why: "EAFNOSUPPORT" });
+  // The control comes after the dial of its node, and only after a refusal.
+  assert.deepEqual(
+    k.trialOrder.filter((l) => l.endsWith(" clh")),
+    ["dial clh", "control clh"],
+  );
+  assert.deepEqual(
+    k.trialOrder.filter((l) => l.endsWith(" qemu")),
+    ["dial qemu"],
+  );
   assert.equal(k.pods.size, 0, "all trial pods deleted");
+});
+
+// Red team v0.12.0, H-10: the listener of one node is slow (its kubelet does not answer). Each other node's trial goes
+// on with its own listener, and the slow node gets no result.
+test("trialVsockIsolation: a slow node holds back no other node, and gets no result", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "fast" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
+    { metadata: { name: "slow" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
+  ]);
+  k.vsockListens.slow = "";
+  k.vsockDials.fast =
+    'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","matched":true,"why":"reached host"}';
+  const results = await trialVsockIsolation(asKube(k), { nodes: k.nodes, image: "op", pollMs: 0, now: fastClock() });
+  assert.deepEqual(results.get("fast"), { isolated: false, why: "reached host" });
+  assert.equal(results.get("slow")?.isolated, undefined);
+  assert.match(results.get("slow")!.why, /did not become ready/);
+  assert.deepEqual(k.trialOrder, ["dial fast"]);
+});
+
+// Red team v0.12.0, H-10: the listener ended before the dial, so the control finds no listener. The guest's refusal is
+// no result.
+test("trialVsockIsolation: a refusal with a listener that did not answer the control is no result", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "a" }, status: { nodeInfo: { kernelVersion: "6.6.87" } } } as NodeObject,
+  ]);
+  k.vsockControls.a =
+    'jr2.vsock-control {"listening":false,"accepted":0,"error":"connect to the listener control at 127.0.0.1:40001 failed: connection refused"}';
+  const results = await trialVsockIsolation(asKube(k), { nodes: k.nodes, image: "op", pollMs: 0, now: fastClock() });
+  assert.equal(results.get("a")?.isolated, undefined);
+  assert.match(results.get("a")!.why, /did not answer the control/);
 });
 
 test("vsockRefusal and vsockLines enforce sandbox.vsock policies (isolated, no-listeners, warn) (ADR-0085)", () => {
@@ -1971,6 +2172,146 @@ test("convergeKata enforces sandbox.vsock default (isolated), no-listeners, and 
     ...quiet,
   });
   assert.ok(!k4.podRequests.some((r) => r.includes(VSOCK_LISTEN_APP)), "warn skips vsock trial");
+
+  // jr2's labels (ADR-0085), put before the refusal: the node that the guest reached the host from meets "no-listeners"
+  // by its read (not of kind, no listener) and "warn", never "isolated"; on a kind node, "warn" alone.
+  assert.deepEqual(k1.labeled, [`a ${NO_LISTENERS}=true`, `a ${WARN}=true`]);
+  assert.deepEqual(k2.labeled, [`a ${NO_LISTENERS}=true`, `a ${WARN}=true`]);
+  assert.deepEqual(k3.labeled, [`a ${WARN}=true`]);
+  assert.deepEqual(k4.labeled, [`a ${WARN}=true`]);
+});
+
+test("M-10: a Sandbox is placed only on a node with jr2's label of its sandbox.vsock, which the converge puts on each node that passed its trials and takes off each node that no longer does (ADR-0085)", async () => {
+  const node = (name: string, labels: Record<string, string>) =>
+    ({
+      metadata: { name, uid: `u${name}`, labels: { [KATA_NODE_LABEL]: "true", ...labels } },
+      status: { nodeInfo: { kernelVersion: "6.6.87" } },
+    }) as unknown as NodeObject;
+  const fake = (nodes: NodeObject[]) => {
+    const k = new FakeKata(nodes);
+    k.classes = [jr2Class()];
+    for (const n of nodes) k.reads[n.metadata.name] = { kvm: "yes", vsock: [], vsockOk: true, shmBytes: 32 * 2 ** 30 };
+    return k;
+  };
+  const converge = async (k: FakeKata, extra: Partial<Parameters<typeof convergeKata>[2]> = {}) => {
+    const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+    const lines: string[] = [];
+    const found = await convergeKata(asKube(k), plan, {
+      manifest: m,
+      nodes: k.nodes,
+      image: "op",
+      log: (l) => lines.push(l),
+      ...quiet,
+      ...extra,
+    });
+    return { found, lines };
+  };
+  const labelsOf = (k: FakeKata, name: string) =>
+    Object.keys(k.nodes.find((n) => n.metadata.name === name)!.metadata.labels ?? {})
+      .filter((l) => l.startsWith("sandbox-vsock.jr2.dev/"))
+      .sort();
+
+  // A node whose guest the trial refused gets each label; a node from a Kata of another time with a stale "isolated"
+  // label, whose guest reached the host now, loses it before the refusal.
+  const k = fake([node("a", {}), node("b", { [ISOLATED]: "true", [NO_LISTENERS]: "true", [WARN]: "true" })]);
+  k.vsockDials.b =
+    'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","matched":true,"why":"reached host"}';
+  await assert.rejects(converge(k), /sandbox\.vsock is "isolated"/);
+  assert.deepEqual(labelsOf(k, "a"), [ISOLATED, NO_LISTENERS, WARN]);
+  assert.deepEqual(labelsOf(k, "b"), [NO_LISTENERS, WARN]);
+  assert.deepEqual(k.labeled, [`a ${ISOLATED}=true`, `a ${NO_LISTENERS}=true`, `a ${WARN}=true`, `b ${ISOLATED}-`]);
+
+  // A converge whose labels are right writes none.
+  const same = fake([node("a", { [ISOLATED]: "true", [NO_LISTENERS]: "true", [WARN]: "true" })]);
+  const ran = await converge(same);
+  assert.equal(ran.found.case, "kata");
+  assert.deepEqual(same.labeled, []);
+
+  // A node that fails the trial of the runtime loses each label, before the refusal.
+  const failed = fake([node("a", { [ISOLATED]: "true", [NO_LISTENERS]: "true", [WARN]: "true" })]);
+  failed.checks.a = 'jr2.kata-trial {"kernel":"6.6.87","seccomp":"2","emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}';
+  await assert.rejects(converge(failed), /jr2's Kata cannot run a pod there/);
+  assert.deepEqual(labelsOf(failed, "a"), []);
+
+  // A Sandbox node with no Kata now loses each label: kata-deploy's label went, and jr2's label goes with it.
+  const gone = fake([node("a", {}), node("b", { [WARN]: "true" })]);
+  delete gone.nodes[1]!.metadata.labels![KATA_NODE_LABEL];
+  await converge(gone);
+  assert.deepEqual(labelsOf(gone, "b"), []);
+  assert.deepEqual(labelsOf(gone, "a"), [ISOLATED, NO_LISTENERS, WARN]);
+
+  // A label that jr2 cannot write is a refusal that names the node and the right.
+  const denied = fake([node("a", {})]);
+  denied.labelFails = () => true;
+  await assert.rejects(
+    converge(denied),
+    /kata: jr2 cannot label the node a \(.*forbidden.*\)[\s\S]*needs `patch` on nodes/,
+  );
+});
+
+test("M-10: with operator.manage: false, jr2 up writes no label; a node of jr2's Kata with no label of the Instance's sandbox.vsock is left out and named, and with none left the converge refuses (ADR-0085)", async () => {
+  const node = (name: string, labels: Record<string, string>) =>
+    ({
+      metadata: { name, uid: `u${name}`, labels: { [KATA_NODE_LABEL]: "true", ...labels } },
+      status: { nodeInfo: { kernelVersion: "6.6.87" } },
+    }) as unknown as NodeObject;
+  const k = new FakeKata([node("a", { [WARN]: "true", [ISOLATED]: "true" }), node("b", { [WARN]: "true" })]);
+  k.classes = [jr2Class()];
+  k.record = {
+    a: factsEntry("ua", "yes", { vsockIsolated: true }),
+    b: factsEntry("ub", "yes", { vsockIsolated: false, vsockWhy: "guest reached the host" }),
+  };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: (l) => lines.push(l),
+    ...quiet,
+    trialNamespace: "myinst",
+    fromRecord: true,
+  });
+  assert.equal(found.case, "kata");
+  assert.deepEqual(found.case === "kata" ? found.nodes : [], ["a"]);
+  assert.deepEqual(found.case === "kata" ? found.left : [], [
+    {
+      node: "b",
+      why:
+        `no label ${ISOLATED}: \`jr2 cluster init\` puts it on a node that passed jr2's trials and meets this ` +
+        "sandbox.vsock",
+    },
+  ]);
+  assert.deepEqual(k.labeled, []);
+  // The trial of the runtime runs on the labeled node alone.
+  const tried = k.applied.filter((a) => a.includes(KATA_TRIAL_APP)).join("\n");
+  assert.ok(tried.includes('"nodeName":"a"') && !tried.includes('"nodeName":"b"'), tried);
+
+  const none = new FakeKata([node("b", { [WARN]: "true" })]);
+  none.classes = [jr2Class()];
+  none.record = { b: factsEntry("ub", "yes", {}) };
+  const p2 = await planKata(asKube(none), { nodes: none.nodes, manifest: m });
+  await assert.rejects(
+    convergeKata(asKube(none), p2, {
+      manifest: m,
+      nodes: none.nodes,
+      image: "op",
+      log: () => {},
+      ...quiet,
+      trialNamespace: "myinst",
+      fromRecord: true,
+      vsock: "no-listeners",
+    }),
+    (err: Error) => {
+      assert.match(
+        err.message,
+        /no Sandbox node of jr2's Kata has the label sandbox-vsock\.jr2\.dev\/no-listeners \(b\)/,
+      );
+      assert.match(err.message, /The cluster's admin runs `jr2 cluster init`\. Then run `jr2 up` again\./);
+      return true;
+    },
+  );
+  assert.ok(!none.applied.some((a) => a.includes(KATA_TRIAL_APP)), "no trial, no pod");
 });
 
 void (null as unknown as KubeObject);

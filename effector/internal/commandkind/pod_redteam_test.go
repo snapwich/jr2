@@ -1,14 +1,14 @@
 package commandkind
 
-// REDTEAM G-5 (validation, 2026-12-20). ADR-0068 states three claims for a credentialed command; the
-// first is that "the Agent never reads or spends the secret". It also states that a file of the
-// commit that the argv runs reads the secret, and that a transformed secret is not a goal of the
-// scrubber. This test puts the two together with the real PodRunner, the real guest agents and the
-// real scrubber: the author's argv runs a script of the Agent's commit (as `npm publish`, `make
-// release` or `./scripts/deploy.sh` do), the script prints the secret reversed, and the tail that
-// the Agent reads as the Effect's output holds it. The test FAILS today, and no scrubber can make
-// it pass: it shows the limit of the claim, for the user's decision (a statement in the ADR and the
-// docs, or a way to keep the tail from the Agent).
+// REDTEAM G-5 (validation, 2026-12-20; decision 7.10). ADR-0068's first claim for a credentialed
+// command, that the Agent never reads the secret, holds only for a command whose argv runs no file
+// of the commit. The Agent writes the commit, so a script of the commit that the author's argv runs
+// (`npm publish`, `make release`, `./scripts/deploy.sh`) can print the secret in a form that no
+// scrubber knows, and the tail carries it to the Machine, which can give it to the Agent. These
+// tests use the real PodRunner, the real guest agents and the real scrubber. The first states the
+// limit as it is: with the default tail, the transformed secret is in the tail. The second tests the
+// author's option for such a command: `tail: 0` keeps no tail, so the output holds how the command
+// ended alone, and the Agent reads the exit code alone.
 
 import (
 	"strings"
@@ -18,27 +18,62 @@ import (
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
-func TestRedteamTheAgentsCommitPrintsTheSecretTransformedAndTheTailHoldsIt(t *testing.T) {
+// release is the Agent's commit: a script that the author's command runs. It prints the secret
+// reversed, which the scrubber does not know, and exits 3.
+const release = "printf '%s\\n' \"$TOKEN\" | rev\nexit 3\n"
+
+func reversed(s string) string {
+	r := []rune(s)
+	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+		r[i], r[j] = r[j], r[i]
+	}
+	return string(r)
+}
+
+// The limit of the claim, stated: a command whose argv runs a file of the commit gives that file
+// its secrets, and the default tail gives its output, transformed secret and all, to the Machine.
+func TestRedteamACommandThatRunsAFileOfTheCommitGivesItsTailTheTransformedSecret(t *testing.T) {
 	r := newPodRig(t, "")
-	// The Agent's commit: a script that the author's command runs.
-	r.pod.Commit("work", map[string]string{"release.sh": "printf '%s\\n' \"$TOKEN\" | rev\n"})
+	r.pod.Commit("work", map[string]string{"release.sh": release})
 	r.pod.Plant()
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "release.sh"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
+	if out.Outcome != wire.OutcomeExited || code(out) != 3 {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
-	reversed := []rune(tokenValue)
-	for i, j := 0, len(reversed)-1; i < j; i, j = i+1, j-1 {
-		reversed[i], reversed[j] = reversed[j], reversed[i]
-	}
 	tail := out.Command.Tail
-	t.Logf("the tail that the Agent reads: %q", tail)
 	if strings.Contains(tail, tokenValue) {
-		t.Fatalf("the tail holds the secret as it is: %q", tail)
+		t.Fatalf("the tail holds the secret as it is, which the scrubber knows: %q", tail)
 	}
-	if strings.Contains(tail, string(reversed)) {
-		t.Fatalf("the tail holds the secret reversed, which the Agent reads and turns back: %q", tail)
+	if !strings.Contains(tail, reversed(tokenValue)) {
+		t.Fatalf("the tail does not hold the reversed secret, so this test shows nothing of the limit: %q", tail)
+	}
+}
+
+// The author's option: `tail: 0` keeps no tail of what the command wrote. The outcome and the exit
+// code still come, and nothing of the output.
+func TestRedteamATailOfZeroKeepsTheOutputFromTheAgent(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"release.sh": release})
+	r.pod.Plant()
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	req := r.start(value, time.Minute, "sh", "release.sh")
+	req.Command.Tail = 0
+	if err := req.Validate(); err != nil {
+		t.Fatalf("the wire refuses a tail of 0: %v", err)
+	}
+	out := r.run(req)
+	if out.Outcome != wire.OutcomeExited || code(out) != 3 {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	if out.Command.Tail != "" {
+		t.Fatalf("a tail of 0 kept %q", out.Command.Tail)
+	}
+	// Out of range is still refused.
+	req.Command.Tail = -1
+	if err := req.Validate(); err == nil || !strings.Contains(err.Error(), "command.tail is not 0 to") {
+		t.Fatalf("a tail of -1 gave %v", err)
 	}
 }
