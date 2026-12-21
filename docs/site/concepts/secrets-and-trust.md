@@ -243,6 +243,14 @@ push credential and no other Effect secret. It is behind the Fence of the Worksp
 The Effector removes each Effect secret that it holds from what it returns, in the forms that it sent and in common
 encodings. It does not find a changed form of an Effect secret, such as a hash or a part of it.
 
+A `command` whose program runs a file of the commit gives its Effect secrets to that file. Examples are `npm publish`,
+which runs the scripts of the package, `make release` and `./scripts/deploy.sh`. The Agent writes the commit. Thus the
+file can write a secret in a changed form, and the `tail` of the output gives it to your Machine, and to each Agent that
+your Machine gives the output to. The Agent then has the secret. To prevent this, set `tail: 0` on such a `command`.
+Then the output has no tail: it gives how the command ended and its exit code, and nothing that the program wrote. The
+Agent cannot read why the command failed. A `command` whose program runs no file of the commit, such as
+`terraform apply` on the files of the commit, does not give its secret to the Agent.
+
 ## Git credentials
 
 The [`git.credentials`](../reference/config.md#git-credentials) entries give the cluster its git credentials. The

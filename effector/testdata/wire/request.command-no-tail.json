@@ -1,0 +1,20 @@
+{
+  "kind": "command",
+  "command": {
+    "repo": {
+      "gitDir": "app/default/.git",
+      "worktree": "app/jr2-run-1"
+    },
+    "url": "https://github.com/ourorg/app.git",
+    "branch": "jr2/run-1",
+    "argv": ["sh", "scripts/release.sh"],
+    "env": {
+      "NPM_TOKEN": {
+        "secret": "npm"
+      }
+    },
+    "tail": 0,
+    "value": "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0"
+  },
+  "timeoutMs": 600000
+}

@@ -6,7 +6,8 @@
 // record names a node with no KVM, the run reads each node first and plans from that read, so a refusal and a node
 // that is left out come from a fresh read, never from the record of an earlier one alone. `jr2 up`
 // changes no node: it uses what the cluster has, and finds the Isolation case at each converge. `jr2 cluster remove`
-// removes what this command installed.
+// removes what this command installed. Each run that does not abort also applies the admission policy
+// `jr2-operator-boundary` with its binding (ADR-0001), which `jr2 up` with `operator.manage: false` reads.
 //
 // The command has no Instance: it reads no `jr2.config.ts`, so it cannot know which nodes an Instance's
 // `sandbox.tolerations` let in (ADR-0052). Its nodes are each node that is not cordoned, with or without a taint, so
@@ -56,6 +57,7 @@ import {
   type NodeRead,
 } from "./kata-install.ts";
 import { ensureNamespace, type KubeAdmin } from "./kube.ts";
+import { applyOperatorBoundary } from "./operator-boundary.ts";
 import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./nodes.ts";
 import { kindCluster } from "./sweep.ts";
 
@@ -269,7 +271,12 @@ export async function clusterInit(
   }
   const install = describeKataInstall(kata, manifest);
   const plan = clusterInitPlan({ kata, excluded, ...(install ? { install } : {}) });
+  // The admission policy that holds the operator's writes to the namespaces of the Instances, with its binding
+  // (ADR-0001): `jr2 up` with operator.manage: false reads it and does not converge without it, and the cluster's
+  // admin, who runs the operator in that mode, runs this command. It changes no node, so only the install asks first.
+  const boundary = () => applyOperatorBoundary(kube, { ...ctx, log: opts.log });
   if (plan.kind === "refuse") {
+    await boundary();
     for (const line of plan.lines) opts.log(line);
     return 1;
   }
@@ -290,6 +297,7 @@ export async function clusterInit(
     }
     // jr2's labels of the nodes that pass its trials: a Sandbox is placed only on such a node (ADR-0085).
     await trialAndLabelKataNodes(kube, { nodes, kataNodes, reads: recorded, image, ...ctx, ...poll, log: opts.log });
+    await boundary();
     for (const line of plan.lines) opts.log(line);
     return 0;
   }
@@ -304,6 +312,7 @@ export async function clusterInit(
     );
     return 1;
   }
+  await boundary();
   const image = await getImage();
   // The trial pods are short pods in jr2's namespace; the node read makes it too (`readNodes`).
   await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });

@@ -254,7 +254,11 @@ in the Fence, in the Custodian, and in the kernel boundary of its Isolation case
 
 The operator is jr2's Kubernetes operator. One copy serves the whole cluster: it runs in the namespace `jr2-system`, and
 each Instance on the cluster shares it. By default, `jr2 up` converges it. With `operator.manage: false`, you run it
-yourself.
+yourself. In both cases, the admission policy `jr2-operator-boundary` keeps the writes of the operator in the namespaces
+of the Instances. With `operator.manage: false`, `jr2 up` does not apply the policy:
+[`jr2 cluster init`](../reference/cli.md#cluster-init) applies it, and `jr2 up` refuses to converge while the policy or
+its binding is not on the cluster. The refusal tells you to run `jr2 cluster init`. The operator's manifest also needs
+the PriorityClass `jr2-control`, which `jr2 up` makes.
 
 From each Workspace object, the operator makes these objects, in this order: the NetworkPolicies of the pair and the
 Service of the Custodian; the ConfigMap of `proxy`; the Custodian pod; and, after the Custodian is Ready, the Sandbox
@@ -315,11 +319,12 @@ two Repo Slots bind one Repo on two bases, the first slot's base names the serve
 - an `https://` or `http://` server,
 - an ssh server on the host of an ssh Repo url, so that the ssh key never goes to a different host.
 
-The token goes only to the origin of the Repo: its scheme, its host and its port. Thus:
+The token goes only to an LFS server under the path of the Repo: its scheme, its host, its port, and its path with or
+without `.git`. Thus:
 
-- An LFS server on the origin of the Repo gets the token.
-- An LFS server on a different origin gets no token, also after a redirect. A public server works. A private server
-  fails with the error of git-lfs.
+- The LFS server that git-lfs finds from the Repo url, `<path>.git/info/lfs`, gets the token.
+- An LFS server on a different origin, or at the path of a different repository on the same origin, gets no token, also
+  after a redirect. A public server works. A private server fails with the error of git-lfs.
 - The batch answer of the LFS server gives a URL for each object. A URL on the origin of the Repo can get the token,
   after a 401, as git-lfs gives it. A URL on a different origin, such as the object store of GitHub, gets only the
   headers that the batch answer gives.

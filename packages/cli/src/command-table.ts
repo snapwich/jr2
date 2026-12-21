@@ -228,7 +228,7 @@ const TABLE = [
       {
         name: "all",
         description:
-          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy; Kata stays",
+          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy; Kata stays. Refuses while another namespace of the cluster has an Instance, and names each one",
       },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       NAMESPACE_FLAG,
@@ -284,10 +284,11 @@ const TABLE = [
       "lists each part before it asks; containerd restarts on each node where it installs",
       "with nothing to install, it says so, and only reads, tries and labels the nodes again",
       "refuses when no node has KVM: jr2 up then finds the node's-kernel case",
+      "applies the admission policy jr2-operator-boundary that holds the operator's writes; jr2 up with operator.manage: false reads it",
       "a cordoned or tainted node is left out, and named",
     ],
     output: ACTIVITY,
-    adrs: ["0085", "0019", "0010"],
+    adrs: ["0085", "0019", "0010", "0001"],
   },
   {
     verb: "cluster",

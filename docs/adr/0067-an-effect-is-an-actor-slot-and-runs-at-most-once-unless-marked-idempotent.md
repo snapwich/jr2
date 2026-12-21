@@ -197,11 +197,13 @@ through the run host and holds no secret.
   its Command pods (`effector: { image }`, resolved as a Sandbox Image is) or in the Workspace's Sandbox Image. Its cwd
   is the checkout. Its output is scrubbed as it streams, in the Effector, before it is cut to its tail (ADR-0068). The
   Agent's files are the author's choice to run (a tool's plugins, a `local-exec`, a `credential_process`), so "no
-  program the Agent's files name runs" is not claimed for it. Its claims are three: the Agent never reads or spends the
-  secret, the tool sees a pinned commit and not the live Worktree, and the output is scrubbed. A Workspace with no Repo
-  Slot has no commit to run it against, so there it is refused, by `jr2 up` and at invoke, with the fix: declare a slot,
-  or name no secret, and it runs in `/work` beside the Agent (ADR-0051). A run of the live files under a credential is
-  the claim this kind exists not to make.
+  program the Agent's files name runs" is not claimed for it. Its claims are three: for a command whose argv runs no
+  file of the commit, the Agent never reads or spends the secret; the tool sees a pinned commit and not the live
+  Worktree; and the output is scrubbed. A command whose argv runs a file of the commit gives that file its secrets, and
+  with a tail can give them to the Agent: its author sets `tail: 0` (ADR-0068). A Workspace with no Repo Slot has no
+  commit to run it against, so there it is refused, by `jr2 up` and at invoke, with the fix: declare a slot, or name no
+  secret, and it runs in `/work` beside the Agent (ADR-0051). A run of the live files under a credential is the claim
+  this kind exists not to make.
 - **A `push` pushes a Worktree's branch to its Repo Slot's Binding**, from the Effector of its Workspace's Custodian:
   `push({ pin?, sign?, squash?, force?, slot?, timeout? })`, with `worktree` in its input and no `to` and no `branch`.
   `slot` stays static: a Machine with one slot leaves it out, and a Machine with two names it. The Orchestrator finds
@@ -259,10 +261,13 @@ through the run host and holds no secret.
   `remote.origin.lfspushurl` and `remote.origin.lfsurl` of `.lfsconfig` at the Binding's base, as git-lfs chooses for an
   upload, else the one that git-lfs derives from the push url. A push url is honored because a repository that names one
   can read from a server that takes no upload, a mirror; the same scheme and host rule applies to it. The upload spends
-  the push credential and follows ADR-0051's LFS rule: an ssh server only on the push url's host; the token, after a
-  401, only to the push url's own origin (scheme, host and port), the batch API and an upload href there included; and
-  an href on any other origin gets only the headers of the batch answer. When a url on another origin asks for a
-  credential, the refusal says that jr2 sends the token only to the push url's origin. An ssh server is asked as git-lfs
+  the push credential and follows ADR-0051's LFS rule: an ssh server only on the push url's host; the token goes to a
+  batch API only under the push url's own path (scheme, host, port, and the path with or without `.git`), so an
+  `.lfsconfig` that names another repository of the same origin gets none; an upload href of the batch answer gets the
+  token, after a 401, only on the push url's own origin (scheme, host and port), since the server that gives it is the
+  Repo's own; and an href on any other origin gets only the headers of the batch answer. When a batch API outside the
+  push url's path asks for a credential, the refusal says that jr2 sends the token only under that path; when an href on
+  another origin asks, it says that jr2 sends the token only to the push url's origin. An ssh server is asked as git-lfs
   asks it with `lfs.sshtransfer=negotiate`, git-lfs's default: over the pure SSH protocol (`git-lfs-transfer`, with
   `put-object` and `verify-object`) when the server speaks it, else over https, at the href and with the headers that
   `git-lfs-authenticate` gives. Each question goes through the push's ssh command, so a server that speaks only one of

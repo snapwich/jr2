@@ -862,13 +862,19 @@ function coverOf(v6: boolean, ranges: ReadonlyArray<{ bits: bigint; prefix: numb
   return rangeText(v6, (first >> shift) << shift, prefix);
 }
 
+/** The most ranges that the converged facts carry: the bound of `clusterCidrs` in the CRDs (`maxItems: 16`) and in the
+ * operator's check (`checkCIDRs`), so that each dial guard holds a short list. */
+export const CLUSTER_CIDRS_MAX = 16;
+
 /**
  * The pod and Service ranges of the cluster (ADR-0084): each node's `podCIDRs`, and each ServiceCIDR
  * object's `cidrs` (networking.k8s.io/v1, Kubernetes 1.33 and later). `proxy` refuses each address in
- * them, and so do the dial guards of the Effector and of the cache. More than 8 ranges of one family (a /24 for each node)
- * become the one smallest range that holds them. Each value is the API's, and a value that does not
- * parse is left out. A refusal, with the fix, when either kind of range is not found: a gap in the
- * list is an address of the cluster that a Sandbox could reach.
+ * them, and so do the dial guards of the Effector and of the cache. No range is ever cut: the Service ranges come
+ * first, and while the list holds more than {@link CLUSTER_CIDRS_MAX} ranges, the group with the most ranges (the
+ * pod ranges or the Service ranges of one family) becomes the one smallest range that holds them. A cover can hold
+ * more addresses than the cluster has, which refuses more and opens nothing. Each value is the API's, and a value that
+ * does not parse is left out. A refusal, with the fix, when either kind of range is not found: a gap in the list is an
+ * address of the cluster that a Sandbox could reach.
  */
 export function clusterCidrsOf(
   nodes: ReadonlyArray<{ spec?: { podCIDR?: unknown; podCIDRs?: unknown } }>,
@@ -905,15 +911,20 @@ export function clusterCidrsOf(
         "Service range and cannot keep a Sandbox from it (ADR-0084)",
     );
   }
-  const out: string[] = [];
-  for (const group of [pods, services]) {
-    for (const v6 of [false, true]) {
-      const fam = group.filter((r) => r.v6 === v6);
-      if (fam.length === 0) continue;
+  // Four groups, the Service ranges first: each family of each kind, each range once.
+  const groups = [services, pods].flatMap((kind) =>
+    [false, true].flatMap((v6) => {
+      const fam = kind.filter((r) => r.v6 === v6);
+      if (fam.length === 0) return [];
       const texts = [...new Set(fam.map((r) => rangeText(v6, r.bits, r.prefix)))];
-      if (texts.length <= 8) out.push(...texts);
-      else out.push(coverOf(v6, fam));
-    }
+      return [{ v6, fam, texts }];
+    }),
+  );
+  const total = () => new Set(groups.flatMap((g) => g.texts)).size;
+  // Each step makes one group one range, so at most four steps; four ranges always fit.
+  while (total() > CLUSTER_CIDRS_MAX) {
+    const largest = groups.reduce((a, g) => (g.texts.length > a.texts.length ? g : a));
+    largest.texts = [coverOf(largest.v6, largest.fam)];
   }
-  return [...new Set(out)].slice(0, 16);
+  return [...new Set(groups.flatMap((g) => g.texts))];
 }
