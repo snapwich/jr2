@@ -94,10 +94,10 @@ export type SubmissionSeat = {
   cut: AbortSignal;
   /** One model answer's Usage: the Submission's Settlement carries the sum (ADR-0027). */
   spent: (usage: SubmissionUsage) => void;
-  /** The Turn's Usage did not come: its Settlement carries no `usage`, so the Orchestrator counts
-   * the Submission as not known. A guest harness's Turn calls it when the withdraw of its token
-   * fails (ADR-0086). */
-  lost: () => void;
+  /** The Turn's Usage did not come: its Settlement carries no `usage`, and `usageUnknown` says
+   * why (`reason`), so the Orchestrator counts the Submission as not known. A guest harness's Turn
+   * calls it when the withdraw of its token fails (ADR-0086). */
+  lost: (reason?: string) => void;
   /**
    * Hold the Settlement until the Turn has reported its usage. A guest harness's Turn knows its
    * usage only at its end, when `proxy` answers the withdraw of its token (ADR-0086), and the
@@ -223,17 +223,26 @@ export type UpdatesView = {
   upToDate: boolean;
 };
 
+/** The `usageUnknown` of a Submission that a restart of the Harness ended: its Usage was in the
+ * Harness that ran it. A guest harness's Turn is counted by `proxy`, and the Harness that starts
+ * again writes that count to its log (`action=left-turn`, `withdrawLeftTokens`). */
+const USAGE_LOST_RESTART =
+  "the Harness restarted while the Submission ran, and its Usage was in the Harness that ran it (ADR-0031)";
+
+/** The `usageUnknown` of a run that said that its Usage did not come, with no reason. */
+const USAGE_LOST = "the run's Usage did not come";
+
 /** One admitted Submission, as the queue holds it. `settled` is the guard that lets the abort
  * sweep and the pump race safely: whichever settles first wins, the other is a no-op. `usage` is
  * the Usage of its model answers so far (`SubmissionSeat.spent`), unset until the first one. `lost`:
- * its Usage is not known (a rebuild, a hold that its bound ended, `SubmissionSeat.lost`), so its
- * Settlement carries no `usage`. */
+ * why its Usage is not known (a rebuild, a hold that its bound ended, `SubmissionSeat.lost`), so its
+ * Settlement carries no `usage`, and carries this as its `usageUnknown`. */
 type SubmissionRecord = {
   submissionId: string;
   submission: AdmissionRequest;
   settled: boolean;
   usage?: SubmissionUsage;
-  lost?: boolean;
+  lost?: string;
   /** The sweep's outcome, held until the run reports its usage (`holdSettlement`). */
   swept?: { outcome: SettlementOutcome; error?: SettlementError };
 };
@@ -340,14 +349,14 @@ export class Conversation {
       // A run that ended because its Turn was over, and waited for the sweep when the process
       // stopped: no sweep came to it, so it settles as the wait's end settles it (ADR-0024).
       if (over.has(submissionId)) {
-        conversation.settle({ submissionId, settled: false, lost: true }, "aborted", {
+        conversation.settle({ submissionId, settled: false, lost: USAGE_LOST_RESTART }, "aborted", {
           type: SUBMISSION_ABORTED,
           message: NO_SWEEP_MESSAGE,
         });
         continue;
       }
       conversation.settle(
-        { submissionId, settled: false, lost: true },
+        { submissionId, settled: false, lost: USAGE_LOST_RESTART },
         "failed",
         conversation.restarted(SUBMISSION_RESTARTED_MESSAGE),
       );
@@ -585,8 +594,8 @@ export class Conversation {
       spent: (usage) => {
         record.usage = record.usage ? addUsage(record.usage, usage) : usage;
       },
-      lost: () => {
-        record.lost = true;
+      lost: (reason) => {
+        record.lost = reason ?? USAGE_LOST;
       },
       holdSettlement: (boundMs) => {
         active.holding = true;
@@ -668,7 +677,9 @@ export class Conversation {
 
   /** The bound of a hold ended before the run released it: the run's Usage did not come. */
   private holdEnded(active: NonNullable<Conversation["active"]>): void {
-    if (active.record.swept !== undefined) active.record.lost = true;
+    if (active.record.swept !== undefined) {
+      active.record.lost = `the run did not report its Usage within ${active.holdMs} ms of its sweep`;
+    }
     this.unhold(active);
   }
 
@@ -697,7 +708,7 @@ export class Conversation {
       submissionId: record.submissionId,
       outcome,
       ...(error ? { error } : {}),
-      ...(record.lost ? {} : { usage: settledUsage(record.usage) }),
+      ...(record.lost !== undefined ? { usageUnknown: record.lost } : { usage: settledUsage(record.usage) }),
       ...(report ? { report } : {}),
     };
     // Recorded as its stream line alone (`append`): the rebuild reads settlements off the stream.

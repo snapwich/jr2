@@ -11,10 +11,12 @@ package proxy
 //	                               already; 429 maxGuestTurns tokens are live
 //	DELETE /_jr2/guest-turns/<id>  200 {"byModel":{M:{"input":n,"output":n,"cacheRead":n,"cacheWrite":n,
 //	                               "requests":n}},"failed":{"limit":n,"other":n}}; 404 no such id
-//	DELETE /_jr2/guest-turns       200 {}: each live token is withdrawn, as a DELETE of each id would
-//	                               do. The Harness of a Custodian calls it when it starts, before it
-//	                               admits a Turn, so that no token of a Turn that a restart cut stays live.
-//	                               It answers 200 {} also with no guestModel in the config: no token is live.
+//	DELETE /_jr2/guest-turns       200 {"turns":{ID:{"byModel":...,"failed":...}}}: each live token is
+//	                               withdrawn, as a DELETE of each id would do, and its Turn's usage is
+//	                               in the answer by its id. The Harness of a Custodian calls it when it
+//	                               starts, before it admits a Turn, so that no token of a Turn that a
+//	                               restart cut stays live. It answers 200 {"turns":{}} also with no
+//	                               guestModel in the config: no token is live.
 //
 // A POST after SIGTERM gets 503: `proxy` is stopping (DrainGuestTurns).
 //
@@ -114,8 +116,17 @@ const (
 	maxGuestTurns = 64
 	// maxGuestModels is the most model ids of one Turn.
 	maxGuestModels = 16
-	// maxGuestRequest bounds the body of a request to the model: Anthropic's own bound.
+	// maxGuestRequest bounds the body of a request to the model. `proxy` holds each body whole
+	// while it judges it and while the upstream reads it, so the bound is jr2's own: it keeps the
+	// bodies of maxGuestInFlight within `proxy`'s memory, and it is above each request of Claude Code
+	// with its images and PDFs as base64.
 	maxGuestRequest = 32 << 20
+	// maxGuestInFlight bounds the bytes of the bodies of requests to the model that `proxy` holds
+	// at one time, of all tokens together: 4 bodies of the largest size. The container of `proxy`
+	// has a memory limit of 1Gi, and the Sandbox has a token for each Agent that works in it, each
+	// with GuestRunning requests, so a bound for each token alone does not keep the sum within the
+	// limit. A request whose body does not fit waits, in order, until the bodies before it are sent.
+	maxGuestInFlight = 4 * maxGuestRequest
 	// maxRegistration bounds the body of a registration.
 	maxRegistration = 64 << 10
 	// maxModelID bounds one model id.
@@ -548,21 +559,31 @@ func (s *Server) withdrawGuestTurn(w http.ResponseWriter, id string) {
 	wait, stop := context.WithTimeout(context.Background(), GuestDrain)
 	drained := t.withdraw(wait.Done())
 	stop()
+	out, requests := t.spent()
+	s.log.Line("action", "guest-turn-end", "turn", id, "requests", strconv.FormatInt(requests, 10),
+		"drained", strconv.FormatBool(drained))
+	b, _ := json.Marshal(out)
+	writeAnswer(w, append(b, '\n'))
+}
+
+// GuestSpent is what a withdraw answers of one token: the usage of its Turn by model, and its
+// calls that failed upstream.
+type GuestSpent struct {
+	ByModel map[string]ModelUsage `json:"byModel"`
+	Failed  GuestFailed           `json:"failed"`
+}
+
+// spent is what the token's Turn spent, and how many answers it had.
+func (t *guestTurn) spent() (GuestSpent, int64) {
 	t.mu.Lock()
-	out := struct {
-		ByModel map[string]ModelUsage `json:"byModel"`
-		Failed  GuestFailed           `json:"failed"`
-	}{ByModel: make(map[string]ModelUsage, len(t.usage)), Failed: t.failed}
+	defer t.mu.Unlock()
+	out := GuestSpent{ByModel: make(map[string]ModelUsage, len(t.usage)), Failed: t.failed}
 	var requests int64
 	for m, u := range t.usage {
 		out.ByModel[m] = *u
 		requests += u.Requests
 	}
-	t.mu.Unlock()
-	s.log.Line("action", "guest-turn-end", "turn", id, "requests", strconv.FormatInt(requests, 10),
-		"drained", strconv.FormatBool(drained))
-	b, _ := json.Marshal(out)
-	writeAnswer(w, append(b, '\n'))
+	return out, requests
 }
 
 // writeAnswer writes a JSON answer of a DELETE with its Content-Length. So the answer is whole on
@@ -577,7 +598,9 @@ func writeAnswer(w http.ResponseWriter, body []byte) {
 
 // withdrawAllGuestTurns withdraws each live token, as a DELETE of each id would: the Harness of a
 // Custodian calls it when it starts, so that no token of a Turn that a restart cut stays live.
-// It waits for the requests of the tokens to end, at most GuestDrain in all.
+// It waits for the requests of the tokens to end, at most GuestDrain in all, and answers what each
+// Turn spent, by its id: the Harness that ran those Turns is gone, so this answer is the only
+// place where their counts are read.
 func (s *Server) withdrawAllGuestTurns(w http.ResponseWriter) {
 	g := &s.guest
 	g.mu.Lock()
@@ -595,11 +618,18 @@ func (s *Server) withdrawAllGuestTurns(w http.ResponseWriter) {
 	for _, t := range all {
 		t.cancelAll()
 	}
+	out := struct {
+		Turns map[string]GuestSpent `json:"turns"`
+	}{Turns: make(map[string]GuestSpent, len(all))}
 	for _, t := range all {
 		drained := t.withdraw(wait.Done())
-		s.log.Line("action", "guest-turn-end", "turn", t.id, "reason", "all", "drained", strconv.FormatBool(drained))
+		spent, requests := t.spent()
+		out.Turns[t.id] = spent
+		s.log.Line("action", "guest-turn-end", "turn", t.id, "requests", strconv.FormatInt(requests, 10),
+			"reason", "all", "drained", strconv.FormatBool(drained))
 	}
-	writeAnswer(w, []byte("{}\n"))
+	b, _ := json.Marshal(out)
+	writeAnswer(w, append(b, '\n'))
 }
 
 // cancelAll marks the token withdrawn and cancels its requests, and does not wait.
@@ -678,17 +708,30 @@ type guestCall struct {
 	// answer ended before its end while the token was live.
 	answerOK, withdrawnCut, final, brokenAnswer bool
 	output                                      int64
+	// counted is the usage of the request's model that the pump counted, and others that of each
+	// other model of `usage.iterations`: the log line of the call (logUsage) gives them.
+	counted guestUsage
+	others  []modelCount
 	// failed is how the call failed upstream (failedNone, failedLimit, failedOther). It is set in
 	// the handler's goroutine: by ModifyResponse, or by the ErrorHandler.
 	failed int
 }
 
+// modelCount is the usage of one model.
+type modelCount struct {
+	model string
+	usage guestUsage
+}
+
 // settle waits until the pump has read the upstream's answer to its end, so that the request keeps
 // its place in the line, and the DELETE its drain, until the usage is counted. Then it counts a call
-// that the withdrawal of the token cut before its last usage came: a stream gives its output only
-// at its end, so the output that the model made before the cut is not in what came. That call is
-// counted with the most output that it can have spent, its `max_tokens`.
-func (g *guestCall) settle() {
+// of a 2xx answer whose last usage was not read: a stream gives its output only at its end, so the
+// output that the model made is not in what came. This is a call that the withdrawal of the token
+// cut, a call whose answer broke, and an answer that ended whole but whose last usage `proxy` could
+// not read (a line longer than maxUsageLine). Such a call is counted with the most output that it
+// can have spent, its `max_tokens`. It also counts a call that the withdrawal ended before its
+// answer came. Then it writes the call's count to the log (logUsage).
+func (g *guestCall) settle(s *Server) {
 	if g.done != nil {
 		<-g.done
 	}
@@ -703,12 +746,33 @@ func (g *guestCall) settle() {
 	answered := g.done != nil
 	cut := g.unanswered.Load()
 	if answered {
-		cut = g.answerOK && g.withdrawnCut && !g.final
+		cut = g.answerOK && !g.final
 	}
-	if !cut {
-		return
+	if cut {
+		more := guestUsage{output: max(g.maxTokens-g.output, 0)}
+		g.turn.add(g.model, more, !answered)
+		g.counted = g.counted.plus(more)
 	}
-	g.turn.add(g.model, guestUsage{output: max(g.maxTokens-g.output, 0)}, !answered)
+	if answered || cut {
+		g.logUsage(s, cut)
+	}
+}
+
+// logUsage writes the count of the call to the log, one line for each model, as it adds it to the
+// Turn: the count of a Turn is in the memory of `proxy` until its withdraw, so a restart of `proxy`
+// loses it, and the lines are what is left of it (`kubectl logs --previous`). bound says that the
+// output is the call's `max_tokens`, the most that it can have spent.
+func (g *guestCall) logUsage(s *Server, bound bool) {
+	line := func(model string, u guestUsage, bound bool) {
+		s.log.Line("action", "guest-usage", "turn", g.turn.id, "model", model,
+			"input", strconv.FormatInt(u.input, 10), "output", strconv.FormatInt(u.output, 10),
+			"cache_read", strconv.FormatInt(u.cacheRead, 10), "cache_write", strconv.FormatInt(u.cacheWrite, 10),
+			"bound", strconv.FormatBool(bound))
+	}
+	line(g.model, g.counted, bound)
+	for _, o := range g.others {
+		line(o.model, o.usage, false)
+	}
 }
 
 // serveGuestModel serves one request of the Sandbox to GuestModelName, its TLS ended.
@@ -770,10 +834,33 @@ func (s *Server) serveGuestModel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer turn.release()
 	defer cutWrites(w, r, turn.ctx)()
+	if r.ContentLength > maxGuestRequest {
+		s.guestRefuse(w, http.StatusRequestEntityTooLarge, errInvalid, "size", "the request is larger than 32 MiB")
+		return
+	}
+	// The body takes its place in the bytes that `proxy` holds (maxGuestInFlight): its length, or
+	// the largest when it has none (a chunked body).
+	size := int64(maxGuestRequest)
+	if r.ContentLength >= 0 {
+		size = max(r.ContentLength, 1)
+	}
+	switch err := s.guestBytes.acquire(turn.ctx.Done(), r.Context().Done(), size); {
+	case err == nil:
+	case turn.ctx.Err() != nil:
+		s.guestRefuse(w, http.StatusUnauthorized, errAuthentication, "token", "the token was withdrawn: its Turn ended")
+		return
+	default:
+		s.log.Line("action", "guest", "target", GuestModelName, "method", r.Method, "status", "499", "turn", turn.id,
+			"reason", "bytes")
+		return
+	}
+	var held sync.Once
+	free := func() { held.Do(func() { s.guestBytes.release(size) }) }
+	defer free()
 	// A read of the body ends at once when the token is withdrawn.
 	rc := http.NewResponseController(w)
 	stopRead := whileLive(turn.ctx, func() { _ = rc.SetReadDeadline(time.Now()) })
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGuestRequest))
+	body, err := readGuestBody(w, r)
 	if stopRead() {
 		_ = rc.SetReadDeadline(time.Time{})
 	}
@@ -808,10 +895,13 @@ func (s *Server) serveGuestModel(w http.ResponseWriter, r *http.Request) {
 		endAnswer: endAnswer(w, r), maxTokens: maxTokens}
 	// It runs before cancel: the call lives until the pump has read the answer to its end. It runs
 	// before turn.leave, so the DELETE's drain waits for its count.
-	defer gc.settle()
+	defer gc.settle(s)
 	r = r.WithContext(ctx)
-	r.Body = io.NopCloser(bytes.NewReader(body))
+	// The body's place in maxGuestInFlight is free when the upstream has read it, and its bytes go
+	// with it: a stream may last minutes after that.
+	r.Body = &sentBody{b: body, done: free}
 	r.ContentLength = int64(len(body))
+	body = nil
 	r.TransferEncoding = nil
 	// The token never goes upstream: the Stand-in takes its place, and the target's swap puts the
 	// key on. Each other credential header is removed by the check.
@@ -832,6 +922,109 @@ func (s *Server) serveGuestModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.forward(w, r, c, "guest")
+}
+
+// readGuestBody reads the body of a request to the model, at most maxGuestRequest bytes. A body of
+// a known length is read into one buffer of that length: a read that grows its buffer would hold up
+// to twice the body.
+func readGuestBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	if r.ContentLength < 0 {
+		return io.ReadAll(http.MaxBytesReader(w, r.Body, maxGuestRequest))
+	}
+	body := make([]byte, r.ContentLength)
+	if _, err := io.ReadFull(r.Body, body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// sentBody is the body of a call to the model. It calls done, and lets its bytes go, when the
+// upstream has read it to its end or closed it.
+type sentBody struct {
+	b    []byte
+	off  int
+	done func()
+}
+
+func (b *sentBody) Read(p []byte) (int, error) {
+	if b.off >= len(b.b) {
+		b.end()
+		return 0, io.EOF
+	}
+	n := copy(p, b.b[b.off:])
+	b.off += n
+	return n, nil
+}
+
+func (b *sentBody) Close() error {
+	b.end()
+	return nil
+}
+
+func (b *sentBody) end() {
+	b.b, b.off = nil, 0
+	b.done()
+}
+
+// byteBudget is a bound of bytes that requests hold, in order: a request waits until its bytes fit.
+type byteBudget struct {
+	mu    sync.Mutex
+	free  int64
+	queue []*budgetWaiter
+}
+
+type budgetWaiter struct {
+	n       int64
+	ready   chan struct{}
+	granted bool
+}
+
+var errBudgetGone = errors.New("the request went away while it waited for its bytes")
+
+// acquire takes n bytes, or waits for them in order until withdrawn or gone closes.
+func (b *byteBudget) acquire(withdrawn, gone <-chan struct{}, n int64) error {
+	b.mu.Lock()
+	if len(b.queue) == 0 && b.free >= n {
+		b.free -= n
+		b.mu.Unlock()
+		return nil
+	}
+	wt := &budgetWaiter{n: n, ready: make(chan struct{})}
+	b.queue = append(b.queue, wt)
+	b.mu.Unlock()
+	select {
+	case <-wt.ready:
+		return nil
+	case <-withdrawn:
+	case <-gone:
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if wt.granted {
+		b.free += n
+	} else {
+		b.queue = slices.DeleteFunc(b.queue, func(x *budgetWaiter) bool { return x == wt })
+	}
+	b.grantLocked()
+	return errBudgetGone
+}
+
+func (b *byteBudget) release(n int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.free += n
+	b.grantLocked()
+}
+
+// grantLocked gives their bytes to the first requests of the line that fit, in order.
+func (b *byteBudget) grantLocked() {
+	for len(b.queue) > 0 && b.queue[0].n <= b.free {
+		wt := b.queue[0]
+		b.queue = b.queue[1:]
+		b.free -= wt.n
+		wt.granted = true
+		close(wt.ready)
+	}
 }
 
 // guestCutGrace is the time that a request whose token was withdrawn has to write its last bytes,
@@ -924,121 +1117,6 @@ func guestToken(h http.Header) (string, bool) {
 	return token, true
 }
 
-// judgeGuestRequest reads the body of a request to the model: its `model` must be one of models,
-// its `max_tokens`, if it has one, an integer from 1 to GuestMaxTokens, and it may ask the model's servers to
-// reach no network. It gives the model and the `max_tokens` (0: none), or the refusal.
-func judgeGuestRequest(body []byte, models []string) (
-	model string, maxTokens int64, status int, kind, reason, text string,
-) {
-	fields, err := jsonObject(body)
-	if err != nil {
-		return "", 0, http.StatusBadRequest, errInvalid, reasonBody, "the body is not one JSON object with no key twice"
-	}
-	admitted := "this Turn admits " + strings.Join(models, ", ")
-	raw, ok := fields["model"]
-	if !ok || json.Unmarshal(raw, &model) != nil || !slices.Contains(models, model) {
-		what := "the model of the request is not a model of this Turn"
-		if model != "" {
-			what = "the model " + strconv.Quote(model) + " is not a model of this Turn"
-		}
-		return "", 0, http.StatusForbidden, errPermission, "model", what + ": " + admitted
-	}
-	// The count of a call that the withdrawal of its token cuts uses it (guestCall.settle), so it
-	// must be a value that `proxy` reads as the upstream does.
-	if raw, ok := fields["max_tokens"]; ok {
-		if json.Unmarshal(raw, &maxTokens) != nil || maxTokens < 1 || maxTokens > GuestMaxTokens {
-			return "", 0, http.StatusBadRequest, errInvalid, reasonBody,
-				"max_tokens is not an integer from 1 to " + strconv.Itoa(GuestMaxTokens)
-		}
-	}
-	if _, ok := fields["mcp_servers"]; ok {
-		return "", 0, http.StatusForbidden, errPermission, "mcp-servers",
-			"mcp_servers is refused: the model's servers would reach the network past the Egress list"
-	}
-	if raw, ok := fields["tools"]; ok {
-		var tools []json.RawMessage
-		if json.Unmarshal(raw, &tools) != nil {
-			return "", 0, http.StatusBadRequest, errInvalid, reasonBody, "tools is not a list"
-		}
-		for _, tool := range tools {
-			tf, err := jsonObject(tool)
-			if err != nil {
-				return "", 0, http.StatusBadRequest, errInvalid, reasonBody, "a tool is not a JSON object with no key twice"
-			}
-			var typ string
-			if t, ok := tf["type"]; ok && json.Unmarshal(t, &typ) == nil {
-				if why := refusedServerTool(typ); why != "" {
-					return "", 0, http.StatusForbidden, errPermission, "server-tool",
-						"the server tool " + strconv.Quote(typ) + " is refused: " + why
-				}
-			}
-		}
-	}
-	return model, maxTokens, 0, "", "", ""
-}
-
-// refusedServers are the prefixes of the tool types that `proxy` refuses, each with its reason
-// (ADR-0059). A prefix has no trailing `_`, so a type of a new version, or of no version, is
-// refused too. Each is a server tool: the model's servers run it, not the guest harness. A server
-// tool that reaches the network takes Workspace code that holds the token past the Fence. Code
-// execution runs on the model provider's servers, outside the Sandbox and the Fence, and the
-// provider bills its container time, which the token count does not show. jr2 refuses these types
-// and not all types that it does not know: a new client tool of a guest harness must not stop each
-// Turn.
-var refusedServers = []struct{ prefix, why string }{
-	{"web_search", "it reaches the web past the Egress list"},
-	{"web_fetch", "it reaches the web past the Egress list"},
-	{"mcp_toolset", "it reaches MCP servers past the Egress list"},
-	{"code_execution", "it runs code on the model provider's servers, outside the Sandbox and the Egress list, " +
-		"and its container time is not in the token count"},
-}
-
-// refusedServerTool is the reason that `proxy` refuses a tool of type typ, or "" when it does not.
-func refusedServerTool(typ string) string {
-	for _, r := range refusedServers {
-		if strings.HasPrefix(typ, r.prefix) {
-			return r.why
-		}
-	}
-	return ""
-}
-
-// jsonObject reads one JSON object, its keys as written: a key that is there twice is an error, so
-// that `proxy` and the upstream cannot read two different values of one key.
-func jsonObject(b []byte) (map[string]json.RawMessage, error) {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	tok, err := dec.Token()
-	if err != nil || tok != json.Delim('{') {
-		return nil, errors.New("not an object")
-	}
-	out := map[string]json.RawMessage{}
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, ok := tok.(string)
-		if !ok {
-			return nil, errors.New("not a key")
-		}
-		if _, dup := out[key]; dup {
-			return nil, errors.New("a key twice")
-		}
-		var v json.RawMessage
-		if err := dec.Decode(&v); err != nil {
-			return nil, err
-		}
-		out[key] = v
-	}
-	if _, err := dec.Token(); err != nil {
-		return nil, err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("more than one value")
-	}
-	return out, nil
-}
-
 // guestUsage is the usage of one answer.
 type guestUsage struct {
 	input, output, cacheRead, cacheWrite int64
@@ -1050,6 +1128,46 @@ type wireUsage struct {
 	Output     *int64 `json:"output_tokens"`
 	CacheRead  *int64 `json:"cache_read_input_tokens"`
 	CacheWrite *int64 `json:"cache_creation_input_tokens"`
+	// Iterations are the inferences of one answer, each with its usage, when the model's servers
+	// ran more than one (an advisor's, a fallback's, a compaction's). The top-level fields then
+	// describe one of them alone, and an entry that names its model is billed at that model's rates.
+	Iterations []wireIteration `json:"iterations"`
+}
+
+// wireIteration is one entry of `usage.iterations`.
+type wireIteration struct {
+	Model      string `json:"model"`
+	Input      *int64 `json:"input_tokens"`
+	Output     *int64 `json:"output_tokens"`
+	CacheRead  *int64 `json:"cache_read_input_tokens"`
+	CacheWrite *int64 `json:"cache_creation_input_tokens"`
+}
+
+// iterationsOf sums `usage.iterations` by model: "" is an entry that names no model, which is the
+// request's. Nil when the usage has no iterations.
+func iterationsOf(w *wireUsage) map[string]guestUsage {
+	if w == nil || len(w.Iterations) == 0 {
+		return nil
+	}
+	out := map[string]guestUsage{}
+	for _, it := range w.Iterations {
+		var u guestUsage
+		u.apply(&wireUsage{Input: it.Input, Output: it.Output, CacheRead: it.CacheRead, CacheWrite: it.CacheWrite})
+		out[it.Model] = out[it.Model].plus(u)
+	}
+	return out
+}
+
+// plus is u and v summed, each sum at most the largest int64.
+func (u guestUsage) plus(v guestUsage) guestUsage {
+	return guestUsage{input: saturatingAdd(u.input, v.input), output: saturatingAdd(u.output, v.output),
+		cacheRead: saturatingAdd(u.cacheRead, v.cacheRead), cacheWrite: saturatingAdd(u.cacheWrite, v.cacheWrite)}
+}
+
+// atLeast is u with each field raised to v's when v's is larger.
+func (u guestUsage) atLeast(v guestUsage) guestUsage {
+	return guestUsage{input: max(u.input, v.input), output: max(u.output, v.output),
+		cacheRead: max(u.cacheRead, v.cacheRead), cacheWrite: max(u.cacheWrite, v.cacheWrite)}
 }
 
 // apply sets each field that w has: the counts of a later event are totals, so the last wins.
@@ -1107,6 +1225,8 @@ type usageReader interface {
 	// final says that the answer's last usage came: a stream's `message_delta`, a JSON answer's
 	// `usage`.
 	final() bool
+	// iterations are the answer's `usage.iterations` by model (iterationsOf), read at its end.
+	iterations() map[string]guestUsage
 }
 
 // answerPump is the body of an answer that the client reads: a buffer that a goroutine fills from
@@ -1168,8 +1288,24 @@ func (p *answerPump) run(up io.ReadCloser, u usageReader, g *guestCall) {
 			if u != nil {
 				count(u.end())
 				g.final = u.final()
+				if its := u.iterations(); its != nil {
+					// Each inference of the answer counts: the request's model at least its own
+					// entries, and each other model by its own (ADR-0059).
+					own := its[""]
+					if m, ok := its[g.model]; ok {
+						own = own.plus(m)
+					}
+					count(counted.atLeast(own))
+					for m, v := range its {
+						if m != "" && m != g.model {
+							g.turn.add(m, v, false)
+							g.others = append(g.others, modelCount{m, v})
+						}
+					}
+				}
 			}
 			g.output = counted.output
+			g.counted = counted
 			g.withdrawnCut = !errors.Is(err, io.EOF) && g.turn.ctx.Err() != nil
 			g.brokenAnswer = !errors.Is(err, io.EOF) && g.turn.ctx.Err() == nil
 			p.mu.Lock()
@@ -1224,6 +1360,7 @@ type sseUsage struct {
 	hasData  bool
 	u        guestUsage
 	delta    bool
+	its      map[string]guestUsage
 }
 
 func (p *sseUsage) write(b []byte) {
@@ -1314,12 +1451,17 @@ func (p *sseUsage) dispatch() {
 	case "message_delta":
 		p.u.apply(ev.Usage)
 		p.delta = p.delta || ev.Usage != nil && ev.Usage.Output != nil
+		if its := iterationsOf(ev.Usage); its != nil {
+			p.its = its
+		}
 	}
 }
 
 func (p *sseUsage) now() guestUsage { return p.u }
 
 func (p *sseUsage) final() bool { return p.delta }
+
+func (p *sseUsage) iterations() map[string]guestUsage { return p.its }
 
 // end gives the usage. An event whose data lines ended but whose blank line did not come (the
 // stream was cut) is read too.
@@ -1335,6 +1477,7 @@ type jsonUsage struct {
 	over bool
 	// read says that end read a `usage` with its output.
 	read bool
+	its  map[string]guestUsage
 }
 
 func (j *jsonUsage) write(b []byte) {
@@ -1353,6 +1496,8 @@ func (j *jsonUsage) now() guestUsage { return guestUsage{} }
 
 func (j *jsonUsage) final() bool { return j.read }
 
+func (j *jsonUsage) iterations() map[string]guestUsage { return j.its }
+
 func (j *jsonUsage) end() guestUsage {
 	var u guestUsage
 	if !j.over {
@@ -1362,6 +1507,7 @@ func (j *jsonUsage) end() guestUsage {
 		if json.Unmarshal(j.buf, &ans) == nil {
 			u.apply(ans.Usage)
 			j.read = ans.Usage != nil && ans.Usage.Output != nil
+			j.its = iterationsOf(ans.Usage)
 		}
 		return u
 	}
@@ -1378,6 +1524,7 @@ func (j *jsonUsage) end() guestUsage {
 	if json.NewDecoder(bytes.NewReader(rest)).Decode(&w) == nil {
 		u.apply(&w)
 		j.read = w.Output != nil
+		j.its = iterationsOf(&w)
 	}
 	return u
 }

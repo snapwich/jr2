@@ -92,30 +92,28 @@ func TestRedteamH1RequestsThatReachPastTheFenceAreRefused(t *testing.T) {
 	}
 }
 
-// H-1: a header of the Sandbox that turns on a server feature (`anthropic-beta`), and a query of the
-// Sandbox, must not reach the upstream as the Sandbox wrote them.
-func TestRedteamH1BetaHeaderAndQueryOfTheSandboxDoNotReachTheUpstream(t *testing.T) {
+// H-1: the decision of the user (report section 7.10) is that `proxy` keeps no allowlist of betas,
+// headers or the query: a beta turns a server feature on only with a field of the body, so the body
+// is the place to judge. So the betas and the query of the Sandbox pass with a plain body, and the
+// same betas with the body field of a server feature are refused, and the upstream gets nothing.
+func TestRedteamH1BetaHeaderPassesAndTheBodyIsJudged(t *testing.T) {
 	g := newGuestRig(t, true, nil)
 	tok := g.mustRegister("t1")
 	hdr := key(tok)
 	hdr["anthropic-beta"] = "files-api-2025-04-14,mcp-client-2025-11-20,code-execution-2025-08-25,advisor-tool-2026-03-01,server-side-fallback-2026-07-01,redteam-unknown-beta"
 	hdr["anthropic-version"] = "2023-06-01"
-	hdr["x-redteam-any"] = "any-header-passes"
-	code, _ := g.do("POST", guestMessages+"?beta=true&redteam=query", hdr, msgBody)
-	reqs := g.fake.got()
-	if len(reqs) != 1 {
-		t.Fatalf("proxy answered %d and the upstream got %d requests", code, len(reqs))
+	if code, _ := g.do("POST", guestMessages+"?beta=true", hdr, msgBody); code != 200 || len(g.fake.got()) != 1 {
+		t.Fatalf("a plain body with betas: proxy answered %d and the upstream got %d requests; want 200 and 1",
+			code, len(g.fake.got()))
 	}
-	got := reqs[0]
-	t.Logf("upstream got: query=%q anthropic-beta=%q x-redteam-any=%q", got.Query, got.Header.Get("Anthropic-Beta"),
-		got.Header.Get("X-Redteam-Any"))
-	if b := got.Header.Get("Anthropic-Beta"); strings.Contains(b, "files-api") || strings.Contains(b, "mcp-client") ||
-		strings.Contains(b, "code-execution") || strings.Contains(b, "advisor-tool") ||
-		strings.Contains(b, "server-side-fallback") || strings.Contains(b, "redteam-unknown-beta") {
-		t.Errorf("the upstream got anthropic-beta %q from the Sandbox: a beta of a server feature passed", b)
+	for _, s := range redteamShapes {
+		code, _ := g.do("POST", guestMessages+"?beta=true", hdr, s.body)
+		if code/100 == 2 {
+			t.Errorf("%s with the betas of its feature: proxy answered %d; want a refusal", s.name, code)
+		}
 	}
-	if strings.Contains(got.Query, "redteam") {
-		t.Errorf("the upstream got the Sandbox's query %q", got.Query)
+	if n := len(g.fake.got()); n != 1 {
+		t.Errorf("the upstream got %d requests; want only the plain one", n)
 	}
 }
 
@@ -256,12 +254,16 @@ func TestRedteamA2UsageOfAnotherModelInIterationsIsNotCounted(t *testing.T) {
 			`{"type":"message","input_tokens":5,"output_tokens":4},`+
 			`{"type":"advisor_message","model":"m-not-admitted","input_tokens":90000,"output_tokens":60000}]}}`)
 	})
-	code, _ := g.do("POST", guestMessages, key(tok),
-		`{"model":"m-main","max_tokens":30,"tools":[{"type":"advisor_20260301","name":"advisor","model":"m-not-admitted"}],"messages":[{"role":"user","content":"hi"}]}`)
+	// A plain body: the advisor tool itself is refused (H-1), and the count must hold for each
+	// server feature that bills in `usage.iterations`.
+	code, _ := g.do("POST", guestMessages, key(tok), msgBody)
 	_, usage := g.withdraw("t1")
 	b, _ := json.Marshal(usage)
 	t.Logf("proxy answered %d; the Turn's usage: %s", code, b)
-	if _, ok := usage["m-not-admitted"]; !ok && code == 200 {
+	if code != 200 {
+		t.Fatalf("proxy answered %d", code)
+	}
+	if u := usage["m-not-admitted"]; u.Input != 90000 || u.Output != 60000 {
 		t.Errorf("the answer had 150000 tokens of m-not-admitted in usage.iterations; the Turn's count has none of them: %s", b)
 	}
 }
@@ -326,4 +328,17 @@ func TestRedteamH2MemoryOfLargestBodiesThatAreNotHostile(t *testing.T) {
 		t.Logf("%d concurrent plain bodies of %.1f MiB: peak heap %d MiB (%d MiB a request)", n,
 			float64(len(body))/mib, peak/mib, peak/mib/uint64(n))
 	}
+}
+
+// A-3 (new): the count of a Turn is in the memory of `proxy` until its withdraw, so a restart of
+// `proxy` loses it. Each answer's count is in the log as `proxy` counts it, so what the Turn spent
+// is still known from the log of the container that ended.
+func TestRedteamA3TheCountOfEachAnswerIsInTheLog(t *testing.T) {
+	g := newGuestRig(t, true, nil)
+	tok := g.mustRegister("t1")
+	if code, _ := g.do("POST", guestMessages, key(tok), msgBody); code != 200 {
+		t.Fatalf("proxy answered %d", code)
+	}
+	g.logHas(t, "action=guest-usage", "turn=t1", "model=m-main", "input=5", "output=4", "cache_read=0",
+		"cache_write=1", "bound=false")
 }

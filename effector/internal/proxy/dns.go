@@ -67,6 +67,13 @@ func (b *bucket) take() bool {
 	return true
 }
 
+// give gives back one token that take took, up to the burst.
+func (b *bucket) give() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tokens = min(b.tokens+1, b.burst)
+}
+
 // answer is the answer to one query, or errDrop for a message that gets none (an answer, a message
 // too short to hold an ID). It never panics on any input: each read is checked against the length.
 func (s *Server) answer(q []byte) ([]byte, error) {

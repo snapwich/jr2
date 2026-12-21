@@ -503,7 +503,7 @@ function holding(boundMs = 60_000) {
     conversation,
     report: () => (seat!.spent(usage), release!()),
     /** The run says that its Usage was lost (`SubmissionSeat.lost`). */
-    lost: () => seat!.lost(),
+    lost: (reason?: string) => seat!.lost(reason),
     release: () => release!(),
     end: (value?: typeof TURN_OVER) => end!(value),
     /** The run waits only on its pick's answer (ADR-0031). */
@@ -547,7 +547,12 @@ test("a held cut settles after the bound when the run reports nothing, with no u
   h.onPick();
   await h.conversation.drain();
   assert.deepEqual(h.conversation.historyView().settlements, [
-    { submissionId, outcome: "failed", error: { type: "harness_restarted", message: SUBMISSION_CUT_MESSAGE } },
+    {
+      submissionId,
+      outcome: "failed",
+      error: { type: "harness_restarted", message: SUBMISSION_CUT_MESSAGE },
+      usageUnknown: "the run did not report its Usage within 20 ms of its sweep",
+    },
   ]);
 });
 
@@ -580,8 +585,15 @@ test("a held Settlement settles when its run ends, or after the bound, with the 
   await flush();
   bound.conversation.abort("pick", b.submissionId);
   await new Promise((resolve) => setTimeout(resolve, 60));
-  // The bound ended the hold before the run reported: the Usage is not known, so no `usage`.
-  assert.deepEqual(bound.conversation.historyView().settlements, [{ submissionId: b.submissionId, outcome: "ended" }]);
+  // The bound ended the hold before the run reported: the Usage is not known, so no `usage`, and
+  // the Settlement says why.
+  assert.deepEqual(bound.conversation.historyView().settlements, [
+    {
+      submissionId: b.submissionId,
+      outcome: "ended",
+      usageUnknown: "the run did not report its Usage within 20 ms of its sweep",
+    },
+  ]);
   bound.end(TURN_OVER);
   await bound.conversation.idle();
 });
@@ -612,10 +624,15 @@ test("a Turn whose Usage was lost (a withdraw that failed) settles with no usage
   const { submissionId } = h.conversation.admit({ message: "go", definition: CODER });
   await flush();
   h.conversation.abort();
-  h.lost();
+  h.lost("proxy gave no count of the Turn");
   h.release();
   assert.deepEqual(h.conversation.historyView().settlements, [
-    { submissionId, outcome: "aborted", error: { type: SUBMISSION_ABORTED } },
+    {
+      submissionId,
+      outcome: "aborted",
+      error: { type: SUBMISSION_ABORTED },
+      usageUnknown: "proxy gave no count of the Turn",
+    },
   ]);
   h.end();
   await h.conversation.idle();
@@ -666,7 +683,13 @@ test("a rebuilt Submission that waited for its sweep settles with no usage: its 
     await flush();
     const rebuilt = Conversation.rebuilt(readRecord(conversationDir(root, "coder", "iid-1")), async () => {});
     assert.deepEqual(rebuilt.historyView().settlements, [
-      { submissionId, outcome: "aborted", error: { type: SUBMISSION_ABORTED, message: NO_SWEEP_MESSAGE } },
+      {
+        submissionId,
+        outcome: "aborted",
+        error: { type: SUBMISSION_ABORTED, message: NO_SWEEP_MESSAGE },
+        usageUnknown:
+          "the Harness restarted while the Submission ran, and its Usage was in the Harness that ran it (ADR-0031)",
+      },
     ]);
     // The live one ends its wait, so no timer outlives the test.
     live.abort();

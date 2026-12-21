@@ -196,6 +196,33 @@ test("withdrawAll DELETEs the route with no id; at its start the Harness withdra
   assert.equal(lines.length, 1);
 });
 
+test("at its start the Harness writes the count of each Turn that proxy withdrew to its log: the restart cut those Turns, so no Settlement carries it (C-2)", async () => {
+  const left = {
+    turns: {
+      "turn-a": {
+        byModel: {
+          m: { input: 36, output: 9, cacheRead: 1, cacheWrite: 2, requests: 3 },
+          n: { input: 4, output: 1, cacheRead: 0, cacheWrite: 0, requests: 1 },
+        },
+        failed: { limit: 1, other: 0 },
+      },
+      "turn-b": { nope: true },
+    },
+  };
+  const lb = await loopback(() => [200, JSON.stringify(left)]);
+  try {
+    const lines: string[] = [];
+    await withdrawLeftTokens(guestTurnsAt(lb.url), (line) => lines.push(line));
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(
+      lines[0]!,
+      /action=left-turn turn=turn-a models=m,n input=40 output=10 cache_read=1 cache_write=2 requests=4 failed=1 /,
+    );
+  } finally {
+    await lb.close();
+  }
+});
+
 test("a usage body with no byModel is refused, and a count that is not a number is 0, never a NaN in a Settlement", () => {
   assert.throws(() => usageOf({}), /no byModel/);
   assert.throws(() => usageOf({ byModel: [] }), /no byModel/);

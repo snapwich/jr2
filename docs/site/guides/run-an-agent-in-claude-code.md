@@ -222,9 +222,12 @@ Claude Code's own small requests. The count comes from `proxy`, not from Claude 
 each model from the catalog, and gives it with the end of each Submission, one entry for each model. jr2 adds it to the
 [Usage](../reference/glossary.md#usage) of the run, by Agent and model, so the requests to the cheaper model have a line
 of their own in `jr2 status` ([Read what a run cost](watch-a-run.md#read-what-a-run-cost)). When the withdraw of the
-Turn's token cuts a model answer, `proxy` counts the output of that answer as its `max_tokens`. When the cut comes
-before the usage of the answer, `proxy` does not know its input, and does not count it. When the Usage of a Turn does
-not come in time, jr2 counts its Submission as not known, and the cost of the run is a lower bound.
+Turn's token cuts a model answer, `proxy` counts the output of that answer as its `max_tokens`, and so it does for each
+other answer whose last usage it could not read. When the cut comes before the usage of the answer, `proxy` does not
+know its input, and does not count it. When the Usage of a Turn does not come in time, or `proxy` or the Harness
+restarted in the Turn, jr2 counts its Submission as not known, and the cost of the run is a lower bound. The
+Settlement's `usageUnknown` says why. `proxy` writes the count of each answer to its log (`action=guest-usage`), and the
+Harness writes the count of each Turn that a restart of the Harness cut (`action=left-turn`).
 
 ## Read the conversation
 
@@ -299,10 +302,20 @@ Workspace code that sends a request with the Turn's token get the same refusals:
   `jr2 custodian: the model "<model>" is not a model of this Turn: this Turn admits <models>`
 - `403`, for a path other than `/v1/messages` and `/v1/messages/count_tokens`:
   `jr2 custodian: model.jr2.internal serves POST /v1/messages and POST /v1/messages/count_tokens alone`
-- `403`, for a server tool whose type starts with `web_search`, `web_fetch`, `mcp_toolset` or `code_execution`:
-  `jr2 custodian: the server tool "<type>" is refused: <why>`. `<why>` says that the tool reaches the network past the
-  Egress list, or runs code on the model provider's servers. For `mcp_servers`:
+- `403`, for a server tool whose type starts with `web_search`, `web_fetch`, `mcp_toolset`, `code_execution` or
+  `advisor`: `jr2 custodian: the server tool "<type>" is refused: <why>`. `<why>` says that the tool reaches the network
+  past the Egress list, runs code on the model provider's servers, or runs a model that the Turn does not admit. For
+  `mcp_servers`:
   `jr2 custodian: mcp_servers is refused: the model's servers would reach the network past the Egress list`
+- `403`, for a content block whose source is a URL or a stored file, in `messages` or `system` (also in a tool result):
+  `jr2 custodian: a content block with a source of type "url" is refused: the model's servers would fetch the URL past the Egress list`,
+  and the same for `"file"`. An image or a PDF that `claude` reads from the disk goes as base64, and passes.
+- `403`, for a `container_upload` block, and for the top-level `fallbacks`, `container` and a `speed` other than
+  `"standard"`: `jr2 custodian: <what> is refused: <why>`.
+
+These refusals are in `proxy`, so they apply to each request with the Turn's token. As a second layer, turn off **Allow
+images and PDFs by URL**, web search, web fetch and the MCP connector for the organization of the model key, on the
+Capabilities page of the Anthropic Console. Then the provider refuses such a request too.
 
 ## Read next
 

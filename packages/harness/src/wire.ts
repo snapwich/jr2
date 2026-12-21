@@ -222,7 +222,9 @@ export type WorkspaceReport = {
  * a guest harness's Turn whose Usage did not come in time or whose withdraw failed. A `usage` that
  * is present holds what the providers reported: an answer that a sweep, a cut or a provider error
  * ended adds only what came before the end, and an attempt that the engine retried adds nothing
- * (ADR-0087). `report`: the
+ * (ADR-0087). `usageUnknown`: present exactly when `usage` is absent, and says why the Usage is not
+ * known (a restart of the Harness, a withdraw of a guest harness's token that gave no count, a run
+ * that did not report in time). `report`: the
  * Workspace's figures as the Harness of a Sandbox held them when it settled the Submission
  * (ADR-0087); the Instance Harness holds no Workspace and sends none. */
 export type Settlement = {
@@ -230,6 +232,7 @@ export type Settlement = {
   outcome: SettlementOutcome;
   error?: SettlementError;
   usage?: SubmissionUsage;
+  usageUnknown?: string;
   report?: WorkspaceReport;
 };
 

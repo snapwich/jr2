@@ -40,30 +40,41 @@ func TestRedteamL5TimeOfTheCompareOfAHandedBackPair(t *testing.T) {
 // The handed-back pair is also a test of a guess that needs no timing: `proxy` forwards a Basic pair
 // whose password is the value, and answers each other pair itself. So Workspace code can test
 // guesses of the value of a `basic` Held secret against `proxy` alone: the bound host sees no wrong
-// guess, so its lockout and its rate limit do not apply. This test measures the rate, and states
-// the invariant that a wrong guess and a right guess look the same to the Sandbox, or that the
-// guesses are bounded: it FAILS while neither holds.
+// guess, so its lockout and its rate limit do not apply. The invariant: the guesses are bounded.
+// Beyond guessBurst wrong pairs, a pair gets 429 before any compare, and one compare comes back each
+// second; a right pair gives its compare back, so it is not slowed by itself.
 func TestRedteamA6ABasicPairIsAGuessOracleWithNoBound(t *testing.T) {
 	r := newRig(t, nil)
 	c := r.client(false)
 	pair := func(u, p string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(u+":"+p)) }
+	// A client that sends only right pairs is never slowed.
+	for i := range 3 * guessBurst {
+		if code, _, _ := r.do(c, "GET", "https://git.test/lfs", map[string]string{"Authorization": pair("u", "ghp-real")}); code != 200 {
+			t.Fatalf("right pair %d: %d", i, code)
+		}
+	}
 	before := len(r.up.got())
-	n, refused := 0, 0
+	n, compared, bounded := 0, 0, 0
 	start := time.Now()
 	for time.Since(start) < 2*time.Second {
 		code, _, _ := r.do(c, "GET", "https://git.test/lfs", map[string]string{"Authorization": pair("u", "guess-"+itoa(n))})
 		n++
-		if code != 200 {
-			refused++
+		switch code {
+		case 429:
+			bounded++
+		case 200:
+		default:
+			compared++
 		}
 	}
-	rate := float64(n) / time.Since(start).Seconds()
+	elapsed := time.Since(start).Seconds()
 	wrongUpstream := len(r.up.got()) - before
-	right, _, _ := r.do(c, "GET", "https://git.test/lfs", map[string]string{"Authorization": pair("u", "ghp-real")})
-	t.Logf("%d wrong guesses on one connection in 2 s (%.0f a second): %d refused by proxy, %d reached the bound host; "+
-		"the right value: %d", n, rate, refused, wrongUpstream, right)
-	if right == 200 && refused == n && wrongUpstream == 0 {
-		t.Errorf("proxy told %d wrong guesses from the right value, at %.0f guesses a second, and the bound host saw none of them",
-			n, rate)
+	t.Logf("%d wrong guesses on one connection in %.1f s: %d compared and refused, %d refused by the bound, "+
+		"%d reached the bound host", n, elapsed, compared, bounded, wrongUpstream)
+	if most := guessBurst + int(elapsed*guessRate) + 1; compared > most {
+		t.Errorf("proxy compared %d wrong guesses with the value in %.1f s; want at most %d", compared, elapsed, most)
+	}
+	if wrongUpstream != 0 {
+		t.Errorf("%d wrong guesses reached the bound host", wrongUpstream)
 	}
 }

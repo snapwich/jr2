@@ -270,7 +270,7 @@ func TestGuestModelNameIsServedOnlyWithGuestModel(t *testing.T) {
 	}
 	// W2b: the Harness withdraws each live token at each start, also where no Agent has a guest
 	// harness. No token is live, and the answer is the same.
-	if code, body := off.harness("DELETE", RouteGuestTurns, ""); code != 200 || strings.TrimSpace(body) != "{}" {
+	if code, body := off.harness("DELETE", RouteGuestTurns, ""); code != 200 || strings.TrimSpace(body) != `{"turns":{}}` {
 		t.Fatalf("guestModel false: the DELETE of all got %d %q", code, body)
 	}
 	if len(off.fake.got()) != 0 {
@@ -1097,8 +1097,19 @@ func TestGuestWithdrawAll(t *testing.T) {
 	<-started
 	start := time.Now()
 	code, body := g.harness("DELETE", RouteGuestTurns, "")
-	if code != 200 || strings.TrimSpace(body) != "{}" || time.Since(start) > GuestDrain/2 {
+	if code != 200 || time.Since(start) > GuestDrain/2 {
 		t.Fatalf("the DELETE: %d %q after %s", code, body, time.Since(start))
+	}
+	// The answer gives the count of each Turn that it withdrew, by its id (A-3, C-2 of the
+	// validation of v0.12.0): the Harness that ran them is gone.
+	var all struct {
+		Turns map[string]GuestSpent `json:"turns"`
+	}
+	if err := json.Unmarshal([]byte(body), &all); err != nil || len(all.Turns) != 2 {
+		t.Fatalf("the DELETE's answer %q: %v", body, err)
+	}
+	if _, ok := all.Turns["t1"]; !ok {
+		t.Fatalf("the DELETE's answer has no t1: %q", body)
 	}
 	for range 5 {
 		select {

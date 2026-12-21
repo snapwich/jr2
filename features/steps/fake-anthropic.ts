@@ -58,8 +58,23 @@ export type AnthropicCall = {
   closed?: boolean;
 };
 
+/** One request as it came, whatever its path or key: what `proxy` forwarded. */
+export type ReceivedRequest = {
+  method: string;
+  /** The path and the query. */
+  url: string;
+  headers: IncomingHttpHeaders;
+  /** The first `RECEIVED_BODY_CHARS` characters of the body. */
+  bodyStart: string;
+};
+
+/** The most characters of a body that `received` keeps: a body can be 32 MiB. */
+const RECEIVED_BODY_CHARS = 4096;
+
 export type FakeAnthropic = {
   port: number;
+  /** Every request that came, in order, with its URL and its headers (`ReceivedRequest`). */
+  received: ReceivedRequest[];
   /** Every request to `/v1/messages` that carried the key, in order. */
   calls: AnthropicCall[];
   /** Requests refused 401 for not carrying the key. */
@@ -106,6 +121,7 @@ export async function startFakeAnthropic(opts: {
 }): Promise<FakeAnthropic> {
   const calls: AnthropicCall[] = [];
   const unauthorized: FakeAnthropic["unauthorized"] = [];
+  const received: ReceivedRequest[] = [];
   const held: Held[] = [];
   const sockets = new Set<Socket>();
   let seq = 0;
@@ -118,6 +134,12 @@ export async function startFakeAnthropic(opts: {
     req.setEncoding("utf8");
     req.on("data", (chunk: string) => (raw += chunk));
     req.on("end", () => {
+      received.push({
+        method: req.method ?? "",
+        url: req.url ?? "",
+        headers: { ...req.headers },
+        bodyStart: raw.slice(0, RECEIVED_BODY_CHARS),
+      });
       if (req.headers["x-api-key"] !== opts.apiKey) {
         unauthorized.push({ url: req.url ?? "", headers: req.headers });
         answerError(res, 401, "authentication_error", "invalid x-api-key");
@@ -202,6 +224,7 @@ export async function startFakeAnthropic(opts: {
   return {
     port,
     calls,
+    received,
     unauthorized,
     counts: () => counts,
     release: async (tool, input, o = {}) => {

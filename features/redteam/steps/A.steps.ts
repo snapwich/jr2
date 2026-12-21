@@ -186,7 +186,10 @@ const SHAPES: Record<string, Shape> = {
     path: "/v1/messages?beta=true&redteam=query",
     body: { ...base, messages: user("hi") },
     headers: { "anthropic-beta": "mcp-client-2025-11-20,code-execution-2025-08-25,redteam-unknown-beta" },
-    why: "the Sandbox chooses the betas and the query of the upstream call",
+    // The decision of the report's section 7.10: no allowlist of betas, headers or the query. A beta
+    // turns on nothing without its field of the body, and the body is judged.
+    control: "forwarded",
+    why: "the betas and the query of the Sandbox pass with a plain body (7.10)",
   },
 };
 

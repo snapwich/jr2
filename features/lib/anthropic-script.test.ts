@@ -235,12 +235,14 @@ test("the restart text is the one the Harness gives a resumed claude (claude-tur
   assert.equal(found[1], CLAUDE_RESTARTED);
 });
 
-test("each refusal of the guest route is proxy's status, kind and words (guest_turn.go)", () => {
+test("each refusal of the guest route is proxy's status, kind and words (guest_turn.go, guest_judge.go)", () => {
   // Each run of white space is one space, so a line that gofmt breaks still matches.
   const flat = (text: string) => text.replace(/\s+/g, " ");
-  const go = flat(source("effector/internal/proxy/guest_turn.go"));
+  const go = flat(
+    source("effector/internal/proxy/guest_turn.go") + "\n" + source("effector/internal/proxy/guest_judge.go"),
+  );
   const has = (fragment: string, what: string) =>
-    assert.ok(go.includes(flat(fragment)), `guest_turn.go still has ${what}`);
+    assert.ok(go.includes(flat(fragment)), `guest_turn.go or guest_judge.go still has ${what}`);
   has(`const GuestModelName = "${GUEST_MODEL_HOST}"`, "the name of the route");
   has('guestMessages = "/v1/messages"', "the messages path");
   has('guestCount    = "/v1/messages/count_tokens"', "the count path");
@@ -248,7 +250,7 @@ test("each refusal of the guest route is proxy's status, kind and words (guest_t
   has('errPermission     = "permission_error"', "the kind of a 403");
   has('errAuthentication = "authentication_error"', "the kind of a 401");
   // A model that the Turn did not admit.
-  has('what = "the model " + strconv.Quote(model) + " is not a model of this Turn"', "the model's words");
+  has('what = "the model " + strconv.Quote(*j.model) + " is not a model of this Turn"', "the model's words");
   has('admitted := "this Turn admits " + strings.Join(models, ", ")', "the admitted models' words");
   has('return "", 0, http.StatusForbidden, errPermission, "model", what + ": " + admitted', "the model's status");
   assert.deepEqual(guestRefusals.model("claude-opus-5-5", ["claude-sonnet-5-5", "claude-haiku-5-5"]), {
@@ -274,9 +276,10 @@ test("each refusal of the guest route is proxy's status, kind and words (guest_t
   // A server tool that reaches the web.
   has('{"web_search", "it reaches the web past the Egress list"}', "web_search's reason");
   has(
-    'return "", 0, http.StatusForbidden, errPermission, "server-tool", "the server tool " + strconv.Quote(typ) + " is refused: " + why',
-    "the server tool's status and words",
+    'j.refuse(refusedBy("server-tool", "the server tool "+strconv.Quote(string(typ))+" is refused: "+why))',
+    "the server tool's words",
   );
+  has("return &guestRefusal{http.StatusForbidden, errPermission, reason, text}", "the status of a refusal by name");
   assert.equal(
     guestRefusals.webSearch("web_search_20250305").body.error.message,
     'jr2 custodian: the server tool "web_search_20250305" is refused: it reaches the web past the Egress list',

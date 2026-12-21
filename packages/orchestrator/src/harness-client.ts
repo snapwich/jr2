@@ -1391,6 +1391,10 @@ function faultMessage(settlement: Settlement): string {
  * that `checkUsage` refuses (ADR-0087). A refused `usage` is left out as a whole, so the
  * Submission's Usage is not known. The Settlement itself is always kept: its outcome is what the
  * Agent actor acts on. */
+/** The most characters of a Settlement's `usageUnknown` that the Orchestrator keeps: the text
+ * comes from a Harness, and a Settlement goes into the store. */
+const MAX_USAGE_UNKNOWN = 500;
+
 function toSettlement(event: SubmissionSettledEvent): { settlement: Settlement; dropped: string[] } {
   const { submissionId, outcome, error, report } = event;
   const dropped: string[] = [];
@@ -1417,6 +1421,10 @@ function toSettlement(event: SubmissionSettledEvent): { settlement: Settlement; 
       ...(kept ? { error: kept } : {}),
       ...(checked ? { report: checked } : {}),
       ...(usage.ok && usage.usage ? { usage: usage.usage } : {}),
+      // Why the Usage is not known: a text for a person, kept only beside an absent `usage`.
+      ...(!(usage.ok && usage.usage) && typeof event.usageUnknown === "string"
+        ? { usageUnknown: event.usageUnknown.slice(0, MAX_USAGE_UNKNOWN) }
+        : {}),
     },
     dropped,
   };
