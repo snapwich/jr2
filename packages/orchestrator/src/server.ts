@@ -257,14 +257,15 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     onCollect: (collected) => opts.announce(JSON.stringify({ collected })),
     // The restore a boot with no current Assembly deferred, run by the first publish that lands
     // (ADR-0069): the runs it did not resume ride one line, as the boot's do (ADR-0030).
-    onRestore: ({ assembly, lost, drifted, failed }) => {
-      if (!lost.length && !drifted.length && !failed.length) return;
+    onRestore: ({ assembly, lost, drifted, failed, faulted }) => {
+      if (!lost.length && !drifted.length && !failed.length && !faulted.length) return;
       opts.announce(
         JSON.stringify({
           assembly,
           ...(lost.length ? { lost } : {}),
           ...(drifted.length ? { drifted } : {}),
           ...(failed.length ? { failed } : {}),
+          ...(faulted.length ? { faulted } : {}),
         }),
       );
     },
@@ -320,7 +321,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   // Resumed runs are routine and stay quiet; runs this boot did NOT resume are not, so they ride
   // the announce line (ADR-0030) — the one thing every boot prints, whatever is reading it. Without
   // this, `drifted` is only reachable by asking after a run id nobody knows to ask about.
-  const { lost, drifted, failed } = inst.restored;
+  const { lost, drifted, failed, faulted } = inst.restored;
   const chartCounts = inst.charts;
   opts.announce(
     JSON.stringify({
@@ -335,6 +336,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       ...(lost.length ? { lost } : {}),
       ...(drifted.length ? { drifted } : {}),
       ...(failed.length ? { failed } : {}),
+      ...(faulted.length ? { faulted } : {}),
       // The live runs a boot with no current Assembly left untouched; the first publish restores them.
       ...(inst.waiting.length ? { waiting: inst.waiting } : {}),
       ...(inst.collected.length ? { collected: inst.collected } : {}),

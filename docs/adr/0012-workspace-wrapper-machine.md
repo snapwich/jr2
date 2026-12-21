@@ -88,10 +88,12 @@ restored record that was sent has no held check: the Workspace that holds its na
 delete was sent, and waits for it. A Workspace that places a name before its delete is done waits for the delete. A stop
 by the host is not the Machine's and deletes nothing here: a park for a restart
 ([ADR-0025](0025-cancel-ends-a-run-stop-parks-it.md)) keeps each Sandbox for the restored run, a fault keeps them as
-evidence, and a cancel deletes them itself or, with `keep`, keeps them. We rejected a delete by the wrapper when it is
-stopped: the wrapper cannot record the delete, so a crash between the stop and the delete left the Sandbox to its
-shutdown time, and for 30 minutes it held its whole Size for nobody. We also rejected a record in the run's snapshot: a
-restore reads only the live runs, so the delete of a run that had ended was not redone.
+evidence (except the fault of a run that a restore ends because it ended two boots in a row,
+[ADR-0007](0007-durable-machine-state.md): its Sandboxes are deleted), and a cancel deletes them itself or, with `keep`,
+keeps them. We rejected a delete by the wrapper when it is stopped: the wrapper cannot record the delete, so a crash
+between the stop and the delete left the Sandbox to its shutdown time, and for 30 minutes it held its whole Size for
+nobody. We also rejected a record in the run's snapshot: a restore reads only the live runs, so the delete of a run that
+had ended was not redone.
 
 A body that needs its Sandbox kept alive — escalation, a human inspecting the worktree, a human-review gate — simply
 parks in a non-final state (typically holding a `gate`, ADR-0011). We considered and rejected an

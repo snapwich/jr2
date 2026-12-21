@@ -220,8 +220,9 @@ of a live run, cancel the run. See [Cancel a run](cancel-a-run.md).
   Workspace takes the Sandbox over. See [The life of a Workspace](../concepts/workspaces.md#the-life-of-a-workspace).
 - [`jr2 send`](../reference/cli.md#send) `<run id> --event CANCEL` deletes the Sandboxes of the run. To keep them, add
   `--keep`. See [Cancel a run](cancel-a-run.md).
-- A run that faults keeps its Sandboxes. After a fault, and after a CANCEL with `--keep`, nothing renews the Lease of
-  its Workspace. agent-sandbox deletes the Sandbox 30 minutes after the last renewal.
+- A run that faults keeps its Sandboxes, except a run that ended the Orchestrator process at two boots in a row. After a
+  fault, and after a CANCEL with `--keep`, nothing renews the Lease of its Workspace. agent-sandbox deletes the Sandbox
+  30 minutes after the last renewal.
 - A Workspace in [Placing](../reference/glossary.md#placing) deletes its Sandbox at once, also after a fault and after a
   CANCEL with `--keep`. Its Sandbox has no node yet, so it has nothing to look inside.
 - The `jr2 workspace` commands need your kubectl credentials to list the Workspace objects. Without them, the command

@@ -52,12 +52,13 @@ boot to retry, reported through `onRestoreError`, and counted separately as `fai
 rejects `startInstance`, which crash-loops the pod — taking every _later_ run in the store down with it, unrestored.
 Each run is now handled independently.
 
-**The boot announces what it did not resume.** `restore()` returns `{ reattached, lost, drifted, failed }`, and the
-entrypoint puts the last three on its announce line. A boot with no current Assembly lists its runs as `waiting`
-instead, and the first publish, which restores them, announces one line `{ assembly, lost?, drifted?, failed? }` when
-any was not resumed ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)).
-Resumed runs are routine and stay quiet. Without this, `drifted` is reachable only by asking after a run id nobody knows
-to ask about.
+**The boot announces what it did not resume.** `restore()` returns `{ reattached, lost, drifted, failed, faulted }`, and
+the entrypoint puts the last four on its announce line (`faulted`: the runs that ended two boots in a row,
+[ADR-0007](0007-durable-machine-state.md)). A boot with no current Assembly lists its runs as `waiting` instead, and the
+first publish, which restores them, announces one line `{ assembly, lost?, drifted?, failed?, faulted? }` when any was
+not resumed ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)). Resumed runs
+are routine and stay quiet. Without this, `drifted` is reachable only by asking after a run id nobody knows to ask
+about.
 
 ## Considered options
 

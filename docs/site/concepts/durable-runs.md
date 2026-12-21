@@ -134,7 +134,10 @@ With `--keep`, `CANCEL` does not delete the Sandboxes, so that you can look insi
 [Lease](../reference/glossary.md#lease), so agent-sandbox removes each one 30 minutes after the last renewal.
 
 A run that has a fault ends with the status `error`. It keeps its Sandboxes, because they are the evidence of the fault.
-agent-sandbox removes them 30 minutes after the last renewal too. A run that a Machine fails, with `fail()`, ends with
+agent-sandbox removes them 30 minutes after the last renewal too. A run whose transition or restore ended the
+Orchestrator process at two boots in a row is not restored at the next boot. It ends with the status `error`, and its
+fault says why. The Orchestrator deletes its Sandboxes, and restores the other runs
+([ADR-0007](../reference/decisions/0007-durable-machine-state.md)). A run that a Machine fails, with `fail()`, ends with
 the status `failed`, and the Orchestrator deletes its Sandboxes as `CANCEL` does: the Machine chose that end
 ([ADR-0073](../reference/decisions/0073-a-machine-fails-a-run-with-fail-and-an-uncaught-failure-ends-it-failed.md)).
 
