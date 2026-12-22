@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -27,15 +28,23 @@ func hostPort(t *testing.T, addr net.Addr) (string, int) {
 	return h, n
 }
 
-// A port that nothing listens on: a listener's, closed.
+// A port that nothing listens on. A socket holds it, bound with no listen, until the test ends: the kernel refuses each
+// dial, and no other process can take the port. The port of a closed listener is free, so another test can get it.
 func closedTCP(t *testing.T) (string, int) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, p := hostPort(t, ln.Addr())
-	_ = ln.Close()
-	return h, p
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "127.0.0.1", sa.(*syscall.SockaddrInet4).Port
 }
 
 // ADR-0084: a CNI that enforces a pod's policy only some time after the pod starts. A listener that accepts for the
