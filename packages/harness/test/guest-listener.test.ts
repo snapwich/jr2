@@ -265,6 +265,38 @@ test("when the connection ends, the open calls fail; a spawn's error says that i
   spawner.close();
 });
 
+test("a drain keeps the live connection, and waits for no other: when it ends, the open and the later calls fail at once (ADR-0031, ADR-0021)", async () => {
+  const { spawner, port, logs } = await spawnerOnGuest();
+  let answers = true;
+  const g = await fakeGuest(port, (f) => (answers ? statOk(f) : undefined));
+  assert.equal((await spawner.stat("/")).kind, "directory");
+  spawner.drain();
+  assert.equal((await spawner.stat("/")).kind, "directory", "the live connection serves a Turn that drains");
+  answers = false;
+  const open = spawner.stat("/");
+  g.destroy();
+  await assert.rejects(open, SpawnerGoneError);
+  await assert.rejects(spawner.stat("/"), SpawnerGoneError);
+  const { opened } = spawner.readStream("/", "session.jsonl", { max: 1024 });
+  await assert.rejects(opened, SpawnerGoneError);
+  await assert.rejects(spawner.spawn({ argv: ["true"], env: {}, cwd: "/" }).exited, SpawnerGoneError);
+  assert.equal(logs.filter((x) => x.includes("action=channel-ended")).length, 1, logs.join("\n"));
+  spawner.close();
+});
+
+test("a drain ends the calls that wait for the guest agent's next connection, also when the last one ended just before it", async () => {
+  const { spawner, port } = await spawnerOnGuest();
+  const g = await fakeGuest(port, statOk);
+  assert.equal((await spawner.stat("/")).kind, "directory");
+  g.destroy();
+  await sleep(50);
+  const waits = spawner.stat("/");
+  spawner.drain();
+  await assert.rejects(waits, SpawnerGoneError);
+  await assert.rejects(spawner.stat("/"), SpawnerGoneError);
+  spawner.close();
+});
+
 test("after the connection ends, a signal to a spawn never goes to the pid that the guest agent gave (ADR-0084)", async () => {
   const { spawner, port } = await spawnerOnGuest();
   // A process of the Harness's own pod, whose pid a hostile guest agent names as its spawn's.

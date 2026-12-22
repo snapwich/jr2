@@ -261,6 +261,7 @@ export class GuestTransport implements SpawnerTransport {
   #spare: GuestConnection | undefined;
   #waiting: GuestChannel | undefined;
   #closed = false;
+  #draining = false;
   readonly #first: Promise<void>;
   #firstCame!: () => void;
   #firstNever!: (err: Error) => void;
@@ -307,6 +308,11 @@ export class GuestTransport implements SpawnerTransport {
     return channel;
   }
 
+  drain(): void {
+    this.#draining = true;
+    this.#waiting?.end();
+  }
+
   close(): void {
     this.#closed = true;
     this.#spare?.socket.destroy();
@@ -317,7 +323,7 @@ export class GuestTransport implements SpawnerTransport {
   }
 
   #offer(conn: GuestConnection): void {
-    if (this.#closed) {
+    if (this.#closed || this.#draining) {
       conn.socket.destroy();
       return;
     }

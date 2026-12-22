@@ -863,6 +863,8 @@ test("the Lease: renew moves shutdownTime and writes the hold mark; releaseHold 
     assert.equal(api.object("workspaces", NAME), undefined);
     const del = api.writes.find((c) => c.method === "DELETE")!;
     assert.equal(del.target, `workspaces/${NAME}`);
+    // Not a foreground delete: the pair's NetworkPolicies go after its pods (ADR-0084).
+    assert.equal(del.query.propagationPolicy, undefined);
     await port.destroy(NAME); // absent is success
   } finally {
     port.stop();

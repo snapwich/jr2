@@ -244,6 +244,9 @@ export interface SpawnerTransport {
   /** What comes after a channel ended, for the log: "the next connection of the guest agent is
    * waited for (ADR-0084)". */
   restartWords(): string;
+  /** The Harness drains: a channel that waits for a connection ends, and no new connection is taken.
+   * The live channel goes on. */
+  drain?(): void;
   /** Free what the transport holds, at the client's close. */
   close?(): void;
   /** The longest frame that the client reads on this transport. Default: the longest string that
@@ -469,6 +472,7 @@ export class Spawner implements FileOps {
   readonly #log: (line: string) => void;
   #live: Live | undefined;
   #closed = false;
+  #draining = false;
   #seq = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -795,6 +799,20 @@ export class Spawner implements FileOps {
     return done;
   }
 
+  /**
+   * The Harness drains (ADR-0031): the live channel serves its calls to its end, and no channel
+   * comes after it. A Custodian that stops is not replaced (ADR-0021), and its Sandbox goes with it,
+   * so a guest agent that is gone does not come back: a call that waited for its next connection
+   * would hold the Harness until the pod's termination grace ends it.
+   */
+  drain(): void {
+    if (this.#closed || this.#draining) return;
+    // A channel that ended a moment ago has its next one now, so that the transport can end it.
+    this.#ensure();
+    this.#draining = true;
+    this.#transport.drain?.();
+  }
+
   /** End the channel: the spawner exits, and none starts again. Its processes run on. */
   close(): void {
     this.#closed = true;
@@ -893,7 +911,7 @@ export class Spawner implements FileOps {
     if (live.dead || live.calls.get(id) !== call) return;
     call.lost = true;
     call.handlers = {};
-    const why = `the guest agent sent no exit of ${call.file.slice(0, 200)} in ${EXIT_AFTER_KILL_MS / 1000} s after SIGKILL: a process outside its group holds its output, and the Harness reads that output no more`;
+    const why = `the guest agent sent no exit of ${call.file.slice(0, 200)} in ${EXIT_AFTER_KILL_MS / 1000} s after SIGKILL, and the Harness reads its output no more: a process outside its group can hold that output, or the guest agent does not answer`;
     this.#log(
       logLine("harness", [
         ["action", "spawn-lost"],
@@ -1052,14 +1070,17 @@ export class Spawner implements FileOps {
     this.#live = undefined;
     if (this.#closed) return;
     // The next channel opens at once: on the guest agent's transport it waits for the next
-    // connection.
+    // connection. After `drain` there is none, and each later call fails.
+    this.#closed = this.#draining;
+    const next = this.#draining ? "the Harness drains, so it waits for no other" : this.#transport.restartWords();
     this.#log(
       logLine("harness", [
         ["action", "channel-ended"],
         ["reason", "ended"],
-        ["msg", `${why}; ${this.#transport.restartWords()}`],
+        ["msg", `${why}; ${next}`],
       ]),
     );
+    if (this.#closed) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#ensure();

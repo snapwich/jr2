@@ -25,6 +25,12 @@ and that holds when Workspace code is root in the Sandbox.
   first packet, a Sandbox's first packet meets a policy, and a Sandbox with no pair policy reaches nothing. Nothing in
   the pod is part of the Fence. A CNI that permits a new pod's traffic for a time does not hold the Fence: a User
   Container starts with its pod, before the guest agent starts a program, and jr2 puts nothing in it.
+- **The pair's policies go after its pods.** The operator's finalizer holds the Workspace object until the pair's pods
+  are gone, and only then does the garbage collector delete the policies. So jr2 never deletes a Workspace object with
+  the propagation `Foreground`: that deletes the policies at once, while the pods stop. The policy of the namespace then
+  denies the last packets of the Sandbox, the Harness never hears that the guest agent's connection ended, and it waits
+  for the exit of processes that are gone. A Harness that drains (ADR-0031) also waits for no next connection of the
+  guest agent: its Custodian is not replaced (ADR-0021), so each call to a guest agent that is gone fails at once.
 - **A name decides, never an address.** The Sandbox's only DNS server is the address of its Custodian's Service
   (`dnsPolicy: None`, no search list, and DNS over TCP). The resolver, in `proxy`, answers each name on the Egress list
   with that same address, and it asks no server. So each connection to a permitted name arrives at `proxy`. It reads the

@@ -856,9 +856,11 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       pinned.delete(name);
       memoryLimits.delete(name);
       lastUids.delete(name);
-      // Foreground: the object goes after its pods, so that a Workspace that takes the name again
-      // never finds the old pods on their way out (ADR-0021).
-      const gone = !(await kube.delete(WORKSPACES, ns, name, { foreground: true }));
+      // The operator's finalizer holds the object until its pods are gone, so that a Workspace that
+      // takes the name again never finds the old pods on their way out (ADR-0021). Never a foreground
+      // delete: with one, the garbage collector deletes the pair's NetworkPolicies before its pods, so
+      // the Harness never hears that the guest agent's connection ended (ADR-0084).
+      const gone = !(await kube.delete(WORKSPACES, ns, name));
       if (gone) return;
       const until = Date.now() + DESTROY_WAIT_MS;
       while (Date.now() < until) {

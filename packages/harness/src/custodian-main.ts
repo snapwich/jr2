@@ -348,6 +348,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
         ["msg", "admitting nothing, settling what it holds"],
       ]),
     );
+    children?.spawner.drain();
     void harnessWire
       .drain()
       .then(() => served.close())

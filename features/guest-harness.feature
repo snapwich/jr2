@@ -38,6 +38,20 @@ Feature: an Agent whose guest harness is Claude Code works in a real Sandbox on 
       And the Settlement of the Agent's Turn has the tokens of each answer of the scripted Anthropic model
       And the Harness printed the Turn as one of claude-code "2.1.346" on "claude-sonnet-5-5"
 
+  Rule: a run that ends at the pick of Claude Code does not wait on the claude of a Sandbox that is gone
+    ADR-0086, ADR-0021, ADR-0084. The pick ends the run, so the Sandbox goes while `claude` still
+    exits. The Harness knows that the guest agent's connection is over, waits for no exit of a process
+    in it, and the Custodian's pod goes at once.
+
+    Scenario: the scripted model picks, the run ends, and the Harness of the Custodian stops at once
+      Given the kind instance is serving
+      When I start the "guest-claude-ends" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the scripted Anthropic model holds a request of the Agent's Turn that offers "finish"
+      When the Claude Code Agent calls "finish" with summary "ok" while the Harness's log is followed
+      Then the run is done
+      And the Harness stopped within 5 s of its drain, and lost no process
+
   Rule: Claude Code's own tools run in the Sandbox, in the Turn's Worktree
     ADR-0086, ADR-0057. `claude` runs in the Turn's Worktree, so its `Bash` works there: a relative
     path names a file of the Worktree. The tool does not cross to the Custodian.

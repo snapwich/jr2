@@ -169,7 +169,8 @@ object whose recorded Sandbox CR is gone and whose time has passed, and the garb
 that the Workspace object owns: the Custodian pod, its Service, the ConfigMap of `proxy` and the pair's NetworkPolicies.
 This is the backstop, for a Sandbox whose Orchestrator is gone, behind the Orchestrator's own teardown
 ([ADR-0012](0012-workspace-wrapper-machine.md)). That teardown and `jr2 workspace rm`
-([ADR-0009](0009-cli-and-instance-interface.md)) delete the Workspace object itself, so both pods go at once.
+([ADR-0009](0009-cli-and-instance-interface.md)) delete the Workspace object itself, so both pods go at once, and the
+other objects of the pair go after them (ADR-0084).
 
 The Lease (ADR-0021) sets the time: the object's first write sets `shutdownTime` to 30 minutes after the write, and each
 renewal sets it to 30 minutes after the renewal. A run parked on a Gate for hours keeps its Sandbox, because its Lease

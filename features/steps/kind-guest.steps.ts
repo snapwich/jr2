@@ -53,6 +53,8 @@ type GuestState = {
   floor: number;
   /** What the token probe of Workspace code got, by its name. */
   probe?: Record<string, { status?: number; body?: string; error?: string }>;
+  /** The Harness's whole log, and when it ended, of a run whose end takes the Custodian's pod. */
+  ending?: Promise<{ log: string; endedAt: number }>;
 };
 
 /** A program for the Harness's container: the copies of a Claude Code session in its conversations'
@@ -366,6 +368,46 @@ Then("the Harness logged that claude ended in the middle of the Turn", async fun
     `the Harness's log names the end of claude:\n${log.slice(-4000)}`,
   );
 });
+
+// --- the end of the run --------------------------------------------------------------------------
+
+/** The pick, with the Harness's log followed from before it: the pick ends the run, so the Custodian's
+ * pod goes, and its log with it. `kubectl logs -f` ends when the container does. */
+When(
+  "the Claude Code Agent calls {string} with summary {string} while the Harness's log is followed",
+  async function (this: E2EWorld, tool: string, summary: string): Promise<void> {
+    await waitForAttached(this);
+    const state = stateOf(this);
+    const { pod } = await workspaceHarness(this);
+    state.ending = kubectl(this, ["logs", "-f", `pod/${pod}`, "-c", "harness", "--timestamps"]).then((log) => ({
+      log,
+      endedAt: Date.now(),
+    }));
+    state.ending.catch(() => {});
+    await sleep(1_000); // The follow is attached before the pick.
+    state.picked = await anthropicOf(this).release(tool, { summary }, { after: state.floor });
+  },
+);
+
+Then("the run is done", async function (this: E2EWorld): Promise<void> {
+  const settled = await waitSettled(this);
+  assert.equal(settled.status, "done", `the run ended ${settled.status}: ${JSON.stringify(settled)}`);
+});
+
+Then(
+  "the Harness stopped within {int} s of its drain, and lost no process",
+  { timeout: 60_000 },
+  async function (this: E2EWorld, seconds: number): Promise<void> {
+    const { ending } = stateOf(this);
+    assert.ok(ending, "a step followed the Harness's log");
+    const { log, endedAt } = await ending;
+    const drain = /^(\S+) jr2\.harness action=drain /m.exec(log);
+    assert.ok(drain, `the Harness drained:\n${log.slice(-4000)}`);
+    const took = (endedAt - Date.parse(drain[1]!)) / 1000;
+    assert.ok(!log.includes("action=spawn-lost"), `the Harness lost no process:\n${log.slice(-4000)}`);
+    assert.ok(took < seconds, `the Harness stopped ${took} s after its drain:\n${log.slice(-4000)}`);
+  },
+);
 
 // --- no claude -----------------------------------------------------------------------------------
 
