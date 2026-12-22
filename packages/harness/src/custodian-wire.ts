@@ -18,8 +18,13 @@
 import { logLine } from "./log-line.ts";
 import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { closeSync, constants, fsyncSync, openSync, readSync, renameSync, writeSync } from "node:fs";
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer, type TLSSocket } from "node:tls";
 import { getRequestListener } from "@hono/node-server";
@@ -252,6 +257,8 @@ export type OrchestratorListenerOptions = {
   port?: number;
   host?: string;
   log?: (line: string) => void;
+  /** How long a close waits for the answers that are open, in ms: 1 s by default. */
+  flushMs?: number;
 };
 
 /** The TLS server of 8443 and the HTTP server that its good connections go to, unlistened: a test
@@ -291,14 +298,45 @@ export function orchestratorListener(opts: Omit<OrchestratorListenerOptions, "po
 /** Serve the Harness's app to the Orchestrator alone, on 8443. */
 export async function serveOrchestrator(opts: OrchestratorListenerOptions): Promise<Listening & { http: HttpServer }> {
   const { tls, http } = orchestratorListener(opts);
+  // The HTTP server never listens, so Node does not track its connections, and its
+  // `closeIdleConnections` and `closeAllConnections` close none. So they are tracked here.
+  const open = new Set<Socket>();
+  const answering = new Set<Socket>();
+  let closing = false;
+  tls.on("connection", (socket: Socket) => {
+    open.add(socket);
+    socket.once("close", () => open.delete(socket));
+  });
+  const proved = new Set<Socket>();
+  tls.on("secureConnection", (socket: TLSSocket) => {
+    proved.add(socket);
+    socket.once("close", () => proved.delete(socket));
+  });
+  http.on("request", (req: IncomingMessage, res: ServerResponse) => {
+    answering.add(req.socket);
+    res.once("close", () => {
+      answering.delete(req.socket);
+      if (closing) req.socket.destroy();
+    });
+  });
   const address = await listen(tls, opts.port ?? ORCHESTRATOR_PORT, opts.host ?? "0.0.0.0");
   return {
     address,
     http,
+    // An idle connection goes at once. One with an open answer has `flushMs`: a parked long-poll of
+    // the Orchestrator lasts up to 25 s, and to cut it loses nothing, because the Orchestrator reads
+    // again from its offset (ADR-0021, `serveHarness`).
     close: () =>
       new Promise((resolve) => {
-        http.closeAllConnections();
-        tls.close(() => resolve());
+        closing = true;
+        const flush = setTimeout(() => {
+          for (const socket of open) socket.destroy();
+        }, opts.flushMs ?? 1000);
+        tls.close(() => {
+          clearTimeout(flush);
+          resolve();
+        });
+        for (const socket of proved) if (!answering.has(socket)) socket.destroy();
       }),
   };
 }

@@ -329,6 +329,51 @@ test("8443: a restarted container serves with its kept key, and the Orchestrator
   }
 });
 
+test("8443: a close ends an idle connection at once, lets an open answer finish, and cuts a parked long-poll", async () => {
+  const own = keptKey(tmp("jr2-key-"), { make: true });
+  const orchestrator = placementKey(SIGNING, "ws-1");
+  const parked: Array<(res: Response) => void> = [];
+  const serveOne = (flushMs: number) =>
+    serveOrchestrator({
+      own,
+      orchestratorKey: orchestrator.publicKey,
+      fetch: (r) =>
+        r.url.endsWith("/parked") ? new Promise<Response>((done) => parked.push(done)) : new Response("ok"),
+      port: 0,
+      host: "127.0.0.1",
+      log: () => {},
+      flushMs,
+    });
+  const took = async (close: () => Promise<void>): Promise<number> => {
+    const at = Date.now();
+    await close();
+    return Date.now() - at;
+  };
+  const arrived = async (): Promise<void> => {
+    while (parked.length === 0) await new Promise((r) => setTimeout(r, 5));
+  };
+  const call = pinnedFetch({ own: orchestrator, peerKey: own.publicKey });
+
+  // The client keeps the connection of an answered request alive.
+  const idle = await serveOne(60_000);
+  assert.equal(await (await call(`https://127.0.0.1:${idle.address.port}/quick`)).text(), "ok");
+  assert.ok((await took(idle.close)) < 2_000, "an idle connection held the close");
+
+  const busy = await serveOne(60_000);
+  const answer = call(`https://127.0.0.1:${busy.address.port}/parked`).then((r) => r.text());
+  await arrived();
+  const closed = took(busy.close);
+  parked.pop()!(new Response("last words"));
+  assert.equal(await answer, "last words");
+  assert.ok((await closed) < 2_000, "the connection of a finished answer held the close");
+
+  const poll = await serveOne(50);
+  const cut = assert.rejects(call(`https://127.0.0.1:${poll.address.port}/parked`));
+  await arrived();
+  assert.ok((await took(poll.close)) < 2_000, "a parked long-poll held the close");
+  await cut;
+});
+
 test("the Harness's calls for an Agent: TLS to the Orchestrator's listener, its placement as the server name, its key, the Orchestrator's key pinned", async () => {
   const harnessOf = new Map([
     ["ws-1", makeKeyCert()],
