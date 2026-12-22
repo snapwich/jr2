@@ -65,6 +65,40 @@ When the user asks for a release, do these steps in this order. The releases v0.
 4. **Watch the job** (`gh run list --workflow release.yml --limit 1`). After the tiers and the image push, it stages the
    packages on npm. Only the user can approve them (2FA, dependencies first). Tell the user when the stage is ready.
 
+## Which tests to run, and when to ask
+
+A long suite costs the user's time and holds the cluster, so the user decides when one runs.
+
+**Run freely, with no question:** the unit gate (`pnpm -r test`, about 4 minutes), the default e2e
+(`pnpm --filter @jr2/e2e test:e2e --parallel 8`, about 2 minutes), typecheck, format, lint, `pnpm docs:site`, and the
+`@kind` scenarios of the area that you changed:
+
+```
+just e2e-kind-only 'claude|torn down'            # a regular expression on the scenarios' names
+just e2e-kind-only 'published port' kind-docker  # the same, for a `@docker` scenario
+```
+
+Choose the scenarios that can fail because of your change, and the new one that proves it. A new scenario must fail
+before the fix.
+
+**Ask first:** each full tier (`just e2e-kind`, `just e2e-kind-nokvm`, `just e2e-dist`, `just e2e-model`), and each run
+that costs money. A document that says to run a tier after some change (the `@model` tier, the pi canaries, the guest
+harness axis) says when to ask, not that you may start it. One question has three parts:
+
+1. **What:** the suite, its measured time, and its cost if it has one.
+2. **Why:** what it can find that the targeted tests cannot, for this change.
+3. **Your recommendation:** run it or not. "Not" is a good answer: the release job runs `@kind` and `@dist` in full
+   before it publishes (ADR-0055).
+
+An approval is for one run. If you did not run a suite that a document names, say so in your report.
+
+**The time budget of `@kind` is 20 minutes** on the user's host (ADR-0010). `just e2e-kind` prints the time against it
+and the slowest scenarios. When the tier is over, the next change to the tier wins the time back: merge two scenarios
+that prove one claim, move a claim to a faster suite, or make the setup faster. Only the user raises the budget. Before
+you add a `@kind` scenario, ask if it needs a real cluster: if not, it goes in a faster suite. It shares the Instance of
+its worker; give it the tag `@own-instance`, which costs a converge of about 70 s, only when it changes the Instance
+itself or asserts on its converge.
+
 ## Testing strategy (ADR-0010, ADR-0027)
 
 Three tiers plus one in-package suite. **Unit/integration:** `node --test` per package, in-process + socket-free
@@ -125,16 +159,17 @@ When delegating adversarial checks, red-teaming, or boundary probes to a subagen
 The `@model` tier is the `@kind` tier with the last fake removed: a real model endpoint behind each scenario's
 Custodian. It is the only suite that can see a change in what a model DOES with what jr2 shows it, and ADR-0029/0062
 measured that such changes are large (the same Allowed picks: 0/10 obeyed ahead of the prompt, 10/10 after). It never
-runs in CI. **You run it.**
+runs in CI. **You ask to run it.**
 
-**When.** After any change to what the model reads or is offered, before calling the change done: the Briefing
-(`packages/harness/src/briefing.ts`), the Chart briefing (`CHART_BRIEFING`, `packages/orchestrator/src/chart.ts`), the
-Menu's rendering or its refusal text, the frame of a Steering message, the nudge, the Working tools and their
-descriptions, how the Harness gives an Agent its MCP tools and their results, the check of a tool call's arguments
-(`strict-arguments.ts`), the project context (which files load, their bound and their frame:
-`packages/harness/src/project-context.ts`), Compaction's summary, the admit body's notices, the pi pin, a provider
-adapter, or an authoring surface that changes a Frame. Also before bumping pi: it is the third canary beside conformance
-and `@kind`. If you are reviewing a feature or refactor that touched one of these and did not run it, say so.
+**When.** Ask for a run after any change to what the model reads or is offered, before calling the change done: the
+Briefing (`packages/harness/src/briefing.ts`), the Chart briefing (`CHART_BRIEFING`,
+`packages/orchestrator/src/chart.ts`), the Menu's rendering or its refusal text, the frame of a Steering message, the
+nudge, the Working tools and their descriptions, how the Harness gives an Agent its MCP tools and their results, the
+check of a tool call's arguments (`strict-arguments.ts`), the project context (which files load, their bound and their
+frame: `packages/harness/src/project-context.ts`), Compaction's summary, the admit body's notices, the pi pin, a
+provider adapter, or an authoring surface that changes a Frame. Also before bumping pi: it is the third canary beside
+conformance and `@kind`. If you are reviewing a feature or refactor that touched one of these and did not run it, say
+so.
 
 **How.**
 

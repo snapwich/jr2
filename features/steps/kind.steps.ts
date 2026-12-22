@@ -337,6 +337,10 @@ export async function waitSettled(world: E2EWorld, ms = 360_000): Promise<WsStat
 // 15 cold runners, and on one more this converge alone passed a bound of 10 minutes, which failed
 // the shard.
 Given("the kind instance is serving", { timeout: 1_200_000 }, async function (this: E2EWorld): Promise<void> {
+  // The worker's shared Instance is at rest, and this scenario took it over (`shared-kind.ts`).
+  if (this.tookOver) return;
+  // Any later scenario of the worker can push, so a shared Instance trusts the keys from the start.
+  if (this.sharesKind) await trustPushKeys(this, ["ssh", "gpg"]);
   // The Repo the workflows bind must be reachable from the cluster before the Orchestrator boots
   // and the Repo cache clones it (ADR-0051) — served in-cluster, once per suite (seed.ts).
   await ensureSeed();
@@ -351,6 +355,7 @@ Given("the kind instance is serving", { timeout: 1_200_000 }, async function (th
   // The scripted Anthropic model's requests up to now are the converge's preflight: no step of a run
   // counts them (`kind-guest.steps.ts`).
   this.anthropic?.markConverged();
+  await this.shareConverged(r);
 });
 
 // --- when ----------------------------------------------------------------------------------------
@@ -3444,6 +3449,7 @@ type RoutabilityRetry = {
 /** Every retry this WORKER's scenarios paid for. Under `--parallel` each worker is its own process
  * and so keeps its own list, which is right: any worker over budget fails the run. */
 const routabilityObserved: RoutabilityRetry[] = [];
+const routabilitySeen = new Set<string>();
 
 /** Pull the marker's `k=v` tail out of a log line, whatever `kubectl` prefixed it with. `url` is
  * split on the FIRST `=` so a query string survives intact. */
@@ -3451,7 +3457,10 @@ function parseRoutability(text: string, scenario: string): RoutabilityRetry[] {
   const found: RoutabilityRetry[] = [];
   for (const line of text.split("\n")) {
     const at = line.indexOf(ROUTABILITY_MARKER);
-    if (at < 0) continue;
+    // The logs of a shared Instance hold the lines of the scenarios before this one too. A line
+    // carries its pod and its time, so the same line is the same retry.
+    if (at < 0 || routabilitySeen.has(line)) continue;
+    routabilitySeen.add(line);
     const fields = new Map(
       line
         .slice(at + ROUTABILITY_MARKER.length)
@@ -3570,7 +3579,9 @@ After({ tags: "@kind" }, async function (this: E2EWorld, scenario: ITestCaseHook
     if (refs.length === 0) continue;
     await exec("docker", ["exec", node, "ctr", "-n", "k8s.io", "images", "rm", ...refs]).catch(() => {});
   }
-  if (!this.runId) return;
+  // Not in a shared Instance that goes on: there the run is cancelled, and jr2 takes its Sandbox down
+  // itself (`shared-kind.ts`). A Sandbox deleted here would make a live run's Workspace Lost.
+  if (!this.runId || (this.tookOver && scenario.result?.status === "PASSED")) return;
   await kubectl(this, ["delete", SANDBOX_KIND, "-l", `jr2.dev/run=${this.runId}`, "--ignore-not-found"]).catch(
     () => {},
   );
@@ -4235,30 +4246,40 @@ Then(
  * line, and the signing key. Written before `jr2 up`, which then finds the deploy key and
  * generates none; read from the seed, which made them in-cluster.
  */
-Given("the seed's push remote trusts this scenario's keys", async function (this: E2EWorld): Promise<void> {
+/**
+ * The Secrets that the kind config names for its push remotes, from the seed's keys: the deploy key,
+ * and the key that the Workspace's Effector signs with, for ssh or for GPG. Written before `jr2 up`,
+ * which generates a deploy key when there is none. Server-side, because a client-side apply copies
+ * each value into an annotation (ADR-0059).
+ */
+async function trustPushKeys(world: E2EWorld, signers: Array<"ssh" | "gpg">): Promise<void> {
   await ensureSeed();
   const keys = await seedKeys();
-  assert.ok(this.namespace, "a @kind scenario has its namespace set in setupKind");
-  const objects = {
+  assert.ok(world.namespace, "a @kind scenario has its namespace set in setupKind");
+  const secret = (name: string, stringData: Record<string, string>) => ({
     apiVersion: "v1",
-    kind: "List",
-    items: [
-      { apiVersion: "v1", kind: "Namespace", metadata: { name: this.namespace } },
-      {
-        apiVersion: "v1",
-        kind: "Secret",
-        metadata: { name: "jr2-e2e-push-key", namespace: this.namespace },
-        stringData: { identity: keys.deploy, "identity.pub": keys.deployPub, known_hosts: keys.knownHosts },
-      },
-      {
-        apiVersion: "v1",
-        kind: "Secret",
-        metadata: { name: "jr2-e2e-sign-key", namespace: this.namespace },
-        stringData: { identity: keys.sign, "identity.pub": keys.signPub },
-      },
-    ],
-  };
-  await kubectlInput(this, ["apply", "-f", "-"], JSON.stringify(objects));
+    kind: "Secret",
+    metadata: { name, namespace: world.namespace },
+    stringData,
+  });
+  const items: unknown[] = [
+    { apiVersion: "v1", kind: "Namespace", metadata: { name: world.namespace } },
+    secret("jr2-e2e-push-key", { identity: keys.deploy, "identity.pub": keys.deployPub, known_hosts: keys.knownHosts }),
+  ];
+  if (signers.includes("ssh")) {
+    items.push(secret("jr2-e2e-sign-key", { identity: keys.sign, "identity.pub": keys.signPub }));
+  }
+  if (signers.includes("gpg")) items.push(secret("jr2-e2e-gpg-key", { "private.asc": await scenarioGpgKey() }));
+  await kubectlInput(
+    world,
+    ["apply", "--server-side", "-f", "-"],
+    JSON.stringify({ apiVersion: "v1", kind: "List", items }),
+  );
+}
+
+// The converge of a shared Instance wrote both signers' keys already ("the kind instance is serving").
+Given("the seed's push remote trusts this scenario's keys", async function (this: E2EWorld): Promise<void> {
+  if (!this.sharesKind) await trustPushKeys(this, ["ssh"]);
 });
 
 type PushOut = {
@@ -4495,29 +4516,7 @@ async function scenarioGpgKey(): Promise<string> {
  * known_hosts line, and a GPG signing key (`private.asc`, no passphrase), made on the host now.
  */
 Given("the seed's GPG push remote trusts this scenario's keys", async function (this: E2EWorld): Promise<void> {
-  await ensureSeed();
-  const keys = await seedKeys();
-  assert.ok(this.namespace, "a @kind scenario has its namespace set in setupKind");
-  const objects = {
-    apiVersion: "v1",
-    kind: "List",
-    items: [
-      { apiVersion: "v1", kind: "Namespace", metadata: { name: this.namespace } },
-      {
-        apiVersion: "v1",
-        kind: "Secret",
-        metadata: { name: "jr2-e2e-push-key", namespace: this.namespace },
-        stringData: { identity: keys.deploy, "identity.pub": keys.deployPub, known_hosts: keys.knownHosts },
-      },
-      {
-        apiVersion: "v1",
-        kind: "Secret",
-        metadata: { name: "jr2-e2e-gpg-key", namespace: this.namespace },
-        stringData: { "private.asc": await scenarioGpgKey() },
-      },
-    ],
-  };
-  await kubectlInput(this, ["apply", "-f", "-"], JSON.stringify(objects));
+  if (!this.sharesKind) await trustPushKeys(this, ["gpg"]);
 });
 
 Then(

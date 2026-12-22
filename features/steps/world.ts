@@ -56,6 +56,7 @@ import { suiteOf, takeProfileLock } from "../lib/model-lock.ts";
 import { guestHarnessOf, guestSkipLine, type GuestHarnessName } from "../lib/model-guest.ts";
 import type { InstalledKit } from "./dist-kit.ts";
 import { startCollector, type Collector } from "../lib/otlp-collector.ts";
+import { objectsOf, rest } from "./shared-kind.ts";
 
 /** The `jr2` bin (the `.js` shim that type-erases the kit's `.ts` sources), resolved from this
  * file's location. */
@@ -165,6 +166,42 @@ export type PublishAnswer = {
     report?: string[];
   } & Record<string, unknown>;
 };
+
+/** What a scenario takes over from the shared Instance of its worker (`shared-kind.ts`): the
+ * namespace, the servers on this host that its pods reach, and the values its converge placed. */
+const SHARED_FIELDS = [
+  "namespace",
+  "dir",
+  "provider",
+  "providerKey",
+  "providerUrl",
+  "modelEndpoint",
+  "anthropic",
+  "probeKey",
+  "echoToken",
+  "echoBearer",
+  "echoUrl",
+  "selfToken",
+  "ghHook",
+  "chatSigning",
+  "glHook",
+  "mcpKeys",
+  "mcp",
+  "envMarks",
+  "traces",
+] as const satisfies ReadonlyArray<keyof E2EWorld>;
+
+type SharedKind = {
+  fields: Pick<E2EWorld, (typeof SHARED_FIELDS)[number]>;
+  env: Record<string, string>;
+  /** What the converge's `jr2 up` said, for a step that reads it. */
+  converge: CliResult;
+  /** The objects of the namespace after the converge (`objectsOf`). */
+  made: string[];
+};
+
+/** The Instance that this worker's scenarios share, once one converged it. */
+let sharedKind: SharedKind | undefined;
 
 export class E2EWorld {
   /** The temp instance folder (holds `jr2.config.ts`, `workflows/`, and the runtime `.jr2/`). */
@@ -356,7 +393,74 @@ export class E2EWorld {
   }
 
   /**
-   * Adopt the shared kind instance (@kind scenarios) under a FRESH namespace. The Repo its
+   * @kind: take over the Instance that this worker's last scenario left at rest, or set up a fresh
+   * one, which this scenario then converges and leaves to the next (`shared-kind.ts`).
+   */
+  async setupSharedKind(): Promise<void> {
+    this.sharesKind = true;
+    if (sharedKind === undefined) return this.setupKind();
+    Object.assign(this, sharedKind.fields);
+    this.extraEnv = { ...sharedKind.env };
+    this.last = sharedKind.converge;
+  }
+
+  /** @kind: whether this scenario may leave its Instance to the next one, and take one over. */
+  sharesKind = false;
+
+  /** @kind: whether the Instance of this scenario converged before the scenario started. */
+  get tookOver(): boolean {
+    return this.sharesKind && sharedKind !== undefined;
+  }
+
+  /** @kind: the converge passed, so the later scenarios of this worker can take the Instance over. */
+  async shareConverged(converge: CliResult): Promise<void> {
+    if (!this.sharesKind) return;
+    const fields = Object.fromEntries(SHARED_FIELDS.map((name) => [name, this[name]])) as SharedKind["fields"];
+    sharedKind = {
+      fields,
+      env: { ...this.extraEnv },
+      converge,
+      made: await objectsOf((args) => this.kubectlHere(args)),
+    };
+  }
+
+  private async kubectlHere(args: string[]): Promise<string> {
+    return execKubectl(["--namespace", this.namespace!, ...args]);
+  }
+
+  /**
+   * @kind: leave the shared Instance to the next scenario. `false`: this scenario takes it down.
+   * A fault here fails no scenario: the next one converges a new Instance, and the line says why.
+   */
+  private async leaveShared(passed: boolean): Promise<boolean> {
+    if (!this.tookOver) return false;
+    const shared = sharedKind!;
+    sharedKind = undefined;
+    if (!passed) return false;
+    const why = await (async () => {
+      const { url, token } = await (this.orchestrator ??= this.openOrchestrator());
+      return rest((args) => this.kubectlHere(args), new JR2Client(url, undefined, token), shared.made);
+    })().catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    if (why !== undefined) {
+      console.error(`[kind] ${this.namespace}: the shared Instance is thrown away: ${why}`);
+      return false;
+    }
+    for (const server of [this.provider, this.anthropic, this.mcp, this.traces]) server?.reset();
+    sharedKind = shared;
+    return true;
+  }
+
+  /** @kind: take down the shared Instance of this worker, after its last scenario. */
+  static async endShared(): Promise<void> {
+    if (sharedKind === undefined) return;
+    const last = new E2EWorld();
+    Object.assign(last, sharedKind.fields);
+    sharedKind = undefined;
+    await last.cleanup(false);
+  }
+
+  /**
+   * Set up the kind instance's folder (@kind scenarios) under a FRESH namespace. The Repo its
    * workflows bind is not on disk at all: it is served in-cluster by url (`steps/seed.ts`), and
    * the Repo cache clones it the first time that a Sandbox needs it (ADR-0051).
    *
@@ -465,7 +569,6 @@ export class E2EWorld {
     // scenario has its own, so the Orchestrator of each scenario sends to the test process.
     const traces = await startCollector({ host: "0.0.0.0" });
     this.traces = traces;
-    this.closers.push(() => traces.close());
     this.modelEndpoint.ports[TRACES_SERVICE] = traces.port;
     this.modelEndpoint.plain = [TRACES_SERVICE];
   }
@@ -618,10 +721,12 @@ export class E2EWorld {
 
   /** Tear the scenario down: stop the orchestrator (if any) and delete what the scenario owns —
    * its namespace on the cluster (runs, store, Sandboxes go with it) and its temp folder. */
-  async cleanup(): Promise<void> {
+  async cleanup(passed: boolean): Promise<void> {
+    for (const close of this.closers.splice(0)) await close().catch(() => {});
+    const left = await this.leaveShared(passed);
     await this.closeOrchestrator();
     await this.stopServer();
-    for (const close of this.closers.splice(0)) await close().catch(() => {});
+    if (left) return;
     await this.stub?.close();
     this.stub = undefined;
     await this.provider?.close();
@@ -630,6 +735,8 @@ export class E2EWorld {
     this.anthropic = undefined;
     await this.mcp?.close();
     this.mcp = undefined;
+    await this.traces?.close();
+    this.traces = undefined;
     if (this.namespace) {
       await execKubectl(["delete", "namespace", this.namespace, "--ignore-not-found", "--wait=false"]).catch(() => {});
     }
@@ -1227,9 +1334,9 @@ function dockerOut(args: string[]): Promise<string> {
 }
 
 /** kubectl, for the World's own teardown (steps have their own namespace-aware helper). */
-function execKubectl(args: string[]): Promise<void> {
+function execKubectl(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile("kubectl", args, (err) => (err ? reject(err) : resolve()));
+    execFile("kubectl", args, { maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
   });
 }
 

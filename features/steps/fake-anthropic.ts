@@ -95,6 +95,8 @@ export type FakeAnthropic = {
   sinceConverge(): AnthropicCall[];
   /** The sum of the usage of each answer to a request after the converge that is not a preflight. */
   answered(): Usage;
+  /** Forget every request, and cut each one that is held (`shared-kind.ts`). */
+  reset(): void;
   close(): Promise<void>;
 };
 
@@ -245,6 +247,16 @@ export async function startFakeAnthropic(opts: {
     sinceConverge: () => calls.filter((c) => c.seq > converged),
     answered: () =>
       sumUsage(calls.flatMap((c) => (c.seq > converged && c.kind !== "preflight" && c.usage ? [c.usage] : []))),
+    reset: () => {
+      for (const entry of held.splice(0)) {
+        if (entry.done) continue;
+        finish(entry);
+        entry.res.destroy();
+      }
+      for (const kept of [calls, received, unauthorized]) kept.length = 0;
+      counts = 0;
+      converged = seq;
+    },
     close: async () => {
       for (const entry of held) finish(entry);
       for (const socket of sockets) socket.destroy();

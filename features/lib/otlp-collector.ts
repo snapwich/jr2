@@ -41,6 +41,8 @@ export type Collector = {
   spans(): CollectedSpan[];
   /** The number of requests that came to `/v1/traces`. */
   posts(): number;
+  /** Forget every span (`steps/shared-kind.ts`). */
+  reset(): void;
   /** Stops the server and ends each request that it holds. */
   close(): Promise<void>;
 };
@@ -162,6 +164,10 @@ export async function startCollector(opts: { host?: string; hang?: boolean } = {
     port,
     spans: () => [...kept],
     posts: () => posts,
+    reset: () => {
+      kept.length = 0;
+      posts = 0;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         for (const res of held) res.destroy();

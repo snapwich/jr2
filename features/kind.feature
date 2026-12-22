@@ -262,6 +262,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     the Instance Effector, which holds its key as an Effect secret. The server records the
     Authorization header of every request, and refuses a request that has no value of a key.
 
+    @own-instance
     Scenario: the Agent calls a tool of each of two servers on one host, each with its own key, then picks
       Given the kind instance is serving
       Then the converge listed the tools of "lookup-a" and "lookup-b" from a check pod
@@ -295,6 +296,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the mcp Effect's answer is the tool's result for the run's marker
       And the fake MCP server got the Effect's call with the key of "lookup-a", and no form of the key reached the run
 
+    @own-instance
     Scenario: a converge whose Agent allowlists a tool the server does not list is refused
       Given the fake MCP server lists no tool "lookup"
       When I converge the kind instance
@@ -309,6 +311,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     `slow`, which the echo holds 20 s and counts by the run's marker: an Orchestrator restart lands
     while both Effects run, and one start of the callee is one request at the echo.
 
+    @own-instance
     Scenario: a dispatch to this Instance by url and token starts one run across an orchestrator restart
       Given this scenario's self-token is the Instance token
       And the kind instance is serving
@@ -963,6 +966,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the orchestrator starts again
       Then the run failed with reason "the Sandbox was lost"
 
+    @own-instance
     Scenario: a pod of the pair that the kubelet evicts makes the Workspace Lost with the kubelet's reason and words
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
@@ -1234,6 +1238,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     `crictl rmi` exits 0 either way. So "the sweep removed it" is only checkable on a real node, by
     asking containerd itself what it still holds afterwards.
 
+    @own-instance
     Scenario: jr2 gc takes the unreachable image off every node and keeps what this instance runs
       Given the kind instance is serving
       # Labeled like an image `jr2 up` built and then replaced — the iteration garbage the sweep
@@ -1313,6 +1318,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     named so the per-run identity is one no Machine binds; the same url spelled differently would be
     the bound Repo.
 
+    @own-instance
     Scenario: a per-run Repo outlives its run until the sweep, and the sweep clears it from the cache
       Given the kind instance is serving
       When I start the "perrun" workflow with repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" detached
@@ -1402,6 +1408,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     it changes. So a rotation rolls no pod, and `jr2 caller rotate` returns only when the Orchestrator has read the new digest: from then the old value is refused and the new value works. The CLI on a kube context is the
     Caller token/instance, on behalf of the user that a SelfSubjectReview names.
 
+    @own-instance
     Scenario: the CLI is token/instance for the kube user, a named token is its own Caller, and a rotated value is refused
       Given the kind instance is serving
       When I ask who I am

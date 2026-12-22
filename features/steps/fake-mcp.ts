@@ -61,6 +61,8 @@ export type FakeMcp = {
   /** The names `tools/list` gives now. A step can take a tool away before the converge: the call
    * of a tool that is not listed answers with the JSON-RPC error -32602. */
   listed: Set<string>;
+  /** Forget every request (`shared-kind.ts`). */
+  reset(): void;
   close(): Promise<void>;
 };
 
@@ -189,6 +191,9 @@ export async function startFakeMcp(opts: {
     path: PATH,
     requests,
     listed,
+    reset: () => {
+      requests.length = 0;
+    },
     close: async () => {
       for (const s of sockets) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));

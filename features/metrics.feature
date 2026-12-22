@@ -92,6 +92,7 @@ Feature: The Orchestrator serves its counts on a metrics port
     so the API server refuses a field that a ServiceMonitor does not have. Only this scenario sets
     the option: `jr2 up` refuses it on a cluster with no CRD.
 
+    @own-instance
     Scenario: the converge writes both ServiceMonitors, and the Service's metrics port serves the text
       Given the cluster has the ServiceMonitor CRD of the Prometheus Operator
       And the kind instance asks for ServiceMonitors

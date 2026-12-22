@@ -86,6 +86,9 @@ export type FakeProvider = {
   /** Wait until a parked turn request that was offered `tool` closed with no answer: the Harness cut
    * it, which is what an ADR-0024 abort does to the request it ends. */
   cut(tool: string): Promise<void>;
+  /** Forget every request, and cut each one that is parked: the next scenario of the worker starts
+   * with a model that no run has called (`shared-kind.ts`). */
+  reset(): void;
   close(): Promise<void>;
 };
 
@@ -285,6 +288,14 @@ export async function startFakeProvider(opts: {
           `a parked turn request offering "${tool}" that the Harness closed with no answer ` +
           `(held: ${JSON.stringify(held.map((h) => ({ tools: h.call.tools, done: h.done, released: h.released ?? false })))})`,
       );
+    },
+    reset: () => {
+      for (const entry of held.splice(0)) {
+        if (entry.done) continue;
+        finish(entry);
+        entry.res.destroy();
+      }
+      for (const kept of [calls, unauthorized, probes, echoSeen]) kept.length = 0;
     },
     close: async () => {
       for (const entry of held) finish(entry);

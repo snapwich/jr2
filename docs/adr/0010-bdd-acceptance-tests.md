@@ -49,21 +49,32 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   of a 4-vCPU runner cannot place the scenario that holds four Workspaces at once,
   [ADR-0055](0055-a-release-is-a-pushed-tag-and-the-publish-guard-is-the-credential.md)); then `jr2 cluster init` one
   time, which installs Kata with jr2's handler on each node that has KVM
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); then **`jr2 up` per
-  scenario into a fresh namespace** — which builds and loads every image it deploys, so no image is pre-loaded by hand,
-  and which applies the operator, agent-sandbox, jr2's admission policies and the namespace's Fence
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and changes no node. The cluster's CNI is Cilium
-  at a pinned version, which the tier's recipe installs: the kind config turns kind's own CNI off, because kindnet does
-  not hold the Fence from a pod's first packet and `jr2 up` refuses it (ADR-0084). **The tier runs in the VM case, so it
-  needs KVM on the host**: each Sandbox of the tier runs on a kernel of its own, as on a cluster whose nodes have KVM
-  and Kata. The scenarios whose claim needs a kernel of its own are also tagged `@kvm`. The node's-kernel case runs as
-  its own profile, on a kind cluster of its own with no `jr2 cluster init` (`@nokvm`), so a run in one case never stands
-  in for a run in the other. The kind config that jr2 ships sets the cgroupfs driver on the node, so the tier does not
-  run Kata's path for the systemd cgroup driver; a cluster whose nodes use the systemd driver runs that path, and no
-  tier of this ADR does. Namespace-as-identity makes the scenario the isolation unit here too, so nothing is
-  instance-bound to the cluster. **The host address behind the provider's name is discovered, not assumed.** The
-  scripted provider runs host-side. A Harness reaches it through the `proxy` of its Custodian, which dials it, and the
-  dial guard permits its private address because the Instance's config names the provider by that exact name or address
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); then **`jr2 up` into
+  a fresh namespace**, one time for the scenarios that a worker shares (below) — which builds and loads every image it
+  deploys, so no image is pre-loaded by hand, and which applies the operator, agent-sandbox, jr2's admission policies
+  and the namespace's Fence ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and changes no node.
+  The cluster's CNI is Cilium at a pinned version, which the tier's recipe installs: the kind config turns kind's own
+  CNI off, because kindnet does not hold the Fence from a pod's first packet and `jr2 up` refuses it (ADR-0084). **The
+  tier runs in the VM case, so it needs KVM on the host**: each Sandbox of the tier runs on a kernel of its own, as on a
+  cluster whose nodes have KVM and Kata. The scenarios whose claim needs a kernel of its own are also tagged `@kvm`. The
+  node's-kernel case runs as its own profile, on a kind cluster of its own with no `jr2 cluster init` (`@nokvm`), so a
+  run in one case never stands in for a run in the other. The kind config that jr2 ships sets the cgroupfs driver on the
+  node, so the tier does not run Kata's path for the systemd cgroup driver; a cluster whose nodes use the systemd driver
+  runs that path, and no tier of this ADR does. Namespace-as-identity keeps the Instances of the workers apart, so
+  nothing is instance-bound to the cluster. **The scenarios of a worker share one Instance.** A converge into a fresh
+  namespace takes about 70 s of a scenario that needs about 25 s more (2026-12-21), so a worker converges one time and
+  each later scenario takes the Instance over (`features/steps/shared-kind.ts`). Inside it the isolation unit is the
+  run: a step finds its Sandboxes, its Commands and its logs by the run's id. After a scenario that passed, the Instance
+  goes back to rest: its live runs are cancelled, its Workspaces go with their pods, the scripted servers forget their
+  requests, and the namespace must hold the same objects as after the converge. An Instance that does not get there, or
+  whose scenario failed, is thrown away, and the next scenario converges a new one: a fault of one scenario costs a
+  converge, and never the result of another scenario. A scenario that changes the Instance itself, or that asserts on
+  its converge, has the tag `@own-instance`. The `@docker`, `@model` and `@dist` scenarios each converge their own.
+  **The tier has a time budget: 20 minutes** on a developer's host, `@docker` included. `just e2e-kind` prints its time
+  against the budget and its slowest scenarios. It is a warning and not a failure, because a loaded host makes a run
+  slow too. **The host address behind the provider's name is discovered, not assumed.** The scripted provider runs
+  host-side. A Harness reaches it through the `proxy` of its Custodian, which dials it, and the dial guard permits its
+  private address because the Instance's config names the provider by that exact name or address
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the tier needs the one address
   that routes from the cluster back to this process — and it is not the same on every machine. On Linux the daemon IS
   the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker Desktop) that gateway
@@ -75,8 +86,8 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   now reads every entry that HAS one, IPv4 first. Failing to find any address is one error naming every candidate tried,
   not an assertion in each scenario's `Before` hook. Measured: **22/22 on macOS/colima, ~3m20 warm at degree 4** against
   the ~1m35 Linux figure below — the VM is slower, not different. **The tier runs parallel, and three properties are
-  what make that safe.** Scenario isolation (own namespace, own scripted model port); no shared mutable image name
-  between concurrent converges of one checkout — a Sandbox Image builds straight to its content tag, with no
+  what make that safe.** Isolation (each worker its own namespace and its own scripted model port); no shared mutable
+  image name between concurrent converges of one checkout — a Sandbox Image builds straight to its content tag, with no
   intermediate, because the Harness arrives by volume at pod time
   ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)) — while
   [ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md) makes a warm scenario's converge build nothing
@@ -171,6 +182,10 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
 - **Requiring a cluster for all e2e** (every scenario through `jr2 up`): honest but slow, and it gates the everyday
   suite on docker. Rejected — the control-plane surface is fully exercisable against the bare server process; only the
   data plane needs kind, and it has its own tier.
+
+- **A fresh Instance for each `@kind` scenario**: the strongest isolation, and most of the tier's time: 132 scenarios
+  took 56 minutes at four workers, and each new scenario added a converge. Rejected — a tier that slow is run too late,
+  and the check of the Instance at rest finds what a scenario leaves behind, which a deleted namespace hid.
 
 ## Consequences
 

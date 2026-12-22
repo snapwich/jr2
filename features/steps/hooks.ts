@@ -2,7 +2,7 @@
 // teardown after — even on failure — so a crashed step never leaks a server process or temp folder.
 // One thing here is suite-scoped rather than per-scenario, and says so: @dist's published kit.
 
-import { Before, After, AfterAll, setDefaultTimeout } from "@cucumber/cucumber";
+import { Before, After, AfterAll, setDefaultTimeout, type ITestCaseHookParameter } from "@cucumber/cucumber";
 import { closeInstalledKit, installedKit } from "./dist-kit.ts";
 import { guestHarnessOf, scenarioRefusal } from "../lib/model-guest.ts";
 import { E2EWorld } from "./world.ts";
@@ -18,9 +18,14 @@ Before({ tags: "not @kind and not @dist and not @model" }, async function (this:
   await this.setup();
 });
 
-// The kind tier shares one fixed instance (a workspace package `jr2 up` bundles — see
-// World.setupKind), so it opts out of the mkdtemp above rather than getting a folder of its own.
-Before({ tags: "@kind and not @docker" }, async function (this: E2EWorld): Promise<void> {
+// The kind tier has one fixed instance folder (a workspace package `jr2 up` bundles — see
+// World.setupKind), so it opts out of the mkdtemp above rather than getting a folder of its own. The
+// scenarios of a worker share one converged Instance of it (`shared-kind.ts`), except the ones that
+// change the Instance itself or assert on its converge.
+Before({ tags: "@kind and not @docker and not @own-instance" }, async function (this: E2EWorld): Promise<void> {
+  await this.setupSharedKind();
+});
+Before({ tags: "@kind and @own-instance and not @docker" }, async function (this: E2EWorld): Promise<void> {
   await this.setupKind();
 });
 
@@ -51,8 +56,8 @@ Before({ tags: "@dist", timeout: 900_000 }, async function (this: E2EWorld): Pro
   await this.setupDist(await installedKit());
 });
 
-After(async function (this: E2EWorld): Promise<void> {
-  await this.cleanup();
+After(async function (this: E2EWorld, { result }: ITestCaseHookParameter): Promise<void> {
+  await this.cleanup(result?.status === "PASSED");
 });
 
 // The browser tier (@console, ADR-0010 as amended): a REAL Chromium per scenario, driving the
@@ -72,6 +77,11 @@ After({ tags: "@console" }, async function (this: E2EWorld): Promise<void> {
   await this.browser?.close();
   this.page = undefined;
   this.browser = undefined;
+});
+
+// The Instance that the @kind scenarios of this worker shared. Inert in every other profile.
+AfterAll({ timeout: 120_000 }, async function (): Promise<void> {
+  await E2EWorld.endShared();
 });
 
 // The one SUITE-scoped teardown: the published kit @dist scenarios share. Untagged, because

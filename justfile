@@ -114,8 +114,8 @@ orchestrator-image:
 # release job gives deploy/kind-runner.yaml, two nodes with those settings, because one node of a 4-vCPU runner
 # cannot place the tier's largest scenario (that file has the arithmetic). An existing cluster of this name is
 # kept as it is, whatever `config` says, and one that runs kindnet stops the recipe before it changes anything.
-# Nothing is instance-bound to the cluster (ADR-0019): each @kind scenario `jr2 up`s into a fresh namespace,
-# operator included.
+# Nothing is instance-bound to the cluster (ADR-0019): each worker of the @kind tier `jr2 up`s into a fresh namespace,
+# operator included, and its scenarios share that Instance (ADR-0010).
 e2e-kind-up config="deploy/kind.yaml":
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config {{ config }} --name {{ cluster }}
     just _cilium {{ cluster }}
@@ -179,7 +179,8 @@ e2e-kind-nokvm-down:
 # run every scenario once.
 e2e-kind parallel="" shard="":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; exit $rc
+    rm -f features/.tmp/kind-run.ndjson features/.tmp/kind-docker-run.ndjson
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind --format message:.tmp/kind-run.ndjson {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker --format message:.tmp/kind-docker-run.ndjson {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; [ -n "{{ shard }}" ] || node features/lib/kind-budget.ts features/.tmp/kind-run.ndjson features/.tmp/kind-docker-run.ndjson || true; exit $rc
 
 # The cluster is addressed by its own exported kubeconfig, as `e2e-kind` does. Six scenarios, one at a time.
 # run the prototype of the v1 data plane (features/proto.feature; needs `just e2e-kind-up`)
@@ -207,6 +208,14 @@ _isolation name require="":
 # fail unless the tier's cluster runs each Sandbox on jr2's Kata (the release job runs it after its warm converge)
 e2e-kind-require-kata:
     just _isolation {{ cluster }} kata
+
+# Run only the scenarios whose name matches a regular expression, for a change to one area (AGENTS.md, "Which tests to
+# run, and when to ask"). `profile` is `kind-docker` for a `@docker` scenario. A name that matches nothing fails: a run
+# of no scenario is not a pass. That check is serial, because cucumber's parallel mode never ends with no scenario to run.
+e2e-kind-only name profile="kind":
+    mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
+    cd features && npx cucumber-js --profile {{ profile }} --parallel 0 --dry-run --name {{ quote(name) }} | grep -qE '^[1-9][0-9]* scenario' || { echo "no scenario of the profile {{ profile }} matches" >&2; exit 1; }
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile {{ profile }} --name {{ quote(name) }}; rc=$?; just _isolation {{ cluster }}; exit $rc
 
 # A COLD host builds every image the tier deploys four times over: the tier runs four workers, and
 # the first scenario of each converges its own namespace from nothing — Harness, operator,
