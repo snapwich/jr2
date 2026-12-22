@@ -21,10 +21,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { McpHost } from "../src/mcp.ts";
 import type { McpToolsSeat, RecordedMcpTool } from "../src/record.ts";
 import type { AgentMcpServerSpec } from "../src/spec.ts";
 import { testChildren } from "./support/children.ts";
+
+// A full collection, with no flag on the command line: `globalThis.gc` is not there under a plain `node --test`, and a
+// figure with no collection before it counts garbage.
+setFlagsFromString("--expose-gc");
+const gc = runInNewContext("gc") as () => void;
 
 const HOSTILE = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "hostile-mcp.mjs");
 const MIB = 1024 * 1024;
@@ -94,7 +101,7 @@ test("REDTEAM G-1b: no page of a tool list comes after jr2's deadline failed the
     ["--pages", String(pages), "--page-bytes", String(pageBytes), "--page-delay-ms", "100", "--count", count],
     timeoutMs,
   );
-  globalThis.gc?.();
+  gc();
   const before = process.memoryUsage().rss;
   const started = Date.now();
   const failure = await host
@@ -136,7 +143,7 @@ test("REDTEAM G-2 (check, passes): the answers to a server that does not read it
     ["--flood", String(flood), "--method-bytes", String(methodBytes), "--count", count, "--pages", "1"],
     3_000,
   );
-  globalThis.gc?.();
+  gc();
   const start = process.memoryUsage();
   const before = start.rss;
   // What the Harness holds is its heap and its buffers. The rss also counts pages that the allocator keeps after a
@@ -156,7 +163,13 @@ test("REDTEAM G-2 (check, passes): the answers to a server that does not read it
     peak = Math.max(peak, process.memoryUsage().rss);
   }
   await sleep(1_000);
-  globalThis.gc?.();
+  // A buffer is freed after the collection that finds it, so one collection is not enough. Answers that the Harness
+  // does hold stay through each of them.
+  gc();
+  for (let i = 0; i < 50 && holds(process.memoryUsage()) - holds(start) > 32 * MIB; i++) {
+    await sleep(100);
+    gc();
+  }
   const held = process.memoryUsage();
   peak = Math.max(peak, held.rss);
   console.log(
