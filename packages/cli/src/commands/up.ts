@@ -1720,7 +1720,8 @@ export async function up(args: string[], io: Io): Promise<number> {
   // never a value. Then each Repo that a registered Machine binds is stated to it with `probe`, by `kubectl exec`
   // with the rights of the person who runs `jr2 up`: the cache clones only a stated Repo, and a Repo it cannot reach
   // is said here, not at the first run. `jr2 up` writes nothing on a node (ADR-0019).
-  if (carried.composesSandbox) {
+  const convergeRepoCache = async (): Promise<void> => {
+    if (!carried.composesSandbox) return;
     const cacheLabels = { "app.kubernetes.io/part-of": "jr2", [LABEL_INSTANCE]: name };
     const written = new Set(gitClone.map((c) => c.name));
     const credentials: RepoCacheCredential[] = (config.git?.credentials ?? []).map((e) => ({
@@ -1800,14 +1801,27 @@ export async function up(args: string[], io: Io): Promise<number> {
         );
       }
     }
-  }
+  };
 
   // --- the Instance Custodian (ADR-0031, ADR-0058, ADR-0059, ADR-0068) ----------------------------------------------
   // A Menu-only Agent's Turn runs on the Instance Custodian's Harness, which is converged here when a carried definition
   // declares `workspace: "none"`, or a Chart wrapper's Open body allows it (ADR-0070). Its `proxy` holds the model and
   // MCP keys of those Agents alone. Its `effector` container is the Instance Effector: an `http` Effect with no Worktree
   // file, an `mcp` Effect, a `mac` Hook's check and a Hook kind's follow-up run there, with the secrets they name.
-  if (custodianKeys !== undefined) {
+  const convergeInstanceCustodian = async (): Promise<void> => {
+    if (custodianKeys === undefined) {
+      activity(io, "Instance Effector: none (no Effect is placed there, and no Hook needs it)");
+      for (const [kind, n] of [
+        ["statefulset", INSTANCE_CUSTODIAN],
+        ["service", INSTANCE_CUSTODIAN],
+        ["configmap", INSTANCE_CUSTODIAN],
+        ["secret", INSTANCE_CUSTODIAN_HARNESS_SECRET],
+        ["secret", INSTANCE_CUSTODIAN_EFFECTOR_SECRET],
+      ] as const) {
+        await kube.deleteObject({ kind, name: n, namespace, ...ctx });
+      }
+      return;
+    }
     const menuOnly = [...new Set(agents.filter((a) => a.definition.workspace === "none").map((a) => a.name))];
     // A Chart wrapper whose Open body allows "none" needs it too: a Chart's own Agent may be Menu-only (ADR-0070).
     const noneWrappers = workflows
@@ -1916,18 +1930,13 @@ export async function up(args: string[], io: Io): Promise<number> {
       ...ctx,
     });
     await kube.waitRollout({ kind: "statefulset", name: INSTANCE_CUSTODIAN, namespace, timeoutSeconds: 300, ...ctx });
-  } else {
-    activity(io, "Instance Effector: none (no Effect is placed there, and no Hook needs it)");
-    for (const [kind, n] of [
-      ["statefulset", INSTANCE_CUSTODIAN],
-      ["service", INSTANCE_CUSTODIAN],
-      ["configmap", INSTANCE_CUSTODIAN],
-      ["secret", INSTANCE_CUSTODIAN_HARNESS_SECRET],
-      ["secret", INSTANCE_CUSTODIAN_EFFECTOR_SECRET],
-    ] as const) {
-      await kube.deleteObject({ kind, name: n, namespace, ...ctx });
-    }
-  }
+  };
+
+  // Side by side, because neither reads the other and each is mostly the wait for one pod. Not beside the Orchestrator's
+  // rollout above: when that one fails, no newer Custodian or cache stands beside the Orchestrator of before. Both end
+  // before a fault of either goes on, so no write of this converge is in flight after it.
+  const layers = await Promise.allSettled([convergeRepoCache(), convergeInstanceCustodian()]);
+  for (const layer of layers) if (layer.status === "rejected") throw layer.reason;
 
   // --- the Assembly (ADR-0069): published last of the layers, before the sweep -------------------
   // After every layer, because the door's checks are true only once the cluster work is done: the
