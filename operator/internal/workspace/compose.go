@@ -1106,13 +1106,13 @@ func workGroupOf(f *WorkspaceFacts) int64 {
 }
 
 // behindFence sets what each pod that runs Workspace code has, a Sandbox's pod and a Command pod
-// alike (ADR-0052, ADR-0084, ADR-0085): the placement of `sandbox.*`, the RuntimeClass of the
+// alike (ADR-0052, ADR-0084, ADR-0085): the Workspace's placement, the RuntimeClass of the
 // Isolation case, the priority class, the pod's security context, the Custodian's Service as its
 // only DNS server, and a preference for its Custodian's node.
 func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) error {
 	s.PriorityClassName = in.C.PriorityClass
-	s.NodeSelector = in.C.Placement.NodeSelector
-	s.Tolerations = in.C.Placement.Tolerations
+	s.NodeSelector = in.F.Placement.NodeSelector
+	s.Tolerations = in.F.Placement.Tolerations
 	s.SecurityContext = &corev1.PodSecurityContext{
 		RunAsNonRoot:   ptr.To(true),
 		FSGroup:        ptr.To(workGroup),

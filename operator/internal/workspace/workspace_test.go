@@ -84,7 +84,7 @@ func TestTheConvergedRefusals(t *testing.T) {
 		want string
 	}{
 		"an unknown field":      {func(m map[string]any) { m["docker"] = true }, `unknown field "docker"`},
-		"another version":       {func(m map[string]any) { m["version"] = 2 }, "version is 2"},
+		"another version":       {func(m map[string]any) { m["version"] = 1 }, "version is 1"},
 		"another assembly":      {func(m map[string]any) { m["assembly"] = "ffffffffffff" }, "assembly is"},
 		"an image with a space": {func(m map[string]any) { coder(m)["image"] = "a b" }, "is not an image ref"},
 		"a JR2_ env": {func(m map[string]any) {

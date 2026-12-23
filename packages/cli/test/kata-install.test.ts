@@ -1039,7 +1039,7 @@ test("a gap of the guest gets the fix of the handler or the guest kernel, not th
   assert.match(msg, /disable_guest_seccomp = false/);
   assert.doesNotMatch(msg, /Landlock/);
   assert.match(msg, /emptydir_mode = "block-plain"/);
-  assert.match(msg, /sandbox\.nodeSelector or a taint/);
+  assert.match(msg, /sandbox\.nodeSelector \(or the nodeSelector of its Node class\) or a taint/);
   assert.doesNotMatch(msg, /kind config file/);
   // A trial gap on a kind node keeps the kind fix.
   const trial = kataRefusal([{ node: "a", why: "cannot start" }], new Set(["a"])).message;
@@ -1165,7 +1165,7 @@ test("from the record alone (operator.manage: false): a Sandbox node that is not
     ...quiet,
     trialNamespace: "myinst",
     // A Size that the /dev/shm of a, as the read measured it, holds; b's is not known, and not judged.
-    sandboxMemoryBytes: 2 ** 40,
+    sandboxMemoryBytes: new Map([["b", 2 ** 40]]),
     fromRecord: true,
     vsock: "warn",
   });
@@ -1447,7 +1447,7 @@ test("a node with KVM whose /dev/shm cannot hold one VM of the largest Size is r
       nodes: k.nodes,
       image: "op",
       install: true,
-      sandboxMemoryBytes: 2 * 2 ** 30,
+      sandboxMemoryBytes: new Map([["a", 2 * 2 ** 30]]),
       log: () => {},
       ...quiet,
     }),
@@ -1458,7 +1458,7 @@ test("a node with KVM whose /dev/shm cannot hold one VM of the largest Size is r
       );
       assert.ok(
         err.message.includes(
-          `a: /dev/shm holds 64 MiB, and the VM of a Sandbox of the largest Size of this Instance needs ${2048 + overhead / 2 ** 20} MiB there (2 GiB and ${overhead / 2 ** 20} MiB for the guest's own use)`,
+          `a: /dev/shm holds 64 MiB, and the VM of a Sandbox of the largest Size that can run there needs ${2048 + overhead / 2 ** 20} MiB (2 GiB and ${overhead / 2 ** 20} MiB for the guest's own use)`,
         ),
         err.message,
       );
@@ -1477,7 +1477,7 @@ test("a node with KVM whose /dev/shm cannot hold one VM of the largest Size is r
       nodes: ok.nodes,
       image: "op",
       install: true,
-      sandboxMemoryBytes: 2 * 2 ** 30,
+      sandboxMemoryBytes: new Map([["a", 2 * 2 ** 30]]),
       log: () => {},
       ...quiet,
     });

@@ -592,16 +592,15 @@ export type Toleration = {
   tolerationSeconds?: number;
 };
 
-// Where an Instance's Sandboxes may land (ADR-0052). Both keys ride the Sandbox pod verbatim, the
-// Repo cache agent's DaemonSet takes the same two so a cache is only ever where a Sandbox can reach
-// it, and `jr2 up` reads the same predicate off the nodes to report the set. A Machine says nothing
-// about placement: a node label is a deployment fact (ADR-0050). These two are the default class;
-// a per-Machine `classes` map is the deferred extension.
-/** Which nodes are Sandbox nodes: the nodes on which this Instance's Sandboxes may run. Absent, a
- * Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. A
+// Where a Sandbox may land (ADR-0052). Both keys ride the Sandbox pod and each Command pod verbatim,
+// and `jr2 up` reads the same predicate off the nodes to report the set. A Machine writes no label: a
+// node label is a deployment fact (ADR-0050). It writes a name, its Node class, and the Instance maps
+// the name to one of these.
+/** One set of nodes that a Sandbox may run on. In `sandbox` itself, it is the set of each Workspace
+ * that names no Node class; in `sandbox.nodeClasses`, it is the set of that class. With neither key,
+ * a Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. A
  * person puts no jr2 label on a node; in the VM case `jr2 up` adds jr2's own label of the nodes
- * that passed its trials (ADR-0085). The Repo cache agent runs on the same nodes, and `jr2 up` reports the
- * set and warns when it is empty. */
+ * that passed its trials (ADR-0085). `jr2 up` reports each set and warns when it is empty. */
 export type SandboxPlacement = {
   /** The pod's `nodeSelector`: a Sandbox node must have every one of these labels. Default: none. */
   nodeSelector?: Readonly<Record<string, string>>;
@@ -621,12 +620,27 @@ export const SANDBOX_VSOCK_DEFAULT: SandboxVsock = "isolated";
 export const SANDBOX_VSOCK_VALUES: readonly SandboxVsock[] = ["isolated", "no-listeners", "warn"];
 
 // The Instance's Sandbox defaults (ADR-0052, ADR-0060, ADR-0085).
-/** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), the Size of a
- * Workspace that states none, the env of its `sandbox` container, and how `jr2 up` judges host
- * `AF_VSOCK` reachability in the VM case. The config load refuses a `sandbox` that is not an object:
- * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom?, vsock? }`.
+/** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), the Node
+ * classes that its Machines name, the Size of a Workspace that states none, the env of its `sandbox`
+ * container, and how `jr2 up` judges host `AF_VSOCK` reachability in the VM case. The config load
+ * refuses a `sandbox` that is not an object:
+ * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, nodeClasses?, resources?, env?, envFrom?, vsock? }`.
  * A key that this type does not have fails the typecheck that `jr2 up` runs. */
 export type SandboxConfig = SandboxPlacement & {
+  // Complete, never a patch of the two keys above (ADR-0052): a class is an alternative to them, as a
+  // StorageClass is to the default one. Spread a `const` to share a part.
+  /**
+   * The Node classes: for each name that a Machine gives as `workspace(body, { nodeClass })`, the
+   * nodes where its Sandbox and its Command pods run, as `{ nodeSelector?, tolerations? }`. An
+   * example is `{ highmem: { nodeSelector: { pool: "highmem" } } }`. A class replaces
+   * `sandbox.nodeSelector` and `sandbox.tolerations` for its Workspaces and takes nothing from them,
+   * so `{ highmem: {} }` is each node where an ordinary pod runs. `jr2 up` and `jr2 check` refuse a
+   * Machine that names a class which is not here. A class that no Machine names is permitted, and
+   * `jr2 up` does not check its nodes. A class gives no device and no Size. Default: none. The
+   * config load refuses each other key of a class:
+   * `<file> at sandbox.nodeClasses.<name>.<key> is not accepted — a Node class is { nodeSelector?, tolerations? } …`.
+   */
+  nodeClasses?: Readonly<Record<string, SandboxPlacement>>;
   // The Sandbox's trust tier (ADR-0059, ADR-0076): the env of the Agent's tools and builds. The
   // operator puts it in the `sandbox` container alone; `harness.env` is the other tier.
   /** Env vars of the `sandbox` container of each Sandbox: each program that an Agent starts there,
@@ -1729,14 +1743,17 @@ function checkRates(rates: unknown, at: string): void {
   }
 }
 
-/** `sandbox.resources` (ADR-0060) and `sandbox.vsock` (ADR-0085) SHAPE, checked at load by field. */
+/** `sandbox.nodeClasses` (ADR-0052), `sandbox.resources` (ADR-0060) and `sandbox.vsock` (ADR-0085) SHAPE, checked at
+ * load by field. */
 function checkSandbox(sandbox: unknown, where: string): void {
   if (typeof sandbox !== "object" || sandbox === null || Array.isArray(sandbox)) {
     throw new Error(
-      `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom?, vsock? }`,
+      `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, nodeClasses?, resources?, env?, ` +
+        "envFrom?, vsock? }",
     );
   }
-  const { resources, vsock } = sandbox as { resources?: unknown; vsock?: unknown };
+  const { nodeClasses, resources, vsock } = sandbox as { nodeClasses?: unknown; resources?: unknown; vsock?: unknown };
+  if (nodeClasses !== undefined) checkNodeClasses(nodeClasses, `${where} at sandbox.nodeClasses`);
   if (resources !== undefined) assertSize(`${where} at sandbox.resources`, resources);
   if (
     vsock !== undefined &&
@@ -1745,6 +1762,26 @@ function checkSandbox(sandbox: unknown, where: string): void {
     throw new Error(
       `${where} at sandbox.vsock: ${JSON.stringify(vsock)} is not a vsock policy — expected "isolated", "no-listeners" or "warn" (ADR-0085)`,
     );
+  }
+}
+
+/** `sandbox.nodeClasses` (ADR-0052): a map of names to sets of nodes. A class is placement and nothing else, so a
+ * `resources` there is refused with the place that a Size has. */
+function checkNodeClasses(classes: unknown, at: string): void {
+  const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  const shape = "a Node class is { nodeSelector?, tolerations? }";
+  if (!isMap(classes)) throw new Error(`${at}: expected a map of names — ${shape} (ADR-0052)`);
+  for (const [name, value] of Object.entries(classes)) {
+    if (!name) throw new Error(`${at}: a Node class has an empty name (ADR-0052)`);
+    if (!isMap(value)) throw new Error(`${at}.${name}: expected an object — ${shape} (ADR-0052)`);
+    for (const key of Object.keys(value)) {
+      if (key === "nodeSelector" || key === "tolerations") continue;
+      const hint =
+        key === "resources"
+          ? "; a Size is the Machine's, with workspace(body, { resources }) or customize(machine, { resources }) (ADR-0060)"
+          : "";
+      throw new Error(`${at}.${name}.${key} is not accepted — ${shape} and nothing else${hint} (ADR-0052)`);
+    }
   }
 }
 

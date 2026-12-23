@@ -27,8 +27,8 @@ cluster that cannot give that boundary.
      share the node's kernel.
 
   The case follows what the cluster has, not what its hardware could give: `jr2 up` installs no runtime and changes no
-  node ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). It is not a fact of one Sandbox, and no
-  Sandbox chooses it. No setting of the admin refuses a case.
+  node ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). It is not a fact of one Sandbox or of
+  one Node class (ADR-0052), and no Sandbox chooses it. No setting of the admin refuses a case.
 
 - **`jr2 up` finds the case at each converge and prints it.** It finds the case once at each converge of an Instance
   whose Machines have a Workspace, and prints it each time. In the node's-kernel case the line is a warning: it says
@@ -43,10 +43,11 @@ cluster that cannot give that boundary.
   Sandbox whose pod is not on the RuntimeClass of the Instance's case.
 - **In the VM case, the Sandbox nodes are the nodes where jr2's Kata runs.** In a cluster with nodes that have it and
   nodes that do not, the Instance is in the VM case, and its Sandboxes land only on the nodes that have it. `jr2 up`
-  names each node that it leaves out, and why. A node of jr2's Kata that is cordoned or tainted is not a Sandbox node:
-  when it is the only one, the case is a lower one, and the warning of that case names the node with the cordon or the
-  taint. jr2's RuntimeClass carries the `nodeSelector` that kata-deploy sets on each node where it installs
-  (`katacontainers.io/kata-runtime`), so the scheduler keeps a Sandbox off a node with no Kata. A person labels no node
+  names each node that it leaves out, and why. A Node class with no such node has no Sandbox node, and its Sandboxes
+  wait. A node of jr2's Kata that is cordoned or tainted is not a Sandbox node: when it is the only one, the case is a
+  lower one, and the warning of that case names the node with the cordon or the taint. jr2's RuntimeClass carries the
+  `nodeSelector` that kata-deploy sets on each node where it installs (`katacontainers.io/kata-runtime`), so the
+  scheduler keeps a Sandbox off a node with no Kata. A person labels no node
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)); jr2 labels the
   nodes that passed its trials (below).
 - **A Sandbox is placed only on a node with jr2's label of its Instance's `sandbox.vsock`.** The label is
@@ -126,11 +127,11 @@ cluster that cannot give that boundary.
   changes on the host.
 - **A node's `/dev/shm` must hold a VM.** jr2's Kata keeps the memory of each VM in a file in the node's `/dev/shm` (the
   pod's memory limit and the guest's own memory, `overhead_memory`). So in the VM case a Sandbox node whose `/dev/shm`
-  is smaller than the VM of one Sandbox of the Instance's largest Size is a refusal of `jr2 up`, with the size that the
-  read saw and the size that the VM needs. A kind node's own `/dev/shm` is 64 MiB; the kind config file mounts the
-  host's `/dev/shm` there, so on kind the host's `/dev/shm` holds the memory of each VM that runs at once. The check
-  sees one VM, not the Sandboxes that run at once: a `/dev/shm` that holds one and not the next fails that Sandbox's
-  start, and the install page tells how to see its size (`df -h /dev/shm`).
+  is smaller than the VM of one Sandbox of the largest Size that can land on that node is a refusal of `jr2 up`, with
+  the size that the read saw and the size that the VM needs. A kind node's own `/dev/shm` is 64 MiB; the kind config
+  file mounts the host's `/dev/shm` there, so on kind the host's `/dev/shm` holds the memory of each VM that runs at
+  once. The check sees one VM, not the Sandboxes that run at once: a `/dev/shm` that holds one and not the next fails
+  that Sandbox's start, and the install page tells how to see its size (`df -h /dev/shm`).
 - **jr2 reads a node with a short pod that has no privilege, and records what it reads.** The node read is one pod on
   each node, in `jr2-system`, on the node's network, with the node's `/dev` read-only. The read makes that namespace
   when the cluster has none, so `jr2 up` reads the nodes of a cluster where no `jr2 cluster init` ran. It reads whether

@@ -58,6 +58,7 @@ import { refuseUnroutedLost } from "./mechanism-routes.ts";
 import {
   actorRoute,
   actorSlotPath,
+  assertNodeClass,
   assertRepoSlot,
   attachSandboxParts,
   attachWrapperBody,
@@ -859,6 +860,19 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
    * `customize(machine, { resources })`.
    */
   resources?: Size;
+  // ADR-0052: a name and never a label, because a node label is the cluster's fact and a package cannot
+  // know it. Static, as the image and the Size are: `jr2 up` reads it off the Machine before any run.
+  /**
+   * The Node class: your Machine's name for the kind of node that its Sandbox needs, such as
+   * `"highmem"`. The Instance maps the name to nodes with `sandbox.nodeClasses` in `jr2.config.ts`,
+   * and `jr2 up` and `jr2 check` refuse a name that it does not map. The Sandbox and the Command pods
+   * of this Workspace run on those nodes, in place of the nodes of `sandbox.nodeSelector` and
+   * `sandbox.tolerations`. It says only where the Sandbox runs: it gives no device, and the Size
+   * stays `resources`. A nested `workspace()` does not take the class of the one around it. The
+   * Instance that registers the Machine can change the name with `customize(machine, { nodeClass })`.
+   * Default: none, which is the Instance's `sandbox.nodeSelector` and `sandbox.tolerations`.
+   */
+  nodeClass?: string;
   // The handles keep this map's order, and the kit reads nothing into it (ADR-0051). Required
   // here, at least one; a Workspace with no Repo Slot leaves it out, which is the
   // `NoSlotWorkspaceOptions` overload, not an empty map. `repos: open` is the shape a packaged
@@ -1105,14 +1119,16 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  *   Size is { limits: { memory?, cpu? } } and nothing else — Agent Substrate's template size
  *   (ADR-0060)``, or the same text for `resources.limits.<key>`. The other texts are in
  *   {@link Size}.
+ * - an empty `nodeClass`: ``workspace(): `nodeClass` must be a non-empty string (got <value>) — a name
+ *   that sandbox.nodeClasses of jr2.config.ts maps to nodes (ADR-0052).``
  *
  * And when a run enters it, a per-run Repo Slot's mapper that gives no `url`, or a bad `ref`:
  * ``workspace invalid: repos.<slot> mapper returned <fields> — the mapper derives from run
  * input; does `jr2 run --input` carry every field this workflow's workspace() slot reads?``
  *
  * @param body - The Machine to run in the Sandbox. Its input is `Workspaced<RunInput, Slots>`.
- * @param options - What the Sandbox is made of (`image`, `user`, `resources`, `effector`, `docker`), the
- *   Repo Slots it clones (`repos`), the Held secrets it can use (`secrets`), the pod's `fsGroup`
+ * @param options - What the Sandbox is made of (`image`, `user`, `resources`, `effector`, `docker`), where
+ *   it runs (`nodeClass`), the Repo Slots it clones (`repos`), the Held secrets it can use (`secrets`), the pod's `fsGroup`
  *   (`workGroup`), and the run input (`input`).
  * @returns A Machine whose input is the run input and whose output is the body's output.
  *
@@ -1337,6 +1353,7 @@ export function workspace(
   // The Size, refused by field where it is written (ADR-0060): only the two limits. A request, or
   // any key Substrate would refuse, is a dependency the move to it would drop.
   if (options.resources !== undefined) assertSize("workspace(): resources", options.resources);
+  if (options.nodeClass !== undefined) assertNodeClass("workspace()", options.nodeClass);
   // The slots, checked NOW for the same reason (ADR-0051): every value is one of the three forms,
   // and every key is a directory name. Left out, the Workspace has no Repo Slot and its steps share
   // `/work`; written empty, it is refused, so "no slot" has one spelling and an empty map never
@@ -1414,6 +1431,7 @@ export function workspace(
     ...(options.user !== undefined ? { user: options.user } : {}),
     repos: repos === open ? open : { ...repos },
     ...(options.resources !== undefined ? { resources: options.resources } : {}),
+    ...(options.nodeClass !== undefined ? { nodeClass: options.nodeClass } : {}),
     ...(workGroup !== undefined ? { workGroup } : {}),
     ...(secrets !== undefined ? { secrets: [...secrets] } : {}),
     ...(egress !== undefined ? { egress: [...egress] } : {}),

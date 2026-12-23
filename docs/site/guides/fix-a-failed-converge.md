@@ -120,7 +120,7 @@ The first three errors end with this line:
   `<node>: the install of this converge ended, and the node has no label katacontainers.io/kata-runtime`, or
   `<node>: the node had the label katacontainers.io/kata-runtime when this converge read it, and has none now`. The last
   line gives the fix:
-  ``kata-deploy puts the label katacontainers.io/kata-runtime on each node where its install passed. See its Jobs in kube-system (kubectl -n kube-system get jobs; kata-deploy deletes each one 10 minutes after it ends) and their logs. Fix the cause, then run `jr2 cluster init` again: it asks, and installs Kata on the node again. Or keep the node out of the Sandbox nodes with sandbox.nodeSelector or a taint (ADR-0052).``
+  ``kata-deploy puts the label katacontainers.io/kata-runtime on each node where its install passed. See its Jobs in kube-system (kubectl -n kube-system get jobs; kata-deploy deletes each one 10 minutes after it ends) and their logs. Fix the cause, then run `jr2 cluster init` again: it asks, and installs Kata on the node again. Or keep the node out of the Sandbox nodes with sandbox.nodeSelector (or the nodeSelector of its Node class) or a taint (ADR-0052).``
 
 ## Rules
 
@@ -306,9 +306,9 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
     `kata-jr2` cause it. For a Kata of another owner, its owner sets `disable_guest_seccomp = false` under `[runtime]`
     and `emptydir_mode = "block-plain"` in that handler. For the Kata that jr2 installed, remove the label
     `katacontainers.io/kata-runtime` from the node, and `jr2 cluster init` asks to install there again. Or keep the node
-    out of the Sandbox nodes with `sandbox.nodeSelector` or a taint.
-  - The `/dev/shm` of a node with KVM is smaller than the VM of one Sandbox of the largest Size of the Instance. The VM
-    keeps its memory in a file there:
+    out of the Sandbox nodes with `sandbox.nodeSelector`, or with the `nodeSelector` of its Node class, or with a taint.
+  - The `/dev/shm` of a node with KVM is smaller than the VM of one Sandbox of the largest Size that can run on that
+    node. The VM keeps its memory in a file there:
     `error: kata: a Sandbox node has KVM, and a /dev/shm too small for the memory of one Sandbox's VM: jr2's Kata keeps the memory of each VM in a file there (ADR-0085):`.
     The line of the node gives the two sizes. On kind, the file `kind-jr2.yaml` gives the node the `/dev/shm` of your
     computer.
@@ -328,8 +328,16 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
 
 - When no node can hold a [Sandbox](../reference/glossary.md#sandbox), `jr2 up` warns and continues:
   `warning: no Sandbox node right now — a Sandbox stays Pending until one appears:`. Each line after it gives a node,
-  and why a Sandbox cannot use it. A Sandbox node can appear later. To admit a node with a taint or a label, set
-  [`sandbox`](../reference/config.md#sandbox) in `jr2.config.ts`.
+  and why a Sandbox cannot use it. For a [Node class](../reference/glossary.md#node-class), the line is
+  `warning: no Sandbox node of the Node class "<class>" right now — a Sandbox of workflow "<workflow>" stays Pending until one appears:`.
+  `jr2 up` also cannot check the Fence where there is no node, and says so with `warning: fence: not checked`. A Sandbox
+  node can appear later. To admit a node with a taint or a label, set [`sandbox`](../reference/config.md#sandbox) in
+  `jr2.config.ts`.
+- `jr2 up` and `jr2 check` refuse a [Node class](../reference/glossary.md#node-class) that the config does not map:
+  `refusing: workflow "<workflow>" has a workspace() of the Node class "<class>", and sandbox.nodeClasses of jr2.config.ts maps <classes> — …`.
+  When the config maps no class, the text is `and jr2.config.ts maps none`. Add the class to
+  [`sandbox.nodeClasses`](../reference/config.md#sandbox-nodeclasses), or name a mapped class with
+  `customize(<import>, { nodeClass })`.
 - When no Sandbox node has the memory and cpu for a Size, `jr2 up` warns and continues:
   `warning: no Sandbox node right now has the allocatable for a Size of <size> (workflow "<workflow>") — its Sandbox stays Pending until one does`.
   When each Sandbox runs in a VM, `<size>` ends with `, and the VM's memory <m> and cpu <c> on top`: the node holds the

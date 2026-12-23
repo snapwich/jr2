@@ -248,6 +248,17 @@ export function assertRepoSlot(where: string, slot: string, value: unknown): ass
   }
 }
 
+/** Refuse a `nodeClass` that is no name, where it is written (ADR-0052). `where` names the caller:
+ * `workspace()` or `customize()`. Whether the Instance maps the name is the walk's to say
+ * (`nodeClassRefusals`): the config is not here. */
+export function assertNodeClass(where: string, value: unknown): asserts value is string {
+  if (typeof value === "string" && value) return;
+  throw new Error(
+    `${where}: \`nodeClass\` must be a non-empty string (got ${JSON.stringify(value)}) — a name that ` +
+      "sandbox.nodeClasses of jr2.config.ts maps to nodes (ADR-0052).",
+  );
+}
+
 /**
  * The static parts a `workspace()` wrapper carries (ADR-0049, ADR-0037, ADR-0051): what the
  * Sandbox is MADE of and which Repos it attaches. The images are NAMES in ADR-0037's two shapes — a
@@ -270,6 +281,9 @@ export type SandboxParts = {
   /** The Size the Machine states (ADR-0060) — the `workspace()`'s, with any `customize()` layered
    * over it. Absent → the Instance's `sandbox.resources`, then the kit default. */
   resources?: Size;
+  /** The Node class the Machine names (ADR-0052) — the `workspace()`'s, or the `customize()`'s in its
+   * place. Absent → the Instance's own `sandbox.nodeSelector` and `sandbox.tolerations`. */
+  nodeClass?: string;
   /** The pod's work group (ADR-0005). Absent: the port's default. */
   workGroup?: number;
   /** The Held secrets this Workspace's pod gets beside its Agents' model keys (ADR-0059): names of
@@ -559,6 +573,9 @@ export type CarriedSize = {
   route: PlacementRoute;
   /** The Machine's Size, as stated; absent when it states none. */
   resources?: Size;
+  /** The Node class it names (ADR-0052); absent when it names none. The nodes that it maps to are the
+   * ones that this Size must fit, so the two are read together. */
+  nodeClass?: string;
   /** The User Container's split, as stated; absent when it states none. */
   user?: Size;
   /** True when the `workspace()` has a User Container (ADR-0005): with Docker access, `jr2 up` warns
@@ -959,6 +976,7 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
         path,
         route,
         ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
+        ...(parts.nodeClass !== undefined ? { nodeClass: parts.nodeClass } : {}),
         ...(user.resources !== undefined ? { user: user.resources } : {}),
         ...(user.image !== undefined ? { userContainer: true as const } : {}),
         ...(docker !== undefined ? { docker: true as const } : {}),

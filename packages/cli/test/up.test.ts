@@ -16,6 +16,7 @@ import {
   gitTokenSecretName,
   KIT_VERSION,
   workspaceHeldPod,
+  assemblyWorkspaceId,
   type HeldManifest,
   type JR2Config,
   type PlacementWalk,
@@ -238,6 +239,8 @@ class FakeCluster implements KubeAdmin {
    * kubelet or container runtime that reports none. */
   kataReads: string[] = [];
   kataTrials: string[] = [];
+  /** The size of a node's /dev/shm, as the node read gives it; unset, the read gives none. */
+  shm: Record<string, number> = {};
   /** Each install of Kata, as its node list. */
   kataInstalls: string[] = [];
   runtimeClasses: Array<Record<string, any>> = [
@@ -349,7 +352,7 @@ class FakeCluster implements KubeAdmin {
       }
       const kvm = this.kvm[node] ?? "yes";
       const message = read
-        ? `jr2.node-read ${JSON.stringify({ kvm, ...(kvm === "no" ? { kvmWhy: "the node has no /dev/kvm" } : {}), vsockOk: true })}`
+        ? `jr2.node-read ${JSON.stringify({ kvm, ...(kvm === "no" ? { kvmWhy: "the node has no /dev/kvm" } : {}), vsockOk: true, ...(this.shm[node] !== undefined ? { shmBytes: this.shm[node] } : {}) })}`
         : (this.kataTrial[node] ??
           'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","landlock":7,"emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}');
       (read ? this.kataReads : this.kataTrials).push(node);
@@ -2753,9 +2756,9 @@ test("M-10: in the VM case the Sandbox placement selects kata-deploy's label and
     const [, cm] = [...w.kube.objects].find(([k]) => k.startsWith("myinst/configmap/jr2-converged-"))!;
     return (
       JSON.parse((cm as unknown as { data: Record<string, string> }).data["converged.json"]!) as {
-        placement: { nodeSelector?: Record<string, string> };
+        workspaces: Record<string, { placement: { nodeSelector?: Record<string, string> } }>;
       }
-    ).placement;
+    ).workspaces[assemblyWorkspaceId({ workflow: "ws", route: [] })]!.placement;
   };
   const root = await withWorkspace(
     await mkInstance(`export default { name: "myinst", sandbox: { vsock: "no-listeners" } };\n`),
@@ -2820,7 +2823,7 @@ test("no Sandbox node right now is a warning, never a refusal — the set moves 
   assert.equal(await up(["--yes"], q.io), 0);
   // `platforms` skips the node read, and the report with it — a converge told the answer asks no
   // question of the nodes (ADR-0045).
-  assert.doesNotMatch(q.err.join("\n"), /sandbox nodes|no Sandbox node/);
+  assert.doesNotMatch(q.err.join("\n"), /^sandbox nodes|no Sandbox node right now/m);
 });
 
 test("the Sandbox-node warning names each exclusion and the config line (ADR-0052)", async () => {
@@ -2847,6 +2850,114 @@ test("the Sandbox-node warning names each exclusion and the config line (ADR-005
   assert.match(err, /^  gpu-1: lacks the label pool that sandbox.nodeSelector requires$/m);
   assert.match(err, /set `sandbox: \{ nodeSelector, tolerations \}` in jr2.config.ts/);
   assert.ok(deploymentOf(s), "the Instance converges regardless");
+});
+
+/** Two Workflows: `ws` names no Node class, and `big` names one, with a Size of 64Gi (ADR-0052). */
+async function withClassedWorkspace(root: string, nodeClass = "highmem"): Promise<string> {
+  await withWorkspace(root);
+  await writeFile(
+    join(root, "workflows", "big.ts"),
+    `import { jr2Setup, workspace } from ${JSON.stringify(KIT_SRC)};\n` +
+      `const body = jr2Setup({ events: [] })\n` +
+      `  .createMachine({ id: "body", initial: "done", states: { done: { type: "final" } } });\n` +
+      `export const machine = workspace(body, { nodeClass: ${JSON.stringify(nodeClass)}, ` +
+      `resources: { limits: { memory: "64Gi", cpu: "2" } }, repos: { app: "https://e.test/a.git" } });\n`,
+  );
+  return root;
+}
+const CLASSED =
+  `export default { name: "myinst", sandbox: { nodeSelector: { pool: "agents" }, ` +
+  `nodeClasses: { highmem: { nodeSelector: { pool: "highmem" } }, spare: { nodeSelector: { pool: "spare" } } } } };\n`;
+const pooled = (name: string, pool: string, kata = true, memory = "16Gi") => ({
+  metadata: { name, labels: { pool, ...(kata ? { [KATA_NODE_LABEL]: "true" } : {}) } },
+  status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory, cpu: "16" } },
+});
+
+test("a Node class: its nodes are checked and reported as a set of their own, each Size only against the nodes it lands on, and a class that no Machine names is not checked (ADR-0052)", async () => {
+  const w = mkWorld(await withClassedWorkspace(await mkInstance(CLASSED)));
+  w.kube.nodes = [pooled("small-1", "agents"), pooled("big-1", "highmem", true, "256Gi"), pooled("spare-1", "spare")];
+  // Room for the VM of 2Gi on the small node, and not for one of 64Gi, which can never land there.
+  w.kube.shm = { "small-1": 8 * 2 ** 30, "big-1": 128 * 2 ** 30 };
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const err = w.err.join("\n");
+  assert.deepEqual(w.kube.kataReads, ["small-1", "big-1"], "no read of the class that no Machine names");
+  assert.match(err, /^sandbox nodes: small-1$/m);
+  assert.match(err, /^sandbox nodes \(Node class "highmem"\): big-1$/m);
+  assert.doesNotMatch(err, /has the allocatable for a Size|spare/);
+  // One check of the Fence for each set, where its Sandboxes land.
+  assert.deepEqual(
+    w.kube.fenceChecks.map((p) => p.spec.nodeSelector.pool),
+    ["agents", "highmem"],
+  );
+  assert.match(err, /^fence: holds — a pod/m);
+  assert.match(err, /^fence: holds on the nodes of the Node class "highmem" — a pod/m);
+  // The operator gets each Workspace's own nodes, with jr2's labels.
+  const [, cm] = [...w.kube.objects].find(([k]) => k.startsWith("myinst/configmap/jr2-converged-"))!;
+  const facts = JSON.parse((cm as unknown as { data: Record<string, string> }).data["converged.json"]!) as {
+    workspaces: Record<string, { placement: { nodeSelector: Record<string, string> } }>;
+  };
+  const labels = { [KATA_NODE_LABEL]: "true", [vsockNodeLabel("isolated")]: "true" };
+  assert.deepEqual(facts.workspaces[assemblyWorkspaceId({ workflow: "ws", route: [] })]!.placement.nodeSelector, {
+    pool: "agents",
+    ...labels,
+  });
+  assert.deepEqual(facts.workspaces[assemblyWorkspaceId({ workflow: "big", route: [] })]!.placement.nodeSelector, {
+    pool: "highmem",
+    ...labels,
+  });
+
+  // The node that the big Size lands on is still judged by it.
+  const tight = mkWorld(await withClassedWorkspace(await mkInstance(CLASSED)));
+  tight.kube.nodes = w.kube.nodes;
+  tight.kube.shm = { "small-1": 8 * 2 ** 30, "big-1": 8 * 2 ** 30 };
+  await assert.rejects(up(["--yes"], tight.io), (e: Error) => {
+    assert.match(e.message, /big-1: \/dev\/shm holds 8 GiB/);
+    assert.doesNotMatch(e.message, /small-1/);
+    return true;
+  });
+});
+
+test("a Node class with no node, or with none of the Isolation case, warns, keeps the Instance's case, and skips its check of the Fence (ADR-0052, ADR-0085)", async () => {
+  // A pool scaled to zero.
+  const none = mkWorld(await withClassedWorkspace(await mkInstance(CLASSED)));
+  none.kube.nodes = [pooled("small-1", "agents")];
+  assert.equal(await up(["--yes"], none.io), 0, none.err.join("\n"));
+  const zero = none.err.join("\n");
+  assert.match(
+    zero,
+    /warning: no Sandbox node of the Node class "highmem" right now — a Sandbox of workflow "big" stays Pending until one appears:\n+ {2}small-1: label pool=agents is not the pool=highmem that sandbox\.nodeClasses\.highmem\.nodeSelector requires/,
+  );
+  assert.match(zero, /warning: fence: not checked on the nodes of the Node class "highmem": no Sandbox node there/);
+  assert.equal(none.kube.fenceChecks.length, 1, "a check pod there would wait for a node");
+
+  // A node of the class with no Kata, beside a default node that has it: the VM case stays.
+  const bare = mkWorld(await withClassedWorkspace(await mkInstance(CLASSED)));
+  bare.kube.nodes = [pooled("small-1", "agents"), pooled("big-1", "highmem", false, "256Gi")];
+  assert.equal(await up(["--yes"], bare.io), 0, bare.err.join("\n"));
+  assert.match(bare.err.join("\n"), /^ {2}big-1: KVM and no Kata with jr2's handler/m);
+  assert.deepEqual(
+    bare.kube.fenceChecks.map((p) => [p.spec.nodeSelector.pool, p.spec.runtimeClassName]),
+    [["agents", KATA_RUNTIME_CLASS]],
+  );
+});
+
+test("one set whose Fence does not hold refuses the converge, naming its Node class (ADR-0084)", async () => {
+  const w = mkWorld(await withClassedWorkspace(await mkInstance(CLASSED)));
+  w.kube.nodes = [pooled("small-1", "agents"), pooled("big-1", "highmem", true, "256Gi")];
+  w.kube.fenceAnswers = (t) => w.kube.fenceChecks.length === 2 && t.host === "10.96.0.1";
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(w.err.join("\n"), /refusing: the Fence does not hold on the nodes of the Node class "highmem": /);
+  assert.ok(!w.kube.applied.some(isInstanceList), "the Instance is not applied");
+});
+
+test("a Node class that the config does not map is refused before anything is applied (ADR-0052)", async () => {
+  const w = mkWorld(await withClassedWorkspace(await mkInstance(CLASSED), "himem"));
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join("\n"),
+    /refusing: workflow "big" has a workspace\(\) of the Node class "himem", and sandbox\.nodeClasses of jr2\.config\.ts maps "highmem", "spare"/,
+  );
+  assert.deepEqual(w.kube.applied, []);
 });
 
 /** The agent-sandbox install, as applied: its List of objects. */

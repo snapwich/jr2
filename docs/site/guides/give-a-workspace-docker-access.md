@@ -217,7 +217,7 @@ In the next three refusals, `<where>` is `workspace()` or `customize()`.
   The `resources` of the object form has the refusals of a Size, with `<where> docker.resources`. See
   [Size a Workspace](size-a-workspace.md#rules).
 - `customize()` refuses `docker` for a Machine that has no `workspace()`:
-  ``customize(): `docker` say what a SANDBOX is made of, how big it is and which Repos it attaches, and machine "<id>" composes none — only a workspace() wrapper carries those seats, that Size and those slots (ADR-0049, ADR-0037, ADR-0051, ADR-0060).``
+  ``customize(): `docker` say what a SANDBOX is made of, how big it is, where it runs and which Repos it attaches, and machine "<id>" composes none — only a workspace() wrapper carries those seats, that Size, that Node class and those slots (ADR-0049, ADR-0037, ADR-0051, ADR-0052, ADR-0060).``
 - `jr2 up` refuses each Machine with Docker access in the node's-kernel case:
   ``refusing: workflow "<workflow>" has a workspace() with Docker access, and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so its Docker daemon's privileged container would be root on the node (ADR-0085). Run the Instance on nodes with KVM, or set `docker: false` on that workspace() (or with customize() where it is registered).``
   For a child Machine, `(on the Machine composed as "<slot>")` comes after the name of the Workflow.

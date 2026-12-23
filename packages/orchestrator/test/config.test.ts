@@ -276,6 +276,29 @@ test("loadConfig refuses sandbox.resources beyond the two limits, and a mis-shap
   await assert.rejects(load(`{ priorityClasses: { batch: "x" } }`), /at priorityClasses/);
 });
 
+test("loadConfig takes sandbox.nodeClasses, and refuses a class that holds more than a selection of nodes (ADR-0052)", async () => {
+  const load = async (body: string) => {
+    const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+    await writeFile(join(d, "jr2.config.ts"), `export default ${body};\n`);
+    return loadConfig(d);
+  };
+  const nodeClasses = {
+    highmem: { nodeSelector: { pool: "highmem" }, tolerations: [{ operator: "Exists" }] },
+    any: {},
+  };
+  assert.deepEqual(await load(JSON.stringify({ sandbox: { nodeClasses } })), { sandbox: { nodeClasses } });
+  await assert.rejects(
+    load(`{ sandbox: { nodeClasses: { big: { resources: { limits: { memory: "64Gi" } } } } } }`),
+    /at sandbox\.nodeClasses\.big\.resources is not accepted — .*a Size is the Machine's, with workspace\(body, \{ resources \}\)/,
+  );
+  await assert.rejects(
+    load(`{ sandbox: { nodeClasses: { big: { affinity: {} } } } }`),
+    /at sandbox\.nodeClasses\.big\.affinity is not accepted/,
+  );
+  await assert.rejects(load(`{ sandbox: { nodeClasses: { big: "pool" } } }`), /at sandbox\.nodeClasses\.big: expected/);
+  await assert.rejects(load(`{ sandbox: { nodeClasses: ["big"] } }`), /at sandbox\.nodeClasses: expected a map/);
+});
+
 test("loadConfig validates sandbox.vsock (ADR-0085)", async () => {
   const load = async (body: string) => {
     const d = await mkdtemp(join(tmpdir(), "jr2-config-"));

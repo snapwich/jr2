@@ -17,6 +17,7 @@ import {
   mcpRefusals,
   mcpToolName,
   mcpUrlRefusals,
+  nodeClassRefusals,
   placementWalkOf,
   type LoadedWorkflow,
 } from "../src/assembly-checks.ts";
@@ -472,4 +473,33 @@ test("the door runs no Egress refusal: its config has no .env, so a key read fro
     harness: { provider: { ...inCluster.harness!.provider!, apiKey: "a-long-enough-key-value" } },
   };
   assert.doesNotThrow(() => secretPlacementsOf(host, placementWalkOf(workflows)));
+});
+
+test("a Node class that sandbox.nodeClasses does not map is refused with both fixes, at the door too (ADR-0052)", async () => {
+  const body = jr2Setup({ events: [] }).createMachine({
+    id: "body",
+    initial: "done",
+    states: { done: { type: "final" } },
+  });
+  const ws = workspace(body, { nodeClass: "highmem", repos: { app: "https://example.test/app.git" } });
+  const machine = jr2Setup({ events: [], actors: { ws } }).createMachine({
+    id: "top",
+    initial: "a",
+    states: { a: { invoke: { src: "ws" } } },
+  });
+  const workflows = [{ name: "ticket", machine }];
+  const lines = nodeClassRefusals(workflows, { sandbox: { nodeClasses: { big: {} } } });
+  assert.deepEqual(lines, [
+    'workflow "ticket" (on the Machine composed as "ws") has a workspace() of the Node class "highmem", and ' +
+      'sandbox.nodeClasses of jr2.config.ts maps "big" — map it to nodes: sandbox: { nodeClasses: { "highmem": ' +
+      '{ nodeSelector: { "<label>": "<value>" } } } }; or name a mapped class where the Machine is registered: ' +
+      'export const machine = customize(<import>, { actors: { ws: { nodeClass: "<class>" } } })  (ADR-0052)',
+  ]);
+  assert.match(nodeClassRefusals(workflows, undefined)[0]!, /jr2\.config\.ts maps none/);
+  assert.equal(nodeClassRefusals(workflows, { sandbox: { nodeClasses: {} } }).length, 1);
+  assert.deepEqual(nodeClassRefusals(workflows, { sandbox: { nodeClasses: { highmem: {} } } }), []);
+  assert.deepEqual(await assemblyRefusals({ config: { sandbox: { nodeClasses: { big: {} } } }, workflows }), lines);
+  // A name of Object's own prototype is not a mapped class.
+  const odd = { name: "odd", machine: customize(ws, { nodeClass: "constructor" }) };
+  assert.equal(nodeClassRefusals([odd], { sandbox: { nodeClasses: {} } }).length, 1);
 });

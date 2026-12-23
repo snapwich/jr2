@@ -84,7 +84,7 @@ The template of the Sandbox CR holds:
   Custodian's Service as its only DNS server (`dnsPolicy: None`) (ADR-0084);
 - in the VM case, the RuntimeClass of that case (ADR-0085);
 - the Size as resources and the priority class `jr2-sandbox`
-  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), the placement from `sandbox.*`, and a
+  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), the placement of the Workspace, and a
   soft affinity that keeps the Sandbox and its Custodian on one node
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md));
 - the public keys that the guest agent answers (ADR-0058), the two values that the guest agent gives, one for each

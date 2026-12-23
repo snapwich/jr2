@@ -1843,6 +1843,9 @@ const MIB = 2 ** 20;
 const mib = (bytes: number): string =>
   bytes >= 1024 * MIB && bytes % (1024 * MIB) === 0 ? `${bytes / (1024 * MIB)} GiB` : `${Math.round(bytes / MIB)} MiB`;
 
+/** How a node leaves the Sandbox nodes (ADR-0052). A Node class has a selection of its own, so the line names both. */
+const KEEP_OUT = "sandbox.nodeSelector (or the nodeSelector of its Node class) or a taint (ADR-0052)";
+
 /** The fix of a node where Kata cannot run. */
 function kataFix(kind: boolean): string {
   return kind
@@ -1857,7 +1860,7 @@ function kataFix(kind: boolean): string {
         `and not ${KATA_RUNTIME_CLASS}; elsewhere, remove the label with kubectl label node <node> ` +
         `${KATA_NODE_LABEL}-, and jr2 cluster init asks to install there again); or a kernel without the ` +
         "vhost_vsock module. Fix the node, or keep it " +
-        "out of the Sandbox nodes with sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again.";
+        `out of the Sandbox nodes with ${KEEP_OUT}. Then run \`jr2 up\` again.`;
 }
 
 /** The fix of a node where jr2's Kata runs a VM, and the guest lacks a fact that a Sandbox needs. The node's own
@@ -1870,7 +1873,7 @@ function guestFix(): string {
     "handler. With the Kata that jr2 " +
     "installed, a file of the handler on the node changed: remove the label with kubectl label node <node> " +
     `${KATA_NODE_LABEL}-, and jr2 cluster init asks to install there again. Or keep the node out of the Sandbox nodes with ` +
-    "sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again."
+    `${KEEP_OUT}. Then run \`jr2 up\` again.`
   );
 }
 
@@ -1883,8 +1886,8 @@ function shmFix(kind: boolean): string {
         "cluster again with the file, or give the host's /dev/shm more room, or state a smaller Size. Then run " +
         "`jr2 up` again."
     : "/dev/shm on the node is a tmpfs, and its size is an option of its mount (size=). Make it larger on the node, " +
-        "state a smaller Size, or keep the node out of the Sandbox nodes with sandbox.nodeSelector or a taint " +
-        "(ADR-0052). Then run `jr2 up` again.";
+        `state a smaller Size, or keep the node out of the Sandbox nodes with ${KEEP_OUT}. ` +
+        "Then run `jr2 up` again.";
 }
 
 /** The refusal of the Sandbox nodes that jr2's Kata cannot serve (ADR-0085): one part for each cause, with its
@@ -1927,8 +1930,8 @@ export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<str
       `kata: ${nodes(n, "has", "have")} Kata and no KVM, so the RuntimeClass ${KATA_RUNTIME_CLASS} places ` +
       "Sandboxes where they cannot start (ADR-0085):",
     () =>
-      "The owner of that Kata removes it from the node, or the node leaves the Sandbox nodes by sandbox.nodeSelector " +
-      "or a taint (ADR-0052). Then run `jr2 up` again.",
+      "The owner of that Kata removes it from the node, or the node leaves the Sandbox nodes by " +
+      `${KEEP_OUT}. Then run \`jr2 up\` again.`,
   );
   part(
     "no-handler",
@@ -1938,7 +1941,7 @@ export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<str
     () =>
       "A run of the node's provisioning that writes containerd's configuration again removes kata-deploy's imports " +
       "line. jr2 never changes a Kata of another owner: its owner installs it again on the node (its kata-deploy), " +
-      "or the node leaves the Sandbox nodes by sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again.",
+      `or the node leaves the Sandbox nodes by ${KEEP_OUT}. Then run \`jr2 up\` again.`,
   );
   part(
     "not-installed",
@@ -1950,7 +1953,7 @@ export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<str
       `${KATA_NAMESPACE} (kubectl -n ${KATA_NAMESPACE} get jobs; kata-deploy deletes each one 10 minutes after it ` +
       "ends) and their logs. Fix the cause, then run `jr2 cluster init` again: it asks, and installs Kata on the node " +
       "again. Or " +
-      "keep the node out of the Sandbox nodes with sandbox.nodeSelector or a taint (ADR-0052).",
+      `keep the node out of the Sandbox nodes with ${KEEP_OUT}.`,
   );
   part(
     "no-kata",
@@ -1959,7 +1962,7 @@ export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<str
       "the node's-kernel case is only for a node with no KVM (ADR-0085):",
     () =>
       "jr2 never changes a Kata of another owner. Its owner installs that Kata on the node (its kata-deploy), or the " +
-      "node leaves the Sandbox nodes by sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again.",
+      `node leaves the Sandbox nodes by ${KEEP_OUT}. Then run \`jr2 up\` again.`,
   );
   return new Error(lines.join("\n"));
 }
@@ -2429,9 +2432,10 @@ export async function convergeKata(
     /** The namespace of the trial pods: the Instance's in `jr2 up`, which needs no right in `jr2-system` for them;
      * `jr2-system` in `jr2 cluster init`, which has no Instance. The node read is always in `jr2-system`. */
     trialNamespace: string;
-    /** The memory of the largest Size of the Instance's Sandboxes: with the guest's own memory of jr2's handler,
-     * the file of one VM in the node's /dev/shm. Unset, the size of /dev/shm is not judged. */
-    sandboxMemoryBytes?: number;
+    /** For each Sandbox node, by name, the memory of the largest Size that can land on it: with the guest's own
+     * memory of jr2's handler, the file of one VM in the node's /dev/shm. A node that is not here, and each node when
+     * unset: the size of its /dev/shm is not judged. */
+    sandboxMemoryBytes?: ReadonlyMap<string, number>;
     kitRegistry?: string;
     context?: string;
     log: (line: string) => void;
@@ -2474,20 +2478,21 @@ export async function convergeKata(
 
   const withKvm = names.filter((n) => reads.get(n)?.kvm === "yes");
   // jr2's Kata keeps the memory of each VM in a file in the node's /dev/shm: the pod's memory limit and the guest's
-  // own memory of the handler. A node that cannot hold one VM of the largest Size is refused before anything is
-  // installed. A /dev/shm that the read could not measure is left to the trial pod.
+  // own memory of the handler. A node that cannot hold one VM of the largest Size that can land there is refused before
+  // anything is installed. A /dev/shm that the read could not measure is left to the trial pod.
   if (opts.sandboxMemoryBytes !== undefined) {
-    const vm = opts.sandboxMemoryBytes + kataGuestOverheadBytes(opts.manifest);
+    const guest = kataGuestOverheadBytes(opts.manifest);
     const small: KataGap[] = withKvm.flatMap((n) => {
       const shm = reads.get(n)?.shmBytes;
-      return shm !== undefined && shm < vm
+      const size = opts.sandboxMemoryBytes!.get(n);
+      return shm !== undefined && size !== undefined && shm < size + guest
         ? [
             {
               node: n,
               cause: "shm" as const,
               why:
-                `/dev/shm holds ${mib(shm)}, and the VM of a Sandbox of the largest Size of this Instance needs ` +
-                `${mib(vm)} there (${mib(opts.sandboxMemoryBytes!)} and ${mib(vm - opts.sandboxMemoryBytes!)} for ` +
+                `/dev/shm holds ${mib(shm)}, and the VM of a Sandbox of the largest Size that can run there needs ` +
+                `${mib(size + guest)} (${mib(size)} and ${mib(guest)} for ` +
                 "the guest's own use)",
             },
           ]

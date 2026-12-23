@@ -34,7 +34,7 @@ const ConvergedPrefix = "jr2-converged-"
 const ConvergedKey = "converged.json"
 
 // ConvergedVersion is the version of the content that this operator reads.
-const ConvergedVersion = 1
+const ConvergedVersion = 2
 
 // MaxConverged bounds the content that the operator parses. A ConfigMap holds at most 1 MiB.
 const MaxConverged = 1 << 20
@@ -71,10 +71,6 @@ type Converged struct {
 	Orchestrator Orchestrator `json:"orchestrator"`
 	// Isolation is the Instance's Isolation case (ADR-0085).
 	Isolation Isolation `json:"isolation"`
-	// Placement is the Instance's `sandbox.nodeSelector` and `sandbox.tolerations` (ADR-0052). It
-	// applies to the Sandbox pod alone: a Custodian is an ordinary pod.
-	// +optional
-	Placement Placement `json:"placement"`
 	// PriorityClass is the class of each pod of a pair: `jr2-sandbox`, or the Instance's own
 	// `priorityClasses.sandbox` (ADR-0060).
 	PriorityClass string `json:"priorityClass"`
@@ -228,10 +224,10 @@ func RuntimeClassOf(c string) (string, error) {
 
 // Placement is where a Sandbox may land (ADR-0052), in the pod spec's own shapes.
 type Placement struct {
-	// NodeSelector is `sandbox.nodeSelector`.
+	// NodeSelector is the `nodeSelector` of the Workspace's Node class, or `sandbox.nodeSelector`.
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-	// Tolerations is `sandbox.tolerations`.
+	// Tolerations is the `tolerations` of the Workspace's Node class, or `sandbox.tolerations`.
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
@@ -259,6 +255,11 @@ type WorkspaceFacts struct {
 	Image string `json:"image"`
 	// Size is the Workspace's Size (ADR-0060).
 	Size Size `json:"size"`
+	// Placement is where the Workspace's Sandbox pod and its Command pods land (ADR-0052). `jr2 up`
+	// resolves the Workspace's Node class to it, or the Instance's own selection when the Machine
+	// names none, so no class name is here. A Custodian is an ordinary pod and does not have it.
+	// +optional
+	Placement Placement `json:"placement"`
 	// WorkGroup is the pod's `fsGroup`, the `workGroup` option of `workspace()`. Absent: 2000
 	// (ADR-0005).
 	// +optional
@@ -567,9 +568,6 @@ func (c *Converged) check(assembly string) error {
 	if c.Isolation.RuntimeClass != rc {
 		return fmt.Errorf("isolation.runtimeClass is %q; the case %s has the RuntimeClass %q (ADR-0085)", c.Isolation.RuntimeClass, c.Isolation.Case, rc)
 	}
-	if err := checkLabels("placement.nodeSelector", c.Placement.NodeSelector); err != nil {
-		return err
-	}
 	if errs := validation.IsDNS1123Subdomain(c.PriorityClass); len(errs) > 0 {
 		return fmt.Errorf("priorityClass %q: %s", c.PriorityClass, strings.Join(errs, "; "))
 	}
@@ -640,6 +638,9 @@ func (w *WorkspaceFacts) check() error {
 	}
 	if w.Size.Memory.Cmp(resource.MustParse(MinSandboxMemory)) < 0 {
 		return fmt.Errorf("size.memory %s is below the floor of the sandbox container, %s", w.Size.Memory.String(), MinSandboxMemory)
+	}
+	if err := checkLabels("placement.nodeSelector", w.Placement.NodeSelector); err != nil {
+		return err
 	}
 	if w.WorkGroup != nil && (*w.WorkGroup < 1 || *w.WorkGroup > 2147483647) {
 		return fmt.Errorf("workGroup %d is not a group id above 0", *w.WorkGroup)

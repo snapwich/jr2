@@ -352,7 +352,8 @@ Kata. You do not add a label for jr2.
 To put the Sandboxes on a node pool of their own, set [`sandbox`](../reference/config.md#sandbox).
 [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) gives the labels that a Sandbox node must have.
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) gives the taints that a Sandbox tolerates. Both have
-the shapes of the Kubernetes pod spec. The Repo cache runs on the same nodes as the Sandboxes.
+the shapes of the Kubernetes pod spec. They select the nodes of the Sandboxes and the Command pods only. The other pods
+of the Instance, such as each Custodian and the Repo cache, run where an ordinary pod runs.
 
 When you do not set `platforms` and a Workflow uses a Workspace, `jr2 up` gives the Sandbox nodes that it finds. In this
 output, the cluster has one node, `jr2-control-plane`:
@@ -361,8 +362,8 @@ output, the cluster has one node, `jr2-control-plane`:
 sandbox nodes: jr2-control-plane
 ```
 
-When it finds none, it gives a warning and continues. It names each node and the reason that the node is not a Sandbox
-node:
+When it finds none, it gives a warning and continues. There it also does not check the Fence, and says so. It names each
+node and the reason that the node is not a Sandbox node:
 
 ```text
 warning: no Sandbox node right now — a Sandbox stays Pending until one appears:
@@ -387,6 +388,31 @@ example a node that an autoscaler adds.
 
 Write `sandbox` in `jr2.config.ts` itself. Do not read it from `process.env`. The Orchestrator reads `jr2.config.ts`
 again in the cluster, where your shell and `.env` are not available.
+
+### Send a Workspace to other nodes
+
+`sandbox.nodeSelector` and `sandbox.tolerations` give one set of nodes to the Instance. When one Workspace needs a
+different kind of node, use a [Node class](../reference/glossary.md#node-class). The Machine names the class, and
+`jr2.config.ts` maps the name to nodes. Thus a Machine from a package can ask for a kind of node, and does not know the
+labels of your cluster.
+
+1. Name the class in the Machine, as `workspace(body, { nodeClass: "highmem" })`. For a Machine that you import, use
+   `customize(task, { nodeClass: "highmem" })` where you register it.
+2. Map the class in [`sandbox.nodeClasses`](../reference/config.md#sandbox-nodeclasses), as the example at the start of
+   this page does. A class has a `nodeSelector` and `tolerations`, in the same shapes.
+3. Run `jr2 up`. It checks the nodes of each class that a Machine names, and prints them in a line of their own, such as
+   `sandbox nodes (Node class "highmem"): <node>`.
+
+A class replaces `sandbox.nodeSelector` and `sandbox.tolerations` for its Workspaces, and takes nothing from them. When
+the nodes of the class have a taint, give the toleration in the class too. With `highmem: {}`, a Sandbox runs on each
+node where an ordinary pod runs.
+
+- `jr2 up` and `jr2 check` refuse a class that the config does not map. A class that no Machine names is permitted.
+- When a class has no node now, `jr2 up` gives a warning and continues, and a Sandbox of that class waits in Placing.
+- The Isolation case is the same for each class. When the Sandboxes of the Instance run on a kernel of their own, a node
+  of a class that has no Kata gets no Sandbox. See [Kata on the Sandbox nodes](#kata-on-the-sandbox-nodes).
+- A class gives no device. A Sandbox on a node with a GPU cannot use the GPU. To give a Workspace more memory or cpu,
+  use its [Size](size-a-workspace.md).
 
 ## Use the priority classes of the cluster
 

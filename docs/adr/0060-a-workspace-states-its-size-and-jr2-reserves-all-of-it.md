@@ -178,7 +178,7 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
 
 - **Sizes as named classes in `jr2.config.ts`, which the Machine names** (`workspace(body, { class: "browser" })`, the
   config maps the class to resources). Rejected: it breaks packaging. Two packages each name `browser` and mean
-  different sizes, and the consumer must supply numbers only the package's author knew. ADR-0052's named class stays
+  different sizes, and the consumer must supply numbers only the package's author knew. A Node class (ADR-0052) is
   placement only — node labels are the cluster's facts; a memory need is the Machine's.
 - **Raw `ResourceRequirements`, all of it.** Rejected: the author could set a request below the limit, leave out the
   memory limit, or reach fields Substrate refuses, and a Machine would depend on something the move drops.
@@ -214,8 +214,8 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
 - A Workspace parked on a Gate holds its whole Size and its Custodian. That is the density problem R15 exists for.
 - On a move to Substrate, a Workspace with a User Container split needs a microVM pool: Substrate accepts per-container
   limits on microVM runtimes only, and gVisor refuses them.
-- `jr2 up` warns — never refuses — when no current Sandbox node could hold a Workspace's Size, with the RuntimeClass
-  overhead in the VM case (the ADR-0052 stance: the node set moves).
+- `jr2 up` warns — never refuses — when none of the current Sandbox nodes that a Workspace can land on could hold its
+  Size, with the RuntimeClass overhead in the VM case (the ADR-0052 stance: the node set moves).
 - The kit-sized pods of an Instance ask for 900m before any Sandbox (the Orchestrator, the Instance Custodian and the
   cache), and the operator asks the cluster for 50m once. Each Sandbox adds its Size, its Custodian's 150m and, in the
   VM case, the RuntimeClass's 250m overhead. So the `@kind` tier on a 4-vCPU hosted runner runs one worker, not the

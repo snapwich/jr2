@@ -196,6 +196,40 @@ export function openPartRefusals(workflows: readonly LoadedWorkflow[]): string[]
   return lines;
 }
 
+/**
+ * Each `workspace()` that names a Node class which the config does not map (ADR-0052), one line per
+ * Workspace, in walk order. The name is the Machine's and the nodes are the Instance's, so there are
+ * two fixes, and the line gives both: map the name, or name a class that is mapped.
+ *
+ * The line text follows `refusing: ` in `jr2 up`'s output; the prefix is the caller's.
+ */
+export function nodeClassRefusals(workflows: readonly LoadedWorkflow[], config: JR2Config | undefined): string[] {
+  const lines = new Set<string>();
+  const mapped = config?.sandbox?.nodeClasses ?? {};
+  const names = Object.keys(mapped);
+  const maps = names.length
+    ? `sandbox.nodeClasses of jr2.config.ts maps ${names.map((n) => `"${n}"`).join(", ")}`
+    : "jr2.config.ts maps none";
+  for (const w of workflows) {
+    for (const { nodeClass, path } of partsOf([w.machine]).sizes) {
+      if (nodeClass === undefined || Object.hasOwn(mapped, nodeClass)) continue;
+      const where = path?.length ? ` (on the Machine composed as ${path.map((k) => `"${k}"`).join(" → ")})` : "";
+      const binds = '{ nodeClass: "<class>" }';
+      const rename =
+        path === undefined
+          ? "" // No customize() reaches an actor without a slot key (ADR-0049).
+          : "; or name a mapped class where the Machine is registered: export const machine = " +
+            `customize(<import>, ${path.reduceRight((parts, key) => `{ actors: { ${key}: ${parts} } }`, binds)})`;
+      lines.add(
+        `workflow "${w.name}"${where} has a workspace() of the Node class ${JSON.stringify(nodeClass)}, and ${maps} — ` +
+          `map it to nodes: sandbox: { nodeClasses: { ${JSON.stringify(nodeClass)}: { nodeSelector: ` +
+          `{ "<label>": "<value>" } } } }${rename}  (ADR-0052)`,
+      );
+    }
+  }
+  return [...lines];
+}
+
 /** A tool name that a model takes (ADR-0079): Anthropic's bound, which the others' refuse no less. */
 export const MCP_TOOL_NAME = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -876,6 +910,7 @@ export async function assemblyRefusals(input: AssemblyRefusalInput): Promise<str
     ...doorRefusals(input.workflows),
     ...standingPoolRefusals(input.workflows),
     ...openPartRefusals(input.workflows),
+    ...nodeClassRefusals(input.workflows, input.config),
     ...mcpRefusals(input.workflows, input.config),
     ...guestHarnessRefusals(input.workflows, input.config),
   ];

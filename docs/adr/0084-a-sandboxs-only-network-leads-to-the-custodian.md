@@ -130,16 +130,20 @@ and that holds when Workspace code is root in the Sandbox.
 - **`jr2 up` checks the Fence at each converge, and refuses to converge while it does not hold.** It runs one short pod
   in the Instance's namespace, with the role, the RuntimeClass and the DNS setting of a Sandbox, and with no privilege.
   No Custodian is made for it, and no pair's policy names it, so the namespace's default deny for Workspace code is all
-  that applies to it. From that pod, a dial to the cloud metadata address, to the API Service, to the cluster DNS, to a
-  public IPv4 address and a public IPv6 address, and a UDP packet to ports 53 and 443 of a public address, must each get
-  no answer. The check does not test that a permitted name resolves to a Custodian, or that a pair's policy admits a
-  guest agent to its Custodian. The pod's program is jr2's own, static, and it starts in milliseconds: it dials each
-  target from its first instant, again each 50 ms for 5 seconds, and one last time. A target that answered at any time
-  fails the check, so the check sees a policy that the CNI enforces late, as far as that time is longer than the start
-  of the pod's first program. On kindnet, with the pod on Kata, the program started 58 to 158 ms before that time ended,
-  and the check refused 6 converges of 6 (2026-12-06): the margin is small, and a pod that starts more slowly can pass.
-  A cluster whose CNI enforces no NetworkPolicy, or enforces it late, fails the first part, and the refusal names the
-  CNI as the likely cause. The pod has no privilege, so the check does not test a forged source address (below).
+  that applies to it. `jr2 up` runs one such pod for each selection of Sandbox nodes in use, at the same time, with that
+  selection, because the nodes of one pool can run another CNI; a refusal names the Node class. A selection with no node
+  now has no check, and `jr2 up` says so: an empty set warns and never refuses
+  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)). From that pod,
+  a dial to the cloud metadata address, to the API Service, to the cluster DNS, to a public IPv4 address and a public
+  IPv6 address, and a UDP packet to ports 53 and 443 of a public address, must each get no answer. The check does not
+  test that a permitted name resolves to a Custodian, or that a pair's policy admits a guest agent to its Custodian. The
+  pod's program is jr2's own, static, and it starts in milliseconds: it dials each target from its first instant, again
+  each 50 ms for 5 seconds, and one last time. A target that answered at any time fails the check, so the check sees a
+  policy that the CNI enforces late, as far as that time is longer than the start of the pod's first program. On
+  kindnet, with the pod on Kata, the program started 58 to 158 ms before that time ended, and the check refused 6
+  converges of 6 (2026-12-06): the margin is small, and a pod that starts more slowly can pass. A cluster whose CNI
+  enforces no NetworkPolicy, or enforces it late, fails the first part, and the refusal names the CNI as the likely
+  cause. The pod has no privilege, so the check does not test a forged source address (below).
 - **The Fence trusts the cluster's CNI, and the people who can change it.** jr2 trusts each person who can change a
   NetworkPolicy or a pod's labels in the Instance's namespace, who can create a pod there (a pod with a pair's label is
   admitted to that pair's Custodian), or who can change the CNI or a node. jr2 does not trust a person who can create

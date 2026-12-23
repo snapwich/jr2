@@ -541,11 +541,18 @@ toolchain
 
 **Sandbox node**:
 A node that an Instance's Sandboxes may be placed on: every node where an ordinary pod lands, unless the Instance
-selects otherwise, and of those only the nodes that can give the Instance's Isolation case. A person labels no node for
-it, and the set moves as nodes come and go. In the VM case, a node is one only after jr2's trials put jr2's label of the
-Instance's `sandbox.vsock` on it.
+selects otherwise, for all its Sandboxes or for a Node class, and of those only the nodes that can give the Instance's
+Isolation case. A person labels no node for it, and the set moves as nodes come and go. In the VM case, a node is one
+only after jr2's trials put jr2's label of the Instance's `sandbox.vsock` on it.
 _Avoid_: worker, candidate node, eligible node, data-plane node, schedulable node (the wider set that build platforms
 are read from)
+
+**Node class**:
+The name that a Machine gives to the kind of Sandbox node that its Workspace needs, such as `highmem`, and that the
+Instance maps to nodes. It is a fact of the Machine, never of a run, and a composer can change it. A Workspace that
+names none uses the Instance's own selection. It says only where a Sandbox runs: it gives no device and no Size.
+_Avoid_: class (unqualified), node pool, placement, Size (how much, not where); not Karpenter's NodeClass, which is a
+template for the nodes that Karpenter starts
 
 **Isolation case**:
 Which kernel an Instance's Sandboxes run on: a fact of the Instance, which follows its Sandbox nodes, never a choice of

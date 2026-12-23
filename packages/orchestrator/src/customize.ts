@@ -33,9 +33,9 @@
 //
 // jr2's wrappers are TRANSPARENT: `agents`/`actors` route through `workspace()`'s `body` and
 // `pool()`'s `worker`, so a consumer customizing a Workspace-rooted workflow never writes `body`
-// and never has to know that jr2 wrapped anything. `image`/`user`/`repos`/`resources` travel the same
-// chain in the other direction — down to the `workspace()` that owns the seats, the slots and the
-// Size.
+// and never has to know that jr2 wrapped anything. `image`/`user`/`repos`/`resources`/`nodeClass` travel the
+// same chain in the other direction — down to the `workspace()` that owns the seats, the slots, the
+// Size and the Node class.
 //
 // Both halves route on the wrapper's own RECORD of being one, never on a slot's spelling: the
 // runtime reads `wrapperBodyOf` and the types read `JR2Wrapper` (parts.ts), which the wrappers
@@ -55,6 +55,7 @@ import { isAgent, type AgentDefinition } from "./agent.ts";
 import { agent } from "./harness-client.ts";
 import {
   asMachine,
+  assertNodeClass,
   assertRepoSlot,
   attachSandboxParts,
   attachWrapperBody,
@@ -282,8 +283,8 @@ type RepoSlotsOf<M extends AnyStateMachine> = [WorkspaceOf<M>] extends [never]
  * Machines it composes, and the Sandbox of its `workspace()`. The type comes from the Machine
  * itself, so it offers only the parts that the Machine declares. A key for a part the Machine does
  * not declare does not compile. The `agents`, `effects`, `actors` and `repos` keys take no value
- * when the Machine has no such part. `image`, `user` and `resources` compile on every Machine, and
- * `customize()` refuses them when the Machine composes no `workspace()`.
+ * when the Machine has no such part. `image`, `user`, `resources` and `nodeClass` compile on every Machine,
+ * and `customize()` refuses them when the Machine composes no `workspace()`.
  *
  * Every key is optional. Write only what you change.
  *
@@ -378,6 +379,12 @@ export type Customize<M extends AnyStateMachine> = {
    * keeps the author's cpu. Only `limits.memory` and `limits.cpu`. See {@link Size}. Only for a
    * Machine that composes a `workspace()`. */
   resources?: Size;
+  // The Node class (ADR-0052): two packages can each say "highmem" and mean different nodes, so the
+  // composer renames one. Replaced whole: it is one name.
+  /** The Node class of the `workspace()`: a name that `sandbox.nodeClasses` of `jr2.config.ts` maps to
+   * nodes. It replaces the name that the `workspace()` gives. When the Machine composes no
+   * `workspace()`, `customize()` refuses it at run time. */
+  nodeClass?: string;
   // Any of the three slot forms, so a consumer can also bind a mapper over the wrapper's door
   // (ADR-0051). A Machine that composes no Sandbox takes `never`, as `agents` does. A
   // `workspace()` that declared its map Open takes any keys — they are the composer's words, in the
@@ -411,6 +418,7 @@ type LooseParts = {
   docker?: DockerOption;
   repos?: Record<string, RepoSlot | undefined>;
   resources?: Size;
+  nodeClass?: string;
 };
 
 // Returns a NEW Machine of the same type — the original is untouched, so two customizations of one
@@ -435,12 +443,14 @@ type LooseParts = {
  *   refusals of a look that `gate()` makes
  * - `customize(): machine "<id>" declares no Repo Slot "<slot>" — its slots are: <slots>`
  * - `customize(): machine "<id>" declares its Repo Slots open as a map — name at least one`
- * - `` customize(): `repos` say what a SANDBOX is made of, how big it is and which Repos it
- *   attaches, and machine "<id>" composes none `` (for `resources`, the text starts
- *   `` customize(): `resources` ``; for `docker`, `` customize(): `docker` ``; for `image` or `user`, it
+ * - `` customize(): `repos` say what a SANDBOX is made of, how big it is, where it runs and
+ *   which Repos it attaches, and machine "<id>" composes none `` (for `resources`, the text starts
+ *   `` customize(): `resources` ``; for `docker`, `` customize(): `docker` ``; for
+ *   `nodeClass`, `` customize(): `nodeClass` ``; for `image` or `user`, it
  *   starts `` customize(): `image`/`user` ``)
  * - `` customize(): `docker` is true, false or { enabled: true, resources? } (got <value>) — … ``
  *   (ADR-0085), and the refusals of {@link DockerDaemon}
+ * - `` customize(): `nodeClass` must be a non-empty string (got <value>) — … `` (ADR-0052)
  * - `customize(): machine "<id>": <errors>`, when an Effect argv that you bind fails the checks
  *   that the Machine passed when it was built
  * - the refusals of {@link EffectBinding}, {@link RepoSlot}, {@link Size} and
@@ -470,7 +480,7 @@ type LooseParts = {
  * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
  */
 export function customize<M extends AnyStateMachine>(machine: M, parts: Customize<M>): M {
-  const { agents, effects, gates, actors, image, user, docker, repos, resources } = parts as LooseParts;
+  const { agents, effects, gates, actors, image, user, docker, repos, resources, nodeClass } = parts as LooseParts;
   let out: AnyStateMachine = machine;
   // Order matters in one direction only: the Sandbox seats and slots REBUILD the wrapper, so they
   // go last and carry the retuned implementations with them.
@@ -481,16 +491,18 @@ export function customize<M extends AnyStateMachine>(machine: M, parts: Customiz
     ...(docker !== undefined ? { docker } : {}),
     ...(repos !== undefined ? { repos } : {}),
     ...(resources !== undefined ? { resources } : {}),
+    ...(nodeClass !== undefined ? { nodeClass } : {}),
   };
   // Refused where the composer wrote them, by field (ADR-0060), before any wrapper is rebuilt.
   if (seats.user !== undefined) assertUserSeat("customize()", seats.user);
   if (seats.docker !== undefined) assertDockerAccess("customize()", seats.docker);
   if (seats.resources !== undefined) assertSize("customize(): resources", seats.resources);
+  if (seats.nodeClass !== undefined) assertNodeClass("customize()", seats.nodeClass);
   if (Object.keys(seats).length > 0) out = reseat(out, seats);
   return out as M;
 }
 
-/** What `reseat` carries down the chain: the two image seats, the slot overrides and the Size, each
+/** What `reseat` carries down the chain: the two image seats, the slot overrides, the Size and the Node class, each
  * present only when the composer named it. */
 type Seats = {
   image?: string;
@@ -498,6 +510,7 @@ type Seats = {
   docker?: DockerOption;
   repos?: Record<string, RepoSlot | undefined>;
   resources?: Size;
+  nodeClass?: string;
 };
 
 /** The slot keys whose logic answers `pred` — what an error names, so the message is the
@@ -737,7 +750,7 @@ function recheck(before: AnyStateMachine, machine: AnyStateMachine): string[] {
 /** The Sandbox seats and slots, applied to the `workspace()` the chain reaches. */
 function reseat(machine: AnyStateMachine, seats: Seats): AnyStateMachine {
   if (composesSandbox(machine)) {
-    // The image seats and the Docker access replace the Machine's values whole.
+    // The image seats, the Docker access and the Node class replace the Machine's values whole.
     const { repos: override, resources, ...whole } = seats;
     const parts = sandboxPartsOf(machine);
     // The Size layers over the author's, field by field — a composer who raises memory keeps the
@@ -776,11 +789,13 @@ function reseat(machine: AnyStateMachine, seats: Seats): AnyStateMachine {
           ? "`resources`"
           : seats.docker !== undefined
             ? "`docker`"
-            : "`image`/`user`";
+            : seats.nodeClass !== undefined
+              ? "`nodeClass`"
+              : "`image`/`user`";
     throw new Error(
-      `customize(): ${named} say what a SANDBOX is made of, how big it is and which Repos it attaches, and ` +
-        `machine "${machine.id}" composes none — only a workspace() wrapper carries those seats, that Size ` +
-        "and those slots (ADR-0049, ADR-0037, ADR-0051, ADR-0060).",
+      `customize(): ${named} say what a SANDBOX is made of, how big it is, where it runs and which Repos it attaches, and ` +
+        `machine "${machine.id}" composes none — only a workspace() wrapper carries those seats, that Size, ` +
+        "that Node class and those slots (ADR-0049, ADR-0037, ADR-0051, ADR-0052, ADR-0060).",
     );
   }
   return substitute(machine, { [inner.slot]: reseat(inner.body, seats) });

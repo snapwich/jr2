@@ -14,6 +14,7 @@ import {
   secretPlacementsOf,
   type CarriedEffect,
   type CarriedSize,
+  assemblyWorkspaceId,
   type JR2Config,
   type PlacementWalk,
   type WorkspacePod,
@@ -74,6 +75,7 @@ const config: JR2Config = {
   sandbox: {
     nodeSelector: { "kubernetes.io/arch": "amd64" },
     tolerations: [{ key: "jr2.dev/sandbox", operator: "Exists", effect: "NoSchedule" }],
+    nodeClasses: { highmem: { nodeSelector: { pool: "highmem" } } },
     env: [
       { name: "BUILD_MODE", value: "fixture-build-mode-0006" },
       { name: "TEAM_REGISTRY", valueFrom: { configMapKeyRef: { name: "team", key: "registry" } } },
@@ -165,6 +167,7 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
         path: [],
         route: ["review"],
         resources: { limits: { cpu: "1", memory: "2Gi" } },
+        nodeClass: "highmem",
         docker: true,
       }),
     ],
@@ -233,6 +236,19 @@ test("the writer's output for the fixture Instance is the golden file operator/t
     "the converged ConfigMap differs from operator/testdata/converged.cli.json; if the change is meant, write it " +
       "with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace/...` in operator/",
   );
+});
+
+// ADR-0052: the operator reads the nodes of each Workspace, and never a class's name.
+test("each Workspace carries its own placement: its Node class's, or the Instance's own", () => {
+  const { converged } = convergedOf(fixtureInput());
+  const of = (route: string) =>
+    converged.workspaces[assemblyWorkspaceId({ workflow: "ticket", route: [route] })]!.placement;
+  assert.deepEqual(of("coder"), {
+    nodeSelector: { "kubernetes.io/arch": "amd64" },
+    tolerations: [{ key: "jr2.dev/sandbox", operator: "Exists", effect: "NoSchedule" }],
+  });
+  assert.deepEqual(of("review"), { nodeSelector: { pool: "highmem" } });
+  assert.doesNotMatch(JSON.stringify(converged), /nodeClass/);
 });
 
 // ADR-0086: when an Agent of the Instance has a guest harness, the `proxy` of each Sandbox's Custodian serves

@@ -108,7 +108,9 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
    converge, with the node, the cause and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one VM.
    It also checks `sandbox.vsock` (default `"isolated"`), runs the vsock-isolation trial when needed, and prints the
    vsock state of each Sandbox node. On a kind node, it does not hold `sandbox.vsock`: it warns, and does not refuse.
-   Then it prints the Sandbox nodes, and warns when no node has room for a Size.
+   Then it prints the Sandbox nodes, and warns when no node has room for a Size. When a Machine names a
+   [Node class](../reference/glossary.md#node-class), these checks also include the nodes of that class, and the class
+   has a line of its own. `jr2 up` compares a Size only with the nodes where its Sandbox can run.
 10. It builds the Sandbox Images.
 11. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     It writes the converged facts of the Assembly: for each Workspace, its Size, its images, its Egress list and the
@@ -120,7 +122,9 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
     policy of each pair. When a Machine has a Sandbox, it then checks the Fence. A short pod of the role of a Sandbox,
     on jr2's RuntimeClass when the Sandboxes run on Kata, dials the metadata address, the API server, the DNS of the
     cluster, and public IPv4 and IPv6 addresses over TCP and UDP. It dials from its first instant and for 5 seconds.
-    When one target answers, `jr2 up` refuses to converge and names the CNI as the likely cause. It installs no CNI.
+    Each Node class that a Machine names has a check of its own, at the same time. Where there is no Sandbox node now,
+    `jr2 up` does not check, and gives a warning. When one target answers, `jr2 up` refuses to converge and names the
+    CNI as the likely cause. It installs no CNI.
 13. It checks each model that an Agent uses: a [check pod](../reference/glossary.md#check-pod), made as a
     [Custodian](../reference/glossary.md#custodian) is made, asks the provider for one tool call for each model, as a
     Turn calls it. Until each check passes, `jr2 up` writes nothing else that the Instance or the operator reads. The

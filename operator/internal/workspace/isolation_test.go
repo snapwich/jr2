@@ -8,6 +8,7 @@ package workspace
 
 import (
 	"encoding/base64"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -449,7 +450,7 @@ func TestTheConvergedGainsNoPrivilege(t *testing.T) {
 			map[string]any{"name": "hostPID", "value": "true"},
 		}
 		coder(m)["commands"].(map[string]any)["deploy"].(map[string]any)["env"] = []any{map[string]any{"name": "privileged", "value": "true"}}
-		m["placement"] = map[string]any{
+		coder(m)["placement"] = map[string]any{
 			"nodeSelector": map[string]any{"privileged": "true"},
 			"tolerations":  []any{map[string]any{"key": "privileged", "operator": "Exists"}, map[string]any{"operator": "Exists"}},
 		}
@@ -460,7 +461,7 @@ func TestTheConvergedGainsNoPrivilege(t *testing.T) {
 	}
 	for _, iso := range []string{CaseVM, CaseNode} {
 		in := inputIn(t, "ticket/coder", iso)
-		in.C.Placement, in.C.Workspaces = c.Placement, c.Workspaces
+		in.C.Workspaces = c.Workspaces
 		f := c.Workspaces["ticket/coder"]
 		in.F = &f
 		tm, err := SandboxTemplate(in, testKeys())
@@ -482,5 +483,39 @@ func TestTheConvergedGainsNoPrivilege(t *testing.T) {
 		if env(tm.Spec.Containers[0])["privileged"] != "true" {
 			t.Fatal("the env is env and nothing more")
 		}
+	}
+}
+
+// The placement is each Workspace's own (ADR-0052): two Workspaces of one Assembly land on the nodes
+// of their own Node class, the Sandbox pod and the Command pod alike, and neither has the other's.
+func TestEachWorkspaceHasItsOwnPlacement(t *testing.T) {
+	coderIn, reviewIn := inputIn(t, "ticket/coder", CaseVM), inputIn(t, "review", CaseVM)
+	for _, tc := range []struct {
+		in       Input
+		selector map[string]string
+		tolerate int
+	}{
+		{coderIn, map[string]string{"kubernetes.io/arch": "amd64"}, 1},
+		{reviewIn, map[string]string{"pool": "highmem"}, 0},
+	} {
+		tm, err := SandboxTemplate(tc.in, testKeys())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, err := CommandPod(tc.in, command("cmd-deploy", "value-cmd-0123456789abcdef"),
+			&CommandFacts{Image: tc.in.F.Image, DeadlineSeconds: 60}, testKeys())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, s := range map[string]*corev1.PodSpec{"the Sandbox pod": &tm.Spec, "a Command pod": &cp.Spec} {
+			if !maps.Equal(s.NodeSelector, tc.selector) || len(s.Tolerations) != tc.tolerate {
+				t.Fatalf("%s of %s: nodeSelector %v, tolerations %v", what, tc.in.WS.Spec.Workspace, s.NodeSelector, s.Tolerations)
+			}
+		}
+	}
+	if _, err := ParseConverged(edit(t, func(m map[string]any) {
+		coder(m)["placement"] = map[string]any{"nodeSelector": map[string]any{"not a label": "x"}}
+	}), "0123456789ab"); err == nil || !strings.Contains(err.Error(), "placement.nodeSelector") {
+		t.Fatalf("a nodeSelector that is no label: %v", err)
 	}
 }

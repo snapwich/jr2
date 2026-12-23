@@ -6,9 +6,10 @@
 // it, each target that ADR-0084 lists is dialed: the metadata address, the API server's Service, the cluster DNS on TCP
 // and UDP 53, and a public IPv4 and IPv6 address on TCP 443 and on UDP 53 and 443, from the pod's first instant and
 // again and again for some seconds (FENCE_CHECK_PROGRAM). A TCP connection that is made, or any UDP answer, at any
-// time, is a target that answered. One answer is a Fence that does not hold, and `jr2 up` refuses, naming the CNI. A
-// cluster whose CNI enforces no NetworkPolicy fails here, and so does one whose CNI enforces it only some time after a
-// pod starts (kindnet; the Amazon VPC CNI in its `standard` mode): `fenceRefusal` tells the two apart.
+// time, is a target that answered. `jr2 up` runs one check for each set of Sandbox nodes that has a node (ADR-0052):
+// the nodes of one pool can run another CNI, or none. One answer is a Fence that does not hold, and `jr2 up` refuses,
+// naming the CNI. A cluster whose CNI enforces no NetworkPolicy fails here, and so does one whose CNI enforces it only
+// some time after a pod starts (kindnet; the Amazon VPC CNI in its `standard` mode): `fenceRefusal` tells the two apart.
 //
 // What this check does NOT do yet: it makes no Custodian beside the pod, so it does not check that a permitted name
 // resolves to the Custodian, nor that the pair policies admit the guest agent to its Custodian. The operator composes
@@ -179,9 +180,13 @@ export function cniOf(daemonSets: ReadonlyArray<{ metadata: { name: string } }>)
   return "an unknown CNI";
 }
 
+/** Which set of Sandbox nodes a line is of (ADR-0052): nothing for the Instance's own. */
+export const onClass = (nodeClass: string | undefined): string =>
+  nodeClass === undefined ? "" : ` on the nodes of the Node class ${JSON.stringify(nodeClass)}`;
+
 /** The words of the refusal of `jr2 up` for a Fence that does not hold: what was reached and when, what that says of
  * the CNI, and the fix for the CNIs that jr2 knows (ADR-0084). */
-export function fenceRefusal(r: { answered: readonly FenceSeen[]; cni: string }): string {
+export function fenceRefusal(r: { answered: readonly FenceSeen[]; cni: string; nodeClass?: string }): string {
   const when = (a: FenceSeen): string =>
     a.firstMs === undefined
       ? a.how
@@ -193,8 +198,8 @@ export function fenceRefusal(r: { answered: readonly FenceSeen[]; cni: string })
   const late = r.answered.length > 0 && r.answered.every((a) => a.atEnd === false);
   const lastMs = Math.max(...r.answered.map((a) => a.lastMs ?? 0));
   const head =
-    "refusing: the Fence does not hold: a pod of the role sandbox, with no policy but the namespace's default deny, " +
-    `reached ${reached}. `;
+    `refusing: the Fence does not hold${onClass(r.nodeClass)}: a pod of the role sandbox, with no policy but the ` +
+    `namespace's default deny, reached ${reached}. `;
   const what = late
     ? `The cluster's CNI (${r.cni}) enforces the namespace's NetworkPolicies only some time after a pod starts ` +
       `(here, for at least ${lastMs} ms), and a Sandbox's first program runs in that time (ADR-0084). `

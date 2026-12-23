@@ -112,14 +112,15 @@ show.
 | `user`      | The [User Container](../reference/glossary.md#user-container) of the `workspace()`.      |
 | `docker`    | The [Docker access](../reference/glossary.md#docker-access) of the `workspace()`.        |
 | `resources` | The Size of the `workspace()`, field by field.                                           |
+| `nodeClass` | The [Node class](../reference/glossary.md#node-class) of the `workspace()`.              |
 
 The type comes from the Machine. It offers only the Agents, Effects, Machines and Repo Slots that the Machine declares.
 A slot that the Machine does not have does not compile.
 
 `workspace()` and [`pool()`](../reference/authoring-surface/pool.md) wrap a Machine. `customize()` goes through each
 wrapper to the Machine inside it. Thus `customize(task, { agents })` changes the Agents of the Machine in the
-`workspace()` of `task`, and you do not name the wrapper's own slot. `repos`, `image`, `user`, `docker` and `resources`
-go down to the first `workspace()` on that path.
+`workspace()` of `task`, and you do not name the wrapper's own slot. `repos`, `image`, `user`, `docker`, `resources` and
+`nodeClass` go down to the first `workspace()` on that path.
 
 ## Open parts
 
@@ -192,8 +193,8 @@ A package can ship a docker context for its Sandbox Image. The Machine names the
 - `customize()` changes only the parts that a Machine declares. You cannot add a part. A Machine that needs one more
   Agent is a new Machine.
 - For a part that the Machine does not declare, the compiler refuses the key, and `customize()` refuses it at run time.
-  `image`, `user`, `docker` and `resources` compile on every Machine. `customize()` refuses them when the Machine
-  composes no `workspace()`.
+  `image`, `user`, `docker`, `resources` and `nodeClass` compile on every Machine. `customize()` refuses them when the
+  Machine composes no `workspace()`.
 - `jr2 up` refuses a registered Machine that leaves a part Open, and it names the Workflow and the part.
 - `jr2 up` also refuses an Open part on a Machine that a state writes in its `invoke.src`, because no `customize()` can
   get to it. Put that Machine under `actors`.

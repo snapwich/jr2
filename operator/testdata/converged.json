@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "assembly": "0123456789ab",
   "kit": {
     "harness": {
@@ -29,10 +29,6 @@
     "podLabels": { "app": "jr2-orchestrator", "jr2.dev/instance": "demo" }
   },
   "isolation": { "case": "vm", "runtimeClass": "kata-jr2" },
-  "placement": {
-    "nodeSelector": { "kubernetes.io/arch": "amd64" },
-    "tolerations": [{ "key": "jr2.dev/sandbox", "operator": "Exists", "effect": "NoSchedule" }]
-  },
   "priorityClass": "jr2-sandbox",
   "trust": "jr2-ca",
   "gitCredentials": [
@@ -63,6 +59,10 @@
     "ticket/coder": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
       "size": { "cpu": "2", "memory": "3Gi" },
+      "placement": {
+        "nodeSelector": { "kubernetes.io/arch": "amd64" },
+        "tolerations": [{ "key": "jr2.dev/sandbox", "operator": "Exists", "effect": "NoSchedule" }]
+      },
       "workGroup": 2000,
       "fallbackUser": true,
       "env": [{ "name": "GITHUB_TOKEN", "value": "jr2-held-GITHUB_TOKEN" }],
@@ -135,6 +135,7 @@
     "review": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
       "size": { "cpu": "1", "memory": "2Gi" },
+      "placement": { "nodeSelector": { "pool": "highmem" } },
       "docker": {},
       "proxy": {
         "egress": [

@@ -31,6 +31,7 @@ import {
   machineBodies,
   mcpRefusals,
   mcpUrlRefusals,
+  nodeClassRefusals,
   openPartRefusals,
   partsOf,
   placementWalkOf,
@@ -141,6 +142,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // A zod `input` that no door reads (ADR-0033) is in the same listing, first: the door refuses it
   // with the same line.
   // A standing Pool that is not the top Machine of its Workflow (ADR-0017) is in the listing too.
+  // A `workspace()` whose Node class the config does not map (ADR-0052) is in the listing too.
   // An Agent's `mcp` list against the config's `mcp` block (ADR-0079) is in the same listing: a
   // server name the block does not declare is refused as an Open part is, with its customize() line,
   // and the door refuses the same lines. The urls are the host's alone (`.env`).
@@ -152,6 +154,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
     ...doorRefusals(workflows),
     ...standingPoolRefusals(workflows),
     ...openPartRefusals(workflows),
+    ...nodeClassRefusals(workflows, config),
     ...mcpRefusals(workflows, config),
     ...mcpUrlRefusals(config),
     ...guestHarnessRefusals(workflows, config),

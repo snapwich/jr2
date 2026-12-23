@@ -28,8 +28,11 @@ A larger Size is not free. The Sandbox holds all of its Size while the run waits
 [Placing](../reference/glossary.md#placing) state, with no time limit. [Workspaces](../concepts/workspaces.md#placing)
 tells how to see the wait.
 
-`jr2 up` warns when no node can hold a Size now. It does not stop, because the nodes can change. For example, a kind
-node with 16 cpus cannot hold a Size of memory `8Gi` and cpu `32`:
+`jr2 up` warns when no node can hold a Size now. It does not stop, because the nodes can change. It compares a Size only
+with the nodes that the Workspace can use: a Workspace with a [Node class](../reference/glossary.md#node-class) uses the
+nodes of that class (see
+[Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#send-a-workspace-to-other-nodes)). For
+example, a kind node with 16 cpus cannot hold a Size of memory `8Gi` and cpu `32`:
 
 ```text
 …
@@ -39,8 +42,8 @@ warning: no Sandbox node right now has the allocatable for a Size of memory 8Gi,
 ```
 
 `jr2 up` does stop in one case. When a Sandbox runs on a kernel of its own, its VM keeps its memory in `/dev/shm` of the
-node. `jr2 up` stops when the `/dev/shm` of a Sandbox node cannot hold the memory of one Sandbox of the largest Size.
-See [Fix a failed converge](fix-a-failed-converge.md).
+node. `jr2 up` stops when the `/dev/shm` of a Sandbox node cannot hold the memory of one Sandbox of the largest Size
+that can run on that node. See [Fix a failed converge](fix-a-failed-converge.md).
 
 When a Sandbox runs on a kernel of its own, its VM costs memory and cpu on the node on top of the Size. jr2 states this
 cost as the overhead of its RuntimeClass: 640 MiB of memory and 250m of cpu. Thus the scheduler and a quota of the
@@ -245,7 +248,7 @@ holds the same facts, in `incidents` and `workspaces`, with the sizes in bytes.
   `<where>: expected an object (got <value>) — a Size is { limits: { memory?, cpu? } } and nothing else — Agent Substrate's template size (ADR-0060)`
   and the same text for `<where>.limits`.
 - `customize()` refuses `resources` for a Machine that has no `workspace()`:
-  ``customize(): `resources` say what a SANDBOX is made of, how big it is and which Repos it attaches, and machine "<id>" composes none — only a workspace() wrapper carries those seats, that Size and those slots (ADR-0049, ADR-0037, ADR-0051, ADR-0060).``
+  ``customize(): `resources` say what a SANDBOX is made of, how big it is, where it runs and which Repos it attaches, and machine "<id>" composes none — only a workspace() wrapper carries those seats, that Size, that Node class and those slots (ADR-0049, ADR-0037, ADR-0051, ADR-0052, ADR-0060).``
 - `jr2 up` refuses a Size that leaves the `sandbox` container less than `256Mi` of memory. The text names each number
   and where it came from. The part `− the User Container's <memory> (its user.resources.limits.memory)` is there only
   when `user.resources` gives a memory:

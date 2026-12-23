@@ -55,6 +55,8 @@ Only a per-run [Repo Slot](../reference/glossary.md#repo-slot) reads the run inp
 - `repos` gives the Repo Slots that the Sandbox clones. Leave it out for a Workspace with no Repo.
 - `resources` is the [Size](../reference/glossary.md#size). `image` and `user` name the images of the Sandbox's
   containers. `effector` names the image of each [Command pod](../reference/glossary.md#command-pod) of the Workspace.
+- `nodeClass` names the kind of node that the Sandbox needs, a [Node class](../reference/glossary.md#node-class). The
+  Instance maps the name to nodes (see [Placing](#placing)).
 - `secrets` names the [Held secrets](../reference/glossary.md#held-secret) that the Sandbox can use (see
   [Secrets and trust](secrets-and-trust.md)).
 - `egress` is the [Egress list](../reference/glossary.md#egress-list) of the Sandbox: the names that it can reach. It
@@ -478,8 +480,16 @@ that has KVM. `jr2 up` installs no Kata. A node that joins the cluster after the
 until `jr2 cluster init` runs again and installs Kata there. Of those nodes, a Sandbox lands only on a node that passed
 jr2's trials of host vsock, which carries jr2's label of the Instance's `sandbox.vsock`. jr2 puts that label; you do
 not. To limit the nodes, set [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
-[`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`. After Placing, the pod has 120
-seconds to become ready.
+[`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`.
+
+A Machine that needs a different kind of node names a [Node class](../reference/glossary.md#node-class):
+`workspace(body, { nodeClass: "highmem" })`. The Machine does not know the labels of your cluster, so your
+`jr2.config.ts` gives the nodes, in [`sandbox.nodeClasses`](../reference/config.md#sandbox-nodeclasses). The Sandbox and
+the Command pods of that Workspace then run only on those nodes. A Node class says only where a Sandbox runs. It gives
+no device, such as a GPU, and no Size. See
+[Send a Workspace to other nodes](../guides/move-from-kind-to-a-shared-cluster.md#send-a-workspace-to-other-nodes).
+
+After Placing, the pod has 120 seconds to become ready.
 
 ## The life of a Workspace
 

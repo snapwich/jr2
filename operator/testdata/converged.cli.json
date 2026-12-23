@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "assembly": "0123456789ab",
   "kit": {
     "harness": {
@@ -55,18 +55,6 @@
   "isolation": {
     "case": "vm",
     "runtimeClass": "kata-jr2"
-  },
-  "placement": {
-    "nodeSelector": {
-      "kubernetes.io/arch": "amd64"
-    },
-    "tolerations": [
-      {
-        "key": "jr2.dev/sandbox",
-        "operator": "Exists",
-        "effect": "NoSchedule"
-      }
-    ]
   },
   "priorityClass": "jr2-sandbox",
   "trust": "jr2-ca",
@@ -172,6 +160,18 @@
       "size": {
         "cpu": "2",
         "memory": "3Gi"
+      },
+      "placement": {
+        "nodeSelector": {
+          "kubernetes.io/arch": "amd64"
+        },
+        "tolerations": [
+          {
+            "key": "jr2.dev/sandbox",
+            "operator": "Exists",
+            "effect": "NoSchedule"
+          }
+        ]
       },
       "workGroup": 2000,
       "fallbackUser": true,
@@ -333,6 +333,11 @@
       "size": {
         "cpu": "1",
         "memory": "2Gi"
+      },
+      "placement": {
+        "nodeSelector": {
+          "pool": "highmem"
+        }
       },
       "fallbackUser": true,
       "docker": {},

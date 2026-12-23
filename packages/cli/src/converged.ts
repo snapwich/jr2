@@ -48,12 +48,14 @@ import {
   type SecretPlacements,
 } from "@jr2/orchestrator/internal";
 
+import { placementOf } from "./nodes.ts";
+
 /** The start of the name of a converged ConfigMap. */
 export const CONVERGED_PREFIX = "jr2-converged-";
 /** The one key of a converged ConfigMap. */
 export const CONVERGED_KEY = "converged.json";
 /** The version of the content that this writer writes, and the operator reads. */
-export const CONVERGED_VERSION = 1;
+export const CONVERGED_VERSION = 2;
 /** The label of a converged ConfigMap: its Assembly's hash, so `jr2 up` finds the ones that it keeps. */
 export const LABEL_CONVERGED = "jr2.dev/converged";
 /** The bound of the content: a ConfigMap holds at most 1 MiB (`MaxConverged` of the operator). */
@@ -108,6 +110,9 @@ export type CommandFacts = {
 export type WorkspaceFacts = {
   image: string;
   size: { cpu: string; memory: string };
+  /** Where the Sandbox and the Command pods run (ADR-0052): the Node class's selection, resolved, or the
+   * Instance's own. The class's name stays here: the operator reads labels and taints only. */
+  placement: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
   workGroup?: number;
   fallbackUser?: boolean;
   env?: EnvVar[];
@@ -139,7 +144,6 @@ export type Converged = {
   };
   orchestrator: { address: string; podLabels: Record<string, string> };
   isolation: { case: "vm" | "node"; runtimeClass?: string };
-  placement: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
   priorityClass: string;
   trust?: string;
   gitCredentials?: Array<{ match: string; push?: string; secrets?: string[] }>;
@@ -675,9 +679,14 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
           "does not run as root (ADR-0005): give the image a numeric USER above 0, such as `USER 1000`",
       );
     }
+    const { nodeSelector, tolerations } = placementOf(config.sandbox, carried.nodeClass);
     workspaces[id] = {
       image: image.ref,
       size: { cpu: cpuText(size.cpu.millis), memory: memoryText(size.memory.bytes) },
+      placement: {
+        ...(nodeSelector ? { nodeSelector: { ...nodeSelector } } : {}),
+        ...(tolerations?.length ? { tolerations: [...tolerations] } : {}),
+      },
       ...(carried.workGroup !== undefined ? { workGroup: carried.workGroup } : {}),
       ...(image.fallbackUser ? { fallbackUser: true } : {}),
       // The Stand-in of each Held secret that the `workspace()` grants, as env of the Sandbox (ADR-0059).
@@ -743,10 +752,6 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     isolation: {
       case: input.isolation.case,
       ...(input.isolation.runtimeClass ? { runtimeClass: input.isolation.runtimeClass } : {}),
-    },
-    placement: {
-      ...(config.sandbox?.nodeSelector ? { nodeSelector: { ...config.sandbox.nodeSelector } } : {}),
-      ...(config.sandbox?.tolerations?.length ? { tolerations: [...config.sandbox.tolerations] } : {}),
     },
     priorityClass: input.priorityClass,
     ...(input.trust !== undefined ? { trust: input.trust } : {}),

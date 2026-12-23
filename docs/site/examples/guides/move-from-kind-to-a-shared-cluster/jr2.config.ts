@@ -12,6 +12,8 @@ export default defineConfig({
   sandbox: {
     nodeSelector: { pool: "agents" },
     tolerations: [{ key: "pool", operator: "Equal", value: "agents", effect: "NoSchedule" }],
+    // A Workspace that names the Node class "highmem" runs on these nodes, and not on the nodes above.
+    nodeClasses: { highmem: { nodeSelector: { pool: "highmem" } } },
   },
   // The PriorityClasses of the cluster. jr2 up creates none for a key that you set here.
   priorityClasses: { control: "platform-critical", sandbox: "batch-low" },

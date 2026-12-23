@@ -250,6 +250,37 @@ test("the door and the transparency survive the rebuild, and both parts can move
   assert.equal(definitionAt(slotAt(again, "body"), "reviewer").model, opus);
 });
 
+test("nodeClass replaces the workspace()'s Node class, reaches through a composed Machine, and keeps the rest (ADR-0052)", () => {
+  const repos = { app: "https://e.test/a.git" };
+  const stock = workspace(research(), { repos, nodeClass: "highmem", resources: { limits: { memory: "3Gi" } } });
+  const renamed = customize(stock, { nodeClass: "big" });
+  assert.equal(sandboxPartsOf(renamed).nodeClass, "big");
+  assert.deepEqual(sandboxPartsOf(renamed).resources, { limits: { memory: "3Gi" } });
+  assert.equal(sandboxPartsOf(stock).nodeClass, "highmem", "the original is untouched");
+  assert.equal(
+    sandboxPartsOf(customize(stock, { resources: { limits: { cpu: "4" } } })).nodeClass,
+    "highmem",
+    "another seat leaves the class",
+  );
+  const host = jr2Setup({ events: [], actors: { review: stock } }).createMachine({
+    id: "host",
+    initial: "a",
+    states: { a: { invoke: { src: "review" } } },
+  });
+  const nested = customize(host, { actors: { review: { nodeClass: "big" } } });
+  assert.deepEqual(
+    partsOf([nested]).sizes.map((s) => s.nodeClass),
+    ["big"],
+    "the walk that jr2 up reads carries the class",
+  );
+  assert.throws(
+    () => workspace(research(), { repos, nodeClass: "" }),
+    /workspace\(\): `nodeClass` must be a non-empty/,
+  );
+  assert.throws(() => customize(stock, { nodeClass: "" }), /customize\(\): `nodeClass` must be a non-empty string/);
+  assert.throws(() => customize(research(), { nodeClass: "big" }), /`nodeClass` say what a SANDBOX/);
+});
+
 test("resources layer over the workspace()'s Size field by field; user replaces the seat whole (ADR-0060)", () => {
   const stock = workspace(research(), {
     repos,

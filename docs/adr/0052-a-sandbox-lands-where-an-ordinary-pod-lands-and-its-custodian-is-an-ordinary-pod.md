@@ -8,28 +8,30 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
 ## Decision
 
 - **A Sandbox node is where an ordinary pod lands. A person puts no jr2 label on a node.** A node is a Sandbox node when
-  it is not cordoned, matches the Instance's `sandbox.nodeSelector`, and carries no taint the Instance's
-  `sandbox.tolerations` do not tolerate. With no config that is exactly the default scheduler's answer: taints already
-  express "not for ordinary work" for every workload on the cluster, so jr2 reads them instead of asking for a second,
-  jr2-only opt-in that every kind cluster and every fresh pool would have to perform before `jr2 up` could work. Outside
-  the node's-kernel case ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md))
-  a Sandbox node must also serve the case's RuntimeClass: the Sandbox nodes are the nodes of that set where that runtime
-  runs, and `jr2 up` names each node of the set that it leaves out, and why. The RuntimeClass carries the node label of
-  its runtime's own install (kata-deploy's, in the VM case), so the scheduler keeps a Sandbox off a node without the
-  runtime. In the VM case jr2 itself labels each node that passed its trials of the runtime and of host vsock, and a
-  Sandbox lands only on such a node (ADR-0085). That label states a fact that jr2 proved, not an opt-in: jr2 asks for no
-  label, and a person labels nothing.
-- **The override is Instance-level and raw Kubernetes**: `sandbox: { nodeSelector?, tolerations? }` in `jr2.config.ts`,
-  pod-spec shapes verbatim, the stance `harness.env` takes for `EnvVar`. A node label or taint is a deployment fact a
-  Machine cannot know (ADR-0050), so it lives in the file that holds deployment facts. No `affinity` key: the operator
-  writes the Sandbox's affinity (below), and a user preference beside it would need a merge rule for a case no cluster
-  has asked for. A requirement (`nodeSelector`) never conflicts with a preference, so the two sit side by side
-  untouched.
+  it is not cordoned, matches a `nodeSelector` of the Instance, and carries no taint that the `tolerations` beside that
+  selector do not tolerate. The selection is `sandbox.nodeSelector` and `sandbox.tolerations`, or those of a Node class
+  (below). With no config that is exactly the default scheduler's answer: taints already express "not for ordinary work"
+  for every workload on the cluster, so jr2 reads them instead of asking for a second, jr2-only opt-in that every kind
+  cluster and every fresh pool would have to perform before `jr2 up` could work. Outside the node's-kernel case
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) a Sandbox node must
+  also serve the case's RuntimeClass: the Sandbox nodes are the nodes of that set where that runtime runs, and `jr2 up`
+  names each node of the set that it leaves out, and why. The RuntimeClass carries the node label of its runtime's own
+  install (kata-deploy's, in the VM case), so the scheduler keeps a Sandbox off a node without the runtime. In the VM
+  case jr2 itself labels each node that passed its trials of the runtime and of host vsock, and a Sandbox lands only on
+  such a node (ADR-0085). That label states a fact that jr2 proved, not an opt-in: jr2 asks for no label, and a person
+  labels nothing.
+- **The selection is the Instance's, and raw Kubernetes**: `sandbox: { nodeSelector?, tolerations?, nodeClasses? }` in
+  `jr2.config.ts`, pod-spec shapes verbatim, the stance `harness.env` takes for `EnvVar`. A node label or taint is a
+  deployment fact a Machine cannot know (ADR-0050), so it lives in the file that holds deployment facts. No `affinity`
+  key: the operator writes the Sandbox's affinity (below), and a user preference beside it would need a merge rule for a
+  case no cluster has asked for. A requirement (`nodeSelector`) never conflicts with a preference, so the two sit side
+  by side untouched.
 - **One predicate for each pod that runs Workspace code.** The Sandbox pod, each Command pod
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), the trial pod and the pod
-  of the Fence's check of `jr2 up`, and `jr2 up`'s summary all use the same `nodeSelector` and `tolerations`, and the
-  same RuntimeClass. The build set (ADR-0045) is the union of the nodes an ordinary pod lands on, where the kit's own
-  pods run, and the Sandbox nodes, intersected with the supported set as before.
+  of the Fence's check of `jr2 up`, and `jr2 up`'s summary all use the `nodeSelector` and `tolerations` of the Workspace
+  that they are for, and the same RuntimeClass. The build set (ADR-0045) is the union of the nodes an ordinary pod lands
+  on, where the kit's own pods run, and the Sandbox nodes of each selection in use, intersected with the supported set
+  as before.
 - **A Custodian is an ordinary pod.** Each Custodian, the Instance Custodian, the check pod of the provider preflight
   and the Instance's cache land where the default scheduler puts a pod, with no selector and no toleration of
   `sandbox.*`, and on the node's own runtime. They run no Workspace code, and the Fence needs no node of its own: a
@@ -41,25 +43,42 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
   for the pair means one node whose loss ends the Workspace, not two, and no hop between nodes for each call. It is a
   preference: where the Custodian's node is no Sandbox node, or has no room, the Sandbox lands on another, and all
   works.
-- **The Sandbox CR carries the placement.** The operator writes `nodeSelector` and `tolerations` from the converged
-  facts of the Instance into the pod template, beside the resources, the init container and the volumes, and
-  agent-sandbox makes the pod from the template unchanged (ADR-0001). agent-sandbox stays config-blind, and every
-  Instance's placement is its own: its objects are namespaced, and neither shared controller holds placement state.
-- **An empty set warns; it never refuses.** `jr2 up` prints the Sandbox nodes it sees, and when there are none names
-  each node with the taint or selector that excluded it and the `sandbox.*` line that would admit it, and then
-  converges. The set moves: a pool autoscales from zero, a node is cordoned mid-converge, a GPU box joins tomorrow. A
-  refusal would turn `jr2 up` into a point-in-time check of a moving set. The run-time truth is the scheduler's: the
-  status of the Workspace object of a Sandbox whose pod is `Pending` carries the scheduler's own message (ADR-0001), so
-  `jr2 status` shows the taint or selector while the run waits.
-- **A Machine says nothing about placement, for now.** A packaged `workspace()` that needs a GPU cannot write the
-  consumer's label (the encapsulation gap ADR-0049/0051 closed for Agents and Repos). The extension, when a Machine
-  needs it, is a named class: `workspace(body, { node: "gpu" })` and
-  `sandbox: { classes: { gpu: { nodeSelector, tolerations } } }`, refused by `jr2 up`'s walk when unmapped, which is the
-  Repo Slot pattern. `sandbox.nodeSelector` and `sandbox.tolerations` are that shape's default class, so the extension
-  adds `classes` beside them and renames nothing. A class is placement only: how big a Sandbox is belongs to the
-  Machine, not the cluster, and rides the `workspace()` as its Size
-  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)). `sandbox.resources` sits beside
-  `nodeSelector` and `tolerations` as the Instance's default Size, for a Workspace that states none.
+- **The Sandbox CR carries the placement.** `jr2 up` resolves each Workspace's Node class and writes the `nodeSelector`
+  and `tolerations` into that Workspace's converged facts. The operator writes them into the pod template, beside the
+  resources, the init container and the volumes, and agent-sandbox makes the pod from the template unchanged (ADR-0001).
+  The operator reads no class name, and a held run keeps the mapping of its own Assembly. agent-sandbox stays
+  config-blind, and every Instance's placement is its own: its objects are namespaced, and neither shared controller
+  holds placement state.
+- **An empty set warns; it never refuses.** `jr2 up` prints the Sandbox nodes of each selection in use, and when one has
+  none names each node with the taint or selector that excluded it and the `sandbox.*` line that would admit it, and
+  then converges. A selection with no node also has nowhere to run the check of the Fence, so `jr2 up` skips that check
+  there and says so ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). The set moves: a pool
+  autoscales from zero, a node is cordoned mid-converge, a GPU box joins tomorrow. A refusal would turn `jr2 up` into a
+  point-in-time check of a moving set. The run-time truth is the scheduler's: the status of the Workspace object of a
+  Sandbox whose pod is `Pending` carries the scheduler's own message (ADR-0001), so `jr2 status` shows the taint or
+  selector while the run waits.
+- **A Machine names a Node class, and the Instance maps it to nodes.** A packaged `workspace()` that needs a node with
+  much memory cannot write the consumer's label, so it writes a name: `workspace(body, { nodeClass: "highmem" })`. The
+  Instance gives the nodes: `sandbox: { nodeClasses: { highmem: { nodeSelector?, tolerations? } } }`. This is the seam
+  that ADR-0049 and ADR-0051 give Agents and Repos.
+  - `jr2 up`, `jr2 check` and the Orchestrator's door refuse a class that the config does not map. The refusal names the
+    Workflow and both fixes: map the name, or name a mapped class with `customize(machine, { nodeClass })`, which is how
+    a consumer resolves two packages that use one name for different nodes. A class is a fact of the Machine, never of a
+    run. A mapped class that no Machine names is permitted, and `jr2 up` does not check its nodes.
+  - **A class replaces the Instance's own selection whole, and takes nothing from it.** `sandbox.nodeSelector` and
+    `sandbox.tolerations` are the selection of a Workspace that names no class, not a base. So `highmem: {}` is where an
+    ordinary pod lands, and a reader sees the nodes of a class in one place. Two classes share a part with a `const`.
+    The labels that jr2 adds in the VM case (ADR-0085) are added to each selection.
+  - **A class is placement only.** It gives no device: a Sandbox on a node with a GPU does not have the GPU. How big a
+    Sandbox is belongs to the Machine, not the cluster, and rides the `workspace()` as its Size
+    ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), so `resources` in a class is refused.
+    `sandbox.resources` is the Instance's default Size, for a Workspace that states none, in each class.
+  - **The Isolation case stays the Instance's** (ADR-0085). A class whose nodes cannot give the case has no Sandbox
+    node: its Sandboxes wait, and `jr2 up` says why for each node. They never get the node's kernel instead.
+  - **`jr2 up` checks the selections in use, each with the Workspaces that use it**: each class that a registered
+    Workspace names, and the Instance's own only when a Workspace names no class. Each check of a node (the trials, the
+    platforms, the Fence) covers these nodes, and a Size is compared only with the nodes where it can land.
+  - A nested Workspace takes no class from the one around it, and jr2 does not tell an Agent its class.
 
 ## Considered options
 
@@ -69,6 +88,15 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
 - **A jr2 vocabulary** (`sandbox.nodes: ["node-4"]`, or `pool: "workers"`). Rejected: simpler to type and wrong on the
   first autoscaled pool, where node names are not stable and "pool" is a cloud provider's word with a different label on
   each.
+- **A class as a patch of the Instance's own selection**, merged as a kustomize overlay is. Rejected: an overlay is a
+  changed version of one object, and a class is an alternative to the default, as a StorageClass is. A merge also needs
+  a way to remove an inherited label or toleration, and a class then changes when somebody edits the default.
+- **Raw `nodeSelector` and `tolerations` on the `workspace()`.** Rejected: a Machine would hold the labels of one
+  cluster, and a package could not ship.
+- **A class chosen by the run's input.** Rejected: `jr2 up` could not check that the name is mapped, or which nodes the
+  Instance uses.
+- **A class with a device** (`resources: { "nvidia.com/gpu": 1 }`). Not built: in the VM case a device must go through
+  to the guest, and no run has measured that.
 - **Refuse `jr2 up` on an empty set**, the ADR-0051 stance for an unbound slot. Rejected: a slot is a static fact of the
   code; the node set is a fact of the cluster right now.
 - **A Custodian that must be on its Sandbox's node**, by a required affinity or as a pod of each Sandbox node. Rejected:
