@@ -23,7 +23,9 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   operations: the `mac` check and one `http` call (below). It knows no Hook kind and no service. The reason above holds
   for both clients, and a Hook's secret adds one: it can forge a delivery that answers a Gate.
 - **One static Go binary, `effector`, in a Kit image of its own.** A top-level Go module, `effector/`, beside
-  `operator/`: the same toolchain and lint, `make test` and `make lint`, the standard library only. The image,
+  `operator/`: the same toolchain and lint, `make test` and `make lint`. It links the standard library and one module
+  more, the protobuf runtime, for the guest protocol
+  ([ADR-0088](0088-the-guest-protocol-is-defined-in-protobuf-and-each-end-refuses-what-it-does-not-know.md)). The image,
   `jr2-effector`, holds the binary and the programs that a push runs: `git`, `ssh`, `ssh-keygen`, `gpg` and `gpg-agent`,
   each at the version that the kit pins. It holds no `git-lfs`: the binary uploads the Git LFS objects of a push with
   its own client of the batch API (ADR-0067). So a push needs nothing of the Sandbox Image but the `git` of ADR-0037's
@@ -410,7 +412,8 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   cannot carry a second list: the pod would need proxy variables, which not every tool reads, or a forwarder in the pod.
   So a host that a command needs is on its Workspace's Egress list, where the Agent reaches it with no credential.
 - **A code generator for the wire types.** Rejected for now: the wire is small. Later, zod 4 emits JSON Schema and Go
-  types can be generated from it; the fixtures stay either way.
+  types can be generated from it; the fixtures stay either way. Not protobuf, which defines the guest protocol
+  (ADR-0088): what this wire carries is the author's JSON, and it has few bytes that are not text.
 - **Follow redirects.** Rejected: the host is the definition's, and a redirect names another.
 - **`git-lfs` in the Effector for the upload of a push, with its dials through the connector.** Rejected: git-lfs does
   not send a loopback address through a proxy, so an LFS server could name a listener of the pod as an href, and git-lfs
