@@ -87,10 +87,7 @@ func rulesOf(desc protoreflect.MessageDescriptor) *rules {
 	oneofs := map[protoreflect.FullName]int{}
 	for i := range fields.Len() {
 		f := fields.Get(i)
-		r := &rule{field: f, name: string(f.Name()), slot: len(out.slots)}
-		if proto.HasExtension(f.Options(), guestpb.E_Limit) {
-			r.limit = proto.GetExtension(f.Options(), guestpb.E_Limit).(*guestpb.Limit)
-		}
+		r := &rule{field: f, name: string(f.Name()), slot: len(out.slots), limit: limitOf(f)}
 		// The two fields of a map's entry have no option of their own: the map's limit is theirs (check.message).
 		if out.noLimit == "" && !desc.IsMapEntry() && !limited(f, r.limit) {
 			out.noLimit = r.name
@@ -114,6 +111,19 @@ func rulesOf(desc protoreflect.MessageDescriptor) *rules {
 	}
 	known.Store(desc.FullName(), out)
 	return out
+}
+
+// LimitOf is the limit that the definition states for the field name of m, for a writer that makes a value fit. It is
+// nil for a field with none.
+func LimitOf(m proto.Message, name protoreflect.Name) *guestpb.Limit {
+	return limitOf(m.ProtoReflect().Descriptor().Fields().ByName(name))
+}
+
+func limitOf(f protoreflect.FieldDescriptor) *guestpb.Limit {
+	if !proto.HasExtension(f.Options(), guestpb.E_Limit) {
+		return nil
+	}
+	return proto.GetExtension(f.Options(), guestpb.E_Limit).(*guestpb.Limit)
 }
 
 // limited says whether limit states all that a value of f needs.

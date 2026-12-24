@@ -1,7 +1,7 @@
 package guest
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
-	"encoding/json"
 	"io"
 	"maps"
 	"math/big"
@@ -22,12 +21,17 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	"github.com/snapwich/jr2/effector/internal/guestframe"
+	"github.com/snapwich/jr2/effector/internal/guestframe/frametest"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/guestprobe"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
 
 // The claims (ADR-0058, ADR-0084), on loopback: the guest agent dials, proves nothing, accepts only
-// the pinned key, says its hello and then serves the spawner's frames; a peer with another key gets
+// the pinned key, says its hello and then serves the peer's calls; a peer with another key gets
 // no byte of the guest agent's own; a connection that ends is dialed again, and a process that was
 // running then is still running after.
 
@@ -105,14 +109,22 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// peer is the Harness's side of one connection.
+// peer is the Harness's side of one connection. Its Peer wants the Hello first.
 type peer struct {
-	t    *testing.T
+	*frametest.Peer
 	conn net.Conn
-	r    *bufio.Reader
 }
 
 func accept(t *testing.T, ln net.Listener) *peer {
+	t.Helper()
+	return peerAt(t, guestframe.AtHarness, acceptConn(t, ln))
+}
+
+func peerAt(t *testing.T, at guestframe.Reader, conn net.Conn) *peer {
+	return &peer{Peer: frametest.NewPeer(t, at, conn, conn, false), conn: conn}
+}
+
+func acceptConn(t *testing.T, ln net.Listener) net.Conn {
 	t.Helper()
 	type res struct {
 		c   net.Conn
@@ -129,108 +141,53 @@ func accept(t *testing.T, ln net.Listener) *peer {
 			t.Fatal(r.err)
 		}
 		_ = r.c.SetDeadline(time.Now().Add(20 * time.Second))
-		return &peer{t: t, conn: r.c, r: bufio.NewReader(r.c)}
+		return r.c
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guest agent did not dial")
 		return nil
 	}
 }
 
-func (p *peer) line() map[string]any {
-	p.t.Helper()
-	b, err := p.r.ReadBytes('\n')
-	if err != nil {
-		p.t.Fatalf("read a frame: %v", err)
-	}
-	var f map[string]any
-	if err := json.Unmarshal(b, &f); err != nil {
-		p.t.Fatalf("not JSON: %q", b)
-	}
-	return f
-}
+// hello reads the Hello, and gives its value.
+func (p *peer) hello() string { return p.Next(0).GetHello().GetValue() }
 
-func (p *peer) send(f map[string]any) {
-	p.t.Helper()
-	b, _ := json.Marshal(f)
-	if _, err := p.conn.Write(append(b, '\n')); err != nil {
-		p.t.Fatalf("send: %v", err)
-	}
-}
-
-// call sends f and reads frames until the last one of its id (`exit`, `ok` or `error`).
-func (p *peer) call(f map[string]any) []map[string]any {
-	p.t.Helper()
-	p.send(f)
-	var got []map[string]any
-	for {
-		fr := p.line()
-		if fr["id"] != f["id"] {
-			p.t.Fatalf("a frame of another id: %v", fr)
-		}
-		got = append(got, fr)
-		switch fr["op"] {
-		case "exit", "ok", "error":
-			return got
-		}
-		if fr["op"] == "started" && f["wantStarted"] == true {
-			return got
-		}
-	}
-}
-
-func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-
-func TestTheGuestAgentSaysItsHelloAndServesEachOp(t *testing.T) {
+func TestTheGuestAgentSaysItsHelloAndServesEachKindOfCall(t *testing.T) {
 	key, cert := harnessKey(t)
 	ln := listen(t, cert)
 	start(t, ln.Addr().String(), key)
 	p := accept(t, ln)
-	if hello := p.line(); hello["op"] != "hello" || hello["value"] != "pod-value-1" || len(hello) != 2 {
+	if hello := p.hello(); hello != "pod-value-1" {
 		t.Fatalf("hello: %v", hello)
 	}
 	if st := p.conn.(*tls.Conn).ConnectionState(); st.Version != tls.VersionTLS13 || len(st.PeerCertificates) != 0 {
 		t.Fatalf("TLS %x with %d client certificates; want TLS 1.3 and none", st.Version, len(st.PeerCertificates))
 	}
 
-	frames := p.call(map[string]any{"op": "spawn", "id": "s1", "argv": []string{"sh", "-c", "echo hi; exit 3"},
-		"env": map[string]string{"PATH": os.Getenv("PATH")}, "cwd": "/"})
-	if frames[0]["op"] != "started" {
-		t.Fatalf("spawn: %v", frames)
-	}
-	var outB strings.Builder
-	for _, f := range frames {
-		if f["op"] == "out" {
-			b, _ := base64.StdEncoding.DecodeString(f["data"].(string))
-			outB.Write(b)
-		}
-	}
-	out := outB.String()
-	last := frames[len(frames)-1]
-	if out != "hi\n" || last["op"] != "exit" || last["code"] != float64(3) {
-		t.Fatalf("spawn: out %q, last %v", out, last)
+	r := p.Run(frametest.Spawn("sh", "-c", "echo hi; exit 3"))
+	if r.Stdout != "hi\n" || r.Exit.GetCode() != 3 {
+		t.Fatalf("spawn: %+v", r)
 	}
 
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sub", "f.txt")
-	if f := p.call(map[string]any{"op": "write", "id": "w", "path": file, "data": b64("body")}); f[0]["op"] != "ok" {
-		t.Fatalf("write: %v", f)
+	read := &guestpb.Read{Path: &file, Max: new(uint64(100))}
+	if m := p.Ask(&guestpb.Write{Path: &file, Data: []byte("body")}); m.GetDone() == nil {
+		t.Fatalf("write: %v", m)
 	}
-	if f := p.call(map[string]any{"op": "read", "id": "r", "path": file}); f[0]["data"] != b64("body") {
-		t.Fatalf("read: %v", f)
+	if m := p.Ask(read); string(m.GetReadResult().GetData()) != "body" {
+		t.Fatalf("read: %v", m)
 	}
-	if f := p.call(map[string]any{"op": "stat", "id": "st", "path": file}); f[0]["kind"] != "file" || f[0]["size"] != float64(4) {
-		t.Fatalf("stat: %v", f)
+	if st := p.Ask(&guestpb.Stat{Path: &file}).GetStatResult(); st.GetKind() != guestpb.StatKind_STAT_KIND_FILE || st.GetSize() != 4 {
+		t.Fatalf("stat: %v", st)
 	}
-	if f := p.call(map[string]any{"op": "readdir", "id": "d", "path": filepath.Join(dir, "sub")}); f[0]["op"] != "ok" ||
-		len(f[0]["names"].([]any)) != 1 {
-		t.Fatalf("readdir: %v", f)
+	m := p.Ask(&guestpb.Readdir{Path: new(filepath.Join(dir, "sub")), Max: new(uint32(10))})
+	if len(m.GetReaddirResult().GetNames()) != 1 {
+		t.Fatalf("readdir: %v", m)
 	}
-	if f := p.call(map[string]any{"op": "unlink", "id": "u", "path": file}); f[0]["op"] != "ok" {
-		t.Fatalf("unlink: %v", f)
+	if m := p.Ask(&guestpb.Unlink{Path: &file}); m.GetDone() == nil {
+		t.Fatalf("unlink: %v", m)
 	}
-	if f := p.call(map[string]any{"op": "read", "id": "r2", "path": file}); f[0]["op"] != "error" || f[0]["code"] != "ENOENT" {
-		t.Fatalf("read after unlink: %v", f)
-	}
+	frametest.WantError(t, "read after unlink", p.Ask(read), "ENOENT", "")
 }
 
 func TestAPeerWithAnotherKeyGetsNoHelloAndNoFrame(t *testing.T) {
@@ -240,13 +197,13 @@ func TestAPeerWithAnotherKeyGetsNoHelloAndNoFrame(t *testing.T) {
 	stderr := start(t, ln.Addr().String(), pinned)
 	for range 2 {
 		// The handshake ends at the guest agent, so the read gets an error and no byte of data.
-		p := accept(t, ln)
-		_ = p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		n, err := p.conn.Read(make([]byte, 1))
+		conn := acceptConn(t, ln)
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, err := conn.Read(make([]byte, 1))
 		if n != 0 || err == nil {
 			t.Fatalf("read %d bytes, err %v: the guest agent sent data to a peer with another key", n, err)
 		}
-		_ = p.conn.Close()
+		_ = conn.Close()
 	}
 	// It dialed again: it does not exit because the peer was refused.
 	if !strings.Contains(stderr.String(), "jr2.guest action=redial addr=") ||
@@ -261,37 +218,30 @@ func TestAConnectionThatEndsIsDialedAgainAndItsProcessesRunOn(t *testing.T) {
 	start(t, ln.Addr().String(), key)
 
 	p := accept(t, ln)
-	p.line() // hello
-	f := p.call(map[string]any{"op": "spawn", "id": "long", "argv": []string{"sleep", "30"},
-		"env": map[string]string{"PATH": os.Getenv("PATH")}, "cwd": "/", "wantStarted": true})
-	if f[0]["op"] != "started" {
-		t.Fatalf("spawn: %v", f)
+	p.hello()
+	pid := int(p.Ask(frametest.Spawn("sleep", "30")).GetStarted().GetPid())
+	if pid == 0 {
+		t.Fatal("the spawn did not start")
 	}
-	pid := int(f[0]["pid"].(float64))
 	defer func() { _ = syscall.Kill(-pid, syscall.SIGKILL) }()
 	_ = p.conn.Close()
 
 	// A frame that breaks the contract ends that connection too: dialed again.
 	p2 := accept(t, ln)
-	if hello := p2.line(); hello["op"] != "hello" {
-		t.Fatalf("hello: %v", hello)
-	}
+	p2.hello()
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("the process of the first connection does not run: %v", err)
 	}
-	if _, err := io.WriteString(p2.conn, "not json\n"); err != nil {
-		t.Fatal(err)
-	}
+	p2.Raw([]byte("not a frame\n"))
+	p2.Ended()
 	p3 := accept(t, ln)
-	if hello := p3.line(); hello["op"] != "hello" {
-		t.Fatalf("hello: %v", hello)
-	}
+	p3.hello()
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("the process of the first connection does not run: %v", err)
 	}
-	// The new connection serves.
-	if f := p3.call(map[string]any{"op": "stat", "id": "x", "path": "/"}); f[0]["kind"] != "directory" {
-		t.Fatalf("stat: %v", f)
+	// The new connection serves, and its calls start at 1 again.
+	if m := p3.Ask(&guestpb.Stat{Path: new("/")}); m.GetStatResult().GetKind() != guestpb.StatKind_STAT_KIND_DIRECTORY {
+		t.Fatalf("stat: %v", m)
 	}
 }
 
@@ -332,8 +282,25 @@ func TestTheConfigIsCheckedAtStart(t *testing.T) {
 			t.Errorf("%s: err %v; want one line", name, err)
 		}
 	}
-	if len(Hello(strings.Repeat("a", 200))) > 256 {
-		t.Fatal("the longest hello is longer than the Harness reads")
+}
+
+// Each value that the config takes makes a Hello that each peer reads, and the pattern holds a value to the limit of
+// the definition.
+func TestTheLongestHelloIsRead(t *testing.T) {
+	limit := guestframe.LimitOf(&guestpb.Hello{}, "value")
+	long := strings.Repeat("a", int(limit.GetMaxBytes()))
+	if !valuePattern.MatchString(long) || valuePattern.MatchString(long+"a") {
+		t.Errorf("the pattern and the limit of %d bytes differ", len(long))
+	}
+	for name, at := range map[string]guestframe.Reader{"harness": guestframe.AtHarness, "effector": guestframe.AtEffector} {
+		start, message, err := at.Read(bytes.NewReader(Hello(long)))
+		if err != nil || start != (guestframe.Start{Kind: guestframe.KindHello}) {
+			t.Fatalf("%s: %v %v", name, start, err)
+		}
+		got := &guestpb.FromGuest{}
+		if r := guestframe.Decode(message, got); r != nil || got.GetHello().GetValue() != long {
+			t.Errorf("%s: %v", name, r)
+		}
 	}
 }
 
@@ -358,12 +325,23 @@ func TestTheGuestAgentGivesEachListenerItsOwnValue(t *testing.T) {
 	loops.Go(func() { Run(ctx, cfg, spawner.Options{}, io.Discard) })
 	loops.Go(func() { RunEffector(ctx, cfg, spawner.Options{}, io.Discard) })
 	t.Cleanup(func() { cancel(); loops.Wait() })
-	if h := accept(t, hLn).line(); h["op"] != "hello" || h["value"] != "harness-value-1" {
+	harness, effector := accept(t, hLn), peerAt(t, guestframe.AtEffector, acceptConn(t, eLn))
+	if h := harness.hello(); h != "harness-value-1" {
 		t.Fatalf("the Harness's hello: %v", h)
 	}
-	if h := accept(t, eLn).line(); h["op"] != "hello" || h["value"] != "effector-value-1" {
+	if h := effector.hello(); h != "effector-value-1" {
 		t.Fatalf("the Effector's hello: %v", h)
 	}
+	// Each connection keeps to the bound of its own peer: the Effector's is 256 KiB for each answer.
+	file := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(file, make([]byte, 256<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func() proto.Message { return &guestpb.Read{Path: &file, Max: new(uint64(1 << 20))} }
+	if m := harness.Ask(read()); len(m.GetReadResult().GetData()) != 256<<10 {
+		t.Fatalf("at the Harness: %v", m.GetError())
+	}
+	frametest.WantError(t, "at the Effector", effector.Ask(read()), "EOVERFLOW", "")
 }
 
 // ADR-0063: the guest agent's answer to its probe is ready only while it holds each connection
@@ -384,7 +362,7 @@ func TestHeldSaysReadyOnlyWhileEachConnectionIsHeld(t *testing.T) {
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 	p := accept(t, ln)
-	p.line() // hello
+	p.hello()
 	waitFor(t, func() bool { return held.State() == guestprobe.Ready })
 	_ = p.conn.Close()
 	waitFor(t, func() bool { return held.State() != guestprobe.Ready })

@@ -1,11 +1,10 @@
 package spawner
 
 // The safe file ops (ADR-0076): a stream read and a stream write of one file, and mkdir, rename and
-// remove, each beneath a root that the call names, by the safe open of beneath.go. The package
-// comment of spawner.go gives their frames.
+// remove, each beneath a root that the call names, by the safe open of beneath.go. guest.proto states what each
+// one does.
 
 import (
-	"encoding/base64"
 	"errors"
 	"io"
 	"os"
@@ -15,29 +14,19 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 )
 
+// The names of the operations in an error.
 const (
 	opStreamRead  = "stream-read"
 	opStreamWrite = "stream-write"
-	opCredit      = "credit"
-	opChunk       = "chunk"
-	opClose       = "close"
-	opCancel      = "cancel"
 	opMkdir       = "mkdir"
 	opRename      = "rename"
 	opRemove      = "remove"
 	opDefaultACL  = "default-acl"
 )
-
-// streamPart is the most bytes in one `data` frame of a stream read.
-const streamPart = 64 << 10
-
-// maxCredit is the most bytes that one `credit` frame or a stream's first window may give.
-const maxCredit = 1 << 30
-
-// maxChunk is the most bytes in one `chunk` frame of a stream write.
-const maxChunk = 1 << 20
 
 // maxChunksWaiting is how many chunks of one stream write may wait to be written. The caller sends
 // only a window ahead of the counts that it was answered: more is a caller out of step.
@@ -51,77 +40,81 @@ const (
 	removeRounds = 64
 )
 
-// A stream is a stream read or a stream write that is open: its ID names it until its last frame.
-type stream interface{ stop() }
+// A stream is a StreamRead or a StreamWrite that is open: its call names it until its last frame.
+type stream interface {
+	// stop ends the stream with ECANCELED: a Cancel, or the end of the connection.
+	stop()
+	// refuse ends the stream with EINVAL, for the reason why.
+	refuse(why string)
+}
+
+// canceled is the end of a stream that was stopped. Each other end is the words of a refusal.
+const canceled = "canceled"
 
 // readStream is the state of one stream read.
 type readStream struct {
-	mu       sync.Mutex
-	cond     *sync.Cond
-	credit   int64
-	canceled bool
+	mu     sync.Mutex
+	cond   *sync.Cond
+	credit int64
+	// end is why the stream ends before its file does (canceled, or the words of a refusal), or "".
+	end string
 }
 
 func (r *readStream) give(n int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.credit+n > maxCredit*4 {
-		r.credit = maxCredit * 4
-	} else {
-		r.credit += n
+	r.credit += n
+	r.cond.Signal()
+}
+
+func (r *readStream) stop() { r.refuse(canceled) }
+
+func (r *readStream) refuse(why string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.end == "" {
+		r.end = why
 	}
 	r.cond.Signal()
 }
 
-func (r *readStream) stop() {
+// take waits for credit, and gives at most want bytes of it, or the reason that the stream ends.
+func (r *readStream) take(want int64) (n int64, end string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.canceled = true
-	r.cond.Signal()
-}
-
-// take waits for credit, and gives at most want bytes of it; 0 when the stream was cancelled.
-func (r *readStream) take(want int64) int64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for r.credit == 0 && !r.canceled {
+	for r.credit == 0 && r.end == "" {
 		r.cond.Wait()
 	}
-	if r.canceled {
-		return 0
+	if r.end != "" {
+		return 0, r.end
 	}
-	n := min(want, r.credit)
+	n = min(want, r.credit)
 	r.credit -= n
-	return n
+	return n, ""
 }
 
 // writeStream is the state of one stream write.
 type writeStream struct {
-	mu       sync.Mutex
-	cond     *sync.Cond
-	chunks   [][]byte
-	closing  bool
-	canceled bool
-	// broken is the words of a caller out of step (too many chunks waiting), or "".
-	broken string
+	mu      sync.Mutex
+	cond    *sync.Cond
+	chunks  [][]byte
+	closing bool
+	// end is why the stream ends with no file (canceled, or the words of a refusal), or "".
+	end string
 }
 
 func (w *writeStream) push(b []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closing || w.canceled || w.broken != "" {
-		if !w.canceled && w.broken == "" {
-			w.broken = "a chunk came after the close"
-		}
-		w.cond.Signal()
-		return
+	switch {
+	case w.end != "":
+	case w.closing:
+		w.end = "a chunk came after the close"
+	case len(w.chunks) >= maxChunksWaiting:
+		w.end = "more than 64 chunks wait to be written: the caller sends past its window"
+	default:
+		w.chunks = append(w.chunks, b)
 	}
-	if len(w.chunks) >= maxChunksWaiting {
-		w.broken = "more than 64 chunks wait to be written: the caller sends past its window"
-		w.cond.Signal()
-		return
-	}
-	w.chunks = append(w.chunks, b)
 	w.cond.Signal()
 }
 
@@ -132,25 +125,27 @@ func (w *writeStream) close() {
 	w.cond.Signal()
 }
 
-func (w *writeStream) stop() {
+func (w *writeStream) stop() { w.refuse(canceled) }
+
+func (w *writeStream) refuse(why string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.canceled = true
+	if w.end == "" {
+		w.end = why
+	}
 	w.cond.Signal()
 }
 
-// next waits for the next thing to do: a chunk, the close, or the end (cancel or broken).
+// next waits for the next thing to do: a chunk, the close, or the end.
 func (w *writeStream) next() (chunk []byte, closing bool, end string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for len(w.chunks) == 0 && !w.closing && !w.canceled && w.broken == "" {
+	for len(w.chunks) == 0 && !w.closing && w.end == "" {
 		w.cond.Wait()
 	}
 	switch {
-	case w.canceled:
-		return nil, false, "canceled"
-	case w.broken != "":
-		return nil, false, w.broken
+	case w.end != "":
+		return nil, false, w.end
 	case len(w.chunks) > 0:
 		chunk = w.chunks[0]
 		w.chunks = w.chunks[1:]
@@ -159,33 +154,25 @@ func (w *writeStream) next() (chunk []byte, closing bool, end string) {
 	return nil, true, ""
 }
 
-// addStream holds id for a stream, or says that the id is in use.
-func (s *spawner) addStream(id string, st stream) bool {
+func (s *spawner) addStream(call uint32, st stream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.procs[id]; ok {
-		return false
-	}
-	if _, ok := s.streams[id]; ok {
-		return false
-	}
-	s.streams[id] = st
-	return true
+	s.streams[call] = st
 }
 
-func (s *spawner) dropStream(id string) {
+func (s *spawner) dropStream(call uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.streams, id)
+	delete(s.streams, call)
 }
 
-func (s *spawner) streamOf(id string) stream {
+func (s *spawner) streamOf(call uint32) stream {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.streams[id]
+	return s.streams[call]
 }
 
-// stopStreams ends each open stream: the channel has ended. It waits, at most 5 s, for each to
+// stopStreams ends each open stream: the connection has ended. It waits, at most 5 s, for each to
 // finish, so a write removes its file before ServeWith returns.
 func (s *spawner) stopStreams() {
 	s.mu.Lock()
@@ -208,116 +195,20 @@ func (s *spawner) stopStreams() {
 	}
 }
 
-func (s *spawner) failSafe(id string, err *safeError) {
-	s.fail(id, err.code, err.msg)
+// openRead starts a StreamRead.
+func (s *spawner) openRead(call uint32, f *guestpb.StreamRead) {
+	r := &readStream{credit: int64(f.GetWindow())}
+	r.cond = sync.NewCond(&r.mu)
+	s.addStream(call, r)
+	s.streamsRun.Go(func() { s.streamRead(call, r, f.GetRoot(), f.GetPath(), int64(f.GetMax())) })
 }
 
-// handleSafe takes the frames of the safe file ops. It says false for an op that is not one of them.
-//
-//nolint:gocyclo // one case for each file op of the wire, each a few lines
-func (s *spawner) handleSafe(id string, f *inFrame) bool {
-	switch f.Op {
-	case opStreamRead:
-		if f.Max == nil || *f.Max < 0 {
-			s.fail(id, "EINVAL", "stream-read: max is missing or less than 0")
-			return true
-		}
-		window := int64(0)
-		if f.Window != nil {
-			if *f.Window < 0 || *f.Window > maxCredit {
-				s.fail(id, "EINVAL", "stream-read: window is less than 0 or more than 1 GiB")
-				return true
-			}
-			window = *f.Window
-		}
-		r := &readStream{credit: window}
-		r.cond = sync.NewCond(&r.mu)
-		if !s.addStream(id, r) {
-			s.fail(id, "EINVAL", "stream-read: the id "+quote(id)+" is in use")
-			return true
-		}
-		s.streamsRun.Go(func() {
-			s.streamRead(id, r, f.Root, f.Path, *f.Max)
-		})
-	case opCredit:
-		if f.Bytes == nil || *f.Bytes <= 0 || *f.Bytes > maxCredit {
-			s.fail(id, "EINVAL", "credit: bytes is missing, not above 0, or more than 1 GiB")
-			return true
-		}
-		// A credit for a stream that has ended does nothing, as a stdin for a process that ended.
-		if r, ok := s.streamOf(id).(*readStream); ok {
-			r.give(*f.Bytes)
-		}
-	case opStreamWrite:
-		mode := uint32(0o666)
-		if f.Mode != nil {
-			if *f.Mode < 0 || *f.Mode > 0o777 {
-				s.fail(id, "EINVAL", "stream-write: mode is not from 0 to 0777")
-				return true
-			}
-			mode = uint32(*f.Mode)
-		}
-		w := &writeStream{}
-		w.cond = sync.NewCond(&w.mu)
-		if !s.addStream(id, w) {
-			s.fail(id, "EINVAL", "stream-write: the id "+quote(id)+" is in use")
-			return true
-		}
-		s.streamsRun.Go(func() {
-			s.streamWrite(id, w, f.Root, f.Path, mode)
-		})
-	case opChunk:
-		data, ok := decode(f.Data)
-		if !ok || f.Data == nil || len(data) > maxChunk {
-			if w, isW := s.streamOf(id).(*writeStream); isW {
-				w.mu.Lock()
-				w.broken = "a chunk with no data, not base64, or more than 1 MiB"
-				w.cond.Signal()
-				w.mu.Unlock()
-			}
-			return true
-		}
-		if w, isW := s.streamOf(id).(*writeStream); isW && len(data) > 0 {
-			w.push(data)
-		}
-	case opClose:
-		if w, isW := s.streamOf(id).(*writeStream); isW {
-			w.close()
-		}
-	case opCancel:
-		if st := s.streamOf(id); st != nil {
-			st.stop()
-		}
-	case opMkdir:
-		go s.safeOp(id, f.Op, f.Root, f.Path, "", false, 0)
-	case opRemove:
-		// `max` bounds the names that one remove takes, so that each call ends in a short time
-		// however large the folder is: the caller asks again while the answer says `more`.
-		var budget int64
-		if f.Max != nil {
-			if *f.Max < 1 {
-				s.fail(id, "EINVAL", "remove: max is less than 1")
-				return true
-			}
-			budget = *f.Max
-		}
-		go s.safeOp(id, f.Op, f.Root, f.Path, "", false, budget)
-	case opRename:
-		go s.safeOp(id, f.Op, f.Root, f.From, f.To, f.NoReplace, 0)
-	case opDefaultACL:
-		go s.safeOp(id, f.Op, f.Root, f.Path, "", false, 0)
-	default:
-		return false
-	}
-	return true
-}
-
-// quote is a short id in quotes, for words.
-func quote(id string) string {
-	if len(id) > 64 {
-		id = id[:64]
-	}
-	return `"` + id + `"`
+// openWrite starts a StreamWrite.
+func (s *spawner) openWrite(call uint32, f *guestpb.StreamWrite) {
+	w := &writeStream{}
+	w.cond = sync.NewCond(&w.mu)
+	s.addStream(call, w)
+	s.streamsRun.Go(func() { s.streamWrite(call, w, f.GetRoot(), f.GetPath(), f.GetMode()) })
 }
 
 // openRegular opens rel beneath root for reading, and only a regular file: first as O_PATH, whose
@@ -369,20 +260,22 @@ func openRegular(op, root, rel string) (*os.File, syscall.Stat_t, *safeError) {
 
 // streamRead sends one file beneath root in parts, within the credit that the caller gives, and at
 // most maxBytes bytes of it.
-func (s *spawner) streamRead(id string, r *readStream, root, rel string, maxBytes int64) {
-	defer s.dropStream(id)
+func (s *spawner) streamRead(call uint32, r *readStream, root, rel string, maxBytes int64) {
+	defer s.dropStream(call)
 	f, st, serr := openRegular(opStreamRead, root, rel)
 	if serr != nil {
-		s.failSafe(id, serr)
+		s.failWith(call, serr)
 		return
 	}
 	defer func() { _ = f.Close() }()
 	if st.Size > maxBytes {
-		s.fail(id, codeTooLarge, opStreamRead+" "+root+"/"+rel+": the file has "+itoa(st.Size)+
+		s.fail(call, codeTooLarge, opStreamRead+" "+root+"/"+rel+": the file has "+itoa(st.Size)+
 			" bytes, more than the read's max of "+itoa(maxBytes))
 		return
 	}
-	if !s.send(map[string]any{"id": id, "op": "opened", keySize: st.Size, "links": st.Nlink}) {
+	if !s.send(call, &guestpb.FromGuest{Frame: &guestpb.FromGuest_ReadOpened{ReadOpened: &guestpb.ReadOpened{
+		Size: new(uint64(st.Size)), Links: new(uint64(st.Nlink)), //nolint:unconvert // Nlink is 32 bits on arm64.
+	}}}) {
 		return
 	}
 	buf := make([]byte, streamPart)
@@ -396,19 +289,23 @@ func (s *spawner) streamRead(id string, r *readStream, root, rel string, maxByte
 				var one [1]byte
 				n, err := f.Read(one[:])
 				if n == 0 && err == io.EOF {
-					s.send(map[string]any{"id": id, "op": "end", keyBytes: total})
+					s.send(call, readEnd(total))
 					return
 				}
 				if err != nil && err != io.EOF {
-					s.failSafe(id, words(opStreamRead, root, rel, unwrapErrno(err)))
+					s.failWith(call, words(opStreamRead, root, rel, unwrapErrno(err)))
 					return
 				}
 				pending = append(pending, one[:n]...)
 			}
 		}
-		n := r.take(streamPart)
-		if n == 0 {
-			s.fail(id, codeCanceled, opStreamRead+" "+root+"/"+rel+": the read was cancelled")
+		n, end := r.take(streamPart)
+		if end == canceled {
+			s.fail(call, codeCanceled, opStreamRead+" "+root+"/"+rel+": the read was cancelled")
+			return
+		}
+		if end != "" {
+			s.fail(call, codeInvalid, opStreamRead+" "+root+"/"+rel+": "+end)
 			return
 		}
 		got := copy(buf, pending[:min(int64(len(pending)), n)])
@@ -424,55 +321,59 @@ func (s *spawner) streamRead(id string, r *readStream, root, rel string, maxByte
 			r.give(n - int64(got))
 		}
 		if total+int64(got) > maxBytes {
-			s.fail(id, codeTooLarge, opStreamRead+" "+root+"/"+rel+": the file grew past the read's max of "+
+			s.fail(call, codeTooLarge, opStreamRead+" "+root+"/"+rel+": the file grew past the read's max of "+
 				itoa(maxBytes)+" bytes")
 			return
 		}
 		if got > 0 {
 			total += int64(got)
-			if !s.send(map[string]any{"id": id, "op": "data", keyData: base64.StdEncoding.EncodeToString(buf[:got])}) {
+			if !s.send(call, &guestpb.FromGuest{Frame: &guestpb.FromGuest_Part{Part: &guestpb.Part{Data: buf[:got]}}}) {
 				return
 			}
 		}
 		if err == io.EOF && len(pending) == 0 {
-			s.send(map[string]any{"id": id, "op": "end", keyBytes: total})
+			s.send(call, readEnd(total))
 			return
 		}
 		if err != nil && err != io.EOF {
-			s.failSafe(id, words(opStreamRead, root, rel, unwrapErrno(err)))
+			s.failWith(call, words(opStreamRead, root, rel, unwrapErrno(err)))
 			return
 		}
 	}
 }
 
-// peekEmpty says whether the stream has no credit now and is not cancelled: then the read loop
+func readEnd(total int64) *guestpb.FromGuest {
+	return &guestpb.FromGuest{Frame: &guestpb.FromGuest_ReadEnd{ReadEnd: &guestpb.ReadEnd{Total: new(uint64(total))}}}
+}
+
+// peekEmpty says whether the stream has no credit now and goes on: then the read loop
 // reads one byte ahead.
 func (r *readStream) peekEmpty() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.credit == 0 && !r.canceled
+	return r.credit == 0 && r.end == ""
 }
 
 // streamWrite makes a new file beneath root, writes each chunk to it in order, and answers each
 // count of bytes written. A stream that does not end with its close (a cancel, an error, the end of
-// the channel) removes the file that it made.
-func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode uint32) {
-	defer s.dropStream(id)
+// the connection) removes the file that it made.
+func (s *spawner) streamWrite(call uint32, w *writeStream, root, rel string, mode uint32) {
+	defer s.dropStream(call)
 	const op = opStreamWrite
 	parts, serr := splitRel(op, rel)
 	if serr != nil {
-		s.failSafe(id, serr)
+		s.failWith(call, serr)
 		return
 	}
 	rootfd, serr := openRoot(op, root)
 	if serr != nil {
-		s.failSafe(id, serr)
+		s.failWith(call, serr)
 		return
 	}
 	defer func() { _ = syscall.Close(rootfd) }()
 	dirfd, name, closeDir, serr := parentOf(op, root, rootfd, parts)
 	if serr != nil {
-		s.failSafe(id, serr)
+		s.failWith(call, serr)
 		return
 	}
 	defer closeDir()
@@ -481,13 +382,13 @@ func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode 
 	fd, err := openat2(dirfd, name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOCTTY, mode,
 		beneathResolve)
 	if err != nil {
-		s.failSafe(id, words(op, root, rel, err))
+		s.failWith(call, words(op, root, rel, err))
 		return
 	}
 	var made syscall.Stat_t
 	if err := syscall.Fstat(fd, &made); err != nil {
 		_ = syscall.Close(fd)
-		s.failSafe(id, words(op, root, rel, err))
+		s.failWith(call, words(op, root, rel, err))
 		return
 	}
 	// abort closes the file and removes it, before the last frame is sent: a caller that reads the
@@ -505,31 +406,33 @@ func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode 
 		unlinkIfSame(dirfd, name, made)
 	}
 	defer abort()
-	if !s.send(map[string]any{"id": id, "op": "opened"}) {
+	if !s.send(call, &guestpb.FromGuest{Frame: &guestpb.FromGuest_WriteOpened{WriteOpened: &guestpb.WriteOpened{}}}) {
 		return
 	}
 	var total int64
 	for {
 		chunk, closing, end := w.next()
 		switch {
-		case end == "canceled":
+		case end == canceled:
 			abort()
-			s.fail(id, codeCanceled, op+" "+root+"/"+rel+": the write was cancelled, and the file is removed")
+			s.fail(call, codeCanceled, op+" "+root+"/"+rel+": the write was cancelled, and the file is removed")
 			return
 		case end != "":
 			abort()
-			s.fail(id, "EINVAL", op+" "+root+"/"+rel+": "+end+"; the file is removed")
+			s.fail(call, codeInvalid, op+" "+root+"/"+rel+": "+end+"; the file is removed")
 			return
 		case closing:
 			err := syscall.Close(fd)
 			fd = -1
 			if err != nil {
 				abort()
-				s.failSafe(id, words(op, root, rel, err))
+				s.failWith(call, words(op, root, rel, err))
 				return
 			}
 			aborted = true // A closed file is kept.
-			s.send(map[string]any{"id": id, "op": "ok", keyBytes: total})
+			s.send(call, &guestpb.FromGuest{Frame: &guestpb.FromGuest_WriteEnd{
+				WriteEnd: &guestpb.WriteEnd{Total: new(uint64(total))},
+			}})
 			return
 		}
 		for len(chunk) > 0 {
@@ -543,11 +446,13 @@ func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode 
 			}
 			if err != nil {
 				abort()
-				s.failSafe(id, words(op, root, rel, err))
+				s.failWith(call, words(op, root, rel, err))
 				return
 			}
 		}
-		if !s.send(map[string]any{"id": id, "op": "wrote", keyBytes: total}) {
+		if !s.send(call, &guestpb.FromGuest{Frame: &guestpb.FromGuest_Wrote{
+			Wrote: &guestpb.Wrote{Total: new(uint64(total))},
+		}}) {
 			return
 		}
 	}
@@ -613,31 +518,18 @@ func renameat2(olddir int, oldname string, newdir int, newname string, flags int
 	return nil
 }
 
-// safeOp does one mkdir, rename, remove or default-acl beneath root, and answers `ok` or `error`. maxNames, when
-// it is above 0, is the most names that a remove takes in this call: a remove that stops there
-// answers `ok` with `"more":true`.
-func (s *spawner) safeOp(id, op, root, a, b string, noReplace bool, maxNames int64) {
-	var serr *safeError
-	more := false
-	switch op {
-	case opMkdir:
-		serr = mkdirBeneath(root, a)
-	case opRemove:
-		more, serr = removeBeneath(root, a, maxNames)
-	case opRename:
-		serr = renameBeneath(root, a, b, noReplace)
-	case opDefaultACL:
-		serr = defaultACLBeneath(root, a)
-	}
+// remove answers a Remove.
+func remove(f *guestpb.Remove) (*guestpb.FromGuest, error) {
+	more, serr := removeBeneath(f.GetRoot(), f.GetPath(), int64(f.GetMax()))
 	if serr != nil {
-		s.failSafe(id, serr)
-		return
+		return nil, serr
 	}
+	removed := guestpb.Removed_REMOVED_ALL
 	if more {
-		s.send(map[string]any{"id": id, "op": "ok", "more": true})
-		return
+		removed = guestpb.Removed_REMOVED_PART
 	}
-	s.send(map[string]any{"id": id, "op": "ok"})
+	return &guestpb.FromGuest{Frame: &guestpb.FromGuest_RemoveResult{
+		RemoveResult: &guestpb.RemoveResult{Removed: &removed}}}, nil
 }
 
 // mkdirBeneath makes the folder rel beneath root, and each missing folder above it. A part that is
@@ -761,7 +653,7 @@ func renameBeneath(root, from, to string, noReplace bool) *safeError {
 var errMore = errors.New("the remove's budget of names is used")
 
 // removeBeneath removes rel beneath root: a file or a link (never what the link names), or a folder
-// with all that it holds. It goes into no link and crosses no mount. maxNames above 0 is the most
+// with all that it holds. It goes into no link and crosses no mount. maxNames is the most
 // names that it removes: when it stops there with names left, more is true and rel is still there,
 // with fewer names in it.
 func removeBeneath(root, rel string, maxNames int64) (more bool, serr *safeError) {
@@ -779,7 +671,7 @@ func removeBeneath(root, rel string, maxNames int64) (more bool, serr *safeError
 		return false, serr
 	}
 	defer closeDir()
-	budget := &removeBudget{left: maxNames, bounded: maxNames > 0}
+	budget := &removeBudget{left: maxNames}
 	if err := removeName(dirfd, name, 0, budget); err != nil {
 		if errors.Is(err, errMore) {
 			return true, nil
@@ -792,14 +684,11 @@ func removeBeneath(root, rel string, maxNames int64) (more bool, serr *safeError
 // removeBudget counts the names that one remove may still take. Only a name that goes counts, so
 // each call with a budget of 1 or more removes at least one name, and a large tree goes in a
 // bounded number of calls.
-type removeBudget struct {
-	left    int64
-	bounded bool
-}
+type removeBudget struct{ left int64 }
 
 // check gives errMore when the budget is used.
 func (b *removeBudget) check() error {
-	if b.bounded && b.left <= 0 {
+	if b.left <= 0 {
 		return errMore
 	}
 	return nil

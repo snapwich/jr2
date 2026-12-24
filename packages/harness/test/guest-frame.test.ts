@@ -134,7 +134,8 @@ test("a large message with a wrong value decodes nothing, and a kill with a wron
   const list = create(FromGuestSchema, { call: 1, frame: { case: "readdirResult", value: { names } } });
   const long = decode(FromGuestSchema, toBinary(FromGuestSchema, list));
   assert.equal(long.refusal?.class, "value");
-  assert.equal(long.message, undefined);
+  // Not `assert.equal`: the text of its failure is a diff of 100,002 names, which takes all the memory of the host.
+  assert.ok(long.message === undefined, "a large message with a wrong value was decoded");
   const six = sharedCases().find((c) => c.name.startsWith("a kill with six names of 500 bytes"))!;
   const kill = decode(FromGuestSchema, bytesOf(six));
   assert.ok(kill.refusal?.within("memory_kill.guard.top"));

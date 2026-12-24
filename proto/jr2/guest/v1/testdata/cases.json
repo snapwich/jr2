@@ -1218,5 +1218,63 @@
       }
     ],
     "verdict": "accept"
+  },
+  {
+    "name": "an empty name and then a name that is not UTF-8: the wrong shape comes first",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5a050a000a01ff"
+      }
+    ],
+    "verdict": "bytes",
+    "paths": ["readdir_result.names"]
+  },
+  {
+    "name": "the same two names and then good names, to more than 4 KiB",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5af52e0a000a01ff"
+      },
+      {
+        "hex": "0a0161",
+        "times": 2000
+      }
+    ],
+    "verdict": "bytes",
+    "paths": ["readdir_result.names"]
+  },
+  {
+    "name": "a kill with a name that is too long and then a name that is not UTF-8: the reader does not keep the kill",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a201580809100018002250080512450a416161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161100112050a01ff1001"
+      }
+    ],
+    "verdict": "bytes",
+    "paths": ["memory_kill.guard.top.name"]
+  },
+  {
+    "name": "a kill with a name that has each short escape and is 64 bytes of JSON text",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a20144080910001800223c080512380a3408090a0c0d225c0b61616161616161616161616161616161616161616161616161616161616161616161616161616161616161611001"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a kill with a name that has each short escape and is 65 bytes of JSON text",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a20145080910001800223d080512390a3508090a0c0d225c0b6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611001"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["memory_kill.guard.top.name"]
   }
 ]

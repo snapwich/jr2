@@ -1,7 +1,8 @@
 // Package guest is the guest agent (ADR-0058, ADR-0084): jr2's one program in a Sandbox. The
 // Sandbox admits no connection, so the guest agent dials the Harness in its Custodian, and the
-// Harness sends its calls on that connection: the frames of package spawner, unchanged. The guest
-// agent decides nothing and holds no secret. It serves each call that the Harness sends.
+// Harness sends its calls on that connection: the guest protocol
+// (proto/jr2/guest/v1/guest.proto, ADR-0088), which package spawner serves. The guest agent
+// decides nothing and holds no secret. It serves each call that the Harness sends.
 //
 // The connection is TLS 1.3. The guest agent presents no certificate. It accepts the peer only when
 // the leaf certificate's public key is Ed25519 and equal to the key that it was given: it reads no
@@ -9,27 +10,27 @@
 // carries a key"). TLS proves that the peer holds the private key of that public key. A peer with
 // any other key gets no byte of the guest agent's own: the handshake fails before the hello.
 //
-// After the handshake the guest agent writes one line, `{"op":"hello","value":VALUE}`, where VALUE
-// is the value that this listener accepts, which says which pod the connection is from (ADR-0084).
+// After the handshake the guest agent writes one Hello with the value that this listener accepts,
+// which says which pod the connection is from (ADR-0084).
 // Each listener has its own value, which the operator derives from the Workspace object's value:
 // the Harness's container holds only its own, and the Effector's container only its own, so
-// neither can give the hello that the other's listener accepts. Then it serves the spawner's
-// frames until the connection ends, for any reason, and dials again: after 100 ms, doubled to
+// neither can give the hello that the other's listener accepts. Then it serves the
+// peer's calls until the connection ends, for any reason, and dials again: after 100 ms, doubled to
 // 5 s, and from 100 ms again after a connection that lived 10 s. It never exits because the
 // Harness is away. The processes that it started run on.
 //
 // It also guards the memory of its container (package memguard, ADR-0061) from its start, and
-// sends each kill to the Harness as an event on the connection (Kills): while no connection is
+// sends each kill to the Harness as a MemoryKill on the connection (Kills): while no connection is
 // live, the kills wait in a bounded list and go after the next hello.
 //
 // The guest agent of a Sandbox has a SECOND connection, independent of the first: to the Effector of
 // its Custodian (ADR-0068), which reads the Sandbox only as data on it (a ref, the objects of a push,
 // the bytes of a file body). It is the same wire, with its own dial loop, its own pinned key and its
-// own value; no event goes on it. The guest agent of a Command pod has only this connection, with
-// the value of its Command object, and it alone reads the pod's secret files (SecretsDir) for a
-// spawn's `secretEnv`: the Effector sends the names of a command's secrets, never a value
-// (ADR-0068). When that connection ends, each command that the Effector started there ends too
-// (its spawns are `tied`): nothing runs in a Command pod that the Effector cannot read.
+// own value, and the Effector's own bounds; no event goes on it. The guest agent of a Command pod has
+// only this connection, with the value of its Command object, and it alone reads the pod's secret
+// files (SecretsDir) for a Spawn's `secret_env`: the Effector sends the names of a command's
+// secrets, never a value (ADR-0068). When that connection ends, each command that the Effector started there ends too
+// (its spawns are AT_END_KILL): nothing runs in a Command pod that the Effector cannot read.
 //
 // Config is by env:
 //
@@ -50,7 +51,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -60,6 +60,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/guestframe"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/guestprobe"
 	"github.com/snapwich/jr2/effector/internal/logline"
 	"github.com/snapwich/jr2/effector/internal/spawner"
@@ -90,8 +92,8 @@ var (
 	DialTimeout = 10 * time.Second
 )
 
-// valuePattern is what a value may hold: it goes into the hello line as it is, and the Harness
-// reads at most 256 bytes of that line.
+// valuePattern is what a value may hold (the Hello of guest.proto): each peer reads a hello of at most 256
+// bytes.
 var valuePattern = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{1,200}$`)
 
 // Config is where the guest agent dials, the key that it accepts there, and the value it gives
@@ -198,18 +200,21 @@ func tlsConfig(key ed25519.PublicKey, who string) *tls.Config {
 	}
 }
 
-// Hello is the first line on each connection.
+// Hello is the first frame on each connection. value is one that ConfigFromEnv takes.
 func Hello(value string) []byte {
-	b, err := json.Marshal(map[string]string{"op": "hello", "value": value})
+	frame, err := guestframe.AtHarness.Encode(&guestpb.FromGuest{
+		Call: new(uint32(0)), Frame: &guestpb.FromGuest_Hello{Hello: &guestpb.Hello{Value: &value}},
+	})
 	if err != nil {
-		panic(err) // A map of strings.
+		panic(err) // A value of at most 200 bytes always fits.
 	}
-	return append(b, '\n')
+	return frame
 }
 
 // Run dials the Harness, serves and dials again until ctx ends. It returns only then. live, when
 // not nil, is true while a connection is held: from the hello to its end (Held, ADR-0063).
 func Run(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer, live ...*atomic.Bool) {
+	opts.Peer = guestframe.AtHarness
 	loop(ctx, cfg, "the Harness's", opts, stderr, first(live))
 }
 
@@ -217,6 +222,7 @@ func Run(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer
 // Harness: its own loop, its own backoff, its own key (ADR-0068). opts should carry no Attach: the
 // memory kills go to the Harness alone.
 func RunEffector(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer, live ...*atomic.Bool) {
+	opts.Peer = guestframe.AtEffector
 	loop(ctx, Config{Harness: cfg.Effector, Key: cfg.EffectorKey, HarnessValue: cfg.EffectorValue}, "the Effector's",
 		opts, stderr, first(live))
 }

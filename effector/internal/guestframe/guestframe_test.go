@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,6 +185,81 @@ func TestALargeMessageWithAWrongValueIsNotDecoded(t *testing.T) {
 	r := guestframe.Decode(b, got)
 	if r == nil || !r.Within("memory_kill.guard.top") || got.GetMemoryKill().GetGuard().GetPeakBytes() != 5 {
 		t.Errorf("a kill with a wrong list: %v, %v", r, got)
+	}
+}
+
+// A reader can use one message for each frame of a connection: after a refusal that decodes nothing, the message does
+// not hold the frame before.
+func TestARefusalLeavesNoMessageOfTheFrameBefore(t *testing.T) {
+	frame := func(call uint32, data []byte) []byte {
+		b, err := proto.Marshal(&guestpb.ToGuest{Call: &call, Frame: &guestpb.ToGuest_Stdin{Stdin: &guestpb.Stdin{Data: data}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, wrong := range map[string][]byte{
+		"a large wrong value": frame(8, make([]byte, 1<<20+1)),
+		"a wrong shape":       append(frame(8, []byte("x")), 0x08, 0x01),
+	} {
+		into := &guestpb.ToGuest{}
+		if r := guestframe.Decode(frame(7, []byte("good")), into); r != nil {
+			t.Fatal(r)
+		}
+		if r := guestframe.Decode(wrong, into); r == nil || !proto.Equal(into, &guestpb.ToGuest{}) {
+			t.Errorf("%s: %v, and the message has call %d", name, r, into.GetCall())
+		}
+	}
+}
+
+func TestReadTakesOneFrameAtATime(t *testing.T) {
+	var in bytes.Buffer
+	large := bytes.Repeat([]byte("a"), 5<<20)
+	for i, data := range [][]byte{{}, []byte("b"), large} {
+		frame, err := guestframe.AtGuest.Encode(&guestpb.ToGuest{Call: new(uint32(i + 1)), Frame: &guestpb.ToGuest_Write{
+			Write: &guestpb.Write{Path: new("/a"), Data: data}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Write(frame)
+	}
+	whole := bytes.Clone(in.Bytes())
+	for i, size := range []int{0, 1, len(large)} {
+		start, message, err := guestframe.AtGuest.Read(&in)
+		m := &guestpb.ToGuest{}
+		if err != nil || guestframe.Decode(message, m) != nil || start != (guestframe.Start{Call: uint32(i + 1), Kind: "write"}) ||
+			len(m.GetWrite().GetData()) != size {
+			t.Fatalf("frame %d: %v %v", i, start, err)
+		}
+	}
+	if _, _, err := guestframe.AtGuest.Read(&in); !errors.Is(err, io.EOF) {
+		t.Fatalf("at the end: %v", err)
+	}
+	// A frame that is cut, at each place in its length, its start and its rest.
+	for _, n := range []int{1, 3, 4, 5, 12} {
+		if _, _, err := guestframe.AtGuest.Read(bytes.NewReader(whole[:n])); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("%d bytes: %v", n, err)
+		}
+	}
+	if _, _, err := guestframe.AtGuest.Read(bytes.NewReader(whole[len(whole)-len(large)-17 : len(whole)-1])); err == nil {
+		t.Error("a frame with its last byte cut was read")
+	}
+	var refusal *guestframe.Refusal
+	if _, _, err := guestframe.AtEffector.Read(bytes.NewReader([]byte{0, 4, 0, 1})); !errors.As(err, &refusal) ||
+		refusal.Class != guestframe.WrongLength {
+		t.Errorf("a length above the bound: %v", err)
+	}
+}
+
+// A frame that says that it is large, and does not come, takes little memory.
+func TestAFrameThatDoesNotComeTakesLittleMemory(t *testing.T) {
+	frame := []byte{4, 0, 0, 0, 0x08, 0x01, 0x4a, 0xf9, 0xff, 0xff, 0x1f} // 64 MiB, a write
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _, err := guestframe.AtGuest.Read(bytes.NewReader(append(frame, make([]byte, 100)...)))
+	runtime.ReadMemStats(&after)
+	if used := after.TotalAlloc - before.TotalAlloc; !errors.Is(err, io.ErrUnexpectedEOF) || used > 4<<20 {
+		t.Fatalf("%v, with %d bytes of memory", err, used)
 	}
 }
 

@@ -3,12 +3,13 @@
 // packages/harness/src/guest-frame.ts is the same in TypeScript: the cases of proto/jr2/guest/v1/testdata, and the
 // cases that each language makes from the definition, hold the two equal.
 //
-// It holds no state and does no I/O. A reader does these steps for each frame, in this order:
+// It holds no state. A reader does these steps for each frame, in this order (Reader.Read does the first three):
 //
 //  1. read LengthBytes bytes, and give them to Reader.Length;
 //  2. read at most StartBytes bytes of the message, and give them to Reader.Start: the kind, the call, and
 //     whether a message of this length may be of this kind;
-//  3. read the rest, and give the whole message to Decode.
+//  3. read the rest;
+//  4. give the whole message to Decode.
 //
 // The order of the frames, and how one value goes with another, are the reader's own to check: the comments of
 // the definition state them.
@@ -16,6 +17,8 @@ package guestframe
 
 import (
 	"encoding/binary"
+	"errors"
+	"io"
 	"math"
 	"strings"
 
@@ -193,6 +196,50 @@ func (r Reader) Start(length int, start []byte) (Start, *Refusal) {
 	return Start{Call: uint32(call), Kind: kind}, nil
 }
 
+// readStep is the most memory that Read takes for bytes that have not come yet.
+const readStep = 1 << 20
+
+// Read reads one frame from in, and gives its start and its whole message, which is not checked yet. The error is
+// a *Refusal for a wrong length or a wrong start, io.EOF when in ended before a frame, io.ErrUnexpectedEOF when it
+// ended inside one, or the error of in.
+func (r Reader) Read(in io.Reader) (Start, []byte, error) {
+	var prefix [LengthBytes]byte
+	if _, err := io.ReadFull(in, prefix[:]); err != nil {
+		return Start{}, nil, err
+	}
+	length, refusal := r.Length(prefix)
+	if refusal != nil {
+		return Start{}, nil, refusal
+	}
+	message, err := readMore(in, nil, min(length, StartBytes))
+	if err != nil {
+		return Start{}, nil, err
+	}
+	start, refusal := r.Start(length, message)
+	if refusal != nil {
+		return Start{}, nil, refusal
+	}
+	// The memory follows the bytes that came, so a frame that only says that it is large takes little.
+	for len(message) < length {
+		if message, err = readMore(in, message, min(length-len(message), max(len(message), readStep))); err != nil {
+			return Start{}, nil, err
+		}
+	}
+	return start, message, nil
+}
+
+// readMore reads n bytes more of a message after b.
+func readMore(in io.Reader, b []byte, n int) ([]byte, error) {
+	b = append(b, make([]byte, n)...)
+	if _, err := io.ReadFull(in, b[len(b)-n:]); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	return b, nil
+}
+
 // Encode gives the frame of m, with its length before it, for the reader r. It refuses a message that r would
 // refuse at its start: one with no `call` or no kind, or one above its bound. It does not check the values: a
 // writer that wants that gives the message to Check.
@@ -219,15 +266,18 @@ func (r Reader) Encode(m proto.Message) ([]byte, error) {
 // Nil: into is the message. A refusal with the class WrongValue: into is the message too, with its wrong values, when
 // the message is no larger than an event may be (4 KiB). So a reader can keep a MemoryKill and drop its list, as the
 // definition says (Refusal.Within). A larger one is not decoded, because a decoder makes an object of each item of a
-// list that is too long. The guest agent answers a wrong value with EINVAL, and takes the call from Start. Each other
-// refusal: nothing is decoded, and the connection ends.
+// list that is too long: then into is empty. The guest agent answers a wrong value with EINVAL, and takes the call from
+// Start. Each other refusal: nothing is decoded, into is empty, and the connection ends. So into never holds the
+// message of the frame before.
 func Decode(message []byte, into proto.Message) *Refusal {
 	refusal := Check(into.ProtoReflect().Descriptor(), message)
 	if refusal != nil && (refusal.Class != WrongValue || len(message) > maxEvent) {
+		proto.Reset(into)
 		return refusal
 	}
 	if err := proto.Unmarshal(message, into); err != nil {
 		// The check takes no bytes that the decoder refuses (FuzzDecode).
+		proto.Reset(into)
 		return refuse(WrongBytes, "")
 	}
 	return refusal

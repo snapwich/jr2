@@ -45,8 +45,11 @@
 //     (below), but for the two exceptions that GuardKill and MemoryPeak state.
 // A peer never encodes a FromGuest message again: it copies the values that it checked.
 // The guest agent answers a request with a wrong VALUE with Error and the code EINVAL, and the connection
-// goes on; the start of the frame gives the call. A later frame for a call that has ended does nothing,
-// because the two can cross on the way; but a Signal still goes to a process group for a time (below).
+// goes on; the start of the frame gives the call. A wrong value in a later frame, or a Signal whose name is no
+// signal, fails its call in the same way, because the guest agent cannot do what the frame says: a stream ends, and
+// the process group of a Spawn is killed with SIGKILL, and Error comes in the place of Exit. A later frame for a
+// call that has ended does nothing, because the two can cross on the way; but a Signal still goes to a process
+// group for a time (below).
 //
 // EACH FIELD IS THERE. A decoder can tell an absent field from a zero (this file's edition gives each field
 // explicit presence), and a writer sets each field, also to 0, false or empty text. An absent field ends the
@@ -64,6 +67,9 @@
 // limits do not say how one value goes with another, or with the request that it answers. The comments say
 // that, and each end checks it itself: the program of a Spawn is not empty, an answer is not longer than the
 // `max` of its request, only a link has a target, and the total size of an EnvResult.
+//
+// AN ANSWER THAT DOES NOT FIT its limits, or the bound of its peer, is Error with the code EOVERFLOW: a file of the
+// Sandbox can have such a size, a time or a path, and it must not end the connection.
 //
 // TEXT is UTF-8. A name or a path on Linux can hold other bytes: the guest agent puts U+FFFD in the place
 // of each wrong byte before it sends the text, so such a name can be shown and cannot be opened.

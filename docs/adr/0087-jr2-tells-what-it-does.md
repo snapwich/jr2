@@ -119,7 +119,7 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 
 - **The guard keeps a running peak.** The peak is the most memory (anon + shmem) that the guard read since it started.
   It never goes down: not after a kill, and not when the limit changes. The guest agent sends it to the Harness as a
-  `memory-peak` frame, with the last limit that the guard read: once at the start of each connection, then each time the
+  `MemoryPeak` event, with the last limit that the guard read: once at the start of each connection, then each time the
   peak passes the last peak sent by 1/64 of the limit, at most once a second. The Harness keeps the largest. These
   frames do not count against the bound of kill reports (ADR-0061).
 

@@ -1,10 +1,8 @@
 package guest
 
 import (
-	"bufio"
-	"encoding/base64"
-	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,17 +13,24 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	"github.com/snapwich/jr2/effector/internal/guestframe"
+	"github.com/snapwich/jr2/effector/internal/guestframe/frametest"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/memguard"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
 
 // The guest agent's list of memory kills (ADR-0061): kept while no connection is live, bounded
 // with the oldest dropped and counted, and sent in order on the next connection, as events of the
-// spawner's channel.
+// connection.
 
 func guardKill(peak uint64) memguard.Kill {
 	return memguard.Kill{Peak: peak, Limit: 1 << 30, At: time.Now()}
 }
+
+func guardOf(event *guestpb.FromGuest) *guestpb.GuardKill { return event.GetMemoryKill().GetGuard() }
 
 func TestKillsWaitWhileNoConnectionIsLive(t *testing.T) {
 	k := NewKills()
@@ -45,9 +50,9 @@ func TestTheListIsBoundedAndTheDroppedAreCountedOnTheNextSend(t *testing.T) {
 	if kept, dropped := k.Pending(); kept != KeptKills || dropped != 3 {
 		t.Fatalf("kept %d dropped %d", kept, dropped)
 	}
-	var sent []map[string]any
+	var sent []*guestpb.FromGuest
 	got := make(chan struct{}, KeptKills)
-	detach := k.Attach(func(f map[string]any) bool {
+	detach := k.Attach(func(f *guestpb.FromGuest) bool {
 		sent = append(sent, f)
 		got <- struct{}{}
 		return true
@@ -56,13 +61,13 @@ func TestTheListIsBoundedAndTheDroppedAreCountedOnTheNextSend(t *testing.T) {
 		<-got
 	}
 	detach()
-	if sent[0]["peakBytes"] != uint64(4) || sent[0]["dropped"] != 3 {
+	if guardOf(sent[0]).GetPeakBytes() != 4 || sent[0].GetMemoryKill().GetDropped() != 3 {
 		t.Fatalf("first frame %v: the oldest kept, with the count of the 3 dropped", sent[0])
 	}
-	if _, ok := sent[1]["dropped"]; ok {
+	if sent[1].GetMemoryKill().GetDropped() != 0 {
 		t.Fatalf("second frame %v: the count goes once", sent[1])
 	}
-	if sent[KeptKills-1]["peakBytes"] != uint64(KeptKills+3) {
+	if guardOf(sent[KeptKills-1]).GetPeakBytes() != KeptKills+3 {
 		t.Fatalf("last frame %v", sent[KeptKills-1])
 	}
 	if kept, dropped := k.Pending(); kept != 0 || dropped != 0 {
@@ -73,24 +78,24 @@ func TestTheListIsBoundedAndTheDroppedAreCountedOnTheNextSend(t *testing.T) {
 func TestAKillWhoseSendFailedWaitsForTheNextConnection(t *testing.T) {
 	k := NewKills()
 	tried := make(chan struct{}, 1)
-	detach := k.Attach(func(map[string]any) bool { tried <- struct{}{}; return false })
+	detach := k.Attach(func(*guestpb.FromGuest) bool { tried <- struct{}{}; return false })
 	k.Report(guardKill(7))
 	<-tried
 	detach()
 	if kept, _ := k.Pending(); kept != 1 {
 		t.Fatalf("kept %d, want the kill whose send failed", kept)
 	}
-	frames := make(chan map[string]any, 1)
-	detach = k.Attach(func(f map[string]any) bool { frames <- f; return true })
+	frames := make(chan *guestpb.FromGuest, 1)
+	detach = k.Attach(func(f *guestpb.FromGuest) bool { frames <- f; return true })
 	defer detach()
-	if f := <-frames; f["peakBytes"] != uint64(7) {
+	if f := <-frames; guardOf(f).GetPeakBytes() != 7 {
 		t.Fatalf("frame %v", f)
 	}
 }
 
 func TestALiveReportClosesItsChannelWhenSent(t *testing.T) {
 	k := NewKills()
-	detach := k.Attach(func(map[string]any) bool { return true })
+	detach := k.Attach(func(*guestpb.FromGuest) bool { return true })
 	defer detach()
 	done := k.Report(guardKill(1))
 	select {
@@ -100,61 +105,108 @@ func TestALiveReportClosesItsChannelWhenSent(t *testing.T) {
 	}
 }
 
+// killOf is the event of kill, as the Harness reads it.
+func killOf(t *testing.T, kill memguard.Kill) *guestpb.MemoryKill {
+	t.Helper()
+	return onTheWire(t, killFrame(kill, 0)).GetMemoryKill()
+}
+
+func onTheWire(t *testing.T, event *guestpb.FromGuest) *guestpb.FromGuest {
+	t.Helper()
+	event.Call = new(uint32(0))
+	b, err := proto.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := &guestpb.FromGuest{}
+	if r := guestframe.Decode(b, got); r != nil {
+		t.Fatalf("the Harness refuses %v: %v", event, r)
+	}
+	return got
+}
+
 func TestTheFramesOfAKernelKillAndAGuardKill(t *testing.T) {
-	g := killFrame(memguard.Kill{Peak: 5, Limit: 10, At: time.Now()}, 0)
-	if g["op"] != "memory-kill" || g["peakBytes"] != uint64(5) || g["limitBytes"] != uint64(10) || g["processes"] != nil {
+	g := killOf(t, memguard.Kill{Peak: 5, Limit: 10, At: time.Now()})
+	if g.GetGuard().GetPeakBytes() != 5 || g.GetLimitBytes() != 10 {
 		t.Fatalf("guard kill frame %v", g)
 	}
-	kk := killFrame(memguard.Kill{Limit: 10, Processes: 2, Cause: "sandbox", At: time.Now().Add(-time.Second)}, 0)
-	if kk["processes"] != 2 || kk["cause"] != "sandbox" || kk["peakBytes"] != nil || kk["ageMs"].(int64) < 1000 {
-		t.Fatalf("kernel kill frame %v", kk)
-	}
-	if _, ok := killFrame(memguard.Kill{Limit: 10, Processes: 1, At: time.Now()}, 0)["cause"]; ok {
-		t.Fatal("no cause where the guard could not tell it")
+	for cause, want := range map[string]guestpb.KillCause{
+		memguard.CauseSandbox: guestpb.KillCause_KILL_CAUSE_SANDBOX, memguard.CauseLimit: guestpb.KillCause_KILL_CAUSE_LIMIT,
+		"": guestpb.KillCause_KILL_CAUSE_UNKNOWN,
+	} {
+		k := killOf(t, memguard.Kill{Limit: 10, Processes: 2, Cause: cause, At: time.Now().Add(-time.Second)})
+		if k.GetKernel().GetProcesses() != 2 || k.GetKernel().GetCause() != want || k.GetAgeMs() < 1000 {
+			t.Fatalf("kernel kill frame %v", k)
+		}
 	}
 }
 
-// On the spawner's channel: a kill kept before the channel starts is its first frame, an event
-// with no id; a kill while it runs comes too; after the channel ends, a kill waits again.
-func TestKillsGoOnTheSpawnersChannelAsEvents(t *testing.T) {
+// A number outside its limit goes as the nearest one inside it: the Harness would end the connection on it, and the
+// kill would go again on each new one.
+func TestEachEventKeepsToItsLimits(t *testing.T) {
+	const most = 1 << 50
+	g := killOf(t, memguard.Kill{Peak: 1 << 60, Limit: 0, At: time.Now().Add(time.Hour),
+		Top: []memguard.Process{{Name: "a", Bytes: 1 << 60}}})
+	if g.GetGuard().GetPeakBytes() != most || g.GetLimitBytes() != 1 || g.GetAgeMs() != 0 ||
+		g.GetGuard().GetTop()[0].GetBytes() != most {
+		t.Errorf("%v", g)
+	}
+	if k := killOf(t, memguard.Kill{Limit: 1 << 60, Processes: 5000, At: time.Now()}); k.GetKernel().GetProcesses() != 999 {
+		t.Errorf("%v", k)
+	}
+	if p := onTheWire(t, peakFrame(1<<60, 1<<60)).GetMemoryPeak(); p.GetPeakBytes() != most || p.GetLimitBytes() != most {
+		t.Errorf("%v", p)
+	}
+	// The guard makes a name and a list that fit.
+	name, top := guestframe.LimitOf(&guestpb.KilledProcess{}, "name"), guestframe.LimitOf(&guestpb.GuardKill{}, "top")
+	if name.GetMaxBytes() != memguard.MaxNameBytes || name.GetMaxJsonBytes() != memguard.MaxNameBytes ||
+		top.GetMaxItems() != memguard.MaxTop {
+		t.Errorf("the guard's bounds and the definition's differ: %v %v", name, top)
+	}
+}
+
+// On the connection: a kill kept before it starts is its first frame, an event
+// with no call; a kill while it runs comes too; after it ends, a kill waits again.
+func TestKillsGoOnTheConnectionAsEvents(t *testing.T) {
 	k := NewKills()
 	k.Report(guardKill(11))
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		spawner.ServeWith(inR, outW, io.Discard, spawner.Options{Attach: k.Attach})
-		_ = outW.Close()
-	}()
-	lines := bufio.NewScanner(outR)
-	read := func() map[string]any {
-		t.Helper()
-		if !lines.Scan() {
-			t.Fatal("no frame")
-		}
-		var f map[string]any
-		if err := json.Unmarshal(lines.Bytes(), &f); err != nil {
-			t.Fatal(err)
-		}
-		return f
+	h := serve(t, spawner.Options{Attach: k.Attach})
+	if m := h.Next(0); guardOf(m).GetPeakBytes() != 11 {
+		t.Fatalf("first frame %v", m)
 	}
-	if f := read(); f["op"] != "memory-kill" || f["peakBytes"] != float64(11) || f["id"] != nil {
-		t.Fatalf("first frame %v", f)
+	k.Report(memguard.Kill{Limit: 1 << 30, Processes: 1, Cause: memguard.CauseLimit, At: time.Now()})
+	if m := h.Next(0).GetMemoryKill().GetKernel(); m.GetProcesses() != 1 || m.GetCause() != guestpb.KillCause_KILL_CAUSE_LIMIT {
+		t.Fatalf("second frame %v", m)
 	}
-	k.Report(memguard.Kill{Limit: 1 << 30, Processes: 1, Cause: "limit", At: time.Now()})
-	if f := read(); f["processes"] != float64(1) || f["cause"] != "limit" {
-		t.Fatalf("second frame %v", f)
-	}
-	_ = inW.Close()
-	go func() { _, _ = io.Copy(io.Discard, outR) }()
-	<-served
+	h.close()
 	if done := k.Report(guardKill(12)); done != nil {
-		t.Fatal("after the channel ended no connection is live")
+		t.Fatal("after the connection ended none is live")
 	}
 	if kept, _ := k.Pending(); kept != 1 {
 		t.Fatalf("kept %d", kept)
 	}
+}
+
+// served is a spawner with opts, and its peer.
+type served struct {
+	*frametest.Peer
+	close func()
+}
+
+func serve(t *testing.T, opts spawner.Options) served {
+	a, b := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		spawner.ServeWith(b, b, io.Discard, opts)
+		_ = b.Close()
+	}()
+	end := func() {
+		_ = a.Close()
+		<-done
+	}
+	t.Cleanup(end)
+	return served{frametest.NewPeer(t, guestframe.AtHarness, a, a, true), end}
 }
 
 func TestGuardConfigFromEnv(t *testing.T) {
@@ -260,7 +312,7 @@ func TestTheGuardSparesAGuestHarnessAndKillsItsDescendants(t *testing.T) {
 	if err := syscall.Kill(r.harness, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	r.next("h", "exit")
+	r.exitOf(r.h)
 	if r.spared.Has(r.harness) {
 		t.Fatal("the mark outlived the process")
 	}
@@ -272,7 +324,7 @@ func TestTheGuardKillsAGuestHarnessThatHoldsTheMemory(t *testing.T) {
 	r := guardAGuestHarness(t)
 	r.start()
 	r.othersKilled()
-	if e := r.next("h", "exit"); e["signal"] != "SIGKILL" {
+	if e := r.exitOf(r.h); e.GetSignal() != "SIGKILL" {
 		t.Fatalf("the guest harness: %v", e)
 	}
 	if line := r.log(); !strings.Contains(line, " killed=agents,guest-harness msg=\"killed: memory limit: killed the Agent's processes and its guest harness") {
@@ -295,80 +347,29 @@ type guestHarnessRig struct {
 	logs                  chan string
 	kills                 *Kills
 	stopGuard             chan struct{}
-	next                  func(id, op string) map[string]any
+	peer                  *frametest.Peer
+	// h and o are the calls of the guest harness and of the other process.
+	h, o uint32
 }
 
 func guardAGuestHarness(t *testing.T) *guestHarnessRig {
 	r := &guestHarnessRig{t: t, spared: NewSpared(), logs: make(chan string, 8), kills: NewKills()}
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		spawner.ServeWith(inR, outW, io.Discard, spawner.Options{GuestHarness: r.spared.Mark})
-		_ = outW.Close()
-	}()
-	// The frames, read by a goroutine, so that a frame that never comes fails the test in time.
-	lines := make(chan []byte)
-	go func() {
-		defer close(lines)
-		sc := bufio.NewScanner(outR)
-		for sc.Scan() {
-			lines <- append([]byte(nil), sc.Bytes()...)
-		}
-	}()
-	t.Cleanup(func() {
-		_ = inW.Close()
-		go func() {
-			for range lines {
-			}
-		}()
-		<-served
-	})
-	frames := map[string][]map[string]any{}
-	r.next = func(id, op string) map[string]any {
-		t.Helper()
-		for {
-			for i, f := range frames[id] {
-				if f["op"] == op {
-					frames[id] = append(frames[id][:i], frames[id][i+1:]...)
-					return f
-				}
-			}
-			var line []byte
-			select {
-			case l, ok := <-lines:
-				if !ok {
-					t.Fatalf("no %s frame of %s", op, id)
-				}
-				line = l
-			case <-time.After(20 * time.Second):
-				t.Fatalf("no %s frame of %s in 20s", op, id)
-			}
-			var f map[string]any
-			if err := json.Unmarshal(line, &f); err != nil {
-				t.Fatal(err)
-			}
-			fid, _ := f["id"].(string)
-			frames[fid] = append(frames[fid], f)
-		}
-	}
-	spawn := func(id string, guestHarness bool, script string) int {
-		f := map[string]any{"op": "spawn", "id": id, "argv": []string{"sh", "-c", script},
-			"env": map[string]string{"PATH": os.Getenv("PATH")}, "cwd": "/", "guestHarness": guestHarness}
-		b, _ := json.Marshal(f)
-		go func() { _, _ = inW.Write(append(b, '\n')) }()
-		return int(r.next(id, "started")["pid"].(float64))
+	r.peer = serve(t, spawner.Options{GuestHarness: r.spared.Mark}).Peer
+	spawn := func(guestHarness bool, script string) (call uint32, pid int) {
+		s := frametest.Spawn("sh", "-c", script)
+		s.GuestHarness = &guestHarness
+		call = r.peer.Open(s)
+		return call, int(r.peer.Next(call).GetStarted().GetPid())
 	}
 	// The guest harness starts a child, says its pid, and waits for it, as a shell call does.
-	r.harness = spawn("h", true, "sleep 60 & echo $!; wait; echo child-ended; sleep 60")
-	out, _ := base64.StdEncoding.DecodeString(r.next("h", "out")["data"].(string))
-	child, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	r.h, r.harness = spawn(true, "sleep 60 & echo $!; wait; echo child-ended; sleep 60")
+	out := string(r.peer.Next(r.h).GetOutput().GetData())
+	child, err := strconv.Atoi(strings.TrimSpace(out))
 	if err != nil {
 		t.Fatalf("the child's pid %q", out)
 	}
 	r.child = child
-	r.other = spawn("o", false, "sleep 60")
+	r.o, r.other = spawn(false, "sleep 60")
 	if !r.spared.Has(r.harness) || r.spared.Has(r.child) || r.spared.Has(r.other) {
 		t.Fatal("the marks")
 	}
@@ -385,6 +386,12 @@ func guardAGuestHarness(t *testing.T) *guestHarnessRig {
 		}
 	})
 	return r
+}
+
+// exitOf reads the frames of call to its Exit.
+func (r *guestHarnessRig) exitOf(call uint32) *guestpb.Exit {
+	r.t.Helper()
+	return r.peer.Collect(call).Exit
 }
 
 func (r *guestHarnessRig) write(name, text string) {
@@ -417,10 +424,10 @@ func (r *guestHarnessRig) start(more ...int) {
 // returns.
 func (r *guestHarnessRig) othersKilled() {
 	r.t.Helper()
-	if e := r.next("o", "exit"); e["signal"] != "SIGKILL" {
+	if e := r.exitOf(r.o); e.GetSignal() != "SIGKILL" {
 		r.t.Fatalf("the other process: %v", e)
 	}
-	if out, _ := base64.StdEncoding.DecodeString(r.next("h", "out")["data"].(string)); string(out) != "child-ended\n" {
+	if out := string(r.peer.Next(r.h).GetOutput().GetData()); out != "child-ended\n" {
 		r.t.Fatalf("the guest harness said %q", out)
 	}
 }
@@ -467,25 +474,21 @@ func TestSparedCountsEachMark(t *testing.T) {
 	}
 }
 
-// A kill of the guard carries its top processes; a kernel kill carries none, even when the Kill
-// has some; a kill with none read has no `top` (ADR-0087).
+// A kill of the guard carries its top processes, in their order; a kernel kill has no place for them; a kill with
+// none read has an empty list (ADR-0087).
 func TestTheTopProcessesOfAKillOfTheGuard(t *testing.T) {
 	top := []memguard.Process{{Name: "node", Bytes: 900}, {Name: "sh", Bytes: 4}}
-	g := killFrame(memguard.Kill{Peak: 5, Limit: 10, Top: top, At: time.Now()}, 0)
-	want := []map[string]any{{"name": "node", "bytes": uint64(900)}, {"name": "sh", "bytes": uint64(4)}}
-	if got, _ := g["top"].([]map[string]any); len(got) != 2 || got[0]["name"] != want[0]["name"] ||
-		got[0]["bytes"] != want[0]["bytes"] || got[1]["name"] != want[1]["name"] {
+	want := &guestpb.GuardKill{PeakBytes: new(uint64(5)), Top: []*guestpb.KilledProcess{
+		{Name: new("node"), Bytes: new(uint64(900))}, {Name: new("sh"), Bytes: new(uint64(4))},
+	}}
+	if g := killOf(t, memguard.Kill{Peak: 5, Limit: 10, Top: top, At: time.Now()}).GetGuard(); !proto.Equal(g, want) {
 		t.Fatalf("guard kill frame %v", g)
 	}
-	b, err := json.Marshal(g)
-	if err != nil || !strings.Contains(string(b), `"top":[{"bytes":900,"name":"node"},{"bytes":4,"name":"sh"}]`) {
-		t.Fatalf("on the wire: %s %v", b, err)
+	if k := killOf(t, memguard.Kill{Limit: 10, Processes: 1, Top: top, At: time.Now()}); k.GetKernel() == nil {
+		t.Fatalf("kernel kill frame %v", k)
 	}
-	if _, ok := killFrame(memguard.Kill{Limit: 10, Processes: 1, Top: top, At: time.Now()}, 0)["top"]; ok {
-		t.Fatal("a kernel kill names no process")
-	}
-	if _, ok := killFrame(memguard.Kill{Peak: 5, Limit: 10, At: time.Now()}, 0)["top"]; ok {
-		t.Fatal("a kill whose processes could not be read has no top")
+	if g := killOf(t, memguard.Kill{Peak: 5, Limit: 10, At: time.Now()}).GetGuard(); g == nil || len(g.GetTop()) != 0 {
+		t.Fatalf("a kill whose processes could not be read: %v", g)
 	}
 }
 
@@ -503,16 +506,16 @@ func (p *peakSource) read() (uint64, uint64) {
 func (p *peakSource) set(peak uint64) { p.mu.Lock(); p.peak = peak; p.mu.Unlock() }
 
 // framesOf attaches a connection that records its frames.
-func framesOf(t *testing.T, k *Kills) (frames chan map[string]any, detach func()) {
-	frames = make(chan map[string]any, 256)
-	d := k.Attach(func(f map[string]any) bool { frames <- f; return true })
+func framesOf(t *testing.T, k *Kills) (frames chan *guestpb.FromGuest, detach func()) {
+	frames = make(chan *guestpb.FromGuest, 256)
+	d := k.Attach(func(f *guestpb.FromGuest) bool { frames <- f; return true })
 	var once sync.Once
 	detach = func() { once.Do(d) }
 	t.Cleanup(detach)
 	return frames, detach
 }
 
-func nextFrame(t *testing.T, frames chan map[string]any, within time.Duration) map[string]any {
+func nextFrame(t *testing.T, frames chan *guestpb.FromGuest, within time.Duration) *guestpb.FromGuest {
 	t.Helper()
 	select {
 	case f := <-frames:
@@ -534,11 +537,11 @@ func TestThePeakFramesAtTheStartAndAtEachStep(t *testing.T) {
 	k.SetPeak(src.read)
 	k.Report(guardKill(3))
 	frames, detach := framesOf(t, k)
-	if f := nextFrame(t, frames, 5*time.Second); f["op"] != "memory-kill" {
+	if f := nextFrame(t, frames, 5*time.Second); f.GetMemoryKill() == nil {
 		t.Fatalf("first frame %v: the kill that waited goes first", f)
 	}
 	f := nextFrame(t, frames, 5*time.Second)
-	if f["op"] != "memory-peak" || f["peakBytes"] != uint64(10<<20) || f["limitBytes"] != uint64(limit) || len(f) != 3 {
+	if f.GetMemoryPeak().GetPeakBytes() != 10<<20 || f.GetMemoryPeak().GetLimitBytes() != limit {
 		t.Fatalf("second frame %v", f)
 	}
 	// A rise smaller than limit/64 (1 MiB) is not sent.
@@ -549,7 +552,7 @@ func TestThePeakFramesAtTheStartAndAtEachStep(t *testing.T) {
 	// A rise of limit/64 is.
 	src.set(11 << 20)
 	f = nextFrame(t, frames, 5*time.Second)
-	if f["op"] != "memory-peak" || f["peakBytes"] != uint64(11<<20) {
+	if f.GetMemoryPeak().GetPeakBytes() != 11<<20 {
 		t.Fatalf("frame %v", f)
 	}
 	// Rises at each poll: at most one frame each PeakEvery.
@@ -566,7 +569,7 @@ func TestThePeakFramesAtTheStartAndAtEachStep(t *testing.T) {
 	}()
 	var at []time.Time
 	for len(at) < 4 {
-		if f := nextFrame(t, frames, 5*time.Second); f == nil || f["op"] != "memory-peak" {
+		if f := nextFrame(t, frames, 5*time.Second); f.GetMemoryPeak() == nil {
 			t.Fatalf("frame %v", f)
 		}
 		at = append(at, time.Now())
@@ -580,7 +583,7 @@ func TestThePeakFramesAtTheStartAndAtEachStep(t *testing.T) {
 	// A new connection gets the peak at its start again.
 	detach()
 	frames2, _ := framesOf(t, k)
-	if f := nextFrame(t, frames2, 5*time.Second); f["op"] != "memory-peak" {
+	if f := nextFrame(t, frames2, 5*time.Second); f.GetMemoryPeak() == nil {
 		t.Fatalf("first frame of a new connection %v", f)
 	}
 }
@@ -601,7 +604,7 @@ func TestNoPeakFrameBeforeAPeak(t *testing.T) {
 	src.mu.Lock()
 	src.limit = 1 << 30
 	src.mu.Unlock()
-	if f := nextFrame(t, frames, 5*time.Second); f["op"] != "memory-peak" || f["peakBytes"] != uint64(1) {
+	if f := nextFrame(t, frames, 5*time.Second); f.GetMemoryPeak().GetPeakBytes() != 1 {
 		t.Fatalf("frame %v: the first peak goes at once, whatever its size", f)
 	}
 	k2 := NewKills()
@@ -646,10 +649,9 @@ func TestPeakFramesDoNotHoldAKill(t *testing.T) {
 		if f == nil {
 			break
 		}
-		switch f["op"] {
-		case "memory-kill":
+		if f.GetMemoryKill() != nil {
 			kills++
-		case "memory-peak":
+		} else {
 			peaks++
 		}
 	}

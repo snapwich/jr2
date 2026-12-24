@@ -4,6 +4,11 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/snapwich/jr2/effector/internal/guestframe"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/memguard"
 )
 
@@ -23,18 +28,18 @@ type Kills struct {
 	dropped int
 	// live is the send of the live connection, and wake the sender's signal; nil while none is live.
 	live *liveSend
-	// peak is the guard's running peak (memguard.Guard.Peak); nil: no memory-peak frame is sent.
+	// peak is the guard's running peak (memguard.Guard.Peak); nil: no MemoryPeak is sent.
 	peak func() (peak, limit uint64)
 }
 
-// PeakEvery is the shortest time between two memory-peak frames on one connection (ADR-0087).
+// PeakEvery is the shortest time between two MemoryPeaks on one connection (ADR-0087).
 var PeakEvery = time.Second
 
 // PeakStep is the part of the limit by which the peak must pass the last peak sent before the
-// next memory-peak frame: limit/64.
+// next MemoryPeak: limit/64.
 const PeakStep = 64
 
-// SetPeak gives the list the guard's running peak: each connection then gets a memory-peak frame
+// SetPeak gives the list the guard's running peak: each connection then gets a MemoryPeak
 // at its start, and another each time the peak passed the last one sent by limit/PeakStep, at most
 // one each PeakEvery.
 func (k *Kills) SetPeak(peak func() (peak, limit uint64)) {
@@ -50,7 +55,7 @@ type pendingKill struct {
 }
 
 type liveSend struct {
-	send func(frame map[string]any) bool
+	send func(event *guestpb.FromGuest) bool
 	wake chan struct{}
 	stop chan struct{}
 }
@@ -82,7 +87,7 @@ func (k *Kills) Report(kill memguard.Kill) <-chan struct{} {
 
 // Attach is spawner.Options.Attach: a connection is live, and its sender starts. The kills that
 // waited are sent first, oldest first.
-func (k *Kills) Attach(send func(frame map[string]any) bool) func() {
+func (k *Kills) Attach(send func(event *guestpb.FromGuest) bool) func() {
 	l := &liveSend{send: send, wake: make(chan struct{}, 1), stop: make(chan struct{})}
 	k.mu.Lock()
 	k.live = l
@@ -105,7 +110,7 @@ func (k *Kills) Attach(send func(frame map[string]any) bool) func() {
 }
 
 // sender sends the kept kills on l until l stops or a send fails. A kill whose send failed stays
-// first in the list, for the next connection. It also sends the memory-peak frames of l: one after
+// first in the list, for the next connection. It also sends the MemoryPeaks of l: one after
 // the kills that waited, and then at most one each PeakEvery.
 func (k *Kills) sender(l *liveSend) {
 	// A tick of a quarter of PeakEvery: a rise is sent at most PeakEvery and a quarter after the
@@ -144,7 +149,7 @@ type peakSent struct {
 	any  bool
 }
 
-// sendPeak sends a memory-peak frame on l when the peak is known and, unless at is the start of
+// sendPeak sends a MemoryPeak on l when the peak is known and, unless at is the start of
 // the connection, when it passed the last one sent by limit/PeakStep and PeakEvery has passed. It
 // gives false when the send failed.
 func (k *Kills) sendPeak(l *liveSend, ps *peakSent, start bool) bool {
@@ -161,7 +166,7 @@ func (k *Kills) sendPeak(l *liveSend, ps *peakSent, start bool) bool {
 	if !start && ps.any && (peak < ps.peak+limit/PeakStep || time.Since(ps.at) < PeakEvery) {
 		return true
 	}
-	if !l.send(map[string]any{"op": "memory-peak", "peakBytes": peak, "limitBytes": limit}) {
+	if !l.send(peakFrame(peak, limit)) {
 		return false
 	}
 	*ps = peakSent{peak: peak, at: time.Now(), any: true}
@@ -200,29 +205,55 @@ func (k *Kills) Pending() (kept, dropped int) {
 	return len(k.kept), k.dropped
 }
 
-// killFrame is the event of one kill (the contract: package spawner).
-func killFrame(kill memguard.Kill, dropped int) map[string]any {
-	f := map[string]any{"op": "memory-kill", "limitBytes": kill.Limit, "ageMs": max(time.Since(kill.At).Milliseconds(), 0)}
+// killFrame is the event of one kill. Each number is held to its limit in the definition: the peer ends the
+// connection on a wrong one, and the kill would then go again on each new connection.
+func killFrame(kill memguard.Kill, dropped int) *guestpb.FromGuest {
+	m := &guestpb.MemoryKill{
+		AgeMs: new(uint64(max(time.Since(kill.At).Milliseconds(), 0))),
+	}
+	m.LimitBytes = new(held(m, "limit_bytes", kill.Limit))
+	m.Dropped = new(uint32(held(m, "dropped", uint64(dropped))))
 	if kill.Processes > 0 {
-		f["processes"] = kill.Processes
-		if kill.Cause != "" {
-			f["cause"] = kill.Cause
-		}
+		k := &guestpb.KernelKill{Cause: new(causeOf(kill.Cause))}
+		k.Processes = new(uint32(held(k, "processes", uint64(kill.Processes))))
+		m.By = &guestpb.MemoryKill_Kernel{Kernel: k}
 	} else {
-		f["peakBytes"] = kill.Peak
-		// The top processes of a kill of the guard; a kernel kill names none (ADR-0061).
-		if len(kill.Top) > 0 {
-			top := make([]map[string]any, 0, len(kill.Top))
-			for _, p := range kill.Top {
-				top = append(top, map[string]any{"name": p.Name, "bytes": p.Bytes})
-			}
-			f["top"] = top
+		g := &guestpb.GuardKill{}
+		g.PeakBytes = new(held(g, "peak_bytes", kill.Peak))
+		// The top processes of a kill of the guard; a kernel kill names none (ADR-0061). The guard gives each name in
+		// its limit (memguard.Top).
+		for _, p := range kill.Top {
+			top := &guestpb.KilledProcess{Name: &p.Name}
+			top.Bytes = new(held(top, "bytes", p.Bytes))
+			g.Top = append(g.Top, top)
 		}
+		m.By = &guestpb.MemoryKill_Guard{Guard: g}
 	}
-	if dropped > 0 {
-		f["dropped"] = dropped
+	return &guestpb.FromGuest{Frame: &guestpb.FromGuest_MemoryKill{MemoryKill: m}}
+}
+
+func peakFrame(peak, limit uint64) *guestpb.FromGuest {
+	m := &guestpb.MemoryPeak{}
+	m.PeakBytes = new(held(m, "peak_bytes", peak))
+	m.LimitBytes = new(held(m, "limit_bytes", limit))
+	return &guestpb.FromGuest{Frame: &guestpb.FromGuest_MemoryPeak{MemoryPeak: m}}
+}
+
+// held is n inside the limit of the number field of m.
+func held(m proto.Message, field protoreflect.Name, n uint64) uint64 {
+	limit := guestframe.LimitOf(m, field)
+	return min(max(n, uint64(limit.GetMin())), uint64(limit.GetMax()))
+}
+
+// causeOf is the cause of a kernel kill, as package memguard names it.
+func causeOf(cause string) guestpb.KillCause {
+	switch cause {
+	case memguard.CauseLimit:
+		return guestpb.KillCause_KILL_CAUSE_LIMIT
+	case memguard.CauseSandbox:
+		return guestpb.KillCause_KILL_CAUSE_SANDBOX
 	}
-	return f
+	return guestpb.KillCause_KILL_CAUSE_UNKNOWN
 }
 
 // The env names of the guard's folders: seams for a test, which points them at folders of its own.
@@ -265,8 +296,8 @@ func GuardConfigFromEnv(getenv func(string) string, pid1 bool) GuardConfig {
 // Spared are the pids that the memory guard spares beside the guest agent: the own process of each
 // guest harness (ADR-0061, ADR-0086). The guard kills each descendant of such a process, and each
 // other process of the Agents, as before. It kills a spared process only when the usage stays near
-// the limit after the others are gone. The spawner marks a pid after the start of a spawn with
-// `guestHarness`, and unmarks it when it reaps the process.
+// the limit after the others are gone. The spawner marks a pid after the start of a Spawn with
+// `guest_harness`, and unmarks it when it reaps the process.
 type Spared struct {
 	mu   sync.Mutex
 	pids map[int]int
