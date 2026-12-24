@@ -1146,6 +1146,10 @@ func TestGuestAnswerBufferSharesItsBytes(t *testing.T) {
 			t.Fatalf("an answer held %d bytes, want %d", n, guestAnswerBuffer)
 		}
 		full = append(full, a)
+		// Checked at each answer: the loop would take memory with no end if an answer took no shared bytes.
+		if want := guestAnswerShared - int64(len(full))*above; shared.free != want {
+			t.Fatalf("with %d full answers %d shared bytes are free, want %d", len(full), shared.free, want)
+		}
 	}
 	left := int(shared.free)
 	last := &answerBuffer{shared: shared}

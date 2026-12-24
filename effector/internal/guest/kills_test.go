@@ -255,7 +255,8 @@ func TestStartGuardClearsShmAndReportsAKill(t *testing.T) {
 	kills := NewKills()
 	stop := make(chan struct{})
 	defer close(stop)
-	StartGuard(GuardConfig{Cgroup: cg, Shm: shm, ClearAtStart: true}, kills, os.Getpid(), nil, func(string) {}, stop)
+	hold, killed, goOn := holdAtTheKill(t)
+	StartGuard(GuardConfig{Cgroup: cg, Shm: shm, ClearAtStart: true}, kills, os.Getpid(), nil, hold, stop)
 	if entries, _ := os.ReadDir(shm); len(entries) != 0 {
 		t.Fatal("the shm folder was not emptied at the start")
 	}
@@ -266,19 +267,54 @@ func TestStartGuardClearsShmAndReportsAKill(t *testing.T) {
 	}
 	// The test process is in cgroup.procs too, as the guest agent is: it is spared, or this test
 	// would not be here to read the list.
-	deadline := time.Now().Add(5 * time.Second)
+	killed()
+	if kept, _ := kills.Pending(); kept != 1 {
+		t.Fatalf("kept %d kills, want 1", kept)
+	}
+	// The usage stays near the limit and cgroup.procs still lists the child, which is reaped now. A
+	// poll near the limit clears the shm folder, after its report where it makes one. So a file that
+	// is gone shows a whole poll.
+	again := filepath.Join(shm, "again")
+	if err := os.WriteFile(again, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goOn()
+	deadline := time.Now().Add(20 * time.Second)
 	for {
-		if kept, _ := kills.Pending(); kept >= 1 {
+		if _, err := os.Stat(again); os.IsNotExist(err) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("no kill was kept")
+			t.Fatal("the guard did not poll again")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	if kept, _ := kills.Pending(); kept != 1 {
 		t.Fatalf("kept %d kills: a pid that is gone is no reason to report again", kept)
 	}
+}
+
+// holdAtTheKill is a log func that holds the guard at the line of its kill: killed waits for that
+// line, and the guard goes on when the test calls goOn. So the test reaps the killed child before
+// the guard's next poll, which would find a zombie alive and report again.
+func holdAtTheKill(t *testing.T) (log func(string), killed, goOn func()) {
+	said := make(chan struct{})
+	release := make(chan struct{})
+	var once, end sync.Once
+	goOn = func() { end.Do(func() { close(release) }) }
+	t.Cleanup(goOn)
+	killed = func() {
+		t.Helper()
+		select {
+		case <-said:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the guard said no kill in 20s")
+		}
+	}
+	return func(string) {
+		once.Do(func() { close(said) })
+		<-release
+	}, killed, goOn
 }
 
 // The guard spares the own process of a guest harness, which the spawner marked, and kills its
@@ -369,7 +405,12 @@ func guardAGuestHarness(t *testing.T) *guestHarnessRig {
 		s := frametest.Spawn("sh", "-c", script)
 		s.GuestHarness = &guestHarness
 		call = r.peer.Open(s)
-		return call, int(r.peer.Next(call).GetStarted().GetPid())
+		first := r.peer.Next(call)
+		// A spawn that failed has no pid. A 0 here would make the Cleanup kill the process group of the test.
+		if first.GetStarted() == nil {
+			t.Fatalf("the spawn of %q: got %v, not Started", script, first)
+		}
+		return call, int(first.GetStarted().GetPid())
 	}
 	// The guest harness starts a child, says its pid, and waits for it, as a shell call does.
 	r.h, r.harness = spawn(true, "sleep 60 & echo $!; wait; echo child-ended; sleep 60")
@@ -392,7 +433,9 @@ func guardAGuestHarness(t *testing.T) *guestHarnessRig {
 	}
 	t.Cleanup(func() {
 		for _, pid := range []int{r.harness, r.child, r.other} {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+			if pid > 1 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
 		}
 	})
 	return r
@@ -411,7 +454,9 @@ func (r *guestHarnessRig) write(name, text string) {
 }
 
 // start lists the processes, and more, in cgroup.procs, sets the usage near the limit, and starts
-// the guard.
+// the guard. The usage falls when the guard says that it killed the guest harness, which held the
+// memory. The guard says it in the poll of the kill, so its next poll reads the lower usage, also
+// where the host is slow to reap the guest harness.
 func (r *guestHarnessRig) start(more ...int) {
 	var list strings.Builder
 	for _, p := range append([]int{1, os.Getpid(), r.harness, r.child, r.other}, more...) {
@@ -423,6 +468,11 @@ func (r *guestHarnessRig) start(more ...int) {
 	r.stopGuard = make(chan struct{})
 	StartGuard(GuardConfig{Cgroup: r.cg, Shm: r.shm}, r.kills, os.Getpid(), r.spared,
 		func(line string) {
+			if strings.Contains(line, " killed=agents,guest-harness ") {
+				if err := os.WriteFile(filepath.Join(r.cg, "memory.stat"), []byte("anon 0\nshmem 0\n"), 0o644); err != nil {
+					r.t.Error(err)
+				}
+			}
 			select {
 			case r.logs <- line:
 			default:
@@ -696,27 +746,21 @@ func TestStartGuardNamesTheKilledProcessAndKeepsThePeak(t *testing.T) {
 	kills := NewKills()
 	stop := make(chan struct{})
 	defer close(stop)
-	StartGuard(GuardConfig{Cgroup: cg, Shm: shm}, kills, os.Getpid(), nil, func(string) {}, stop)
+	hold, killed, _ := holdAtTheKill(t)
+	StartGuard(GuardConfig{Cgroup: cg, Shm: shm}, kills, os.Getpid(), nil, hold, stop)
 	_ = child.Wait()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		kills.mu.Lock()
-		kept := append([]pendingKill(nil), kills.kept...)
-		read := kills.peak
-		kills.mu.Unlock()
-		if len(kept) == 1 {
-			top := kept[0].kill.Top
-			if len(top) != 1 || top[0].Name != "sleep" {
-				t.Fatalf("top %v: the killed child, by its name", top)
-			}
-			if peak, limit := read(); peak != 2040109465 || limit != 2147483648 {
-				t.Fatalf("peak %d of %d", peak, limit)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("kept %d kills", len(kept))
-		}
-		time.Sleep(10 * time.Millisecond)
+	killed()
+	kills.mu.Lock()
+	kept := append([]pendingKill(nil), kills.kept...)
+	read := kills.peak
+	kills.mu.Unlock()
+	if len(kept) != 1 {
+		t.Fatalf("kept %d kills, want 1", len(kept))
+	}
+	if top := kept[0].kill.Top; len(top) != 1 || top[0].Name != "sleep" {
+		t.Fatalf("top %v: the killed child, by its name", top)
+	}
+	if peak, limit := read(); peak != 2040109465 || limit != 2147483648 {
+		t.Fatalf("peak %d of %d", peak, limit)
 	}
 }
