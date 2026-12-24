@@ -365,14 +365,15 @@ func streamWriteAll(t *testing.T, h *harness, root, rel string, chunks ...string
 	return h.Next(call)
 }
 
-// No read waits at a FIFO that Workspace code puts in the place of a file between the two opens of the read. The FIFO
-// has a writer that writes nothing, so a read of it would never end.
-func TestAFifoSwappedInDuringTheOpenIsNeverRead(t *testing.T) {
-	h := serve(t, Options{})
+// Workspace code can put another file in the place of a file between the two opens of a call. The call fails, and
+// waits at no FIFO: this one has a writer that writes nothing, so a read of it would never end.
+func TestAFileSwappedInDuringTheOpenIsNeverUsed(t *testing.T) {
 	dir := realTemp(t)
-	file, fifo := filepath.Join(dir, "file"), filepath.Join(dir, "fifo")
-	if err := os.WriteFile(file, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
+	file, fifo, other := filepath.Join(dir, "file"), filepath.Join(dir, "fifo"), filepath.Join(dir, "other")
+	for _, path := range []string{file, other} {
+		if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
@@ -382,36 +383,43 @@ func TestAFifoSwappedInDuringTheOpenIsNeverRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Close() }()
-	var stop atomic.Bool
-	var swaps sync.WaitGroup
-	swaps.Go(func() {
-		const atFdcwd, exchange = -100, 2
-		for !stop.Load() {
-			_ = renameat2(atFdcwd, file, atFdcwd, fifo, exchange)
-		}
-	})
-	defer func() { stop.Store(true); swaps.Wait() }()
-	ends := map[string]int{}
-	for i := range 6000 {
-		var body proto.Message = streamRead(dir, "file", 100, 100)
-		if i%2 == 1 {
-			body = openRead(file, 100)
-		}
-		call := h.Open(body)
-		for last := false; !last; {
-			m := h.Try(call, 5*time.Second)
-			if m == nil {
-				t.Fatalf("read %d (%T) waits at the FIFO; so far %v", i, body, ends)
-			}
-			last = m.GetReadOpened() == nil && m.GetPart() == nil
-			if last {
-				ends[fmt.Sprintf("%T %s", frametest.Body(m), m.GetError().GetCode())]++
-			}
+	exchange := func(with string) {
+		const atFdcwd, renameExchange = -100, 2
+		if err := renameat2(atFdcwd, file, atFdcwd, with, renameExchange); err != nil {
+			t.Errorf("the exchange with %s: %v", with, err)
 		}
 	}
-	// The swaps came between the two opens, or the test shows nothing.
-	if ends["*guestpb.Error EAGAIN"] == 0 {
-		t.Errorf("no read met a swap: %v", ends)
+	for _, c := range []struct {
+		name string
+		with string
+		body proto.Message
+		code string
+	}{
+		{"stream read, FIFO", fifo, streamRead(dir, "file", 100, 100), "EAGAIN"},
+		{"stream read, file", other, streamRead(dir, "file", 100, 100), "EAGAIN"},
+		{"read, FIFO", fifo, openRead(file, 100), codeNotRegular},
+		{"read, file", other, openRead(file, 100), "EAGAIN"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			swaps := 0
+			before := betweenOpens
+			betweenOpens = func() { swaps++; exchange(c.with) }
+			h := serve(t, Options{})
+			m := h.Try(h.Open(c.body), 5*time.Second)
+			// The spawner has ended before the seam is read and put back.
+			h.close()
+			betweenOpens = before
+			if swaps != 1 {
+				t.Fatalf("%d swaps", swaps)
+			}
+			exchange(c.with)
+			if m == nil {
+				t.Fatal("the call waits at the FIFO")
+			}
+			if m.GetError().GetCode() != c.code {
+				t.Fatalf("%v, not %s", m, c.code)
+			}
+		})
 	}
 }
 

@@ -6,10 +6,15 @@ import assert from "node:assert/strict";
 import { setImmediate as tick } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { runIn, type ChildPolicy } from "../src/children.ts";
 import { decode } from "../src/guest-frame.ts";
 import { FromGuestSchema } from "../src/guestpb/jr2/guest/v1/guest_pb.js";
 import { JoinedBytes } from "../src/joined-bytes.ts";
+import { SpawnerStdioTransport } from "../src/mcp-stdio.ts";
+import { OutputBound } from "../src/output-folder.ts";
 import { STREAM_WINDOW } from "../src/spawner.ts";
+import { guestStepIO } from "../src/step-io.ts";
+import { bashOps } from "../src/tool-ops.ts";
 import { bytesOf, sharedCases } from "./support/frame-cases.ts";
 import { fromGuest, wire } from "./support/guest-wire.ts";
 
@@ -82,6 +87,85 @@ test("a stream read gives the bytes of its parts in their order, whatever their 
   }
 });
 
+const OUT = 256 * 1024;
+/** What the Harness holds of `OUT` bytes of stdout that comes in parts of 1 byte, in MiB: `start` starts the program, and
+ * `end` gives its answer after the exit. */
+async function heldOfOutput<T>(start: (domain: ChildPolicy) => T): Promise<{ cost: number; started: T }> {
+  const w = wire({
+    reply: (f) =>
+      f.kind === "spawn"
+        ? fromGuest(f.call, "started", { pid: 7 })
+        : f.kind === "stat"
+          ? fromGuest(f.call, "statResult", { kind: 2, size: 1n, mtimeMs: 1n, realpath: "/" })
+          : undefined,
+  });
+  const started = start({ env: {}, spawner: w.spawner });
+  for (let i = 0; i < 1000 && w.of("spawn").length === 0; i++) await tick();
+  const { call } = w.of("spawn")[0]!;
+  await tick();
+  const some = Buffer.concat(
+    Array.from({ length: 4096 }, () => fromGuest(call, "output", { stream: 1, data: Buffer.from("a") })),
+  );
+  const before = held();
+  let cost = 0;
+  for (let sent = 0; sent < OUT; sent += 4096) {
+    w.bytes(some);
+    // The most, not the last: a file that takes the bytes also frees them.
+    if (sent % (OUT / 8) === 0) cost = Math.max(cost, held() - before);
+    await tick();
+  }
+  cost = Math.max(cost, held() - before);
+  assert.equal(w.killed(), 0);
+  w.push(call, "exit", { end: { case: "code", value: 0 } });
+  return { cost, started };
+}
+
+test("a program's output that comes in parts of 1 byte costs about its bytes, whoever holds it", async () => {
+  const run = await heldOfOutput((d) => runIn(d, ["git"], { cwd: "/", maxBuffer: 64 * MIB }));
+  assert.equal((await run.started).stdout.length, OUT);
+  const step = await heldOfOutput((d) => guestStepIO(d).run({ argv: ["git"], cwd: "/", env: {}, maxOut: 64 * MIB }));
+  assert.equal((await step.started).out.length, OUT);
+  // pi gives each piece to the stream of its file, which holds it until the disk takes it.
+  const toPi: Buffer[] = [];
+  const shell = await heldOfOutput((d) => bashOps(d).exec("yes", "/", { onData: (data) => void toPi.push(data) }));
+  await shell.started;
+  assert.equal(Buffer.concat(toPi).length, OUT);
+  // One line that has no end yet.
+  const mcp = await heldOfOutput(async (children) => {
+    const server = new SpawnerStdioTransport({ name: "m", argv: ["m"], cwd: "/", children });
+    await server.start();
+    return server;
+  });
+  await mcp.started;
+  // Each was about 30 MiB with a Buffer for each part.
+  const costs = { runIn: run.cost, step: step.cost, shell: shell.cost, mcp: mcp.cost };
+  assert.ok(Math.max(...Object.values(costs)) < 4, `MiB for 256 KiB: ${JSON.stringify(costs)}`);
+});
+
+test("the end of a long output that comes in parts of 1 byte costs about its bytes, and is its last bytes", () => {
+  const sent: Buffer[] = [];
+  const bound = new OutputBound((data) => void sent.push(data), 3, 500_000);
+  const before = held();
+  for (let i = 0; i < MIB; i++) bound.data(Buffer.from([97 + (i % 26)]));
+  const cost = held() - before;
+  assert.ok(cost < 4, `${cost} MiB for the last 500,000 bytes`);
+  bound.end();
+  const [head, line, tail] = sent.map((b) => b.toString("latin1"));
+  assert.equal(head, "abc");
+  assert.match(line!, new RegExp(`^\n\\[jr2: ${MIB - 3 - 500_000} bytes of this output after its first 3 `));
+  assert.equal(tail!.length, 500_000);
+  assert.ok([...tail!].every((c, i) => c.charCodeAt(0) === 97 + ((MIB - 500_000 + i) % 26)));
+});
+
+test("a long output holds no more than its end while the call runs", () => {
+  const bound = new OutputBound(() => {}, 3, 1000);
+  const before = held();
+  for (let i = 0; i < 128; i++) bound.data(Buffer.alloc(64 * 1024));
+  const cost = held() - before;
+  assert.ok(cost < 2, `${cost} MiB for the last 1000 bytes of 8 MiB`);
+  bound.end();
+});
+
 test("joined bytes: many small parts that are taken one at a time or all at once cost about their bytes", () => {
   const joined = new JoinedBytes();
   const all = new JoinedBytes();
@@ -99,6 +183,27 @@ test("joined bytes: many small parts that are taken one at a time or all at once
   const bytes = all.takeAll();
   assert.ok(bytes.every((b, i) => b === (i & 0xff)) && bytes.length === 500_000);
   assert.equal(all.size, 0);
+});
+
+test("joined bytes: a piece that a reader keeps does not keep the pool of node's small Buffers", () => {
+  const before = held();
+  const kept: Buffer[] = [];
+  // The pool gives other bytes between the parts, as for the frames of a connection.
+  const other = (): void => void Array.from({ length: 16 }, () => Buffer.allocUnsafe(Buffer.poolSize / 16));
+  for (let i = 0; i < 500; i++) {
+    const joined = new JoinedBytes();
+    for (const part of [Buffer.from("small"), Buffer.allocUnsafe(16 * 1024)]) {
+      joined.push(part);
+      kept.push(joined.take()!);
+      other();
+    }
+    joined.push(Buffer.from("a"));
+    joined.push(Buffer.alloc(16 * 1024));
+    kept.push(joined.takeAll());
+    other();
+  }
+  const cost = held() - before;
+  assert.ok(cost < 20, `${cost} MiB for ${kept.length} pieces with 16 MiB`);
 });
 
 test("a connection that ended holds no bytes of a frame that was not whole, though a caller holds its process", async () => {

@@ -14,6 +14,7 @@ import { execInDomain } from "../src/shell.ts";
 import { AtEnd, IfThere } from "../src/guestpb/jr2/guest/v1/guest_pb.js";
 import { EXIT_AFTER_KILL_MS, MAX_READDIR, SpawnerGoneError, SpawnLostError } from "../src/spawner.ts";
 import { workingToolsFor } from "../src/working-tools.ts";
+import { alive, ends } from "./support/alive.ts";
 import { testChildren } from "./support/children.ts";
 import { fromGuest, wire } from "./support/guest-wire.ts";
 
@@ -29,15 +30,6 @@ async function bash(command: string, cwd = children.env.TMPDIR!): Promise<string
   return first.text;
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 test("a later bash call finds a server that an earlier call started, reads its environ and cwd, and ends it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "jr2-spawner-server-"));
   const pidFile = join(dir, "server.pid");
@@ -51,8 +43,7 @@ test("a later bash call finds a server that an earlier call started, reads its e
     `p=$(cat ${pidFile}); tr '\\0' '\\n' < /proc/$p/environ | grep '^SERVER_MARK='; readlink /proc/$p/cwd; kill $p && echo killed`,
   );
   assert.equal(seen, `SERVER_MARK=here\n${dir}\nkilled\n`);
-  for (let i = 0; i < 500 && alive(pid); i++) await sleep(20);
-  assert.ok(!alive(pid), "the later call ended it");
+  assert.ok(await ends(pid), "the later call ended it");
 });
 
 /** Bytes with their length before them: a frame whose message the test writes itself. */

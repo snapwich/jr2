@@ -21,6 +21,7 @@ import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { ChildPolicy } from "./children.ts";
+import { JoinedBytes } from "./joined-bytes.ts";
 import { FileOpError, SpawnerGoneError, SpawnError, SpawnLostError, type Spawner } from "./spawner.ts";
 
 /** What a program of a step answered: its exit code (1 for a signal or a start that failed), its
@@ -311,10 +312,9 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(r.env)) if (v !== undefined) env[k] = v;
   return new Promise((resolve, reject) => {
-    const out: Buffer[] = [];
-    let outLen = 0;
-    let err = "";
-    let errLen = 0;
+    const out = new JoinedBytes();
+    const err = new JoinedBytes();
+    const errText = () => err.takeAll().toString("utf8").trim();
     let over = false;
     const proc = spawner.spawn(
       // Tied: when the guest agent's connection ends during the step, the guest agent kills this
@@ -325,19 +325,16 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
       {
         onStdout: (chunk) => {
           if (over) return;
-          if (outLen + chunk.length > r.maxOut) {
+          if (out.size + chunk.length > r.maxOut) {
             over = true;
+            out.clear();
             proc.signal("SIGKILL");
             return;
           }
           out.push(chunk);
-          outLen += chunk.length;
         },
         onStderr: (chunk) => {
-          if (errLen >= MAX_ERR) return;
-          const piece = chunk.subarray(0, MAX_ERR - errLen);
-          err += piece.toString("utf8");
-          errLen += piece.length;
+          err.push(chunk.subarray(0, MAX_ERR - err.size));
         },
       },
     );
@@ -368,8 +365,8 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
         if (late) {
           return resolve({
             code: 1,
-            out: Buffer.concat(out, outLen),
-            err: err.trim(),
+            out: out.takeAll(),
+            err: errText(),
             fault: `${r.argv[0]} did not end within ${r.timeoutMs} ms, and was killed`,
           });
         }
@@ -377,14 +374,14 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
           return resolve({
             code: 1,
             out: Buffer.alloc(0),
-            err: err.trim(),
+            err: errText(),
             fault: `${r.argv[0]} wrote more than ${r.maxOut} bytes, and the step took none of them`,
           });
         }
         resolve({
           code: exit.code ?? 1,
-          out: Buffer.concat(out, outLen),
-          err: err.trim(),
+          out: out.takeAll(),
+          err: errText(),
           ...(exit.code === null
             ? { fault: `${r.argv[0]} ended by ${exit.signal ?? "a cause that is not known"}` }
             : {}),
@@ -400,7 +397,7 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
           return resolve({
             code: 1,
             out: Buffer.alloc(0),
-            err: err.trim(),
+            err: errText(),
             fault: `${r.argv[0]} did not end within ${r.timeoutMs} ms, and was killed; ${e.message}`,
           });
         }

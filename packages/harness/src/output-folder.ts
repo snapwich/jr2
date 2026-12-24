@@ -29,6 +29,7 @@ import { logLine } from "./log-line.ts";
 import { open, unlink } from "node:fs/promises";
 import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { JoinedBytes } from "./joined-bytes.ts";
 import { FileOpError, MAX_READDIR, TOO_LARGE, type FileOps } from "./spawner.ts";
 
 /** What the folder keeps after a call, besides the newest file and the files of calls in flight. */
@@ -152,7 +153,7 @@ type OutputFile = { path: string; size: number; mtimeMs: number };
  * connection takes a write of this size (`MAX_GUEST_QUEUE`, 64 MiB). */
 export const OUTPUT_COPY_BYTES = 32 * 1024 * 1024;
 
-/** The first bytes of one call's output that go to pi at once, before the bound holds the rest. */
+/** The first bytes of one call's output that go to pi while the call runs, before the bound holds the rest. */
 export const OUTPUT_HEAD_BYTES = 1024 * 1024;
 
 /** Room for the line that says what the bound did not keep. */
@@ -169,7 +170,7 @@ export const OUTPUT_TAIL_BYTES = OUTPUT_COPY_BYTES - OUTPUT_HEAD_BYTES - OUTPUT_
  * no bound of its own. In a Custodian that folder is on the `harness-tmp` emptyDir, a disk volume
  * with a `sizeLimit`: past it the kubelet evicts the Workspace's Custodian, so one command that
  * prints more than the volume holds would lose the Workspace. So the bound stands between the shell
- * and pi: the first `OUTPUT_HEAD_BYTES` go to pi at once; after them it holds only the last
+ * and pi: the first `OUTPUT_HEAD_BYTES` go to pi as they come; after them it holds only the last
  * `OUTPUT_TAIL_BYTES`, in this process's memory, and when the call ends it gives pi one line that
  * says how many bytes it did not keep, then the tail. The file is then at most `OUTPUT_COPY_BYTES`.
  *
@@ -181,13 +182,23 @@ export class OutputBound {
   readonly #send: (data: Buffer) => void;
   readonly #head: number;
   readonly #tail: number;
-  #sent = 0;
-  #held: Buffer[] = [];
-  #heldBytes = 0;
+  readonly #log: (line: string) => void;
+  /** How many bytes of the head came, and those that did not go on yet. */
+  #headed = 0;
+  readonly #first = new JoinedBytes();
+  #sending: ReturnType<typeof setImmediate> | undefined;
+  /** The bytes after the head: the last of them. */
+  readonly #held = new JoinedBytes();
   #dropped = 0;
   #ended = false;
 
-  constructor(send: (data: Buffer) => void, head = OUTPUT_HEAD_BYTES, tail = OUTPUT_TAIL_BYTES) {
+  constructor(
+    send: (data: Buffer) => void,
+    head = OUTPUT_HEAD_BYTES,
+    tail = OUTPUT_TAIL_BYTES,
+    log: (line: string) => void = (line) => console.error(line),
+  ) {
+    this.#log = log;
     this.#send = send;
     this.#head = head;
     this.#tail = tail;
@@ -197,36 +208,54 @@ export class OutputBound {
   data(chunk: Buffer): void {
     if (this.#ended || chunk.length === 0) return;
     let rest = chunk;
-    if (this.#sent < this.#head) {
-      const room = this.#head - this.#sent;
+    if (this.#headed < this.#head) {
+      const room = this.#head - this.#headed;
       if (rest.length <= room) {
-        this.#sent += rest.length;
-        this.#send(rest);
+        this.#headed += rest.length;
+        this.#first.push(rest);
+        // What comes in one turn of the event loop goes on together: pi's file holds each piece until the disk takes
+        // it, and the guest agent chooses the size of a piece, down to 1 byte (ADR-0088).
+        this.#sending ??= setImmediate(() => {
+          try {
+            this.#sendFirst();
+          } catch (err) {
+            // Nothing waits for this turn: the throw would end the Harness.
+            this.#log(
+              logLine("harness", [
+                ["action", "listener-threw"],
+                ["error", err instanceof Error ? err.message : String(err)],
+                ["msg", "pi did not take a part of a bash call's output"],
+              ]),
+            );
+          }
+        });
         return;
       }
       // At the start of a character: a UTF-8 continuation byte is 10xxxxxx.
       let at = room;
       while (at > 0 && (rest[at]! & 0xc0) === 0x80) at--;
-      this.#sent = this.#head;
-      if (at > 0) this.#send(rest.subarray(0, at));
+      this.#headed = this.#head;
+      this.#first.push(rest.subarray(0, at));
+      this.#sendFirst();
       rest = rest.subarray(at);
     }
-    // A copy: the spawner can use the chunk's memory again.
-    this.#held.push(Buffer.from(rest));
-    this.#heldBytes += rest.length;
-    while (this.#heldBytes - this.#held[0]!.length >= this.#tail) {
-      const first = this.#held.shift()!;
-      this.#heldBytes -= first.length;
-      this.#dropped += first.length;
-    }
+    this.#held.push(rest);
+    this.#dropped += this.#held.dropTo(this.#tail);
+  }
+
+  /** Gives pi the bytes of the head that wait. */
+  #sendFirst(): void {
+    clearImmediate(this.#sending);
+    this.#sending = undefined;
+    if (this.#first.size > 0) this.#send(this.#first.takeAll());
   }
 
   /** The call ended: the line, then the tail, go to pi. Nothing after this goes. */
   end(): void {
     if (this.#ended) return;
     this.#ended = true;
-    let tail = Buffer.concat(this.#held);
-    this.#held = [];
+    this.#sendFirst();
+    let tail = this.#held.takeAll();
     if (tail.length > this.#tail) {
       this.#dropped += tail.length - this.#tail;
       tail = tail.subarray(tail.length - this.#tail);

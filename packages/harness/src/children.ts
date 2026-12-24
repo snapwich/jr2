@@ -18,6 +18,7 @@ import { logLine } from "./log-line.ts";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { GuestKills } from "./guest-kills.ts";
+import { JoinedBytes } from "./joined-bytes.ts";
 import {
   SpawnError,
   Spawner,
@@ -364,10 +365,8 @@ export function runIn(
     return Promise.resolve({ code: null, signal: null, stdout: "", stderr: "", error: abortError() });
   }
   return new Promise((resolve) => {
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let outLen = 0;
-    let errLen = 0;
+    const out = new JoinedBytes();
+    const err = new JoinedBytes();
     let stopped: (Error & { code?: unknown }) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let killer: ReturnType<typeof setTimeout> | undefined;
@@ -380,9 +379,9 @@ export function runIn(
       killer = setTimeout(() => proc?.signal("SIGKILL"), RUN_TERM_GRACE_MS);
     };
     const onAbort = () => stop(abortError());
-    const keep = (into: Buffer[], len: number, chunk: Buffer, stream: string): number => {
-      if (stopped !== undefined) return len;
-      const room = maxBuffer - len;
+    const keep = (into: JoinedBytes, chunk: Buffer, stream: string): void => {
+      if (stopped !== undefined) return;
+      const room = maxBuffer - into.size;
       if (chunk.length > room) {
         into.push(chunk.subarray(0, Math.max(0, room)));
         stop(
@@ -390,10 +389,9 @@ export function runIn(
             code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
           }),
         );
-        return maxBuffer;
+        return;
       }
       into.push(chunk);
-      return len + chunk.length;
     };
     proc = children.spawner.spawn(
       {
@@ -404,8 +402,8 @@ export function runIn(
         ...(opts.oomScoreAdj !== undefined ? { oomScoreAdj: opts.oomScoreAdj } : {}),
       },
       {
-        onStdout: (c) => void (outLen = keep(out, outLen, c, "stdout")),
-        onStderr: (c) => void (errLen = keep(err, errLen, c, "stderr")),
+        onStdout: (c) => keep(out, c, "stdout"),
+        onStderr: (c) => keep(err, c, "stderr"),
       },
     );
     if (opts.input !== undefined) {
@@ -419,7 +417,7 @@ export function runIn(
         opts.timeoutMs,
       );
     }
-    const text = (bufs: Buffer[]) => decode(bufs, encoding);
+    const text = (bytes: JoinedBytes) => decode(bytes, encoding);
     const done = (result: RunResult) => {
       if (timer) clearTimeout(timer);
       if (killer) clearTimeout(killer);
@@ -458,9 +456,12 @@ export function runIn(
  * SIGTERM at once; a program that does not end in this time does not choose to. */
 export const RUN_TERM_GRACE_MS = 2_000;
 
-function decode(bufs: Buffer[], encoding: BufferEncoding): string {
+/** The text of `bytes`, which are gone after it: each piece goes as its text is made. */
+function decode(bytes: JoinedBytes, encoding: BufferEncoding): string {
   const d = new StringDecoder(encoding);
-  return bufs.map((b) => d.write(b)).join("") + d.end();
+  let text = "";
+  for (let piece = bytes.take(); piece !== undefined; piece = bytes.take()) text += d.write(piece);
+  return text + d.end();
 }
 
 function abortError(): Error & { code: string } {

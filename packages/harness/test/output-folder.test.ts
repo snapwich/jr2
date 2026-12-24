@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate as tick } from "node:timers/promises";
 import { mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,6 +105,29 @@ function bounded(chunks: string[], head: number, tail: number): string {
 test("an output below the bound goes on whole, with no line of jr2's", () => {
   assert.equal(bounded(["one\n", "two\n", "three\n"], 8, 8), "one\ntwo\nthree\n");
   assert.equal(bounded(["0123456789abcdef"], 8, 8), "0123456789abcdef", "head and tail together hold it");
+});
+
+test("the head goes on while the call runs, and a reader that throws ends nothing", async () => {
+  const sent: string[] = [];
+  const lines: string[] = [];
+  const bound = new OutputBound(
+    (data) => {
+      if (sent.push(data.toString()) === 1) throw new Error("no room");
+    },
+    8,
+    8,
+    (line) => void lines.push(line),
+  );
+  bound.data(Buffer.from("on"));
+  bound.data(Buffer.from("e "));
+  await tick();
+  bound.data(Buffer.from("two"));
+  await tick();
+  assert.deepEqual(sent, ["one ", "two"]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /action=listener-threw .*no room/);
+  bound.end();
+  assert.equal(sent.length, 2);
 });
 
 test("an output above the bound keeps its head and its last bytes, and says how many it did not keep", () => {

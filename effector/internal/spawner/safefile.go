@@ -244,6 +244,7 @@ func openRegular(op, root, rel string) (*os.File, syscall.Stat_t, *safeError) {
 		return nil, st, refuse(codeNotRegular, "%s %s/%s: it is %s, not a regular file, and the guest agent "+
 			"reads only a regular file (ADR-0076)", op, root, rel, kindWords(st.Mode))
 	}
+	betweenOpens()
 	fd, serr := openBeneath(op, root, rootfd, rel, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY)
 	if serr != nil {
 		return nil, st, serr

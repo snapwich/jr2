@@ -12,6 +12,7 @@
 
 import { parseJsonRpcMessage, type JsonRpcMessage, type McpTransport } from "@earendil-works/pi-mcp";
 import type { ChildPolicy } from "./children.ts";
+import { JoinedBytes } from "./joined-bytes.ts";
 import type { Spawned } from "./spawner.ts";
 
 /** The longest line that the transport reads from a server: a longer one ends the server. */
@@ -40,8 +41,7 @@ export class SpawnerStdioTransport implements McpTransport {
   private readonly server: StdioServer;
   private readonly listeners: Listeners = { message: new Set(), error: new Set(), close: new Set() };
   private proc: Spawned | undefined;
-  private buffered: Buffer[] = [];
-  private bufferedBytes = 0;
+  private readonly buffered = new JoinedBytes();
   private closed = false;
   private closeSaid = false;
 
@@ -118,19 +118,18 @@ export class SpawnerStdioTransport implements McpTransport {
   private read(chunk: Buffer): void {
     let start = 0;
     for (let at = chunk.indexOf(0x0a); at !== -1; at = chunk.indexOf(0x0a, start)) {
-      this.buffered.push(chunk.subarray(start, at));
-      const line = Buffer.concat(this.buffered).toString("utf8");
-      this.buffered = [];
-      this.bufferedBytes = 0;
+      let line = chunk.subarray(start, at);
+      if (this.buffered.size > 0) {
+        this.buffered.push(line);
+        line = this.buffered.takeAll();
+      }
       start = at + 1;
-      this.line(line);
+      this.line(line.toString("utf8"));
     }
     if (start < chunk.length) {
       this.buffered.push(chunk.subarray(start));
-      this.bufferedBytes += chunk.length - start;
-      if (this.bufferedBytes > MAX_LINE_BYTES) {
-        this.buffered = [];
-        this.bufferedBytes = 0;
+      if (this.buffered.size > MAX_LINE_BYTES) {
+        this.buffered.clear();
         this.emitError(new Error(`the stdio MCP server ${this.server.name} wrote a line longer than 16 MiB`));
         void this.close();
       }

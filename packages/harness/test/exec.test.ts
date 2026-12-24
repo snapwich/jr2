@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Execs } from "../src/exec.ts";
 import { harnessApp } from "../src/app.ts";
 import type { ExecRead } from "../src/wire.ts";
+import { ends } from "./support/alive.ts";
 import { testChildren } from "./support/children.ts";
 import { fromGuest, wire } from "./support/guest-wire.ts";
 
@@ -176,16 +177,7 @@ test("the timeout kills the process group, children included", async () => {
     }
   }
   assert.ok(pid !== undefined, "a grandchild started before the timeout in one of the trials");
-  // The kernel removes a killed process when its new parent reaps it, which a loaded host can delay.
-  for (let i = 0; i < 600; i++) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      break;
-    }
-    await sleep(50);
-  }
-  assert.throws(() => process.kill(pid, 0), /ESRCH/, "the grandchild is gone too");
+  assert.ok(await ends(pid), "the grandchild is gone too");
 });
 
 test("kill ends the group and settles `killed`", async () => {
@@ -213,16 +205,7 @@ test("its top process exits: the group ends with it, a grandchild included", asy
   const { read } = await settled(execs, "e5b");
   assert.deepEqual(read.output, { outcome: "exited", code: 0, tail: "" });
   const pid = Number(readFileSync(pidFile, "utf8"));
-  // The kernel removes a killed process when its new parent reaps it, which a loaded host can delay.
-  for (let i = 0; i < 600; i++) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      break;
-    }
-    await sleep(50);
-  }
-  assert.throws(() => process.kill(pid, 0), /ESRCH/, "the grandchild did not outlive the exec");
+  assert.ok(await ends(pid), "the grandchild did not outlive the exec");
 });
 
 test("a kill that arrives before its start: the start runs nothing (D1 holds a fast exit)", async () => {

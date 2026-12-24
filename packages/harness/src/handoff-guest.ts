@@ -32,6 +32,7 @@ import type { ChildPolicy } from "./children.ts";
 import { CLEAN, stepProbe } from "./cut.ts";
 import { findImageGit, type ImageGit } from "./repo-network.ts";
 import { HANDOFF_LAND_DIR, LandFault, LandParser, landedFolder } from "./handoff-form.ts";
+import { JoinedBytes } from "./joined-bytes.ts";
 import { pointersOfRange, rangeOf, type GitBytes } from "./lfs-pointer.ts";
 import { FileOpError, SpawnerGoneError, TOO_LARGE, type Spawner } from "./spawner.ts";
 import { guestStepIO, StepStopped, type StepIO, type StepRead, type StepWrite } from "./step-io.ts";
@@ -90,8 +91,7 @@ export function bundleGuest(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let paused = false;
   let resume: (() => void) | undefined;
-  let pending: Buffer[] = [];
-  let pendingLen = 0;
+  const pending = new JoinedBytes();
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let reading: StepRead | undefined;
 
@@ -143,10 +143,8 @@ export function bundleGuest(
   const flush = (): void => {
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = undefined;
-    if (done || pendingLen === 0) return;
-    const bytes = Buffer.concat(pending, pendingLen);
-    pending = [];
-    pendingLen = 0;
+    if (done || pending.size === 0) return;
+    const bytes = pending.takeAll();
     push(line({ data: bytes.length }));
     push(new Uint8Array(bytes));
   };
@@ -162,8 +160,7 @@ export function bundleGuest(
         const take = chunk.subarray(0, Math.min(chunk.length, size - got));
         got += take.length;
         pending.push(take);
-        pendingLen += take.length;
-        if (got === size || pendingLen >= DATA_FRAME) flush();
+        if (got === size || pending.size >= DATA_FRAME) flush();
         else flushTimer ??= setTimeout(flush, DATA_WAIT_MS);
         if (got === size) break;
       }

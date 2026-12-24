@@ -1135,6 +1135,10 @@ func (e *notRegularError) Error() string {
 // opOpen names the open of a path in an error.
 const opOpen = "open"
 
+// betweenOpens runs between the first look at a file and its second open, here and in openRegular. A test puts another
+// file in its place there, as Workspace code can.
+var betweenOpens = func() {}
+
 // openRegularPath opens path for a Read (flags O_RDONLY) or a Write (O_WRONLY|O_CREAT|O_TRUNC), and
 // only a regular file, so that no open waits on a FIFO or a device and holds a thread of the guest
 // agent for ever. It reads the kind first with an O_PATH open, which opens no device and no FIFO;
@@ -1164,6 +1168,7 @@ func openRegularPath(op, path string, flags int) (*os.File, error) {
 			return nil, &notRegularError{op: op, path: path, kind: kindWords(before.Mode)}
 		}
 	}
+	betweenOpens()
 	fd, err := syscall.Open(path, flags|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0o666)
 	if err != nil {
 		return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
