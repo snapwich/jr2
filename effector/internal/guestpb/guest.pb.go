@@ -13,11 +13,14 @@
 // show that shape, the kind of the frame and its call. So the reader checks a length before it holds that many
 // bytes: first against the largest bound, and then against the bound of the kind. The bounds of a message:
 //   - the hello, at each peer: 256 bytes;
-//   - a FromGuest at the Harness: 64 MiB for a ReadResult, and 4 MiB for each other kind;
-//   - a FromGuest at the Effector: 256 KiB;
+//   - a MemoryKill and a MemoryPeak, at each peer: 4 KiB;
+//   - each other FromGuest at the Harness: 64 MiB for a ReadResult, 26 MiB for a ReaddirResult, and 4 MiB for
+//     each other kind;
+//   - each other FromGuest at the Effector: 256 KiB;
 //   - a ToGuest at the guest agent: 64 MiB.
-// The bound of a kind is a bound on memory: a decoder makes an object of each name in a list, so a message
-// of many small names takes many times its own length.
+// The bound of a kind is a bound on memory. A decoder makes an object of each item in a list, so a message of many
+// small items takes many times its own length: the most items of the list bound that, and a reader does not decode a
+// message above 4 KiB that has a wrong value (below).
 //
 // A CALL has a number. The peer gives it, from 1 up, and each new call has a larger number than the call
 // before it on the connection: no number is used twice. A frame that opens a call and each later frame of
@@ -42,8 +45,8 @@
 //     (below), but for the two exceptions that GuardKill and MemoryPeak state.
 // A peer never encodes a FromGuest message again: it copies the values that it checked.
 // The guest agent answers a request with a wrong VALUE with Error and the code EINVAL, and the connection
-// goes on. A later frame for a call that has ended does nothing, because the two can cross on the way; but a
-// Signal still goes to a process group for a time (below).
+// goes on; the start of the frame gives the call. A later frame for a call that has ended does nothing,
+// because the two can cross on the way; but a Signal still goes to a process group for a time (below).
 //
 // EACH FIELD IS THERE. A decoder can tell an absent field from a zero (this file's edition gives each field
 // explicit presence), and a writer sets each field, also to 0, false or empty text. An absent field ends the
@@ -199,7 +202,64 @@ func (OutputStream) EnumDescriptor() ([]byte, []int) {
 	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{1}
 }
 
-// FileKind is what a path is.
+// StatKind is what a path is, with its links resolved, so it is never a link. Its numbers are those of FileKind.
+type StatKind int32
+
+const (
+	// Refused.
+	StatKind_STAT_KIND_UNSPECIFIED StatKind = 0
+	// A regular file.
+	StatKind_STAT_KIND_FILE StatKind = 1
+	// A folder.
+	StatKind_STAT_KIND_DIRECTORY StatKind = 2
+	// A FIFO, a socket or a device.
+	StatKind_STAT_KIND_OTHER StatKind = 4
+)
+
+// Enum value maps for StatKind.
+var (
+	StatKind_name = map[int32]string{
+		0: "STAT_KIND_UNSPECIFIED",
+		1: "STAT_KIND_FILE",
+		2: "STAT_KIND_DIRECTORY",
+		4: "STAT_KIND_OTHER",
+	}
+	StatKind_value = map[string]int32{
+		"STAT_KIND_UNSPECIFIED": 0,
+		"STAT_KIND_FILE":        1,
+		"STAT_KIND_DIRECTORY":   2,
+		"STAT_KIND_OTHER":       4,
+	}
+)
+
+func (x StatKind) Enum() *StatKind {
+	p := new(StatKind)
+	*p = x
+	return p
+}
+
+func (x StatKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (StatKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_jr2_guest_v1_guest_proto_enumTypes[2].Descriptor()
+}
+
+func (StatKind) Type() protoreflect.EnumType {
+	return &file_jr2_guest_v1_guest_proto_enumTypes[2]
+}
+
+func (x StatKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use StatKind.Descriptor instead.
+func (StatKind) EnumDescriptor() ([]byte, []int) {
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{2}
+}
+
+// FileKind is what a path is, with no link followed.
 type FileKind int32
 
 const (
@@ -244,11 +304,11 @@ func (x FileKind) String() string {
 }
 
 func (FileKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_jr2_guest_v1_guest_proto_enumTypes[2].Descriptor()
+	return file_jr2_guest_v1_guest_proto_enumTypes[3].Descriptor()
 }
 
 func (FileKind) Type() protoreflect.EnumType {
-	return &file_jr2_guest_v1_guest_proto_enumTypes[2]
+	return &file_jr2_guest_v1_guest_proto_enumTypes[3]
 }
 
 func (x FileKind) Number() protoreflect.EnumNumber {
@@ -257,7 +317,7 @@ func (x FileKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use FileKind.Descriptor instead.
 func (FileKind) EnumDescriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{2}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{3}
 }
 
 // IfThere is what a Rename does when its new name is there. It is not a boolean, because one of the two
@@ -298,11 +358,11 @@ func (x IfThere) String() string {
 }
 
 func (IfThere) Descriptor() protoreflect.EnumDescriptor {
-	return file_jr2_guest_v1_guest_proto_enumTypes[3].Descriptor()
+	return file_jr2_guest_v1_guest_proto_enumTypes[4].Descriptor()
 }
 
 func (IfThere) Type() protoreflect.EnumType {
-	return &file_jr2_guest_v1_guest_proto_enumTypes[3]
+	return &file_jr2_guest_v1_guest_proto_enumTypes[4]
 }
 
 func (x IfThere) Number() protoreflect.EnumNumber {
@@ -311,7 +371,7 @@ func (x IfThere) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use IfThere.Descriptor instead.
 func (IfThere) EnumDescriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{3}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{4}
 }
 
 // Removed is what a Remove left.
@@ -351,11 +411,11 @@ func (x Removed) String() string {
 }
 
 func (Removed) Descriptor() protoreflect.EnumDescriptor {
-	return file_jr2_guest_v1_guest_proto_enumTypes[4].Descriptor()
+	return file_jr2_guest_v1_guest_proto_enumTypes[5].Descriptor()
 }
 
 func (Removed) Type() protoreflect.EnumType {
-	return &file_jr2_guest_v1_guest_proto_enumTypes[4]
+	return &file_jr2_guest_v1_guest_proto_enumTypes[5]
 }
 
 func (x Removed) Number() protoreflect.EnumNumber {
@@ -364,7 +424,7 @@ func (x Removed) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Removed.Descriptor instead.
 func (Removed) EnumDescriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{4}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{5}
 }
 
 // KillCause is which memory limit the kernel enforced.
@@ -408,11 +468,11 @@ func (x KillCause) String() string {
 }
 
 func (KillCause) Descriptor() protoreflect.EnumDescriptor {
-	return file_jr2_guest_v1_guest_proto_enumTypes[5].Descriptor()
+	return file_jr2_guest_v1_guest_proto_enumTypes[6].Descriptor()
 }
 
 func (KillCause) Type() protoreflect.EnumType {
-	return &file_jr2_guest_v1_guest_proto_enumTypes[5]
+	return &file_jr2_guest_v1_guest_proto_enumTypes[6]
 }
 
 func (x KillCause) Number() protoreflect.EnumNumber {
@@ -421,7 +481,7 @@ func (x KillCause) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use KillCause.Descriptor instead.
 func (KillCause) EnumDescriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{5}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{6}
 }
 
 // ToGuest is one frame from the Harness or the Effector to the guest agent.
@@ -2159,7 +2219,8 @@ type Read struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The file.
 	Path *string `protobuf:"bytes,1,opt,name=path" json:"path,omitempty"`
-	// The most bytes: 1 or more. A longer file is ETOOLARGE, and none of its bytes are sent.
+	// The most bytes: 0 or more. A longer file is ETOOLARGE, and none of its bytes are sent. So is a file of more
+	// than 63 MiB, for each `max`: the limit of a ReadResult, which leaves room in the frame.
 	Max           *uint64 `protobuf:"varint,2,opt,name=max" json:"max,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2212,7 +2273,7 @@ func (x *Read) GetMax() uint64 {
 // ReadResult is the last frame of a Read.
 type ReadResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The whole file, at most the `max` of the Read. Empty: the file is empty.
+	// The whole file: at most the `max` of the Read, and at most 63 MiB. Empty: the file is empty.
 	Data          []byte `protobuf:"bytes,1,opt,name=data" json:"data,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2261,7 +2322,7 @@ type Write struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The file.
 	Path *string `protobuf:"bytes,1,opt,name=path" json:"path,omitempty"`
-	// All that the file holds after the call. Empty: an empty file.
+	// All that the file holds after the call, at most 63 MiB. Empty: an empty file.
 	Data          []byte `protobuf:"bytes,2,opt,name=data" json:"data,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2360,8 +2421,8 @@ func (x *Stat) GetPath() string {
 // StatResult is the last frame of a Stat.
 type StatResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// What the path is. It is never a link.
-	Kind *FileKind `protobuf:"varint,1,opt,name=kind,enum=jr2.guest.v1.FileKind" json:"kind,omitempty"`
+	// What the path is.
+	Kind *StatKind `protobuf:"varint,1,opt,name=kind,enum=jr2.guest.v1.StatKind" json:"kind,omitempty"`
 	// Its size in bytes.
 	Size *uint64 `protobuf:"varint,2,opt,name=size" json:"size,omitempty"`
 	// When it was last changed, in milliseconds since 1970. A time before 1970 is below 0.
@@ -2402,11 +2463,11 @@ func (*StatResult) Descriptor() ([]byte, []int) {
 	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{21}
 }
 
-func (x *StatResult) GetKind() FileKind {
+func (x *StatResult) GetKind() StatKind {
 	if x != nil && x.Kind != nil {
 		return *x.Kind
 	}
-	return FileKind_FILE_KIND_UNSPECIFIED
+	return StatKind_STAT_KIND_UNSPECIFIED
 }
 
 func (x *StatResult) GetSize() uint64 {
@@ -2486,7 +2547,8 @@ type LstatResult struct {
 	Size *uint64 `protobuf:"varint,2,opt,name=size" json:"size,omitempty"`
 	// When it was last changed, in milliseconds since 1970. A time before 1970 is below 0.
 	MtimeMs *int64 `protobuf:"varint,3,opt,name=mtime_ms,json=mtimeMs" json:"mtime_ms,omitempty"`
-	// The text that a link holds: at most 4096 bytes, with no NUL. Empty for each other kind, and only there.
+	// The text that a link holds, with no NUL. Empty for each other kind, and only there. Linux holds at most 4096
+	// bytes, and each wrong byte becomes U+FFFD, which is 3 bytes: so at most 12288.
 	Target        *string `protobuf:"bytes,4,opt,name=target" json:"target,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2555,8 +2617,8 @@ type Readdir struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The folder.
 	Path *string `protobuf:"bytes,1,opt,name=path" json:"path,omitempty"`
-	// The most names: 1 or more. A folder with more is ETOOLARGE, and none of its names are sent. So is a
-	// folder whose names do not fit in a frame.
+	// The most names: 0 to 100,001. A folder with more is ETOOLARGE, and none of its names are sent. The largest is
+	// what a Handoff lists: 100,000 Git LFS objects, and one name more to see that there are too many.
 	Max           *uint32 `protobuf:"varint,2,opt,name=max" json:"max,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2610,8 +2672,8 @@ func (x *Readdir) GetMax() uint32 {
 type ReaddirResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The names, sorted, at most the `max` of the Readdir. No name is empty, `.` or `..`, or holds a `/` or a
-	// NUL, and each is at most 255 bytes, the longest name on Linux. The bound of the frame allows fewer names
-	// than the limit of the list.
+	// NUL, and each is at most 255 bytes, the longest name on Linux. The most names, each at its longest, fit in
+	// the bound of the frame.
 	Names         []string `protobuf:"bytes,1,rep,name=names" json:"names,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2797,7 +2859,7 @@ type StreamRead struct {
 	Root *string `protobuf:"bytes,1,opt,name=root" json:"root,omitempty"`
 	// The file beneath it.
 	Path *string `protobuf:"bytes,2,opt,name=path" json:"path,omitempty"`
-	// The most bytes: 1 or more. A file that is longer at the open is ETOOLARGE in the place of ReadOpened. A
+	// The most bytes: 0 or more. A file that is longer at the open is ETOOLARGE in the place of ReadOpened. A
 	// file that grows past it is ETOOLARGE in the place of the part that would pass it.
 	Max *uint64 `protobuf:"varint,3,opt,name=max" json:"max,omitempty"`
 	// The first credit in bytes, at most 1 GiB. 0: nothing is sent before a Credit.
@@ -3847,7 +3909,8 @@ func (x *GuardKill) GetTop() []*KilledProcess {
 // KilledProcess is one process that the memory guard killed.
 type KilledProcess struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The kernel's name of the process (its `comm`): at most 64 bytes. Workspace code chooses it.
+	// The name of the process: at most 64 bytes, also as JSON text, because the Harness gives it to the Orchestrator
+	// in JSON and bounds that answer (ADR-0062). Workspace code chooses it.
 	Name *string `protobuf:"bytes,1,opt,name=name" json:"name,omitempty"`
 	// The memory that it held, in bytes: at most 1 PiB.
 	Bytes         *uint64 `protobuf:"varint,2,opt,name=bytes" json:"bytes,omitempty"`
@@ -4081,11 +4144,11 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\x04code\x18\x01 \x01(\tB\n" +
 	"º\x18\x06\x18\x02 \x150\aR\x04code\x12\"\n" +
 	"\amessage\x18\x02 \x01(\tB\bº\x18\x04 \x80\x80\x04R\amessage\"\x06\n" +
-	"\x04Done\"\xdb\x04\n" +
+	"\x04Done\"\xdd\x04\n" +
 	"\x05Spawn\x12\"\n" +
 	"\x04argv\x18\x01 \x03(\tB\x0eº\x18\n" +
-	" \x80\x80@(\x80\x80@0\x01R\x04argv\x12F\n" +
-	"\x03env\x18\x02 \x03(\v2\x1c.jr2.guest.v1.Spawn.EnvEntryB\x16º\x18\x12 \x80\x80@(\x80\x80\x040\x01:\x06 \x80\x80@0\x01R\x03env\x12\x1e\n" +
+	" \x80\x80@(\x80\x80@0\x01R\x04argv\x12H\n" +
+	"\x03env\x18\x02 \x03(\v2\x1c.jr2.guest.v1.Spawn.EnvEntryB\x18º\x18\x14 \x80\x80@(\x80\x80\x040\x01:\b\x18\x01 \x80\x80@0\x06R\x03env\x12\x1e\n" +
 	"\x03cwd\x18\x03 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02R\x03cwd\x12\x14\n" +
 	"\x05stdin\x18\x04 \x01(\bR\x05stdin\x12*\n" +
 	"\x06at_end\x18\x05 \x01(\x0e2\x13.jr2.guest.v1.AtEndR\x05atEnd\x128\n" +
@@ -4131,18 +4194,18 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\vExitUnknown\"K\n" +
 	"\x04Read\x12 \n" +
 	"\x04path\x18\x01 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02R\x04path\x12!\n" +
-	"\x03max\x18\x02 \x01(\x04B\x0fº\x18\v\b\x01\x10\xff\xff\xff\xff\xff\xff\xff\x0fR\x03max\"+\n" +
+	"\x03max\x18\x02 \x01(\x04B\x0fº\x18\v\b\x00\x10\xff\xff\xff\xff\xff\xff\xff\x0fR\x03max\"+\n" +
 	"\n" +
 	"ReadResult\x12\x1d\n" +
-	"\x04data\x18\x01 \x01(\fB\tº\x18\x05 \x80\x80\x80 R\x04data\"H\n" +
+	"\x04data\x18\x01 \x01(\fB\tº\x18\x05 \x80\x80\xc0\x1fR\x04data\"H\n" +
 	"\x05Write\x12 \n" +
 	"\x04path\x18\x01 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02R\x04path\x12\x1d\n" +
-	"\x04data\x18\x02 \x01(\fB\tº\x18\x05 \x80\x80\x80 R\x04data\"(\n" +
+	"\x04data\x18\x02 \x01(\fB\tº\x18\x05 \x80\x80\xc0\x1fR\x04data\"(\n" +
 	"\x04Stat\x12 \n" +
 	"\x04path\x18\x01 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02R\x04path\"\xbb\x01\n" +
 	"\n" +
 	"StatResult\x12*\n" +
-	"\x04kind\x18\x01 \x01(\x0e2\x16.jr2.guest.v1.FileKindR\x04kind\x12#\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x16.jr2.guest.v1.StatKindR\x04kind\x12#\n" +
 	"\x04size\x18\x02 \x01(\x04B\x0fº\x18\v\b\x00\x10\xff\xff\xff\xff\xff\xff\xff\x0fR\x04size\x123\n" +
 	"\bmtime_ms\x18\x03 \x01(\x03B\x18º\x18\x14\b\x81\x80\x80\x80\x80\x80\x80\xf0\xff\x01\x10\xff\xff\xff\xff\xff\xff\xff\x0fR\amtimeMs\x12'\n" +
 	"\brealpath\x18\x04 \x01(\tB\vº\x18\a\x18\x01 \x80 0\x02R\brealpath\")\n" +
@@ -4152,12 +4215,13 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\x04kind\x18\x01 \x01(\x0e2\x16.jr2.guest.v1.FileKindR\x04kind\x12#\n" +
 	"\x04size\x18\x02 \x01(\x04B\x0fº\x18\v\b\x00\x10\xff\xff\xff\xff\xff\xff\xff\x0fR\x04size\x123\n" +
 	"\bmtime_ms\x18\x03 \x01(\x03B\x18º\x18\x14\b\x81\x80\x80\x80\x80\x80\x80\xf0\xff\x01\x10\xff\xff\xff\xff\xff\xff\xff\x0fR\amtimeMs\x12!\n" +
-	"\x06target\x18\x04 \x01(\tB\tº\x18\x05 \x80 0\x01R\x06target\"K\n" +
+	"\x06target\x18\x04 \x01(\tB\tº\x18\x05 \x80`0\x01R\x06target\"I\n" +
 	"\aReaddir\x12 \n" +
-	"\x04path\x18\x01 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02R\x04path\x12\x1e\n" +
-	"\x03max\x18\x02 \x01(\rB\fº\x18\b\b\x01\x10\xff\xff\xff\xff\x0fR\x03max\"7\n" +
-	"\rReaddirResult\x12&\n" +
-	"\x05names\x18\x01 \x03(\tB\x10º\x18\f\x18\x01 \xff\x01(\x80\x80\x80\x020\x05R\x05names\"*\n" +
+	"\x04path\x18\x01 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02R\x04path\x12\x1c\n" +
+	"\x03max\x18\x02 \x01(\rB\n" +
+	"º\x18\x06\b\x00\x10\xa1\x8d\x06R\x03max\"6\n" +
+	"\rReaddirResult\x12%\n" +
+	"\x05names\x18\x01 \x03(\tB\x0fº\x18\v\x18\x01 \xff\x01(\xa1\x8d\x060\x05R\x05names\"*\n" +
 	"\x06Unlink\x12 \n" +
 	"\x04path\x18\x01 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02R\x04path\"\x05\n" +
 	"\x03Env\"\x8f\x01\n" +
@@ -4170,7 +4234,7 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"StreamRead\x12\x1f\n" +
 	"\x04root\x18\x01 \x01(\tB\vº\x18\a\x18\x01 \x80 0\x03R\x04root\x12\x1f\n" +
 	"\x04path\x18\x02 \x01(\tB\vº\x18\a\x18\x01 \x80 0\x04R\x04path\x12!\n" +
-	"\x03max\x18\x03 \x01(\x04B\x0fº\x18\v\b\x01\x10\xff\xff\xff\xff\xff\xff\xff\x0fR\x03max\x12$\n" +
+	"\x03max\x18\x03 \x01(\x04B\x0fº\x18\v\b\x00\x10\xff\xff\xff\xff\xff\xff\xff\x0fR\x03max\x12$\n" +
 	"\x06window\x18\x04 \x01(\rB\fº\x18\b\b\x00\x10\x80\x80\x80\x80\x04R\x06window\",\n" +
 	"\x06Credit\x12\"\n" +
 	"\x05bytes\x18\x01 \x01(\rB\fº\x18\b\b\x01\x10\x80\x80\x80\x80\x04R\x05bytes\"X\n" +
@@ -4227,9 +4291,9 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\tGuardKill\x12.\n" +
 	"\n" +
 	"peak_bytes\x18\x01 \x01(\x04B\x0fº\x18\v\b\x01\x10\x80\x80\x80\x80\x80\x80\x80\x02R\tpeakBytes\x125\n" +
-	"\x03top\x18\x02 \x03(\v2\x1b.jr2.guest.v1.KilledProcessB\x06º\x18\x02(\x05R\x03top\"R\n" +
-	"\rKilledProcess\x12\x1a\n" +
-	"\x04name\x18\x01 \x01(\tB\x06º\x18\x02 @R\x04name\x12%\n" +
+	"\x03top\x18\x02 \x03(\v2\x1b.jr2.guest.v1.KilledProcessB\x06º\x18\x02(\x05R\x03top\"T\n" +
+	"\rKilledProcess\x12\x1c\n" +
+	"\x04name\x18\x01 \x01(\tB\bº\x18\x04 @@@R\x04name\x12%\n" +
 	"\x05bytes\x18\x02 \x01(\x04B\x0fº\x18\v\b\x00\x10\x80\x80\x80\x80\x80\x80\x80\x02R\x05bytes\"d\n" +
 	"\n" +
 	"KernelKill\x12'\n" +
@@ -4248,7 +4312,12 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\fOutputStream\x12\x1d\n" +
 	"\x19OUTPUT_STREAM_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14OUTPUT_STREAM_STDOUT\x10\x01\x12\x18\n" +
-	"\x14OUTPUT_STREAM_STDERR\x10\x02*{\n" +
+	"\x14OUTPUT_STREAM_STDERR\x10\x02*m\n" +
+	"\bStatKind\x12\x19\n" +
+	"\x15STAT_KIND_UNSPECIFIED\x10\x00\x12\x12\n" +
+	"\x0eSTAT_KIND_FILE\x10\x01\x12\x17\n" +
+	"\x13STAT_KIND_DIRECTORY\x10\x02\x12\x13\n" +
+	"\x0fSTAT_KIND_OTHER\x10\x04\"\x04\b\x03\x10\x03*{\n" +
 	"\bFileKind\x12\x19\n" +
 	"\x15FILE_KIND_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eFILE_KIND_FILE\x10\x01\x12\x17\n" +
@@ -4281,130 +4350,131 @@ func file_jr2_guest_v1_guest_proto_rawDescGZIP() []byte {
 	return file_jr2_guest_v1_guest_proto_rawDescData
 }
 
-var file_jr2_guest_v1_guest_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_jr2_guest_v1_guest_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
 var file_jr2_guest_v1_guest_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
 var file_jr2_guest_v1_guest_proto_goTypes = []any{
 	(AtEnd)(0),            // 0: jr2.guest.v1.AtEnd
 	(OutputStream)(0),     // 1: jr2.guest.v1.OutputStream
-	(FileKind)(0),         // 2: jr2.guest.v1.FileKind
-	(IfThere)(0),          // 3: jr2.guest.v1.IfThere
-	(Removed)(0),          // 4: jr2.guest.v1.Removed
-	(KillCause)(0),        // 5: jr2.guest.v1.KillCause
-	(*ToGuest)(nil),       // 6: jr2.guest.v1.ToGuest
-	(*FromGuest)(nil),     // 7: jr2.guest.v1.FromGuest
-	(*Hello)(nil),         // 8: jr2.guest.v1.Hello
-	(*Error)(nil),         // 9: jr2.guest.v1.Error
-	(*Done)(nil),          // 10: jr2.guest.v1.Done
-	(*Spawn)(nil),         // 11: jr2.guest.v1.Spawn
-	(*Inherit)(nil),       // 12: jr2.guest.v1.Inherit
-	(*SecretRef)(nil),     // 13: jr2.guest.v1.SecretRef
-	(*Stdin)(nil),         // 14: jr2.guest.v1.Stdin
-	(*StdinEnd)(nil),      // 15: jr2.guest.v1.StdinEnd
-	(*Signal)(nil),        // 16: jr2.guest.v1.Signal
-	(*Pause)(nil),         // 17: jr2.guest.v1.Pause
-	(*Resume)(nil),        // 18: jr2.guest.v1.Resume
-	(*Started)(nil),       // 19: jr2.guest.v1.Started
-	(*Output)(nil),        // 20: jr2.guest.v1.Output
-	(*Exit)(nil),          // 21: jr2.guest.v1.Exit
-	(*ExitUnknown)(nil),   // 22: jr2.guest.v1.ExitUnknown
-	(*Read)(nil),          // 23: jr2.guest.v1.Read
-	(*ReadResult)(nil),    // 24: jr2.guest.v1.ReadResult
-	(*Write)(nil),         // 25: jr2.guest.v1.Write
-	(*Stat)(nil),          // 26: jr2.guest.v1.Stat
-	(*StatResult)(nil),    // 27: jr2.guest.v1.StatResult
-	(*Lstat)(nil),         // 28: jr2.guest.v1.Lstat
-	(*LstatResult)(nil),   // 29: jr2.guest.v1.LstatResult
-	(*Readdir)(nil),       // 30: jr2.guest.v1.Readdir
-	(*ReaddirResult)(nil), // 31: jr2.guest.v1.ReaddirResult
-	(*Unlink)(nil),        // 32: jr2.guest.v1.Unlink
-	(*Env)(nil),           // 33: jr2.guest.v1.Env
-	(*EnvResult)(nil),     // 34: jr2.guest.v1.EnvResult
-	(*StreamRead)(nil),    // 35: jr2.guest.v1.StreamRead
-	(*Credit)(nil),        // 36: jr2.guest.v1.Credit
-	(*ReadOpened)(nil),    // 37: jr2.guest.v1.ReadOpened
-	(*Part)(nil),          // 38: jr2.guest.v1.Part
-	(*ReadEnd)(nil),       // 39: jr2.guest.v1.ReadEnd
-	(*StreamWrite)(nil),   // 40: jr2.guest.v1.StreamWrite
-	(*Chunk)(nil),         // 41: jr2.guest.v1.Chunk
-	(*Close)(nil),         // 42: jr2.guest.v1.Close
-	(*Cancel)(nil),        // 43: jr2.guest.v1.Cancel
-	(*WriteOpened)(nil),   // 44: jr2.guest.v1.WriteOpened
-	(*Wrote)(nil),         // 45: jr2.guest.v1.Wrote
-	(*WriteEnd)(nil),      // 46: jr2.guest.v1.WriteEnd
-	(*Mkdir)(nil),         // 47: jr2.guest.v1.Mkdir
-	(*Rename)(nil),        // 48: jr2.guest.v1.Rename
-	(*Remove)(nil),        // 49: jr2.guest.v1.Remove
-	(*RemoveResult)(nil),  // 50: jr2.guest.v1.RemoveResult
-	(*DefaultAcl)(nil),    // 51: jr2.guest.v1.DefaultAcl
-	(*MemoryKill)(nil),    // 52: jr2.guest.v1.MemoryKill
-	(*GuardKill)(nil),     // 53: jr2.guest.v1.GuardKill
-	(*KilledProcess)(nil), // 54: jr2.guest.v1.KilledProcess
-	(*KernelKill)(nil),    // 55: jr2.guest.v1.KernelKill
-	(*MemoryPeak)(nil),    // 56: jr2.guest.v1.MemoryPeak
-	nil,                   // 57: jr2.guest.v1.Spawn.EnvEntry
-	nil,                   // 58: jr2.guest.v1.Spawn.SecretEnvEntry
-	nil,                   // 59: jr2.guest.v1.EnvResult.EnvEntry
+	(StatKind)(0),         // 2: jr2.guest.v1.StatKind
+	(FileKind)(0),         // 3: jr2.guest.v1.FileKind
+	(IfThere)(0),          // 4: jr2.guest.v1.IfThere
+	(Removed)(0),          // 5: jr2.guest.v1.Removed
+	(KillCause)(0),        // 6: jr2.guest.v1.KillCause
+	(*ToGuest)(nil),       // 7: jr2.guest.v1.ToGuest
+	(*FromGuest)(nil),     // 8: jr2.guest.v1.FromGuest
+	(*Hello)(nil),         // 9: jr2.guest.v1.Hello
+	(*Error)(nil),         // 10: jr2.guest.v1.Error
+	(*Done)(nil),          // 11: jr2.guest.v1.Done
+	(*Spawn)(nil),         // 12: jr2.guest.v1.Spawn
+	(*Inherit)(nil),       // 13: jr2.guest.v1.Inherit
+	(*SecretRef)(nil),     // 14: jr2.guest.v1.SecretRef
+	(*Stdin)(nil),         // 15: jr2.guest.v1.Stdin
+	(*StdinEnd)(nil),      // 16: jr2.guest.v1.StdinEnd
+	(*Signal)(nil),        // 17: jr2.guest.v1.Signal
+	(*Pause)(nil),         // 18: jr2.guest.v1.Pause
+	(*Resume)(nil),        // 19: jr2.guest.v1.Resume
+	(*Started)(nil),       // 20: jr2.guest.v1.Started
+	(*Output)(nil),        // 21: jr2.guest.v1.Output
+	(*Exit)(nil),          // 22: jr2.guest.v1.Exit
+	(*ExitUnknown)(nil),   // 23: jr2.guest.v1.ExitUnknown
+	(*Read)(nil),          // 24: jr2.guest.v1.Read
+	(*ReadResult)(nil),    // 25: jr2.guest.v1.ReadResult
+	(*Write)(nil),         // 26: jr2.guest.v1.Write
+	(*Stat)(nil),          // 27: jr2.guest.v1.Stat
+	(*StatResult)(nil),    // 28: jr2.guest.v1.StatResult
+	(*Lstat)(nil),         // 29: jr2.guest.v1.Lstat
+	(*LstatResult)(nil),   // 30: jr2.guest.v1.LstatResult
+	(*Readdir)(nil),       // 31: jr2.guest.v1.Readdir
+	(*ReaddirResult)(nil), // 32: jr2.guest.v1.ReaddirResult
+	(*Unlink)(nil),        // 33: jr2.guest.v1.Unlink
+	(*Env)(nil),           // 34: jr2.guest.v1.Env
+	(*EnvResult)(nil),     // 35: jr2.guest.v1.EnvResult
+	(*StreamRead)(nil),    // 36: jr2.guest.v1.StreamRead
+	(*Credit)(nil),        // 37: jr2.guest.v1.Credit
+	(*ReadOpened)(nil),    // 38: jr2.guest.v1.ReadOpened
+	(*Part)(nil),          // 39: jr2.guest.v1.Part
+	(*ReadEnd)(nil),       // 40: jr2.guest.v1.ReadEnd
+	(*StreamWrite)(nil),   // 41: jr2.guest.v1.StreamWrite
+	(*Chunk)(nil),         // 42: jr2.guest.v1.Chunk
+	(*Close)(nil),         // 43: jr2.guest.v1.Close
+	(*Cancel)(nil),        // 44: jr2.guest.v1.Cancel
+	(*WriteOpened)(nil),   // 45: jr2.guest.v1.WriteOpened
+	(*Wrote)(nil),         // 46: jr2.guest.v1.Wrote
+	(*WriteEnd)(nil),      // 47: jr2.guest.v1.WriteEnd
+	(*Mkdir)(nil),         // 48: jr2.guest.v1.Mkdir
+	(*Rename)(nil),        // 49: jr2.guest.v1.Rename
+	(*Remove)(nil),        // 50: jr2.guest.v1.Remove
+	(*RemoveResult)(nil),  // 51: jr2.guest.v1.RemoveResult
+	(*DefaultAcl)(nil),    // 52: jr2.guest.v1.DefaultAcl
+	(*MemoryKill)(nil),    // 53: jr2.guest.v1.MemoryKill
+	(*GuardKill)(nil),     // 54: jr2.guest.v1.GuardKill
+	(*KilledProcess)(nil), // 55: jr2.guest.v1.KilledProcess
+	(*KernelKill)(nil),    // 56: jr2.guest.v1.KernelKill
+	(*MemoryPeak)(nil),    // 57: jr2.guest.v1.MemoryPeak
+	nil,                   // 58: jr2.guest.v1.Spawn.EnvEntry
+	nil,                   // 59: jr2.guest.v1.Spawn.SecretEnvEntry
+	nil,                   // 60: jr2.guest.v1.EnvResult.EnvEntry
 }
 var file_jr2_guest_v1_guest_proto_depIdxs = []int32{
-	11, // 0: jr2.guest.v1.ToGuest.spawn:type_name -> jr2.guest.v1.Spawn
-	14, // 1: jr2.guest.v1.ToGuest.stdin:type_name -> jr2.guest.v1.Stdin
-	15, // 2: jr2.guest.v1.ToGuest.stdin_end:type_name -> jr2.guest.v1.StdinEnd
-	16, // 3: jr2.guest.v1.ToGuest.signal:type_name -> jr2.guest.v1.Signal
-	17, // 4: jr2.guest.v1.ToGuest.pause:type_name -> jr2.guest.v1.Pause
-	18, // 5: jr2.guest.v1.ToGuest.resume:type_name -> jr2.guest.v1.Resume
-	23, // 6: jr2.guest.v1.ToGuest.read:type_name -> jr2.guest.v1.Read
-	25, // 7: jr2.guest.v1.ToGuest.write:type_name -> jr2.guest.v1.Write
-	26, // 8: jr2.guest.v1.ToGuest.stat:type_name -> jr2.guest.v1.Stat
-	28, // 9: jr2.guest.v1.ToGuest.lstat:type_name -> jr2.guest.v1.Lstat
-	30, // 10: jr2.guest.v1.ToGuest.readdir:type_name -> jr2.guest.v1.Readdir
-	32, // 11: jr2.guest.v1.ToGuest.unlink:type_name -> jr2.guest.v1.Unlink
-	33, // 12: jr2.guest.v1.ToGuest.env:type_name -> jr2.guest.v1.Env
-	35, // 13: jr2.guest.v1.ToGuest.stream_read:type_name -> jr2.guest.v1.StreamRead
-	36, // 14: jr2.guest.v1.ToGuest.credit:type_name -> jr2.guest.v1.Credit
-	40, // 15: jr2.guest.v1.ToGuest.stream_write:type_name -> jr2.guest.v1.StreamWrite
-	41, // 16: jr2.guest.v1.ToGuest.chunk:type_name -> jr2.guest.v1.Chunk
-	42, // 17: jr2.guest.v1.ToGuest.close:type_name -> jr2.guest.v1.Close
-	43, // 18: jr2.guest.v1.ToGuest.cancel:type_name -> jr2.guest.v1.Cancel
-	47, // 19: jr2.guest.v1.ToGuest.mkdir:type_name -> jr2.guest.v1.Mkdir
-	48, // 20: jr2.guest.v1.ToGuest.rename:type_name -> jr2.guest.v1.Rename
-	49, // 21: jr2.guest.v1.ToGuest.remove:type_name -> jr2.guest.v1.Remove
-	51, // 22: jr2.guest.v1.ToGuest.default_acl:type_name -> jr2.guest.v1.DefaultAcl
-	8,  // 23: jr2.guest.v1.FromGuest.hello:type_name -> jr2.guest.v1.Hello
-	9,  // 24: jr2.guest.v1.FromGuest.error:type_name -> jr2.guest.v1.Error
-	10, // 25: jr2.guest.v1.FromGuest.done:type_name -> jr2.guest.v1.Done
-	19, // 26: jr2.guest.v1.FromGuest.started:type_name -> jr2.guest.v1.Started
-	20, // 27: jr2.guest.v1.FromGuest.output:type_name -> jr2.guest.v1.Output
-	21, // 28: jr2.guest.v1.FromGuest.exit:type_name -> jr2.guest.v1.Exit
-	24, // 29: jr2.guest.v1.FromGuest.read_result:type_name -> jr2.guest.v1.ReadResult
-	27, // 30: jr2.guest.v1.FromGuest.stat_result:type_name -> jr2.guest.v1.StatResult
-	29, // 31: jr2.guest.v1.FromGuest.lstat_result:type_name -> jr2.guest.v1.LstatResult
-	31, // 32: jr2.guest.v1.FromGuest.readdir_result:type_name -> jr2.guest.v1.ReaddirResult
-	34, // 33: jr2.guest.v1.FromGuest.env_result:type_name -> jr2.guest.v1.EnvResult
-	37, // 34: jr2.guest.v1.FromGuest.read_opened:type_name -> jr2.guest.v1.ReadOpened
-	38, // 35: jr2.guest.v1.FromGuest.part:type_name -> jr2.guest.v1.Part
-	39, // 36: jr2.guest.v1.FromGuest.read_end:type_name -> jr2.guest.v1.ReadEnd
-	44, // 37: jr2.guest.v1.FromGuest.write_opened:type_name -> jr2.guest.v1.WriteOpened
-	45, // 38: jr2.guest.v1.FromGuest.wrote:type_name -> jr2.guest.v1.Wrote
-	46, // 39: jr2.guest.v1.FromGuest.write_end:type_name -> jr2.guest.v1.WriteEnd
-	50, // 40: jr2.guest.v1.FromGuest.remove_result:type_name -> jr2.guest.v1.RemoveResult
-	52, // 41: jr2.guest.v1.FromGuest.memory_kill:type_name -> jr2.guest.v1.MemoryKill
-	56, // 42: jr2.guest.v1.FromGuest.memory_peak:type_name -> jr2.guest.v1.MemoryPeak
-	57, // 43: jr2.guest.v1.Spawn.env:type_name -> jr2.guest.v1.Spawn.EnvEntry
+	12, // 0: jr2.guest.v1.ToGuest.spawn:type_name -> jr2.guest.v1.Spawn
+	15, // 1: jr2.guest.v1.ToGuest.stdin:type_name -> jr2.guest.v1.Stdin
+	16, // 2: jr2.guest.v1.ToGuest.stdin_end:type_name -> jr2.guest.v1.StdinEnd
+	17, // 3: jr2.guest.v1.ToGuest.signal:type_name -> jr2.guest.v1.Signal
+	18, // 4: jr2.guest.v1.ToGuest.pause:type_name -> jr2.guest.v1.Pause
+	19, // 5: jr2.guest.v1.ToGuest.resume:type_name -> jr2.guest.v1.Resume
+	24, // 6: jr2.guest.v1.ToGuest.read:type_name -> jr2.guest.v1.Read
+	26, // 7: jr2.guest.v1.ToGuest.write:type_name -> jr2.guest.v1.Write
+	27, // 8: jr2.guest.v1.ToGuest.stat:type_name -> jr2.guest.v1.Stat
+	29, // 9: jr2.guest.v1.ToGuest.lstat:type_name -> jr2.guest.v1.Lstat
+	31, // 10: jr2.guest.v1.ToGuest.readdir:type_name -> jr2.guest.v1.Readdir
+	33, // 11: jr2.guest.v1.ToGuest.unlink:type_name -> jr2.guest.v1.Unlink
+	34, // 12: jr2.guest.v1.ToGuest.env:type_name -> jr2.guest.v1.Env
+	36, // 13: jr2.guest.v1.ToGuest.stream_read:type_name -> jr2.guest.v1.StreamRead
+	37, // 14: jr2.guest.v1.ToGuest.credit:type_name -> jr2.guest.v1.Credit
+	41, // 15: jr2.guest.v1.ToGuest.stream_write:type_name -> jr2.guest.v1.StreamWrite
+	42, // 16: jr2.guest.v1.ToGuest.chunk:type_name -> jr2.guest.v1.Chunk
+	43, // 17: jr2.guest.v1.ToGuest.close:type_name -> jr2.guest.v1.Close
+	44, // 18: jr2.guest.v1.ToGuest.cancel:type_name -> jr2.guest.v1.Cancel
+	48, // 19: jr2.guest.v1.ToGuest.mkdir:type_name -> jr2.guest.v1.Mkdir
+	49, // 20: jr2.guest.v1.ToGuest.rename:type_name -> jr2.guest.v1.Rename
+	50, // 21: jr2.guest.v1.ToGuest.remove:type_name -> jr2.guest.v1.Remove
+	52, // 22: jr2.guest.v1.ToGuest.default_acl:type_name -> jr2.guest.v1.DefaultAcl
+	9,  // 23: jr2.guest.v1.FromGuest.hello:type_name -> jr2.guest.v1.Hello
+	10, // 24: jr2.guest.v1.FromGuest.error:type_name -> jr2.guest.v1.Error
+	11, // 25: jr2.guest.v1.FromGuest.done:type_name -> jr2.guest.v1.Done
+	20, // 26: jr2.guest.v1.FromGuest.started:type_name -> jr2.guest.v1.Started
+	21, // 27: jr2.guest.v1.FromGuest.output:type_name -> jr2.guest.v1.Output
+	22, // 28: jr2.guest.v1.FromGuest.exit:type_name -> jr2.guest.v1.Exit
+	25, // 29: jr2.guest.v1.FromGuest.read_result:type_name -> jr2.guest.v1.ReadResult
+	28, // 30: jr2.guest.v1.FromGuest.stat_result:type_name -> jr2.guest.v1.StatResult
+	30, // 31: jr2.guest.v1.FromGuest.lstat_result:type_name -> jr2.guest.v1.LstatResult
+	32, // 32: jr2.guest.v1.FromGuest.readdir_result:type_name -> jr2.guest.v1.ReaddirResult
+	35, // 33: jr2.guest.v1.FromGuest.env_result:type_name -> jr2.guest.v1.EnvResult
+	38, // 34: jr2.guest.v1.FromGuest.read_opened:type_name -> jr2.guest.v1.ReadOpened
+	39, // 35: jr2.guest.v1.FromGuest.part:type_name -> jr2.guest.v1.Part
+	40, // 36: jr2.guest.v1.FromGuest.read_end:type_name -> jr2.guest.v1.ReadEnd
+	45, // 37: jr2.guest.v1.FromGuest.write_opened:type_name -> jr2.guest.v1.WriteOpened
+	46, // 38: jr2.guest.v1.FromGuest.wrote:type_name -> jr2.guest.v1.Wrote
+	47, // 39: jr2.guest.v1.FromGuest.write_end:type_name -> jr2.guest.v1.WriteEnd
+	51, // 40: jr2.guest.v1.FromGuest.remove_result:type_name -> jr2.guest.v1.RemoveResult
+	53, // 41: jr2.guest.v1.FromGuest.memory_kill:type_name -> jr2.guest.v1.MemoryKill
+	57, // 42: jr2.guest.v1.FromGuest.memory_peak:type_name -> jr2.guest.v1.MemoryPeak
+	58, // 43: jr2.guest.v1.Spawn.env:type_name -> jr2.guest.v1.Spawn.EnvEntry
 	0,  // 44: jr2.guest.v1.Spawn.at_end:type_name -> jr2.guest.v1.AtEnd
-	12, // 45: jr2.guest.v1.Spawn.oom_inherit:type_name -> jr2.guest.v1.Inherit
-	58, // 46: jr2.guest.v1.Spawn.secret_env:type_name -> jr2.guest.v1.Spawn.SecretEnvEntry
+	13, // 45: jr2.guest.v1.Spawn.oom_inherit:type_name -> jr2.guest.v1.Inherit
+	59, // 46: jr2.guest.v1.Spawn.secret_env:type_name -> jr2.guest.v1.Spawn.SecretEnvEntry
 	1,  // 47: jr2.guest.v1.Output.stream:type_name -> jr2.guest.v1.OutputStream
-	22, // 48: jr2.guest.v1.Exit.unknown:type_name -> jr2.guest.v1.ExitUnknown
-	2,  // 49: jr2.guest.v1.StatResult.kind:type_name -> jr2.guest.v1.FileKind
-	2,  // 50: jr2.guest.v1.LstatResult.kind:type_name -> jr2.guest.v1.FileKind
-	59, // 51: jr2.guest.v1.EnvResult.env:type_name -> jr2.guest.v1.EnvResult.EnvEntry
-	3,  // 52: jr2.guest.v1.Rename.if_there:type_name -> jr2.guest.v1.IfThere
-	4,  // 53: jr2.guest.v1.RemoveResult.removed:type_name -> jr2.guest.v1.Removed
-	53, // 54: jr2.guest.v1.MemoryKill.guard:type_name -> jr2.guest.v1.GuardKill
-	55, // 55: jr2.guest.v1.MemoryKill.kernel:type_name -> jr2.guest.v1.KernelKill
-	54, // 56: jr2.guest.v1.GuardKill.top:type_name -> jr2.guest.v1.KilledProcess
-	5,  // 57: jr2.guest.v1.KernelKill.cause:type_name -> jr2.guest.v1.KillCause
-	13, // 58: jr2.guest.v1.Spawn.SecretEnvEntry.value:type_name -> jr2.guest.v1.SecretRef
+	23, // 48: jr2.guest.v1.Exit.unknown:type_name -> jr2.guest.v1.ExitUnknown
+	2,  // 49: jr2.guest.v1.StatResult.kind:type_name -> jr2.guest.v1.StatKind
+	3,  // 50: jr2.guest.v1.LstatResult.kind:type_name -> jr2.guest.v1.FileKind
+	60, // 51: jr2.guest.v1.EnvResult.env:type_name -> jr2.guest.v1.EnvResult.EnvEntry
+	4,  // 52: jr2.guest.v1.Rename.if_there:type_name -> jr2.guest.v1.IfThere
+	5,  // 53: jr2.guest.v1.RemoveResult.removed:type_name -> jr2.guest.v1.Removed
+	54, // 54: jr2.guest.v1.MemoryKill.guard:type_name -> jr2.guest.v1.GuardKill
+	56, // 55: jr2.guest.v1.MemoryKill.kernel:type_name -> jr2.guest.v1.KernelKill
+	55, // 56: jr2.guest.v1.GuardKill.top:type_name -> jr2.guest.v1.KilledProcess
+	6,  // 57: jr2.guest.v1.KernelKill.cause:type_name -> jr2.guest.v1.KillCause
+	14, // 58: jr2.guest.v1.Spawn.SecretEnvEntry.value:type_name -> jr2.guest.v1.SecretRef
 	59, // [59:59] is the sub-list for method output_type
 	59, // [59:59] is the sub-list for method input_type
 	59, // [59:59] is the sub-list for extension type_name
@@ -4487,7 +4557,7 @@ func file_jr2_guest_v1_guest_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_jr2_guest_v1_guest_proto_rawDesc), len(file_jr2_guest_v1_guest_proto_rawDesc)),
-			NumEnums:      6,
+			NumEnums:      7,
 			NumMessages:   54,
 			NumExtensions: 0,
 			NumServices:   0,

@@ -128,6 +128,20 @@ test("a wrong value leaves the message decoded, and a wrong shape decodes nothin
   assert.equal(shape.message, undefined);
 });
 
+// A decoder makes an object of each item, also of a list that is too long.
+test("a large message with a wrong value decodes nothing, and a kill with a wrong list stays", () => {
+  const names = new Array<string>(100_002).fill("a");
+  const list = create(FromGuestSchema, { call: 1, frame: { case: "readdirResult", value: { names } } });
+  const long = decode(FromGuestSchema, toBinary(FromGuestSchema, list));
+  assert.equal(long.refusal?.class, "value");
+  assert.equal(long.message, undefined);
+  const six = sharedCases().find((c) => c.name.startsWith("a kill with six names of 500 bytes"))!;
+  const kill = decode(FromGuestSchema, bytesOf(six));
+  assert.ok(kill.refusal?.within("memory_kill.guard.top"));
+  assert.ok(kill.message?.frame.case === "memoryKill" && kill.message.frame.value.by.case === "guard");
+  assert.equal(kill.message.frame.value.by.value.peakBytes, 5n);
+});
+
 test("a decode loses no name: a byte order mark and `__proto__` stay", () => {
   const names = create(FromGuestSchema, { call: 1, frame: { case: "readdirResult", value: { names: ["\ufeffa"] } } });
   const read = decode(FromGuestSchema, toBinary(FromGuestSchema, names)).message!.frame;
@@ -157,10 +171,10 @@ test("no bytes stop the check, and the decoder takes each message that the check
     state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
     return Math.floor((state / 2 ** 31) * below);
   };
-  const seeds = sharedCases().map((c) => ({
-    schema: c.at === "guest" ? ToGuestSchema : FromGuestSchema,
-    bytes: bytesOf(c),
-  }));
+  // A case of many MiB would take the time of thousands of others.
+  const seeds = sharedCases()
+    .map((c) => ({ schema: c.at === "guest" ? ToGuestSchema : FromGuestSchema, bytes: bytesOf(c) }))
+    .filter((c) => c.bytes.length <= 1024 * 1024);
   let accepted = 0;
   for (const end = performance.now() + 2_000; performance.now() < end; ) {
     const from = seeds[random(seeds.length)]!;

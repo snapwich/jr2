@@ -13,11 +13,14 @@
 // show that shape, the kind of the frame and its call. So the reader checks a length before it holds that many
 // bytes: first against the largest bound, and then against the bound of the kind. The bounds of a message:
 //   - the hello, at each peer: 256 bytes;
-//   - a FromGuest at the Harness: 64 MiB for a ReadResult, and 4 MiB for each other kind;
-//   - a FromGuest at the Effector: 256 KiB;
+//   - a MemoryKill and a MemoryPeak, at each peer: 4 KiB;
+//   - each other FromGuest at the Harness: 64 MiB for a ReadResult, 26 MiB for a ReaddirResult, and 4 MiB for
+//     each other kind;
+//   - each other FromGuest at the Effector: 256 KiB;
 //   - a ToGuest at the guest agent: 64 MiB.
-// The bound of a kind is a bound on memory: a decoder makes an object of each name in a list, so a message
-// of many small names takes many times its own length.
+// The bound of a kind is a bound on memory. A decoder makes an object of each item in a list, so a message of many
+// small items takes many times its own length: the most items of the list bound that, and a reader does not decode a
+// message above 4 KiB that has a wrong value (below).
 //
 // A CALL has a number. The peer gives it, from 1 up, and each new call has a larger number than the call
 // before it on the connection: no number is used twice. A frame that opens a call and each later frame of
@@ -42,8 +45,8 @@
 //     (below), but for the two exceptions that GuardKill and MemoryPeak state.
 // A peer never encodes a FromGuest message again: it copies the values that it checked.
 // The guest agent answers a request with a wrong VALUE with Error and the code EINVAL, and the connection
-// goes on. A later frame for a call that has ended does nothing, because the two can cross on the way; but a
-// Signal still goes to a process group for a time (below).
+// goes on; the start of the frame gives the call. A later frame for a call that has ended does nothing,
+// because the two can cross on the way; but a Signal still goes to a process group for a time (below).
 //
 // EACH FIELD IS THERE. A decoder can tell an absent field from a zero (this file's edition gives each field
 // explicit presence), and a writer sets each field, also to 0, false or empty text. An absent field ends the
@@ -892,7 +895,8 @@ export declare type Read = Message<"jr2.guest.v1.Read"> & {
   path: string;
 
   /**
-   * The most bytes: 1 or more. A longer file is ETOOLARGE, and none of its bytes are sent.
+   * The most bytes: 0 or more. A longer file is ETOOLARGE, and none of its bytes are sent. So is a file of more
+   * than 63 MiB, for each `max`: the limit of a ReadResult, which leaves room in the frame.
    *
    * @generated from field: uint64 max = 2;
    */
@@ -912,7 +916,7 @@ export declare const ReadSchema: GenMessage<Read>;
  */
 export declare type ReadResult = Message<"jr2.guest.v1.ReadResult"> & {
   /**
-   * The whole file, at most the `max` of the Read. Empty: the file is empty.
+   * The whole file: at most the `max` of the Read, and at most 63 MiB. Empty: the file is empty.
    *
    * @generated from field: bytes data = 1;
    */
@@ -940,7 +944,7 @@ export declare type Write = Message<"jr2.guest.v1.Write"> & {
   path: string;
 
   /**
-   * All that the file holds after the call. Empty: an empty file.
+   * All that the file holds after the call, at most 63 MiB. Empty: an empty file.
    *
    * @generated from field: bytes data = 2;
    */
@@ -980,11 +984,11 @@ export declare const StatSchema: GenMessage<Stat>;
  */
 export declare type StatResult = Message<"jr2.guest.v1.StatResult"> & {
   /**
-   * What the path is. It is never a link.
+   * What the path is.
    *
-   * @generated from field: jr2.guest.v1.FileKind kind = 1;
+   * @generated from field: jr2.guest.v1.StatKind kind = 1;
    */
-  kind: FileKind;
+  kind: StatKind;
 
   /**
    * Its size in bytes.
@@ -1063,7 +1067,8 @@ export declare type LstatResult = Message<"jr2.guest.v1.LstatResult"> & {
   mtimeMs: bigint;
 
   /**
-   * The text that a link holds: at most 4096 bytes, with no NUL. Empty for each other kind, and only there.
+   * The text that a link holds, with no NUL. Empty for each other kind, and only there. Linux holds at most 4096
+   * bytes, and each wrong byte becomes U+FFFD, which is 3 bytes: so at most 12288.
    *
    * @generated from field: string target = 4;
    */
@@ -1090,8 +1095,8 @@ export declare type Readdir = Message<"jr2.guest.v1.Readdir"> & {
   path: string;
 
   /**
-   * The most names: 1 or more. A folder with more is ETOOLARGE, and none of its names are sent. So is a
-   * folder whose names do not fit in a frame.
+   * The most names: 0 to 100,001. A folder with more is ETOOLARGE, and none of its names are sent. The largest is
+   * what a Handoff lists: 100,000 Git LFS objects, and one name more to see that there are too many.
    *
    * @generated from field: uint32 max = 2;
    */
@@ -1112,8 +1117,8 @@ export declare const ReaddirSchema: GenMessage<Readdir>;
 export declare type ReaddirResult = Message<"jr2.guest.v1.ReaddirResult"> & {
   /**
    * The names, sorted, at most the `max` of the Readdir. No name is empty, `.` or `..`, or holds a `/` or a
-   * NUL, and each is at most 255 bytes, the longest name on Linux. The bound of the frame allows fewer names
-   * than the limit of the list.
+   * NUL, and each is at most 255 bytes, the longest name on Linux. The most names, each at its longest, fit in
+   * the bound of the frame.
    *
    * @generated from field: repeated string names = 1;
    */
@@ -1208,7 +1213,7 @@ export declare type StreamRead = Message<"jr2.guest.v1.StreamRead"> & {
   path: string;
 
   /**
-   * The most bytes: 1 or more. A file that is longer at the open is ETOOLARGE in the place of ReadOpened. A
+   * The most bytes: 0 or more. A file that is longer at the open is ETOOLARGE in the place of ReadOpened. A
    * file that grows past it is ETOOLARGE in the place of the part that would pass it.
    *
    * @generated from field: uint64 max = 3;
@@ -1704,7 +1709,8 @@ export declare const GuardKillSchema: GenMessage<GuardKill>;
  */
 export declare type KilledProcess = Message<"jr2.guest.v1.KilledProcess"> & {
   /**
-   * The kernel's name of the process (its `comm`): at most 64 bytes. Workspace code chooses it.
+   * The name of the process: at most 64 bytes, also as JSON text, because the Harness gives it to the Orchestrator
+   * in JSON and bounds that answer (ADR-0062). Workspace code chooses it.
    *
    * @generated from field: string name = 1;
    */
@@ -1848,7 +1854,47 @@ export enum OutputStream {
 export declare const OutputStreamSchema: GenEnum<OutputStream>;
 
 /**
- * FileKind is what a path is.
+ * StatKind is what a path is, with its links resolved, so it is never a link. Its numbers are those of FileKind.
+ *
+ * @generated from enum jr2.guest.v1.StatKind
+ */
+export enum StatKind {
+  /**
+   * Refused.
+   *
+   * @generated from enum value: STAT_KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * A regular file.
+   *
+   * @generated from enum value: STAT_KIND_FILE = 1;
+   */
+  FILE = 1,
+
+  /**
+   * A folder.
+   *
+   * @generated from enum value: STAT_KIND_DIRECTORY = 2;
+   */
+  DIRECTORY = 2,
+
+  /**
+   * A FIFO, a socket or a device.
+   *
+   * @generated from enum value: STAT_KIND_OTHER = 4;
+   */
+  OTHER = 4,
+}
+
+/**
+ * Describes the enum jr2.guest.v1.StatKind.
+ */
+export declare const StatKindSchema: GenEnum<StatKind>;
+
+/**
+ * FileKind is what a path is, with no link followed.
  *
  * @generated from enum jr2.guest.v1.FileKind
  */

@@ -35,7 +35,9 @@ const StartBytes = 16
 const (
 	maxHello    = 256
 	maxFile     = 64 << 20
+	maxNames    = 26 << 20
 	maxAnswer   = 4 << 20
+	maxEvent    = 4 << 10
 	maxEffector = 256 << 10
 )
 
@@ -115,10 +117,11 @@ var (
 
 // The kinds that this package names. A kind is the name of a field of the `oneof` in the definition.
 const (
-	KindHello      = "hello"
-	KindReadResult = "read_result"
-	KindMemoryKill = "memory_kill"
-	KindMemoryPeak = "memory_peak"
+	KindHello         = "hello"
+	KindReadResult    = "read_result"
+	KindReaddirResult = "readdir_result"
+	KindMemoryKill    = "memory_kill"
+	KindMemoryPeak    = "memory_peak"
 )
 
 // Bound is the largest message of kind that r takes.
@@ -129,6 +132,10 @@ func (r Reader) Bound(kind string) int {
 			return maxHello
 		case KindReadResult:
 			return r.largest
+		case KindReaddirResult:
+			return min(maxNames, r.largest)
+		case KindMemoryKill, KindMemoryPeak:
+			return maxEvent
 		}
 	}
 	return r.answer
@@ -209,12 +216,14 @@ func (r Reader) Encode(m proto.Message) ([]byte, error) {
 
 // Decode checks message and decodes it into into, whose type says which message it is.
 //
-// Nil: into is the message. A refusal with the class WrongValue: into is the message too, with its wrong values,
-// so the guest agent can answer the call with EINVAL, and a reader can drop the one field that the definition
-// lets it drop (Refusal.Within). Each other refusal: nothing is decoded, and the connection ends.
+// Nil: into is the message. A refusal with the class WrongValue: into is the message too, with its wrong values, when
+// the message is no larger than an event may be (4 KiB). So a reader can keep a MemoryKill and drop its list, as the
+// definition says (Refusal.Within). A larger one is not decoded, because a decoder makes an object of each item of a
+// list that is too long. The guest agent answers a wrong value with EINVAL, and takes the call from Start. Each other
+// refusal: nothing is decoded, and the connection ends.
 func Decode(message []byte, into proto.Message) *Refusal {
 	refusal := Check(into.ProtoReflect().Descriptor(), message)
-	if refusal != nil && refusal.Class != WrongValue {
+	if refusal != nil && (refusal.Class != WrongValue || len(message) > maxEvent) {
 		return refusal
 	}
 	if err := proto.Unmarshal(message, into); err != nil {

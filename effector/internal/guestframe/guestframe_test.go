@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -153,6 +154,46 @@ func TestDecodeAfterARefusal(t *testing.T) {
 	}
 }
 
+// A decoder makes an object of each item, also of a list that is too long. So a large message with a wrong value
+// decodes nothing, and the only one that a reader can want, a kill, is always small.
+func TestALargeMessageWithAWrongValueIsNotDecoded(t *testing.T) {
+	names := make([]string, 100_002)
+	for i := range names {
+		names[i] = "a"
+	}
+	b, err := proto.Marshal(&guestpb.FromGuest{Call: new(uint32(1)),
+		Frame: &guestpb.FromGuest_ReaddirResult{ReaddirResult: &guestpb.ReaddirResult{Names: names}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := &guestpb.FromGuest{}
+	if r := guestframe.Decode(b, got); r == nil || r.Class != guestframe.WrongValue || got.Call != nil {
+		t.Errorf("a list that is too long: %v, and %d names", r, len(got.GetReaddirResult().GetNames()))
+	}
+	six := make([]*guestpb.KilledProcess, 6)
+	for i := range six {
+		six[i] = &guestpb.KilledProcess{Name: new(strings.Repeat("a", 500)), Bytes: new(uint64(1))}
+	}
+	b, err = proto.Marshal(&guestpb.FromGuest{Call: new(uint32(0)), Frame: &guestpb.FromGuest_MemoryKill{
+		MemoryKill: &guestpb.MemoryKill{LimitBytes: new(uint64(9)), AgeMs: new(uint64(0)), Dropped: new(uint32(0)),
+			By: &guestpb.MemoryKill_Guard{Guard: &guestpb.GuardKill{PeakBytes: new(uint64(5)), Top: six}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := guestframe.Decode(b, got)
+	if r == nil || !r.Within("memory_kill.guard.top") || got.GetMemoryKill().GetGuard().GetPeakBytes() != 5 {
+		t.Errorf("a kill with a wrong list: %v, %v", r, got)
+	}
+}
+
+// The entry of a map has no option of its own, so it is no message for Check.
+func TestTheEntryOfAMapIsNoMessage(t *testing.T) {
+	desc := (&guestpb.Spawn{}).ProtoReflect().Descriptor().Fields().ByName("env").Message()
+	if r := guestframe.Check(desc, []byte{0x0a, 0x00, 0x12, 0x00}); r == nil || r.Class != guestframe.NoLimit {
+		t.Fatalf("got %v", r)
+	}
+}
+
 func TestWithin(t *testing.T) {
 	const top = "memory_kill.guard.top"
 	for _, c := range []struct {
@@ -178,6 +219,9 @@ func FuzzDecode(f *testing.F) {
 		b, err := c.Bytes()
 		if err != nil {
 			f.Fatal(err)
+		}
+		if len(b) > 1<<20 {
+			continue // Go's fuzzing holds no value of this size.
 		}
 		f.Add(c.At == "guest", b)
 	}

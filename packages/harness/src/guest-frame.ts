@@ -38,7 +38,9 @@ export const START_BYTES = 16;
 // The bounds of a message (guest.proto).
 const MAX_HELLO = 256;
 const MAX_FILE = 64 * 1024 * 1024;
+const MAX_NAMES = 26 * 1024 * 1024;
 const MAX_ANSWER = 4 * 1024 * 1024;
+const MAX_EVENT = 4 * 1024;
 const MAX_EFFECTOR = 256 * 1024;
 
 /**
@@ -112,6 +114,8 @@ export class Reader<M extends ToGuest | FromGuest> {
     if (this.#schema.typeName !== ToGuestSchema.typeName) {
       if (kind === "hello") return MAX_HELLO;
       if (kind === "read_result") return this.#largest;
+      if (kind === "readdir_result") return Math.min(MAX_NAMES, this.#largest);
+      if (kind === "memory_kill" || kind === "memory_peak") return MAX_EVENT;
     }
     return this.#answer;
   }
@@ -176,16 +180,17 @@ export const atEffector = new Reader(FromGuestSchema, MAX_EFFECTOR, MAX_EFFECTOR
  * Checks `bytes` and decodes them as one message of `schema`.
  *
  * With no `refusal`, `message` is the message. With a refusal of the class `value`, `message` is there too, with
- * its wrong values, so a reader can drop the one field that the definition lets it drop (`Refusal.within`). With
- * each other refusal nothing is decoded, and the connection ends. The bytes fields of `message` can share the
- * memory of `bytes`.
+ * its wrong values, when it is no larger than an event may be (4 KiB). So a reader can keep a MemoryKill and drop its
+ * list, as the definition says (`Refusal.within`). A larger one is not decoded, because a decoder makes an object of
+ * each item of a list that is too long. With each other refusal nothing is decoded, and the connection ends. The bytes
+ * fields of `message` can share the memory of `bytes`.
  */
 export function decode<M extends Message>(
   schema: GenMessage<M>,
   bytes: Uint8Array,
 ): { message: MessageShape<GenMessage<M>>; refusal?: Refusal } | { message?: undefined; refusal: Refusal } {
   const refusal = check(schema, bytes);
-  if (refusal !== undefined && refusal.class !== "value") return { refusal };
+  if (refusal !== undefined && (refusal.class !== "value" || bytes.length > MAX_EVENT)) return { refusal };
   try {
     const message = fromBinary(schema, bytes);
     return refusal === undefined ? { message } : { message, refusal };
@@ -279,6 +284,8 @@ type LimitRule = {
   max: bigint | undefined;
   minBytes: number;
   maxBytes: number | undefined;
+  /** Undefined: the length as JSON text has no limit of its own. */
+  maxJsonBytes: number | undefined;
   /** Undefined: any text. */
   kind: ((raw: Buffer) => boolean) | undefined;
   /** The limit states a kind that this file does not know. */
@@ -355,6 +362,7 @@ function limitRule(limit: Limit | undefined): LimitRule | undefined {
     max: isFieldSet(limit, field.max) ? limit.max : undefined,
     minBytes: limit.minBytes,
     maxBytes: isFieldSet(limit, field.maxBytes) ? limit.maxBytes : undefined,
+    maxJsonBytes: isFieldSet(limit, field.maxJsonBytes) ? limit.maxJsonBytes : undefined,
     kind: kind === undefined ? undefined : TEXT_KINDS.get(kind),
     wrongKind: kind !== undefined && !TEXT_KINDS.has(kind),
   };
@@ -497,8 +505,15 @@ class Check extends Cursor {
       case ScalarType.BYTES: {
         const raw = this.#buffer.subarray(from, to);
         if (type.scalar === ScalarType.STRING && !isUtf8(raw)) throw new WrongShape("bytes", at);
-        const fits = raw.length >= limit!.minBytes && raw.length <= limit!.maxBytes!;
-        if (!fits || (type.scalar === ScalarType.STRING && limit!.kind?.(raw) === false)) this.values.add(at);
+        // A path is told once, so the rest of a list with a wrong value costs no more than its shape.
+        if (this.values.has(at)) return;
+        const { minBytes, maxBytes, maxJsonBytes, kind } = limit!;
+        const wrong =
+          raw.length < minBytes ||
+          raw.length > maxBytes! ||
+          (type.scalar === ScalarType.STRING &&
+            ((maxJsonBytes !== undefined && jsonBytes(raw) > maxJsonBytes) || kind?.(raw) === false));
+        if (wrong) this.values.add(at);
         return;
       }
       default: {
@@ -558,6 +573,11 @@ const TEXT_KINDS: ReadonlyMap<TextKind, (raw: Buffer) => boolean> = new Map([
   [TextKind.SIGNAL_NAME, matches(/^SIG[A-Z0-9]{1,10}$/)],
   [TextKind.SECRET_NAME, matches(/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/)],
 ]);
+
+/** The length of a text as JSON text, its quotes not counted (limit.proto). */
+function jsonBytes(raw: Buffer): number {
+  return Buffer.byteLength(JSON.stringify(raw.toString("utf8"))) - 2;
+}
 
 function noNul(raw: Buffer): boolean {
   return !raw.includes(0);

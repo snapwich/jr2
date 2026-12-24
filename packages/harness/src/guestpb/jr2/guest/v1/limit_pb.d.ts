@@ -70,6 +70,15 @@ export declare type Limit = Message<"jr2.guest.v1.Limit"> & {
    * @generated from field: jr2.guest.v1.Limit key = 7;
    */
   key?: Limit | undefined;
+
+  /**
+   * The largest length of a text as JSON text, in bytes, its quotes not counted: `"`, `\` and the control
+   * characters with a short escape (`\b`, `\t`, `\n`, `\f`, `\r`) are 2 bytes, each other character below U+0020
+   * is 6, and each other byte is 1. Absent: the length as JSON text has no limit of its own.
+   *
+   * @generated from field: uint32 max_json_bytes = 8;
+   */
+  maxJsonBytes: number;
 };
 
 /**

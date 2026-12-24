@@ -124,7 +124,11 @@ type Limit struct {
 	// What a text holds. Absent: any UTF-8, and a NUL too.
 	Kind *TextKind `protobuf:"varint,6,opt,name=kind,enum=jr2.guest.v1.TextKind" json:"kind,omitempty"`
 	// The limit of each key of a map. A map must have it.
-	Key           *Limit `protobuf:"bytes,7,opt,name=key" json:"key,omitempty"`
+	Key *Limit `protobuf:"bytes,7,opt,name=key" json:"key,omitempty"`
+	// The largest length of a text as JSON text, in bytes, its quotes not counted: `"`, `\` and the control
+	// characters with a short escape (`\b`, `\t`, `\n`, `\f`, `\r`) are 2 bytes, each other character below U+0020
+	// is 6, and each other byte is 1. Absent: the length as JSON text has no limit of its own.
+	MaxJsonBytes  *uint32 `protobuf:"varint,8,opt,name=max_json_bytes,json=maxJsonBytes" json:"max_json_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -208,6 +212,13 @@ func (x *Limit) GetKey() *Limit {
 	return nil
 }
 
+func (x *Limit) GetMaxJsonBytes() uint32 {
+	if x != nil && x.MaxJsonBytes != nil {
+		return *x.MaxJsonBytes
+	}
+	return 0
+}
+
 var file_jr2_guest_v1_limit_proto_extTypes = []protoimpl.ExtensionInfo{
 	{
 		ExtendedType:  (*descriptorpb.FieldOptions)(nil),
@@ -233,7 +244,7 @@ var File_jr2_guest_v1_limit_proto protoreflect.FileDescriptor
 
 const file_jr2_guest_v1_limit_proto_rawDesc = "" +
 	"\n" +
-	"\x18jr2/guest/v1/limit.proto\x12\fjr2.guest.v1\x1a google/protobuf/descriptor.proto\"\xd5\x01\n" +
+	"\x18jr2/guest/v1/limit.proto\x12\fjr2.guest.v1\x1a google/protobuf/descriptor.proto\"\xfb\x01\n" +
 	"\x05Limit\x12\x10\n" +
 	"\x03min\x18\x01 \x01(\x03R\x03min\x12\x10\n" +
 	"\x03max\x18\x02 \x01(\x03R\x03max\x12\x1b\n" +
@@ -241,7 +252,8 @@ const file_jr2_guest_v1_limit_proto_rawDesc = "" +
 	"\tmax_bytes\x18\x04 \x01(\rR\bmaxBytes\x12\x1b\n" +
 	"\tmax_items\x18\x05 \x01(\rR\bmaxItems\x12*\n" +
 	"\x04kind\x18\x06 \x01(\x0e2\x16.jr2.guest.v1.TextKindR\x04kind\x12%\n" +
-	"\x03key\x18\a \x01(\v2\x13.jr2.guest.v1.LimitR\x03key*\x94\x02\n" +
+	"\x03key\x18\a \x01(\v2\x13.jr2.guest.v1.LimitR\x03key\x12$\n" +
+	"\x0emax_json_bytes\x18\b \x01(\rR\fmaxJsonBytes*\x94\x02\n" +
 	"\bTextKind\x12\x19\n" +
 	"\x15TEXT_KIND_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10TEXT_KIND_NO_NUL\x10\x01\x12\x1b\n" +

@@ -346,6 +346,23 @@ function textVariants(limit: Limit): Variant[] {
           bad("value", "is too long in bytes and not in characters", fill(maxBytes + 4, "\u{1f600}")),
           good("starts with a byte order mark", [text(`${start}\ufeff`)]),
         ]),
+    // Characters whose JSON text is longer: a newline is 2 bytes of it, and a NUL is 6.
+    ...(limit.maxJsonBytes === 0
+      ? []
+      : [
+          good("has its largest length as JSON text", [
+            text(start),
+            text("\n", (limit.maxJsonBytes - start.length) >> 1),
+          ]),
+          bad("value", "is too long as JSON text", [
+            text(start),
+            text("\n", ((limit.maxJsonBytes - start.length) >> 1) + 1),
+          ]),
+          bad("value", "is too long in NULs as JSON text", [
+            text(start),
+            text("\0", Math.floor(limit.maxJsonBytes / 6) + 1),
+          ]),
+        ]),
     ...wrong.map((w) => bad("value", `is ${JSON.stringify(w)}`, [text(w)])),
   ];
 }

@@ -30,7 +30,12 @@ const maxSafe = 1<<53 - 1
 //
 // Nil: a decode of message gives each field that the definition names, once, inside its limit. A refusal of a
 // wrong value says that no shape in the whole message is wrong, and has the path of each wrong value.
+//
+// The entry of a map is no message of its own: its limits are the map's. Check refuses its descriptor with NoLimit.
 func Check(desc protoreflect.MessageDescriptor, message []byte) *Refusal {
+	if desc.IsMapEntry() {
+		return refuse(NoLimit, "")
+	}
 	c := &check{}
 	if _, r := c.message(rulesOf(desc), message, "", nil); r != nil {
 		return r
@@ -266,7 +271,7 @@ func (c *check) value(f protoreflect.FieldDescriptor, limit *guestpb.Limit, v ui
 		if !utf8.Valid(raw) {
 			return refuse(WrongBytes, at)
 		}
-		if !fits(raw, limit) || limit.Kind != nil && !textKinds[*limit.Kind](string(raw)) {
+		if !fits(raw, limit) || !textFits(raw, limit) {
 			c.wrongValue(at)
 		}
 	case protoreflect.BytesKind:
@@ -282,6 +287,26 @@ func (c *check) value(f protoreflect.FieldDescriptor, limit *guestpb.Limit, v ui
 
 func fits(raw []byte, limit *guestpb.Limit) bool {
 	return uint64(len(raw)) >= uint64(limit.GetMinBytes()) && uint64(len(raw)) <= uint64(limit.GetMaxBytes())
+}
+
+// textFits says whether a text is inside the limits that only a text has.
+func textFits(raw []byte, limit *guestpb.Limit) bool {
+	return (limit.MaxJsonBytes == nil || jsonBytes(raw) <= uint64(*limit.MaxJsonBytes)) &&
+		(limit.Kind == nil || textKinds[*limit.Kind](string(raw)))
+}
+
+// jsonBytes is the length of a text as JSON text, its quotes not counted (limit.proto).
+func jsonBytes(raw []byte) uint64 {
+	n := uint64(len(raw))
+	for _, c := range raw {
+		switch {
+		case c == '"' || c == '\\' || c >= '\b' && c <= '\r' && c != '\v':
+			n++
+		case c < 0x20:
+			n += 5
+		}
+	}
+	return n
 }
 
 func join(path, name string) string {

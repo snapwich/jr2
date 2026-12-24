@@ -386,6 +386,18 @@ func ofText(limit *guestpb.Limit) []variant {
 		out = append(out, bad(guestframe.WrongValue, "", " too long in bytes and not in characters", fill("é", most+2)...),
 			good(" with a byte order mark", text(kind.start+"\ufeff")))
 	}
+	if limit.MaxJsonBytes != nil {
+		// A quote is 2 bytes of JSON text, and a character with no short escape is 6.
+		n := int(limit.GetMaxJsonBytes()) - len(kind.start)
+		many := func(s string, times int) []Piece {
+			p := text(s)
+			p.Times = times
+			return []Piece{text(kind.start), p}
+		}
+		out = append(out, good(" at its largest length as JSON text", many(`"`, n/2)...),
+			bad(guestframe.WrongValue, "", " too long as JSON text", many(`"`, n/2+1)...),
+			bad(guestframe.WrongValue, "", " too long as JSON text of 6 bytes", many("\x1f", n/6+1)...))
+	}
 	for _, w := range kind.wrong {
 		out = append(out, bad(guestframe.WrongValue, "", fmt.Sprintf(" = %q", w), text(w)))
 	}

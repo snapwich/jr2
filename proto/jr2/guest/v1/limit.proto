@@ -33,6 +33,10 @@ message Limit {
   TextKind kind = 6;
   // The limit of each key of a map. A map must have it.
   Limit key = 7;
+  // The largest length of a text as JSON text, in bytes, its quotes not counted: `"`, `\` and the control
+  // characters with a short escape (`\b`, `\t`, `\n`, `\f`, `\r`) are 2 bytes, each other character below U+0020
+  // is 6, and each other byte is 1. Absent: the length as JSON text has no limit of its own.
+  uint32 max_json_bytes = 8;
 }
 
 // TextKind is what a text holds. Each kind but the first is also a text with no NUL.
