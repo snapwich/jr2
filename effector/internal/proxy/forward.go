@@ -527,7 +527,7 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 				return nil
 			}
 			if c.guest != nil && c.guest.messages {
-				countUsage(res, c.guest)
+				countUsage(res, c.guest, s.guestAnswers)
 			}
 			if c.scheme == schemeHTTPS || c.path != "" {
 				// A client of an Intercepted host does not try QUIC (ADR-0084).

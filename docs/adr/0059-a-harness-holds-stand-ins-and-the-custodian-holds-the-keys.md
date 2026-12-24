@@ -135,22 +135,26 @@ Sandbox hold Stand-ins.
   it names: the top-level fields then describe one inference alone. It writes the count of each answer to its log as it
   counts it (`action=guest-usage`), because the count of a Turn is in its memory until the withdraw, and a restart of
   `proxy` loses it; the Settlement of such a Turn says that its Usage is not known. It reads at the upstream's pace and
-  not at the client's, and gives the bytes to the client through a buffer of 1 MiB. When a client stops reading and the
-  buffer is full, `proxy` ends that client's answer. When a client goes away, the call does not end. In each case
-  `proxy` reads the upstream's answer to its end, and the request keeps its place of the 4 until then. So a client that
-  stops reading, or that goes away, hides no usage. Only the withdrawal of the token ends the call. A stream gives its
-  output only at its end, and the provider bills the output that the model made before a cut. So when the withdrawal
-  cuts a call of `/v1/messages` before its last usage or its answer comes, `proxy` counts the call's `max_tokens` as its
-  output: the most that it can have spent. It does the same for each other 2xx answer whose last usage it did not read:
-  an answer that broke, and a stream that ended whole but whose last usage line is longer than the 64 KiB that the count
-  reads. Workspace code that starts long calls just before the Turn ends therefore cannot hide their output. So `proxy`
-  refuses with a 400 a request to `/v1/messages` with no `max_tokens`, and a `max_tokens` that is not an integer from 1
-  to 1,048,576, which is above the output limit of each model: no count can be larger than a model can spend, and no sum
-  of counts can wrap. The count of such a call is high and never low; only its input is not known when the cut comes
-  before the provider gives it. That is the usage of the Turn's Settlement. A count of tokens is not usage. The token is
-  in the Sandbox, so Workspace code can read it and call the model while that Turn is open (ADR-0076): the Usage of its
-  calls is counted on that Turn and stops with it. The answer to the withdraw also gives `failed`, the count of the
-  Turn's calls that failed upstream (ADR-0087).
+  not at the client's, and gives the bytes to the client through a buffer. An answer can come much faster than its
+  client reads it: a JSON answer comes at once, and a Sandbox can be short of CPU for a time. So the buffer of one
+  answer holds up to 16 MiB, about 100,000 events of a stream, and a client that reads slowly gets each byte. Each
+  answer has 1 MiB for itself, and all answers together have 64 MiB more, so clients that stop reading do not fill the
+  memory of `proxy`. When the buffer is full, because the client stopped reading or fell that far behind, `proxy` ends
+  that client's answer. When a client goes away, the call does not end. In each case `proxy` reads the upstream's answer
+  to its end, and the request keeps its place of the 4 until then. So a client that stops reading, or that goes away,
+  hides no usage. Only the withdrawal of the token ends the call. A stream gives its output only at its end, and the
+  provider bills the output that the model made before a cut. So when the withdrawal cuts a call of `/v1/messages`
+  before its last usage or its answer comes, `proxy` counts the call's `max_tokens` as its output: the most that it can
+  have spent. It does the same for each other 2xx answer whose last usage it did not read: an answer that broke, and a
+  stream that ended whole but whose last usage line is longer than the 64 KiB that the count reads. Workspace code that
+  starts long calls just before the Turn ends therefore cannot hide their output. So `proxy` refuses with a 400 a
+  request to `/v1/messages` with no `max_tokens`, and a `max_tokens` that is not an integer from 1 to 1,048,576, which
+  is above the output limit of each model: no count can be larger than a model can spend, and no sum of counts can wrap.
+  The count of such a call is high and never low; only its input is not known when the cut comes before the provider
+  gives it. That is the usage of the Turn's Settlement. A count of tokens is not usage. The token is in the Sandbox, so
+  Workspace code can read it and call the model while that Turn is open (ADR-0076): the Usage of its calls is counted on
+  that Turn and stops with it. The answer to the withdraw also gives `failed`, the count of the Turn's calls that failed
+  upstream (ADR-0087).
 
 - **The name decides, and `proxy` dials it.** On a port that the Sandbox reaches, `proxy` takes a connection's target
   from the connection itself: the TLS name, or on port 80 the `Host` header, lowercased and without a trailing dot

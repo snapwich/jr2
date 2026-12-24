@@ -156,7 +156,8 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
     MiB window of the stream. Under a limit of 128Mi, the kernel killed `proxy` at 10 to 20 such streams. Under 1Gi it
     held 80 on each path (540 to 780 MiB), and the kernel killed it between 80 and 160. So the limit is 1Gi, and it is
     not a bound of what the 1,024 connections can hold: a Sandbox that stops reading more streams than that ends the
-    `proxy` of its own Custodian, and no other ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+    `proxy` of its own Custodian, and no other ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). The
+    answers of a guest harness's model also wait in a buffer in `proxy`, which has a bound for all of them (ADR-0059).
   - `effector`: a working set of 16 MiB at most and 13m at most over one minute, with the pushes of the tier, which are
     small. `git index-pack --strict` of a pack of 570 MB, whose files do not compress and whose largest is 120 MB, ran
     to its end under a limit of 128Mi. A pack with deltas of large files is not measured, so the limit stays 1Gi.

@@ -576,9 +576,10 @@ func blockHook(started, ended chan string, release chan struct{}) func(http.Resp
 	}
 }
 
+// waitLen waits for an event. The minute only ends a test that hangs.
 func waitLen(t *testing.T, n func() int, want int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for n() != want {
 		if time.Now().After(deadline) {
 			t.Fatalf("waiting: %d, want %d", n(), want)
@@ -889,32 +890,65 @@ func TestJudgeGuestRequest(t *testing.T) {
 	}
 }
 
+// pastBuffer is an answer that no buffer holds: more than guestAnswerBuffer and what the sockets and
+// the HTTP/2 windows between the upstream and the client hold.
+const pastBuffer = guestAnswerBuffer + 24<<20
+
+// pings are about 37 KB of events of a stream that have no usage.
+var pings = strings.Repeat("event: ping\ndata: {\"type\": \"ping\"}\n\n", 1000)
+
+// paddedJSON is jsonSample with n bytes more before its usage.
+func paddedJSON(n int) string {
+	return strings.Replace(jsonSample, `"name":"x"`, `"name":"`+strings.Repeat("x", n)+`"`, 1)
+}
+
+// sendAfterRead writes the first part of an answer, and gives true when the client has read of it
+// (it closes read): then the test, and not the load of the host, orders the rest of the answer after
+// the client's first read. False: the request ended.
+func sendAfterRead(w http.ResponseWriter, r *http.Request, first string, read <-chan struct{}) bool {
+	_, _ = io.WriteString(w, first)
+	w.(http.Flusher).Flush()
+	select {
+	case <-read:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
+}
+
 // A client that holds its answer and reads no more holds neither the DELETE nor the count: the
-// usage that `proxy` read is counted, and the DELETE ends the request in well under GuestDrain.
+// usage that `proxy` read is counted, and the DELETE ends the request before GuestDrain ends its
+// wait. So it is for an answer that fills the buffer and for one that waits whole in it.
 func TestGuestWithdrawalOfAClientThatStoppedReading(t *testing.T) {
 	for _, h2 := range []bool{true, false} {
-		for _, stream := range []bool{true, false} {
-			t.Run(fmt.Sprintf("h2=%v,stream=%v", h2, stream), func(t *testing.T) {
+		for _, kind := range []string{"stream", "json", "json-in-buffer"} {
+			t.Run(fmt.Sprintf("h2=%v,%s", h2, kind), func(t *testing.T) {
 				g := newGuestRig(t, true, nil)
 				g.c = g.client(h2)
 				tok := g.mustRegister("t1")
+				stream := kind == "stream"
+				read := make(chan struct{})
 				var written atomic.Int64
 				g.fake.setHook(func(w http.ResponseWriter, r *http.Request, _ []byte) {
 					if !stream {
-						// An answer of 8 MiB: more than each buffer between the upstream and the client.
+						size := pastBuffer
+						if kind == "json-in-buffer" {
+							size = guestAnswerBuffer - 1<<20
+						}
 						w.Header().Set("Content-Type", "application/json")
-						pad := strings.Repeat("x", 8<<20)
-						n, _ := io.WriteString(w, strings.Replace(jsonSample, `"name":"x"`, `"name":"`+pad+`"`, 1))
-						written.Add(int64(n))
+						body := paddedJSON(size)
+						if sendAfterRead(w, r, body[:10], read) {
+							_, _ = io.WriteString(w, body[10:])
+						}
 						return
 					}
 					w.Header().Set("Content-Type", "text/event-stream")
 					first, _, _ := strings.Cut(sseSample, "\n\n")
-					_, _ = io.WriteString(w, first+"\n\n")
-					w.(http.Flusher).Flush()
-					ping := []byte(strings.Repeat("event: ping\ndata: {\"type\": \"ping\"}\n\n", 1000))
+					if !sendAfterRead(w, r, first+"\n\n", read) {
+						return
+					}
 					for r.Context().Err() == nil {
-						n, err := w.Write(ping)
+						n, err := io.WriteString(w, pings)
 						written.Add(int64(n))
 						if err != nil {
 							return
@@ -929,31 +963,24 @@ func TestGuestWithdrawalOfAClientThatStoppedReading(t *testing.T) {
 				if _, err := res.Body.Read(make([]byte, 1)); err != nil {
 					t.Fatal(err)
 				}
-				// The client reads no more; `proxy` reads on. Wait until the upstream has written more
-				// than each buffer between it and the client holds.
+				close(read)
+				// The client reads no more; `proxy` reads on. Wait until the upstream has written a
+				// stream that no buffer holds, or until `proxy` has read the usage of a JSON answer,
+				// its last key: a DELETE before that counts the answer's `max_tokens`, as for each
+				// cut answer.
+				turn := g.t1()
 				waitLen(t, func() int {
-					if written.Load() >= 8<<20 {
-						return 1
+					if stream {
+						return int(min(written.Load(), pastBuffer))
+					}
+					turn.mu.Lock()
+					defer turn.mu.Unlock()
+					if m := turn.usage["m-main"]; m != nil && m.Input == 5 {
+						return pastBuffer
 					}
 					return 0
-				}, 1)
-				if !stream {
-					// The usage of a JSON answer is its last key. The upstream has written it, but
-					// `proxy` reads at its own pace: wait until `proxy` has read it, because a
-					// DELETE before that counts the answer's `max_tokens`, as for each cut answer.
-					turn := g.srv.guest.lookup(tok)
-					waitLen(t, func() int {
-						turn.mu.Lock()
-						defer turn.mu.Unlock()
-						if m := turn.usage["m-main"]; m != nil && m.Input == 5 {
-							return 1
-						}
-						return 0
-					}, 1)
-				}
-				start := time.Now()
+				}, pastBuffer)
 				code, by := g.withdraw("t1")
-				took := time.Since(start)
 				// The DELETE cut the stream before its message_delta: its max_tokens (30) is its output.
 				want := ModelUsage{Input: 10, Output: 30, CacheRead: 3, CacheWrite: 2, Requests: 1}
 				if !stream {
@@ -962,8 +989,10 @@ func TestGuestWithdrawalOfAClientThatStoppedReading(t *testing.T) {
 				if code != 200 || by["m-main"] != want {
 					t.Fatalf("the DELETE: %d %+v", code, by)
 				}
-				if took > GuestDrain/2 {
-					t.Fatalf("the DELETE took %s", took)
+				// The request ended, and not the wait of the DELETE.
+				g.logHas(t, "action=guest-turn-end", "turn=t1", "drained=true")
+				if kind != "json-in-buffer" {
+					g.logHas(t, "action=guest ", "turn=t1", "answer=cut")
 				}
 				// The client's answer was ended: it does not end whole.
 				if _, err := io.ReadAll(res.Body); err == nil {
@@ -976,7 +1005,7 @@ func TestGuestWithdrawalOfAClientThatStoppedReading(t *testing.T) {
 
 // The usage of an answer is counted when `proxy` reads it from the upstream, and not when the
 // client reads it: a client that reads one byte and stops, or that goes away, hides no usage. The
-// upstream writes a stream far longer than each buffer between it and the client, and then the
+// upstream writes an answer far longer than each buffer between it and the client, and then the
 // usage of its output.
 func TestGuestUsageDoesNotWaitForTheClient(t *testing.T) {
 	const output = 4242
@@ -990,23 +1019,24 @@ func TestGuestUsageDoesNotWaitForTheClient(t *testing.T) {
 					g := newGuestRig(t, true, nil)
 					g.c = g.client(h2)
 					tok := g.mustRegister("t1")
-					upstreamEnded := make(chan struct{})
+					read, upstreamEnded := make(chan struct{}), make(chan struct{})
 					g.fake.setHook(func(w http.ResponseWriter, r *http.Request, _ []byte) {
 						defer close(upstreamEnded)
 						if !stream {
 							w.Header().Set("Content-Type", "application/json")
-							pad := strings.Repeat("x", 32<<20)
-							body := strings.Replace(jsonSample, `"name":"x"`, `"name":"`+pad+`"`, 1)
-							_, _ = io.WriteString(w, strings.Replace(body, `"output_tokens":4}`, `"output_tokens":4242}`, 1))
+							body := strings.Replace(paddedJSON(pastBuffer), `"output_tokens":4}`, `"output_tokens":4242}`, 1)
+							if sendAfterRead(w, r, body[:10], read) {
+								_, _ = io.WriteString(w, body[10:])
+							}
 							return
 						}
 						w.Header().Set("Content-Type", "text/event-stream")
 						first, _, _ := strings.Cut(sseSample, "\n\n")
-						_, _ = io.WriteString(w, first+"\n\n")
-						w.(http.Flusher).Flush()
-						ping := []byte(strings.Repeat("event: ping\ndata: {\"type\": \"ping\"}\n\n", 1000))
-						for written := 0; written < 32<<20; written += len(ping) {
-							if _, err := w.Write(ping); err != nil {
+						if !sendAfterRead(w, r, first+"\n\n", read) {
+							return
+						}
+						for written := 0; written < pastBuffer; written += len(pings) {
+							if _, err := io.WriteString(w, pings); err != nil {
 								return
 							}
 						}
@@ -1025,9 +1055,10 @@ func TestGuestUsageDoesNotWaitForTheClient(t *testing.T) {
 					if gone {
 						cancel()
 					}
+					close(read)
 					select {
 					case <-upstreamEnded:
-					case <-time.After(10 * time.Second):
+					case <-time.After(time.Minute):
 						t.Fatal("the upstream was held: proxy did not read its answer")
 					}
 					// Before the DELETE: the count has the output.
@@ -1055,23 +1086,120 @@ func TestGuestUsageDoesNotWaitForTheClient(t *testing.T) {
 	}
 }
 
-// A client that reads keeps up: it gets each byte of a long answer, whole, and nothing is cut.
+// A client gets each byte of a long answer, whole, however slowly it reads: here it reads nothing
+// until the upstream has written the whole of it.
 func TestGuestLongAnswerReachesAClientThatReads(t *testing.T) {
-	g := newGuestRig(t, true, nil)
-	tok := g.mustRegister("t1")
-	ping := strings.Repeat("event: ping\ndata: {\"type\": \"ping\"}\n\n", 1000)
-	long := strings.Replace(sseSample, "event: ping\n", ping+"event: ping\n", 1)
-	long = strings.Repeat(ping, 128) + long
-	g.fake.setHook(func(w http.ResponseWriter, r *http.Request, _ []byte) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, long)
-	})
-	code, body := g.do("POST", guestMessages, key(tok), msgBody)
-	if code != 200 || body != long {
-		t.Fatalf("%d: the client got %d bytes of %d", code, len(body), len(long))
+	sse := strings.Repeat(pings, 256) + sseSample
+	for name, a := range map[string]struct {
+		mime, body string
+		output     int64
+	}{
+		"stream": {"text/event-stream", sse, 7},
+		"json":   {"application/json", paddedJSON(len(sse)), 4},
+	} {
+		for _, h2 := range []bool{true, false} {
+			t.Run(fmt.Sprintf("h2=%v,%s", h2, name), func(t *testing.T) {
+				g := newGuestRig(t, true, nil)
+				g.c = g.client(h2)
+				tok := g.mustRegister("t1")
+				upstreamEnded := make(chan struct{})
+				g.fake.setHook(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+					defer close(upstreamEnded)
+					w.Header().Set("Content-Type", a.mime)
+					_, _ = io.WriteString(w, a.body)
+				})
+				res, err := g.call(t.Context(), "POST", guestMessages, key(tok), msgBody)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = res.Body.Close() }()
+				<-upstreamEnded
+				got, err := io.ReadAll(res.Body)
+				if err != nil || res.StatusCode != 200 || string(got) != a.body {
+					t.Fatalf("%d: the client got %d bytes of %d: %v", res.StatusCode, len(got), len(a.body), err)
+				}
+				if _, by := g.withdraw("t1"); by["m-main"].Output != a.output {
+					t.Fatalf("byModel %+v", by)
+				}
+			})
+		}
 	}
-	if _, by := g.withdraw("t1"); by["m-main"].Output != 7 {
-		t.Fatalf("byModel %+v", by)
+}
+
+// The buffer of an answer: each answer has guestAnswerOwn for itself, and takes more from the
+// shared bytes, at most guestAnswerBuffer in all. What the client reads, and what it drops, goes
+// back.
+func TestGuestAnswerBufferSharesItsBytes(t *testing.T) {
+	shared := &byteBudget{free: guestAnswerShared}
+	fill := func(a *answerBuffer) (n int) {
+		block := make([]byte, answerBlock)
+		for a.add(block) {
+			n += len(block)
+		}
+		return n
+	}
+	const above = guestAnswerBuffer - guestAnswerOwn
+	var full []*answerBuffer
+	for shared.free >= above {
+		a := &answerBuffer{shared: shared}
+		if n := fill(a); n != guestAnswerBuffer {
+			t.Fatalf("an answer held %d bytes, want %d", n, guestAnswerBuffer)
+		}
+		full = append(full, a)
+	}
+	left := int(shared.free)
+	last := &answerBuffer{shared: shared}
+	if n := fill(last); n != guestAnswerOwn+left || shared.free != 0 {
+		t.Fatalf("the answer that took the last shared bytes held %d, want %d", n, guestAnswerOwn+left)
+	}
+	own := &answerBuffer{shared: shared}
+	if n := fill(own); n != guestAnswerOwn {
+		t.Fatalf("with no shared bytes an answer held %d, want its own %d", n, guestAnswerOwn)
+	}
+	own.drop()
+	last.drop()
+	if int(shared.free) != left {
+		t.Fatalf("after the drop %d bytes are free, want %d", shared.free, left)
+	}
+	b := make([]byte, 1000)
+	for _, a := range full {
+		n := 0
+		for !a.empty() {
+			n += a.read(b)
+		}
+		if n != guestAnswerBuffer {
+			t.Fatalf("the client read %d bytes of %d", n, guestAnswerBuffer)
+		}
+		a.drop()
+	}
+	if shared.free != guestAnswerShared {
+		t.Fatalf("after each answer %d shared bytes are free, want %d", shared.free, guestAnswerShared)
+	}
+}
+
+// The buffer gives the bytes in their order, for each size of write and read.
+func TestGuestAnswerBufferKeepsTheOrder(t *testing.T) {
+	a := &answerBuffer{shared: &byteBudget{free: guestAnswerShared}}
+	in := make([]byte, 5<<20)
+	_, _ = rand.Read(in)
+	var out []byte
+	b := make([]byte, 7777)
+	for i, rest := 0, in; len(rest) > 0; i++ {
+		n := min(len(rest), 1+(i*7919)%answerBlock)
+		if !a.add(rest[:n]) {
+			t.Fatal("the buffer was full")
+		}
+		rest = rest[n:]
+		// The client reads less than what comes, and catches up at times.
+		for k := 0; !a.empty() && (k < 1 || i%50 == 0); k++ {
+			out = append(out, b[:a.read(b)]...)
+		}
+	}
+	for !a.empty() {
+		out = append(out, b[:a.read(b)]...)
+	}
+	if !bytes.Equal(in, out) {
+		t.Fatalf("%d bytes came out of %d, or in another order", len(out), len(in))
 	}
 }
 

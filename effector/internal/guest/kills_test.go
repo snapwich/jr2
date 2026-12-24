@@ -319,11 +319,21 @@ func TestTheGuardSparesAGuestHarnessAndKillsItsDescendants(t *testing.T) {
 }
 
 // When the usage stays near the limit after each other process is gone, the guest harness holds
-// the memory: the guard kills it too, before the kernel ends the whole container (ADR-0061).
+// the memory: the guard kills it too, before the kernel ends the whole container (ADR-0061). A
+// killed process that is not yet reaped (here, a child of the test) holds the guard's wait, so the
+// guest harness lives and sees the end of its child; the reap of it is what lets the guard go on.
 func TestTheGuardKillsAGuestHarnessThatHoldsTheMemory(t *testing.T) {
+	old := memguard.SpareWait
+	memguard.SpareWait = time.Minute
+	t.Cleanup(func() { memguard.SpareWait = old })
 	r := guardAGuestHarness(t)
-	r.start()
+	unreaped := exec.Command("sleep", "60")
+	if err := unreaped.Start(); err != nil {
+		t.Fatal(err)
+	}
+	r.start(unreaped.Process.Pid)
 	r.othersKilled()
+	_ = unreaped.Wait()
 	if e := r.exitOf(r.h); e.GetSignal() != "SIGKILL" {
 		t.Fatalf("the guest harness: %v", e)
 	}

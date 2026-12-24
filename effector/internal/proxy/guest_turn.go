@@ -41,9 +41,11 @@ package proxy
 // `/v1/messages` is counted by the request's `model`, as `proxy` reads it from the upstream: a
 // stream's `message_start` and `message_delta`, or the `usage` of a JSON answer. A count of tokens
 // is not usage. `proxy` reads the answer at the upstream's pace, not at the client's, so the count
-// does not depend on the client: the bytes go to the client through a buffer of guestAnswerBuffer
-// bytes. A client that stops reading until the buffer is full has its answer ended, and a client
-// that goes away ends nothing; `proxy` reads the upstream's answer to its end all the same, and the
+// does not depend on the client: the bytes go to the client through a buffer of at most
+// guestAnswerBuffer bytes, which holds the whole of a usual answer, so a client that reads slowly
+// gets each byte. When the buffer is full, because the client stopped reading or fell that far
+// behind, the client's answer is ended. A client that goes away ends nothing;
+// `proxy` reads the upstream's answer to its end all the same, and the
 // request keeps its place in the line until then. Only the withdrawal of the token cancels the call.
 // A stream gives its output only in its `message_delta`, at its end, and the upstream bills the
 // output that the model made before a cut. So a call of `/v1/messages` that the withdrawal cuts
@@ -1008,6 +1010,17 @@ func (b *byteBudget) acquire(withdrawn, gone <-chan struct{}, n int64) error {
 	return errBudgetGone
 }
 
+// take takes n bytes, or says that they do not fit now. It does not wait.
+func (b *byteBudget) take(n int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.queue) > 0 || b.free < n {
+		return false
+	}
+	b.free -= n
+	return true
+}
+
 func (b *byteBudget) release(n int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1185,9 +1198,20 @@ func (u *guestUsage) apply(w *wireUsage) {
 	set(&u.cacheWrite, w.CacheWrite)
 }
 
-// guestAnswerBuffer is the most bytes of an answer that wait for its client. A client that keeps up
-// never fills it; when it is full, the client's answer ends.
-const guestAnswerBuffer = 1 << 20
+// The bounds of the bytes of answers that wait for their clients. An answer can come much faster
+// than its client reads it: a JSON answer comes at once, and a Sandbox can be short of CPU for a
+// time. When the buffer of an answer is full, the client's answer ends.
+const (
+	// guestAnswerBuffer is the most bytes of one answer that wait: about 100,000 events of a stream.
+	guestAnswerBuffer = 16 << 20
+	// guestAnswerOwn is the part of the buffer that each answer has for itself.
+	guestAnswerOwn = 1 << 20
+	// guestAnswerShared bounds the bytes that all answers together hold above guestAnswerOwn each. The
+	// container of `proxy` has a memory limit of 1Gi, and clients that stop reading must not fill it.
+	guestAnswerShared = 64 << 20
+	// answerBlock is the size of one block of a buffer, and of one read of the upstream.
+	answerBlock = 32 << 10
+)
 
 // errAnswerCut ends the client's copy of an answer whose client did not read it.
 var errAnswerCut = errors.New("the client did not read its answer")
@@ -1197,7 +1221,7 @@ var errAnswerCut = errors.New("the client did not read its answer")
 // answerPump, so the count does not depend on the client: a client that stops reading, or that goes
 // away, cannot keep the usage unread. A stream's usage is counted as each event comes; a JSON
 // answer's when it ends, as its usage is at its end.
-func countUsage(res *http.Response, g *guestCall) {
+func countUsage(res *http.Response, g *guestCall, shared *byteBudget) {
 	g.turn.add(g.model, guestUsage{}, true)
 	var u usageReader
 	mt, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
@@ -1207,7 +1231,7 @@ func countUsage(res *http.Response, g *guestCall) {
 	case "application/json":
 		u = &jsonUsage{}
 	}
-	p := &answerPump{done: make(chan struct{})}
+	p := &answerPump{done: make(chan struct{}), buf: answerBuffer{shared: shared}}
 	p.cond.L = &p.mu
 	g.done = p.done
 	g.answerOK = res.StatusCode/100 == 2
@@ -1235,13 +1259,72 @@ type answerPump struct {
 
 	mu   sync.Mutex
 	cond sync.Cond
-	buf  []byte
+	buf  answerBuffer
 	// err is how the upstream's answer ended (io.EOF when it ended whole).
 	err error
 	// cut says that the buffer was full: the client gets no more.
 	cut bool
 	// closed says that the client's copy ended.
 	closed bool
+}
+
+// answerBuffer is the bytes of one answer that wait for its client, in blocks of answerBlock bytes.
+// The blocks above guestAnswerOwn are taken from shared, and go back as the client reads them.
+type answerBuffer struct {
+	shared *byteBudget
+	blocks [][]byte
+	// off is how much of the first block the client has read.
+	off int
+}
+
+// add puts b, at most answerBlock bytes, at the end. False: the buffer has no place for it, by
+// guestAnswerBuffer or by what the other answers hold of shared.
+func (a *answerBuffer) add(b []byte) bool {
+	if n := len(a.blocks); n > 0 {
+		last := a.blocks[n-1]
+		fit := min(len(b), cap(last)-len(last))
+		a.blocks[n-1] = append(last, b[:fit]...)
+		b = b[fit:]
+	}
+	if len(b) == 0 {
+		return true
+	}
+	held := len(a.blocks) * answerBlock
+	if held >= guestAnswerBuffer || held >= guestAnswerOwn && !a.shared.take(answerBlock) {
+		return false
+	}
+	a.blocks = append(a.blocks, append(make([]byte, 0, answerBlock), b...))
+	return true
+}
+
+func (a *answerBuffer) empty() bool { return len(a.blocks) == 0 || a.off == len(a.blocks[0]) }
+
+// read copies the first bytes to b.
+func (a *answerBuffer) read(b []byte) int {
+	first := a.blocks[0]
+	n := copy(b, first[a.off:])
+	a.off += n
+	switch {
+	case a.off < len(first):
+	case len(a.blocks) == 1:
+		// The one block stays, for the next bytes.
+		a.blocks[0], a.off = first[:0], 0
+	default:
+		if len(a.blocks)*answerBlock > guestAnswerOwn {
+			a.shared.release(answerBlock)
+		}
+		a.blocks[0], a.off = nil, 0
+		a.blocks = a.blocks[1:]
+	}
+	return n
+}
+
+// drop lets each byte go.
+func (a *answerBuffer) drop() {
+	if over := len(a.blocks)*answerBlock - guestAnswerOwn; over > 0 {
+		a.shared.release(int64(over))
+	}
+	a.blocks, a.off = nil, 0
 }
 
 // run reads the upstream's answer to its end, reads its usage and adds each change to the Turn,
@@ -1259,7 +1342,7 @@ func (p *answerPump) run(up io.ReadCloser, u usageReader, g *guestCall) {
 		counted = now
 		g.turn.add(g.model, d, false)
 	}
-	chunk := make([]byte, 32<<10)
+	chunk := make([]byte, answerBlock)
 	for {
 		n, err := up.Read(chunk)
 		if n > 0 {
@@ -1271,10 +1354,9 @@ func (p *answerPump) run(up io.ReadCloser, u usageReader, g *guestCall) {
 			cutNow := false
 			switch {
 			case p.cut || p.closed:
-			case len(p.buf)+n > guestAnswerBuffer:
-				p.cut, cutNow, p.buf = true, true, nil
-			default:
-				p.buf = append(p.buf, chunk[:n]...)
+			case !p.buf.add(chunk[:n]):
+				p.cut, cutNow = true, true
+				p.buf.drop()
 			}
 			p.cond.Broadcast()
 			p.mu.Unlock()
@@ -1320,19 +1402,14 @@ func (p *answerPump) run(up io.ReadCloser, u usageReader, g *guestCall) {
 func (p *answerPump) Read(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for len(p.buf) == 0 && p.err == nil && !p.cut && !p.closed {
+	for p.buf.empty() && p.err == nil && !p.cut && !p.closed {
 		p.cond.Wait()
 	}
 	switch {
 	case p.cut || p.closed:
 		return 0, errAnswerCut
-	case len(p.buf) > 0:
-		n := copy(b, p.buf)
-		p.buf = p.buf[n:]
-		if len(p.buf) == 0 {
-			p.buf = nil
-		}
-		return n, nil
+	case !p.buf.empty():
+		return p.buf.read(b), nil
 	default:
 		return 0, p.err
 	}
@@ -1342,7 +1419,8 @@ func (p *answerPump) Read(b []byte) (int, error) {
 func (p *answerPump) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.closed, p.buf = true, nil
+	p.closed = true
+	p.buf.drop()
 	p.cond.Broadcast()
 	return nil
 }

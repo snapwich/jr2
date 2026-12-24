@@ -93,6 +93,8 @@ type Server struct {
 	guest     guestTurns
 	// guestBytes bounds the bytes of the bodies of the requests to the model in flight (maxGuestInFlight).
 	guestBytes *byteBudget
+	// guestAnswers bounds the bytes of the model's answers that wait for their clients (guestAnswerShared).
+	guestAnswers *byteBudget
 	// refusals are the counts of RouteRefusals (ADR-0087).
 	refusals refusalCounts
 }
@@ -124,16 +126,17 @@ func New(r *Rules, o Options) (*Server, error) {
 		o.TurnIdle = 2 * time.Second
 	}
 	s := &Server{
-		rules:      r,
-		opts:       o,
-		log:        NewLog(o.Stdout),
-		guard:      &dialguard.Guard{Cluster: r.cluster, TestExempt: o.GuardExempt, Own: o.GuardOwn},
-		conns:      make(chan struct{}, o.MaxConns),
-		addrs:      map[string]string{},
-		dnsRate:    newBucket(o.DNSRate, o.DNSBurst),
-		stop:       make(chan struct{}),
-		guest:      guestTurns{byID: map[string]*guestTurn{}, byHash: map[[32]byte]*guestTurn{}},
-		guestBytes: &byteBudget{free: maxGuestInFlight},
+		rules:        r,
+		opts:         o,
+		log:          NewLog(o.Stdout),
+		guard:        &dialguard.Guard{Cluster: r.cluster, TestExempt: o.GuardExempt, Own: o.GuardOwn},
+		conns:        make(chan struct{}, o.MaxConns),
+		addrs:        map[string]string{},
+		dnsRate:      newBucket(o.DNSRate, o.DNSBurst),
+		stop:         make(chan struct{}),
+		guest:        guestTurns{byID: map[string]*guestTurn{}, byHash: map[[32]byte]*guestTurn{}},
+		guestBytes:   &byteBudget{free: maxGuestInFlight},
+		guestAnswers: &byteBudget{free: guestAnswerShared},
 	}
 	s.refusals.boot = newBoot()
 	roots, err := loadRoots(r.cfg.Roots, r.cfg.CABundle)
