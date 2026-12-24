@@ -1,11 +1,11 @@
 // The Harness's listener for the guest agent (ADR-0058, ADR-0084). The Sandbox admits no
 // connection, so the guest agent dials the Harness here, and the Harness sends its calls on that
-// connection: the spawner's frames (`spawner.ts`), unchanged.
+// connection: the frames of the guest protocol (ADR-0088, `spawner.ts`).
 //
 // The wire is TLS 1.3. The Harness proves its Ed25519 key with a certificate that only carries it
-// (`key-cert.ts`); the guest agent pins that key. The guest agent proves no key: its first line is
-// `{"op":"hello","value":VALUE}`, where VALUE is the random value of its Workspace object, which
-// says which pod the connection is from. The listener compares it in constant time.
+// (`key-cert.ts`); the guest agent pins that key. The guest agent proves no key: its first frame is a
+// Hello with the random value of its Workspace object, which says which pod the connection is from. The
+// listener compares it in constant time.
 //
 // Everything that a connection sends is DATA OF THE SANDBOX. So:
 //   - the TLS handshake and the hello together have 5 s, and the hello at most 256 bytes;
@@ -15,9 +15,9 @@
 //     hello's bytes of a connection: after the hello, the reads are the spawner client's, which
 //     checks each frame and bounds it.
 // After the hello, two bounds keep a guest agent from filling the Harness's memory: a frame longer
-// than `MAX_GUEST_FRAME` ends the connection (the spawner client reads `maxFrame`), and so does a
-// queue of more than `MAX_GUEST_QUEUE` bytes that wait to be written to a guest agent that does not
-// read. Then the open calls fail, as when a spawner ends, and the guest agent dials again.
+// than the bound of its kind ends the connection (`guest-frame.ts`), and so does a queue of more than
+// `MAX_GUEST_QUEUE` bytes that wait to be written to a guest agent that does not read. Then the open
+// calls fail, as when a spawner ends, and the guest agent dials again.
 // One connection is live at a time: a new good connection replaces the live one, whose socket is
 // destroyed. Its open calls then fail, as when a spawner ends.
 
@@ -25,22 +25,19 @@ import { logLine } from "./log-line.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { createSecureContext, TLSSocket } from "node:tls";
+import { atHarness, decode, Refusal } from "./guest-frame.ts";
+import { FrameInput } from "./guest-input.ts";
+import { FromGuestSchema } from "./guestpb/jr2/guest/v1/guest_pb.js";
 import type { ChannelSink, SpawnerChannel, SpawnerTransport } from "./spawner.ts";
 
-/** The longest hello line that the listener reads, its newline included. */
-export const MAX_HELLO = 256;
 /** How long a connection has for the TLS handshake and the hello together. */
 export const HELLO_MS = 5_000;
 /** How many connections may be in the handshake or the hello at one time. */
 export const MAX_PENDING = 4;
-/** The longest frame that the Harness reads from a guest agent: 64 MiB. A longer one ends the
- * connection. A read of a file larger than about 48 MiB is such a frame (base64). */
-export const MAX_GUEST_FRAME = 64 * 1024 * 1024;
 /** The most bytes that may wait to be written to a guest agent: 64 MiB. More ends the connection. */
 export const MAX_GUEST_QUEUE = 64 * 1024 * 1024;
-/** The `max` of each `read` on a guest agent's connection: 48 MiB, whose base64 (64 MiB) and the
- * rest of its frame fit in `MAX_GUEST_FRAME`. A larger file is a clear error (`TOO_LARGE`), not a
- * frame that ends the connection. */
+/** The `max` of each `read` on a guest agent's connection that names none: a bound on what one read makes the
+ * Harness hold, below the 63 MiB that the guest protocol takes. A larger file is a clear error (`TOO_LARGE`). */
 export const MAX_GUEST_READ = 48 * 1024 * 1024 - 64 * 1024;
 /** How long a file op on a guest agent's connection waits for its answer: 60 s. Then it fails, and
  * the connection ends (`spawner.ts`). */
@@ -181,40 +178,33 @@ export class GuestListener {
     });
     socket.unref();
     socket.on("error", () => refuse("tls", "a TLS error"));
-    let got = Buffer.alloc(0);
+    // A frame of another kind is turned away at its start: before the hello, the listener holds a hello's bytes alone.
+    const input = new FrameInput(atHarness, ({ kind }) => (kind === "hello" ? undefined : "another frame"));
     const onData = (chunk: Buffer) => {
       if (!pending) return;
-      const nl = chunk.indexOf(0x0a);
-      const room = MAX_HELLO - got.length;
-      if (nl < 0 || nl >= room) {
-        if (chunk.length >= room) return refuse("hello", "a hello longer than 256 bytes");
-        got = Buffer.concat([got, chunk]);
-        return;
+      const first = input.next(chunk);
+      if (first === undefined) return;
+      if ("wrong" in first) {
+        const long = first.wrong instanceof Refusal && first.wrong.class === "length";
+        return long
+          ? refuse("hello", "a hello of a wrong length")
+          : refuse("value", "a first frame that is not a hello");
       }
-      const line = Buffer.concat([got, chunk.subarray(0, nl)]);
-      const rest = Buffer.from(chunk.subarray(nl + 1));
-      if (!this.#good(line)) return refuse("value", "a hello that is not this Sandbox's");
+      if (!this.#good(first.message)) return refuse("value", "a hello that is not this Sandbox's");
       socket.off("data", onData);
       socket.pause();
       leave();
-      this.#take({ socket, raw, rest });
+      this.#take({ socket, raw, rest: Buffer.from(first.rest) });
     };
     socket.on("data", onData);
   }
 
-  /** True when `line` is `{"op":"hello","value":V}` and V is this Sandbox's value. */
-  #good(line: Buffer): boolean {
-    let hello: unknown;
-    try {
-      hello = JSON.parse(line.toString("utf8"));
-    } catch {
-      return false;
-    }
-    if (typeof hello !== "object" || hello === null || Array.isArray(hello)) return false;
-    const h = hello as Record<string, unknown>;
-    if (Object.keys(h).length !== 2 || h.op !== "hello" || typeof h.value !== "string") return false;
+  /** True when `message` is a good Hello with this Sandbox's value. */
+  #good(message: Buffer): boolean {
+    const { message: hello, refusal } = decode(FromGuestSchema, message);
+    if (refusal !== undefined || hello?.frame.case !== "hello") return false;
     // Digests of the same length, so the compare takes the same time whatever the value is.
-    return timingSafeEqual(digest(Buffer.from(h.value, "utf8")), this.#value);
+    return timingSafeEqual(digest(Buffer.from(hello.frame.value.value, "utf8")), this.#value);
   }
 
   #take(conn: GuestConnection): void {
@@ -253,7 +243,6 @@ function digest(b: Buffer): Buffer {
  * guest agent's next connection: the guest agent dials again by itself.
  */
 export class GuestTransport implements SpawnerTransport {
-  readonly maxFrame: number;
   readonly maxRead: number;
   readonly fileOpMs: number;
   readonly #maxQueue: number;
@@ -266,13 +255,8 @@ export class GuestTransport implements SpawnerTransport {
   #firstCame!: () => void;
   #firstNever!: (err: Error) => void;
 
-  /** `bounds` are seams for tests: default `MAX_GUEST_FRAME`, `MAX_GUEST_QUEUE`, `MAX_GUEST_READ`
-   * and `GUEST_FILE_OP_MS`. */
-  constructor(
-    listener: GuestListener,
-    bounds: { maxFrame?: number; maxQueue?: number; maxRead?: number; fileOpMs?: number } = {},
-  ) {
-    this.maxFrame = bounds.maxFrame ?? MAX_GUEST_FRAME;
+  /** `bounds` are seams for tests: default `MAX_GUEST_QUEUE`, `MAX_GUEST_READ` and `GUEST_FILE_OP_MS`. */
+  constructor(listener: GuestListener, bounds: { maxQueue?: number; maxRead?: number; fileOpMs?: number } = {}) {
     this.maxRead = bounds.maxRead ?? MAX_GUEST_READ;
     this.fileOpMs = bounds.fileOpMs ?? GUEST_FILE_OP_MS;
     this.#maxQueue = bounds.maxQueue ?? MAX_GUEST_QUEUE;
@@ -350,7 +334,7 @@ class GuestChannel implements SpawnerChannel {
   readonly #unwait: () => void;
   readonly #maxQueue: number;
   #conn: GuestConnection | undefined;
-  #queued: string[] = [];
+  #queued: Buffer[] = [];
   #queuedBytes = 0;
   /** Why this side ended the connection, when it did, for the client's log line. */
   #why: string | undefined;
@@ -375,7 +359,7 @@ class GuestChannel implements SpawnerChannel {
     socket.once("close", () => this.#end(this.#why ?? "the guest agent's connection ended"));
     if (this.#held) this.#listener.keepAlive(false);
     this.hold(this.#held);
-    for (const text of this.#queued) socket.write(text);
+    for (const frame of this.#queued) socket.write(frame);
     this.#queued = [];
     this.#queuedBytes = 0;
     // Not now: the client has no channel in hand until `open` returns, and a frame can end it.
@@ -387,16 +371,16 @@ class GuestChannel implements SpawnerChannel {
     });
   }
 
-  write(text: string): boolean {
+  write(frame: Buffer): boolean {
     if (this.#ended) return false;
     const conn = this.#conn;
-    const bytes = Buffer.byteLength(text);
+    const bytes = frame.length;
     if (conn === undefined) {
       if (this.#queuedBytes + bytes > this.#maxQueue) {
         this.#end(`more than ${this.#maxQueue} bytes waited for the guest agent's connection`);
         return false;
       }
-      this.#queued.push(text);
+      this.#queued.push(frame);
       this.#queuedBytes += bytes;
       return true;
     }
@@ -409,7 +393,7 @@ class GuestChannel implements SpawnerChannel {
       this.kill();
       return false;
     }
-    socket.write(text);
+    socket.write(frame);
     return true;
   }
 

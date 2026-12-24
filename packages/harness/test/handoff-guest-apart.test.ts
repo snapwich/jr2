@@ -432,12 +432,12 @@ test("a reader that cancels kills the step's git (its process group, SIGKILL), a
     assert.deepEqual(await first, { done: true, value: undefined });
 
     // The read: the reader cancels while the step reads a large object, paused behind it.
-    const sent: Record<string, unknown>[] = [];
+    const sent: { id: number; kind: string; body: { path?: string } }[] = [];
     const bigSpawner = big.a.children.spawner;
     const realSend = bigSpawner.sendOn.bind(bigSpawner);
-    (bigSpawner as { sendOn: typeof realSend }).sendOn = (live, frame) => {
-      sent.push(frame);
-      return realSend(live, frame);
+    (bigSpawner as { sendOn: typeof realSend }).sendOn = (live, id, kind, body, opens) => {
+      sent.push({ id, kind, body: body as { path?: string } });
+      return realSend(live, id, kind, body, opens);
     };
     const reads: { path: string; body: { destroyed: boolean } }[] = [];
     const realRead = bigSpawner.readStream.bind(bigSpawner);
@@ -454,19 +454,19 @@ test("a reader that cancels kills the step's git (its process group, SIGKILL), a
     const reader2 = stream2.getReader();
     await reader2.read();
     const object = () => reads.filter((r) => r.path.endsWith(big.oids[0]!)).at(-1);
-    const objectRead = () => sent.filter((f) => f.op === "stream-read" && String(f.path).endsWith(big.oids[0]!)).at(-1);
+    const objectRead = () => sent.filter((f) => f.kind === "streamRead" && f.body.path!.endsWith(big.oids[0]!)).at(-1);
     assert.ok(await eventually(() => object() !== undefined && !object()!.body.destroyed), "the object is read");
     await reader2.cancel();
     assert.ok(await eventually(() => object()!.body.destroyed), "the read's body is destroyed");
     const id = objectRead()!.id;
     assert.ok(
-      await eventually(() => sent.some((f) => f.op === "cancel" && f.id === id)),
+      await eventually(() => sent.some((f) => f.kind === "cancel" && f.id === id)),
       "the guest agent was told to cancel the stream read",
     );
     // No credit goes after the cancel: the guest agent reads no more of the file.
-    const at = sent.findIndex((f) => f.op === "cancel" && f.id === id);
+    const at = sent.findIndex((f) => f.kind === "cancel" && f.id === id);
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(sent.slice(at + 1).filter((f) => f.op === "credit" && f.id === id).length, 0);
+    assert.equal(sent.slice(at + 1).filter((f) => f.kind === "credit" && f.id === id).length, 0);
   } finally {
     hung.a.close();
     big.a.close();

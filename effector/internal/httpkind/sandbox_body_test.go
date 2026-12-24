@@ -1,9 +1,8 @@
 package httpkind
 
 import (
-	"bufio"
+	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/snapwich/jr2/effector/internal/guestframe/frametest"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -111,25 +112,20 @@ func TestAFileBodyWhoseStreamLiesIsNotSentWhole(t *testing.T) {
 		a, b := net.Pipe()
 		conn := guestwire.NewConn(a)
 		go func() {
-			rd := bufio.NewReader(b)
-			line, err := rd.ReadBytes('\n')
+			agent := frametest.NewAgent(b)
+			m, err := agent.Next()
 			if err != nil {
 				return
 			}
-			go func() { _, _ = io.Copy(io.Discard, rd) }()
-			var f map[string]any
-			_ = json.Unmarshal(line, &f)
-			id := f["id"].(string)
-			enc := json.NewEncoder(b)
-			_ = enc.Encode(map[string]any{"id": id, "op": "opened", "size": 10, "links": 1})
-			data := "QUFBQQ==" // 4 bytes
+			call := m.GetCall()
+			go func() { _ = agent.Drop() }()
+			agent.Answer(call, &guestpb.ReadOpened{Size: new(uint64(10)), Links: new(uint64(1))})
 			if lie == "long" {
-				data = "QUFBQUFBQUFBQUFBQUFBQQ==" // 16 bytes
+				agent.Answer(call, &guestpb.Part{Data: bytes.Repeat([]byte("A"), 16)})
+				return
 			}
-			_ = enc.Encode(map[string]any{"id": id, "op": "data", "data": data})
-			if lie == "short" {
-				_ = enc.Encode(map[string]any{"id": id, "op": "end", "bytes": 4})
-			}
+			agent.Answer(call, &guestpb.Part{Data: []byte("AAAA")})
+			agent.Answer(call, &guestpb.ReadEnd{Total: new(uint64(4))})
 		}()
 		r := runner(t, srv)
 		r.Sandbox = func(context.Context) (*guestwire.Conn, error) { return conn, nil }

@@ -42,14 +42,8 @@ import { admittedModelIds, guestModelsFor, guestCatalogOf } from "../src/guest-m
 import { modelsFor, resolveModel } from "../src/provider.ts";
 import { resolveDefinition } from "../src/spec.ts";
 import type { ChildPolicy } from "../src/children.ts";
-import {
-  Spawner,
-  type ChannelSink,
-  type SpawnExit,
-  type SpawnRequest,
-  type Spawned,
-  type SpawnerTransport,
-} from "../src/spawner.ts";
+import type { SpawnExit, SpawnRequest, Spawned } from "../src/spawner.ts";
+import { wire } from "./support/guest-wire.ts";
 
 const models = modelsFor(undefined, {});
 
@@ -410,27 +404,14 @@ test("a process that does not exit at SIGTERM gets SIGKILL after the grace", asy
 });
 
 test("the spawn frame names a guest harness only when asked (W3)", () => {
-  const frames: Record<string, unknown>[] = [];
-  const transport: SpawnerTransport = {
-    restartWords: () => "a new channel is waited for",
-    open: (_sink: ChannelSink) => ({
-      write: (text) => {
-        frames.push(JSON.parse(text) as Record<string, unknown>);
-        return true;
-      },
-      hold: () => {},
-      kill: () => {},
-      end: () => {},
-    }),
-  };
-  const spawner = new Spawner({ transport, log: () => {} });
+  const { spawner, of } = wire();
   const base = { argv: ["claude"], env: {}, cwd: "/work", stdin: true, tied: true };
   void spawner.spawn({ ...base, guestHarness: true }, {}).exited.catch(() => {});
   void spawner.spawn(base, {}).exited.catch(() => {});
-  const spawns = frames.filter((f) => f.op === "spawn");
+  const spawns = of("spawn").map((f) => f.body);
   assert.equal(spawns.length, 2);
   assert.equal(spawns[0]!.guestHarness, true);
-  assert.ok(!("guestHarness" in spawns[1]!), "a plain spawn's frame has no field");
+  assert.equal(spawns[1]!.guestHarness, false, "a plain spawn's frame says that it is none");
 });
 
 // ─── the Menu's presenter ───────────────────────────────────────────────────

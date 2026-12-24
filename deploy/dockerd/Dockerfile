@@ -13,6 +13,7 @@
 # Its exec probe asks the daemon: `/usr/local/bin/jr2-probe unix /var/run/docker.sock /_ping`
 # (ADR-0063, ADR-0085), so the pod is Ready only when the daemon answers.
 
+# The standard library alone: `GOPROXY=off` stops the build if the probe needs a module from outside.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
 WORKDIR /effector
@@ -20,7 +21,7 @@ COPY effector/go.mod ./
 COPY effector/internal ./internal
 COPY effector/cmd/jr2-probe ./cmd/jr2-probe
 RUN set -eux; \
-    CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-probe ./cmd/jr2-probe; \
+    GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-probe ./cmd/jr2-probe; \
     GODEBUG=asyncpreemptoff=1 /out/jr2-probe 2>&1 | grep -q '^usage: jr2-probe'
 
 FROM docker:29.9.3-dind@sha256:08a98015fce594af7c382883bea080ea206de74402a95da9dc52b6428c8cd121

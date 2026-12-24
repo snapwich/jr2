@@ -1,11 +1,9 @@
 package pushkind
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +21,8 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/gittest"
+	"github.com/snapwich/jr2/effector/internal/guestframe/frametest"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -122,72 +122,53 @@ func TestAPushWhoseObjectsPassTheBoundIsRejected(t *testing.T) {
 // by its git command, with what answer gives (its stdout, and whether it then exits 0). kills
 // counts the SIGKILLs it was sent.
 type fakeGuest struct {
-	answer func(cmd string, stdin []byte, send func(map[string]any), id string)
+	answer func(cmd string, stdin []byte, a *frametest.Agent, call uint32)
 	kills  atomic.Int32
 }
 
 func (g *fakeGuest) sandbox(t *testing.T) Sandbox {
-	a, b := net.Pipe()
-	conn := guestwire.NewConn(a)
+	mine, theirs := net.Pipe()
+	conn := guestwire.NewConn(mine)
+	a := frametest.NewAgent(theirs)
 	t.Cleanup(conn.Close)
-	t.Cleanup(func() { _ = b.Close() })
+	t.Cleanup(a.Close)
 	go func() {
-		w := json.NewEncoder(b)
-		var mu sync.Mutex
-		send := func(v map[string]any) { mu.Lock(); defer mu.Unlock(); _ = w.Encode(v) }
-		r := bufio.NewReaderSize(b, 1<<20)
-		stdin := map[string][]byte{}
-		cmds := map[string]string{}
+		stdin := map[uint32][]byte{}
+		cmds := map[uint32]string{}
 		for {
-			line, err := r.ReadBytes('\n')
+			m, err := a.Next()
 			if err != nil {
 				return
 			}
-			var f map[string]any
-			if json.Unmarshal(line, &f) != nil {
-				return
-			}
-			id, _ := f["id"].(string)
-			switch f["op"] {
-			case "env":
-				send(map[string]any{"id": id, "op": "ok", "env": map[string]string{"PATH": "/usr/bin:/bin"}})
-			case "spawn":
-				argv, _ := f["argv"].([]any)
-				cmd := ""
-				for _, a := range argv {
-					if s, _ := a.(string); s == "rev-parse" || s == "cat-file" || s == "pack-objects" {
-						cmd = s
+			call := m.GetCall()
+			switch f := frametest.Body(m).(type) {
+			case *guestpb.Env:
+				a.Answer(call, &guestpb.EnvResult{Env: map[string]string{"PATH": "/usr/bin:/bin"}})
+			case *guestpb.Spawn:
+				for _, s := range f.GetArgv() {
+					if s == "rev-parse" || s == "cat-file" || s == "pack-objects" {
+						cmds[call] = s
 					}
 				}
-				cmds[id] = cmd
-				send(map[string]any{"id": id, "op": "started", "pid": 4242})
-				if in, _ := f["stdin"].(bool); !in {
-					go g.answer(cmd, nil, send, id)
+				a.Answer(call, &guestpb.Started{Pid: new(uint32(4242))})
+				if !f.GetStdin() {
+					go g.answer(cmds[call], nil, a, call)
 				}
-			case "stdin":
-				data, _ := base64.StdEncoding.DecodeString(f["data"].(string))
-				stdin[id] = append(stdin[id], data...)
-			case "stdin-end":
-				go g.answer(cmds[id], stdin[id], send, id)
-			case "signal":
-				g.kills.Add(1)
+			case *guestpb.Stdin:
+				stdin[call] = append(stdin[call], f.GetData()...)
+			case *guestpb.StdinEnd:
+				go g.answer(cmds[call], stdin[call], a, call)
+			case *guestpb.Signal:
+				if f.GetName() == "SIGKILL" {
+					g.kills.Add(1)
+				}
 			}
 		}
 	}()
 	return func(context.Context) (*guestwire.Conn, error) { return conn, nil }
 }
 
-func out(send func(map[string]any), id string, data []byte) {
-	for len(data) > 0 {
-		n := min(len(data), 32<<10)
-		send(map[string]any{"id": id, "op": "out", "stream": "stdout", "data": base64.StdEncoding.EncodeToString(data[:n])})
-		data = data[n:]
-	}
-}
-
-func exit0(send func(map[string]any), id string) {
-	send(map[string]any{"id": id, "op": "exit", "code": 0, "signal": nil})
-}
+func exit0(a *frametest.Agent, call uint32) { a.Answer(call, frametest.ExitWith(0)) }
 
 // packOf is a real pack of revs from the Agent's repository, made by the test as a lying guest
 // agent could.
@@ -209,9 +190,9 @@ func packOf(t *testing.T, gitDir, revs string) []byte {
 // holds the Effector.
 func TestALyingGuestAgentPushesNothingItShouldNot(t *testing.T) {
 	t.Run("a pin that is not a commit id", func(t *testing.T) {
-		g := &fakeGuest{answer: func(cmd string, _ []byte, send func(map[string]any), id string) {
-			out(send, id, []byte("refs/heads/main\n"))
-			exit0(send, id)
+		g := &fakeGuest{answer: func(cmd string, _ []byte, a *frametest.Agent, call uint32) {
+			a.Stdout(call, []byte("refs/heads/main\n"))
+			exit0(a, call)
 		}}
 		f := sandboxFixture(t, func(*fixture) Sandbox { return g.sandbox(t) })
 		o := f.sandboxPush(t)
@@ -220,9 +201,9 @@ func TestALyingGuestAgentPushesNothingItShouldNot(t *testing.T) {
 		}
 	})
 	t.Run("a pin answer past its bound", func(t *testing.T) {
-		g := &fakeGuest{answer: func(cmd string, _ []byte, send func(map[string]any), id string) {
-			out(send, id, []byte(strings.Repeat("a", 4096)))
-			exit0(send, id)
+		g := &fakeGuest{answer: func(cmd string, _ []byte, a *frametest.Agent, call uint32) {
+			a.Stdout(call, []byte(strings.Repeat("a", 4096)))
+			exit0(a, call)
 		}}
 		f := sandboxFixture(t, func(*fixture) Sandbox { return g.sandbox(t) })
 		if o := f.sandboxPush(t); o.Outcome != wire.OutcomeRejected {
@@ -243,14 +224,14 @@ func TestALyingGuestAgentPushesNothingItShouldNot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var sha, side string
 			var fx *fixture
-			g := &fakeGuest{answer: func(cmd string, _ []byte, send func(map[string]any), id string) {
+			g := &fakeGuest{answer: func(cmd string, _ []byte, a *frametest.Agent, call uint32) {
 				switch cmd {
 				case "rev-parse":
-					out(send, id, []byte(sha+"\n"))
+					a.Stdout(call, []byte(sha+"\n"))
 				case "pack-objects":
-					out(send, id, tc.pack(fx, sha, side))
+					a.Stdout(call, tc.pack(fx, sha, side))
 				}
-				exit0(send, id)
+				exit0(a, call)
 			}}
 			fx = sandboxFixture(t, func(*fixture) Sandbox { return g.sandbox(t) })
 			gittest.Git(t, fx.pod.Tree, "switch", "-q", "-c", "side")
@@ -269,14 +250,14 @@ func TestALyingGuestAgentPushesNothingItShouldNot(t *testing.T) {
 	t.Run("a pack that holds another branch's commits", func(t *testing.T) {
 		var sha, side string
 		var fx *fixture
-		g := &fakeGuest{answer: func(cmd string, _ []byte, send func(map[string]any), id string) {
+		g := &fakeGuest{answer: func(cmd string, _ []byte, a *frametest.Agent, call uint32) {
 			switch cmd {
 			case "rev-parse":
-				out(send, id, []byte(sha+"\n"))
+				a.Stdout(call, []byte(sha+"\n"))
 			case "pack-objects":
-				out(send, id, packOf(t, fx.pod.GitDir, sha+"\n"+side+"\n^origin/HEAD\n"))
+				a.Stdout(call, packOf(t, fx.pod.GitDir, sha+"\n"+side+"\n^origin/HEAD\n"))
 			}
-			exit0(send, id)
+			exit0(a, call)
 		}}
 		fx = sandboxFixture(t, func(*fixture) Sandbox { return g.sandbox(t) })
 		gittest.Git(t, fx.pod.Tree, "switch", "-q", "-c", "side")
@@ -298,15 +279,15 @@ func TestALyingGuestAgentPushesNothingItShouldNot(t *testing.T) {
 	t.Run("a pack that never ends", func(t *testing.T) {
 		var sha string
 		g := &fakeGuest{}
-		g.answer = func(cmd string, _ []byte, send func(map[string]any), id string) {
+		g.answer = func(cmd string, _ []byte, a *frametest.Agent, call uint32) {
 			switch cmd {
 			case "rev-parse":
-				out(send, id, []byte(sha+"\n"))
-				exit0(send, id)
+				a.Stdout(call, []byte(sha+"\n"))
+				exit0(a, call)
 			case "cat-file":
-				exit0(send, id)
+				exit0(a, call)
 			case "pack-objects":
-				out(send, id, []byte("PACK"))
+				a.Stdout(call, []byte("PACK"))
 				// ...and nothing more, ever.
 			}
 		}

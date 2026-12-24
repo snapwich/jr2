@@ -4,7 +4,7 @@
 // its Stand-ins. The image is built on `scratch`, and this check runs in it with no shell: it fails
 // the build when the image holds a file with a setuid or setgid bit, a shell or a tool, or any file
 // that is not in the list below; when it holds a `claude` program (a guest harness runs in the
-// Sandbox, never here, ADR-0086); and when node cannot load the Harness's wire and its dependencies.
+// Sandbox, never here, ADR-0086); and when node cannot load the Harness's wires and their dependencies.
 // A new file in the root fails the build until it is added to the list.
 "use strict";
 const fs = require("node:fs");
@@ -58,12 +58,14 @@ if (bad.length > 0) {
 }
 Promise.all([
   import("/opt/jr2-harness/src/custodian-wire.ts"),
+  // The guest protocol's client and listener, with its generated code and the protobuf runtime (ADR-0088).
+  import("/opt/jr2-harness/src/guest-listener.ts"),
   // The Turn of a guest harness, with the Agent SDK and its peers (ADR-0086).
   import("/opt/jr2-harness/src/claude-turn.ts"),
 ]).then(
   () => console.log("jr2-harness image check: ok"),
   (err) => {
-    console.error(`jr2-harness image check: node cannot load the Harness's wire: ${err}`);
+    console.error(`jr2-harness image check: node cannot load the Harness's code: ${err}`);
     process.exit(1);
   },
 );

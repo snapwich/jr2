@@ -10,9 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runIn } from "../src/children.ts";
-import { isBase64, Spawner, SpawnerGoneError, type ChannelSink, type SpawnerTransport } from "../src/spawner.ts";
+import { AtEnd, IfThere } from "../src/guestpb/jr2/guest/v1/guest_pb.js";
+import { EXIT_AFTER_KILL_MS, MAX_READDIR, SpawnerGoneError, SpawnLostError } from "../src/spawner.ts";
 import { workingToolsFor } from "../src/working-tools.ts";
 import { testChildren } from "./support/children.ts";
+import { fromGuest, wire } from "./support/guest-wire.ts";
 
 const children = testChildren();
 
@@ -52,175 +54,296 @@ test("a later bash call finds a server that an earlier call started, reads its e
   assert.ok(!alive(pid), "the later call ended it");
 });
 
-/** A fake channel: it answers each frame with `reply`, and counts the channels that it opens. */
-function fake(reply: (frame: { id: string; op: string }) => string): {
-  spawner: Spawner;
-  starts: () => number;
-  lines: string[];
-} {
-  let starts = 0;
-  const transport: SpawnerTransport = {
-    restartWords: () => "a new channel is waited for",
-    open(sink: ChannelSink) {
-      starts++;
-      let ended = false;
-      const end = (why: string) => {
-        if (ended) return;
-        ended = true;
-        queueMicrotask(() => sink.ended(why));
-      };
-      return {
-        write: (text) => {
-          if (ended) return false;
-          const answer = reply(JSON.parse(text) as { id: string; op: string });
-          queueMicrotask(() => {
-            if (!ended) sink.data(Buffer.from(answer));
-          });
-          return true;
-        },
-        hold: () => {},
-        kill: () => end("killed"),
-        end: () => end("ended"),
-      };
-    },
-  };
-  const lines: string[] = [];
-  const spawner = new Spawner({ transport, log: (l) => lines.push(l) });
-  return { spawner, starts: () => starts, lines };
+/** Bytes with their length before them: a frame whose message the test writes itself. */
+function framed(hex: string, length?: number): Buffer {
+  const message = Buffer.from(hex.replaceAll(" ", ""), "hex");
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(length ?? message.length);
+  return Buffer.concat([head, message]);
 }
 
-for (const [name, reply] of [
-  ["a frame that is not JSON", () => "this is not json\n"],
-  ["a frame that is not an object", () => "[1,2]\n"],
-  ["a frame with no id", () => `{"op":"ok"}\n`],
-  ["a frame for no open call", () => `{"id":"nobody","op":"ok"}\n`],
+for (const [name, reply, words] of [
+  ["a length of 0", () => framed(""), /length/],
+  ["a length above the bound", () => framed("", 64 * 1024 * 1024 + 1), /length/],
+  ["a message that is not of the protocol", () => Buffer.from("\0\0\0\x10this is no frame"), /refuses \(frame\)/],
+  ["a number that no call has", (n) => fromGuest(n + 7, "done"), /a frame for no open call/],
+  ["the number 0 on an answer", () => framed("0800 2200"), /refuses \(frame\)/],
+  // Two members of the `oneof`: a decoder takes the last one.
+  ["started and exit in one frame", (n) => framed(`08 0${n} 2a020802 3a020800`), /refuses \(frame\)/],
+  ["a field that the definition does not name", (n) => framed(`08 0${n} 2a0408023801`), /refuses \(unknown: started\)/],
   [
     "output before its process started",
-    (f: { id: string }) => `{"id":"${f.id}","op":"out","stream":"stdout","data":"aGk="}\n`,
+    (n) => fromGuest(n, "output", { stream: 1, data: Buffer.from("hi") }),
+    /output before its process started/,
   ],
-  ["a started frame with no pid", (f: { id: string }) => `{"id":"${f.id}","op":"started","pid":"1; rm -rf /"}\n`],
+  ["a started frame with no pid", (n) => fromGuest(n, "started"), /refuses \(absent: started\.pid\)/],
+  ["a started frame with the pid 1", (n) => fromGuest(n, "started", { pid: 1 }), /refuses \(value: started\.pid\)/],
   [
     "an error frame with a wrong code",
-    (f: { id: string }) => `{"id":"${f.id}","op":"error","code":"<b>","message":"x"}\n`,
+    (n) => fromGuest(n, "error", { code: "<b>", message: "x" }),
+    /refuses \(value: error\.code\)/,
   ],
-  ["a frame longer line by line, with no newline", () => "x".repeat(100_000)],
-] as const) {
+] as Array<[string, (call: number) => Buffer, RegExp]>) {
   test(`the Harness survives ${name}: the open call fails, the channel ends, and the next call gets a new one`, async () => {
-    const { spawner, starts } = fake(reply as (f: { id: string; op: string }) => string);
-    const call = spawner.spawn({ argv: ["echo"], env: {}, cwd: "/" });
-    if (name.startsWith("a frame longer")) {
-      // No newline: the frame is not over. The read answers nothing, and the spawner is closed.
-      const read = spawner.read("/x");
-      await sleep(200);
-      spawner.close();
-      await assert.rejects(read, SpawnerGoneError);
-      await assert.rejects(call.exited, SpawnerGoneError);
-      return;
-    }
+    const w = wire({ reply: (f) => reply(f.call) });
+    const call = w.spawner.spawn({ argv: ["echo"], env: {}, cwd: "/" });
     await assert.rejects(
       call.exited,
-      (err: Error) => err instanceof SpawnerGoneError && /the guest agent sent/.test(err.message),
+      (err: Error) =>
+        err instanceof SpawnerGoneError && /the guest agent sent/.test(err.message) && words.test(err.message),
     );
     // A new call opens a new channel, which breaks again: still no throw out of the Harness.
-    await assert.rejects(spawner.stat("/"), SpawnerGoneError);
-    for (let i = 0; i < 1000 && starts() < 2; i++) await sleep(10);
-    assert.ok(starts() >= 2, `a new channel was opened (${starts()})`);
-    spawner.close();
+    await assert.rejects(w.spawner.stat("/"), SpawnerGoneError);
+    for (let i = 0; i < 1000 && w.opened() < 2; i++) await sleep(10);
+    assert.ok(w.opened() >= 2, `a new channel was opened (${w.opened()})`);
+    w.spawner.close();
   });
 }
 
-test("a stat answer that is not an absolute real path breaks the contract", async () => {
-  const { spawner } = fake(
-    (f) => `{"id":"${f.id}","op":"ok","kind":"file","size":1,"mtimeMs":1,"realpath":"relative"}\n`,
-  );
-  await assert.rejects(spawner.stat("/x"), /the guest agent sent a stat answer with wrong fields/);
-  spawner.close();
+test("a frame that never ends answers nothing, and a close fails its call", async () => {
+  // The start of an answer of 4 MiB, and no more of it.
+  const half = fromGuest(2, "readResult", { data: Buffer.alloc(4 << 20) }).subarray(0, 100_000);
+  const w = wire({ reply: (f) => (f.kind === "read" ? half : undefined) });
+  const call = w.spawner.spawn({ argv: ["echo"], env: {}, cwd: "/" });
+  const read = w.spawner.read("/x");
+  await sleep(200);
+  w.spawner.close();
+  await assert.rejects(read, SpawnerGoneError);
+  await assert.rejects(call.exited, SpawnerGoneError);
 });
 
-for (const [what, reply] of [
-  ["a name with a slash", (f: { id: string }) => `{"id":"${f.id}","op":"ok","names":["ok","../../run/jr2"]}\n`],
-  ["the name ..", (f: { id: string }) => `{"id":"${f.id}","op":"ok","names":[".."]}\n`],
-  ["an empty name", (f: { id: string }) => `{"id":"${f.id}","op":"ok","names":[""]}\n`],
-  ["a name that is not a string", (f: { id: string }) => `{"id":"${f.id}","op":"ok","names":[7]}\n`],
-  ["no names", (f: { id: string }) => `{"id":"${f.id}","op":"ok"}\n`],
+test("a frame of a call that is not open ends the channel at its start: the client does not wait for its 60 MiB", async () => {
+  const w = wire();
+  const read = w.spawner.read("/x");
+  // `call` 7, and then a ReadResult that reaches the end.
+  const message = fromGuest(7, "readResult", { data: Buffer.alloc(60 * 1024 * 1024) }).subarray(0, 20);
+  w.bytes(message);
+  await assert.rejects(read, /a frame for no open call/);
+  assert.equal(w.killed(), 1);
+  w.spawner.close();
+});
+
+test("a stat answer that is not an absolute real path breaks the contract", async () => {
+  const w = wire({
+    reply: (f) => fromGuest(f.call, "statResult", { kind: 1, size: 1n, mtimeMs: 1n, realpath: "relative" }),
+  });
+  await assert.rejects(w.spawner.stat("/x"), /the guest agent sent a frame .*stat_result\.realpath/);
+  w.spawner.close();
+});
+
+for (const [what, names] of [
+  ["a name with a slash", ["ok", "../../run/jr2"]],
+  ["the name ..", [".."]],
+  ["an empty name", [""]],
+  ["a name with a NUL", ["a\0b"]],
+  ["a name longer than 255 bytes", ["n".repeat(256)]],
 ] as const) {
   test(`a readdir answer with ${what} breaks the contract`, async () => {
-    const { spawner } = fake(reply);
-    await assert.rejects(spawner.readdir("/x"), /the guest agent sent a readdir answer with wrong names/);
-    spawner.close();
+    const w = wire({ reply: (f) => fromGuest(f.call, "readdirResult", { names }) });
+    await assert.rejects(w.spawner.readdir("/x"), /the guest agent sent a frame .*\(value: readdir_result\.names\)/);
+    w.spawner.close();
   });
 }
 
 test("an answer of the right shape is taken", async () => {
-  const { spawner } = fake((f) => `{"id":"${f.id}","op":"ok","data":"aGVsbG8="}\n`);
-  assert.equal((await spawner.read("/x")).toString(), "hello");
-  spawner.close();
+  const w = wire({ reply: (f) => fromGuest(f.call, "readResult", { data: Buffer.from("hello") }) });
+  assert.equal((await w.spawner.read("/x")).toString(), "hello");
+  w.spawner.close();
 });
 
-/** The base64 of `n` bytes of a known pattern, and the bytes. */
-function big(n: number): { bytes: Buffer; data: string } {
+/** `n` bytes of a known pattern. */
+function big(n: number): Buffer {
   const bytes = Buffer.alloc(n);
   for (let i = 0; i < n; i++) bytes[i] = (i * 7) & 0xff;
-  return { bytes, data: bytes.toString("base64") };
+  return bytes;
 }
 
-test("a read answer of 16 MiB is checked and taken: its check does not overflow the stack", async () => {
-  const { bytes, data } = big(16 * 1024 * 1024);
-  const { spawner } = fake((f) => `{"id":"${f.id}","op":"ok","data":"${data}"}\n`);
-  const got = await spawner.read("/x");
+test("a read answer of 16 MiB is checked and taken", async () => {
+  const bytes = big(16 * 1024 * 1024);
+  const w = wire({ reply: (f) => fromGuest(f.call, "readResult", { data: bytes }) });
+  const got = await w.spawner.read("/x");
   assert.equal(got.length, bytes.length);
   assert.ok(got.equals(bytes));
-  spawner.close();
+  w.spawner.close();
 });
 
-test("an output frame of 8 MiB is checked and given to its handler", async () => {
-  const { bytes, data } = big(8 * 1024 * 1024);
-  const { spawner } = fake((f) =>
-    f.op === "spawn"
-      ? `{"id":"${f.id}","op":"started","pid":42}\n{"id":"${f.id}","op":"out","stream":"stdout","data":"${data}"}\n{"id":"${f.id}","op":"exit","code":0,"signal":null}\n`
-      : "",
-  );
+test("8 MiB of output comes to its handler, in frames of 64 KiB, and one frame above that breaks the contract", async () => {
+  const bytes = big(8 * 1024 * 1024);
+  const part = 64 * 1024;
+  const outputs: Buffer[] = [];
+  for (let at = 0; at < bytes.length; at += part) {
+    outputs.push(fromGuest(1, "output", { stream: 1, data: bytes.subarray(at, at + part) }));
+  }
+  const w = wire({
+    reply: () =>
+      Buffer.concat([
+        fromGuest(1, "started", { pid: 42 }),
+        ...outputs,
+        fromGuest(1, "exit", { end: { case: "code", value: 0 } }),
+      ]),
+  });
   const parts: Buffer[] = [];
-  const call = spawner.spawn({ argv: ["cat"], env: {}, cwd: "/" }, { onStdout: (b) => parts.push(b) });
+  const call = w.spawner.spawn({ argv: ["cat"], env: {}, cwd: "/" }, { onStdout: (b) => parts.push(b) });
   assert.deepEqual(await call.exited, { code: 0, signal: null });
   assert.ok(Buffer.concat(parts).equals(bytes));
-  spawner.close();
-});
-
-test("a stream data frame of 8 MiB breaks the contract by its size, and the Harness goes on", async () => {
-  const { data } = big(8 * 1024 * 1024);
-  const { spawner } = fake((f) =>
-    f.op === "stream-read"
-      ? `{"id":"${f.id}","op":"opened","size":1,"links":1}\n{"id":"${f.id}","op":"data","data":"${data}"}\n`
-      : "",
-  );
-  await assert.rejects(
-    spawner.readFile("/w", "x", { max: 64 * 1024 * 1024 }),
-    /the guest agent sent a data frame of a wrong size/,
-  );
-  spawner.close();
-});
-
-for (const [s, ok] of [
-  ["", true],
-  ["aGk=", true],
-  ["aGVsbG8=", true],
-  ["aGVs", true],
-  ["YQ==", true],
-  ["+/+/", true],
-  ["aGk", false],
-  ["a===", false],
-  ["====", false],
-  ["aG=k", false],
-  ["aGk=aGk=", false],
-  ["aG-k", false],
-  ["aGé=", false],
-  ["aGk\n", false],
-] as const) {
-  test(`isBase64(${JSON.stringify(s)}) is ${ok}`, () => {
-    assert.equal(isBase64(s), ok);
+  w.spawner.close();
+  const v = wire({
+    reply: () =>
+      Buffer.concat([fromGuest(1, "started", { pid: 42 }), fromGuest(1, "output", { stream: 1, data: big(part + 1) })]),
   });
+  await assert.rejects(v.spawner.spawn({ argv: ["cat"], env: {}, cwd: "/" }).exited, /\(value: output\.data\)/);
+  v.spawner.close();
+});
+
+/** The start of a Part with `size` bytes: `encode` takes no frame above the bound of its kind. */
+function largePart(call: number, size: number): Buffer {
+  const varint = (n: number): number[] => (n < 128 ? [n] : [(n % 128) | 0x80, ...varint(Math.floor(n / 128))]);
+  const data = [0x0a, ...varint(size)];
+  const message = [0x08, call, (14 << 3) | 2, ...varint(data.length + size), ...data];
+  return framed(Buffer.from([...message, ...new Array<number>(8).fill(0)]).toString("hex"), message.length + size);
 }
+
+test("a part of 8 MiB breaks the contract by its size, and the Harness goes on", async () => {
+  // The bound of a frame that is no file is 4 MiB: the client turns it away at its start.
+  const w = wire({
+    reply: (f) =>
+      f.kind === "streamRead"
+        ? Buffer.concat([fromGuest(f.call, "readOpened", { size: 1n, links: 1n }), largePart(f.call, 8 * 1024 * 1024)])
+        : undefined,
+  });
+  await assert.rejects(
+    w.spawner.readFile("/w", "x", { max: 64 * 1024 * 1024 }),
+    /the guest agent sent a frame .*\(length: part\)/,
+  );
+  w.spawner.close();
+});
+
+test("a process with a stdin gets each byte, in pieces of at most 1 MiB, and then its end", async () => {
+  const bytes = big(2 * 1024 * 1024 + 5);
+  const w = wire();
+  const call = w.spawner.spawn({ argv: ["cat"], env: {}, cwd: "/", stdin: true });
+  call.write(bytes);
+  call.end();
+  const parts = w.of("stdin").map((f) => f.body.data as Uint8Array);
+  assert.deepEqual(
+    parts.map((p) => p.length),
+    [1024 * 1024, 1024 * 1024, 5],
+  );
+  assert.ok(Buffer.concat(parts).equals(bytes));
+  assert.equal(w.sent.at(-1)!.kind, "stdinEnd");
+  w.spawner.close();
+});
+
+test("a request says each word: what becomes of the group, the oom value, and what a rename does with a name that is there", async () => {
+  const w = wire();
+  const base = { argv: ["x"], env: { A: "1" }, cwd: "/" };
+  void w.spawner.spawn(base);
+  void w.spawner.spawn({ ...base, tied: true, oomScoreAdj: 0, guestHarness: true });
+  void w.spawner.rename("/r", "a", "b").catch(() => {});
+  void w.spawner.rename("/r", "a", "b", { noReplace: true }).catch(() => {});
+  void w.spawner.readdir("/d").catch(() => {});
+  void w.spawner.writeStream("/r", "f");
+  const [plain, tied, replace, keep, names, file] = w.sent.map((f) => f.body);
+  const oom = (b: typeof plain) => (b!.oom as { case: string; value: unknown }).case;
+  assert.deepEqual(
+    [plain!.atEnd, oom(plain), plain!.guestHarness, plain!.stdin],
+    [AtEnd.RUN_ON, "oomInherit", false, false],
+  );
+  assert.deepEqual([tied!.atEnd, tied!.oom, tied!.guestHarness], [AtEnd.KILL, { case: "oomScoreAdj", value: 0 }, true]);
+  assert.deepEqual([replace!.ifThere, keep!.ifThere], [IfThere.REPLACE, IfThere.FAIL]);
+  assert.equal(names!.max, MAX_READDIR);
+  assert.equal(file!.mode, 0o666);
+  assert.deepEqual(
+    w.sent.map((f) => f.call),
+    [1, 2, 3, 4, 5, 6],
+  );
+  w.spawner.close();
+});
+
+test("a read never asks for more than one frame holds, and the error names the size that it asked for", async () => {
+  const w = wire({ reply: (f) => fromGuest(f.call, "error", { code: "ETOOLARGE", message: "x" }) });
+  await assert.rejects(w.spawner.read("/x", { max: 1 << 30 }), /larger than 63 MiB/);
+  assert.equal(w.sent[0]!.body.max, BigInt(63 * 1024 * 1024));
+  w.spawner.close();
+});
+
+test("a request that no frame holds fails alone: nothing is sent, and the channel goes on", async () => {
+  const w = wire({ reply: (f) => fromGuest(f.call, "done") });
+  const large = Buffer.alloc(64 * 1024 * 1024);
+  await assert.rejects(w.spawner.write("/big", large), { code: "EFBIG" });
+  const words = large.toString("latin1");
+  await assert.rejects(w.spawner.spawn({ argv: ["x", words], env: {}, cwd: "/" }).exited, { code: "E2BIG" });
+  assert.equal(w.sent.length, 0);
+  await w.spawner.write("/small", "x");
+  assert.equal(w.killed(), 0);
+  w.spawner.close();
+});
+
+test("a request with a wrong value fails alone, in words for its caller, and nothing is sent", async () => {
+  const w = wire();
+  const { spawner } = w;
+  const spawnOf = (argv: string[], env = {}, cwd = "/") => spawner.spawn({ argv, env, cwd }).exited;
+  await assert.rejects(spawner.read("/a\0b"), { code: "EINVAL", message: /^open .*must be absolute, with no NUL$/ });
+  await assert.rejects(spawner.stat("a"), { code: "EINVAL", message: "stat a: a path must be absolute, with no NUL" });
+  await assert.rejects(spawner.rename("/r", "a", "../b"), { code: "EINVAL", message: /^rename .*must be relative/ });
+  await assert.rejects(spawner.write("/big", Buffer.alloc(63 * 1024 * 1024 + 1)), { code: "EFBIG" });
+  // An argument above the limit is Linux's own E2BIG, as one that only Linux refuses.
+  await assert.rejects(spawnOf(["bash", "-c", "x".repeat(1024 * 1024 + 1)]), { code: "E2BIG" });
+  await assert.rejects(spawnOf(["x"], { A: "x".repeat(1024 * 1024 + 1) }), { code: "E2BIG" });
+  await assert.rejects(spawnOf(["a\0b"]), { code: "EINVAL" });
+  await assert.rejects(spawnOf(["x"], { "": "" }), { code: "EINVAL" });
+  await assert.rejects(spawnOf(["x"], {}, "not/absolute"), { code: "EINVAL" });
+  assert.equal(w.sent.length, 0);
+  assert.equal(w.killed(), 0);
+  spawner.close();
+});
+
+test("Error in the place of a started process's exit fails the call, and the channel goes on", async () => {
+  const w = wire();
+  const call = w.spawner.spawn({ argv: ["sleep"], env: {}, cwd: "/" });
+  w.push(1, "started", { pid: 42 });
+  w.push(1, "error", { code: "EINVAL", message: "x" });
+  assert.equal(await call.started, 42);
+  await assert.rejects(
+    call.exited,
+    (e: Error) => e instanceof SpawnerGoneError && /with EINVAL in the place/.test(e.message),
+  );
+  assert.equal(w.killed(), 0);
+  w.spawner.close();
+});
+
+test("an exit that the guest agent could not read is no success", async () => {
+  const w = wire();
+  const call = w.spawner.spawn({ argv: ["x"], env: {}, cwd: "/" });
+  w.push(1, "started", { pid: 42 });
+  w.push(1, "exit", { end: { case: "unknown", value: {} } });
+  assert.deepEqual(await call.exited, { code: null, signal: null });
+  w.spawner.close();
+});
+
+test("the frames of a killed process whose exit did not come are dropped, in their order, until its exit", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const wrong of [false, true]) {
+    const w = wire();
+    let out = 0;
+    const call = w.spawner.spawn({ argv: ["x"], env: {}, cwd: "/" }, { onStdout: () => out++ });
+    w.push(1, "started", { pid: 42 });
+    call.signal("SIGKILL");
+    t.mock.timers.tick(EXIT_AFTER_KILL_MS);
+    await assert.rejects(call.exited, SpawnLostError);
+    w.push(1, "output", { stream: 1, data: Buffer.from("late") });
+    if (wrong) w.push(1, "started", { pid: 42 });
+    else w.push(1, "exit", { end: { case: "code", value: 0 } });
+    assert.equal(out, 0);
+    assert.equal(w.killed(), wrong ? 1 : 0);
+    if (!wrong) {
+      // The call has ended: one more frame of it is wrong.
+      w.push(1, "exit", { end: { case: "code", value: 0 } });
+      assert.equal(w.killed(), 1);
+    }
+    w.spawner.close();
+  }
+});
 
 test("a frame whose handling throws stops its channel alone, the log has the stack, and the next call gets a new one", async (t) => {
   // A throw in the handling of a frame stands in for any defect there: in a check of the guest
@@ -228,13 +351,17 @@ test("a frame whose handling throws stops its channel alone, the log has the sta
   const from = Buffer.from;
   t.mock.method(Buffer, "from", function (this: unknown, ...args: unknown[]) {
     // A message with a newline, and a forged line after it.
-    if (args[0] === "dGhyb3c=") throw new RangeError("Maximum call stack size exceeded\njr2.incident kind=forged");
-    return (from as (...a: unknown[]) => Buffer).apply(this, args);
+    const made = (from as (...a: unknown[]) => Buffer).apply(this, args);
+    if (args[0] instanceof ArrayBuffer && made.equals(from("throw"))) {
+      throw new RangeError("Maximum call stack size exceeded\njr2.incident kind=forged");
+    }
+    return made;
   });
   let n = 0;
-  const { spawner, starts, lines } = fake((f) =>
-    n++ === 0 ? `{"id":"${f.id}","op":"ok","data":"dGhyb3c="}\n` : `{"id":"${f.id}","op":"ok","data":"aGk="}\n`,
-  );
+  const w = wire({
+    reply: (f) => fromGuest(f.call, "readResult", { data: new TextEncoder().encode(n++ === 0 ? "throw" : "hi") }),
+  });
+  const { spawner, lines, opened: starts } = w;
   await assert.rejects(
     spawner.read("/x"),
     (err: Error) =>

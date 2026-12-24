@@ -43,10 +43,10 @@
 //     pin, and neither can a cache. No LFS filter is configured, so each Git LFS file is its pointer (ADR-0053).
 //  3. The command is spawned in the pod, in the checkout, with PATH (the pod's own), HOME and TMPDIR
 //     (folders of the pod that are not the checkout), and each variable the author named as a
-//     `secretEnv`: the pod's guest agent reads each value from its own secret file. The Effector
+//     `secret_env` (guest.proto): the pod's guest agent reads each value from its own secret file. The Effector
 //     sends the names, never a value. The output is scrubbed as it streams, and only a bounded tail
 //     is kept. At the timeout the process group gets SIGKILL; at a stop (ADR-0067) SIGTERM, then
-//     SIGKILL after StopGrace. The spawn is `tied`: when the pod's connection ends, its guest agent
+//     SIGKILL after StopGrace. The spawn has AT_END_KILL: when the pod's connection ends, its guest agent
 //     kills the command, and the Effect settles `unknown` (the command ran, and was cut).
 //
 // It never spawns a command in the Sandbox: a command that names no secret is the Harness's, in the
@@ -67,6 +67,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/gitclean"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/proxy"
 	"github.com/snapwich/jr2/effector/internal/pushkind"
@@ -704,9 +705,13 @@ func bundleHeader(pin string, prerequisites []string) string {
 // execute spawns the command in the pod's checkout and follows it to its outcome.
 func (r *PodRunner) execute(outer, run context.Context, pod *guestwire.Conn, spec *wire.CommandSpec) wire.Output {
 	podRoot := or(r.PodRoot, PodRoot)
-	secret := make(map[string]guestwire.SecretRef, len(spec.Env))
+	secret := make(map[string]*guestpb.SecretRef, len(spec.Env))
 	for name, ref := range spec.Env {
-		secret[name] = guestwire.SecretRef{Secret: ref.Secret, Path: ref.Path}
+		if ref.Path {
+			secret[name] = &guestpb.SecretRef{Give: &guestpb.SecretRef_PathOf{PathOf: ref.Secret}}
+		} else {
+			secret[name] = &guestpb.SecretRef{Give: &guestpb.SecretRef_ValueOf{ValueOf: ref.Secret}}
+		}
 	}
 	spawn := guestwire.Spawn{
 		Argv: spec.Argv,
@@ -717,7 +722,7 @@ func (r *PodRunner) execute(outer, run context.Context, pod *guestwire.Conn, spe
 	}
 	// Scrubbed as it streams, across the parts' borders, BEFORE it is cut to its tail (ADR-0068).
 	tail := newTailBuffer(spec.Tail, r.Scrubber.Stream())
-	proc, err := pod.Start(run, spawn, func(_ string, data []byte) { _, _ = tail.Write(data) })
+	proc, err := pod.Start(run, spawn, func(_ guestpb.OutputStream, data []byte) { _, _ = tail.Write(data) })
 	if err != nil {
 		if errors.Is(err, guestwire.ErrClosed) || run.Err() != nil {
 			return couldNotStart(outer, failure(run, "the command did not start", err))
@@ -781,7 +786,7 @@ func ended(proc *guestwire.Process, tail *tailBuffer, n int, stopped string) wir
 	}
 	if err != nil {
 		if stopped != "" {
-			// The stop's signals went: the connection's end kills what is left (`tied`).
+			// The stop's signals went: the connection's end kills what is left (AT_END_KILL).
 			return wire.Output{Outcome: wire.OutcomeExited, Command: &wire.CommandResult{Signal: stopped, Tail: text}}
 		}
 		return wire.Output{Outcome: wire.OutcomeUnknown, Reason: "the Command pod's connection to the Effector ended " +

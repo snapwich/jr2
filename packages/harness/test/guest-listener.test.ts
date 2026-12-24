@@ -12,17 +12,13 @@ import { spawn } from "node:child_process";
 import { connect as tcpConnect, type Socket } from "node:net";
 import { connect, type TLSSocket } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  GuestListener,
-  GuestTransport,
-  MAX_GUEST_FRAME,
-  MAX_GUEST_QUEUE,
-  type GuestConnection,
-} from "../src/guest-listener.ts";
+import { GuestListener, GuestTransport, MAX_GUEST_QUEUE, type GuestConnection } from "../src/guest-listener.ts";
 import { makeKeyCert } from "../src/key-cert.ts";
 import { Spawner, SpawnerGoneError } from "../src/spawner.ts";
 import { guestChildPolicy } from "../src/children.ts";
+import { atHarness } from "../src/guest-frame.ts";
 import { guestProbeEnv, testGuestBinary } from "./support/children.ts";
+import { fromGuest, readsSent, type Sent } from "./support/guest-wire.ts";
 
 const VALUE = "the-value-of-this-sandbox";
 
@@ -67,30 +63,64 @@ async function closed(s: Socket, ms = 3_000): Promise<string> {
   return got;
 }
 
-const hello = (value = VALUE) => `${JSON.stringify({ op: "hello", value })}\n`;
+const hello = (value = VALUE) => fromGuest(0, "hello", { value });
 
 test("a good hello hands the connection over, with what came after the hello", async () => {
   const { l, port, got } = await listener();
   const s = await tlsTo(port);
-  s.write(`${hello()}{"after":1}\n`);
+  s.write(Buffer.concat([hello(), Buffer.from("after")]));
   for (let i = 0; i < 200 && got.length === 0; i++) await sleep(10);
   assert.equal(got.length, 1);
-  assert.equal(got[0]!.rest.toString(), `{"after":1}\n`);
+  assert.equal(got[0]!.rest.toString(), "after");
   assert.equal(l.pending, 0);
   s.destroy();
   l.close();
 });
 
-for (const [name, line] of [
-  ["the wrong value", hello("another-sandbox")],
-  ["a value of another length", hello("x")],
-  ["a hello that is not JSON", "hello there\n"],
-  ["a hello with another op", `${JSON.stringify({ op: "spawn", value: VALUE })}\n`],
-  ["a hello with a field more", `${JSON.stringify({ op: "hello", value: VALUE, x: 1 })}\n`],
-  ["a hello whose value is not a string", `${JSON.stringify({ op: "hello", value: 7 })}\n`],
-  ["a hello that is an array", `["hello"]\n`],
-  ["a hello longer than 256 bytes", `${JSON.stringify({ op: "hello", value: "v".repeat(300) })}\n`],
-  ["256 bytes and no newline", "x".repeat(256)],
+test("a good hello that comes one byte at a time is taken", async () => {
+  const { l, port, got } = await listener();
+  const s = await tlsTo(port);
+  s.setNoDelay(true);
+  for (const b of hello()) {
+    s.write(Buffer.from([b]));
+    await sleep(1);
+  }
+  for (let i = 0; i < 200 && got.length === 0; i++) await sleep(10);
+  assert.equal(got.length, 1);
+  assert.equal(got[0]!.rest.length, 0);
+  s.destroy();
+  l.close();
+});
+
+/** The start of a frame: the length that it says, and the first bytes of its message. */
+function startOf(length: number, ...message: number[]): Buffer {
+  const b = Buffer.alloc(4 + 16);
+  b.writeUInt32BE(length);
+  b.set(message, 4);
+  return b;
+}
+
+for (const [name, line, why] of [
+  ["the wrong value", hello("another-sandbox"), "value"],
+  ["a value of another length", hello("x"), "value"],
+  ["a hello with an empty value", hello(""), "value"],
+  ["a hello with no value", fromGuest(0, "hello"), "value"],
+  ["another first frame", fromGuest(0, "memoryPeak", { peakBytes: 5n, limitBytes: 9n }), "value"],
+  ["a hello with the number of a call", Buffer.from(hello()).fill(1, 5, 6), "value"],
+  [
+    "a hello with a field more",
+    Buffer.concat([
+      startOf(2 + 2 + 4 + 2).subarray(0, 4),
+      Buffer.from("080012060a02616110 01".replaceAll(" ", ""), "hex"),
+    ]),
+    "value",
+  ],
+  ["bytes that are no frame", Buffer.from("hello there, this is no frame"), "hello"],
+  ["a length of 0", Buffer.alloc(4), "hello"],
+  // A Hello whose value reaches the end of 300 bytes: its start says so, and no more of it is read.
+  ["a hello longer than 256 bytes", startOf(300, 0x08, 0, 0x12, 0xa7, 0x02, 0x0a, 0xa4, 0x02), "hello"],
+  // A ReadResult of the call 1 that reaches the end of 60 MiB: the listener never holds it.
+  ["the start of a large answer", startOf(7 + (60 << 20), 0x08, 1, 0x42, 0x80, 0x80, 0x80, 0x1e), "value"],
 ] as const) {
   test(`${name}: the connection is destroyed and told nothing`, async () => {
     const { l, port, got, logs } = await listener();
@@ -100,7 +130,6 @@ for (const [name, line] of [
     assert.equal(got.length, 0);
     assert.equal(l.pending, 0);
     // The reason is a word of the code, as the Effector's listener for guest agents writes it.
-    const why = /longer than 256|no newline/.test(name) ? "hello" : "value";
     assert.ok(
       logs.some((x) =>
         new RegExp(`^jr2\\.harness action=refuse listener=guest-agent reason=${why} msg="[^"]*was refused: `).test(x),
@@ -118,7 +147,7 @@ for (const [name, line] of [
 test("a slow hello is destroyed when its time is over, and a slow handshake too", async () => {
   const { l, port, got } = await listener({ helloMs: 300 });
   const s = await tlsTo(port);
-  s.write(hello().slice(0, 10));
+  s.write(hello().subarray(0, 10));
   const raw = tcpConnect({ host: "127.0.0.1", port });
   raw.on("error", () => {});
   const t0 = Date.now();
@@ -172,20 +201,13 @@ test("a new good connection replaces the live one, whose socket is destroyed", a
 });
 
 /** A fake guest agent: says its hello, then answers each frame with `answer`. */
-async function fakeGuest(
-  port: number,
-  answer: (frame: Record<string, unknown>) => string | undefined,
-): Promise<TLSSocket> {
+async function fakeGuest(port: number, answer: (frame: Sent) => Buffer | undefined): Promise<TLSSocket> {
   const s = await tlsTo(port);
   s.write(hello());
-  let buf = "";
+  const read = readsSent();
   s.on("data", (c: Buffer) => {
-    buf += c.toString();
-    let nl;
-    while ((nl = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, nl);
-      buf = buf.slice(nl + 1);
-      const reply = answer(JSON.parse(line) as Record<string, unknown>);
+    for (const f of read(c)) {
+      const reply = answer(f);
       if (reply !== undefined) s.write(reply);
     }
   });
@@ -201,8 +223,7 @@ async function spawnerOnGuest(): Promise<{ spawner: Spawner; port: number; logs:
   return { spawner, port, logs };
 }
 
-const statOk = (f: Record<string, unknown>) =>
-  `${JSON.stringify({ id: f.id, op: "ok", kind: "directory", size: 1, mtimeMs: 1, realpath: "/" })}\n`;
+const statOk = (f: Sent) => fromGuest(f.call, "statResult", { kind: 2, size: 1n, mtimeMs: 1n, realpath: "/" });
 
 test("a call waits for the guest agent's connection, and is answered on it", async () => {
   const { spawner, port } = await spawnerOnGuest();
@@ -218,7 +239,7 @@ test("a flood of garbage after the hello ends that connection and its open calls
   const { spawner, port, logs } = await spawnerOnGuest();
   const open = spawner.stat("/");
   const bad = await fakeGuest(port, () => undefined);
-  // 8 MiB of random bytes, newlines among them.
+  // 8 MiB of random bytes.
   const junk = Buffer.alloc(8 << 20);
   for (let i = 0; i < junk.length; i++) junk[i] = (i * 2654435761) >>> 24;
   bad.write(junk);
@@ -234,11 +255,11 @@ test("a flood of garbage after the hello ends that connection and its open calls
   spawner.close();
 });
 
-test("garbage with no newline throws nothing, and a close fails the open call", async () => {
+test("a frame that never ends throws nothing, and a close fails the open call", async () => {
   const { spawner, port } = await spawnerOnGuest();
   const open = spawner.read("/x");
   const g = await fakeGuest(port, () => undefined);
-  g.write(Buffer.alloc(4 << 20, 0x61));
+  g.write(fromGuest(1, "readResult", { data: Buffer.alloc(8 << 20) }).subarray(0, 4 << 20));
   await sleep(100);
   spawner.close();
   await assert.rejects(open, SpawnerGoneError);
@@ -250,7 +271,7 @@ test("when the connection ends, the open calls fail; a spawn's error says that i
   const proc = spawner.spawn({ argv: ["sleep", "30"], env: {}, cwd: "/" });
   const file = spawner.stat("/");
   const g = await fakeGuest(port, (f) =>
-    f.op === "spawn" ? `${JSON.stringify({ id: f.id, op: "started", pid: 4242 })}\n` : undefined,
+    f.kind === "spawn" ? fromGuest(f.call, "started", { pid: 4242 }) : undefined,
   );
   assert.equal(await proc.started, 4242);
   g.destroy();
@@ -303,9 +324,7 @@ test("after the connection ends, a signal to a spawn never goes to the pid that 
   const local = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
   const pid = local.pid!;
   const proc = spawner.spawn({ argv: ["sleep", "30"], env: {}, cwd: "/" });
-  const g = await fakeGuest(port, (f) =>
-    f.op === "spawn" ? `${JSON.stringify({ id: f.id, op: "started", pid })}\n` : undefined,
-  );
+  const g = await fakeGuest(port, (f) => (f.kind === "spawn" ? fromGuest(f.call, "started", { pid }) : undefined));
   assert.equal(await proc.started, pid);
   g.destroy();
   await assert.rejects(proc.exited, SpawnerGoneError);
@@ -388,7 +407,7 @@ test("the real guest agent with a config that is wrong exits 1 with one line", a
 // ─── the bounds on a guest agent's connection (ADR-0084) ──────────────────────
 
 test("the bounds of a guest agent's connection are 64 MiB: the frame that it sends, and the bytes that wait for it", () => {
-  assert.equal(MAX_GUEST_FRAME, 64 * 1024 * 1024);
+  assert.equal(atHarness.bound("read_result"), 64 * 1024 * 1024);
   assert.equal(MAX_GUEST_QUEUE, 64 * 1024 * 1024);
 });
 
@@ -396,23 +415,14 @@ test("a frame longer than 64 MiB from a guest agent ends that connection and its
   const { spawner, port, logs } = await spawnerOnGuest();
   const failed = assert.rejects(
     spawner.read("/big"),
-    (err: Error) => err instanceof SpawnerGoneError && /longer than the Harness reads/.test(err.message),
+    (err: Error) => err instanceof SpawnerGoneError && /refuses \(length/.test(err.message),
   );
   const g = await fakeGuest(port, () => undefined);
-  // An answer that never ends: no newline in 65 MiB.
-  const chunk = Buffer.alloc(1 << 20, 0x41);
-  const head = Buffer.from(`{"id":"c1","op":"ok","data":"`);
-  g.write(head);
-  try {
-    for (let i = 0; i < 65 && !g.destroyed; i++) {
-      if (!g.write(chunk)) await Promise.race([once(g, "drain"), once(g, "close")]);
-    }
-  } catch {
-    // The Harness ended the connection while the rest was written.
-  }
+  // The length of an answer of 64 MiB and one byte: the Harness does not wait for the rest.
+  g.write(startOf(64 * 1024 * 1024 + 1, 0x08, 1, 0x42));
   await failed;
   await closed(g);
-  assert.ok(logs.some((x) => /a frame longer than the Harness reads/.test(x)));
+  assert.ok(logs.some((x) => /refuses \(length/.test(x)));
   const again = await fakeGuest(port, statOk);
   assert.equal((await spawner.stat("/")).kind, "directory");
   again.destroy();
@@ -459,10 +469,8 @@ test("a queue of more than 64 MiB that waits for a guest agent that has not conn
 
 test("env answers the Sandbox's start env as data; a wrong or oversized answer ends the connection", async () => {
   const { spawner, port } = await spawnerOnGuest();
-  const g = await fakeGuest(
-    port,
-    (f) => `{"id":${JSON.stringify(f.id)},"op":"ok","env":{"PATH":"/usr/bin","__proto__":"a name","EMPTY":""}}\n`,
-  );
+  const start = JSON.parse(`{"PATH":"/usr/bin","__proto__":"a name","EMPTY":""}`) as Record<string, string>;
+  const g = await fakeGuest(port, (f) => fromGuest(f.call, "envResult", { env: start }));
   const env = await spawner.env();
   assert.equal(env.PATH, "/usr/bin");
   assert.equal(env.EMPTY, "");
@@ -470,24 +478,23 @@ test("env answers the Sandbox's start env as data; a wrong or oversized answer e
   assert.equal(Object.getPrototypeOf(env), Object.prototype);
   g.destroy();
   spawner.close();
-  const wrong: Array<[string, unknown]> = [
-    ["an array", []],
-    ["a value that is no string", { A: 1 }],
-    ["a name with =", { "A=B": "x" }],
-    ["a NUL in a value", { A: "x\u0000y" }],
-    ["a value over 128 KiB", { A: "x".repeat(128 * 1024 + 1) }],
-    ["too many names", Object.fromEntries(Array.from({ length: 4097 }, (_, i) => [`N${i}`, ""]))],
-    [
-      "more than 2 MiB in all",
-      Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`N${i}`, "x".repeat(120_000)])),
-    ],
+  const fill = (n: number, value: string) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`N${i}`, value]));
+  const wrong: Array<[string, Record<string, string>, RegExp]> = [
+    ["a name with =", { "A=B": "x" }, /value: env_result\.env\.key/],
+    ["an empty name", { "": "x" }, /value: env_result\.env\.key/],
+    ["a NUL in a value", { A: "x\u0000y" }, /value: env_result\.env\)/],
+    ["a value over 128 KiB", { A: "x".repeat(128 * 1024 + 1) }, /value: env_result\.env\)/],
+    ["too many names", fill(4097, ""), /value: env_result\.env\)/],
+    ["more than 2 MiB in all", fill(20, "x".repeat(120_000)), /an env answer that is too large/],
+    // 1.2 million characters, and 3.6 MB.
+    ["more than 2 MiB of bytes in all", fill(30, "\u20ac".repeat(40_000)), /an env answer that is too large/],
   ];
-  for (const [what, bad] of wrong) {
+  for (const [what, bad, words] of wrong) {
     const { spawner, port } = await spawnerOnGuest();
-    const conn = await fakeGuest(port, (f) => `${JSON.stringify({ id: f.id, op: "ok", env: bad })}\n`);
+    const conn = await fakeGuest(port, (f) => fromGuest(f.call, "envResult", { env: bad }));
     await assert.rejects(
       spawner.env(),
-      (err: Error) => err instanceof SpawnerGoneError && /an env answer with wrong/.test(err.message),
+      (err: Error) => err instanceof SpawnerGoneError && words.test(err.message),
       what,
     );
     await closed(conn);
@@ -503,10 +510,8 @@ test("the start waits for the guest agent's first connection with no time limit,
   const { port } = await l.listening;
   const policy = guestChildPolicy({ transport, standIns: new Map(), granted: [] });
   await sleep(400);
-  const g = await fakeGuest(
-    port,
-    (f) => `${JSON.stringify({ id: f.id, op: "ok", env: { PATH: "/usr/bin", HOME: "/home/jr2", TMPDIR: "/tmp" } })}\n`,
-  );
+  const env = { PATH: "/usr/bin", HOME: "/home/jr2", TMPDIR: "/tmp" };
+  const g = await fakeGuest(port, (f) => fromGuest(f.call, "envResult", { env }));
   const children = await policy;
   assert.equal(children.env.PATH, "/usr/bin");
   g.destroy();

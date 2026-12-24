@@ -15,7 +15,7 @@
 # `roots` file; `jr2 up` gives the roots of the `jr2-ca` ConfigMap (ADR-0059).
 
 # On the BUILD platform, cross-compiled (deploy/harness/Dockerfile says why). The standard library
-# alone, so nothing is downloaded.
+# alone (ADR-0005): `GOPROXY=off` stops the build if the program needs a module from outside.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
 WORKDIR /effector
@@ -23,7 +23,7 @@ COPY effector/go.mod ./
 COPY effector/internal ./internal
 COPY effector/cmd/jr2-proxy ./cmd/jr2-proxy
 RUN set -eux; \
-    CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-proxy ./cmd/jr2-proxy; \
+    GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-proxy ./cmd/jr2-proxy; \
     GODEBUG=asyncpreemptoff=1 /out/jr2-proxy 2>&1 | grep -q '^jr2\.custodian action=exit step=config '
 
 FROM scratch

@@ -231,7 +231,7 @@ func TestANameIsTheProgramAndItsCommWhenTheyDiffer(t *testing.T) {
 	}
 }
 
-// A name is bounded as the Harness measures it, in bytes of JSON text (`fitsWire`): a process of
+// A name is bounded as the Harness measures it, in bytes of JSON text (guest.proto): a process of
 // the Sandbox that names itself with control bytes, quotes or backslashes does not make the Harness
 // drop the whole `top` of the kill (ADR-0087).
 func TestANameFitsTheHarnessBoundAsJSONText(t *testing.T) {

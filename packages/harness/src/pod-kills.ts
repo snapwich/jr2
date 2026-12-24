@@ -65,7 +65,7 @@ export function fitsWire(v: unknown, max: number): v is string {
 }
 
 /** The most bytes that one process of a kill's `top` may name: 1 PiB, as the guest agent's sizes
- * (`MAX_KILL_BYTES`). */
+ * (proto/jr2/guest/v1/guest.proto). */
 export const MAX_PROCESS_BYTES = 2 ** 50;
 
 /** A kill's `top`, checked (ADR-0087): at most `MAX_TOP_PROCESSES` processes, each a name of at

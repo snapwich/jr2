@@ -115,8 +115,10 @@ func (o *Order) Read(in io.Reader) (*guestpb.FromGuest, error) {
 func (o *Order) take(message []byte) (*guestpb.FromGuest, error) {
 	m := &guestpb.FromGuest{}
 	if refusal := guestframe.Decode(message, m); refusal != nil {
-		// The two exceptions of the definition.
+		// The two exceptions of the definition. An event comes to the Harness alone, so they are its own.
 		switch {
+		case o.At != guestframe.AtHarness:
+			return nil, refusal
 		case refusal.Class == guestframe.WrongValue && refusal.Within(guestframe.KindMemoryPeak):
 			return nil, nil
 		case refusal.Class == guestframe.WrongValue && refusal.Within("memory_kill.guard.top"):

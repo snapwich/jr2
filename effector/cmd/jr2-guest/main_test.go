@@ -13,6 +13,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/guest"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
@@ -57,7 +58,7 @@ func TestOnlyACommandPodsGuestAgentReadsSecretFiles(t *testing.T) {
 }
 
 // ADR-0068: end to end, a Sandbox's guest agent with both pairs set refuses a spawn on the
-// Effector's connection that names a secretEnv.
+// Effector's connection that names a `secret_env`.
 func TestTheSandboxsGuestAgentRefusesASecretEnvOnTheEffectorsConnection(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -96,7 +97,8 @@ func TestTheSandboxsGuestAgentRefusesASecretEnvOnTheEffectorsConnection(t *testi
 	}
 	_, err = conn.Start(wait, guestwire.Spawn{Argv: []string{"/bin/true"}, Cwd: "/",
 		Env:       map[string]string{"PATH": "/usr/bin:/bin"},
-		SecretEnv: map[string]guestwire.SecretRef{"TOKEN": {Secret: "token"}}}, func(string, []byte) {})
+		SecretEnv: map[string]*guestpb.SecretRef{"TOKEN": {Give: &guestpb.SecretRef_ValueOf{ValueOf: "token"}}}},
+		func(guestpb.OutputStream, []byte) {})
 	if err == nil || !strings.Contains(err.Error(), "holds no secret file") {
 		t.Fatalf("got %v", err)
 	}

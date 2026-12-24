@@ -8,16 +8,23 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/guest"
+	"github.com/snapwich/jr2/effector/internal/guestframe"
+	"github.com/snapwich/jr2/effector/internal/guestframe/frametest"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
 
@@ -202,8 +209,11 @@ func TestAFloodFromOneAddressDoesNotStopTheHelloOfAnother(t *testing.T) {
 	}
 }
 
-// ADR-0084: a hello that is too long, not JSON, or late is refused; the listener is told nothing
-// more, and holds no more than a hello's bytes.
+// hello is the frame of a Hello with value.
+func hello(value string) []byte { return guest.Hello(value) }
+
+// ADR-0084: a first frame that is too long, is no Hello, is not whole, or is late is refused; the listener tells it
+// nothing, and reads no more of it than a Hello's bytes.
 func TestABadHelloIsRefused(t *testing.T) {
 	old := HelloTimeout
 	HelloTimeout = 500 * time.Millisecond
@@ -217,22 +227,43 @@ func TestABadHelloIsRefused(t *testing.T) {
 		t.Cleanup(func() { _ = c.Close() })
 		return c
 	}
-	for _, hello := range []string{
-		strings.Repeat("a", 300) + "\n",
-		`{"op":"hello","value":"v","more":1}` + "\n",
-		`{"op":"hi","value":"v"}` + "\n",
-		`not json` + "\n",
-		`{"op":"hello","value":"v"}`, // no newline: late
+	good := hello("v")
+	for name, first := range map[string][]byte{
+		"JSON":                       []byte(`{"op":"hello","value":"v"}` + "\n"),
+		"a length above the bound":   {0, 0, 1, 1},
+		"a value that is too long":   hello(strings.Repeat("a", 201)),
+		"another frame":              {0, 0, 0, 6, 0x08, 0x01, 0x2a, 0x02, 0x08, 0x02},
+		"a field that has no name":   {0, 0, 0, 9, 0x08, 0x00, 0x12, 0x05, 0x0a, 0x01, 'v', 0x10, 0x01},
+		"a frame that is cut":        good[:len(good)-1],
+		"a length alone":             good[:4],
+		"a Hello with a call number": {0, 0, 0, 7, 0x08, 0x01, 0x12, 0x03, 0x0a, 0x01, 'v'},
 	} {
 		c := dial()
-		_, _ = c.Write([]byte(hello))
+		_, _ = c.Write(first)
 		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-		if _, err := c.Read(make([]byte, 1)); err == nil {
-			t.Fatalf("%q: the connection was kept", hello)
+		var late net.Error
+		if n, err := c.Read(make([]byte, 1)); n != 0 || err == nil || errors.As(err, &late) && late.Timeout() {
+			t.Fatalf("%s: the connection was kept: %v", name, err)
 		}
 	}
 	if _, err := r.l.Peer(short(t, 200*time.Millisecond), "v"); err == nil {
 		t.Fatal("a bad hello became the peer")
+	}
+	// The same connection with a good Hello is the peer.
+	if _, err := dial().Write(good); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.l.Peer(short(t, 5*time.Second), "v"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ADR-0084: a first frame whose length is above the bound of a Hello is refused at its length: the listener does not
+// wait for bytes, and holds none.
+func TestALongFirstFrameIsRefusedAtItsLength(t *testing.T) {
+	in := bytes.NewReader(append([]byte{0, 0, 1, 1}, make([]byte, 257)...))
+	if _, ok := readHello(in); ok || in.Len() != 257 {
+		t.Fatalf("%d bytes were read after the length", 257-in.Len())
 	}
 }
 
@@ -260,27 +291,65 @@ func TestASecondConnectionReplacesTheLiveOne(t *testing.T) {
 	}
 }
 
-// A guest agent that lies on the wire: a frame too long, or not JSON, ends the connection; a
-// process whose output passes the bound is killed; a stream that sends more than its credit, or
-// never ends, fails within its context.
-func TestALyingGuestAgentCannotHoldOrFloodTheEffector(t *testing.T) {
+// played is a client whose guest agent the test plays.
+func played(t *testing.T) (*Conn, *frametest.Agent) {
+	t.Helper()
+	a, b := net.Pipe()
+	conn, agent := NewConn(a), frametest.NewAgent(b)
+	t.Cleanup(conn.Close)
+	t.Cleanup(agent.Close)
+	return conn, agent
+}
+
+// real is a client of a real guest agent.
+func real(t *testing.T) *Conn {
+	t.Helper()
 	a, b := net.Pipe()
 	conn := NewConn(a)
-	t.Cleanup(conn.Close)
+	served := make(chan struct{})
 	go func() {
-		_, _ = b.Write([]byte(strings.Repeat("x", MaxFrame+10) + "\n"))
+		defer close(served)
+		spawner.ServeWith(b, b, io.Discard, spawner.Options{Peer: guestframe.AtEffector})
 	}()
+	t.Cleanup(func() { conn.Close(); <-served })
+	return conn
+}
+
+func ended(t *testing.T, conn *Conn, what string) {
+	t.Helper()
 	select {
 	case <-conn.Done():
 	case <-time.After(5 * time.Second):
-		t.Fatal("a frame too long did not end the connection")
+		t.Fatalf("%s did not end the connection", what)
 	}
+}
+
+// answer reads the client's next frame, and sends each body as an answer to it. Then it drops what comes.
+func answer(a *frametest.Agent, bodies ...proto.Message) {
+	m, err := a.Next()
+	if err != nil {
+		return
+	}
+	go func() { _ = a.Drop() }()
+	for _, body := range bodies {
+		a.Answer(m.GetCall(), body)
+	}
+}
+
+func opened(size uint64) *guestpb.ReadOpened {
+	return &guestpb.ReadOpened{Size: &size, Links: new(uint64(1))}
+}
+
+// A guest agent that lies on the wire: a frame too long ends the connection; a
+// process whose output passes the bound is killed; a stream that sends more than its credit ends the connection, and
+// one that never ends fails within its context.
+func TestALyingGuestAgentCannotHoldOrFloodTheEffector(t *testing.T) {
+	conn, agent := played(t)
+	go agent.Raw([]byte{0, 4, 0, 1})
+	ended(t, conn, "a frame too long")
 
 	// A real guest agent whose process writes forever.
-	a, b = net.Pipe()
-	go spawner.ServeWith(b, b, io.Discard, spawner.Options{})
-	conn = NewConn(a)
-	t.Cleanup(conn.Close)
+	conn = real(t)
 	_, err := conn.Run(short(t, 10*time.Second), Spawn{Argv: []string{"/bin/sh", "-c", "yes"},
 		Env: map[string]string{"PATH": "/usr/bin:/bin"}, Cwd: "/", Stdout: io.Discard, MaxStdout: 1 << 20})
 	var big *ErrTooLarge
@@ -290,60 +359,206 @@ func TestALyingGuestAgentCannotHoldOrFloodTheEffector(t *testing.T) {
 	// One that never ends and writes nothing: the context ends it.
 	_, err = conn.Run(short(t, 500*time.Millisecond), Spawn{Argv: []string{"/bin/sleep", "60"},
 		Env: map[string]string{"PATH": "/usr/bin:/bin"}, Cwd: "/", Stdout: io.Discard, MaxStdout: 10})
-	if err == nil {
-		t.Fatal("a process that never ends ended the call")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a process that never ends: %v", err)
+	}
+	// Both were given up, and their late frames ended nothing: the connection serves the next call.
+	if _, err := conn.Env(short(t, 5*time.Second)); err != nil {
+		t.Fatalf("the call after two that were given up: %v", err)
 	}
 
 	// A fake guest agent that sends past its credit.
-	a, b = net.Pipe()
-	conn = NewConn(a)
-	t.Cleanup(conn.Close)
-	go func() {
-		rd := make([]byte, 4096)
-		n, _ := b.Read(rd)
-		id := between(string(rd[:n]), `"id":"`, `"`)
-		go func() { _, _ = io.Copy(io.Discard, b) }()
-		_, _ = b.Write([]byte(`{"id":"` + id + `","op":"opened","size":10,"links":1}` + "\n"))
-		chunk := `{"id":"` + id + `","op":"data","data":"` + strings.Repeat("QUFB", 16<<10) + `"}` + "\n"
-		for range 8 {
-			if _, err := b.Write([]byte(chunk)); err != nil {
-				return
-			}
-		}
-	}()
+	conn, agent = played(t)
+	parts := append(make([]proto.Message, 0, 9), opened(10))
+	for range 8 {
+		parts = append(parts, &guestpb.Part{Data: make([]byte, 48<<10)})
+	}
+	go answer(agent, parts...)
 	s, err := conn.OpenStream(short(t, 5*time.Second), "/", "x", 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Read nothing for a while: the guest agent sends past the window, which the Effector refuses
-	// rather than hold.
-	time.Sleep(500 * time.Millisecond)
-	if _, err := io.ReadAll(s); err == nil || !strings.Contains(err.Error(), "credit") {
-		t.Fatalf("a stream past its credit: %v", err)
+	// Read nothing: the guest agent sends past the window, which the Effector refuses rather than hold.
+	ended(t, conn, "a stream past its credit")
+	if n, err := io.ReadAll(s); !errors.Is(err, ErrClosed) || !strings.Contains(err.Error(), "credit") ||
+		len(n) > Window {
+		t.Fatalf("a stream past its credit: %d bytes, %v", len(n), err)
 	}
 
 	// A fake guest agent whose stream never ends: the stream's context ends the read.
-	a, b = net.Pipe()
-	conn = NewConn(a)
-	t.Cleanup(conn.Close)
-	go func() {
-		rd := make([]byte, 4096)
-		n, _ := b.Read(rd)
-		id := between(string(rd[:n]), `"id":"`, `"`)
-		go func() { _, _ = io.Copy(io.Discard, b) }()
-		_, _ = b.Write([]byte(`{"id":"` + id + `","op":"opened","size":10,"links":1}` + "\n"))
-	}()
+	conn, agent = played(t)
+	go answer(agent, opened(10))
 	s, err = conn.OpenStream(short(t, time.Second), "/", "x", 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(s); err == nil {
-		t.Fatal("a stream that never ends was read to an end")
+	if _, err := io.ReadAll(s); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a stream that never ends: %v", err)
 	}
 }
 
-func between(s, from, to string) string {
-	_, rest, _ := strings.Cut(s, from)
-	v, _, _ := strings.Cut(rest, to)
-	return v
+// guest.proto: at most 64 Chunks may wait to be written. A caller that writes a few bytes at a time, as the output of
+// a git can come, sends no more than that ahead of a slow guest agent, and the file is whole.
+func TestAFileOfManySmallWritesStaysInTheChunkBound(t *testing.T) {
+	conn, agent := played(t)
+	most := make(chan int, 1)
+	const writes = 300
+	go func() {
+		waiting, high, total := 0, 0, uint64(0)
+		var call uint32
+		frames := make(chan *guestpb.ToGuest)
+		go func() {
+			defer close(frames)
+			for {
+				m, err := agent.Next()
+				if err != nil {
+					return
+				}
+				frames <- m
+			}
+		}()
+		closing := false
+		for {
+			// The guest agent answers a Chunk only when no frame came for a while.
+			select {
+			case m, ok := <-frames:
+				if !ok {
+					return
+				}
+				call = m.GetCall()
+				switch frametest.Body(m).(type) {
+				case *guestpb.StreamWrite:
+					agent.Answer(call, &guestpb.WriteOpened{})
+				case *guestpb.Chunk:
+					waiting++
+					high = max(high, waiting)
+				case *guestpb.Close:
+					closing = true
+				}
+			case <-time.After(20 * time.Millisecond):
+				for ; waiting > 0; waiting-- {
+					total += 3
+					agent.Answer(call, &guestpb.Wrote{Total: new(total)})
+				}
+				if closing {
+					most <- high
+					agent.Answer(call, &guestpb.WriteEnd{Total: &total})
+					return
+				}
+			}
+		}
+	}()
+	w, err := conn.CreateFile(short(t, 20*time.Second), "/", "x", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range writes {
+		if _, err := w.Write([]byte("abc")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if high := <-most; high != maxChunks {
+		t.Fatalf("%d chunks waited at one time, want %d", high, maxChunks)
+	}
+	if _, err := w.Write([]byte("x")); err == nil {
+		t.Fatal("a write after the close was taken")
+	}
+}
+
+// A long stdin goes in pieces of at most 1 MiB, and comes whole.
+func TestALongStdinGoesInPieces(t *testing.T) {
+	in := bytes.Repeat([]byte("0123456789abcdef"), (2<<20)/16+1)
+	var out bytes.Buffer
+	exit, err := real(t).Run(short(t, 20*time.Second), Spawn{Argv: []string{"cat"},
+		Env: map[string]string{"PATH": "/usr/bin:/bin"}, Cwd: "/", Stdin: in, Stdout: &out, MaxStdout: 4 << 20})
+	if err != nil || exit.Code != 0 || !bytes.Equal(out.Bytes(), in) {
+		t.Fatalf("got %+v, %d bytes of %d: %v", exit, out.Len(), len(in), err)
+	}
+}
+
+// guest.proto: each new call has a larger number than the call before it on the connection. Calls that open at one
+// time keep that order, which the guest agent checks (frametest.Agent.Next).
+func TestCallsThatOpenAtOneTimeKeepTheOrderOfTheirNumbers(t *testing.T) {
+	conn, agent := played(t)
+	go func() {
+		for {
+			m, err := agent.Next()
+			if err != nil {
+				agent.Close()
+				return
+			}
+			go agent.Answer(m.GetCall(), &guestpb.Done{})
+		}
+	}()
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Go(func() {
+			if err := conn.Mkdir(short(t, 10*time.Second), "/", "x"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// A request that the guest agent would refuse is not sent, so it fails alone: a wrong value is EINVAL, and text that
+// is not UTF-8, which would end the connection, ends no other call. A call after the last number ends the connection:
+// no number is used twice.
+func TestARequestThatIsWrongFailsAloneAndIsNotSent(t *testing.T) {
+	conn := real(t)
+	ctx := short(t, 10*time.Second)
+	if err := conn.Mkdir(ctx, "/", "../x"); !Is(err, "EINVAL") {
+		t.Fatalf("a path that leaves the root: %v", err)
+	}
+	if err := conn.Mkdir(ctx, "/", "\xff"); err == nil || Is(err, "EINVAL") || errors.Is(err, ErrClosed) {
+		t.Fatalf("a path that is not UTF-8: %v", err)
+	}
+	if _, err := conn.Env(ctx); err != nil {
+		t.Fatalf("the call after them: %v", err)
+	}
+	conn.wmu.Lock()
+	conn.last = math.MaxUint32
+	conn.wmu.Unlock()
+	if _, err := conn.Env(ctx); !errors.Is(err, ErrClosed) || !conn.IsDone() {
+		t.Fatalf("a call after the last number: %v", err)
+	}
+}
+
+// Remove sends the request again while names are left, each time with a max, and a name that is not there is gone.
+func TestRemoveGoesOnUntilNoNameIsLeft(t *testing.T) {
+	conn := real(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "tree"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range removeBatch + 10 {
+		if err := os.WriteFile(filepath.Join(dir, "tree", strconv.Itoa(i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := conn.Remove(short(t, 20*time.Second), dir, "tree"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tree")); !os.IsNotExist(err) {
+		t.Fatalf("the tree is there: %v", err)
+	}
+	if conn.last < 3 {
+		t.Fatalf("%d requests", conn.last)
+	}
+}
+
+// ExitUnknown is never a success.
+func TestAnExitThatTheGuestAgentDoesNotKnowIsNoSuccess(t *testing.T) {
+	conn, agent := played(t)
+	go answer(agent, &guestpb.Started{Pid: new(uint32(7))},
+		&guestpb.Exit{End: &guestpb.Exit_Unknown{Unknown: &guestpb.ExitUnknown{}}})
+	exit, err := conn.Run(short(t, 5*time.Second), Spawn{Argv: []string{"x"}, Cwd: "/"})
+	if err != nil || exit.Code != -1 || exit.Signal != "" {
+		t.Fatalf("got %+v %v", exit, err)
+	}
 }

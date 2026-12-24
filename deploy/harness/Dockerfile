@@ -27,6 +27,7 @@
 # and the Go toolchain does not survive qemu user-mode (the foreign half of a multi-arch
 # `just kit-push`, ADR-0044, dies with `fatal error: fault`). The smoke runs the foreign binary
 # under binfmt, with `asyncpreemptoff`, because the emulator mishandles Go's preemption signal.
+# The standard library alone: `GOPROXY=off` stops the build if the probe needs a module from outside.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
 WORKDIR /effector
@@ -34,7 +35,7 @@ COPY effector/go.mod ./
 COPY effector/internal ./internal
 COPY effector/cmd/jr2-probe ./cmd/jr2-probe
 RUN set -eux; \
-    CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-probe ./cmd/jr2-probe; \
+    GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-probe ./cmd/jr2-probe; \
     GODEBUG=asyncpreemptoff=1 /out/jr2-probe 2>&1 | grep -q '^usage: jr2-probe'
 
 # tini, the OFFICIAL static release, as process 1: it forwards SIGTERM to node and reaps each
@@ -89,7 +90,8 @@ COPY --from=go --chmod=0755 /out/jr2-probe /usr/local/bin/jr2-probe
 WORKDIR /opt/jr2-harness
 COPY --from=deps /opt/jr2-harness/package.json ./package.json
 COPY --from=deps /opt/jr2-harness/node_modules ./node_modules
-# Node 24 strips the types natively: @jr2/harness ships as source, with no build step (ADR-0010).
+# Node 24 strips the types natively: @jr2/harness ships as source, with no build step (ADR-0010). The
+# code of the guest protocol is in it, generated and checked in as JavaScript (src/guestpb, ADR-0088).
 # `a+rX`: the modes come from the CHECKOUT, whose umask may be 077.
 COPY --chmod=a+rX packages/harness/src ./src
 ENV NODE_ENV=production HOME=/run/jr2/home TMPDIR=/tmp PATH=/usr/local/bin

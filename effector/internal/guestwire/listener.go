@@ -1,6 +1,6 @@
 // Package guestwire is the Effector's side of a guest agent's connection (ADR-0068, ADR-0084): the
-// listener on 7444 where a guest agent dials the Effector of its Custodian, and a client of the
-// spawner's frames (package spawner, whose package comment is the contract) on that connection.
+// listener on 7444 where a guest agent dials the Effector of its Custodian, and a client of the guest protocol
+// (proto/jr2/guest/v1/guest.proto, ADR-0088) on that connection.
 //
 // The Effector reads its Sandbox only as data: it mounts nothing of the Sandbox, and it asks the
 // guest agent, on a connection that the guest agent opened and on which the Effector proved its
@@ -8,37 +8,40 @@
 // DATA OF THE SANDBOX (or of a Command pod). So, as the Harness's listener does
 // (packages/harness/src/guest-listener.ts):
 //
-//   - the TLS handshake and the hello together have HelloTimeout (5 s), and the hello at most
-//     MaxHello (256) bytes, its newline included;
+//   - the TLS handshake and the hello together have HelloTimeout (5 s), and the listener refuses a first frame whose
+//     length is above the bound of a Hello before it reads the frame;
 //   - at most MaxPendingPerSource connections of one source address are in that stage at one time,
 //     and at most MaxPending of all sources: one more is closed at once. Each pod has its own
 //     address behind the Fence (ADR-0084), so a Sandbox or a Command pod that holds connections
 //     open fills only its own places, and the hello of another pod still comes in;
-//   - the hello is exactly `{"op":"hello","value":VALUE}`, and VALUE must be a value that the
+//   - the first frame is a Hello, and its value must be one that the
 //     Effector expects (Expect): the Sandbox's, or a Command pod's. Each compare is of SHA-256
 //     digests, in constant time;
 //   - a connection that fails in any way is closed, and is told nothing;
 //   - one connection is live for each value: a new good connection replaces the live one, which is
 //     closed, and its open calls fail.
 //
-// After the hello the client (Conn) reads each frame with a bound (MaxFrame), and a frame that is
-// not JSON ends the connection. Nothing that a guest agent sends can make the Effector panic, hold
+// After the hello the client (Conn) checks each frame: its bounds and its values by the definition (package
+// guestframe), and its order by the calls that the client opened. A wrong frame ends the connection, and each open
+// call fails. A caller can give a call up: the client then drops the frames of the call until its last one, by the
+// same rules. Nothing that a guest agent sends can make the Effector panic, hold
 // more than a bounded part of a stream in memory, or wait with no end: every call has its context.
 package guestwire
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/guestframe"
+	"github.com/snapwich/jr2/effector/internal/guestpb"
 	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
@@ -54,9 +57,6 @@ var (
 	// pods of one Effector (commandkind.DefaultMaxPods) can fill with their own places.
 	MaxPending = 64
 )
-
-// MaxHello is the longest hello line that the listener reads, its newline included.
-const MaxHello = 256
 
 // Listener takes the connections of guest agents.
 type Listener struct {
@@ -222,20 +222,19 @@ func (l *Listener) accept(raw net.Conn, source string) {
 		refuse("tls", "a TLS error")
 		return
 	}
-	r := bufio.NewReaderSize(conn, MaxFrame)
-	line, ok := readHello(r)
+	value, ok := readHello(conn)
 	if !ok {
-		refuse("hello", "no hello of at most 256 bytes in time")
+		refuse("hello", "no good hello in time")
 		return
 	}
-	d, ok := l.good(line)
+	d, ok := l.expected(value)
 	if !ok {
 		refuse("value", "a hello that is not of a pod that this Effector expects")
 		return
 	}
 	_ = raw.SetDeadline(time.Time{})
 	release()
-	c := newConn(conn, r)
+	c := NewConn(conn)
 	l.mu.Lock()
 	if l.closed || !l.values[d] {
 		l.mu.Unlock()
@@ -262,37 +261,29 @@ func (l *Listener) accept(raw net.Conn, source string) {
 	}()
 }
 
-// readHello reads one line of at most MaxHello bytes, its newline included, a byte at a time from
-// the buffer: no byte after the newline is taken from the reader, so a frame that follows the
-// hello is the Conn's.
-func readHello(r *bufio.Reader) ([]byte, bool) {
-	var line []byte
-	for len(line) < MaxHello {
-		b, err := r.ReadByte()
-		if err != nil {
-			return nil, false
-		}
-		if b == '\n' {
-			return line, true
-		}
-		line = append(line, b)
+// readHello reads the first frame, which must be a Hello, and gives its value.
+func readHello(r io.Reader) (string, bool) {
+	var prefix [guestframe.LengthBytes]byte
+	if _, err := io.ReadFull(r, prefix[:]); err != nil {
+		return "", false
 	}
-	return nil, false
+	length, refusal := guestframe.AtEffector.Length(prefix)
+	if refusal != nil || length > guestframe.AtEffector.Bound(guestframe.KindHello) {
+		return "", false
+	}
+	_, message, err := guestframe.AtEffector.Read(io.MultiReader(bytes.NewReader(prefix[:]), r))
+	if err != nil {
+		return "", false
+	}
+	m := &guestpb.FromGuest{}
+	if refusal := guestframe.Decode(message, m); refusal != nil || m.GetHello() == nil {
+		return "", false
+	}
+	return m.GetHello().GetValue(), true
 }
 
-// good says whether line is `{"op":"hello","value":V}` with V a value that the listener expects,
-// and gives the digest of V.
-func (l *Listener) good(line []byte) ([32]byte, bool) {
-	var none [32]byte
-	var hello map[string]json.RawMessage
-	dec := json.NewDecoder(bytes.NewReader(line))
-	if err := dec.Decode(&hello); err != nil || dec.More() || len(hello) != 2 {
-		return none, false
-	}
-	var op, value string
-	if json.Unmarshal(hello["op"], &op) != nil || op != "hello" || json.Unmarshal(hello["value"], &value) != nil {
-		return none, false
-	}
+// expected says whether value is one that the listener expects, and gives its digest.
+func (l *Listener) expected(value string) ([32]byte, bool) {
 	d := digest(value)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -318,7 +309,7 @@ func (l *Listener) Peer(ctx context.Context, value string) (*Conn, error) {
 		if closed {
 			return nil, errors.New("the listener for guest agents is closed")
 		}
-		if c != nil && !c.isDone() {
+		if c != nil && !c.IsDone() {
 			return c, nil
 		}
 		select {

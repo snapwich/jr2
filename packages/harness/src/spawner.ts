@@ -4,39 +4,56 @@
 // (`guest-listener.ts`, ADR-0058). Every process that it starts is in the Sandbox, which the
 // Harness is not in.
 //
-// A frame is one JSON object on one line, bytes in base64 (the package comment of
-// `effector/internal/spawner` is the protocol). Each frame that the guest agent sends is DATA OF
-// THE SANDBOX. The client checks each one against what it asked: a frame that is not JSON, names no
-// call that is open, or has a wrong field ends that channel. Each open call then fails with a clear
-// error, and the client waits for the guest agent's next connection. A process that the guest
-// agent started runs on. Nothing that a frame holds can stop the Harness or put the client out of
-// step.
+// proto/jr2/guest/v1/guest.proto defines the frames and the rules of their order (ADR-0088). Each frame that the
+// guest agent sends is DATA OF THE SANDBOX. The client checks each one against the definition (`guest-frame.ts`) and
+// against what it asked: a frame that the definition refuses, names no call that is open, or is not an answer to its
+// request now, ends that channel. Each open call then fails with a clear error, and the client waits for the guest
+// agent's next connection. A process that the guest agent started runs on. Nothing that a frame holds can stop the
+// Harness or put the client out of step. A caller that gives up on a call (a stream that it destroys, a process whose
+// exit did not come) gets nothing more of it, and the client still reads the frames of the call, in their order, until
+// the last one.
 //
 // What the client sends is what the Sandbox may hold: argv, cwd, the domain's env (`children.ts`),
 // and a file's bytes. It sends nothing else.
 //
-// The channel is a seam (`SpawnerTransport`): the guest agent's connection, or a test's fake. The
-// transport also bounds what the Sandbox can make the Harness hold (`maxFrame`, and the queue of
-// `guest-listener.ts`): the Harness's container is small, and every byte that the guest agent sends
-// is data of the Sandbox. There each `read` has a `max` (`maxRead`), so a file too large for one
-// frame is a clear error and not a dead connection, and each file op has a time (`fileOpMs`): a
+// The channel is a seam (`SpawnerTransport`): the guest agent's connection, or a test's fake. What the
+// Sandbox can make the Harness hold is bounded, because the Harness's container is small: a frame by the
+// bound of its kind, before the client holds it, and the bytes that wait for a guest agent that does not
+// read by the queue of `guest-listener.ts`. Each `read` has a `max` (`maxRead`), so a file too large for
+// one frame is a clear error and not a dead connection, and each file op has a time (`fileOpMs`): a
 // guest agent that does not answer fails that call, and the connection ends, because the two sides
 // no longer agree on what is open.
 //
 // The safe file ops (ADR-0076) name a root and a path beneath it, and the serving side opens the
-// path with openat2 beneath the root: no link, no `..`, no other mount (the contract's words). A
+// path with openat2 beneath the root: no link, no `..`, no other mount. A
 // stream read is a CREDIT WINDOW: the client gives credit as its reader takes the bytes, and a part
 // beyond the credit, or beyond the read's `max`, is a broken contract. A stream write sends only a
 // window ahead of the counts of bytes that the serving side says it wrote.
 //
-// The guest agent also sends events, frames with no id that answer no call: its memory kills
-// (ADR-0061) and its guard's running peak (`memory-peak`, ADR-0087). A transport whose client takes
-// them (`onEvent`) gives each one to it, which checks it; with no `onEvent` a frame with no id
-// breaks the channel.
+// The guest agent also sends events, frames that answer no call: its memory kills (ADR-0061) and its
+// guard's running peak (ADR-0087). A client with a taker (`onEvent`) gives each good one to it; with
+// no `onEvent` an event breaks the channel.
 
 import { logLine } from "./log-line.ts";
-import { constants as bufferConstants } from "node:buffer";
 import { Readable, Writable } from "node:stream";
+import { create } from "@bufbuild/protobuf";
+import { atGuest, atHarness, check, decode, LENGTH_BYTES, Refusal, type Start } from "./guest-frame.ts";
+import { FrameInput, type Input, type Wrong } from "./guest-input.ts";
+import {
+  AtEnd,
+  FileKind,
+  FromGuestSchema,
+  IfThere,
+  InheritSchema,
+  OutputStream,
+  Removed,
+  StatKind,
+  ToGuestSchema,
+  type FromGuest,
+  type MemoryKill,
+  type MemoryPeak,
+  type ToGuest,
+} from "./guestpb/jr2/guest/v1/guest_pb.js";
 
 /** How a spawned process ended: its own exit, never a code that it did not give. */
 export type SpawnExit = { code: number | null; signal: NodeJS.Signals | null };
@@ -185,7 +202,7 @@ export type SpawnRequest = {
    * `/proc/<pid>` path for a pid that a frame gave it (ADR-0084). -1000 to 1000. */
   oomScoreAdj?: number;
   /** The process group ends with the connection: the guest agent kills it (SIGKILL) and reaps its
-   * process before it dials again (the contract's `tied`). A step's git (step-io.ts) is tied, so
+   * process before it dials again (`AT_END_KILL`). A step's git (step-io.ts) is tied, so
    * no git of a step runs on beside the next step of its clone (ADR-0075, ADR-0076). */
   tied?: boolean;
   /** The process is a guest harness's own (ADR-0086, ADR-0061): the guest agent's memory guard spares
@@ -207,7 +224,7 @@ export interface Spawned {
   end(): void;
   /** A signal to its whole process group. Nothing when the group has ended. */
   signal(signal: NodeJS.Signals): void;
-  /** Stop reading its output until `resume`: its pipes or its terminal fill, and its writes block.
+  /** Stop reading its output until `resume`: its pipes fill, and its writes block.
    * The output that the spawner read before the pause still comes. Nothing for a spawn that ended. */
   pause(): void;
   /** Read its output again after `pause`. */
@@ -227,8 +244,8 @@ export type ChannelSink = {
 
 /** One channel to a spawner: one connection of the guest agent. */
 export interface SpawnerChannel {
-  /** Send one frame's text. False when the channel cannot take it. */
-  write(text: string): boolean;
+  /** Send one frame. False when the channel cannot take it. */
+  write(frame: Buffer): boolean;
   /** Hold the event loop open while a call is open on the channel, and only then. */
   hold(held: boolean): void;
   /** The channel broke the contract: end it now. */
@@ -249,10 +266,7 @@ export interface SpawnerTransport {
   drain?(): void;
   /** Free what the transport holds, at the client's close. */
   close?(): void;
-  /** The longest frame that the client reads on this transport. Default: the longest string that
-   * V8 holds. A longer frame ends the channel. */
-  readonly maxFrame?: number;
-  /** The `max` of a `read` that names none. Default: none. */
+  /** The `max` of a `read` that names none. Default: `MAX_READ`. */
   readonly maxRead?: number;
   /** How long a file op may wait for its answer: then it fails, and the channel ends. Default: no
    * limit. A spawn has none on any transport: a process runs as long as it runs. */
@@ -268,40 +282,32 @@ export type SpawnerOptions = {
   transport: SpawnerTransport;
   /** Where the client says what went wrong. Default: `console.error`. */
   log?: (line: string) => void;
-  /** Takes each event: a frame with no id whose op is `memory-kill` or `memory-peak` (the guest
-   * agent's, ADR-0061, ADR-0087).
-   * It gives why the event is wrong, which breaks the channel, or undefined. Omitted, an event
-   * breaks the channel, as any frame with no id does. */
-  onEvent?: (frame: Record<string, unknown>) => string | undefined;
+  /** Takes each event of the guest agent (ADR-0061, ADR-0087). Omitted, an event breaks the channel. */
+  onEvent?: (event: GuestEvent) => void;
 };
 
-/** The longest frame the client reads: the longest string that V8 holds. A longer one ends the spawner. */
-const MAX_FRAME = bufferConstants.MAX_STRING_LENGTH;
+/** One event of the guest agent, checked. The definition keeps the connection for two wrong values, and only for
+ * them: `topDropped` says that the names of a kill were wrong, so its `top` may not be read; a peak that is undefined
+ * was wrong. */
+export type GuestEvent =
+  | { kind: "memory-kill"; kill: MemoryKill; topDropped: boolean }
+  | { kind: "memory-peak"; peak: MemoryPeak | undefined };
 
-/** The char codes of the base64 alphabet (RFC 4648 §4), with no `=`. */
-const BASE64_CHARS = (() => {
-  const chars = new Uint8Array(128);
-  for (const c of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") chars[c.charCodeAt(0)] = 1;
-  return chars;
-})();
+/** The largest `max` of a Read, and the most bytes of a Write: a file of that size fits in one frame (guest.proto). */
+export const MAX_READ = 63 * 1024 * 1024;
+/** The largest `max` of a Readdir, and the `max` of a `readdir` that names none (guest.proto). */
+export const MAX_READDIR = 100_001;
+/** The most bytes of one Stdin (guest.proto). */
+const STDIN_PART = 1024 * 1024;
+/** The mode of a new file whose writer names none, before the umask. */
+const NEW_FILE_MODE = 0o666;
 
-/** True when `s` is base64 with its padding (RFC 4648 §4): its length a multiple of 4, and `=` only
- * as the last one or two chars. One pass over `s`, with no regular expression: a frame's data is as
- * long as a read's max, and a backtracking match of a long string overflows the stack. */
-export function isBase64(s: string): boolean {
-  if (s.length % 4 !== 0) return false;
-  let end = s.length;
-  if (end > 0 && s.charCodeAt(end - 1) === 0x3d) end--;
-  if (end > 0 && s.length - end === 1 && s.charCodeAt(end - 1) === 0x3d) end--;
-  for (let i = 0; i < end; i++) {
-    const c = s.charCodeAt(i);
-    if (c >= 128 || BASE64_CHARS[c] === 0) return false;
-  }
-  return true;
-}
-
-const ERRNO = /^E[A-Z0-9]{1,20}$/;
-const SIGNAL = /^SIG[A-Z0-9]{1,10}$/;
+/** The kind of a frame to the guest agent, by the name of its field. */
+type ToKind = NonNullable<ToGuest["frame"]["case"]>;
+/** The fields of a frame of the kind `K`: each one, so that the compiler finds a field that is not set. */
+type Body<K extends ToKind> = Omit<Extract<ToGuest["frame"], { case: K }>["value"], "$typeName" | "$unknown">;
+/** What a frame from the guest agent says. */
+type Answer = FromGuest["frame"];
 
 type SpawnCall = {
   kind: "spawn";
@@ -311,26 +317,33 @@ type SpawnCall = {
   proc: SpawnedProcess;
   /** The bound on the wait for `exit` after SIGKILL (`EXIT_AFTER_KILL_MS`). */
   killTimer?: ReturnType<typeof setTimeout>;
-  /** The bound passed: `exited` rejected, and each later frame of the spawn is dropped. The call
-   * stays open, so that its frames, and its `exit` when it comes, are no frame for no open call. */
+  /** The bound passed: `exited` rejected, and its caller gets no later frame. The call stays open, and
+   * the order of its frames is still checked, until its last frame. */
   lost?: boolean;
 };
+/** The answer of each request that has one answer, by the name of its field. */
+const ANSWERS = {
+  read: "readResult",
+  write: "done",
+  stat: "statResult",
+  lstat: "lstatResult",
+  readdir: "readdirResult",
+  unlink: "done",
+  env: "envResult",
+  mkdir: "done",
+  rename: "done",
+  remove: "removeResult",
+  "default-acl": "done",
+} as const satisfies Record<string, NonNullable<Answer["case"]>>;
+/** A file op that has one answer. */
 type FileCall = {
-  kind: "read" | "write" | "stat" | "lstat" | "readdir" | "unlink" | "env";
+  kind: keyof typeof ANSWERS;
   path: string;
-  /** A read's `max`, which its answer may not pass. */
+  /** The `max` of a read or a readdir, which its answer may not pass. */
   max?: number;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   /** The time limit of the call (`fileOpMs`). */
-  timer?: ReturnType<typeof setTimeout>;
-};
-/** A safe op that answers one `ok` with no fields: mkdir, rename, remove, default-acl. */
-type SafeCall = {
-  kind: "mkdir" | "rename" | "remove" | "default-acl";
-  path: string;
-  resolve: (value: unknown) => void;
-  reject: (err: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
 };
 /** A stream read: its state on the client's side. */
@@ -362,9 +375,9 @@ type WriteCall = {
   opened: boolean;
   sent: number;
   acked: number;
-  /** The count of bytes in all at the end of each chunk sent and not yet said written: the serving
-   * side takes at most 64 chunks that wait (the contract), so a writer of small chunks waits on
-   * their number as well as on the window. */
+  /** The count of bytes in all at the end of each chunk sent and not yet said written: each `wrote` is the
+   * answer of the first one. The serving side takes at most 64 chunks that wait (the contract), so a writer
+   * of small chunks waits on their number as well as on the window. */
   ends: number[];
   closing: boolean;
   /** The writer's side: its body, and its `done`. */
@@ -380,15 +393,16 @@ type WriteCall = {
   waitedMs?: number;
   armedAt?: number;
 };
-type Call = SpawnCall | FileCall | SafeCall | ReadCall | WriteCall;
-type TimedCall = FileCall | SafeCall | ReadCall | WriteCall;
+type TimedCall = FileCall | ReadCall | WriteCall;
+type Call = SpawnCall | TimedCall;
 
 /** One channel and the calls open on it. */
 type Live = {
   channel: SpawnerChannel;
-  calls: Map<string, Call>;
-  chunks: Buffer[];
-  length: number;
+  calls: Map<number, Call>;
+  /** The number of its last call: each call has a larger number than the one before it. */
+  last: number;
+  input: FrameInput;
   dead: boolean;
 };
 
@@ -402,9 +416,9 @@ class SpawnedProcess implements Spawned {
   #rejectExited!: (err: Error) => void;
   readonly #owner: Spawner;
   readonly #live: Live | undefined;
-  readonly #id: string;
+  readonly #id: number;
 
-  constructor(owner: Spawner, live: Live | undefined, id: string) {
+  constructor(owner: Spawner, live: Live | undefined, id: number) {
     this.#owner = owner;
     this.#live = live;
     this.#id = id;
@@ -437,34 +451,35 @@ class SpawnedProcess implements Spawned {
 
   write(data: Buffer | string): void {
     const bytes = typeof data === "string" ? Buffer.from(data) : data;
-    if (bytes.length === 0) return;
-    this.#owner.sendOn(this.#live, { op: "stdin", id: this.#id, data: bytes.toString("base64") });
+    for (let at = 0; at < bytes.length; at += STDIN_PART) {
+      if (!this.#owner.sendOn(this.#live, this.#id, "stdin", { data: bytes.subarray(at, at + STDIN_PART) })) return;
+    }
   }
 
   end(): void {
-    this.#owner.sendOn(this.#live, { op: "stdin-end", id: this.#id });
+    this.#owner.sendOn(this.#live, this.#id, "stdinEnd", {});
   }
 
   pause(): void {
-    this.#owner.sendOn(this.#live, { op: "pause", id: this.#id });
+    this.#owner.sendOn(this.#live, this.#id, "pause", {});
   }
 
   resume(): void {
-    this.#owner.sendOn(this.#live, { op: "resume", id: this.#id });
+    this.#owner.sendOn(this.#live, this.#id, "resume", {});
   }
 
   signal(signal: NodeJS.Signals): void {
     // On the spawner that started it, by its id: the spawner knows the group for some minutes
     // after its exit. When that connection is gone, nothing is sent: the pid is the Sandbox's word,
     // and in the Harness's pod it could name the Harness's own group (ADR-0084).
-    this.#owner.sendOn(this.#live, { op: "signal", id: this.#id, signal });
+    this.#owner.sendOn(this.#live, this.#id, "signal", { name: signal });
     if (signal === "SIGKILL") this.#owner.killSent(this.#live, this.#id);
   }
 }
 
 /**
  * The spawner, started once and started again when it ends. Calls are many at once: each has its
- * own id on the one channel.
+ * own number on the one channel.
  */
 export class Spawner implements FileOps {
   readonly #opts: SpawnerOptions;
@@ -473,7 +488,6 @@ export class Spawner implements FileOps {
   #live: Live | undefined;
   #closed = false;
   #draining = false;
-  #seq = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(opts: SpawnerOptions) {
@@ -483,14 +497,10 @@ export class Spawner implements FileOps {
     this.#ensure();
   }
 
-  get #maxFrame(): number {
-    return this.#transport.maxFrame ?? MAX_FRAME;
-  }
-
   /** Start `req` in the domain. */
   spawn(req: SpawnRequest, handlers: SpawnHandlers = {}): Spawned {
     const live = this.#ensure();
-    const id = this.#nextId();
+    const id = nextCall(live);
     const proc = new SpawnedProcess(this, live, id);
     const file = req.argv[0] ?? "";
     if (live === undefined) {
@@ -502,69 +512,71 @@ export class Spawner implements FileOps {
       proc.fail(new SpawnError(file, "EINVAL", `oomScoreAdj ${adj} is not from -1000 to 1000`));
       return proc;
     }
-    live.calls.set(id, { kind: "spawn", file, state: "starting", handlers, proc });
-    this.#hold(live);
-    this.sendOn(live, {
-      op: "spawn",
-      id,
+    const call: SpawnCall = { kind: "spawn", file, state: "starting", handlers, proc };
+    this.#begin(live, id, call, "spawn", {
       argv: [...req.argv],
       env: { ...req.env },
       cwd: req.cwd,
       stdin: req.stdin === true,
-      ...(req.oomScoreAdj !== undefined ? { oomScoreAdj: req.oomScoreAdj } : {}),
-      ...(req.tied === true ? { tied: true } : {}),
-      ...(req.guestHarness === true ? { guestHarness: true } : {}),
+      atEnd: req.tied === true ? AtEnd.KILL : AtEnd.RUN_ON,
+      oom:
+        adj === undefined ? { case: "oomInherit", value: create(InheritSchema) } : { case: "oomScoreAdj", value: adj },
+      guestHarness: req.guestHarness === true,
+      secretEnv: {},
     });
     return proc;
   }
 
   read(path: string, opts: { max?: number } = {}): Promise<Buffer> {
-    const max = opts.max ?? this.#transport.maxRead;
-    if (max !== undefined && !(Number.isSafeInteger(max) && max >= 0)) {
+    const max = opts.max ?? this.#transport.maxRead ?? MAX_READ;
+    if (!isCount(max)) {
       return Promise.reject(new FileOpError("EINVAL", `read ${path}: max ${max} is no count of bytes`, path));
     }
-    return this.#fileOp("read", path, undefined, max) as Promise<Buffer>;
+    const most = Math.min(max, MAX_READ);
+    return this.#fileOp("read", path, "read", { path, max: BigInt(most) }, most) as Promise<Buffer>;
   }
 
   write(path: string, data: Buffer | string): Promise<void> {
     const bytes = typeof data === "string" ? Buffer.from(data) : data;
-    return this.#fileOp("write", path, bytes.toString("base64")) as Promise<void>;
+    return this.#fileOp("write", path, "write", { path, data: bytes }) as Promise<void>;
   }
 
   stat(path: string): Promise<StatAnswer> {
-    return this.#fileOp("stat", path) as Promise<StatAnswer>;
+    return this.#fileOp("stat", path, "stat", { path }) as Promise<StatAnswer>;
   }
 
   /** Like `stat`, but a link is answered as the link, not what it names. */
   lstat(path: string): Promise<LstatAnswer> {
-    return this.#fileOp("lstat", path) as Promise<LstatAnswer>;
+    return this.#fileOp("lstat", path, "lstat", { path }) as Promise<LstatAnswer>;
   }
 
-  /** The names in a folder, sorted. With `max`, a folder with more names fails with `TOO_LARGE`. */
+  /** The names in a folder, sorted. A folder with more names than `max` (at most, and by default,
+   * `MAX_READDIR`) fails with `TOO_LARGE`. */
   readdir(path: string, opts: { max?: number } = {}): Promise<string[]> {
     if (opts.max !== undefined && !isCount(opts.max)) {
       return Promise.reject(new FileOpError("EINVAL", `readdir ${path}: max ${opts.max} is no count`, path));
     }
-    return this.#fileOp("readdir", path, undefined, opts.max) as Promise<string[]>;
+    const max = Math.min(opts.max ?? MAX_READDIR, MAX_READDIR);
+    return this.#fileOp("readdir", path, "readdir", { path, max }, max) as Promise<string[]>;
   }
 
   unlink(path: string): Promise<void> {
-    return this.#fileOp("unlink", path) as Promise<void>;
+    return this.#fileOp("unlink", path, "unlink", { path }) as Promise<void>;
   }
 
   /**
    * The env that the serving process started with, as data (ADR-0084): on the guest agent's
    * connection, the Sandbox container's start env, without the guest agent's own `JR2_GUEST_*`.
-   * Each name and value is checked and bounded (`isStartEnv`): a wrong answer ends the channel.
+   * Each name and value is checked and bounded: a wrong answer ends the channel.
    */
   env(): Promise<Record<string, string>> {
-    return this.#fileOp("env", "") as Promise<Record<string, string>>;
+    return this.#fileOp("env", "", "env", {}) as Promise<Record<string, string>>;
   }
 
   /** Make the folder `path` beneath `root`, and each missing folder above it, by the safe open
    * (ADR-0076): a part that is there must be a folder, not a link. */
   mkdir(root: string, path: string): Promise<void> {
-    return this.#safeOp("mkdir", { root, path }, `${root}/${path}`) as Promise<void>;
+    return this.#fileOp("mkdir", `${root}/${path}`, "mkdir", { root, path }) as Promise<void>;
   }
 
   /** Set the default ACL `u::rwx,g::rwx,o::r-x` on the folder `path` beneath `root`, by the safe open
@@ -572,17 +584,14 @@ export class Spawner implements FileOps {
    * The serving process sets it itself, with no program of the image. A file system with no POSIX
    * ACL fails with ENOTSUP. */
   defaultAcl(root: string, path: string): Promise<void> {
-    return this.#safeOp("default-acl", { root, path }, `${root}/${path}`) as Promise<void>;
+    return this.#fileOp("default-acl", `${root}/${path}`, "defaultAcl", { root, path }) as Promise<void>;
   }
 
   /** Move `from` to `to`, both beneath `root`, by the safe open (ADR-0076). A link moves as the
    * link. With `noReplace`, a name at `to` fails with EEXIST. */
   rename(root: string, from: string, to: string, opts: { noReplace?: boolean } = {}): Promise<void> {
-    return this.#safeOp(
-      "rename",
-      { root, from, to, ...(opts.noReplace ? { noReplace: true } : {}) },
-      `${root}/${from}`,
-    ) as Promise<void>;
+    const ifThere = opts.noReplace === true ? IfThere.FAIL : IfThere.REPLACE;
+    return this.#fileOp("rename", `${root}/${from}`, "rename", { root, from, to, ifThere }) as Promise<void>;
   }
 
   /** Remove `path` beneath `root`: a file, a link (never what it names), or a folder with all that
@@ -602,8 +611,8 @@ export class Spawner implements FileOps {
           `${root}/${path}`,
         );
       }
-      const more = (await this.#safeOp("remove", { root, path, max: REMOVE_BATCH }, `${root}/${path}`)) as boolean;
-      if (!more) return;
+      const removed = await this.#fileOp("remove", `${root}/${path}`, "remove", { root, path, max: REMOVE_BATCH });
+      if (removed === Removed.ALL) return;
     }
   }
 
@@ -616,7 +625,7 @@ export class Spawner implements FileOps {
    */
   readStream(root: string, path: string, opts: { max: number; window?: number }): ReadStream {
     const live = this.#ensure();
-    const id = this.#nextId();
+    const id = nextCall(live);
     const window = opts.window ?? STREAM_WINDOW;
     const where = `${root}/${path}`;
     let resolveOpened!: (o: StreamOpened) => void;
@@ -653,17 +662,14 @@ export class Spawner implements FileOps {
       call.body.destroy(err);
       return { opened, body: call.body };
     };
-    if (!isCount(opts.max) || !isCount(window) || window > MAX_CREDIT) {
+    if (!isCount(opts.max) || !isCount(window) || window < 1 || window > MAX_CREDIT) {
       return fail(
         new FileOpError("EINVAL", `stream-read ${where}: max ${opts.max} or window ${window} is no count`, where),
       );
     }
     if (live === undefined) return fail(new SpawnerGoneError("the guest agent's channel is closed"));
-    live.calls.set(id, call);
     call.granted = window;
-    this.#hold(live);
-    this.#arm(live, id, call);
-    this.sendOn(live, { op: "stream-read", id, root, path, max: opts.max, window });
+    this.#begin(live, id, call, "streamRead", { root, path, max: BigInt(opts.max), window });
     return { opened, body: call.body };
   }
 
@@ -703,7 +709,7 @@ export class Spawner implements FileOps {
     opts: { mode?: number; window?: number } = {},
   ): { body: Writable; done: Promise<number> } {
     const live = this.#ensure();
-    const id = this.#nextId();
+    const id = nextCall(live);
     const where = `${root}/${path}`;
     const window = opts.window ?? STREAM_WINDOW;
     let resolveDone!: (n: number) => void;
@@ -754,7 +760,7 @@ export class Spawner implements FileOps {
           cb();
         };
         if (live !== undefined) this.#arm(live, id, call);
-        this.sendOn(live, { op: "close", id });
+        this.sendOn(live, id, "close", {});
       },
       destroy: (err, cb) => {
         if (err) rejectDone(err);
@@ -766,12 +772,8 @@ export class Spawner implements FileOps {
     });
     call.body = body;
     body.on("error", () => {});
-    const mode = opts.mode;
-    if (
-      !isCount(window) ||
-      window < 1 ||
-      (mode !== undefined && !(Number.isInteger(mode) && mode >= 0 && mode <= 0o777))
-    ) {
+    const mode = opts.mode ?? NEW_FILE_MODE;
+    if (!isCount(window) || window < 1 || !(Number.isInteger(mode) && mode >= 1 && mode <= 0o777)) {
       const err = new FileOpError("EINVAL", `stream-write ${where}: mode ${mode} or window ${window} is wrong`, where);
       call.failed = err;
       rejectDone(err);
@@ -785,10 +787,7 @@ export class Spawner implements FileOps {
       body.destroy(err);
       return { body, done };
     }
-    live.calls.set(id, call);
-    this.#hold(live);
-    this.#arm(live, id, call);
-    this.sendOn(live, { op: "stream-write", id, root, path, ...(mode !== undefined ? { mode } : {}) });
+    this.#begin(live, id, call, "streamWrite", { root, path, mode });
     return { body, done };
   }
 
@@ -825,57 +824,55 @@ export class Spawner implements FileOps {
     this.#transport.close?.();
   }
 
-  /** Send one frame on `live`, when it is the spawner that runs now. False when it is not. */
-  sendOn(live: Live | undefined, frame: Record<string, unknown>): boolean {
+  /** Send one frame of the call `id` on `live`, when it is the spawner that runs now. False when it is not. With
+   * `opens` the frame opens its call, and it is sent only when the guest protocol takes it: else it throws. */
+  sendOn<K extends ToKind>(live: Live | undefined, id: number, kind: K, body: Body<K>, opens = false): boolean {
     if (live === undefined || live.dead || live !== this.#live) return false;
-    return live.channel.write(`${JSON.stringify(frame)}\n`);
+    const says = { case: kind, value: body } as unknown as ToGuest["frame"];
+    const frame = atGuest.encode(create(ToGuestSchema, { call: id, frame: says }));
+    const refusal = opens ? check(ToGuestSchema, frame.subarray(LENGTH_BYTES)) : undefined;
+    if (refusal !== undefined) throw refusal;
+    return live.channel.write(frame);
   }
 
-  #nextId(): string {
-    this.#seq += 1;
-    return `c${this.#seq}`;
+  /** Open a call: its request is the first frame. A request that the guest protocol does not take fails its call
+   * alone, in words for the caller: the guest agent's answer would name a field of the protocol. */
+  #begin<K extends ToKind>(live: Live, id: number, call: Call, kind: K, body: Body<K>): void {
+    live.calls.set(id, call);
+    this.#hold(live);
+    if (call.kind !== "spawn") this.#arm(live, id, call);
+    try {
+      this.sendOn(live, id, kind, body, true);
+    } catch (err) {
+      this.#settle(live, id);
+      if (call.kind === "spawn") {
+        const code = err instanceof Refusal ? spawnCode(err, body as unknown as Body<"spawn">) : "EINVAL";
+        call.proc.fail(new SpawnError(call.file, code, String(err)));
+      } else {
+        this.#failCall(call, requestError(err, call));
+      }
+    }
   }
 
-  #fileOp(kind: FileCall["kind"], path: string, data?: string, max?: number): Promise<unknown> {
+  #fileOp<K extends ToKind>(
+    kind: FileCall["kind"],
+    path: string,
+    request: K,
+    body: Body<K>,
+    max?: number,
+  ): Promise<unknown> {
     const live = this.#ensure();
     if (live === undefined) return Promise.reject(new SpawnerGoneError("the guest agent's channel is closed"));
-    const id = this.#nextId();
     return new Promise((resolve, reject) => {
       const call: FileCall = { kind, path, resolve, reject, ...(max !== undefined ? { max } : {}) };
-      live.calls.set(id, call);
-      const ms = this.#transport.fileOpMs;
-      if (ms !== undefined) {
-        call.timer = setTimeout(() => this.#late(live, id, call, ms), ms);
-        call.timer.unref?.();
-      }
-      this.#hold(live);
-      this.sendOn(live, {
-        op: kind,
-        id,
-        ...(kind === "env" ? {} : { path }),
-        ...(data !== undefined ? { data } : {}),
-        ...(max !== undefined ? { max } : {}),
-      });
-    });
-  }
-
-  #safeOp(kind: SafeCall["kind"], fields: Record<string, unknown>, where: string): Promise<unknown> {
-    const live = this.#ensure();
-    if (live === undefined) return Promise.reject(new SpawnerGoneError("the guest agent's channel is closed"));
-    const id = this.#nextId();
-    return new Promise((resolve, reject) => {
-      const call: SafeCall = { kind, path: where, resolve, reject };
-      live.calls.set(id, call);
-      this.#arm(live, id, call);
-      this.#hold(live);
-      this.sendOn(live, { op: kind, id, ...fields });
+      this.#begin(live, nextCall(live), call, request, body);
     });
   }
 
   /** Start (again) the time limit of a call that waits for an answer (`fileOpMs`). A stream's
    * limit is also inside its budget for the whole stream (`streamBudgetMs`): a frame re-arms the
    * limit, and never past the budget. */
-  #arm(live: Live, id: string, call: TimedCall): void {
+  #arm(live: Live, id: number, call: TimedCall): void {
     if (call.timer !== undefined) clearTimeout(call.timer);
     call.timer = undefined;
     const ms = this.#transport.fileOpMs;
@@ -897,7 +894,7 @@ export class Spawner implements FileOps {
    * `EXIT_AFTER_KILL_MS`, else the spawn is lost. Each wait on a killed process (a Turn's `claude`, a
    * tool call, a step's git, a `command` Effect) ends in a bounded time.
    */
-  killSent(live: Live | undefined, id: string): void {
+  killSent(live: Live | undefined, id: number): void {
     if (live === undefined || live.dead) return;
     const call = live.calls.get(id);
     if (call?.kind !== "spawn" || call.killTimer !== undefined || call.lost) return;
@@ -906,7 +903,7 @@ export class Spawner implements FileOps {
   }
 
   /** The bound after SIGKILL passed with no `exit`: the spawn's stream is lost. */
-  #lose(live: Live, id: string, call: SpawnCall): void {
+  #lose(live: Live, id: number, call: SpawnCall): void {
     call.killTimer = undefined;
     if (live.dead || live.calls.get(id) !== call) return;
     call.lost = true;
@@ -933,7 +930,7 @@ export class Spawner implements FileOps {
   }
 
   /** Give a stream read more credit, up to its window, when less than half of it is left. */
-  #credit(live: Live | undefined, id: string, call: ReadCall): void {
+  #credit(live: Live | undefined, id: number, call: ReadCall): void {
     if (live === undefined || live.dead || live.calls.get(id) !== call || call.cancelling) return;
     // The body asks for more only while it holds less than one window (its high-water mark), so the
     // client holds at most two windows: the bytes that wait for the reader, and the credit out.
@@ -944,11 +941,11 @@ export class Spawner implements FileOps {
     const give = call.window - left;
     call.granted += give;
     this.#arm(live, id, call);
-    this.sendOn(live, { op: "credit", id, bytes: give });
+    this.sendOn(live, id, "credit", { bytes: give });
   }
 
   /** Ask the serving side to end a stream that is open. The call stays open until its answer. */
-  #cancelStream(live: Live | undefined, id: string, call: ReadCall | WriteCall): void {
+  #cancelStream(live: Live | undefined, id: number, call: ReadCall | WriteCall): void {
     if (live === undefined || live.dead || live.calls.get(id) !== call) return;
     if (call.kind === "stream-read") {
       if (call.cancelling) return;
@@ -958,11 +955,11 @@ export class Spawner implements FileOps {
       call.failed = new FileOpError("ECANCELED", `stream-write ${call.path}: the write was cancelled`, call.path);
     }
     this.#arm(live, id, call);
-    this.sendOn(live, { op: "cancel", id });
+    this.sendOn(live, id, "cancel", {});
   }
 
   /** Send `chunk` in parts, each only when the window has room for it. */
-  async #writeChunks(live: Live | undefined, id: string, call: WriteCall, chunk: Buffer): Promise<void> {
+  async #writeChunks(live: Live | undefined, id: number, call: WriteCall, chunk: Buffer): Promise<void> {
     for (let at = 0; at < chunk.length; at += WRITE_CHUNK) {
       const part = chunk.subarray(at, at + WRITE_CHUNK);
       while (
@@ -982,7 +979,7 @@ export class Spawner implements FileOps {
       call.sent += part.length;
       call.ends.push(call.sent);
       this.#arm(live, id, call);
-      this.sendOn(live, { op: "chunk", id, data: part.toString("base64") });
+      this.sendOn(live, id, "chunk", { data: part });
     }
   }
 
@@ -1008,7 +1005,7 @@ export class Spawner implements FileOps {
 
   /** A file op that had no answer in its time: it fails with words that say so, and the channel
    * ends, because the two sides no longer agree on which calls are open. */
-  #late(live: Live, id: string, call: TimedCall, ms: number): void {
+  #late(live: Live, id: number, call: TimedCall, ms: number): void {
     if (live.dead || live.calls.get(id) !== call) return;
     const what = call.kind === "env" ? "the env" : `the ${call.kind} of ${call.path}`;
     const why = `the guest agent did not answer ${what} in ${ms / 1000} s`;
@@ -1038,8 +1035,8 @@ export class Spawner implements FileOps {
     }
     const live = {
       calls: new Map(),
-      chunks: [],
-      length: 0,
+      last: 0,
+      input: new FrameInput(atHarness, (start) => this.#refuses(live, start)),
       dead: false,
     } as unknown as Live;
     this.#live = live;
@@ -1092,8 +1089,6 @@ export class Spawner implements FileOps {
   #gone(live: Live, why: string): void {
     if (live.dead) return;
     live.dead = true;
-    live.chunks = [];
-    live.length = 0;
     const calls = [...live.calls.values()];
     live.calls.clear();
     this.#hold(live);
@@ -1122,28 +1117,26 @@ export class Spawner implements FileOps {
     live.channel.kill();
   }
 
+  /** Why a frame with this start is not for this client, before the rest of it is held; undefined when it is. */
+  #refuses(live: Live, { call, kind }: Start): string | undefined {
+    if (kind === "hello") return "a second hello";
+    if (call === 0) return this.#opts.onEvent === undefined ? "an event, which this Harness does not take" : undefined;
+    return live.calls.has(call) ? undefined : "a frame for no open call";
+  }
+
   #onData(live: Live, chunk: Buffer): void {
     let rest = chunk;
     while (!live.dead) {
-      const nl = rest.indexOf(0x0a);
-      if (nl < 0) {
-        live.chunks.push(rest);
-        live.length += rest.length;
-        if (live.length > this.#maxFrame) this.#broken(live, "a frame longer than the Harness reads");
-        return;
-      }
-      const head = rest.subarray(0, nl);
-      rest = rest.subarray(nl + 1);
-      const line = live.chunks.length === 0 ? head : Buffer.concat([...live.chunks, head]);
-      live.chunks = [];
-      live.length = 0;
-      if (line.length > this.#maxFrame) return this.#broken(live, "a frame longer than the Harness reads");
+      const input = live.input.next(rest);
+      if (input === undefined) return;
+      if ("wrong" in input) return this.#broken(live, wrongWords(input.wrong));
+      rest = input.rest;
       // A throw in the handling of one frame stops this channel alone, as a bad frame does
       // (ADR-0084), and the Harness's other work goes on. The cause can be the guest agent's frame
       // or the Harness's own code that takes the answer, so the words blame neither, and the log
       // keeps the stack.
       try {
-        this.#onFrame(live, line);
+        this.#onFrame(live, input);
       } catch (err) {
         if (live.dead) return;
         const why = "the Harness could not handle a frame of the guest agent";
@@ -1163,170 +1156,134 @@ export class Spawner implements FileOps {
     }
   }
 
-  #onFrame(live: Live, line: Buffer): void {
-    let frame: unknown;
-    try {
-      frame = JSON.parse(line.toString("utf8"));
-    } catch {
-      return this.#broken(live, "a frame that is not JSON");
-    }
-    if (typeof frame !== "object" || frame === null || Array.isArray(frame)) {
-      return this.#broken(live, "a frame that is not an object");
-    }
-    const f = frame as Record<string, unknown>;
-    if (f.id === undefined && (f.op === "memory-kill" || f.op === "memory-peak") && this.#opts.onEvent !== undefined) {
-      let wrong: string | undefined;
-      try {
-        wrong = this.#opts.onEvent(f);
-      } catch (err) {
-        this.#log(
-          logLine("harness", [
-            ["action", "listener-threw"],
-            ["error", err instanceof Error ? err.message : String(err)],
-            ["msg", "an event's taker threw"],
-          ]),
-        );
-      }
-      if (wrong !== undefined) return this.#broken(live, wrong);
-      return;
-    }
-    if (typeof f.id !== "string") return this.#broken(live, "a frame with no id");
-    const call = live.calls.get(f.id);
-    if (call === undefined) return this.#broken(live, "a frame for no open call");
-    if (call.kind === "stream-read") return this.#onReadFrame(live, f.id, call, f);
-    if (call.kind === "stream-write") return this.#onWriteFrame(live, f.id, call, f);
-    const op = f.op;
-    if (op === "error") {
-      if (typeof f.code !== "string" || !ERRNO.test(f.code) || typeof f.message !== "string") {
-        return this.#broken(live, "an error frame with wrong fields");
-      }
-      if (call.kind === "spawn") {
-        if (call.state !== "starting") return this.#broken(live, "an error frame for a started process");
-        this.#settle(live, f.id);
-        call.proc.fail(new SpawnError(call.file, f.code, f.message.slice(0, 4096)));
-        return;
-      }
-      if (f.code === TOO_LARGE) {
-        if ((call.kind !== "read" && call.kind !== "readdir") || call.max === undefined)
-          return this.#broken(live, "ETOOLARGE for no read with a max");
-        this.#settle(live, f.id);
-        const words =
-          call.kind === "read"
-            ? tooLargeWords(call.path, call.max)
-            : `readdir ${call.path}: the folder has more than ${call.max} names`;
-        call.reject(new FileOpError(TOO_LARGE, words, call.path));
-        return;
-      }
-      this.#settle(live, f.id);
-      call.reject(new FileOpError(f.code, f.message.slice(0, 4096), call.path));
-      return;
-    }
-    if (call.kind === "spawn") return this.#onSpawnFrame(live, f.id, call, f);
-    if (op !== "ok") return this.#broken(live, `a ${String(op).slice(0, 20)} frame for a file op`);
-    if (call.kind === "read") {
-      if (typeof f.data !== "string" || !isBase64(f.data)) return this.#broken(live, "a read answer with no data");
-      const bytes = Buffer.from(f.data, "base64");
-      if (call.max !== undefined && bytes.length > call.max) {
-        return this.#broken(live, "a read answer longer than its max");
-      }
-      this.#settle(live, f.id);
-      call.resolve(bytes);
-      return;
-    }
-    if (call.kind === "lstat") {
-      const kind = f.kind;
-      if (
-        (kind !== "file" && kind !== "directory" && kind !== "link" && kind !== "other") ||
-        !isCount(f.size) ||
-        typeof f.mtimeMs !== "number" ||
-        !Number.isFinite(f.mtimeMs) ||
-        (kind === "link") !== (typeof f.target === "string") ||
-        (typeof f.target === "string" &&
-          (f.target.length === 0 || f.target.length > MAX_LINK_TARGET || f.target.includes("\0")))
-      ) {
-        return this.#broken(live, "an lstat answer with wrong fields");
-      }
-      this.#settle(live, f.id);
-      call.resolve({
-        kind,
-        size: f.size,
-        mtimeMs: f.mtimeMs,
-        ...(kind === "link" ? { target: f.target as string } : {}),
-      } satisfies LstatAnswer);
-      return;
-    }
-    if (call.kind === "remove") {
-      // `more`: the remove took its `max` of names, and names are left (the contract).
-      if (f.more !== undefined && f.more !== true) return this.#broken(live, "a remove answer with a wrong more");
-      this.#settle(live, f.id);
-      call.resolve(f.more === true);
-      return;
-    }
-    if (
-      call.kind === "write" ||
-      call.kind === "unlink" ||
-      call.kind === "mkdir" ||
-      call.kind === "rename" ||
-      call.kind === "default-acl"
-    ) {
-      this.#settle(live, f.id);
-      call.resolve(undefined);
-      return;
-    }
-    if (call.kind === "env") {
-      const env = f.env;
-      if (!isStartEnv(env)) return this.#broken(live, "an env answer with wrong names or values, or too many");
-      this.#settle(live, f.id);
-      // Own data properties alone: a name such as `__proto__` stays a name.
-      call.resolve(Object.fromEntries(Object.entries(env)));
-      return;
-    }
-    if (call.kind === "readdir") {
-      // Each name is one entry of one folder: never empty, `.` or `..`, and with no `/` or NUL, so
-      // a join with the folder names a path in it and nowhere else.
-      const names = f.names;
-      if (!Array.isArray(names) || (call.max !== undefined && names.length > call.max) || !names.every(isEntryName)) {
-        return this.#broken(live, "a readdir answer with wrong names");
-      }
-      this.#settle(live, f.id);
-      call.resolve([...names]);
-      return;
-    }
-    const kind = f.kind;
-    if (
-      (kind !== "file" && kind !== "directory" && kind !== "other") ||
-      !isCount(f.size) ||
-      typeof f.mtimeMs !== "number" ||
-      !Number.isFinite(f.mtimeMs) ||
-      typeof f.realpath !== "string" ||
-      !f.realpath.startsWith("/") ||
-      Buffer.byteLength(f.realpath) > PATH_MAX ||
-      f.realpath.includes("\0")
-    ) {
-      return this.#broken(live, "a stat answer with wrong fields");
-    }
-    this.#settle(live, f.id);
-    call.resolve({ kind, size: f.size, mtimeMs: f.mtimeMs, realpath: f.realpath } satisfies StatAnswer);
+  /** One whole frame, of a call that is open, or an event that has a taker (`#refuses`). */
+  #onFrame(live: Live, input: Input): void {
+    const { message, refusal } = decode(FromGuestSchema, input.message);
+    if (input.start.call === 0) return this.#onEvent(live, message?.frame, refusal);
+    if (message === undefined || refusal !== undefined) return this.#broken(live, wrongWords(refusal!));
+    const id = message.call;
+    const call = live.calls.get(id)!;
+    if (call.kind === "spawn") return this.#onSpawnFrame(live, id, call, message.frame);
+    if (call.kind === "stream-read") return this.#onReadFrame(live, id, call, message.frame);
+    if (call.kind === "stream-write") return this.#onWriteFrame(live, id, call, message.frame);
+    return this.#onFileFrame(live, id, call, message.frame);
   }
 
-  /** The error of an error frame, or the words of a frame that has wrong fields. */
-  #errorOf(call: ReadCall | WriteCall, f: Record<string, unknown>): FileOpError | string {
-    if (typeof f.code !== "string" || !ERRNO.test(f.code) || typeof f.message !== "string") {
-      return "an error frame with wrong fields";
+  /** An event. Two wrong values do not end the connection (guest.proto): one in the names of a kill, which drops the
+   * names, and one in a peak, which drops the peak. */
+  #onEvent(live: Live, frame: Answer | undefined, refusal: Refusal | undefined): void {
+    let event: GuestEvent;
+    if (frame?.case === "memoryPeak" && (refusal === undefined || refusal.class === "value")) {
+      event = { kind: "memory-peak", peak: refusal === undefined ? frame.value : undefined };
+    } else if (
+      frame?.case === "memoryKill" &&
+      (refusal === undefined || (refusal.class === "value" && refusal.within("memory_kill.guard.top")))
+    ) {
+      event = { kind: "memory-kill", kill: frame.value, topDropped: refusal !== undefined };
+    } else {
+      return this.#broken(live, refusal === undefined ? "an event of no known kind" : wrongWords(refusal));
     }
-    if (f.code === TOO_LARGE) {
+    try {
+      this.#opts.onEvent?.(event);
+    } catch (err) {
+      this.#log(
+        logLine("harness", [
+          ["action", "listener-threw"],
+          ["error", err instanceof Error ? err.message : String(err)],
+          ["msg", "an event's taker threw"],
+        ]),
+      );
+    }
+  }
+
+  /** The one answer of a file op. */
+  #onFileFrame(live: Live, id: number, call: FileCall, frame: Answer): void {
+    if (frame.case === "error") {
+      const { code, message } = frame.value;
+      if (code !== TOO_LARGE) {
+        this.#settle(live, id);
+        call.reject(new FileOpError(code, message.slice(0, 4096), call.path));
+        return;
+      }
+      if (call.max === undefined) return this.#broken(live, "ETOOLARGE for no read with a max");
+      this.#settle(live, id);
+      const words =
+        call.kind === "read"
+          ? tooLargeWords(call.path, call.max)
+          : `readdir ${call.path}: the folder has more than ${call.max} names`;
+      call.reject(new FileOpError(TOO_LARGE, words, call.path));
+      return;
+    }
+    if (frame.case !== ANSWERS[call.kind]) return this.#broken(live, `a ${frame.case} frame for a ${call.kind}`);
+    let answer: unknown;
+    switch (frame.case) {
+      case "readResult":
+        if (frame.value.data.length > call.max!) return this.#broken(live, "a read answer longer than its max");
+        answer = bufferOf(frame.value.data);
+        break;
+      case "readdirResult":
+        if (frame.value.names.length > call.max!) {
+          return this.#broken(live, "a readdir answer with more names than its max");
+        }
+        answer = [...frame.value.names];
+        break;
+      case "statResult": {
+        const { kind, size, mtimeMs, realpath } = frame.value;
+        answer = {
+          kind: STAT_KINDS[kind]!,
+          size: Number(size),
+          mtimeMs: Number(mtimeMs),
+          realpath,
+        } satisfies StatAnswer;
+        break;
+      }
+      case "lstatResult": {
+        const { size, mtimeMs, target } = frame.value;
+        const kind = FILE_KINDS[frame.value.kind]!;
+        if ((kind === "link") !== (target !== "")) {
+          return this.#broken(live, "an lstat answer with a target and no link, or a link and no target");
+        }
+        answer = {
+          kind,
+          size: Number(size),
+          mtimeMs: Number(mtimeMs),
+          ...(kind === "link" ? { target } : {}),
+        } satisfies LstatAnswer;
+        break;
+      }
+      case "envResult": {
+        // Own data properties alone: a name such as `__proto__` stays a name.
+        const entries = Object.entries(frame.value.env);
+        const total = entries.reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v) + 2, 0);
+        if (total > MAX_START_ENV) return this.#broken(live, "an env answer that is too large");
+        answer = Object.fromEntries(entries);
+        break;
+      }
+      case "removeResult":
+        answer = frame.value.removed;
+        break;
+      case "done":
+        break;
+    }
+    this.#settle(live, id);
+    call.resolve(answer);
+  }
+
+  /** The error of a stream's error frame, or why the frame is no answer to it. */
+  #errorOf(call: ReadCall | WriteCall, { code, message }: { code: string; message: string }): FileOpError | string {
+    if (code === TOO_LARGE) {
       if (call.kind !== "stream-read") return "ETOOLARGE for no read with a max";
       return new FileOpError(TOO_LARGE, tooLargeWords(call.path, call.max), call.path);
     }
-    return new FileOpError(f.code, f.message.slice(0, 4096), call.path);
+    return new FileOpError(code, message.slice(0, 4096), call.path);
   }
 
-  /** A frame of a stream read: `opened`, then `data` within the credit and the max, then `end` with
-   * the count of bytes sent; or `error` at any point. */
-  #onReadFrame(live: Live, id: string, call: ReadCall, f: Record<string, unknown>): void {
-    switch (f.op) {
+  /** A frame of a stream read: `readOpened`, then each `part` within the credit and the max, then `readEnd`
+   * with the count of bytes sent; or `error` at any point. */
+  #onReadFrame(live: Live, id: number, call: ReadCall, frame: Answer): void {
+    switch (frame.case) {
       case "error": {
-        const err = this.#errorOf(call, f);
+        const err = this.#errorOf(call, frame.value);
         if (typeof err === "string") return this.#broken(live, err);
         this.#settle(live, id);
         if (call.cancelling && err.code === "ECANCELED") {
@@ -1336,21 +1293,18 @@ export class Spawner implements FileOps {
         this.#failCall(call, err);
         return;
       }
-      case "opened": {
-        if (call.opened || !isCount(f.size) || !isCount(f.links) || f.size > call.max) {
-          return this.#broken(live, "an opened frame out of order or with wrong fields");
-        }
+      case "readOpened": {
+        const size = Number(frame.value.size);
+        if (call.opened) return this.#broken(live, "a second readOpened frame for a stream read");
+        if (size > call.max) return this.#broken(live, "a readOpened frame with a size above the read's max");
         call.opened = true;
-        call.resolveOpened({ size: f.size, links: f.links });
+        call.resolveOpened({ size, links: Number(frame.value.links) });
         if (call.granted === call.received) this.#disarm(call);
         return;
       }
-      case "data": {
-        if (!call.opened || typeof f.data !== "string" || !isBase64(f.data)) {
-          return this.#broken(live, "a data frame out of order or with wrong fields");
-        }
-        const bytes = Buffer.from(f.data, "base64");
-        if (bytes.length === 0 || bytes.length > STREAM_PART) return this.#broken(live, "a data frame of a wrong size");
+      case "part": {
+        const bytes = bufferOf(frame.value.data);
+        if (!call.opened) return this.#broken(live, "a part frame before its readOpened");
         if (call.received + bytes.length > call.granted)
           return this.#broken(live, "more bytes than the credit it was given");
         if (call.received + bytes.length > call.max) return this.#broken(live, "more bytes than the read's max");
@@ -1359,45 +1313,45 @@ export class Spawner implements FileOps {
         if (call.cancelling) return;
         if (call.granted === call.received) this.#disarm(call);
         else this.#arm(live, id, call);
-        if (!call.cancelling && !call.body.destroyed) call.body.push(bytes);
+        if (!call.body.destroyed) call.body.push(bytes);
         return;
       }
-      case "end": {
-        if (!call.opened || f.bytes !== call.received)
-          return this.#broken(live, "an end frame out of order or with a wrong count");
+      case "readEnd": {
+        if (!call.opened || Number(frame.value.total) !== call.received)
+          return this.#broken(live, "a readEnd frame out of order or with a wrong count");
         this.#settle(live, id);
         if (!call.cancelling && !call.body.destroyed) call.body.push(null);
         return;
       }
       default:
-        return this.#broken(live, `a ${String(f.op).slice(0, 20)} frame for a stream read`);
+        return this.#broken(live, `a ${frame.case} frame for a stream read`);
     }
   }
 
-  /** A frame of a stream write: `opened`, then a `wrote` for each chunk with the count in all, then
-   * `ok` with the count after the close; or `error` at any point. */
-  #onWriteFrame(live: Live, id: string, call: WriteCall, f: Record<string, unknown>): void {
-    switch (f.op) {
+  /** A frame of a stream write: `writeOpened`, then a `wrote` for each chunk with the count in all, then
+   * `writeEnd` with the count after the close; or `error` at any point. */
+  #onWriteFrame(live: Live, id: number, call: WriteCall, frame: Answer): void {
+    switch (frame.case) {
       case "error": {
-        const err = this.#errorOf(call, f);
+        const err = this.#errorOf(call, frame.value);
         if (typeof err === "string") return this.#broken(live, err);
         this.#settle(live, id);
         this.#failCall(call, err);
         return;
       }
-      case "opened": {
-        if (call.opened) return this.#broken(live, "a second opened frame for a stream write");
+      case "writeOpened": {
+        if (call.opened) return this.#broken(live, "a second writeOpened frame for a stream write");
         call.opened = true;
         if (call.sent === call.acked && !call.closing) this.#disarm(call);
         call.onOpened?.();
         return;
       }
       case "wrote": {
-        if (!call.opened || !isCount(f.bytes) || f.bytes <= call.acked || f.bytes > call.sent) {
+        // The answer of the first chunk that has none: its bytes, and those of each chunk before it.
+        if (!call.opened || Number(frame.value.total) !== call.ends[0]) {
           return this.#broken(live, "a wrote frame out of order or with a wrong count");
         }
-        call.acked = f.bytes;
-        while (call.ends.length > 0 && call.ends[0]! <= call.acked) call.ends.shift();
+        call.acked = call.ends.shift()!;
         // While a cancel is in progress (`failed`), its own limit stands.
         if (call.failed === undefined) {
           if (call.acked === call.sent && !call.closing) this.#disarm(call);
@@ -1406,40 +1360,47 @@ export class Spawner implements FileOps {
         call.onRoom?.();
         return;
       }
-      case "ok": {
-        if (!call.closing || f.bytes !== call.sent)
-          return this.#broken(live, "an ok frame before the close or with a wrong count");
+      case "writeEnd": {
+        if (!call.closing || call.ends.length > 0 || Number(frame.value.total) !== call.sent)
+          return this.#broken(live, "a writeEnd frame out of order or with a wrong count");
         this.#settle(live, id);
         call.onClosed?.(undefined, call.sent);
         return;
       }
       default:
-        return this.#broken(live, `a ${String(f.op).slice(0, 20)} frame for a stream write`);
+        return this.#broken(live, `a ${frame.case} frame for a stream write`);
     }
   }
 
-  #onSpawnFrame(live: Live, id: string, call: SpawnCall, f: Record<string, unknown>): void {
-    // A lost spawn's frames are dropped, and its `exit` closes the call.
-    if (call.lost) {
-      if (f.op === "exit") this.#settle(live, id);
-      return;
-    }
-    switch (f.op) {
-      case "started": {
-        if (call.state !== "starting" || !isCount(f.pid) || f.pid < 2) {
-          return this.#broken(live, "a started frame out of order or with no pid");
+  /** A frame of a process: `started`, then its output, then `exit`; or `error` at any point. The order is checked for a
+   * lost spawn too, and its caller gets nothing of it. */
+  #onSpawnFrame(live: Live, id: number, call: SpawnCall, frame: Answer): void {
+    switch (frame.case) {
+      case "error": {
+        const { code, message } = frame.value;
+        this.#settle(live, id);
+        if (call.lost) return;
+        if (call.state === "starting") {
+          call.proc.fail(new SpawnError(call.file, code, message.slice(0, 4096)));
+          return;
         }
-        call.state = "running";
-        call.proc.markStarted(f.pid);
+        // In the place of `exit`: the guest agent could not do what a frame of the call said.
+        const why = `the guest agent ended ${call.file.slice(0, 200)} with ${code} in the place of its exit, because of a frame that it could not take`;
+        call.proc.fail(new SpawnerGoneError(why));
         return;
       }
-      case "out": {
+      case "started": {
+        if (call.state !== "starting") return this.#broken(live, "a second started frame for a process");
+        call.state = "running";
+        if (!call.lost) call.proc.markStarted(frame.value.pid);
+        return;
+      }
+      case "output": {
         if (call.state !== "running") return this.#broken(live, "output before its process started");
-        if ((f.stream !== "stdout" && f.stream !== "stderr") || typeof f.data !== "string" || !isBase64(f.data)) {
-          return this.#broken(live, "an output frame with wrong fields");
-        }
-        const handler = f.stream === "stdout" ? call.handlers.onStdout : call.handlers.onStderr;
-        const bytes = Buffer.from(f.data, "base64");
+        // A lost spawn has no handlers.
+        const { stream, data } = frame.value;
+        const handler = stream === OutputStream.STDOUT ? call.handlers.onStdout : call.handlers.onStderr;
+        const bytes = bufferOf(data);
         try {
           handler?.(bytes);
         } catch (err) {
@@ -1455,24 +1416,22 @@ export class Spawner implements FileOps {
       }
       case "exit": {
         if (call.state !== "running") return this.#broken(live, "an exit before its process started");
-        const code = f.code;
-        const signal = f.signal;
-        if (!(code === null || (Number.isInteger(code) && (code as number) >= 0 && (code as number) <= 255))) {
-          return this.#broken(live, "an exit frame with a wrong code");
-        }
-        if (!(signal === null || (typeof signal === "string" && SIGNAL.test(signal)))) {
-          return this.#broken(live, "an exit frame with a wrong signal");
-        }
         this.#settle(live, id);
-        call.proc.markExited({ code: code as number | null, signal: signal as NodeJS.Signals | null });
+        if (call.lost) return;
+        // `unknown`: neither a code nor a signal, which no caller takes as success.
+        const { end } = frame.value;
+        call.proc.markExited({
+          code: end.case === "code" ? end.value : null,
+          signal: end.case === "signal" ? (end.value as NodeJS.Signals) : null,
+        });
         return;
       }
       default:
-        return this.#broken(live, `a ${String(f.op).slice(0, 20)} frame for a process`);
+        return this.#broken(live, `a ${frame.case} frame for a process`);
     }
   }
 
-  #settle(live: Live, id: string): void {
+  #settle(live: Live, id: number): void {
     const call = live.calls.get(id);
     if (call !== undefined && call.kind !== "spawn" && call.timer !== undefined) clearTimeout(call.timer);
     if (call?.kind === "spawn" && call.killTimer !== undefined) clearTimeout(call.killTimer);
@@ -1481,25 +1440,60 @@ export class Spawner implements FileOps {
   }
 }
 
-/** The bounds on a start env that a spawner answers (ADR-0084): the kernel's own for one string
- * of an env (`MAX_ARG_STRLEN`, 128 KiB), and a whole env that a program can start with. */
-export const START_ENV_BOUNDS = { entries: 4096, name: 1024, value: 128 * 1024, total: 2 * 1024 * 1024 } as const;
+/** The most bytes of an env that a spawner answers, each name and value with 2 bytes more (guest.proto): a whole env
+ * that a program can start with. The definition bounds the names, each value and their count. */
+export const MAX_START_ENV = 2 * 1024 * 1024;
 
-/** An env as data: an object of strings, each name non-empty with no `=` and no NUL, each value
- * with no NUL, all within `START_ENV_BOUNDS`. */
-function isStartEnv(v: unknown): v is Record<string, string> {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const entries = Object.entries(v);
-  if (entries.length > START_ENV_BOUNDS.entries) return false;
-  let total = 0;
-  for (const [name, value] of entries) {
-    if (name === "" || name.length > START_ENV_BOUNDS.name || name.includes("=") || name.includes("\0")) return false;
-    if (typeof value !== "string" || value.length > START_ENV_BOUNDS.value || value.includes("\0")) return false;
-    total += name.length + value.length + 2;
-    if (total > START_ENV_BOUNDS.total) return false;
-  }
-  return true;
+/** The number of the next call on `live`. 0 with no channel: the call is not sent. */
+function nextCall(live: Live | undefined): number {
+  return live === undefined ? 0 : ++live.last;
 }
+
+/** The error of a file op whose request the guest protocol does not take. */
+function requestError(err: unknown, { kind, path }: TimedCall): FileOpError {
+  const op = kind === "read" || kind === "write" ? "open" : kind;
+  if (kind === "write" && err instanceof Refusal && (err.class === "length" || err.within("write.data"))) {
+    return new FileOpError("EFBIG", `${op} ${path}: one write takes at most ${sizeWords(MAX_READ)}`, path);
+  }
+  const words = ["read", "write", "stat", "lstat", "readdir", "unlink"].includes(kind)
+    ? "a path must be absolute, with no NUL"
+    : "a path beneath a root must be relative, with no empty part, `.` or `..`, and no NUL";
+  return new FileOpError("EINVAL", `${op} ${path}: ${words}`, path);
+}
+
+/** The errno of a spawn that the guest protocol does not take: Linux's own E2BIG for an argument or a variable that
+ * is too long, as for a shorter one that Linux refuses, and EINVAL for each other wrong value. */
+function spawnCode(refusal: Refusal, { argv, env }: Body<"spawn">): string {
+  if (refusal.class === "length") return "E2BIG";
+  const texts = [...argv, ...Object.keys(env), ...Object.values(env)];
+  const long = refusal.paths.every((p) => ["spawn.argv", "spawn.env", "spawn.env.key"].includes(p));
+  return long && !texts.some((t) => t.includes("\0")) && env[""] === undefined ? "E2BIG" : "EINVAL";
+}
+
+/** Why a frame of the guest agent is not taken, for a sentence that starts with "the guest agent sent". It holds
+ * nothing of the frame. */
+function wrongWords(wrong: Wrong): string {
+  if (typeof wrong === "string") return wrong;
+  const at = wrong.paths.filter((p) => p !== "").join(", ");
+  return `a frame that the guest protocol refuses (${wrong.class}${at === "" ? "" : `: ${at}`})`;
+}
+
+/** The bytes of a field as a Buffer. They share the memory of the frame, which is a buffer of its own. */
+function bufferOf(data: Uint8Array): Buffer {
+  return Buffer.from(data.buffer, data.byteOffset, data.length);
+}
+
+const STAT_KINDS: Partial<Record<StatKind, StatAnswer["kind"]>> = {
+  [StatKind.FILE]: "file",
+  [StatKind.DIRECTORY]: "directory",
+  [StatKind.OTHER]: "other",
+};
+const FILE_KINDS: Partial<Record<FileKind, LstatAnswer["kind"]>> = {
+  [FileKind.FILE]: "file",
+  [FileKind.DIRECTORY]: "directory",
+  [FileKind.LINK]: "link",
+  [FileKind.OTHER]: "other",
+};
 
 /**
  * The time that a stream may wait on its serving side, in all: `fileOpMs`, and `fileOpMs` more for
@@ -1515,9 +1509,6 @@ export function streamBudgetMs(fileOpMs: number, movedBytes: number): number {
 /** The most credit that one frame gives (the contract's 1 GiB). */
 const MAX_CREDIT = 1024 * 1024 * 1024;
 
-/** The longest link target that an `lstat` answers: Linux's PATH_MAX. */
-const MAX_LINK_TARGET = 4096;
-
 /** The Harness's words for a file too large for one read: they reach the model as a tool error. */
 export function tooLargeWords(path: string, max: number): string {
   return (
@@ -1529,25 +1520,6 @@ export function tooLargeWords(path: string, max: number): string {
 function sizeWords(bytes: number): string {
   if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
   return `${bytes} bytes`;
-}
-
-/** The longest name of one folder entry, in bytes: Linux's NAME_MAX. A longer one is no name, and
- * the bytes of an answer are the Sandbox's (M-9). */
-const NAME_MAX = 255;
-
-/** The longest path that a `stat` answers as its realpath, in bytes: Linux's PATH_MAX. */
-const PATH_MAX = 4096;
-
-function isEntryName(v: unknown): v is string {
-  return (
-    typeof v === "string" &&
-    v !== "" &&
-    v !== "." &&
-    v !== ".." &&
-    !v.includes("/") &&
-    !v.includes("\0") &&
-    Buffer.byteLength(v) <= NAME_MAX
-  );
 }
 
 function isCount(v: unknown): v is number {

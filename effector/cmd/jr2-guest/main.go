@@ -151,7 +151,7 @@ func person(verb string, args []string) int {
 // effectorOptions are the spawner's options on the Effector's connection: the reaper of opts, no
 // event, and the pod's secret files only in a Command pod, the guest agent that dials the Effector
 // alone (ADR-0068). A Sandbox holds no secret file, and its guest agent reads none: a spawn there
-// that names a secretEnv is refused.
+// that has a `secret_env` is refused.
 //
 // The Effector's spawns get PATH's suffix and no git identity of jr2's: the Effector's git and a
 // Command pod's have their own committer rules (ADR-0037, ADR-0068).

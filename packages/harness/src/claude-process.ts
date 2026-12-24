@@ -1,9 +1,9 @@
 // The `claude` process of a guest harness (ADR-0086): the Agent SDK's `spawnClaudeCodeProcess`, over
 // the guest agent (ADR-0076, ADR-0084). The SDK runs in the Harness; `claude` runs in the Sandbox, in
 // the Turn's Worktree, and the SDK speaks to it over its stdin and stdout, which the guest agent
-// carries. The spawn frame says `guestHarness`, so the guest agent's memory guard spares the process
-// itself and kills its descendants as before, unless the process itself holds the memory (ADR-0061). The process is tied to the guest agent's
-// connection: a Harness that loses the connection has lost the stream, so the process ends with it.
+// carries. The Spawn has `guest_harness`, so the guest agent's memory guard spares the process
+// itself and kills its descendants as before, unless the process itself holds the memory (ADR-0061).
+// The process is tied to the guest agent's connection: a Harness that loses the connection has lost the stream, so the process ends with it.
 //
 // Also here: the check of `claude --version` at the first Turn of a guest harness in a Sandbox, and
 // the end of a process (SIGTERM, then SIGKILL).

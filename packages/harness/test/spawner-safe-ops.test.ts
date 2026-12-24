@@ -20,16 +20,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  FileOpError,
-  Spawner,
-  SpawnerGoneError,
-  STREAM_PART,
-  TOO_LARGE,
-  type ChannelSink,
-  type SpawnerTransport,
-} from "../src/spawner.ts";
+import { FileOpError, SpawnerGoneError, STREAM_PART, TOO_LARGE } from "../src/spawner.ts";
 import { testChildren } from "./support/children.ts";
+import { wire, type FromKind } from "./support/guest-wire.ts";
 
 const children = testChildren();
 const spawner = children.spawner;
@@ -92,7 +85,7 @@ test("a stream read refuses a link at any part, `..`, a FIFO, a device and a fol
   await refusal(root, "out/secret", "ELOOP", /a link is in the path/);
   await refusal(root, "real/last", "ELOOP", /a link is in the path/);
   await refusal(root, "real/../real/f", "EINVAL", /`\.\.`/);
-  await refusal(root, join(root, "real/f"), "EINVAL", /is absolute/);
+  await refusal(root, join(root, "real/f"), "EINVAL", /must be relative/);
   await refusal(root, "fifo", "ENOTREG", /a FIFO, not a regular file/);
   await refusal(root, "real", "EISDIR", /a folder/);
   await refusal("/dev", "null", "ENOTREG", /a character device/);
@@ -167,98 +160,28 @@ test("readdir with a max: a folder with more names fails with TOO_LARGE", async 
 
 // ─── a serving side that breaks the contract ────────────────────────────────
 
-type Sent = Record<string, unknown> & { op: string; id?: string };
-
-function wire(opts: { fileOpMs?: number } = {}) {
-  const sent: Sent[] = [];
-  let sink: ChannelSink | undefined;
-  let killed = 0;
-  const transport: SpawnerTransport = {
-    ...(opts.fileOpMs !== undefined ? { fileOpMs: opts.fileOpMs } : {}),
-    restartWords: () => "a new channel is waited for",
-    open(s) {
-      sink = s;
-      let ended = false;
-      const end = (why: string) => {
-        if (ended) return;
-        ended = true;
-        queueMicrotask(() => s.ended(why));
-      };
-      return {
-        write: (text) => {
-          if (ended) return false;
-          sent.push(JSON.parse(text) as Sent);
-          return true;
-        },
-        hold: () => {},
-        kill: () => {
-          killed++;
-          end("killed");
-        },
-        end: () => end("ended"),
-      };
-    },
-  };
-  const lines: string[] = [];
-  const spawner = new Spawner({ transport, log: (l) => lines.push(l) });
-  const push = (frame: unknown) => sink!.data(Buffer.from(`${JSON.stringify(frame)}\n`));
-  return { spawner, sent, push, lines, killed: () => killed };
-}
-
-const b64 = (n: number) => Buffer.alloc(n, 1).toString("base64");
+type Frame = [FromKind, Record<string, unknown>];
+const bytes = (n: number) => ({ data: Buffer.alloc(n, 1) });
 
 test("a stream read: bytes past the credit, past the max, before opened, or an end with a wrong count end the channel", async () => {
+  const opened = (size: bigint): Frame => ["readOpened", { size, links: 1n }];
+  const part = (n: number): Frame => ["part", { data: Buffer.alloc(n, 1) }];
   for (const [name, frames, words] of [
-    [
-      "past the credit",
-      [
-        { op: "opened", size: 10, links: 1 },
-        { op: "data", data: b64(11) },
-      ],
-      /more bytes than the credit/,
-    ],
-    ["before opened", [{ op: "data", data: b64(1) }], /data frame out of order/],
-    ["a size past max", [{ op: "opened", size: 101, links: 1 }], /opened frame out of order or with wrong fields/],
-    [
-      "a wrong end",
-      [
-        { op: "opened", size: 1, links: 1 },
-        { op: "data", data: b64(1) },
-        { op: "end", bytes: 2 },
-      ],
-      /end frame/,
-    ],
-    [
-      "a second opened",
-      [
-        { op: "opened", size: 1, links: 1 },
-        { op: "opened", size: 1, links: 1 },
-      ],
-      /opened frame/,
-    ],
-    [
-      "a part too large",
-      [
-        { op: "opened", size: 1, links: 1 },
-        { op: "data", data: b64(STREAM_PART + 1) },
-      ],
-      /wrong size/,
-    ],
-    [
-      "no base64",
-      [
-        { op: "opened", size: 1, links: 1 },
-        { op: "data", data: "@@" },
-      ],
-      /data frame/,
-    ],
-    ["links not a count", [{ op: "opened", size: 1, links: -1 }], /opened frame/],
-    ["an exit frame", [{ op: "exit", code: 0, signal: null }], /exit frame for a stream read/],
-  ] as const) {
+    ["past the credit", [opened(10n), part(11)], /more bytes than the credit/],
+    ["before opened", [part(1)], /part frame before its readOpened/],
+    ["a size past max", [opened(101n)], /readOpened frame with a size above the read's max/],
+    ["a wrong end", [opened(1n), part(1), ["readEnd", { total: 2n }]], /readEnd frame/],
+    ["an end before opened", [["readEnd", { total: 0n }]], /readEnd frame/],
+    ["a second opened", [opened(1n), opened(1n)], /second readOpened frame/],
+    ["a part too large", [opened(1n), part(STREAM_PART + 1)], /value: part\.data/],
+    ["an empty part", [opened(1n), part(0)], /value: part\.data/],
+    ["no count of links", [["readOpened", { size: 1n }]], /absent: read_opened\.links/],
+    ["an exit frame", [["exit", { end: { case: "code", value: 0 } }]], /exit frame for a stream read/],
+  ] as Array<[string, Frame[], RegExp]>) {
     const w = wire();
     const { opened, body } = w.spawner.readStream("/r", "f", { max: 100, window: 10 });
-    const id = w.sent[0]!.id!;
-    for (const f of frames) w.push({ id, ...f });
+    const id = w.sent[0]!.call;
+    for (const f of frames) w.push(id, ...f);
     await assert.rejects(
       (async () => {
         await opened;
@@ -275,23 +198,27 @@ test("a stream read: bytes past the credit, past the max, before opened, or an e
 test("a stream read: credit goes as the reader reads, and never past the window outstanding", async () => {
   const w = wire();
   const { opened, body } = w.spawner.readStream("/r", "f", { max: 1000, window: 10 });
-  const id = w.sent[0]!.id!;
-  assert.deepEqual(w.sent[0], { op: "stream-read", id, root: "/r", path: "f", max: 1000, window: 10 });
-  w.push({ id, op: "opened", size: 25, links: 2 });
+  const id = w.sent[0]!.call;
+  assert.deepEqual(w.sent[0], {
+    call: 1,
+    kind: "streamRead",
+    body: { root: "/r", path: "f", max: 1000n, window: 10 },
+  });
+  w.push(id, "readOpened", { size: 25n, links: 2n });
   assert.deepEqual(await opened, { size: 25, links: 2 });
-  w.push({ id, op: "data", data: b64(10) });
+  w.push(id, "part", bytes(10));
   const parts: Buffer[] = [];
   const reading = (async () => {
     for await (const part of body) parts.push(part as Buffer);
   })();
   await sleep(10);
-  const credits = () => w.sent.filter((f) => f.op === "credit").map((f) => f.bytes as number);
+  const credits = () => w.of("credit").map((f) => f.body.bytes);
   assert.deepEqual(credits(), [10]);
-  w.push({ id, op: "data", data: b64(10) });
+  w.push(id, "part", bytes(10));
   await sleep(10);
   assert.deepEqual(credits(), [10, 10]);
-  w.push({ id, op: "data", data: b64(5) });
-  w.push({ id, op: "end", bytes: 25 });
+  w.push(id, "part", bytes(5));
+  w.push(id, "readEnd", { total: 25n });
   await reading;
   assert.equal(Buffer.concat(parts).length, 25);
   assert.equal(w.killed(), 0);
@@ -300,39 +227,42 @@ test("a stream read: credit goes as the reader reads, and never past the window 
 test("a stream read that is destroyed sends a cancel, and its ECANCELED is no failure; a refusal reaches opened", async () => {
   const w = wire();
   const { opened, body } = w.spawner.readStream("/r", "f", { max: 100, window: 10 });
-  const id = w.sent[0]!.id!;
-  w.push({ id, op: "opened", size: 50, links: 1 });
+  const id = w.sent[0]!.call;
+  w.push(id, "readOpened", { size: 50n, links: 1n });
   await opened;
   body.destroy();
-  assert.equal(w.sent.at(-1)!.op, "cancel");
+  assert.equal(w.sent.at(-1)!.kind, "cancel");
   // Parts already on the way still count against the credit, and are dropped.
-  w.push({ id, op: "data", data: b64(10) });
-  w.push({ id, op: "error", code: "ECANCELED", message: "cancelled" });
+  w.push(id, "part", bytes(10));
+  w.push(id, "error", { code: "ECANCELED", message: "cancelled" });
   assert.equal(w.killed(), 0);
   const r = w.spawner.readStream("/r", "fifo", { max: 100 });
-  w.push({ id: w.sent.at(-1)!.id, op: "error", code: "ENOTREG", message: "stream-read /r/fifo: it is a FIFO" });
+  w.push(w.sent.at(-1)!.call, "error", { code: "ENOTREG", message: "stream-read /r/fifo: it is a FIFO" });
   await assert.rejects(r.opened, { code: "ENOTREG", message: "stream-read /r/fifo: it is a FIFO" });
   const t = w.spawner.readStream("/r", "big", { max: 100 });
-  w.push({ id: w.sent.at(-1)!.id, op: "error", code: TOO_LARGE, message: "anything" });
+  w.push(w.sent.at(-1)!.call, "error", { code: TOO_LARGE, message: "anything" });
   await assert.rejects(
     t.opened,
     (err: FileOpError) => err.code === TOO_LARGE && /larger than 100 bytes/.test(err.message),
   );
 });
 
-test("a stream write: a count past what was sent, a count that does not grow, or an ok before the close ends the channel", async () => {
+test("a stream write: a count past what was sent, a count that is no chunk's end, or an end before the close ends the channel", async () => {
   for (const [name, answer, words] of [
-    ["past sent", { op: "wrote", bytes: 11 }, /wrote frame/],
-    ["no growth", { op: "wrote", bytes: 0 }, /wrote frame/],
-    ["ok before close", { op: "ok", bytes: 10 }, /ok frame before the close/],
-  ] as const) {
+    ["past sent", ["wrote", { total: 11n }], /wrote frame/],
+    ["a part of a chunk", ["wrote", { total: 9n }], /wrote frame/],
+    ["no growth", ["wrote", { total: 0n }], /value: wrote\.total/],
+    ["the end before close", ["writeEnd", { total: 10n }], /writeEnd frame out of order/],
+    ["a second opened", ["writeOpened", {}], /second writeOpened frame/],
+    ["a done", ["done", {}], /done frame for a stream write/],
+  ] as Array<[string, Frame, RegExp]>) {
     const w = wire();
     const { body, done } = w.spawner.writeStream("/r", "f", { window: 100 });
-    const id = w.sent[0]!.id!;
-    w.push({ id, op: "opened" });
+    const id = w.sent[0]!.call;
+    w.push(id, "writeOpened");
     body.write(Buffer.alloc(10));
     await sleep(5);
-    w.push({ id, ...answer });
+    w.push(id, ...answer);
     await assert.rejects(done, SpawnerGoneError, name);
     assert.match(w.lines.join("\n"), words, name);
   }
@@ -341,35 +271,61 @@ test("a stream write: a count past what was sent, a count that does not grow, or
 test("a stream write sends only a window ahead of the counts it was answered", async () => {
   const w = wire();
   const { body, done } = w.spawner.writeStream("/r", "f", { window: 300 * 1024 });
-  const id = w.sent[0]!.id!;
-  w.push({ id, op: "opened" });
+  const id = w.sent[0]!.call;
+  w.push(id, "writeOpened");
   body.end(Buffer.alloc(1024 * 1024));
   await sleep(20);
-  const chunks = () =>
-    w.sent.filter((f) => f.op === "chunk").map((f) => Buffer.from(f.data as string, "base64").length);
+  const chunks = () => w.of("chunk").map((f) => (f.body.data as Uint8Array).length);
   // 256 KiB parts: the second would pass the window of 300 KiB.
   assert.deepEqual(chunks(), [256 * 1024]);
-  w.push({ id, op: "wrote", bytes: 256 * 1024 });
+  w.push(id, "wrote", { total: 256n * 1024n });
   await sleep(20);
   assert.deepEqual(chunks(), [256 * 1024, 256 * 1024]);
-  w.push({ id, op: "wrote", bytes: 512 * 1024 });
+  w.push(id, "wrote", { total: 512n * 1024n });
   await sleep(20);
-  w.push({ id, op: "wrote", bytes: 768 * 1024 });
+  w.push(id, "wrote", { total: 768n * 1024n });
   await sleep(20);
-  w.push({ id, op: "wrote", bytes: 1024 * 1024 });
+  w.push(id, "wrote", { total: 1024n * 1024n });
   await sleep(20);
-  assert.equal(w.sent.at(-1)!.op, "close");
-  w.push({ id, op: "ok", bytes: 1024 * 1024 });
+  assert.equal(w.sent.at(-1)!.kind, "close");
+  w.push(id, "writeEnd", { total: 1024n * 1024n });
   assert.equal(await done, 1024 * 1024);
+});
+
+test("a stream write: an end that comes while a chunk has no answer, or with a wrong count, ends the channel", async () => {
+  for (const [acked, total] of [
+    [false, 10n],
+    [true, 11n],
+  ] as const) {
+    const w = wire();
+    const { body, done } = w.spawner.writeStream("/r", "f", { window: 100 });
+    w.push(1, "writeOpened");
+    body.end(Buffer.alloc(10));
+    for (let i = 0; i < 100 && w.of("chunk").length === 0; i++) await sleep(1);
+    if (acked) w.push(1, "wrote", { total: 10n });
+    for (let i = 0; i < 100 && w.of("close").length === 0; i++) await sleep(1);
+    assert.equal(w.of("close").length, 1);
+    w.push(1, "writeEnd", { total });
+    await assert.rejects(done, SpawnerGoneError);
+    assert.match(w.lines.join("\n"), /writeEnd frame out of order or with a wrong count/);
+    w.spawner.close();
+  }
+});
+
+test("a stream read with a window of 0 is refused: no credit could ever go", async () => {
+  const w = wire();
+  await assert.rejects(w.spawner.readStream("/r", "f", { max: 1, window: 0 }).opened, { code: "EINVAL" });
+  assert.equal(w.sent.length, 0);
+  w.spawner.close();
 });
 
 test("a readdir answer with more names than its max ends the channel", async () => {
   const w = wire();
   const names = w.spawner.readdir("/d", { max: 1 });
-  assert.deepEqual(w.sent[0], { op: "readdir", id: w.sent[0]!.id, path: "/d", max: 1 });
-  w.push({ id: w.sent[0]!.id, op: "ok", names: ["a", "b"] });
+  assert.deepEqual(w.sent[0], { call: 1, kind: "readdir", body: { path: "/d", max: 1 } });
+  w.push(1, "readdirResult", { names: ["a", "b"] });
   await assert.rejects(names, SpawnerGoneError);
-  assert.match(w.lines.join("\n"), /a readdir answer with wrong names/);
+  assert.match(w.lines.join("\n"), /a readdir answer with more names than its max/);
 });
 
 test("a stream that the guest agent does not serve in its time fails, and the connection ends", async () => {
@@ -380,9 +336,9 @@ test("a stream that the guest agent does not serve in its time fails, and the co
   // A reader that reads nothing has no credit out: no time runs then.
   const v = wire({ fileOpMs: 50 });
   const r = v.spawner.readStream("/r", "f", { max: 100, window: 10 });
-  const id = v.sent[0]!.id!;
-  v.push({ id, op: "opened", size: 20, links: 1 });
-  v.push({ id, op: "data", data: b64(10) });
+  const id = v.sent[0]!.call;
+  v.push(id, "readOpened", { size: 20n, links: 1n });
+  v.push(id, "part", bytes(10));
   await r.opened;
   await sleep(150);
   assert.equal(v.killed(), 0);

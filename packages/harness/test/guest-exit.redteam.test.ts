@@ -25,8 +25,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runIn } from "../src/children.ts";
 import { GuestClaudeProcess } from "../src/claude-process.ts";
-import { Spawner, type ChannelSink, type SpawnerTransport } from "../src/spawner.ts";
 import { testChildren } from "./support/children.ts";
+import { wire } from "./support/guest-wire.ts";
 
 /** A program of the Sandbox: it starts a writer in a session of its own, which writes one line to
  * the inherited stdout each 50 ms, and then waits. The writer's pid goes to `pidFile`. */
@@ -118,44 +118,6 @@ test("TH-1: GuestClaudeProcess.end resolves in a bounded time after SIGKILL, whe
 
 // ─── a fake channel: what a replaced guest agent can send ─────────────────────
 
-type Sent = Record<string, unknown> & { op: string; id?: string };
-
-function wire(opts: { fileOpMs?: number } = {}) {
-  const sent: Sent[] = [];
-  let sink: ChannelSink | undefined;
-  let killed = 0;
-  const transport: SpawnerTransport = {
-    ...(opts.fileOpMs !== undefined ? { fileOpMs: opts.fileOpMs } : {}),
-    restartWords: () => "a new channel is waited for",
-    open(s) {
-      sink = s;
-      let ended = false;
-      const end = (why: string) => {
-        if (ended) return;
-        ended = true;
-        queueMicrotask(() => s.ended(why));
-      };
-      return {
-        write: (text) => {
-          if (ended) return false;
-          sent.push(JSON.parse(text) as Sent);
-          return true;
-        },
-        hold: () => {},
-        kill: () => {
-          killed++;
-          end("killed");
-        },
-        end: () => end("ended"),
-      };
-    },
-  };
-  const lines: string[] = [];
-  const spawner = new Spawner({ transport, log: (l) => lines.push(l) });
-  const push = (frame: unknown) => sink!.data(Buffer.from(`${JSON.stringify(frame)}\n`));
-  return { spawner, sent, push, lines, killed: () => killed };
-}
-
 test("H-9 (2): a stream read that gets one byte inside each time limit does not stay open for 20 time limits", async () => {
   const fileOpMs = 100;
   const w = wire({ fileOpMs });
@@ -166,12 +128,12 @@ test("H-9 (2): a stream read that gets one byte inside each time limit does not 
   body.on("data", (c: Buffer) => (got += c.length));
   body.on("error", (e: Error) => (failed = e.message.slice(0, 80)));
   opened.catch((e: Error) => (failed = e.message.slice(0, 80)));
-  const id = w.sent.find((f) => f.op === "stream-read" || f.id !== undefined)!.id!;
-  w.push({ id, op: "opened", size: 64 * 1024 * 1024, links: 1 });
+  const id = w.of("streamRead")[0]!.call;
+  w.push(id, "readOpened", { size: 64n * 1024n * 1024n, links: 1n });
   const started = Date.now();
   // One byte each 60 ms, for 20 time limits.
   while (Date.now() - started < 20 * fileOpMs && failed === undefined && w.killed() === 0) {
-    w.push({ id, op: "data", data: Buffer.from("x").toString("base64") });
+    w.push(id, "part", { data: Buffer.from("x") });
     await sleep(60);
   }
   const at = Date.now() - started;
@@ -189,7 +151,7 @@ test("M-9: a readdir answer with a name of 1 MiB, and a stat answer with a realp
   const long = "n".repeat(1024 * 1024);
   const names = w.spawner.readdir("/work/app/.pi/skills", { max: 4096 });
   await sleep(10);
-  w.push({ id: w.sent.at(-1)!.id, op: "ok", names: [long] });
+  w.push(1, "readdirResult", { names: [long] });
   const gotNames = await names.then(
     (n) => `accepted: 1 name of ${n[0]!.length} bytes (the max counts names, not bytes)`,
     (e: Error) => `refused: ${e.message.slice(0, 60)}`,
@@ -197,16 +159,16 @@ test("M-9: a readdir answer with a name of 1 MiB, and a stat answer with a realp
   const w2 = wire();
   const stat = w2.spawner.stat("/work/app");
   await sleep(10);
-  w2.push({ id: w2.sent.at(-1)!.id, op: "ok", kind: "directory", size: 1, mtimeMs: 1, realpath: `/${long}` });
+  w2.push(1, "statResult", { kind: 2, size: 1n, mtimeMs: 1n, realpath: `/${long}` });
   const gotStat = await stat.then(
     (s) => `accepted: a realpath of ${s.realpath.length} bytes`,
     (e: Error) => `refused: ${e.message.slice(0, 60)}`,
   );
-  // A NUL in a name is refused today (`isEntryName`); in a realpath it is not.
+  // A NUL.
   const w3 = wire();
   const stat3 = w3.spawner.stat("/work/app");
   await sleep(10);
-  w3.push({ id: w3.sent.at(-1)!.id, op: "ok", kind: "directory", size: 1, mtimeMs: 1, realpath: "/a\0b" });
+  w3.push(1, "statResult", { kind: 2, size: 1n, mtimeMs: 1n, realpath: "/a\0b" });
   const gotNul = await stat3.then(
     () => "accepted",
     (e: Error) => `refused: ${e.message.slice(0, 60)}`,

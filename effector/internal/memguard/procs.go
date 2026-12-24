@@ -37,7 +37,7 @@ const MaxRead = 64
 var ReadBudget = 5 * time.Millisecond
 
 // MaxNameBytes is the most bytes of JSON text of a name that the guard sends. A longer name is cut
-// at a UTF-8 boundary (the Harness's `fitsWire(name, 64)`).
+// at a UTF-8 boundary (the limit of a process's name in guest.proto).
 const MaxNameBytes = 64
 
 // Process is one of the top processes of a kill: its name (label, data of the Sandbox) and its
@@ -169,11 +169,11 @@ func kib(value []byte) (uint64, bool) {
 }
 
 // name is a label as the guard sends it: valid UTF-8, with each control character (below U+0020)
-// as U+FFFD, and at most MaxNameBytes bytes of JSON text. The Harness measures a name as the JSON
-// text of the string (`fitsWire`), so `"` and `\` count two bytes, and a control character would
-// count six: `/proc/<pid>/status` escapes only some of them, and a process of the Sandbox sets its
-// own `comm` (PR_SET_NAME) and names its own program file. Out of that bound, the Harness drops
-// the kill's whole `top` (ADR-0087).
+// as U+FFFD, and at most MaxNameBytes bytes of JSON text. guest.proto measures a name as the
+// JSON text of the string, so `"` and `\` count two bytes, and a control character would count six:
+// `/proc/<pid>/status` escapes only some of them, and a process of the Sandbox sets its own `comm`
+// (PR_SET_NAME) and names its own program file. Out of that bound, the Harness drops the kill's
+// whole `top` (ADR-0087).
 func name(raw string) string {
 	var b strings.Builder
 	size := 0

@@ -25,12 +25,22 @@
 # ---------------------------------------------------------------------------------------------
 # The Go programs, on the BUILD platform, cross-compiled: Go needs no emulation to target another
 # arch, and the Go toolchain does not survive qemu user-mode (deploy/harness/Dockerfile says why).
-# The standard library alone, so nothing is downloaded and only the effector module is copied.
+# The guest agent links one module from outside, the protobuf runtime; jr2-probe and jr2-install link
+# the standard library alone (effector/cmd/links_test.go). Only the effector module is copied.
 # ---------------------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
 WORKDIR /effector
-COPY effector/go.mod ./
+COPY effector/go.mod effector/go.sum ./
+# The protobuf runtime, for the guest protocol (ADR-0088). Up to five tries: `go` does not try a download again
+# (operator/Dockerfile says why). go.sum checks the module.
+RUN set -eu; \
+    for try in 1 2 3 4 5; do \
+      if go mod download; then exit 0; fi; \
+      echo "go mod download: try $try of 5 failed" >&2; \
+      sleep 2; \
+    done; \
+    exit 1
 COPY effector/internal ./internal
 COPY effector/cmd/jr2-guest ./cmd/jr2-guest
 COPY effector/cmd/jr2-probe ./cmd/jr2-probe

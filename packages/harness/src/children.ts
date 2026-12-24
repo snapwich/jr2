@@ -277,7 +277,7 @@ export async function guestChildPolicy(inputs: GuestPolicyInputs): Promise<Child
   // The guest agent's kills arrive from its first connection on, with the kills it kept while none
   // was live: the taker is there before the first frame.
   const memoryKills = new GuestKills(inputs.log);
-  const spawner = new Spawner({ transport: inputs.transport, ...log, onEvent: (f) => memoryKills.receive(f) });
+  const spawner = new Spawner({ transport: inputs.transport, ...log, onEvent: (e) => memoryKills.receive(e) });
   let start: Record<string, string | undefined>;
   try {
     // The guest agent dials only when its Sandbox runs, and a Sandbox waits for a node with no time

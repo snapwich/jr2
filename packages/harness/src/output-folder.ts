@@ -127,7 +127,7 @@ export class OutputFolder {
 type OutputFile = { path: string; size: number; mtimeMs: number };
 
 /** The most of one whole output that is copied into the Sandbox: its last 32 MiB. The guest agent's
- * connection takes a write of this size (`MAX_GUEST_QUEUE`, 64 MiB, base64 included). */
+ * connection takes a write of this size (`MAX_GUEST_QUEUE`, 64 MiB). */
 export const OUTPUT_COPY_BYTES = 32 * 1024 * 1024;
 
 /** The first bytes of one call's output that go to pi at once, before the bound holds the rest. */
