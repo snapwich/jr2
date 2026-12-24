@@ -35,6 +35,13 @@ jobs:
           node-version-file: package.json
           cache: pnpm
 
+      # The unit gate makes the code of the guest protocol again and compares the Go check with the Harness's (ADR-0088).
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: effector/go.mod
+          cache-dependency-path: effector/go.sum
+
       - name: Install
         run: pnpm install --frozen-lockfile
 

@@ -1,6 +1,7 @@
 // The guest protocol (ADR-0088): the frames on one connection between a guest agent and one of its two
-// peers, the Harness or the Effector of the Workspace's Custodian. This file is its one definition. The
-// guest agent opens the connection (ADR-0084). The peer opens calls on it, and the guest agent answers.
+// peers, the Harness or the Effector of the Workspace's Custodian. This file is its one definition; limit.proto
+// holds the option that states a limit. The guest agent opens the connection (ADR-0084). The peer opens calls
+// on it, and the guest agent answers.
 //
 // THE TRUST. Each FromGuest frame is DATA OF THE SANDBOX, or of a Command pod: Workspace code can take the
 // guest agent's place. So a peer checks each frame against the calls that it opened, and it checks each
@@ -8,9 +9,9 @@
 //
 // A FRAME is 4 bytes, the length of the message as an unsigned big-endian number, and then the message:
 // ToGuest from the peer, FromGuest from the guest agent. The message is written in one way only: the field
-// `call`, and then exactly one field of the `oneof`, which reaches the end of the message. The reader checks
-// that shape on the bytes, before it decodes, so it knows the kind of the frame and its bound first. It
-// checks a length before it holds that many bytes. The bounds of a message:
+// `call`, and then exactly one field of the `oneof`, which reaches the end of the message. The first 16 bytes
+// show that shape, the kind of the frame and its call. So the reader checks a length before it holds that many
+// bytes: first against the largest bound, and then against the bound of the kind. The bounds of a message:
 //   - the hello, at each peer: 256 bytes;
 //   - a FromGuest at the Harness: 64 MiB for a ReadResult, and 4 MiB for each other kind;
 //   - a FromGuest at the Effector: 256 KiB;
@@ -31,11 +32,14 @@
 //     last one wins, so the shape is checked first;
 //   - text that is not UTF-8;
 //   - an unknown field, at any depth of the message (a decoder accepts it: the reader looks for it);
+//   - a field, a member of a `oneof` or a key of a map that is there twice, at any depth (a decoder takes the
+//     last one);
 //   - an absent field, a `oneof` that is not set, or an enum value that is 0 or has no name (below);
 //   - at the guest agent: a call number of 0, a new call whose number is not larger than the last one, or
 //     a later frame for a call that was never opened;
-//   - at a peer: a frame for a call that is not open, a frame that is not an answer to that request or
-//     that is out of order, or a value outside the bounds that its comment gives.
+//   - at a peer: a call number of 0 on an answer, or another number on a Hello or an event; a frame for a call
+//     that is not open; a frame that is not an answer to that request or that is out of order; or a wrong value
+//     (below), but for the two exceptions that GuardKill and MemoryPeak state.
 // A peer never encodes a FromGuest message again: it copies the values that it checked.
 // The guest agent answers a request with a wrong VALUE with Error and the code EINVAL, and the connection
 // goes on. A later frame for a call that has ended does nothing, because the two can cross on the way; but a
@@ -45,9 +49,18 @@
 // explicit presence), and a writer sets each field, also to 0, false or empty text. An absent field ends the
 // connection, at any depth. Only a list and a map have no presence: an empty one is empty. An enum's value 0
 // is never sent. It, and a number that this file does not name, end the connection too. So no word of a
-// request can be lost on the way. One check that reads the definition finds each of these and each unknown
-// field, so no message needs a check of its own for them. The bounds in the comments are not in that check:
-// each end checks them.
+// request can be lost on the way.
+//
+// EACH VALUE HAS A LIMIT, which the option `limit` of its field states (limit.proto): the least and the largest
+// number, the length of a text or of bytes in BYTES, the most items of a list or a map, and what a text holds. A
+// field that needs a limit and has none is refused, so no limit can be forgotten. A value outside its limit is a
+// WRONG VALUE. Each other fault above is a WRONG SHAPE.
+//
+// ONE CHECK in each language reads this file at run time, and finds each wrong shape and each wrong value in a
+// message of any kind, on its bytes, before the decode. So a new message or a new field needs no code for it. The
+// limits do not say how one value goes with another, or with the request that it answers. The comments say
+// that, and each end checks it itself: the program of a Spawn is not empty, an answer is not longer than the
+// `max` of its request, only a link has a target, and the total size of an EnvResult.
 //
 // TEXT is UTF-8. A name or a path on Linux can hold other bytes: the guest agent puts U+FFFD in the place
 // of each wrong byte before it sends the text, so such a name can be shown and cannot be opened.
@@ -59,12 +72,17 @@ edition = "2023";
 
 package jr2.guest.v1;
 
+import "jr2/guest/v1/limit.proto";
+
 option go_package = "github.com/snapwich/jr2/effector/internal/guestpb";
 
 // ToGuest is one frame from the Harness or the Effector to the guest agent.
 message ToGuest {
   // The number of the call that this frame opens or belongs to.
-  uint32 call = 1;
+  uint32 call = 1 [(limit) = {
+    min: 1
+    max: 4294967295
+  }];
 
   // What the frame says.
   oneof frame {
@@ -122,7 +140,10 @@ message ToGuest {
 // FromGuest is one frame from the guest agent to the Harness or the Effector.
 message FromGuest {
   // The number of the call that this frame answers. 0 for a Hello and for an event, and only for them.
-  uint32 call = 1;
+  uint32 call = 1 [(limit) = {
+    min: 0
+    max: 4294967295
+  }];
 
   // What the frame says.
   oneof frame {
@@ -176,8 +197,12 @@ message FromGuest {
 // Hello says which pod the connection is from. The peer compares it in constant time, and closes a
 // connection whose hello is wrong or late with no answer (ADR-0084).
 message Hello {
-  // The value of this listener for this pod.
-  string value = 1;
+  // The value of this listener for this pod: 1 to 200 characters of `A-Za-z0-9._~+/=-`.
+  string value = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 200
+    kind: TEXT_KIND_NO_NUL
+  }];
 }
 
 // Error is the last frame of a call that failed.
@@ -186,9 +211,14 @@ message Error {
   //   ETOOLARGE  the file or the folder is larger than the `max` of the request;
   //   ENOTREG    the path is a FIFO, a socket or a device, and the request reads or writes only a file.
   // `E` and then 1 to 20 characters of `A-Z` and `0-9`.
-  string code = 1;
-  // The reason, in words for a person. It can be empty. A peer cuts it to its own bound.
-  string message = 2;
+  string code = 1 [(limit) = {
+    min_bytes: 2
+    max_bytes: 21
+    kind: TEXT_KIND_ERRNO
+  }];
+  // The reason, in words for a person. It can be empty. The guest agent cuts it to 64 KiB, and a peer cuts it to
+  // its own bound.
+  string message = 2 [(limit) = {max_bytes: 65536}];
 }
 
 // Done says that the call was done, and nothing more.
@@ -202,13 +232,30 @@ message Done {}
 // when it did not start; or Started, each Output, and Exit, the last frame.
 message Spawn {
   // The program and its arguments: at least one, and the first is not empty. The guest agent finds the
-  // first on the `PATH` of `env`.
-  repeated string argv = 1;
+  // first on the `PATH` of `env`. The limits here and of `env` are above what Linux can start, so a program with
+  // too many or too long arguments is still Linux's own E2BIG.
+  repeated string argv = 1 [(limit) = {
+    max_items: 1048576
+    max_bytes: 1048576
+    kind: TEXT_KIND_NO_NUL
+  }];
   // The env of the process. The guest agent adds the end of `PATH` and git's default identity (ADR-0037),
   // and nothing else of its own env.
-  map<string, string> env = 2;
+  map<string, string> env = 2 [(limit) = {
+    max_items: 65536
+    max_bytes: 1048576
+    kind: TEXT_KIND_NO_NUL
+    key: {
+      max_bytes: 1048576
+      kind: TEXT_KIND_NO_NUL
+    }
+  }];
   // The folder that the process starts in, absolute.
-  string cwd = 3;
+  string cwd = 3 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+    kind: TEXT_KIND_ABSOLUTE_PATH
+  }];
   // True: its stdin is a pipe, which Stdin and StdinEnd use. False: its stdin is /dev/null.
   bool stdin = 4;
   // What becomes of the process group when the connection ends.
@@ -216,7 +263,10 @@ message Spawn {
   // The oom_score_adj of the process (ADR-0061).
   oneof oom {
     // This value, -1000 to 1000.
-    int32 oom_score_adj = 6;
+    int32 oom_score_adj = 6 [(limit) = {
+      min: -1000
+      max: 1000
+    }];
     // The one that it inherits.
     Inherit oom_inherit = 9;
   }
@@ -226,7 +276,14 @@ message Spawn {
   bool guest_harness = 7;
   // Env variables whose values the guest agent takes from the pod's secret files, so that no value is in
   // a frame (ADR-0068). A name may not be in `env` too. EINVAL where the pod is not a Command pod.
-  map<string, SecretRef> secret_env = 8;
+  map<string, SecretRef> secret_env = 8 [(limit) = {
+    max_items: 65536
+    key: {
+      min_bytes: 1
+      max_bytes: 1048576
+      kind: TEXT_KIND_ENV_NAME
+    }
+  }];
 }
 
 // Inherit says that a process takes a value from the guest agent, its parent.
@@ -249,16 +306,24 @@ message SecretRef {
   // What the variable gets.
   oneof give {
     // The value of the secret of this name, with one newline at its end taken off.
-    string value_of = 1;
+    string value_of = 1 [(limit) = {
+      min_bytes: 1
+      max_bytes: 253
+      kind: TEXT_KIND_SECRET_NAME
+    }];
     // The path of the file of the secret of this name.
-    string path_of = 2;
+    string path_of = 2 [(limit) = {
+      min_bytes: 1
+      max_bytes: 253
+      kind: TEXT_KIND_SECRET_NAME
+    }];
   }
 }
 
 // Stdin gives bytes to the stdin of a Spawn with `stdin`.
 message Stdin {
   // The bytes, at most 1 MiB.
-  bytes data = 1;
+  bytes data = 1 [(limit) = {max_bytes: 1048576}];
 }
 
 // StdinEnd closes the stdin of a Spawn, after the bytes that came before it.
@@ -268,7 +333,11 @@ message StdinEnd {}
 // for 5 minutes after Exit, a Signal still goes to it. A group that has ended takes nothing.
 message Signal {
   // The signal's name on Linux: `SIGTERM`.
-  string name = 1;
+  string name = 1 [(limit) = {
+    min_bytes: 4
+    max_bytes: 13
+    kind: TEXT_KIND_SIGNAL_NAME
+  }];
 }
 
 // Pause stops the reads of a Spawn's output. Its pipes fill, and then its writes wait. The output that the
@@ -281,7 +350,10 @@ message Resume {}
 // Started says that the process of a Spawn runs.
 message Started {
   // Its process id in the pod: 2 or more. It names a process of the Sandbox, and nothing outside it.
-  uint32 pid = 1;
+  uint32 pid = 1 [(limit) = {
+    min: 2
+    max: 4294967295
+  }];
 }
 
 // Output is a part of a Spawn's output.
@@ -289,7 +361,10 @@ message Output {
   // Where the process wrote it.
   OutputStream stream = 1;
   // The bytes: 1 to 64 KiB.
-  bytes data = 2;
+  bytes data = 2 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+  }];
 }
 
 // OutputStream is one of the two outputs of a process.
@@ -308,9 +383,16 @@ message Exit {
   // How the process ended.
   oneof end {
     // Its exit code, 0 to 255.
-    uint32 code = 1;
+    uint32 code = 1 [(limit) = {
+      min: 0
+      max: 255
+    }];
     // The name of the signal that ended it: `SIG` and then 1 to 10 characters of `A-Z` and `0-9`.
-    string signal = 2;
+    string signal = 2 [(limit) = {
+      min_bytes: 4
+      max_bytes: 13
+      kind: TEXT_KIND_SIGNAL_NAME
+    }];
     // The guest agent could not read how it ended. A peer never takes this as success.
     ExitUnknown unknown = 3;
   }
@@ -321,36 +403,52 @@ message ExitUnknown {}
 
 // ---------------------------------------------------------------------------------------------------
 // Files by path: the file tools' I/O. Each path is absolute. But for Lstat and Unlink, a link is
-// followed, as the path of a model's own command does (ADR-0076).
+// followed, as the path of a model's own command does (ADR-0076). The limit of a path is above what Linux
+// opens, so a path that is too long is still Linux's own ENAMETOOLONG.
 // ---------------------------------------------------------------------------------------------------
 
 // Read reads one whole regular file. The answer: ReadResult or Error.
 message Read {
   // The file.
-  string path = 1;
+  string path = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+    kind: TEXT_KIND_ABSOLUTE_PATH
+  }];
   // The most bytes: 1 or more. A longer file is ETOOLARGE, and none of its bytes are sent.
-  uint64 max = 2;
+  uint64 max = 2 [(limit) = {
+    min: 1
+    max: 9007199254740991
+  }];
 }
 
 // ReadResult is the last frame of a Read.
 message ReadResult {
   // The whole file, at most the `max` of the Read. Empty: the file is empty.
-  bytes data = 1;
+  bytes data = 1 [(limit) = {max_bytes: 67108864}];
 }
 
 // Write writes one whole regular file, and makes its missing folders first. It replaces what the file held.
 // The answer: Done or Error.
 message Write {
   // The file.
-  string path = 1;
+  string path = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+    kind: TEXT_KIND_ABSOLUTE_PATH
+  }];
   // All that the file holds after the call. Empty: an empty file.
-  bytes data = 2;
+  bytes data = 2 [(limit) = {max_bytes: 67108864}];
 }
 
 // Stat asks what a path is. The answer: StatResult or Error.
 message Stat {
   // The path.
-  string path = 1;
+  string path = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+    kind: TEXT_KIND_ABSOLUTE_PATH
+  }];
 }
 
 // StatResult is the last frame of a Stat.
@@ -358,18 +456,32 @@ message StatResult {
   // What the path is. It is never a link.
   FileKind kind = 1;
   // Its size in bytes.
-  uint64 size = 2;
+  uint64 size = 2 [(limit) = {
+    min: 0
+    max: 9007199254740991
+  }];
   // When it was last changed, in milliseconds since 1970. A time before 1970 is below 0.
-  int64 mtime_ms = 3;
+  int64 mtime_ms = 3 [(limit) = {
+    min: -9007199254740991
+    max: 9007199254740991
+  }];
   // The path with each link resolved: absolute, at most 4096 bytes, with no NUL.
-  string realpath = 4;
+  string realpath = 4 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_ABSOLUTE_PATH
+  }];
 }
 
 // Lstat asks what a path is, and does not follow a link that the path names. The answer: LstatResult or
 // Error.
 message Lstat {
   // The path.
-  string path = 1;
+  string path = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+    kind: TEXT_KIND_ABSOLUTE_PATH
+  }];
 }
 
 // LstatResult is the last frame of an Lstat.
@@ -377,11 +489,20 @@ message LstatResult {
   // What the path is.
   FileKind kind = 1;
   // Its size in bytes.
-  uint64 size = 2;
+  uint64 size = 2 [(limit) = {
+    min: 0
+    max: 9007199254740991
+  }];
   // When it was last changed, in milliseconds since 1970. A time before 1970 is below 0.
-  int64 mtime_ms = 3;
+  int64 mtime_ms = 3 [(limit) = {
+    min: -9007199254740991
+    max: 9007199254740991
+  }];
   // The text that a link holds: at most 4096 bytes, with no NUL. Empty for each other kind, and only there.
-  string target = 4;
+  string target = 4 [(limit) = {
+    max_bytes: 4096
+    kind: TEXT_KIND_NO_NUL
+  }];
 }
 
 // FileKind is what a path is.
@@ -401,24 +522,41 @@ enum FileKind {
 // Readdir asks for the names in a folder. The answer: ReaddirResult or Error.
 message Readdir {
   // The folder.
-  string path = 1;
+  string path = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+    kind: TEXT_KIND_ABSOLUTE_PATH
+  }];
   // The most names: 1 or more. A folder with more is ETOOLARGE, and none of its names are sent. So is a
   // folder whose names do not fit in a frame.
-  uint32 max = 2;
+  uint32 max = 2 [(limit) = {
+    min: 1
+    max: 4294967295
+  }];
 }
 
 // ReaddirResult is the last frame of a Readdir.
 message ReaddirResult {
   // The names, sorted, at most the `max` of the Readdir. No name is empty, `.` or `..`, or holds a `/` or a
-  // NUL.
-  repeated string names = 1;
+  // NUL, and each is at most 255 bytes, the longest name on Linux. The bound of the frame allows fewer names
+  // than the limit of the list.
+  repeated string names = 1 [(limit) = {
+    max_items: 4194304
+    min_bytes: 1
+    max_bytes: 255
+    kind: TEXT_KIND_FILE_NAME
+  }];
 }
 
 // Unlink removes one name. It never removes a folder, and never what a link names. The answer: Done or
 // Error.
 message Unlink {
   // The path.
-  string path = 1;
+  string path = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+    kind: TEXT_KIND_ABSOLUTE_PATH
+  }];
 }
 
 // Env asks for the env that the guest agent started with. The answer: EnvResult.
@@ -427,8 +565,18 @@ message Env {}
 // EnvResult is the last frame of an Env.
 message EnvResult {
   // The env, less each name that starts with `JR2_GUEST_`. At most 4096 names; a name has 1 to 1024
-  // characters and no `=`; a value has at most 128 KiB; together at most 2 MiB; and no NUL.
-  map<string, string> env = 1;
+  // bytes and no `=`; a value has at most 128 KiB; and no NUL. Each name and value with 2 bytes more for each
+  // variable have at most 2 MiB together.
+  map<string, string> env = 1 [(limit) = {
+    max_items: 4096
+    max_bytes: 131072
+    kind: TEXT_KIND_NO_NUL
+    key: {
+      min_bytes: 1
+      max_bytes: 1024
+      kind: TEXT_KIND_ENV_NAME
+    }
+  }];
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -446,41 +594,70 @@ message EnvResult {
 // gave. It reads one byte ahead while it has no credit, so ReadEnd comes as soon as the file ends.
 message StreamRead {
   // The root.
-  string root = 1;
+  string root = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_CLEAN_ABSOLUTE_PATH
+  }];
   // The file beneath it.
-  string path = 2;
+  string path = 2 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_RELATIVE_PATH
+  }];
   // The most bytes: 1 or more. A file that is longer at the open is ETOOLARGE in the place of ReadOpened. A
   // file that grows past it is ETOOLARGE in the place of the part that would pass it.
-  uint64 max = 3;
+  uint64 max = 3 [(limit) = {
+    min: 1
+    max: 9007199254740991
+  }];
   // The first credit in bytes, at most 1 GiB. 0: nothing is sent before a Credit.
-  uint32 window = 4;
+  uint32 window = 4 [(limit) = {
+    min: 0
+    max: 1073741824
+  }];
 }
 
 // Credit lets a StreamRead send more bytes.
 message Credit {
   // How many more: 1 to 1 GiB.
-  uint32 bytes = 1;
+  uint32 bytes = 1 [(limit) = {
+    min: 1
+    max: 1073741824
+  }];
 }
 
 // ReadOpened is the first answer of a StreamRead.
 message ReadOpened {
   // The size of the file at the open, at most the `max` of the StreamRead.
-  uint64 size = 1;
+  uint64 size = 1 [(limit) = {
+    min: 0
+    max: 9007199254740991
+  }];
   // How many names the file has: 1 or more, or 0 for a file that was removed since its open. The peer
   // judges a file with more than one name.
-  uint64 links = 2;
+  uint64 links = 2 [(limit) = {
+    min: 0
+    max: 9007199254740991
+  }];
 }
 
 // Part is the next bytes of a StreamRead.
 message Part {
   // The bytes: 1 to 64 KiB, and never more than the credit that is left.
-  bytes data = 1;
+  bytes data = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 65536
+  }];
 }
 
 // ReadEnd is the last frame of a StreamRead that reached the end of its file.
 message ReadEnd {
   // How many bytes the parts held in all. The peer compares it with its own count.
-  uint64 total = 1;
+  uint64 total = 1 [(limit) = {
+    min: 0
+    max: 9007199254740991
+  }];
 }
 
 // StreamWrite makes one new file and writes it in parts, in a folder that is there. A name that is there,
@@ -489,18 +666,32 @@ message ReadEnd {
 // WriteEnd removes the file that it made.
 message StreamWrite {
   // The root.
-  string root = 1;
+  string root = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_CLEAN_ABSOLUTE_PATH
+  }];
   // The file beneath it.
-  string path = 2;
+  string path = 2 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_RELATIVE_PATH
+  }];
   // The mode of the file, 1 to 0777 (octal), before the umask.
-  uint32 mode = 3;
+  uint32 mode = 3 [(limit) = {
+    min: 1
+    max: 511
+  }];
 }
 
 // Chunk is the next bytes of a StreamWrite. At most 64 chunks may wait to be written: one more is EINVAL,
 // because the peer sends only a window ahead of the counts of Wrote. So is a chunk after the Close.
 message Chunk {
   // The bytes: 1 to 1 MiB.
-  bytes data = 1;
+  bytes data = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 1048576
+  }];
 }
 
 // Close ends a StreamWrite and keeps its file.
@@ -514,33 +705,59 @@ message WriteOpened {}
 
 // Wrote says that one Chunk of a StreamWrite is written whole.
 message Wrote {
-  // How many bytes are written in all.
-  uint64 total = 1;
+  // How many bytes are written in all: 1 or more, because no Chunk is empty.
+  uint64 total = 1 [(limit) = {
+    min: 1
+    max: 9007199254740991
+  }];
 }
 
 // WriteEnd is the last frame of a StreamWrite: its file is closed and kept.
 message WriteEnd {
   // How many bytes the file got in all. The peer compares it with its own count.
-  uint64 total = 1;
+  uint64 total = 1 [(limit) = {
+    min: 0
+    max: 9007199254740991
+  }];
 }
 
 // Mkdir makes a folder and each missing folder above it. Each part that is there must be a folder. The
 // answer: Done or Error.
 message Mkdir {
   // The root.
-  string root = 1;
+  string root = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_CLEAN_ABSOLUTE_PATH
+  }];
   // The folder beneath it.
-  string path = 2;
+  string path = 2 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_RELATIVE_PATH
+  }];
 }
 
 // Rename moves one name. A link moves as a link. The answer: Done or Error.
 message Rename {
   // The root of both paths.
-  string root = 1;
+  string root = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_CLEAN_ABSOLUTE_PATH
+  }];
   // The name that is there.
-  string from = 2;
+  string from = 2 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_RELATIVE_PATH
+  }];
   // The name that it gets.
-  string to = 3;
+  string to = 3 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_RELATIVE_PATH
+  }];
   // What becomes of a name that is at `to`.
   IfThere if_there = 4;
 }
@@ -560,11 +777,22 @@ enum IfThere {
 // and crosses no mount. The answer: RemoveResult or Error.
 message Remove {
   // The root.
-  string root = 1;
+  string root = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_CLEAN_ABSOLUTE_PATH
+  }];
   // The name beneath it.
-  string path = 2;
+  string path = 2 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_RELATIVE_PATH
+  }];
   // The most names to remove in this call: 1 or more. So no call waits on a whole tree.
-  uint32 max = 3;
+  uint32 max = 3 [(limit) = {
+    min: 1
+    max: 4294967295
+  }];
 }
 
 // RemoveResult is the last frame of a Remove.
@@ -587,9 +815,17 @@ enum Removed {
 // ACL is ENOTSUP. The answer: Done or Error.
 message DefaultAcl {
   // The root.
-  string root = 1;
+  string root = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_CLEAN_ABSOLUTE_PATH
+  }];
   // The folder beneath it.
-  string path = 2;
+  string path = 2 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_RELATIVE_PATH
+  }];
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -601,11 +837,20 @@ message DefaultAcl {
 // guest agent keeps a bounded list of kills, and it sends them after the next Hello.
 message MemoryKill {
   // The memory limit of the container, in bytes: 1 to 1 PiB.
-  uint64 limit_bytes = 1;
+  uint64 limit_bytes = 1 [(limit) = {
+    min: 1
+    max: 1125899906842624
+  }];
   // How long the kill waited in the guest agent, in milliseconds. 0: it was sent at once.
-  uint64 age_ms = 2;
+  uint64 age_ms = 2 [(limit) = {
+    min: 0
+    max: 9007199254740991
+  }];
   // How many older kills the guest agent dropped since its last event. 0: none.
-  uint32 dropped = 3;
+  uint32 dropped = 3 [(limit) = {
+    min: 0
+    max: 4294967295
+  }];
   // Who killed.
   oneof by {
     // The guest agent's memory guard.
@@ -618,25 +863,34 @@ message MemoryKill {
 // GuardKill is a kill of the memory guard.
 message GuardKill {
   // The memory use that the guard acted on, in bytes: 1 to 1 PiB.
-  uint64 peak_bytes = 1;
+  uint64 peak_bytes = 1 [(limit) = {
+    min: 1
+    max: 1125899906842624
+  }];
   // The killed processes that held the most memory, the largest first: at most 5. Empty: the guard could
   // read none. A peer that finds a wrong value here drops the list and keeps the kill, because no name of a
   // process may hide a kill.
-  repeated KilledProcess top = 2;
+  repeated KilledProcess top = 2 [(limit) = {max_items: 5}];
 }
 
 // KilledProcess is one process that the memory guard killed.
 message KilledProcess {
   // The kernel's name of the process (its `comm`): at most 64 bytes. Workspace code chooses it.
-  string name = 1;
-  // The memory that it held, in bytes.
-  uint64 bytes = 2;
+  string name = 1 [(limit) = {max_bytes: 64}];
+  // The memory that it held, in bytes: at most 1 PiB.
+  uint64 bytes = 2 [(limit) = {
+    min: 0
+    max: 1125899906842624
+  }];
 }
 
 // KernelKill is a kill of the kernel. The kernel's count names no process.
 message KernelKill {
   // How many processes were killed: 1 to 999.
-  uint32 processes = 1;
+  uint32 processes = 1 [(limit) = {
+    min: 1
+    max: 999
+  }];
   // Which limit was passed.
   KillCause cause = 2;
 }
@@ -658,7 +912,13 @@ enum KillCause {
 // peer drops a MemoryPeak with a value outside its bounds, and the connection goes on.
 message MemoryPeak {
   // The peak in bytes: 1 to 1 PiB.
-  uint64 peak_bytes = 1;
+  uint64 peak_bytes = 1 [(limit) = {
+    min: 1
+    max: 1125899906842624
+  }];
   // The memory limit of the container in bytes. 0: the guard could not read it.
-  uint64 limit_bytes = 2;
+  uint64 limit_bytes = 2 [(limit) = {
+    min: 0
+    max: 1125899906842624
+  }];
 }

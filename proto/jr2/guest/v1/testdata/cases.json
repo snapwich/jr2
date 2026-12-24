@@ -1,0 +1,936 @@
+[
+  {
+    "name": "a read",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 42060a022f611005"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a pause, whose message is empty",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 3200"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a hello",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 12030a0176"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a hello at the Effector",
+    "at": "effector",
+    "pieces": [
+      {
+        "hex": "0800 12030a0176"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "done",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 2200"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "an empty message",
+    "at": "guest",
+    "pieces": [],
+    "verdict": "length",
+    "paths": [""]
+  },
+  {
+    "name": "`call` alone",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "no `call`",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "42060a022f611005"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "`call` after the kind",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "3200 0801"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "`call` twice",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 0801 3200"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "two kinds: a decoder takes the last one",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 3200 3a00"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "the same kind twice: a decoder merges the two",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 2a090a075349475445524d 2a090a075349474b494c4c"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "an unknown field after the kind",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 3200 980601"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "an unknown field in the place of the kind",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 9a0600"
+      }
+    ],
+    "verdict": "unknown",
+    "paths": [""]
+  },
+  {
+    "name": "a kind of the other direction",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 c20100"
+      }
+    ],
+    "verdict": "unknown",
+    "paths": [""]
+  },
+  {
+    "name": "a kind that is a number",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 3001"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "a kind that is cut",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 2a 09 0a055349475445"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "a kind that says less than there is",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 2a 08 0a075349475445524d"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "a kind whose length is not in its shortest form",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 32 8000"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "a `call` that is not in its shortest form",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "088100 3200"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "the largest call number",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "08ffffffff0f 3200"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a call number above 32 bits: a decoder cuts it to 1",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "088180808010 3200"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "JSON of the protocol before this one",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "7b226f70223a2268656c6c6f222c2276616c7565223a2276227d0a"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "`call` as bytes in the place of the kind",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 0a00"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "a field number above 32 bits: a decoder can cut it to the number of `max`",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 420b0a022f6190808080800105"
+      }
+    ],
+    "verdict": "bytes",
+    "paths": ["read"]
+  },
+  {
+    "name": "a number above 64 bits: a decoder can cut it",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 420f0a022f6110ffffffffffffffffff02"
+      }
+    ],
+    "verdict": "bytes",
+    "paths": ["read.max"]
+  },
+  {
+    "name": "a request with call 0",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0800 3200"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "an answer with call 0",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 2200"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "a hello with a call number",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 12030a0176"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "a memory peak with a call number",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 aa010408051009"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "a memory kill with a call number",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 a2010c0809100018002a0408011001"
+      }
+    ],
+    "verdict": "frame",
+    "paths": [""]
+  },
+  {
+    "name": "the start of a hello of 256 bytes",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 12fb01"
+      }
+    ],
+    "length": 256,
+    "verdict": "accept"
+  },
+  {
+    "name": "the start of a hello of 257 bytes",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 12fc01"
+      }
+    ],
+    "length": 257,
+    "verdict": "length",
+    "paths": ["hello"]
+  },
+  {
+    "name": "the start of a hello of 257 bytes at the Effector",
+    "at": "effector",
+    "pieces": [
+      {
+        "hex": "0800 12fc01"
+      }
+    ],
+    "length": 257,
+    "verdict": "length",
+    "paths": ["hello"]
+  },
+  {
+    "name": "the start of a read answer of 64 MiB",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 42f9ffff1f"
+      }
+    ],
+    "length": 67108864,
+    "verdict": "accept"
+  },
+  {
+    "name": "the start of a read answer above 64 MiB",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 42faffff1f"
+      }
+    ],
+    "length": 67108865,
+    "verdict": "length",
+    "paths": [""]
+  },
+  {
+    "name": "the start of a readdir answer of 4 MiB",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5af9ffff01"
+      }
+    ],
+    "length": 4194304,
+    "verdict": "accept"
+  },
+  {
+    "name": "the start of a readdir answer above 4 MiB",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5afaffff01"
+      }
+    ],
+    "length": 4194305,
+    "verdict": "length",
+    "paths": ["readdir_result"]
+  },
+  {
+    "name": "the start of a memory kill above 4 MiB",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a201f9ffff01"
+      }
+    ],
+    "length": 4194305,
+    "verdict": "length",
+    "paths": ["memory_kill"]
+  },
+  {
+    "name": "the start of a part of 256 KiB at the Effector",
+    "at": "effector",
+    "pieces": [
+      {
+        "hex": "0801 72faff0f"
+      }
+    ],
+    "length": 262144,
+    "verdict": "accept"
+  },
+  {
+    "name": "the start of a part above 256 KiB at the Effector",
+    "at": "effector",
+    "pieces": [
+      {
+        "hex": "0801 72fbff0f"
+      }
+    ],
+    "length": 262145,
+    "verdict": "length",
+    "paths": [""]
+  },
+  {
+    "name": "the start of a read answer above 256 KiB at the Effector",
+    "at": "effector",
+    "pieces": [
+      {
+        "hex": "0801 42fbff0f"
+      }
+    ],
+    "length": 262145,
+    "verdict": "length",
+    "paths": [""]
+  },
+  {
+    "name": "the start of a write of 64 MiB",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 4af9ffff1f"
+      }
+    ],
+    "length": 67108864,
+    "verdict": "accept"
+  },
+  {
+    "name": "the start of a write above 64 MiB",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 4afaffff1f"
+      }
+    ],
+    "length": 67108865,
+    "verdict": "length",
+    "paths": [""]
+  },
+  {
+    "name": "a rename that must not replace a file",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 b2010f0a052f776f726b1201611a01622001"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a rename that does not say what becomes of the old file",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 b2010d0a052f776f726b1201611a0162"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["rename.if_there"]
+  },
+  {
+    "name": "a rename that says 0 for the old file",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 b2010f0a052f776f726b1201611a01622000"
+      }
+    ],
+    "verdict": "enum",
+    "paths": ["rename.if_there"]
+  },
+  {
+    "name": "a rename with a word that this version does not name",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 b201110a052f776f726b1201611a016220012801"
+      }
+    ],
+    "verdict": "unknown",
+    "paths": ["rename"]
+  },
+  {
+    "name": "a rename that says two things of the old file: a decoder takes the last one",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 b201110a052f776f726b1201611a016220012002"
+      }
+    ],
+    "verdict": "twice",
+    "paths": ["rename.if_there"]
+  },
+  {
+    "name": "a rename whose fields are in another order",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 b2010f20011a01621201610a052f776f726b"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a spawn",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12180a0367697412060a01411201621a012f200028024a003800"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a spawn with an empty env and no secret",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12100a036769741a012f200028024a003800"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a spawn that does not say what becomes of its group",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12160a0367697412060a01411201621a012f20004a003800"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["spawn.at_end"]
+  },
+  {
+    "name": "a spawn that says two things of its oom_score_adj",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 121a0a0367697412060a01411201621a012f200028024a0030053800"
+      }
+    ],
+    "verdict": "twice",
+    "paths": ["spawn.oom_score_adj"]
+  },
+  {
+    "name": "a spawn that says nothing of its oom_score_adj",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12160a0367697412060a01411201621a012f200028023800"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["spawn.oom"]
+  },
+  {
+    "name": "an oom_score_adj of -1000",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12210a0367697412060a01411201621a012f200028023098f8ffffffffffffff013800"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "an oom_score_adj of -1000 in 32 bits: a decoder takes it",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 121c0a0367697412060a01411201621a012f200028023098f8ffff0f3800"
+      }
+    ],
+    "verdict": "bytes",
+    "paths": ["spawn.oom_score_adj"]
+  },
+  {
+    "name": "an env with a name twice: a decoder takes the last value",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12200a0367697412060a014112016212060a01411201631a012f200028024a003800"
+      }
+    ],
+    "verdict": "twice",
+    "paths": ["spawn.env"]
+  },
+  {
+    "name": "an env entry with no value: a decoder takes it as empty",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12150a0367697412030a01411a012f200028024a003800"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["spawn.env"]
+  },
+  {
+    "name": "an env entry with no name",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12150a0367697412031201621a012f200028024a003800"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["spawn.env.key"]
+  },
+  {
+    "name": "an env entry with an unknown field: a decoder drops it",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 121b0a0367697412090a01411201621a01631a012f200028024a003800"
+      }
+    ],
+    "verdict": "unknown",
+    "paths": ["spawn.env"]
+  },
+  {
+    "name": "an env with the name `__proto__`",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12200a03676974120e0a095f5f70726f746f5f5f1201621a012f200028024a003800"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a secret whose name leaves the folder",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12250a0367697412060a01411201621a012f200028024a003800420b0a014b12060a042e2e2f78"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["spawn.secret_env.value_of"]
+  },
+  {
+    "name": "a secret that gives nothing",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 121f0a0367697412060a01411201621a012f200028024a00380042050a014b1200"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["spawn.secret_env.give"]
+  },
+  {
+    "name": "each wrong value has its path, once",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 121b0a0261000a02620012060a01411201621a0178200028024a003800"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["spawn.argv", "spawn.cwd"]
+  },
+  {
+    "name": "a wrong shape wins over a wrong value that comes first",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 121b0a0367697412060a01411201621a0178200028024a003800980601"
+      }
+    ],
+    "verdict": "unknown",
+    "paths": ["spawn"]
+  },
+  {
+    "name": "a `max` that no number of JavaScript holds",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 420d0a022f61108080808080808010"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["read.max"]
+  },
+  {
+    "name": "a path that leaves its root",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 aa01140a052f776f726b120b612f2e2e2f2e2e2f657463"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["mkdir.path"]
+  },
+  {
+    "name": "a root that is not clean",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 aa010b0a062f776f726b2f120161"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["mkdir.root"]
+  },
+  {
+    "name": "text that is not UTF-8",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5a030a01ff"
+      }
+    ],
+    "verdict": "bytes",
+    "paths": ["readdir_result.names"]
+  },
+  {
+    "name": "a name with a slash",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5a090a01610a042e2e2f62"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["readdir_result.names"]
+  },
+  {
+    "name": "an empty name",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5a020a00"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["readdir_result.names"]
+  },
+  {
+    "name": "a name that starts with a byte order mark",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5a060a04efbbbf61"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a name of 255 bytes",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5a82020aff01c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a961"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a name of 128 characters and 256 bytes",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 5a83020a8002c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["readdir_result.names"]
+  },
+  {
+    "name": "an exit that says how it ended twice",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 3a0b080012075349474b494c4c"
+      }
+    ],
+    "verdict": "twice",
+    "paths": ["exit.signal"]
+  },
+  {
+    "name": "an exit that does not say how it ended",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 3a00"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["exit.end"]
+  },
+  {
+    "name": "an exit whose code is 256: a decoder of 8 bits takes it as 0",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 3a03088002"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["exit.code"]
+  },
+  {
+    "name": "a time before 1970",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 52110801100018fbffffffffffffffff012200"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a pid of 1",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0801 2a020801"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["started.pid"]
+  },
+  {
+    "name": "a kill of the guard",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a20114080910001800220c080512080a046e6f64651005"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a kill that names six processes: the reader drops the list",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a20134080910001800222c080512050a0161100112050a0161100112050a0161100112050a0161100112050a0161100112050a01611001"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["memory_kill.guard.top"]
+  },
+  {
+    "name": "a kill with a wrong name: the reader drops the list",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a201510809100018002249080512450a4161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611001"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["memory_kill.guard.top.name"]
+  },
+  {
+    "name": "a kill with a wrong list and then a wrong limit: the reader does not keep the kill",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a201512249080512450a4161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611001180010000800"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["memory_kill.guard.top.name", "memory_kill.limit_bytes"]
+  },
+  {
+    "name": "a kill whose list has a wrong shape",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 a2010f0809100018002207080512030a0161"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["memory_kill.guard.top.bytes"]
+  },
+  {
+    "name": "a memory peak above 1 PiB: the reader drops the frame",
+    "at": "harness",
+    "pieces": [
+      {
+        "hex": "0800 aa010b0881808080808080021000"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["memory_peak.peak_bytes"]
+  }
+]

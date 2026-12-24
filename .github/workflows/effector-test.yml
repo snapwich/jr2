@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "effector/**"
+      - "proto/**"
       - ".github/workflows/effector-test.yml"
   pull_request:
     paths:
       - "effector/**"
+      - "proto/**"
       - ".github/workflows/effector-test.yml"
 
 permissions: {}
@@ -32,8 +34,7 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: effector/go.mod
-          # The module has no dependencies, so no go.sum: the cache keys on go.mod.
-          cache-dependency-path: effector/go.mod
+          cache-dependency-path: effector/go.sum
 
       # Loopback only (ADR-0010's socket rule is the TypeScript gate's; a Go test may use loopback).
       - name: Running Tests

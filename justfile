@@ -273,6 +273,11 @@ model-keys:
 guest-catalog:
     node packages/harness/scripts/guest-catalog.ts packages/orchestrator/src/guest-catalog.generated.ts
 
+# write the Go and the JavaScript code of the guest protocol from proto/ (ADR-0088; needs go; check in the result)
+guest-protocol:
+    rm -rf effector/internal/guestpb packages/harness/src/guestpb
+    pnpm exec buf generate proto --template proto/buf.gen.yaml
+
 # build the operator controller image by hand and load it into kind (a shortcut, not a prerequisite)
 operator-image:
     docker build -t jr2-operator:local operator

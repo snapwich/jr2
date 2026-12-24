@@ -40,6 +40,8 @@ linters:
         - omitzero
         - newexpr
   exclusions:
+    # internal/guestpb is generated (`just guest-protocol`), and each of its files says so in its header.
+    generated: strict
     rules:
       # A test's literal request reads better on one line than wrapped.
       - linters:

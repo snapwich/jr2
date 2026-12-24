@@ -92,6 +92,13 @@ jobs:
       - name: Setup just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
 
+      # The unit gate makes the code of the guest protocol again and compares the Go check with the Harness's (ADR-0088).
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: effector/go.mod
+          cache-dependency-path: effector/go.sum
+
       - name: Typecheck
         run: pnpm typecheck
 

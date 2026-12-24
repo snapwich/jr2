@@ -50,3 +50,7 @@ packages/cli/manifests/agent-sandbox/agent-sandbox.json
 # The ServiceMonitor CRD of a pinned prometheus-operator release, as the release has it (the @kind metrics scenario
 # applies it). Reformatting it makes it differ from the release's file.
 features/fixtures/servicemonitor-crd.yaml
+
+# Generated from proto/ by `just guest-protocol` (ADR-0088). A test checks that each file is what the generators make,
+# so prettier must not change them.
+packages/harness/src/guestpb/

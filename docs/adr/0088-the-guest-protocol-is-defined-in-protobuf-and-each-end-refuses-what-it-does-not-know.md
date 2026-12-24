@@ -13,10 +13,11 @@ frame in two ways. In the other, a request loses a word on the way: a rename tha
 
 ## Decision
 
-- **One file defines the protocol: `proto/jr2/guest/v1/guest.proto`.** It holds the messages, and in its comments the
-  rules that a message cannot state: the order of the frames of each call, the credit window, each bound, and what each
-  end does with a wrong frame. The Go types and the TypeScript types are generated from it, and no implementation writes
-  a frame's type or a field's name by hand.
+- **One file defines the protocol: `proto/jr2/guest/v1/guest.proto`.** It holds the messages and the limit of each
+  value, and in its comments the rules that a message cannot state: the order of the frames of each call, the credit
+  window, the bound of each kind of frame, how one value goes with another, and what each end does with a wrong frame.
+  The Go types and the TypeScript types are generated from it, and no implementation writes a frame's type or a field's
+  name by hand.
 - **A request and an answer each have a message of their own.** A frame is a `oneof` of them, so a field of one request
   cannot be in another, and a misspelled field does not compile.
 - **Each end refuses what it does not know.** A protobuf decoder accepts a field that it does not know and keeps it
@@ -30,10 +31,19 @@ frame in two ways. In the other, a request loses a word on the way: a rename tha
   check finds two ends of different versions, which the operator must never make.
 - **Each field is there.** The definition gives each field explicit presence, so a reader can tell an absent field from
   a zero, and it refuses an absent one. An enum's zero is never sent. Where one of two meanings can lose a file or leave
-  a process running, the field is an enum and not a boolean: a rename says "fail" or "replace" each time. One check in
-  each language, which reads the definition itself, finds an unknown field, an absent field and an unnamed enum value in
-  every message. So a new message or a new field needs no code for it. The bounds of the values are in the comments, and
-  each end checks them by hand.
+  a process running, the field is an enum and not a boolean: a rename says "fail" or "replace" each time.
+- **Each value has a limit, and the definition states it.** A limit is an option of the field: the least and the largest
+  number, the length of a text in bytes, the most items of a list, and what a text holds, for example a path beneath a
+  root. The check refuses a field that needs a limit and has none, so no limit can be forgotten. A comment could not do
+  that: a check that is missing there has no sign. A limit of 64 bits stays in the safe integers of JavaScript, so both
+  languages read the same number.
+- **One check in each language reads the definition itself, on the bytes and before the decode.** It finds an unknown
+  field, a field that is there twice, an absent field, an unnamed enum value and a value outside its limit, at any depth
+  of every message. So a new message or a new field needs no code for it. It cannot do that on a decoded message,
+  because a decoder loses what the check must find: it takes the last of two values, drops an unknown field of a map's
+  entry, cuts a number that is too large, and makes each item of a list that is too long. The check tells a wrong shape
+  from a wrong value, because the guest agent answers a request that has a wrong value, and ends the connection on a
+  wrong shape.
 - **A message has one shape, and each kind has its own bound.** A decoder accepts two members of a `oneof` and takes the
   last. It also makes an object of each name in a list: 64 MiB of empty names took about 800 MB in node, and 4 MiB took
   about 90 MB (measured 2026-12-23). So the reader first finds the one member in the bytes, and checks its length
@@ -43,10 +53,11 @@ frame in two ways. In the other, a request loses a word on the way: a rename tha
   frame.
 - **A frame is a length and a message.** The reader checks the length before it holds a byte. Bytes travel as they are,
   not as text.
-- **Shared cases keep the implementations equal.** The definition does not test the order or the bounds. A folder of
-  recorded sessions, good and wrong, beside the definition says for each what each end must do, and the tests of the
-  three implementations read it. Each reader also has a fuzz test: no input stops the process, and no input makes it
-  hold more than a stated amount of memory.
+- **Shared cases keep the implementations equal.** A folder beside the definition holds messages, each with its verdict,
+  for the check of the two languages. It also holds recorded sessions, good and wrong, because the definition does not
+  test the order: each session says what each end must do, and the tests of the three implementations read it. For the
+  limits, each language makes the cases of every field from the definition, and the other one judges them. Each reader
+  also has a fuzz test: no input stops the process, and no input makes it hold more than a stated amount of memory.
 - **`buf` generates and checks.** The version of `buf` and of the two generators is pinned. The generated files are in
   the repository, so a build of an image and a checkout need no generator. The unit gate generates them again and fails
   when they differ, and it runs `buf lint`. The TypeScript side is generated as JavaScript with type files, because node
@@ -68,8 +79,8 @@ frame in two ways. In the other, a request loses a word on the way: a rename tha
   with no tags, so an unknown, an absent or a repeated field cannot be written, and the generated decoder checks each
   bound before it allocates. It needs no module from outside. Rejected: jr2 would own an encoding, a decoder in each
   language and their generator, all at the boundary with the Sandbox, where protobuf's are used and fuzzed by many
-  others. The check above closes the same gaps for unknown and absent fields. What remains of the difference is the
-  bounds of the values: a missing check there has no sign but a missing recorded case.
+  others. The check above closes the same gaps, and what jr2 owns for it in each language is a reader of protobuf's
+  numbers and lengths, which decodes nothing.
 - **gRPC.** Rejected. The guest agent opens the connection and then serves calls on it, which is the other way round
   from a gRPC server. It would also put an HTTP/2 stack in the guest agent, and in two containers that parse what the
   Sandbox sends.
