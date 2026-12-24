@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/snapwich/jr2/effector/internal/beneath"
 )
 
 // sysOpenat2 is openat2(2). Its number is the same on every architecture (Linux 5.6).
@@ -36,9 +38,6 @@ type openHow struct {
 	mode    uint64
 	resolve uint64
 }
-
-// maxRelPath is the longest path beneath a root that an op takes: Linux's PATH_MAX.
-const maxRelPath = 4096
 
 // errNoOpenat2 is the refusal of a kernel with no openat2: there is no safe open there, so the op
 // is not done at all.
@@ -92,7 +91,7 @@ const codeCanceled = "ECANCELED"
 // checkRoot refuses a root that is not an absolute, clean path.
 func checkRoot(op, root string) *safeError {
 	if root == "" || !filepath.IsAbs(root) || filepath.Clean(root) != root || strings.ContainsRune(root, 0) ||
-		len(root) > maxRelPath {
+		len(root) > beneath.MaxPath {
 		return refuse("EINVAL", "%s: the root %q is not an absolute, clean path", op, root)
 	}
 	return nil
@@ -102,25 +101,9 @@ func checkRoot(op, root string) *safeError {
 // path, a part that is empty, `.` or `..`, and a NUL. The kernel refuses a way out too; this check
 // says why in words first.
 func splitRel(op, path string) ([]string, *safeError) {
-	if path == "" {
-		return nil, refuse("EINVAL", "%s: the path is empty", op)
-	}
-	if len(path) > maxRelPath || strings.ContainsRune(path, 0) {
-		return nil, refuse("EINVAL", "%s: the path is longer than %d bytes or holds a NUL", op, maxRelPath)
-	}
-	if strings.HasPrefix(path, "/") {
-		return nil, refuse("EINVAL", "%s: the path %q is absolute: a path beneath a root is relative to it", op, path)
-	}
-	parts := strings.Split(path, "/")
-	for _, p := range parts {
-		switch p {
-		case "":
-			return nil, refuse("EINVAL", "%s: the path %q has an empty part", op, path)
-		case ".":
-			return nil, refuse("EINVAL", "%s: the path %q has a part `.`", op, path)
-		case "..":
-			return nil, refuse("EINVAL", "%s: the path %q has a part `..`, which could leave the root", op, path)
-		}
+	parts, err := beneath.Parts(path)
+	if err != nil {
+		return nil, refuse(codeInvalid, "%s: %v", op, err)
 	}
 	return parts, nil
 }

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runIn } from "../src/children.ts";
+import { execInDomain } from "../src/shell.ts";
 import { AtEnd, IfThere } from "../src/guestpb/jr2/guest/v1/guest_pb.js";
 import { EXIT_AFTER_KILL_MS, MAX_READDIR, SpawnerGoneError, SpawnLostError } from "../src/spawner.ts";
 import { workingToolsFor } from "../src/working-tools.ts";
@@ -296,6 +297,89 @@ test("a request with a wrong value fails alone, in words for its caller, and not
   assert.equal(w.sent.length, 0);
   assert.equal(w.killed(), 0);
   spawner.close();
+});
+
+test("a request that the client refuses says what is wrong: a length, a root, or the form of a value", async () => {
+  const { spawner, sent } = wire();
+  const long = `/${"a".repeat(70_000)}`;
+  for (const op of [spawner.read(long), spawner.stat(long), spawner.write(long, "x"), spawner.unlink(long)]) {
+    await assert.rejects(op, { code: "ENAMETOOLONG", message: /: file name too long$/ });
+  }
+  await assert.rejects(spawner.mkdir("/r", "a".repeat(4097)), { code: "EINVAL", message: /at most 4096 bytes$/ });
+  for (const root of ["relative", "/a/../b", `/${"a".repeat(4096)}`]) {
+    await assert.rejects(spawner.mkdir(root, "a"), {
+      code: "EINVAL",
+      message: /: the root must be an absolute, clean/,
+    });
+  }
+  await assert.rejects(spawner.readStream("r", "a", { max: 1 }).opened, { code: "EINVAL", message: /: the root must/ });
+  // E2BIG is for a length alone.
+  const code = (env: Record<string, string>) =>
+    spawner.spawn({ argv: ["x"], env, cwd: "/" }).exited.then(
+      () => undefined,
+      (err: { code: string }) => err.code,
+    );
+  assert.equal(await code({ "A=B": "1" }), "EINVAL");
+  assert.equal(await code({ A: "x".repeat(1024 * 1024 + 1) }), "E2BIG");
+  assert.equal(await code({ ["A".repeat(1024 * 1024 + 1)]: "x" }), "E2BIG");
+  assert.equal(await code({ A: "x".repeat(1024 * 1024 + 1), "B=": "1" }), "EINVAL");
+  assert.equal(sent.length, 0);
+  spawner.close();
+});
+
+test("a process whose request the client refused sends no later frame, and one sends nothing for a stdin that it has not", async () => {
+  const w = wire({ reply: (f) => (f.kind === "spawn" ? fromGuest(f.call, "started", { pid: 100 }) : undefined) });
+  const all = (p: ReturnType<typeof w.spawner.spawn>) => {
+    p.write("x");
+    p.end();
+    p.pause();
+    p.resume();
+    p.signal("SIGKILL");
+  };
+  for (const refused of [{ argv: ["a\0b"] }, { argv: ["cat"], oomScoreAdj: 5000 }]) {
+    const p = w.spawner.spawn({ env: {}, cwd: "/", stdin: true, ...refused });
+    await assert.rejects(p.started, { code: "EINVAL" });
+    all(p);
+  }
+  assert.equal(w.sent.length, 0);
+  // The guest agent ends a process that gets a stdin which it does not have, or bytes after the end of its stdin.
+  const none = w.spawner.spawn({ argv: ["x"], env: {}, cwd: "/" });
+  await none.started;
+  all(none);
+  assert.deepEqual(
+    w.sent.map((f) => f.kind),
+    ["spawn", "pause", "resume", "signal"],
+  );
+  w.sent.length = 0;
+  const ended = w.spawner.spawn({ argv: ["x"], env: {}, cwd: "/", stdin: true });
+  await ended.started;
+  ended.end();
+  ended.write("late");
+  ended.end();
+  assert.deepEqual(
+    w.sent.map((f) => f.kind),
+    ["spawn", "stdinEnd"],
+  );
+  w.spawner.close();
+});
+
+test("a command that the client refuses fails alone: a tied process of the same connection runs on", async () => {
+  const own = testChildren();
+  const other = own.spawner.spawn({ argv: ["sleep", "30"], env: { PATH: process.env.PATH! }, cwd: "/", tied: true });
+  const pid = await other.started;
+  const refused = await runIn(own, ["cat", "a\0b"], { cwd: "/", input: "hello", timeoutMs: 5_000 });
+  assert.match(String(refused.error), /EINVAL/);
+  // The abort comes before the shell starts, so its kill goes at once.
+  const stop = new AbortController();
+  const ran = execInDomain(own, "echo a\0b", "/", { onData: () => {}, signal: stop.signal });
+  stop.abort();
+  await assert.rejects(ran, /aborted/);
+  // The connection still serves, and the guest agent killed nothing.
+  assert.equal((await own.spawner.stat("/")).kind, "directory");
+  assert.ok(alive(pid));
+  other.signal("SIGKILL");
+  assert.equal((await other.exited).signal, "SIGKILL");
+  own.spawner.close();
 });
 
 test("Error in the place of a started process's exit fails the call, and the channel goes on", async () => {

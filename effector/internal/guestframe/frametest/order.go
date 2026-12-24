@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -166,8 +165,8 @@ func (o *Order) got(m *guestpb.FromGuest) error {
 //
 //nolint:gocyclo // one case for each kind of request
 func (c *state) answer(body proto.Message) (last, ok bool) {
-	if _, failed := body.(*guestpb.Error); failed {
-		return true, true
+	if e, failed := body.(*guestpb.Error); failed {
+		return true, e.GetCode() != "ETOOLARGE" || c.hasMax()
 	}
 	switch r := c.request.(type) {
 	case *guestpb.Spawn:
@@ -188,10 +187,10 @@ func (c *state) answer(body proto.Message) (last, ok bool) {
 		_, ok = body.(*guestpb.StatResult)
 	case *guestpb.Lstat:
 		a, is := body.(*guestpb.LstatResult)
-		ok = is && (a.GetTarget() == "" || a.GetKind() == guestpb.FileKind_FILE_KIND_LINK)
+		ok = is && (a.GetTarget() != "") == (a.GetKind() == guestpb.FileKind_FILE_KIND_LINK)
 	case *guestpb.Readdir:
 		a, is := body.(*guestpb.ReaddirResult)
-		ok = is && len(a.GetNames()) <= int(r.GetMax()) && slices.IsSorted(a.GetNames())
+		ok = is && len(a.GetNames()) <= int(r.GetMax())
 	case *guestpb.Env:
 		a, is := body.(*guestpb.EnvResult)
 		size := 0
@@ -232,6 +231,15 @@ func (c *state) answer(body proto.Message) (last, ok bool) {
 		}
 	}
 	return true, ok
+}
+
+// hasMax says whether the request has a `max` whose excess is ETOOLARGE.
+func (c *state) hasMax() bool {
+	switch c.request.(type) {
+	case *guestpb.Read, *guestpb.Readdir, *guestpb.StreamRead:
+		return true
+	}
+	return false
 }
 
 // start says whether this is the first answer of the call.

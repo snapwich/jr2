@@ -2,9 +2,13 @@ package spawner
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -122,6 +126,16 @@ func TestNoCreditIsLost(t *testing.T) {
 		r.give(1 << 30)
 	}
 	if n, end := r.take(6 << 30); n != 5<<30 || end != "" {
+		t.Fatalf("%d %q", n, end)
+	}
+}
+
+// The sum of the credit never wraps, so no peer can make it negative.
+func TestTheSumOfTheCreditDoesNotWrap(t *testing.T) {
+	r := &readStream{credit: math.MaxInt64 - 5}
+	r.cond = sync.NewCond(&r.mu)
+	r.give(1 << 30)
+	if n, end := r.take(streamPart); n != streamPart || end != "" {
 		t.Fatalf("%d %q", n, end)
 	}
 }
@@ -349,6 +363,56 @@ func streamWriteAll(t *testing.T, h *harness, root, rel string, chunks ...string
 	}
 	h.Later(call, &guestpb.Close{})
 	return h.Next(call)
+}
+
+// No read waits at a FIFO that Workspace code puts in the place of a file between the two opens of the read. The FIFO
+// has a writer that writes nothing, so a read of it would never end.
+func TestAFifoSwappedInDuringTheOpenIsNeverRead(t *testing.T) {
+	h := serve(t, Options{})
+	dir := realTemp(t)
+	file, fifo := filepath.Join(dir, "file"), filepath.Join(dir, "fifo")
+	if err := os.WriteFile(file, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	var stop atomic.Bool
+	var swaps sync.WaitGroup
+	swaps.Go(func() {
+		const atFdcwd, exchange = -100, 2
+		for !stop.Load() {
+			_ = renameat2(atFdcwd, file, atFdcwd, fifo, exchange)
+		}
+	})
+	defer func() { stop.Store(true); swaps.Wait() }()
+	ends := map[string]int{}
+	for i := range 6000 {
+		var body proto.Message = streamRead(dir, "file", 100, 100)
+		if i%2 == 1 {
+			body = openRead(file, 100)
+		}
+		call := h.Open(body)
+		for last := false; !last; {
+			m := h.Try(call, 5*time.Second)
+			if m == nil {
+				t.Fatalf("read %d (%T) waits at the FIFO; so far %v", i, body, ends)
+			}
+			last = m.GetReadOpened() == nil && m.GetPart() == nil
+			if last {
+				ends[fmt.Sprintf("%T %s", frametest.Body(m), m.GetError().GetCode())]++
+			}
+		}
+	}
+	// The swaps came between the two opens, or the test shows nothing.
+	if ends["*guestpb.Error EAGAIN"] == 0 {
+		t.Errorf("no read met a swap: %v", ends)
+	}
 }
 
 func TestAStreamWriteMakesANewFileAndAnswersEachCount(t *testing.T) {
@@ -615,7 +679,34 @@ func TestReaddirWithMax(t *testing.T) {
 	if m := h.Ask(names(dir, 3)); fmt.Sprint(m.GetReaddirResult().GetNames()) != "[a b c]" {
 		t.Fatalf("%v", m)
 	}
-	frametest.WantError(t, "one name too many", h.Ask(names(dir, 2)), "ETOOLARGE", "3 names")
+	frametest.WantError(t, "one name too many", h.Ask(names(dir, 2)), "ETOOLARGE", "more than 2 names")
+	frametest.WantError(t, "no name", h.Ask(names(dir, 0)), "ETOOLARGE", "more than 0 names")
+	frametest.WantError(t, "a file", h.Ask(names(filepath.Join(dir, "a"), 2)), "ENOTDIR", "")
+}
+
+// A Readdir reads no more names than its max and one: the size of the folder is the choice of Workspace code.
+func TestAReaddirStopsAtItsMax(t *testing.T) {
+	dir := realTemp(t)
+	for i := range 20_000 {
+		if err := syscall.Mknod(filepath.Join(dir, strconv.Itoa(i)), syscall.S_IFREG|0o600, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := readdir(dir, 1)
+	runtime.ReadMemStats(&after)
+	if large := (*safeError)(nil); !errors.As(err, &large) || large.code != codeTooLarge {
+		t.Fatalf("%v", err)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 256<<10 {
+		t.Errorf("%d bytes for a readdir of at most 1 name", got)
+	}
+	// All of them, in more than one read of the folder.
+	m, err := readdir(dir, 20_000)
+	if got := m.GetReaddirResult().GetNames(); err != nil || len(got) != 20_000 || !slices.IsSorted(got) {
+		t.Errorf("%d names, %v", len(got), err)
+	}
 }
 
 // A Remove takes at most its `max` of names in one call and answers REMOVED_PART while names are

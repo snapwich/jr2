@@ -182,15 +182,18 @@ export const atEffector = new Reader(FromGuestSchema, MAX_EFFECTOR, MAX_EFFECTOR
  * With no `refusal`, `message` is the message. With a refusal of the class `value`, `message` is there too, with
  * its wrong values, when it is no larger than an event may be (4 KiB). So a reader can keep a MemoryKill and drop its
  * list, as the definition says (`Refusal.within`). A larger one is not decoded, because a decoder makes an object of
- * each item of a list that is too long. With each other refusal nothing is decoded, and the connection ends. The bytes
+ * each item of a list that is too long. A reader that ends the connection on each refusal of a larger one says
+ * `firstValue`: the check then stops at the first wrong value, because the rest of 26 MiB takes seconds. With each other refusal nothing is decoded, and the connection ends. The bytes
  * fields of `message` can share the memory of `bytes`.
  */
 export function decode<M extends Message>(
   schema: GenMessage<M>,
   bytes: Uint8Array,
+  firstValue = false,
 ): { message: MessageShape<GenMessage<M>>; refusal?: Refusal } | { message?: undefined; refusal: Refusal } {
-  const refusal = check(schema, bytes);
-  if (refusal !== undefined && (refusal.class !== "value" || bytes.length > MAX_EVENT)) return { refusal };
+  const large = bytes.length > MAX_EVENT;
+  const refusal = check(schema, bytes, firstValue && large);
+  if (refusal !== undefined && (refusal.class !== "value" || large)) return { refusal };
   try {
     const message = fromBinary(schema, bytes);
     return refusal === undefined ? { message } : { message, refusal };
@@ -207,15 +210,16 @@ export function decode<M extends Message>(
  * too large, and makes an object of each item of a list that is too long.
  *
  * Undefined: a decode of `bytes` gives each field that the definition names, once, inside its limit. A refusal of
- * the class `value` says that no shape in the whole message is wrong, and has the path of each wrong value.
+ * the class `value` says that no shape in the whole message is wrong, and has the path of each wrong value. With
+ * `firstValue` the check ends at the first wrong value: the refusal has its path alone, and says nothing of the rest.
  */
-export function check(desc: DescMessage, bytes: Uint8Array): Refusal | undefined {
-  const run = new Check(bytes);
+export function check(desc: DescMessage, bytes: Uint8Array, firstValue = false): Refusal | undefined {
+  const run = new Check(bytes, firstValue);
   try {
     run.message(rulesOf(desc), 0, bytes.length, "", undefined);
   } catch (err) {
     if (err instanceof WrongShape) return new Refusal(err.refusalClass, [err.path]);
-    throw err;
+    if (!(err instanceof FirstValue)) throw err;
   }
   return run.values.size > 0 ? new Refusal("value", [...run.values]) : undefined;
 }
@@ -417,15 +421,25 @@ class WrongShape {
   }
 }
 
+/** The first wrong value, which ends a check with `firstValue`. Never thrown out of this file. */
+class FirstValue {}
+
 /** One run of `check`. */
 class Check extends Cursor {
   readonly #buffer: Buffer;
+  readonly #firstValue: boolean;
   /** The path of each wrong value. The definition names a bounded number of paths, so the set is bounded too. */
   readonly values = new Set<string>();
 
-  constructor(bytes: Uint8Array) {
+  constructor(bytes: Uint8Array, firstValue: boolean) {
     super(bytes, 0);
     this.#buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    this.#firstValue = firstValue;
+  }
+
+  #wrongValue(at: string): void {
+    this.values.add(at);
+    if (this.#firstValue) throw new FirstValue();
   }
 
   /** Checks one message, from `pos` to `end`, whose path is `path`. `map` is the rule of the map whose entry the
@@ -458,7 +472,7 @@ class Check extends Cursor {
       const count = ++seen[rule.slot]!;
       if (rule.key === undefined) {
         this.#value(rule.value, map === undefined ? rule.limit : isKey ? map.key!.limit : map.limit, v, from, to, at);
-        if (rule.maxItems !== undefined && count > rule.maxItems) this.values.add(at);
+        if (rule.maxItems !== undefined && count > rule.maxItems) this.#wrongValue(at);
       } else {
         const k = this.message(entryRules(rule), from, to, at, rule);
         keys ??= new Map();
@@ -466,7 +480,7 @@ class Check extends Cursor {
         if (ofMap === undefined) keys.set(rule, (ofMap = new Set()));
         if (ofMap.has(k)) throw new WrongShape("twice", at);
         // The keys after the most that the map may have are not kept: the message is refused already.
-        if (count > rule.maxItems!) this.values.add(at);
+        if (count > rule.maxItems!) this.#wrongValue(at);
         else ofMap.add(k);
       }
       this.pos = to;
@@ -513,7 +527,7 @@ class Check extends Cursor {
           raw.length > maxBytes! ||
           (type.scalar === ScalarType.STRING &&
             ((maxJsonBytes !== undefined && jsonBytes(raw) > maxJsonBytes) || kind?.(raw) === false));
-        if (wrong) this.values.add(at);
+        if (wrong) this.#wrongValue(at);
         return;
       }
       default: {
@@ -522,7 +536,7 @@ class Check extends Cursor {
         const n = unsigned ? BigInt(v) : signed(v);
         if (type.scalar === ScalarType.INT32 && n !== BigInt.asIntN(32, n)) throw new WrongShape("bytes", at);
         if (type.scalar === ScalarType.UINT32 && n > MAX_UINT32) throw new WrongShape("bytes", at);
-        if (n < limit!.min! || n > limit!.max!) this.values.add(at);
+        if (n < limit!.min! || n > limit!.max!) this.#wrongValue(at);
       }
     }
   }

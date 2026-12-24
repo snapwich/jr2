@@ -64,6 +64,12 @@ export class FrameInput {
     return { start: m.start, message: m.bytes, rest: rest.subarray(n) };
   }
 
+  /** The connection ended: the bytes of a frame that is not whole go. A caller can hold what leads to this object long
+   * after that. */
+  drop(): void {
+    this.#message = undefined;
+  }
+
   /** Copies bytes into the head until it has `size` of them, and gives the rest of `chunk`. */
   #fill(size: number, chunk: Buffer): Buffer {
     const n = chunk.copy(this.#head, this.#headed, 0, Math.max(0, Math.min(chunk.length, size - this.#headed)));

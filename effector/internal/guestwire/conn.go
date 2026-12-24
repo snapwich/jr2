@@ -2,6 +2,7 @@ package guestwire
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,9 @@ func (e *Error) Error() string {
 	}
 	return e.Code + ": " + e.Message
 }
+
+// codeInvalid is the code of a request with a wrong value, which is not sent.
+const codeInvalid = "EINVAL"
 
 func errorOf(e *guestpb.Error) error {
 	return &Error{Code: e.GetCode(), Message: Words(e.GetMessage(), 300)}
@@ -77,6 +81,15 @@ type call interface {
 var errOrder = errors.New("a frame of the guest agent is out of order")
 
 func outOfOrder(why string) error { return fmt.Errorf("%w: %s", errOrder, why) }
+
+// refused gives the error of an Error frame. hasMax says that the request has a `max` whose excess is ETOOLARGE
+// (guest.proto, Error): for each other request that code is no answer, and err says so.
+func refused(e *guestpb.Error, hasMax bool) (failure, err error) {
+	if e.GetCode() == "ETOOLARGE" && !hasMax {
+		return nil, outOfOrder("it is ETOOLARGE for a request with no max")
+	}
+	return errorOf(e), nil
+}
 
 // The words of outOfOrder that more than one call uses.
 const (
@@ -137,11 +150,12 @@ func (c *Conn) closeFor(why error) {
 	}
 	c.calls, c.why = nil, why
 	c.mu.Unlock()
-	_ = c.c.Close()
 	close(c.done)
 	for _, k := range open {
 		k.end(why)
 	}
+	// Last, because the close of a TLS connection writes an alert, and waits 5 seconds for a peer that does not read.
+	_ = c.c.Close()
 }
 
 // read takes frames until the connection ends, or until a wrong one ends it.
@@ -242,7 +256,7 @@ func encode(n uint32, m *guestpb.ToGuest) ([]byte, error) {
 	case refusal == nil:
 		return frame, nil
 	case refusal.Class == guestframe.WrongValue:
-		return nil, &Error{Code: "EINVAL", Message: "the request was not sent: " + refusal.Error()}
+		return nil, &Error{Code: codeInvalid, Message: "the request was not sent: " + refusal.Error()}
 	}
 	return nil, fmt.Errorf("a request to the guest agent was not sent: %w", refusal)
 }
@@ -251,6 +265,10 @@ func encode(n uint32, m *guestpb.ToGuest) ([]byte, error) {
 func (c *Conn) write(frame []byte) error {
 	_ = c.c.SetWriteDeadline(time.Now().Add(WriteTimeout))
 	if _, err := c.c.Write(frame); err != nil {
+		// The guest agent does not read, so the close writes nothing more to it.
+		if t, ok := c.c.(*tls.Conn); ok {
+			_ = t.NetConn().Close()
+		}
 		c.Close()
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -328,7 +346,12 @@ func (q *question) take(m *guestpb.FromGuest) (bool, error) {
 	defer q.mu.Unlock()
 	switch {
 	case m.GetError() != nil:
-		q.finish(errorOf(m.GetError()))
+		// The Effector asks no question whose answer has a `max`.
+		failure, err := refused(m.GetError(), false)
+		if err != nil {
+			return false, err
+		}
+		q.finish(failure)
 	case q.isAnswer(m):
 		q.answer = m
 		q.finish(nil)

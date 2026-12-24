@@ -69,7 +69,7 @@ export class Order {
       if (message.length < Math.min(16, length)) return;
       const start = atHarness.start(length, message.subarray(0, 16));
       if (start instanceof Refusal || start.kind === "hello") return this.#break();
-      if (start.call !== 0 && !this.calls.has(start.call)) return this.#break();
+      if (start.call !== 0 && !canGet(this.calls.get(start.call), start.kind)) return this.#break();
       if (message.length < length) return;
       this.#bytes = this.#bytes.subarray(4 + length);
       if (!this.#take(message)) this.#break();
@@ -98,6 +98,18 @@ export class Order {
   }
 }
 
+/** Whether the call can get a frame of this kind at some time: the client asks that before the frame is whole. */
+function canGet(c: State | undefined, kind: string): boolean {
+  if (c === undefined) return false;
+  const several: Record<string, string> = {
+    spawn: "started output exit",
+    streamRead: "read_opened part read_end",
+    streamWrite: "write_opened wrote write_end",
+  };
+  const kinds = several[c.request.kind] ?? ONE[c.request.kind]!.replace(/[A-Z]/g, (l) => `_${l.toLowerCase()}`);
+  return kind === "error" || kinds.split(" ").includes(kind);
+}
+
 /** Whether the frame is the last one of its call; undefined: it may not come now. */
 function answer(c: State, frame: FromGuest["frame"]): boolean | undefined {
   const { kind, body } = c.request;
@@ -108,9 +120,9 @@ function answer(c: State, frame: FromGuest["frame"]): boolean | undefined {
     return !was;
   };
   if (frame.case === "error") {
-    // ETOOLARGE says that a file passed a `max`, so a file op with no `max` has no such answer.
+    // ETOOLARGE says that a file passed a `max`, so a request with no `max` has no such answer.
     const large = frame.value.code === "ETOOLARGE";
-    return when(!large || ["spawn", "read", "readdir", "streamRead"].includes(kind), true);
+    return when(!large || ["read", "readdir", "streamRead"].includes(kind), true);
   }
   if (kind === "spawn") {
     if (frame.case === "started") return when(first(), false);

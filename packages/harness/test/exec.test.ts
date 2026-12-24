@@ -13,6 +13,7 @@ import { Execs } from "../src/exec.ts";
 import { harnessApp } from "../src/app.ts";
 import type { ExecRead } from "../src/wire.ts";
 import { testChildren } from "./support/children.ts";
+import { fromGuest, wire } from "./support/guest-wire.ts";
 
 const node = process.execPath;
 // The run's own tmpdir is the children's TMPDIR, so a test's markers there are theirs to write.
@@ -38,6 +39,25 @@ async function settled(execs: Execs, id: string): Promise<{ read: ExecRead; stre
     if (read.state === "settled") return { read, stream };
   }
 }
+
+test("an exit that the guest agent could not read is no success", async () => {
+  const w = wire({
+    reply: (f) =>
+      f.kind === "spawn"
+        ? Buffer.concat([
+            fromGuest(f.call, "started", { pid: 42 }),
+            fromGuest(f.call, "exit", { end: { case: "unknown", value: {} } }),
+          ])
+        : undefined,
+  });
+  const execs = new Execs({ children: { env: {}, spawner: w.spawner } });
+  execs.start("e1", { argv: ["make"], timeoutMs: 10_000, tail: 4096 });
+  const { read } = await settled(execs, "e1");
+  assert.ok(read.output?.outcome === "exited");
+  assert.equal(read.output.code, 128);
+  assert.match(read.output.tail, /could not read its exit code/);
+  w.spawner.close();
+});
 
 test("argv is never shell text: a metacharacter stays inside its one argument", async () => {
   const execs = new Execs({ children });

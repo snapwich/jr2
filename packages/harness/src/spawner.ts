@@ -39,6 +39,7 @@ import { Readable, Writable } from "node:stream";
 import { create } from "@bufbuild/protobuf";
 import { atGuest, atHarness, check, decode, LENGTH_BYTES, Refusal, type Start } from "./guest-frame.ts";
 import { FrameInput, type Input, type Wrong } from "./guest-input.ts";
+import { JoinedBytes } from "./joined-bytes.ts";
 import {
   AtEnd,
   FileKind,
@@ -55,7 +56,8 @@ import {
   type ToGuest,
 } from "./guestpb/jr2/guest/v1/guest_pb.js";
 
-/** How a spawned process ended: its own exit, never a code that it did not give. */
+/** How a spawned process ended: its own exit, never a code that it did not give. With neither a code nor a signal,
+ * the guest agent could not read how it ended, and no caller takes that as success. */
 export type SpawnExit = { code: number | null; signal: NodeJS.Signals | null };
 
 /** A process that did not start (no such program, a cwd it cannot enter): the errno, in Node's
@@ -129,6 +131,8 @@ export class SpawnLostError extends SpawnerGoneError {}
 /** The code of a `read` whose file is longer than its `max`: no errno has it (the spawner's
  * contract). The Harness words its message itself. */
 export const TOO_LARGE = "ETOOLARGE";
+/** Why that code is no answer to each other request. */
+const NO_MAX = "ETOOLARGE for no read with a max";
 
 /** What an `lstat` answers. It does not follow a link: a link is the kind `link`, with the text
  * that it holds as `target`. */
@@ -184,7 +188,7 @@ export type FileOps = {
   read(path: string, opts?: { max?: number }): Promise<Buffer>;
   write(path: string, data: Buffer | string): Promise<void>;
   stat(path: string): Promise<StatAnswer>;
-  /** The names in a folder, sorted. */
+  /** The names in a folder. A real guest agent sorts them, and the client does not check it. */
   readdir(path: string): Promise<string[]>;
   /** Remove one name: never a folder, never what a link names. */
   unlink(path: string): Promise<void>;
@@ -218,7 +222,8 @@ export interface Spawned {
   readonly started: Promise<number>;
   /** Its exit. Rejects with `SpawnError` (it did not start) or `SpawnerGoneError`. */
   readonly exited: Promise<SpawnExit>;
-  /** Bytes to its stdin (a spawn with `stdin: true`). */
+  /** Bytes to its stdin (a spawn with `stdin: true`). After `end`, or with no stdin, they go nowhere. At most 64 MiB may
+   * wait for a process that does not read: more ends it, and `exited` rejects (guest.proto, Stdin). */
   write(data: Buffer | string): void;
   /** Close its stdin. */
   end(): void;
@@ -335,6 +340,12 @@ const ANSWERS = {
   remove: "removeResult",
   "default-acl": "done",
 } as const satisfies Record<string, NonNullable<Answer["case"]>>;
+/** Each call that has more than one answer: the kinds of its frames besides `error`, and its name in a refusal. */
+const FRAMES = {
+  spawn: { words: "process", kinds: ["started", "output", "exit"] },
+  "stream-read": { words: "stream read", kinds: ["readOpened", "part", "readEnd"] },
+  "stream-write": { words: "stream write", kinds: ["writeOpened", "wrote", "writeEnd"] },
+} satisfies Record<string, { words: string; kinds: NonNullable<Answer["case"]>[] }>;
 /** A file op that has one answer. */
 type FileCall = {
   kind: keyof typeof ANSWERS;
@@ -361,6 +372,15 @@ type ReadCall = {
   resolveOpened: (o: StreamOpened) => void;
   rejectOpened: (err: Error) => void;
   body: Readable;
+  /** What came and `body` did not take. `body` holds one piece at a time, so the small parts of a guest agent wait here,
+   * joined. */
+  held: JoinedBytes;
+  /** `body` asked for bytes, and got none since. */
+  wanted: boolean;
+  /** The last frame came: `body` ends after what is held. */
+  ended: boolean;
+  /** A turn of `#deliver` comes. */
+  delivers: boolean;
   timer?: ReturnType<typeof setTimeout>;
   /** The time that the client waited on the serving side, in all, and when its wait now began
    * (`streamBudgetMs`). */
@@ -415,13 +435,16 @@ class SpawnedProcess implements Spawned {
   #resolveExited!: (exit: SpawnExit) => void;
   #rejectExited!: (err: Error) => void;
   readonly #owner: Spawner;
-  readonly #live: Live | undefined;
-  readonly #id: number;
+  /** Where its request went. Undefined: the client refused the request, so the guest agent knows no such call, and a
+   * later frame of it would end the connection. */
+  #live: Live | undefined;
+  #id = 0;
+  /** Its stdin takes bytes. The guest agent ends a process that gets bytes for a stdin that it does not have. */
+  #stdin: boolean;
 
-  constructor(owner: Spawner, live: Live | undefined, id: number) {
+  constructor(owner: Spawner, stdin: boolean) {
     this.#owner = owner;
-    this.#live = live;
-    this.#id = id;
+    this.#stdin = stdin;
     this.started = new Promise((resolve, reject) => {
       this.#resolveStarted = resolve;
       this.#rejectStarted = reject;
@@ -433,6 +456,12 @@ class SpawnedProcess implements Spawned {
     // A caller that reads only `exited` leaves no rejection of `started` unhandled.
     this.started.catch(() => {});
     this.exited.catch(() => {});
+  }
+
+  /** Its request went to the guest agent on `live`, as the call `id`. */
+  sent(live: Live, id: number): void {
+    this.#live = live;
+    this.#id = id;
   }
 
   markStarted(pid: number): void {
@@ -450,6 +479,7 @@ class SpawnedProcess implements Spawned {
   }
 
   write(data: Buffer | string): void {
+    if (!this.#stdin) return;
     const bytes = typeof data === "string" ? Buffer.from(data) : data;
     for (let at = 0; at < bytes.length; at += STDIN_PART) {
       if (!this.#owner.sendOn(this.#live, this.#id, "stdin", { data: bytes.subarray(at, at + STDIN_PART) })) return;
@@ -457,6 +487,8 @@ class SpawnedProcess implements Spawned {
   }
 
   end(): void {
+    if (!this.#stdin) return;
+    this.#stdin = false;
     this.#owner.sendOn(this.#live, this.#id, "stdinEnd", {});
   }
 
@@ -500,8 +532,7 @@ export class Spawner implements FileOps {
   /** Start `req` in the domain. */
   spawn(req: SpawnRequest, handlers: SpawnHandlers = {}): Spawned {
     const live = this.#ensure();
-    const id = nextCall(live);
-    const proc = new SpawnedProcess(this, live, id);
+    const proc = new SpawnedProcess(this, req.stdin === true);
     const file = req.argv[0] ?? "";
     if (live === undefined) {
       proc.fail(new SpawnerGoneError("the guest agent's channel is closed: this Harness starts no process"));
@@ -513,7 +544,8 @@ export class Spawner implements FileOps {
       return proc;
     }
     const call: SpawnCall = { kind: "spawn", file, state: "starting", handlers, proc };
-    this.#begin(live, id, call, "spawn", {
+    const id = nextCall(live);
+    const sent = this.#begin(live, id, call, "spawn", {
       argv: [...req.argv],
       env: { ...req.env },
       cwd: req.cwd,
@@ -524,6 +556,7 @@ export class Spawner implements FileOps {
       guestHarness: req.guestHarness === true,
       secretEnv: {},
     });
+    if (sent) proc.sent(live, id);
     return proc;
   }
 
@@ -550,7 +583,7 @@ export class Spawner implements FileOps {
     return this.#fileOp("lstat", path, "lstat", { path }) as Promise<LstatAnswer>;
   }
 
-  /** The names in a folder, sorted. A folder with more names than `max` (at most, and by default,
+  /** The names in a folder. A folder with more names than `max` (at most, and by default,
    * `MAX_READDIR`) fails with `TOO_LARGE`. */
   readdir(path: string, opts: { max?: number } = {}): Promise<string[]> {
     if (opts.max !== undefined && !isCount(opts.max)) {
@@ -621,7 +654,8 @@ export class Spawner implements FileOps {
    * at any part, no `..`, no other mount, no FIFO, no device, no folder. At most `max` bytes: a
    * larger file fails with `TOO_LARGE`. The flow is a credit window of `window` bytes (default
    * `STREAM_WINDOW`): the client gives credit as `body` is read, so a reader that does not read
-   * holds at most two windows (what waits in `body`, and the credit out). A part beyond the credit or beyond `max` breaks the contract.
+   * holds at most two windows (what waits for it, and the credit out), in whatever parts the bytes come (`JoinedBytes`). A
+   * part beyond the credit or beyond `max` breaks the contract.
    */
   readStream(root: string, path: string, opts: { max: number; window?: number }): ReadStream {
     const live = this.#ensure();
@@ -647,11 +681,23 @@ export class Spawner implements FileOps {
       resolveOpened,
       rejectOpened,
       body: undefined as unknown as Readable,
+      held: new JoinedBytes(),
+      wanted: false,
+      ended: false,
+      delivers: false,
     };
     call.body = new Readable({
-      highWaterMark: Math.max(1, Math.min(window, STREAM_WINDOW)),
-      read: () => this.#credit(live, id, call),
+      // It asks for the next piece when it holds none.
+      highWaterMark: 1,
+      read: () => {
+        // The reader takes the piece that the body holds.
+        const waits = call.held.size;
+        call.wanted = true;
+        this.#deliver(call);
+        this.#credit(live, id, call, waits);
+      },
       destroy: (err, cb) => {
+        call.held.clear();
         this.#cancelStream(live, id, call);
         cb(err);
       },
@@ -688,9 +734,9 @@ export class Spawner implements FileOps {
     try {
       if (opts.signal?.aborted) onAbort();
       const info = await opened;
-      const parts: Buffer[] = [];
+      const parts = new JoinedBytes();
       for await (const part of body) parts.push(part as Buffer);
-      return { ...info, data: Buffer.concat(parts) };
+      return { ...info, data: parts.takeAll() };
     } finally {
       opts.signal?.removeEventListener("abort", onAbort);
     }
@@ -836,21 +882,24 @@ export class Spawner implements FileOps {
   }
 
   /** Open a call: its request is the first frame. A request that the guest protocol does not take fails its call
-   * alone, in words for the caller: the guest agent's answer would name a field of the protocol. */
-  #begin<K extends ToKind>(live: Live, id: number, call: Call, kind: K, body: Body<K>): void {
+   * alone, in words for the caller: the guest agent's answer would name a field of the protocol. False: it was not sent,
+   * so no later frame of the call may go. */
+  #begin<K extends ToKind>(live: Live, id: number, call: Call, kind: K, body: Body<K>): boolean {
     live.calls.set(id, call);
     this.#hold(live);
     if (call.kind !== "spawn") this.#arm(live, id, call);
     try {
       this.sendOn(live, id, kind, body, true);
+      return true;
     } catch (err) {
       this.#settle(live, id);
       if (call.kind === "spawn") {
         const code = err instanceof Refusal ? spawnCode(err, body as unknown as Body<"spawn">) : "EINVAL";
         call.proc.fail(new SpawnError(call.file, code, String(err)));
       } else {
-        this.#failCall(call, requestError(err, call));
+        this.#failCall(call, requestError(err, call, body));
       }
+      return false;
     }
   }
 
@@ -929,13 +978,32 @@ export class Spawner implements FileOps {
     }
   }
 
-  /** Give a stream read more credit, up to its window, when less than half of it is left. */
-  #credit(live: Live | undefined, id: number, call: ReadCall): void {
+  /** Give the body of a stream read the next piece when it asked for one, and the end after the last piece. */
+  #deliver(call: ReadCall): void {
+    if (call.body.destroyed || !call.wanted || (call.held.size === 0 && !call.ended)) return;
+    call.wanted = false;
+    call.body.push(call.held.take() ?? null);
+  }
+
+  /** Deliver what came, after each frame of the chunk that is read now: so its small parts go as one piece. */
+  #deliverSoon(live: Live, id: number, call: ReadCall): void {
+    if (call.delivers) return;
+    call.delivers = true;
+    process.nextTick(() => {
+      call.delivers = false;
+      this.#deliver(call);
+      this.#credit(live, id, call, call.held.size + call.body.readableLength);
+    });
+  }
+
+  /** Give a stream read more credit, up to its window, when less than half of it is left. `waits` is how many bytes wait
+   * for the reader. */
+  #credit(live: Live | undefined, id: number, call: ReadCall, waits: number): void {
     if (live === undefined || live.dead || live.calls.get(id) !== call || call.cancelling) return;
-    // The body asks for more only while it holds less than one window (its high-water mark), so the
-    // client holds at most two windows: the bytes that wait for the reader, and the credit out.
-    // Credit goes when half of the window is used, and never past it. A body that asks and gets no
-    // credit now asks again at its next part, which the credit out brings.
+    // No credit while a whole window waits for the reader, so the client holds at most two windows: that one, and the
+    // credit out. Credit goes when half of the window is used, and never past it. Each part and each read of the body
+    // looks again.
+    if (waits >= Math.min(call.window, STREAM_WINDOW)) return;
     const left = call.granted - call.received;
     if (left * 2 > call.window) return;
     const give = call.window - left;
@@ -1089,6 +1157,8 @@ export class Spawner implements FileOps {
   #gone(live: Live, why: string): void {
     if (live.dead) return;
     live.dead = true;
+    // A caller can hold a process or a stream of this connection long after its end.
+    live.input.drop();
     const calls = [...live.calls.values()];
     live.calls.clear();
     this.#hold(live);
@@ -1121,7 +1191,16 @@ export class Spawner implements FileOps {
   #refuses(live: Live, { call, kind }: Start): string | undefined {
     if (kind === "hello") return "a second hello";
     if (call === 0) return this.#opts.onEvent === undefined ? "an event, which this Harness does not take" : undefined;
-    return live.calls.has(call) ? undefined : "a frame for no open call";
+    const open = live.calls.get(call);
+    if (open === undefined) return "a frame for no open call";
+    // The bound of a frame is that of its kind. So a kind that the call cannot get is refused now: it would choose
+    // a bound that is not the call's.
+    const name = FromGuestSchema.fields.find((f) => f.name === kind)!.localName;
+    const { words, kinds }: { words: string; kinds: string[] } =
+      open.kind === "spawn" || open.kind === "stream-read" || open.kind === "stream-write"
+        ? FRAMES[open.kind]
+        : { words: open.kind, kinds: [ANSWERS[open.kind]] };
+    return name === "error" || kinds.includes(name) ? undefined : `a ${name} frame for a ${words}`;
   }
 
   #onData(live: Live, chunk: Buffer): void {
@@ -1158,7 +1237,7 @@ export class Spawner implements FileOps {
 
   /** One whole frame, of a call that is open, or an event that has a taker (`#refuses`). */
   #onFrame(live: Live, input: Input): void {
-    const { message, refusal } = decode(FromGuestSchema, input.message);
+    const { message, refusal } = decode(FromGuestSchema, input.message, true);
     if (input.start.call === 0) return this.#onEvent(live, message?.frame, refusal);
     if (message === undefined || refusal !== undefined) return this.#broken(live, wrongWords(refusal!));
     const id = message.call;
@@ -1196,7 +1275,7 @@ export class Spawner implements FileOps {
     }
   }
 
-  /** The one answer of a file op. */
+  /** The one answer of a file op, of the kind that it can get (`#refuses`). */
   #onFileFrame(live: Live, id: number, call: FileCall, frame: Answer): void {
     if (frame.case === "error") {
       const { code, message } = frame.value;
@@ -1205,7 +1284,7 @@ export class Spawner implements FileOps {
         call.reject(new FileOpError(code, message.slice(0, 4096), call.path));
         return;
       }
-      if (call.max === undefined) return this.#broken(live, "ETOOLARGE for no read with a max");
+      if (call.max === undefined) return this.#broken(live, NO_MAX);
       this.#settle(live, id);
       const words =
         call.kind === "read"
@@ -1214,7 +1293,6 @@ export class Spawner implements FileOps {
       call.reject(new FileOpError(TOO_LARGE, words, call.path));
       return;
     }
-    if (frame.case !== ANSWERS[call.kind]) return this.#broken(live, `a ${frame.case} frame for a ${call.kind}`);
     let answer: unknown;
     switch (frame.case) {
       case "readResult":
@@ -1272,7 +1350,7 @@ export class Spawner implements FileOps {
   /** The error of a stream's error frame, or why the frame is no answer to it. */
   #errorOf(call: ReadCall | WriteCall, { code, message }: { code: string; message: string }): FileOpError | string {
     if (code === TOO_LARGE) {
-      if (call.kind !== "stream-read") return "ETOOLARGE for no read with a max";
+      if (call.kind !== "stream-read") return NO_MAX;
       return new FileOpError(TOO_LARGE, tooLargeWords(call.path, call.max), call.path);
     }
     return new FileOpError(code, message.slice(0, 4096), call.path);
@@ -1313,18 +1391,22 @@ export class Spawner implements FileOps {
         if (call.cancelling) return;
         if (call.granted === call.received) this.#disarm(call);
         else this.#arm(live, id, call);
-        if (!call.body.destroyed) call.body.push(bytes);
+        if (!call.body.destroyed) {
+          call.held.push(bytes);
+          this.#deliverSoon(live, id, call);
+        }
         return;
       }
       case "readEnd": {
         if (!call.opened || Number(frame.value.total) !== call.received)
           return this.#broken(live, "a readEnd frame out of order or with a wrong count");
         this.#settle(live, id);
-        if (!call.cancelling && !call.body.destroyed) call.body.push(null);
+        if (!call.cancelling) {
+          call.ended = true;
+          this.#deliverSoon(live, id, call);
+        }
         return;
       }
-      default:
-        return this.#broken(live, `a ${frame.case} frame for a stream read`);
     }
   }
 
@@ -1367,8 +1449,6 @@ export class Spawner implements FileOps {
         call.onClosed?.(undefined, call.sent);
         return;
       }
-      default:
-        return this.#broken(live, `a ${frame.case} frame for a stream write`);
     }
   }
 
@@ -1378,6 +1458,7 @@ export class Spawner implements FileOps {
     switch (frame.case) {
       case "error": {
         const { code, message } = frame.value;
+        if (code === TOO_LARGE) return this.#broken(live, NO_MAX);
         this.#settle(live, id);
         if (call.lost) return;
         if (call.state === "starting") {
@@ -1426,8 +1507,6 @@ export class Spawner implements FileOps {
         });
         return;
       }
-      default:
-        return this.#broken(live, `a ${frame.case} frame for a process`);
     }
   }
 
@@ -1449,25 +1528,46 @@ function nextCall(live: Live | undefined): number {
   return live === undefined ? 0 : ++live.last;
 }
 
-/** The error of a file op whose request the guest protocol does not take. */
-function requestError(err: unknown, { kind, path }: TimedCall): FileOpError {
+/** The longest path of a request, and the longest root or path beneath a root, in bytes (guest.proto). */
+const MAX_PATH = 65_536;
+const MAX_PATH_BENEATH = 4096;
+/** The most arguments, the most variables, and the most bytes of one of them (guest.proto, Spawn). */
+const MAX_ARGV = 1_048_576;
+const MAX_ENV = 65_536;
+const MAX_TEXT = 1024 * 1024;
+
+/** The error of a file op whose request, with the fields `body`, the guest protocol does not take. */
+function requestError(err: unknown, { kind, path }: TimedCall, body: object): FileOpError {
   const op = kind === "read" || kind === "write" ? "open" : kind;
+  const fail = (code: string, words: string) => new FileOpError(code, `${op} ${path}: ${words}`, path);
   if (kind === "write" && err instanceof Refusal && (err.class === "length" || err.within("write.data"))) {
-    return new FileOpError("EFBIG", `${op} ${path}: one write takes at most ${sizeWords(MAX_READ)}`, path);
+    return fail("EFBIG", `one write takes at most ${sizeWords(MAX_READ)}`);
   }
-  const words = ["read", "write", "stat", "lstat", "readdir", "unlink"].includes(kind)
-    ? "a path must be absolute, with no NUL"
-    : "a path beneath a root must be relative, with no empty part, `.` or `..`, and no NUL";
-  return new FileOpError("EINVAL", `${op} ${path}: ${words}`, path);
+  const { root, ...rest } = body as Record<string, unknown>;
+  const longest = Math.max(...Object.values(rest).map((v) => (typeof v === "string" ? Buffer.byteLength(v) : 0)));
+  if (root === undefined) {
+    // Linux's own code for a path that is too long, as for a shorter one that Linux refuses.
+    if (longest > MAX_PATH) return fail("ENAMETOOLONG", "file name too long");
+    return fail("EINVAL", "a path must be absolute, with no NUL");
+  }
+  if (err instanceof Refusal && err.paths.some((p) => p.endsWith(".root"))) {
+    return fail("EINVAL", `the root must be an absolute, clean path of at most ${MAX_PATH_BENEATH} bytes`);
+  }
+  if (longest > MAX_PATH_BENEATH) return fail("EINVAL", `a path beneath a root has at most ${MAX_PATH_BENEATH} bytes`);
+  return fail("EINVAL", "a path beneath a root must be relative, with no empty part, `.` or `..`, and no NUL");
 }
 
-/** The errno of a spawn that the guest protocol does not take: Linux's own E2BIG for an argument or a variable that
- * is too long, as for a shorter one that Linux refuses, and EINVAL for each other wrong value. */
+/** The errno of a spawn that the guest protocol does not take: Linux's own E2BIG when an argument or a variable is too
+ * long, or when there are too many, as for a shorter one that Linux refuses, and EINVAL for each other wrong value. */
 function spawnCode(refusal: Refusal, { argv, env }: Body<"spawn">): string {
   if (refusal.class === "length") return "E2BIG";
-  const texts = [...argv, ...Object.keys(env), ...Object.values(env)];
-  const long = refusal.paths.every((p) => ["spawn.argv", "spawn.env", "spawn.env.key"].includes(p));
-  return long && !texts.some((t) => t.includes("\0")) && env[""] === undefined ? "E2BIG" : "EINVAL";
+  const names = Object.keys(env);
+  const texts = [...argv, ...names, ...Object.values(env)];
+  const large =
+    argv.length > MAX_ARGV || names.length > MAX_ENV || texts.some((text) => Buffer.byteLength(text) > MAX_TEXT);
+  const sized = refusal.paths.every((p) => ["spawn.argv", "spawn.env", "spawn.env.key"].includes(p));
+  const wrong = texts.some((text) => text.includes("\0")) || names.some((name) => name === "" || name.includes("="));
+  return large && sized && !wrong ? "E2BIG" : "EINVAL";
 }
 
 /** Why a frame of the guest agent is not taken, for a sentence that starts with "the guest agent sent". It holds

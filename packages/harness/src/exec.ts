@@ -156,10 +156,14 @@ export class Execs {
         child.signal("SIGKILL");
         if (exec.output !== undefined) return;
         clearTimeout(exec.timer);
-        const tail = exec.tail;
-        if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail });
-        else if (signal !== null) this.settle(id, exec, { outcome: "killed", signal, tail });
-        else this.settle(id, exec, { outcome: "exited", code: code ?? 0, tail });
+        if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail: exec.tail });
+        else if (signal !== null) this.settle(id, exec, { outcome: "killed", signal, tail: exec.tail });
+        else if (code !== null) this.settle(id, exec, { outcome: "exited", code, tail: exec.tail });
+        else {
+          // The guest agent does not know how it ended, which is no success: the code that `bash` gives then (shell.ts).
+          this.append(exec, "jr2: the command ended, and the guest agent could not read its exit code\n");
+          this.settle(id, exec, { outcome: "exited", code: 128, tail: exec.tail });
+        }
       },
       (e: Error & { code?: unknown }) => {
         if (exec.output !== undefined) return;

@@ -20,7 +20,8 @@
 //   - a ToGuest at the guest agent: 64 MiB.
 // The bound of a kind is a bound on memory. A decoder makes an object of each item in a list, so a message of many
 // small items takes many times its own length: the most items of the list bound that, and a reader does not decode a
-// message above 4 KiB that has a wrong value (below).
+// message above 4 KiB that has a wrong value (below). The bounds of the Harness are far apart, so it also compares
+// the kind with the open call before it holds the rest of a frame: only a call that can get a large answer gets one.
 //
 // A CALL has a number. The peer gives it, from 1 up, and each new call has a larger number than the call
 // before it on the connection: no number is used twice. A frame that opens a call and each later frame of
@@ -47,9 +48,12 @@
 // The guest agent answers a request with a wrong VALUE with Error and the code EINVAL, and the connection
 // goes on; the start of the frame gives the call. A wrong value in a later frame, or a Signal whose name is no
 // signal, fails its call in the same way, because the guest agent cannot do what the frame says: a stream ends, and
-// the process group of a Spawn is killed with SIGKILL, and Error comes in the place of Exit. A later frame for a
+// the process group of a Spawn is killed with SIGKILL, and Error comes in the place of Exit. So does a later frame of
+// a kind that its call does not take: a Spawn takes Signal, Pause and Resume, and with `stdin` also Stdin and
+// StdinEnd; a StreamRead takes Credit and Cancel; a StreamWrite takes Chunk, Close and Cancel. A later frame for a
 // call that has ended does nothing, because the two can cross on the way; but a Signal still goes to a process
-// group for a time (below).
+// group for a time (below). A call with one answer takes no later frame, and one does nothing: the answer says what
+// the request did.
 //
 // EACH FIELD IS THERE. A decoder can tell an absent field from a zero (this file's edition gives each field
 // explicit presence), and a writer sets each field, also to 0, false or empty text. An absent field ends the
@@ -66,7 +70,8 @@
 // message of any kind, on its bytes, before the decode. So a new message or a new field needs no code for it. The
 // limits do not say how one value goes with another, or with the request that it answers. The comments say
 // that, and each end checks it itself: the program of a Spawn is not empty, an answer is not longer than the
-// `max` of its request, only a link has a target, and the total size of an EnvResult.
+// `max` of its request, a link has a target and nothing else has one, ETOOLARGE answers only a request with a `max`
+// of bytes or of names to read, and the total size of an EnvResult.
 //
 // AN ANSWER THAT DOES NOT FIT its limits, or the bound of its peer, is Error with the code EOVERFLOW: a file of the
 // Sandbox can have such a size, a time or a path, and it must not end the connection.
@@ -1397,7 +1402,8 @@ type Error struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// An errno by its C name (ENOENT), or one of the guest agent's own codes, which no errno has:
 	//
-	//	ETOOLARGE  the file or the folder is larger than the `max` of the request;
+	//	ETOOLARGE  the file or the folder is larger than the `max` of the request: of a Read, a Readdir or a
+	//	           StreamRead, and of no other one. A peer ends the connection when another request gets it;
 	//	ENOTREG    the path is a FIFO, a socket or a device, and the request reads or writes only a file.
 	//
 	// `E` and then 1 to 20 characters of `A-Z` and `0-9`.
@@ -1773,7 +1779,9 @@ func (*SecretRef_ValueOf) isSecretRef_Give() {}
 
 func (*SecretRef_PathOf) isSecretRef_Give() {}
 
-// Stdin gives bytes to the stdin of a Spawn with `stdin`.
+// Stdin gives bytes to the stdin of a Spawn with `stdin`. The guest agent holds what the process does not read yet, at
+// most 64 MiB: a Stdin that would pass that is EINVAL, and so is one after StdinEnd. What comes after the process
+// closed its stdin goes nowhere.
 type Stdin struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The bytes, at most 1 MiB.
@@ -1819,7 +1827,7 @@ func (x *Stdin) GetData() []byte {
 	return nil
 }
 
-// StdinEnd closes the stdin of a Spawn, after the bytes that came before it.
+// StdinEnd closes the stdin of a Spawn, after the bytes that came before it. A second one does nothing.
 type StdinEnd struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -2554,7 +2562,8 @@ type LstatResult struct {
 	Size *uint64 `protobuf:"varint,2,opt,name=size" json:"size,omitempty"`
 	// When it was last changed, in milliseconds since 1970. A time before 1970 is below 0.
 	MtimeMs *int64 `protobuf:"varint,3,opt,name=mtime_ms,json=mtimeMs" json:"mtime_ms,omitempty"`
-	// The text that a link holds, with no NUL. Empty for each other kind, and only there. Linux holds at most 4096
+	// The text that a link holds, with no NUL. Empty for each other kind, and only there: a link with no text, which a
+	// FUSE file system can give, is Error with EOVERFLOW. Linux holds at most 4096
 	// bytes, and each wrong byte becomes U+FFFD, which is 3 bytes: so at most 12288.
 	Target        *string `protobuf:"bytes,4,opt,name=target" json:"target,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2678,7 +2687,8 @@ func (x *Readdir) GetMax() uint32 {
 // ReaddirResult is the last frame of a Readdir.
 type ReaddirResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The names, sorted, at most the `max` of the Readdir. No name is empty, `.` or `..`, or holds a `/` or a
+	// The names, at most the `max` of the Readdir. The guest agent sorts them by their bytes. A peer does not check
+	// that, and takes a name that is there two times: U+FFFD and the cut can make two names one. No name is empty, `.` or `..`, or holds a `/` or a
 	// NUL, and each is at most 255 bytes, the longest name on Linux: a name that U+FFFD makes longer is cut. The most
 	// names, each at its longest, fit in the bound of the frame.
 	Names         []string `protobuf:"bytes,1,rep,name=names" json:"names,omitempty"`
@@ -3241,7 +3251,7 @@ func (x *Chunk) GetData() []byte {
 	return nil
 }
 
-// Close ends a StreamWrite and keeps its file.
+// Close ends a StreamWrite and keeps its file. A second one does nothing.
 type Close struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields

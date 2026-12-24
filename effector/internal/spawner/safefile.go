@@ -7,6 +7,7 @@ package spawner
 import (
 	"errors"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -63,7 +64,8 @@ type readStream struct {
 func (r *readStream) give(n int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.credit += n
+	// The sum stays in its type: no file has that many bytes.
+	r.credit += min(n, math.MaxInt64-r.credit)
 	r.cond.Signal()
 }
 

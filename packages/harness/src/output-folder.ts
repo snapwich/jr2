@@ -21,13 +21,15 @@
 // On the guest agent's connection (ADR-0084) the Sandbox does not see this folder: the Harness copies
 // each file into a folder of the Agents' TMPDIR (`copyOutputToSandbox`), and prunes that folder by
 // the same rule, through the spawner's `readdir`, `stat` and `unlink` (`OutputFolder` with `files`).
-// The times there are the Sandbox's clock.
+// The times there are the Sandbox's clock. One readdir gives at most `MAX_READDIR` names (guest.proto),
+// so a folder there that an Agent filled with more files is not pruned, and the log says so. jr2's own
+// files pass the bound long before that count.
 
 import { logLine } from "./log-line.ts";
 import { open, unlink } from "node:fs/promises";
 import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { FileOps } from "./spawner.ts";
+import { FileOpError, MAX_READDIR, TOO_LARGE, type FileOps } from "./spawner.ts";
 
 /** What the folder keeps after a call, besides the newest file and the files of calls in flight. */
 export const OUTPUT_KEEP_BYTES = 256 * 1024 * 1024;
@@ -38,10 +40,19 @@ export class OutputFolder {
   readonly #keepBytes: number;
   readonly #files: FileOps | undefined;
   readonly #inFlight = new Map<number, number>();
+  readonly #log: (line: string) => void;
   #next = 0;
+  /** The log has the line of a folder that is not pruned: it comes once, until a prune is good again. */
+  #said = false;
 
   /** `files`: the folder is the Sandbox's, reached through the spawner (ADR-0084). */
-  constructor(dir: string, keepBytes = OUTPUT_KEEP_BYTES, files?: FileOps) {
+  constructor(
+    dir: string,
+    keepBytes = OUTPUT_KEEP_BYTES,
+    files?: FileOps,
+    log: (line: string) => void = (line) => console.error(line),
+  ) {
+    this.#log = log;
     this.#dir = dir;
     this.#keepBytes = keepBytes;
     this.#files = files;
@@ -91,7 +102,18 @@ export class OutputFolder {
     let names: string[];
     try {
       names = await ops.readdir(this.#dir);
-    } catch {
+      this.#said = false;
+    } catch (err) {
+      if (err instanceof FileOpError && err.code === TOO_LARGE && !this.#said) {
+        this.#said = true;
+        this.#log(
+          logLine("harness", [
+            ["action", "output-not-pruned"],
+            ["path", this.#dir],
+            ["msg", `the folder has more than ${MAX_READDIR} names, so jr2 removes none of its old outputs`],
+          ]),
+        );
+      }
       return;
     }
     const files: OutputFile[] = [];

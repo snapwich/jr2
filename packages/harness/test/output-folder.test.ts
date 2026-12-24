@@ -7,6 +7,7 @@ import { mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OutputBound, OutputFolder } from "../src/output-folder.ts";
+import { FileOpError, type FileOps } from "../src/spawner.ts";
 import { pruning } from "../src/working-tools.ts";
 
 /** A file of `size` bytes, last changed `ageMs` ago. */
@@ -40,6 +41,27 @@ test("a file that a call in flight can still use is not removed", () => {
   assert.deepEqual(readdirSync(dir).sort(), ["long-call.log", "short-call.log"]);
   long();
   assert.deepEqual(readdirSync(dir).sort(), ["short-call.log"]);
+});
+
+test("a Sandbox's folder with more names than a readdir gives is not pruned, and the log says it once", async () => {
+  const lines: string[] = [];
+  let large = true;
+  const files = {
+    readdir: async () => {
+      if (large) throw new FileOpError("ETOOLARGE", "large", "/out");
+      return [];
+    },
+  } as unknown as FileOps;
+  const folder = new OutputFolder("/out", 10, files, (line) => void lines.push(line));
+  await folder.prune();
+  await folder.prune();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /action=output-not-pruned path=\/out msg="the folder has more than 100001 names/);
+  large = false;
+  await folder.prune();
+  large = true;
+  await folder.prune();
+  assert.equal(lines.length, 2);
 });
 
 test("pruning wraps bash: the folder is pruned after the call, also after a call that throws", async () => {

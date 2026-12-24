@@ -479,6 +479,116 @@ func TestALongStdinGoesInPieces(t *testing.T) {
 	}
 }
 
+// slowWrites makes WriteTimeout short for one test.
+func slowWrites(t *testing.T) {
+	old := WriteTimeout
+	WriteTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { WriteTimeout = old })
+}
+
+// A Run ends soon after its context, also while a guest agent reads each piece of its stdin just inside WriteTimeout.
+func TestASlowReaderOfTheStdinDoesNotHoldARun(t *testing.T) {
+	slowWrites(t)
+	conn, agent := played(t)
+	killed := make(chan bool, 1)
+	go func() {
+		m, err := agent.Next()
+		if err != nil {
+			return
+		}
+		agent.Answer(m.GetCall(), &guestpb.Started{Pid: new(uint32(2))})
+		for {
+			time.Sleep(350 * time.Millisecond)
+			if m, err = agent.Next(); err != nil {
+				return
+			}
+			if m.GetSignal() != nil {
+				killed <- m.GetSignal().GetName() == "SIGKILL"
+			}
+		}
+	}()
+	at := time.Now()
+	_, err := conn.Run(short(t, 200*time.Millisecond), Spawn{Argv: []string{"x"}, Cwd: "/",
+		Stdin: make([]byte, 8<<20), MaxStdout: 10})
+	if took := time.Since(at); !errors.Is(err, context.DeadlineExceeded) || took > 1500*time.Millisecond {
+		t.Errorf("%v after %v", err, took)
+	}
+	if !<-killed {
+		t.Error("the process was not killed")
+	}
+}
+
+// A guest agent that reads nothing holds a call for WriteTimeout and no longer: the close of the TLS connection waits
+// for no alert, and the other open calls end with it.
+func TestAGuestAgentThatReadsNothingHoldsACallForOneWriteAlone(t *testing.T) {
+	slowWrites(t)
+	r := newRig(t, "v")
+	c, err := tls.Dial("tcp", r.addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // a test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.NetConn().Close() }()
+	_, _ = c.Write(hello("v"))
+	conn, err := r.l.Peer(short(t, 5*time.Second), "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := frametest.NewAgent(c)
+	go func() {
+		// It reads the two requests, and no byte more.
+		for range 2 {
+			if m, err := agent.Next(); err == nil && m.GetSpawn() != nil {
+				agent.Answer(m.GetCall(), &guestpb.Started{Pid: new(uint32(2))})
+			}
+		}
+	}()
+	other := make(chan error, 1)
+	go func() { other <- conn.Mkdir(short(t, 20*time.Second), "/r", "d") }()
+	at := time.Now()
+	_, err = conn.Run(short(t, 10*time.Second), Spawn{Argv: []string{"x"}, Cwd: "/", Stdin: make([]byte, 64<<20),
+		MaxStdout: 10})
+	if took := time.Since(at); !errors.Is(err, ErrClosed) || took > 3*time.Second {
+		t.Errorf("the run: %v after %v", err, took)
+	}
+	if err := <-other; !errors.Is(err, ErrClosed) || time.Since(at) > 3*time.Second {
+		t.Errorf("the other call: %v after %v", err, time.Since(at))
+	}
+}
+
+// A connection whose guest agent does not read tells its open calls of its end before it writes the TLS alert.
+func TestTheCallsEndBeforeTheConnectionIsClosed(t *testing.T) {
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+	held := &heldClose{Conn: a, free: make(chan struct{})}
+	conn := NewConn(held)
+	call := make(chan error, 1)
+	go func() { call <- conn.Mkdir(short(t, 20*time.Second), "/r", "d") }()
+	if _, _, err := guestframe.AtGuest.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	go conn.Close()
+	select {
+	case err := <-call:
+		if !errors.Is(err, ErrClosed) {
+			t.Error(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the call waits for the close of the socket")
+	}
+	close(held.free)
+}
+
+// heldClose is a connection whose Close waits.
+type heldClose struct {
+	net.Conn
+	free chan struct{}
+}
+
+func (h *heldClose) Close() error {
+	<-h.free
+	return h.Conn.Close()
+}
+
 // guest.proto: each new call has a larger number than the call before it on the connection. Calls that open at one
 // time keep that order, which the guest agent checks (frametest.Agent.Next).
 func TestCallsThatOpenAtOneTimeKeepTheOrderOfTheirNumbers(t *testing.T) {
@@ -510,8 +620,18 @@ func TestCallsThatOpenAtOneTimeKeepTheOrderOfTheirNumbers(t *testing.T) {
 func TestARequestThatIsWrongFailsAloneAndIsNotSent(t *testing.T) {
 	conn := real(t)
 	ctx := short(t, 10*time.Second)
-	if err := conn.Mkdir(ctx, "/", "../x"); !Is(err, "EINVAL") {
-		t.Fatalf("a path that leaves the root: %v", err)
+	_, open := conn.OpenStream(ctx, "/", "../x", 1)
+	_, create := conn.CreateFile(ctx, "/", "../x", 0o600)
+	for name, err := range map[string]error{
+		"mkdir": conn.Mkdir(ctx, "/", "../x"), "remove": conn.Remove(ctx, "/", "../x"), "open": open, "create": create,
+	} {
+		// The words are for a person, so they say what is wrong with the path.
+		if !Is(err, "EINVAL") || !strings.Contains(err.Error(), "could leave the root") {
+			t.Fatalf("%s: a path that leaves the root: %v", name, err)
+		}
+	}
+	if err := conn.Mkdir(ctx, "relative", "x"); !Is(err, "EINVAL") {
+		t.Fatalf("a root that is not absolute: %v", err)
 	}
 	if err := conn.Mkdir(ctx, "/", "\xff"); err == nil || Is(err, "EINVAL") || errors.Is(err, ErrClosed) {
 		t.Fatalf("a path that is not UTF-8: %v", err)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/snapwich/jr2/effector/internal/beneath"
 	"github.com/snapwich/jr2/effector/internal/guestpb"
 )
 
@@ -19,6 +20,15 @@ const Window = 256 << 10
 // creditStep is how many bytes the caller of a stream takes before the Effector gives their credit back. It is well
 // below Window, so the guest agent never waits for credit while the caller waits for bytes.
 const creditStep = 64 << 10
+
+// pathError is why the guest agent would refuse rel, in words for a person: the refusal of the frame names only the
+// field. Nil: it takes rel.
+func pathError(rel string) error {
+	if _, err := beneath.Parts(rel); err != nil {
+		return &Error{Code: codeInvalid, Message: Words(err.Error(), 300)}
+	}
+	return nil
+}
 
 // Stream is one file of the guest agent's pod, read in parts with a credit window (StreamRead). Read gives its
 // bytes; Close ends it.
@@ -46,7 +56,11 @@ func (s *Stream) take(m *guestpb.FromGuest) (bool, error) {
 	defer s.mu.Unlock()
 	switch f := m.GetFrame().(type) {
 	case *guestpb.FromGuest_Error:
-		s.finish(errorOf(f.Error))
+		failure, err := refused(f.Error, true)
+		if err != nil {
+			return false, err
+		}
+		s.finish(failure)
 		return true, nil
 	case *guestpb.FromGuest_ReadOpened:
 		size := int64(f.ReadOpened.GetSize())
@@ -111,6 +125,9 @@ func (c *Conn) OpenStream(ctx context.Context, root, rel string, most int64) (*S
 
 // askStream sends the request of a stream.
 func (c *Conn) askStream(ctx context.Context, root, rel string, most int64) (*Stream, error) {
+	if err := pathError(rel); err != nil {
+		return nil, err
+	}
 	s := &Stream{c: c, ctx: ctx, flow: newFlow(), left: most, credit: Window}
 	var err error
 	s.number, err = c.open(&guestpb.ToGuest{Frame: &guestpb.ToGuest_StreamRead{StreamRead: &guestpb.StreamRead{
@@ -193,7 +210,11 @@ func (w *FileWriter) take(m *guestpb.FromGuest) (bool, error) {
 	defer w.mu.Unlock()
 	switch f := m.GetFrame().(type) {
 	case *guestpb.FromGuest_Error:
-		w.finish(errorOf(f.Error))
+		failure, err := refused(f.Error, false)
+		if err != nil {
+			return false, err
+		}
+		w.finish(failure)
 		return true, nil
 	case *guestpb.FromGuest_WriteOpened:
 		if w.opened {
@@ -244,6 +265,9 @@ func (c *Conn) CreateFile(ctx context.Context, root, rel string, mode uint32) (*
 
 // askFile sends the request of a file write.
 func (c *Conn) askFile(ctx context.Context, root, rel string, mode uint32) (*FileWriter, error) {
+	if err := pathError(rel); err != nil {
+		return nil, err
+	}
 	w := &FileWriter{c: c, ctx: ctx, flow: newFlow()}
 	var err error
 	w.number, err = c.open(&guestpb.ToGuest{Frame: &guestpb.ToGuest_StreamWrite{StreamWrite: &guestpb.StreamWrite{
@@ -314,6 +338,9 @@ func isDone(m *guestpb.FromGuest) bool { return m.GetDone() != nil }
 
 // Mkdir makes rel beneath root, and each missing folder above it.
 func (c *Conn) Mkdir(ctx context.Context, root, rel string) error {
+	if err := pathError(rel); err != nil {
+		return err
+	}
 	_, err := c.ask(ctx, mkdirRequest(root, rel), isDone)
 	return err
 }
@@ -331,6 +358,9 @@ func isRemoved(m *guestpb.FromGuest) bool { return m.GetRemoveResult() != nil }
 // Remove removes rel beneath root, with all it holds, in calls of a bounded
 // size until no name is left or ctx ends. A name that is not there is no error.
 func (c *Conn) Remove(ctx context.Context, root, rel string) error {
+	if err := pathError(rel); err != nil {
+		return err
+	}
 	for {
 		m, err := c.ask(ctx, removeRequest(root, rel), isRemoved)
 		if Is(err, "ENOENT") {

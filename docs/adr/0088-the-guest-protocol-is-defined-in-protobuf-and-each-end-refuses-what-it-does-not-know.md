@@ -48,11 +48,13 @@ frame in two ways. In the other, a request loses a word on the way: a rename tha
   last. It also makes an object of each name in a list: 64 MiB of empty names took about 800 MB in node, and 4 MiB took
   about 90 MB (measured 2026-12-23). So the reader first finds the one member in the bytes, and checks its length
   against the bound of that kind. Only the answer that is one file's bytes and the answer that is a folder's names may
-  be large. The limit of the list bounds the names, and a large message with a list that is too long is refused and not
-  decoded.
+  be large. The Harness also refuses a kind that the open call cannot get before it holds the rest, so a guest agent
+  cannot choose the bound of a large answer for a process. The limit of the list bounds the names, and a large message
+  with a list that is too long is refused and not decoded.
 - **Both clients follow one rule for a wrong frame: the connection ends.** That includes a frame for a call that is not
   open. A client that gave up on a call reads and drops its frames until the last one, so a late frame is not a wrong
-  frame.
+  frame. The guest agent has one rule for a later frame that its call cannot take, by its value or by its kind: the call
+  fails, because the guest agent did not do what the frame says.
 - **A frame is a length and a message.** The reader checks the length before it holds a byte. Bytes travel as they are,
   not as text.
 - **Shared cases keep the implementations equal.** A folder beside the definition holds messages, each with its verdict,

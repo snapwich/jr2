@@ -1501,6 +1501,247 @@
     }
   },
   {
+    "name": "stdin for a process with no stdin fails it",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "stdin: the process has no stdin"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "stdin after its end fails the process",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": true,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdinEnd": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "stdin: it came after the end of the stdin"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a cancel for a process fails it",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "cancel": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "cancel: a process takes no such frame"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a chunk for a stream read fails it",
+    "run": ["guest"],
+    "files": {
+      "f": "0123"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 0
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "4",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "chunk: this stream takes no such frame"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a credit for a stream write fails it, and its file is removed",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "f",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "credit": {
+            "bytes": 5
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "credit: this stream takes no such frame"
+          }
+        }
+      }
+    ],
+    "after": {
+      "f": null
+    }
+  },
+  {
     "name": "a call number of 0",
     "run": ["guest"],
     "steps": [
@@ -2511,6 +2752,188 @@
             "target": "x"
           }
         }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a link with no target",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "lstat": {
+            "path": "/l"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "lstatResult": {
+            "kind": "FILE_KIND_LINK",
+            "size": "1",
+            "mtimeMs": "5",
+            "target": ""
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "names that are not sorted, and one two times: a peer takes them",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "readdir": {
+            "path": "/d",
+            "max": 10
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readdirResult": {
+            "names": ["b", "a", "a"]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "ETOOLARGE for a request with no max",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "mkdir": {
+            "root": "/r",
+            "path": "d"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ETOOLARGE",
+            "message": "large"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "ETOOLARGE for a stream write",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "/r",
+            "path": "f",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ETOOLARGE",
+            "message": "large"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "ETOOLARGE for a process",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["x"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ETOOLARGE",
+            "message": "large"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a kind that the call cannot get: the Harness does not wait for the rest of a large frame",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["x"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "fromHex": "03c0000c0801428580801e0a8080801e6161616161616161"
       },
       {
         "ends": "peer"

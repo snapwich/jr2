@@ -223,6 +223,8 @@ func (r *sessionRun) send(m *guestpb.ToGuest) {
 			}
 		case *guestpb.StreamWrite:
 			c.writer, err = r.conn.CreateFile(r.ctx, f.GetRoot(), f.GetPath(), f.GetMode())
+		case *guestpb.Mkdir:
+			err = r.conn.Mkdir(r.ctx, f.GetRoot(), f.GetPath())
 		case *guestpb.Chunk:
 			_, err = c.writer.Write(f.GetData())
 		case *guestpb.Close:

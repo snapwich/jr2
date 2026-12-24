@@ -85,7 +85,11 @@ type Process struct {
 func (p *Process) take(m *guestpb.FromGuest) (bool, error) {
 	switch f := m.GetFrame().(type) {
 	case *guestpb.FromGuest_Error:
-		p.finish(Exit{}, errorOf(f.Error))
+		failure, err := refused(f.Error, false)
+		if err != nil {
+			return false, err
+		}
+		p.finish(Exit{}, failure)
 		return true, nil
 	case *guestpb.FromGuest_Started:
 		if p.started {
@@ -196,9 +200,13 @@ func (p *Process) Close() { p.givenUp.Store(true) }
 // maxStdin is the most bytes of one Stdin frame.
 var maxStdin = int(guestframe.LimitOf(&guestpb.Stdin{}, "data").GetMaxBytes())
 
-// giveStdin writes all of the process's stdin and ends it.
-func (p *Process) giveStdin(in []byte) error {
+// giveStdin writes all of the process's stdin and ends it. It stops between two pieces when ctx ended, so a guest
+// agent that reads slowly holds the caller for the time of one write.
+func (p *Process) giveStdin(ctx context.Context, in []byte) error {
 	for len(in) > 0 {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
 		n := min(len(in), maxStdin)
 		if err := p.c.send(p.number, &guestpb.ToGuest{Frame: &guestpb.ToGuest_Stdin{
 			Stdin: &guestpb.Stdin{Data: in[:n]}}}); err != nil {
@@ -257,7 +265,8 @@ func (c *Conn) Run(ctx context.Context, s Spawn) (Exit, error) {
 		return Exit{}, err
 	}
 	if s.Stdin != nil {
-		if err := p.giveStdin(s.Stdin); err != nil {
+		if err := p.giveStdin(ctx, s.Stdin); err != nil {
+			p.kill()
 			return Exit{}, err
 		}
 	}

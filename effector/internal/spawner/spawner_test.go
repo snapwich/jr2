@@ -2,6 +2,7 @@ package spawner
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -156,20 +158,55 @@ func (s *served) result() int {
 	}
 }
 
+// gone waits until the process pid has ended, or for -pid each process of its group. A zombie has ended: it stays
+// until its parent reaps it, and PID 1 of a container can be a program that reaps nothing.
 func gone(pid int) bool {
 	for range 100 {
-		if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
+		if err := syscall.Kill(pid, 0); err == syscall.ESRCH || !runs(pid) {
 			return true
-		}
-		if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
-			fields := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
-			if len(fields) > 0 && fields[0] == "Z" {
-				return true
-			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	return false
+}
+
+// runs says whether /proc has the process pid, or for -pid a process of its group, that is no zombie.
+func runs(pid int) bool {
+	stats, _ := filepath.Glob("/proc/[0-9]*/stat")
+	for _, file := range stats {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		// After the name: the state, the parent and the group.
+		fields := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+		if len(fields) < 3 || fields[0] == "Z" {
+			continue
+		}
+		if file == "/proc/"+strconv.Itoa(pid)+"/stat" || fields[2] == strconv.Itoa(-pid) {
+			return true
+		}
+	}
+	return false
+}
+
+// A group that has only a zombie is gone, and one with a process that runs is not.
+func TestGoneTakesAZombieAsEnded(t *testing.T) {
+	cmd := exec.Command("sleep", "100")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	pid := cmd.Process.Pid
+	if !runs(pid) || !runs(-pid) {
+		t.Error("a process that runs is gone")
+	}
+	_ = cmd.Process.Kill()
+	// It has no Wait yet, so it is a zombie.
+	if !gone(pid) || !gone(-pid) {
+		t.Error("a zombie is not gone")
+	}
 }
 
 // pidIn is the pid that a program printed.
@@ -451,6 +488,17 @@ func TestLstat(t *testing.T) {
 	frametest.WantError(t, "none", h.Ask(&guestpb.Lstat{Path: new(filepath.Join(dir, "none"))}), "ENOENT", "")
 }
 
+// A link with no target, which a FUSE file system can give, is EOVERFLOW: the peer ends the connection on such an answer.
+func TestALinkWithNoTargetIsNotSent(t *testing.T) {
+	var refused *safeError
+	if _, err := linkTarget("/x", ""); !errors.As(err, &refused) || refused.code != codeOverflow {
+		t.Errorf("%v", err)
+	}
+	if got, err := linkTarget("/x", "a\xffb"); err != nil || got != "a\ufffdb" {
+		t.Errorf("%q %v", got, err)
+	}
+}
+
 // A request with a wrong value answers EINVAL with the name of the field, and the connection goes on. (Each wrong
 // frame that ends the connection is in the sessions.)
 func TestARequestWithAWrongValue(t *testing.T) {
@@ -504,6 +552,60 @@ func TestAWrongLaterFrameFailsItsSpawn(t *testing.T) {
 	}
 	if r := h.Run(frametest.Spawn("true")); !r.Good() || h.Held() != 1 {
 		t.Fatalf("%+v, and %d frames that no call asked for", r, h.Held()-1)
+	}
+}
+
+// guest.proto, Stdin: at most 64 MiB wait for a process that does not read. One byte more fails the call, and the
+// guest agent holds no more. What a process does not take, because it closed its stdin, waits nowhere.
+func TestTheStdinThatWaitsIsBounded(t *testing.T) {
+	h := serve(t, Options{})
+	s := frametest.Spawn("sleep", "100")
+	s.Stdin = new(true)
+	call := h.Open(s)
+	pid := started(t, h.Peer, call)
+	mib := &guestpb.Stdin{Data: make([]byte, 1<<20)}
+	for range maxStdinWaiting / (1 << 20) {
+		h.Later(call, mib)
+	}
+	if m := h.Try(call, 100*time.Millisecond); m != nil {
+		t.Fatalf("64 MiB: %v", m)
+	}
+	h.Later(call, &guestpb.Stdin{Data: []byte("a")})
+	frametest.WantError(t, "one byte more", h.Next(call), "EINVAL", "stdin")
+	if !gone(pid) {
+		t.Error("the process runs on")
+	}
+	closed := frametest.Spawn("sh", "-c", "exec 0<&-; echo closed; sleep 0.5; echo end")
+	closed.Stdin = new(true)
+	call = h.Open(closed)
+	started(t, h.Peer, call)
+	h.Next(call)
+	for range 2 * maxStdinWaiting / (1 << 20) {
+		h.Later(call, mib)
+	}
+	if r := h.Collect(call); r.Stdout != "end\n" || !r.Good() {
+		t.Errorf("a process that closed its stdin: %+v", r)
+	}
+}
+
+// Many small Stdins cost no more memory than their bytes: they wait in one piece.
+func TestSmallStdinsWaitTogether(t *testing.T) {
+	r, w := io.Pipe()
+	q := newStdinQueue(w)
+	for range 200_000 {
+		if !q.push([]byte("ab")) {
+			t.Fatal("a small stdin was refused")
+		}
+	}
+	q.mu.Lock()
+	pieces := len(q.chunks)
+	q.mu.Unlock()
+	if pieces > 10 {
+		t.Errorf("%d pieces wait", pieces)
+	}
+	q.end()
+	if b, err := io.ReadAll(r); err != nil || string(b) != strings.Repeat("ab", 200_000) {
+		t.Errorf("%d bytes came, %v", len(b), err)
 	}
 }
 
@@ -600,6 +702,53 @@ func TestAnAtEndKillSpawnEndsWithTheConnectionAndIsReapedFirst(t *testing.T) {
 	}
 	if err := syscall.Kill(freePid, 0); err != nil {
 		t.Fatalf("the AT_END_RUN_ON spawn ended with the spawner: %v", err)
+	}
+}
+
+// Each end of the connection, good or wrong, waits until an AT_END_KILL spawn is reaped. The reap is held here, so an
+// end that does not wait comes before it in each run.
+func TestEachEndWaitsForTheReapOfAnAtEndKillSpawn(t *testing.T) {
+	stat, err := guestframe.AtGuest.Encode(frametest.ToGuest(2, &guestpb.Stat{Path: new("/")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	callOf0 := slices.Clone(stat)
+	callOf0[guestframe.LengthBytes+1] = 0
+	for name, end := range map[string]struct {
+		bytes []byte
+		code  int
+	}{
+		"between two frames": {nil, 0},
+		"a length of 0":      {[]byte{0, 0, 0, 0}, 2},
+		"a cut frame":        {stat[:len(stat)-1], 2},
+		"a call of 0":        {callOf0, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var reaped atomic.Bool
+			h := serve(t, Options{Wait: func(p *os.Process) (*os.ProcessState, error) {
+				state, err := p.Wait()
+				time.Sleep(200 * time.Millisecond)
+				reaped.Store(true)
+				return state, err
+			}})
+			tied := frametest.Spawn("sleep", "100")
+			tied.AtEnd = new(guestpb.AtEnd_AT_END_KILL)
+			started(t, h.Peer, h.Open(tied))
+			if end.bytes != nil {
+				h.Raw(end.bytes)
+			}
+			// A wrong frame ends the connection by itself.
+			if name == "between two frames" || name == "a cut frame" {
+				_ = h.conn.Close()
+			}
+			code := h.result()
+			if !reaped.Load() {
+				t.Error("the connection ended before the process was reaped")
+			}
+			if code != end.code {
+				t.Errorf("the end gave %d, want %d", code, end.code)
+			}
+		})
 	}
 }
 

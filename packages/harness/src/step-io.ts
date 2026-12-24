@@ -385,7 +385,9 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
           code: exit.code ?? 1,
           out: Buffer.concat(out, outLen),
           err: err.trim(),
-          ...(exit.code === null ? { fault: `${r.argv[0]} ended by ${exit.signal}` } : {}),
+          ...(exit.code === null
+            ? { fault: `${r.argv[0]} ended by ${exit.signal ?? "a cause that is not known"}` }
+            : {}),
         });
       },
       (e: unknown) => {

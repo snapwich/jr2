@@ -111,8 +111,10 @@ type spawner struct {
 
 // proc is one spawned process.
 type proc struct {
-	pgid  int
-	stdin *stdinQueue
+	pgid int
+	// stdin is nil for a Spawn with no `stdin`. stdinEnded says that its StdinEnd came: of the serving loop alone.
+	stdin      *stdinQueue
+	stdinEnded bool
 	// exited: the last frame of the call is sent, or is about to be. Under spawner.mu.
 	exited bool
 	// broken is why a later frame of the call failed it, or "": Error with it comes in the place of Exit. Under
@@ -200,38 +202,21 @@ func (s *spawner) next(r io.Reader) error {
 			return nil
 		}
 	}
-	s.handle(start.Call, m)
+	if opensCall[start.Kind] {
+		s.handle(start.Call, m)
+	} else if why := s.later(start.Call, m); why != "" {
+		s.breakCall(start.Call, start.Kind+": "+why)
+	}
 	return nil
 }
 
+// handle does what a request says.
+//
 //nolint:gocyclo // one case for each kind of the definition, each a few lines
 func (s *spawner) handle(call uint32, m *guestpb.ToGuest) {
 	switch f := m.GetFrame().(type) {
 	case *guestpb.ToGuest_Spawn:
 		s.spawn(call, f.Spawn)
-	case *guestpb.ToGuest_Stdin:
-		if p := s.proc(call); p != nil && p.stdin != nil {
-			p.stdin.push(f.Stdin.GetData())
-		}
-	case *guestpb.ToGuest_StdinEnd:
-		if p := s.proc(call); p != nil && p.stdin != nil {
-			p.stdin.end()
-		}
-	case *guestpb.ToGuest_Signal:
-		sig, ok := signalNumbers[f.Signal.GetName()]
-		if !ok {
-			s.breakCall(call, fmt.Sprintf("signal: %q is no signal name", f.Signal.GetName()))
-			return
-		}
-		if p := s.proc(call); p != nil {
-			// ESRCH: the group has ended. Nothing to do, as a kill of an ended process.
-			_ = syscall.Kill(-p.pgid, sig)
-		}
-	case *guestpb.ToGuest_Pause:
-		s.pause(call, true)
-	case *guestpb.ToGuest_Resume:
-		s.pause(call, false)
-
 	case *guestpb.ToGuest_Read:
 		s.answer(call, func() (*guestpb.FromGuest, error) { return readFile(f.Read.GetPath(), f.Read.GetMax()) })
 	case *guestpb.ToGuest_Write:
@@ -253,24 +238,8 @@ func (s *spawner) handle(call uint32, m *guestpb.ToGuest) {
 
 	case *guestpb.ToGuest_StreamRead:
 		s.openRead(call, f.StreamRead)
-	case *guestpb.ToGuest_Credit:
-		if r, ok := s.streamOf(call).(*readStream); ok {
-			r.give(int64(f.Credit.GetBytes()))
-		}
 	case *guestpb.ToGuest_StreamWrite:
 		s.openWrite(call, f.StreamWrite)
-	case *guestpb.ToGuest_Chunk:
-		if w, ok := s.streamOf(call).(*writeStream); ok {
-			w.push(f.Chunk.GetData())
-		}
-	case *guestpb.ToGuest_Close:
-		if w, ok := s.streamOf(call).(*writeStream); ok {
-			w.close()
-		}
-	case *guestpb.ToGuest_Cancel:
-		if st := s.streamOf(call); st != nil {
-			st.stop()
-		}
 	case *guestpb.ToGuest_Mkdir:
 		s.answer(call, func() (*guestpb.FromGuest, error) {
 			return doneOr(asError(mkdirBeneath(f.Mkdir.GetRoot(), f.Mkdir.GetPath())))
@@ -287,6 +256,76 @@ func (s *spawner) handle(call uint32, m *guestpb.ToGuest) {
 			return doneOr(asError(defaultACLBeneath(f.DefaultAcl.GetRoot(), f.DefaultAcl.GetPath())))
 		})
 	}
+}
+
+// The words of a later frame that its call cannot take.
+const (
+	notForSpawn  = "a process takes no such frame"
+	notForStream = "this stream takes no such frame"
+)
+
+// later does what a later frame of a call says, or gives why the call cannot take it, which fails the call. A call
+// that has ended, or that has one answer, takes nothing.
+func (s *spawner) later(call uint32, m *guestpb.ToGuest) (why string) {
+	switch st := s.streamOf(call).(type) {
+	case *readStream:
+		switch f := m.GetFrame().(type) {
+		case *guestpb.ToGuest_Credit:
+			st.give(int64(f.Credit.GetBytes()))
+		case *guestpb.ToGuest_Cancel:
+			st.stop()
+		default:
+			return notForStream
+		}
+		return ""
+	case *writeStream:
+		switch f := m.GetFrame().(type) {
+		case *guestpb.ToGuest_Chunk:
+			st.push(f.Chunk.GetData())
+		case *guestpb.ToGuest_Close:
+			st.close()
+		case *guestpb.ToGuest_Cancel:
+			st.stop()
+		default:
+			return notForStream
+		}
+		return ""
+	}
+	p := s.proc(call)
+	if p == nil {
+		return ""
+	}
+	switch f := m.GetFrame().(type) {
+	case *guestpb.ToGuest_Stdin:
+		switch {
+		case p.stdin == nil:
+			return "the process has no stdin"
+		case p.stdinEnded:
+			return "it came after the end of the stdin"
+		case !p.stdin.push(f.Stdin.GetData()):
+			return fmt.Sprintf("more than %d bytes wait for the process, which does not read its stdin", maxStdinWaiting)
+		}
+	case *guestpb.ToGuest_StdinEnd:
+		if p.stdin == nil {
+			return "the process has no stdin"
+		}
+		p.stdinEnded = true
+		p.stdin.end()
+	case *guestpb.ToGuest_Signal:
+		sig, ok := signalNumbers[f.Signal.GetName()]
+		if !ok {
+			return fmt.Sprintf("%q is no signal name", f.Signal.GetName())
+		}
+		// ESRCH: the group has ended. Nothing to do, as a kill of an ended process.
+		_ = syscall.Kill(-p.pgid, sig)
+	case *guestpb.ToGuest_Pause:
+		s.pause(call, true)
+	case *guestpb.ToGuest_Resume:
+		s.pause(call, false)
+	default:
+		return notForSpawn
+	}
+	return ""
 }
 
 // answer does the work of a call that has one answer, beside the serving loop, and sends the answer.
@@ -838,13 +877,22 @@ func drain(fd int, buf []byte) {
 	}
 }
 
+// maxStdinWaiting is the most bytes of stdin that wait for one process that does not read them (guest.proto, Stdin).
+const maxStdinWaiting = 64 << 20
+
+// stdinPiece is how long a piece of the queue grows before the next small Stdin starts a new one: so many small ones
+// cost the memory of their bytes alone.
+const stdinPiece = 64 << 10
+
 // stdinQueue writes a child's stdin in order, without holding the connection: a child that does not
 // read its stdin stops only its own queue.
 type stdinQueue struct {
 	mu     sync.Mutex
 	cond   *sync.Cond
 	chunks [][]byte
-	ending bool
+	// waiting is how many bytes came and are not written.
+	waiting int
+	ending  bool
 }
 
 func newStdinQueue(w io.WriteCloser) *stdinQueue {
@@ -864,11 +912,15 @@ func newStdinQueue(w io.WriteCloser) *stdinQueue {
 			chunk := q.chunks[0]
 			q.chunks = q.chunks[1:]
 			q.mu.Unlock()
-			if _, err := w.Write(chunk); err != nil {
+			_, err := w.Write(chunk)
+			q.mu.Lock()
+			q.waiting -= len(chunk)
+			if err != nil {
 				// The child closed its stdin: what is left goes nowhere.
-				q.mu.Lock()
-				q.chunks, q.ending = nil, true
-				q.mu.Unlock()
+				q.chunks, q.waiting, q.ending = nil, 0, true
+			}
+			q.mu.Unlock()
+			if err != nil {
 				return
 			}
 		}
@@ -876,13 +928,24 @@ func newStdinQueue(w io.WriteCloser) *stdinQueue {
 	return q
 }
 
-func (q *stdinQueue) push(b []byte) {
+// push adds b, which it keeps. It says false, and takes nothing, when more than maxStdinWaiting bytes would wait.
+func (q *stdinQueue) push(b []byte) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.ending && len(b) > 0 {
-		q.chunks = append(q.chunks, b)
-		q.cond.Signal()
+	if q.ending || len(b) == 0 {
+		return true
 	}
+	if q.waiting+len(b) > maxStdinWaiting {
+		return false
+	}
+	q.waiting += len(b)
+	if n := len(q.chunks); n > 0 && len(q.chunks[n-1])+len(b) <= stdinPiece {
+		q.chunks[n-1] = append(q.chunks[n-1], b...)
+	} else {
+		q.chunks = append(q.chunks, b)
+	}
+	q.cond.Signal()
+	return true
 }
 
 func (q *stdinQueue) end() {
@@ -969,6 +1032,9 @@ func lstat(path string) (*guestpb.FromGuest, error) {
 		if target, err = os.Readlink(path); err != nil {
 			return nil, err
 		}
+		if target, err = linkTarget(path, target); err != nil {
+			return nil, err
+		}
 		kind = guestpb.FileKind_FILE_KIND_LINK
 	case info.Mode().IsRegular():
 		kind = guestpb.FileKind_FILE_KIND_FILE
@@ -976,25 +1042,47 @@ func lstat(path string) (*guestpb.FromGuest, error) {
 		kind = guestpb.FileKind_FILE_KIND_DIRECTORY
 	}
 	return &guestpb.FromGuest{Frame: &guestpb.FromGuest_LstatResult{LstatResult: &guestpb.LstatResult{
-		Kind: &kind, Size: new(uint64(info.Size())), MtimeMs: new(info.ModTime().UnixMilli()), Target: new(text(target)),
+		Kind: &kind, Size: new(uint64(info.Size())), MtimeMs: new(info.ModTime().UnixMilli()), Target: &target,
 	}}}, nil
 }
 
-// readdir answers a Readdir.
+// linkTarget is the text of the link at path as an answer. A FUSE file system can give an empty one, and the peer
+// takes no link with no target.
+func linkTarget(path, target string) (string, error) {
+	if target == "" {
+		return "", refuse(codeOverflow, "lstat %s: the link has no target", path)
+	}
+	return text(target), nil
+}
+
+// readdirBatch is how many names one read of a folder takes.
+const readdirBatch = 4096
+
+// readdir answers a Readdir. It reads no more names than the max and one, because Workspace code chooses how many the
+// folder has.
 func readdir(path string, maxNames uint32) (*guestpb.FromGuest, error) {
-	entries, err := os.ReadDir(path)
+	// O_DIRECTORY: the open of a FIFO would wait.
+	dir, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) > int(maxNames) {
-		return nil, refuse(codeTooLarge, "readdir %s: the folder has %d names, more than the max of %d",
-			path, len(entries), maxNames)
+	defer func() { _ = dir.Close() }()
+	var names []string
+	for {
+		more, err := dir.Readdirnames(min(readdirBatch, int(maxNames)+1-len(names)))
+		for _, name := range more {
+			names = append(names, cut(text(name), maxName))
+		}
+		if len(names) > int(maxNames) {
+			return nil, refuse(codeTooLarge, "readdir %s: the folder has more than %d names", path, maxNames)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	names := make([]string, len(entries))
-	for i, e := range entries {
-		names[i] = cut(text(e.Name()), maxName)
-	}
-	// Again, because U+FFFD does not sort as the byte that it replaced.
 	slices.Sort(names)
 	result := &guestpb.ReaddirResult{Names: names}
 	return &guestpb.FromGuest{Frame: &guestpb.FromGuest_ReaddirResult{ReaddirResult: result}}, nil
