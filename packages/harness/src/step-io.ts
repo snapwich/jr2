@@ -118,7 +118,7 @@ export async function writeInto(w: StepWrite, piece: Buffer): Promise<void> {
 }
 
 /** The most bytes of a program's stderr that a step keeps: git's words, and the Sandbox's. */
-const MAX_ERR = 256 * 1024;
+export const MAX_ERR = 256 * 1024;
 
 /** A step that was stopped: each call of its seam after the stop throws this. */
 export class StepStopped extends Error {

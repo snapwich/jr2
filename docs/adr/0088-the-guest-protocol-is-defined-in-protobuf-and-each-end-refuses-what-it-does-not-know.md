@@ -52,11 +52,17 @@ frame in two ways. In the other, a request loses a word on the way: a rename tha
   cannot choose the bound of a large answer for a process. The limit of the list bounds the names, and a large message
   with a list that is too long is refused and not decoded.
 - **Both clients follow one rule for a wrong frame: the connection ends.** That includes a frame for a call that is not
-  open. A client that gave up on a call reads and drops its frames until the last one, so a late frame is not a wrong
-  frame. The guest agent has one rule for a later frame that its call cannot take, by its value or by its kind: the call
-  fails, because the guest agent did not do what the frame says.
+  open. The client writes one line in its log, with the reason. A client that gave up on a call reads and drops its
+  frames until the last one, so a late frame is not a wrong frame. The guest agent has one rule for a later frame that
+  its call cannot take, by its value or by its kind: the call fails, because the guest agent did not do what the frame
+  says.
 - **A frame is a length and a message.** The reader checks the length before it holds a byte. Bytes travel as they are,
   not as text.
+- **What an end holds of an output, and what it does for it, is bounded by the bytes and not by the frames.** The guest
+  agent sends a frame for each small write of a program, and each frame costs its reader about 100 bytes besides its
+  data. With frames of 1 byte, the Harness held 32 times the bytes of an output (measured 2026-12-24). The Harness joins
+  the small parts wherever it holds them. A Pause is a request that Workspace code can ignore, so what comes after it
+  has a bound too, and above it the process ends.
 - **Shared cases keep the implementations equal.** A folder beside the definition holds messages, each with its verdict,
   for the check of the two languages. It also holds recorded sessions, good and wrong, because the definition does not
   test the order: each session says what each end must do, and the tests of the three implementations read it. For the

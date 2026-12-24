@@ -254,18 +254,20 @@ Claude Code is the one guest harness that jr2 runs.
   the Agent SDK puts a short text (`[jr2: a string of <n> bytes is not kept]`) in place of each JSON string of more than
   4 MiB. The model never reads that text: `claude` makes each request from its own state. After the filter, a line has
   at most 16 MiB, and before it at most 128 MiB, so a string with no end also stops. A longer line ends `claude`, and
-  the Turn fails with that reason, with no resume. The filter holds at most one string of 4 MiB, for any input. The
-  Harness keeps at most 8 MiB of the record of one Turn and 4096 tool calls and decisions: a Turn above that fails as a
-  Runaway ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)). What passes through has no bound.
-  After the Turn is no longer live, it keeps nothing more of the stream. The stream comes from a process beside
-  Workspace code, so the printed conversation says so: each Turn starts with a `[guest harness]` line, which names the
-  version of `claude`, the model and the effort, and says that the lines of the Turn come from a program in the Sandbox.
-  The history has no mark of its own: its entries have one shape for each Turn (ADR-0027), and the Agent's definition
-  names the guest harness. The usage of the Settlement comes from `proxy`, which jr2 trusts. `proxy` counts by model id,
-  and only for the Turn's admitted ids. The Harness prices each count at pi's catalog rates of its model and splits the
-  Usage by model in `usage.byModel`: each id under `<provider>/<id>` of its model among the Turn's models, so the
-  cheaper model that the Turn's Claude Code calls for its own small requests has a key of its own, and an id that is not
-  one of them under `other`, at a cost of 0. A guest harness never runs on `harness.provider`, so `rates`
+  the Turn fails with that reason, with no resume. The filter holds at most one string of 4 MiB, for any input. When the
+  SDK does not read, the Harness pauses the output of `claude`, and it holds at most 16 MiB of what still comes. More
+  than that comes only from a guest agent that does not obey the pause, and it ends `claude` and the Turn in the same
+  way. The Harness keeps at most 8 MiB of the record of one Turn and 4096 tool calls and decisions: a Turn above that
+  fails as a Runaway ([ADR-0035](0035-a-runaway-turn-is-ended-rerolled-once-then-a-fault.md)). What passes through has
+  no bound. After the Turn is no longer live, it keeps nothing more of the stream. The stream comes from a process
+  beside Workspace code, so the printed conversation says so: each Turn starts with a `[guest harness]` line, which
+  names the version of `claude`, the model and the effort, and says that the lines of the Turn come from a program in
+  the Sandbox. The history has no mark of its own: its entries have one shape for each Turn (ADR-0027), and the Agent's
+  definition names the guest harness. The usage of the Settlement comes from `proxy`, which jr2 trusts. `proxy` counts
+  by model id, and only for the Turn's admitted ids. The Harness prices each count at pi's catalog rates of its model
+  and splits the Usage by model in `usage.byModel`: each id under `<provider>/<id>` of its model among the Turn's
+  models, so the cheaper model that the Turn's Claude Code calls for its own small requests has a key of its own, and an
+  id that is not one of them under `other`, at a cost of 0. A guest harness never runs on `harness.provider`, so `rates`
   ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)) never prices it. The Settlement's
   `provider` comes from `proxy` too. It says that the Turn failed on its model provider: `proxy`'s answer to the
   withdraw of the token (`DELETE /_jr2/guest-turns/<id>`) gives `failed`, its counts of the Turn's calls that failed

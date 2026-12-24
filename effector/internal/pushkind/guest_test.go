@@ -34,7 +34,7 @@ func realSandbox(t *testing.T) Sandbox {
 	t.Helper()
 	a, b := net.Pipe()
 	go spawner.ServeWith(b, b, io.Discard, spawner.Options{})
-	conn := guestwire.NewConn(a)
+	conn := guestwire.NewConn(a, func(string) {})
 	t.Cleanup(conn.Close)
 	return func(context.Context) (*guestwire.Conn, error) { return conn, nil }
 }
@@ -128,7 +128,7 @@ type fakeGuest struct {
 
 func (g *fakeGuest) sandbox(t *testing.T) Sandbox {
 	mine, theirs := net.Pipe()
-	conn := guestwire.NewConn(mine)
+	conn := guestwire.NewConn(mine, func(string) {})
 	a := frametest.NewAgent(theirs)
 	t.Cleanup(conn.Close)
 	t.Cleanup(a.Close)

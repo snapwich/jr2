@@ -155,7 +155,7 @@ func FuzzClient(f *testing.F) {
 			return
 		}
 		order := &frametest.Order{At: guestframe.AtEffector, Greeted: true}
-		c := newConn(&orderConn{t: t, order: order})
+		c := newConn(&orderConn{t: t, order: order}, func(string) {})
 		streams, outputs := script(t, c, letters)
 		ours, theirs := bytes.NewReader(answers), bytes.NewReader(answers)
 		for {

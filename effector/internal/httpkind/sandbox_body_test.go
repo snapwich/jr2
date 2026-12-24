@@ -56,7 +56,7 @@ func TestAFileBodyIsReadFromTheSandboxsGuestAgent(t *testing.T) {
 
 	a, b := net.Pipe()
 	go spawner.ServeWith(b, b, io.Discard, spawner.Options{})
-	conn := guestwire.NewConn(a)
+	conn := guestwire.NewConn(a, func(string) {})
 	t.Cleanup(conn.Close)
 
 	r := runner(t, srv, "jira")
@@ -110,7 +110,7 @@ func TestAFileBodyWhoseStreamLiesIsNotSentWhole(t *testing.T) {
 	defer srv.Close()
 	for _, lie := range []string{"short", "long"} {
 		a, b := net.Pipe()
-		conn := guestwire.NewConn(a)
+		conn := guestwire.NewConn(a, func(string) {})
 		go func() {
 			agent := frametest.NewAgent(b)
 			m, err := agent.Next()

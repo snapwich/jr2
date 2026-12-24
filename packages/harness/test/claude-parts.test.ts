@@ -154,6 +154,24 @@ test("the bound of a withdraw is for all its tries together: a first try that do
   assert.equal(signals.length, 2);
 });
 
+test("a withdraw whose try fails after the bound starts no pause: no timer gets a negative time", async (t) => {
+  const timers = t.mock.method(globalThis, "setTimeout");
+  let tries = 0;
+  const fetchImpl = (async () => {
+    tries++;
+    const past = Date.now() + 30;
+    while (Date.now() < past);
+    throw new Error("connect ECONNREFUSED");
+  }) as unknown as typeof fetch;
+  await assert.rejects(guestTurnsAt("http://127.0.0.1:1", fetchImpl, 20).withdraw("turn-1"), /ECONNREFUSED/);
+  assert.deepEqual(
+    timers.mock.calls.map((c) => c.arguments[1]).filter((ms) => ms !== undefined && ms <= 0),
+    [],
+  );
+  // The try, then the withdraw after the bound.
+  assert.equal(tries, 2);
+});
+
 test("proxy's drain in the Harness is proxy's own GuestDrain (ADR-0086)", () => {
   const go = readFileSync(new URL("../../../effector/internal/proxy/guest_turn.go", import.meta.url), "utf8");
   const drain = /GuestDrain = (\d+) \* time\.Second/.exec(go);

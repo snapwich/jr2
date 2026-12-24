@@ -29,6 +29,7 @@
 
 import { StringDecoder } from "node:string_decoder";
 import type { ChildPolicy } from "./children.ts";
+import { JoinedText } from "./joined-text.ts";
 import { SpawnLostError, thereIn, type Spawned } from "./spawner.ts";
 import type { ExecOutcome, ExecRead, ExecRequest } from "./wire.ts";
 
@@ -41,11 +42,10 @@ type Exec = {
   child?: Spawned;
   /** A step that runs in this process (`ExecStep`): stop it. */
   stop?: () => void;
-  /** The stream kept, starting at character `base` of the whole. */
-  stream: string;
-  base: number;
-  tailMax: number;
-  tail: string;
+  /** The end of the stream, at least the tail. */
+  stream: JoinedText;
+  /** How many characters of its end the output has. */
+  tail: number;
   output?: ExecOutcome;
   /** Why the group was killed, if this side killed it. */
   ended?: "timeout" | "killed";
@@ -95,7 +95,8 @@ export class Execs {
   /** Start an exec under `id`, or nothing when `id` is known — running or settled. */
   start(id: string, req: ExecRequest): "started" | "exists" {
     if (this.execs.has(id)) return "exists";
-    const exec: Exec = { stream: "", base: 0, tailMax: Math.max(0, req.tail), tail: "", waiters: new Set() };
+    const tail = Math.max(0, req.tail);
+    const exec: Exec = { stream: new JoinedText(Math.max(this.maxStream, tail)), tail, waiters: new Set() };
     this.execs.set(id, exec);
     void this.launch(id, exec, req);
     return "started";
@@ -120,12 +121,12 @@ export class Execs {
     if (exec.output !== undefined) return;
     if (exec.ended === "killed") {
       this.append(exec, "jr2: killed before it started; nothing ran\n");
-      this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: exec.tail });
+      this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: tailOf(exec) });
       return;
     }
     if (missing !== undefined) {
       this.append(exec, `jr2: ${missing}; nothing ran\n`);
-      this.settle(id, exec, { outcome: "exited", code: 127, tail: exec.tail });
+      this.settle(id, exec, { outcome: "exited", code: 127, tail: tailOf(exec) });
       return;
     }
     const step = req.step !== undefined ? this.steps?.[req.step] : undefined;
@@ -156,13 +157,13 @@ export class Execs {
         child.signal("SIGKILL");
         if (exec.output !== undefined) return;
         clearTimeout(exec.timer);
-        if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail: exec.tail });
-        else if (signal !== null) this.settle(id, exec, { outcome: "killed", signal, tail: exec.tail });
-        else if (code !== null) this.settle(id, exec, { outcome: "exited", code, tail: exec.tail });
+        if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail: tailOf(exec) });
+        else if (signal !== null) this.settle(id, exec, { outcome: "killed", signal, tail: tailOf(exec) });
+        else if (code !== null) this.settle(id, exec, { outcome: "exited", code, tail: tailOf(exec) });
         else {
           // The guest agent does not know how it ended, which is no success: the code that `bash` gives then (shell.ts).
           this.append(exec, "jr2: the command ended, and the guest agent could not read its exit code\n");
-          this.settle(id, exec, { outcome: "exited", code: 128, tail: exec.tail });
+          this.settle(id, exec, { outcome: "exited", code: 128, tail: tailOf(exec) });
         }
       },
       (e: Error & { code?: unknown }) => {
@@ -172,15 +173,16 @@ export class Execs {
         // the kill that this side sent, so the Effect's timeout is kept (TH-1, E-5).
         if (e instanceof SpawnLostError && exec.ended !== undefined) {
           this.append(exec, `jr2: ${e.message}\n`);
-          if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail: exec.tail });
-          else this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: exec.tail });
+          if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail: tailOf(exec) });
+          else this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: tailOf(exec) });
           return;
         }
         // It did not start (ENOENT, EACCES), or the spawner ended under it: the shell's exit 127,
         // with the reason in the stream.
         this.append(exec, `jr2: could not start ${req.argv[0]}: ${e.message}\n`);
-        if (exec.ended === "killed") this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: exec.tail });
-        else this.settle(id, exec, { outcome: "exited", code: 127, tail: exec.tail });
+        if (exec.ended === "killed")
+          this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: tailOf(exec) });
+        else this.settle(id, exec, { outcome: "exited", code: 127, tail: tailOf(exec) });
       },
     );
   }
@@ -195,7 +197,7 @@ export class Execs {
       if (exec.output !== undefined) return;
       ctrl.abort();
       clearTimeout(exec.timer);
-      const tail = exec.tail;
+      const tail = tailOf(exec);
       if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail });
       else this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail });
     };
@@ -216,14 +218,14 @@ export class Execs {
         if (exec.output !== undefined) return;
         clearTimeout(exec.timer);
         this.append(exec, `${line}\n`);
-        this.settle(id, exec, { outcome: "exited", code: 0, tail: exec.tail });
+        this.settle(id, exec, { outcome: "exited", code: 0, tail: tailOf(exec) });
       },
       (err: unknown) => {
         if (exec.output !== undefined) return;
         clearTimeout(exec.timer);
         const why = err instanceof Error ? err.message : String(err);
         this.append(exec, `jr2: the ${req.step} step failed: ${why.slice(0, 1024)}\n`);
-        this.settle(id, exec, { outcome: "exited", code: 1, tail: exec.tail });
+        this.settle(id, exec, { outcome: "exited", code: 1, tail: tailOf(exec) });
       },
     );
   }
@@ -236,7 +238,7 @@ export class Execs {
   async read(id: string, opts: { offset?: number; waitMs?: number } = {}): Promise<ExecRead | undefined> {
     const exec = this.execs.get(id);
     if (!exec) return undefined;
-    const end = exec.base + exec.stream.length;
+    const { end } = exec.stream;
     const offset = opts.offset ?? end;
     if (offset >= end && exec.output === undefined && (opts.waitMs ?? 0) > 0) {
       await new Promise<void>((resolve) => {
@@ -249,12 +251,11 @@ export class Execs {
         exec.waiters.add(wake);
       });
     }
-    const from = Math.max(offset, exec.base);
-    const next = exec.base + exec.stream.length;
+    const from = Math.max(offset, exec.stream.start);
     return {
       state: exec.output === undefined ? "running" : "settled",
-      stream: exec.stream.slice(Math.min(from - exec.base, exec.stream.length)),
-      next: Math.max(next, offset),
+      stream: exec.stream.from(from),
+      next: Math.max(exec.stream.end, offset),
       ...(from > offset ? { dropped: from - offset } : {}),
       ...(exec.output !== undefined ? { output: exec.output } : {}),
     };
@@ -268,7 +269,7 @@ export class Execs {
   kill(id: string): boolean {
     const exec = this.execs.get(id);
     if (!exec) {
-      const killed: Exec = { stream: "", base: 0, tailMax: 0, tail: "", ended: "killed", waiters: new Set() };
+      const killed: Exec = { stream: new JoinedText(this.maxStream), tail: 0, ended: "killed", waiters: new Set() };
       this.execs.set(id, killed);
       this.append(killed, "jr2: killed before it started; nothing ran\n");
       this.settle(id, killed, { outcome: "killed", signal: "SIGKILL", tail: "" });
@@ -296,13 +297,7 @@ export class Execs {
   }
 
   private append(exec: Exec, chunk: string): void {
-    exec.stream += chunk;
-    if (exec.stream.length > this.maxStream) {
-      const drop = exec.stream.length - this.maxStream;
-      exec.stream = exec.stream.slice(drop);
-      exec.base += drop;
-    }
-    exec.tail = exec.tailMax === 0 ? "" : (exec.tail + chunk).slice(-exec.tailMax);
+    exec.stream.push(chunk);
     this.wake(exec);
   }
 
@@ -324,4 +319,9 @@ export class Execs {
   private wake(exec: Exec): void {
     for (const wake of [...exec.waiters]) wake();
   }
+}
+
+/** The last characters of the stream, which the output has. */
+function tailOf(exec: Exec): string {
+  return exec.stream.from(exec.stream.end - exec.tail);
 }

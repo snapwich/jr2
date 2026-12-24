@@ -39,7 +39,7 @@ import { Readable, Writable } from "node:stream";
 import { create } from "@bufbuild/protobuf";
 import { atGuest, atHarness, check, decode, LENGTH_BYTES, Refusal, type Start } from "./guest-frame.ts";
 import { FrameInput, type Input, type Wrong } from "./guest-input.ts";
-import { JoinedBytes } from "./joined-bytes.ts";
+import { JOINED_BLOCK, JoinedBytes } from "./joined-bytes.ts";
 import {
   AtEnd,
   FileKind,
@@ -357,6 +357,8 @@ type FileCall = {
   /** The time limit of the call (`fileOpMs`). */
   timer?: ReturnType<typeof setTimeout>;
 };
+/** How many pieces below a whole block (`JOINED_BLOCK`) the body of a stream read gets as they come. */
+const SMALL_PIECES = 256;
 /** A stream read: its state on the client's side. */
 type ReadCall = {
   kind: "stream-read";
@@ -377,6 +379,8 @@ type ReadCall = {
   held: JoinedBytes;
   /** `body` asked for bytes, and got none since. */
   wanted: boolean;
+  /** How many pieces below a whole block `body` got. */
+  smallPieces: number;
   /** The last frame came: `body` ends after what is held. */
   ended: boolean;
   /** A turn of `#deliver` comes. */
@@ -683,6 +687,7 @@ export class Spawner implements FileOps {
       body: undefined as unknown as Readable,
       held: new JoinedBytes(),
       wanted: false,
+      smallPieces: 0,
       ended: false,
       delivers: false,
     };
@@ -978,9 +983,16 @@ export class Spawner implements FileOps {
     }
   }
 
-  /** Give the body of a stream read the next piece when it asked for one, and the end after the last piece. */
+  /** Give the body of a stream read the next piece when it asked for one, and the end after the last piece. After
+   * `SMALL_PIECES` a piece is a whole block, unless no more can come: a reader can be a stream that queues what it gets,
+   * and each piece costs it some 200 bytes (ADR-0088). */
   #deliver(call: ReadCall): void {
-    if (call.body.destroyed || !call.wanted || (call.held.size === 0 && !call.ended)) return;
+    const waits = call.held.size;
+    if (call.body.destroyed || !call.wanted || (waits === 0 && !call.ended)) return;
+    if (waits < JOINED_BLOCK && !call.ended && call.granted > call.received) {
+      if (call.smallPieces >= SMALL_PIECES) return;
+      call.smallPieces++;
+    }
     call.wanted = false;
     call.body.push(call.held.take() ?? null);
   }

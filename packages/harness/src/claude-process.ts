@@ -13,6 +13,7 @@ import { Readable, Writable } from "node:stream";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk/core";
 import type { ChildPolicy } from "./children.ts";
 import { ClaudeLineFilter } from "./claude-line-filter.ts";
+import { JOINED_BLOCK, JoinedBytes } from "./joined-bytes.ts";
 import { EXIT_AFTER_KILL_MS, SpawnError, SpawnLostError, type Spawned, type SpawnExit } from "./spawner.ts";
 
 /**
@@ -99,6 +100,16 @@ export async function checkClaudeVersion(children: ChildPolicy, cwd: string): Pr
 /** How long a process has after SIGTERM before SIGKILL. */
 export const END_GRACE_MS = 5_000;
 
+/** How many bytes of stdout wait for the SDK before the Harness pauses the process. */
+const PAUSE_AT = 64 * 1024;
+
+/**
+ * The most bytes of stdout that wait for the SDK (ADR-0086). What the guest agent sent before the Pause reached it still
+ * comes, and that is at most what the two sockets of the connection hold: about 10 MiB with Linux's own limits. So more
+ * than this comes only from a guest agent that does not obey a Pause, and the process ends.
+ */
+export const MAX_UNREAD = 16 * 1024 * 1024;
+
 /** A `claude` process in the Sandbox, as the Agent SDK takes it (`SpawnedProcess`). */
 export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
   readonly stdin: Writable;
@@ -112,10 +123,18 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
   #spawned: Spawned;
   /** The end of stderr, for the log and for a failure's text. */
   stderrTail = "";
-  /** Why the Harness ended the process for what it wrote: a line above a bound of the filter. */
+  /** Why the Harness ended the process for its stdout: a line above a bound of the filter, or more bytes than
+   * `MAX_UNREAD` that wait. */
   fault: string | undefined;
   /** The filter of stdout: the SDK reads no string above its bound, and no line above its bounds. */
   readonly #filter: ClaudeLineFilter;
+  /** What the filter gave and `stdout` did not take. `stdout` holds one piece at a time. */
+  readonly #held = new JoinedBytes();
+  /** The end of a line is in `#held`. */
+  #line = false;
+  /** `stdout` asked for bytes, and got none since. */
+  #wanted = false;
+  #paused = false;
 
   constructor(spawned: Spawned, filter: ClaudeLineFilter = new ClaudeLineFilter()) {
     super();
@@ -131,8 +150,18 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
         done();
       },
     });
-    // Back pressure: a reader that does not take the bytes pauses the process's output.
-    this.stdout = new Readable({ read: () => spawned.resume() });
+    this.stdout = new Readable({
+      // It asks for the next piece when it holds none.
+      highWaterMark: 1,
+      read: () => {
+        this.#wanted = true;
+        this.#deliver();
+      },
+      destroy: (err, done) => {
+        this.#held.clear();
+        done(err);
+      },
+    });
     this.exited = new Promise((resolve) => (this.#settle = resolve));
     spawned.exited.then(
       (exit) => {
@@ -154,22 +183,55 @@ export class GuestClaudeProcess extends EventEmitter implements SpawnedProcess {
   #finish(exit: SpawnExit): void {
     if (this.#ended) return;
     this.#ended = true;
-    this.stdout.push(null);
+    this.#deliver();
     this.emit("exit", exit.code, exit.signal);
     this.#settle(exit);
   }
 
   /** Bytes of the process's stdout, from the spawner: through the filter (`claude-line-filter.ts`). */
   out(chunk: Buffer): void {
-    if (this.#ended || this.fault !== undefined) return;
+    if (this.#ended || this.fault !== undefined || this.stdout.destroyed) return;
     const bytes = this.#filter.write(chunk);
-    if (this.#filter.fault !== undefined) {
-      // The line is not read: the process ends, and the Turn fails with the reason.
-      this.fault = this.#filter.fault;
+    this.fault = this.#filter.fault;
+    if (this.fault === undefined) {
+      this.#held.push(bytes);
+      this.#line ||= bytes.includes(0x0a);
+      this.#deliver();
+      if (this.#held.size > MAX_UNREAD) {
+        this.#held.clear();
+        this.fault = `the guest agent sent more than ${MAX_UNREAD / 1024 / 1024} MiB of the stdout of claude after the Harness told it to stop, so the Turn fails (ADR-0086)`;
+      }
+    }
+    if (this.fault !== undefined) {
+      // The rest is not read: the process ends, and the Turn fails with the reason.
       void this.end(0);
+    } else if (!this.#paused && this.#held.size >= PAUSE_AT) {
+      // Back pressure: a reader that does not take the bytes pauses the process's output, once.
+      this.#paused = true;
+      this.#spawned.pause();
+    }
+  }
+
+  /** Gives `stdout` the next piece when it asked for one. A part of a line waits until it is a whole block: the SDK
+   * joins the parts of a line, and each costs it some 32 bytes, so a line that comes 1 byte at a time would cost it many
+   * times its size (ADR-0088). */
+  #deliver(): void {
+    if (!this.#wanted || this.stdout.destroyed) return;
+    const { size } = this.#held;
+    if (size === 0 && this.#ended) {
+      this.#wanted = false;
+      this.stdout.push(null);
       return;
     }
-    if (bytes.length > 0 && !this.stdout.push(bytes)) this.#spawned.pause();
+    if (size === 0 || (size < JOINED_BLOCK && !this.#line && !this.#ended)) return;
+    this.#wanted = false;
+    const piece = this.#held.take()!;
+    if (this.#held.size === 0) this.#line = false;
+    if (this.#paused && this.#held.size < PAUSE_AT) {
+      this.#paused = false;
+      this.#spawned.resume();
+    }
+    this.stdout.push(piece);
   }
 
   /** Bytes of the process's stderr: only the end is kept. */

@@ -15,6 +15,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/guestframe"
 	"github.com/snapwich/jr2/effector/internal/guestpb"
+	"github.com/snapwich/jr2/effector/internal/logline"
 )
 
 // WriteTimeout bounds each write of a frame: a guest agent that does not read cannot hold a call.
@@ -100,7 +101,8 @@ const (
 
 // Conn is a client of the guest protocol on one guest agent's connection, after its Hello.
 type Conn struct {
-	c net.Conn
+	c   net.Conn
+	log func(string)
 
 	// wmu holds the order of the frames to the guest agent. last is the number of the last call that was opened.
 	wmu  sync.Mutex
@@ -114,15 +116,16 @@ type Conn struct {
 	done chan struct{}
 }
 
-// NewConn is a client on c, which is a guest agent's connection after its Hello.
-func NewConn(c net.Conn) *Conn {
-	conn := newConn(c)
+// NewConn is a client on c, which is a guest agent's connection after its Hello. log gets one line in the log form
+// (package logline) when a wrong frame ends the connection.
+func NewConn(c net.Conn, log func(string)) *Conn {
+	conn := newConn(c, log)
 	go conn.read()
 	return conn
 }
 
-func newConn(c net.Conn) *Conn {
-	return &Conn{c: c, calls: map[uint32]call{}, done: make(chan struct{})}
+func newConn(c net.Conn, log func(string)) *Conn {
+	return &Conn{c: c, log: log, calls: map[uint32]call{}, done: make(chan struct{})}
 }
 
 // Done is closed when the connection ended.
@@ -150,6 +153,10 @@ func (c *Conn) closeFor(why error) {
 	}
 	c.calls, c.why = nil, why
 	c.mu.Unlock()
+	if wrongFrame(why) {
+		c.log(logline.Line("effector", "action", "channel-broken", "listener", "guest-agent", "reason", "frame", "error", why,
+			"msg", "a wrong frame of a guest agent ended its connection, and its open calls fail (ADR-0088)"))
+	}
 	close(c.done)
 	for _, k := range open {
 		k.end(why)
@@ -166,13 +173,18 @@ func (c *Conn) read() {
 			continue
 		}
 		why := ErrClosed
-		var refusal *guestframe.Refusal
-		if errors.As(err, &refusal) || errors.Is(err, errOrder) {
+		if wrongFrame(err) {
 			why = fmt.Errorf("%w: %w", ErrClosed, err)
 		}
 		c.closeFor(why)
 		return
 	}
+}
+
+// wrongFrame says whether err is of a frame that the guest protocol refuses, or that may not come now.
+func wrongFrame(err error) bool {
+	var refusal *guestframe.Refusal
+	return errors.As(err, &refusal) || errors.Is(err, errOrder)
 }
 
 // take reads one frame from in and gives it to its call. An error ends the connection: a *guestframe.Refusal or

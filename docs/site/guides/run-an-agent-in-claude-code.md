@@ -301,6 +301,8 @@ A Turn that cannot start `claude` fails. The run gets `agent.fault`, and its rea
   `claude in the Sandbox wrote a line of more than 16 MiB on its stdout, so the Turn fails (ADR-0086)`
 - `claude` wrote a line of more than 128 MiB on its stdout, with all its strings counted:
   `claude in the Sandbox wrote a line of more than 128 MiB on its stdout, before the strings above 4 MiB are left out, so the Turn fails (ADR-0086)`
+- the Harness told the guest agent to stop the output of `claude`, and more than 16 MiB still came:
+  `the guest agent sent more than 16 MiB of the stdout of claude after the Harness told it to stop, so the Turn fails (ADR-0086)`
 
 A Turn that keeps more than 8 MiB of model answers and tool calls, or more than 4096 tool calls and decisions, fails as
 a Runaway, as a Turn that runs past the step budget does. Its reason is

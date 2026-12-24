@@ -295,7 +295,7 @@ func TestASecondConnectionReplacesTheLiveOne(t *testing.T) {
 func played(t *testing.T) (*Conn, *frametest.Agent) {
 	t.Helper()
 	a, b := net.Pipe()
-	conn, agent := NewConn(a), frametest.NewAgent(b)
+	conn, agent := NewConn(a, func(string) {}), frametest.NewAgent(b)
 	t.Cleanup(conn.Close)
 	t.Cleanup(agent.Close)
 	return conn, agent
@@ -305,7 +305,7 @@ func played(t *testing.T) (*Conn, *frametest.Agent) {
 func real(t *testing.T) *Conn {
 	t.Helper()
 	a, b := net.Pipe()
-	conn := NewConn(a)
+	conn := NewConn(a, func(string) {})
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -333,6 +333,76 @@ func answer(a *frametest.Agent, bodies ...proto.Message) {
 	go func() { _ = a.Drop() }()
 	for _, body := range bodies {
 		a.Answer(m.GetCall(), body)
+	}
+}
+
+// hostile is a call that ends the connection with words of the Sandbox.
+type hostile struct{ words string }
+
+func (h hostile) take(*guestpb.FromGuest) (bool, error) { return false, outOfOrder(h.words) }
+func (h hostile) end(error)                             {}
+
+// ADR-0088: a wrong frame ends the connection with one line of the log, which says why. A connection that ends in
+// another way writes none.
+func TestAWrongFrameThatEndsAConnectionIsLogged(t *testing.T) {
+	const head = "jr2.effector action=channel-broken listener=guest-agent reason=frame error="
+	for _, c := range []struct {
+		name string
+		do   func(conn *Conn, agent *frametest.Agent)
+		want string
+	}{
+		{"a length above the bound", func(_ *Conn, a *frametest.Agent) { a.Raw([]byte{0, 4, 0, 1}) },
+			`"the guest agent's connection ended: a frame of the guest protocol is refused: length: the message" msg=`},
+		{"a frame of no open call", func(_ *Conn, a *frametest.Agent) { a.Answer(7, &guestpb.Done{}) },
+			`"the guest agent's connection ended: a frame of the guest agent is out of order: done: its call is not open" msg=`},
+		{"words of the Sandbox", func(conn *Conn, a *frametest.Agent) {
+			conn.mu.Lock()
+			conn.calls[7] = hostile{"x\njr2.effector action=settle" + strings.Repeat("a", 1000)}
+			conn.mu.Unlock()
+			a.Answer(7, &guestpb.Done{})
+		}, `out of order: x\njr2.effector action=settleaaa`},
+		{"the agent goes", func(_ *Conn, a *frametest.Agent) { a.Close() }, ""},
+		{"the Effector ends it", func(conn *Conn, _ *frametest.Agent) { conn.Close() }, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, b := net.Pipe()
+			log := &lines{}
+			conn, agent := NewConn(a, log.add), frametest.NewAgent(b)
+			t.Cleanup(conn.Close)
+			t.Cleanup(agent.Close)
+			go c.do(conn, agent)
+			ended(t, conn, c.name)
+			conn.Close()
+			got := log.all()
+			if c.want == "" {
+				if got != "" {
+					t.Fatalf("log: %s", got)
+				}
+				return
+			}
+			if !strings.HasPrefix(got, head) || !strings.Contains(got, c.want) || strings.Contains(got, "\n") {
+				t.Fatalf("log: %s", got)
+			}
+			if long := strings.Contains(c.want, "aaa"); long != strings.Contains(got, " cut=error ") || len(got) > 700 {
+				t.Fatalf("log of %d bytes: %s", len(got), got)
+			}
+		})
+	}
+	// The listener gives its log to each connection.
+	r := newRig(t, "v")
+	c, err := tls.Dial("tcp", r.addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // a test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.Write(append(hello("v"), 0, 0, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 500 && !strings.Contains(r.log.all(), head); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := strings.Count(r.log.all(), head); n != 1 {
+		t.Fatalf("%d lines: %s", n, r.log.all())
 	}
 }
 
@@ -560,7 +630,7 @@ func TestTheCallsEndBeforeTheConnectionIsClosed(t *testing.T) {
 	a, b := net.Pipe()
 	defer func() { _ = b.Close() }()
 	held := &heldClose{Conn: a, free: make(chan struct{})}
-	conn := NewConn(held)
+	conn := NewConn(held, func(string) {})
 	call := make(chan error, 1)
 	go func() { call <- conn.Mkdir(short(t, 20*time.Second), "/r", "d") }()
 	if _, _, err := guestframe.AtGuest.Read(b); err != nil {

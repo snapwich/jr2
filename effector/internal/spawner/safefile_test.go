@@ -366,17 +366,21 @@ func streamWriteAll(t *testing.T, h *harness, root, rel string, chunks ...string
 }
 
 // Workspace code can put another file in the place of a file between the two opens of a call. The call fails, and
-// waits at no FIFO: this one has a writer that writes nothing, so a read of it would never end.
+// waits at no FIFO. One FIFO has a writer that writes nothing: its open returns at once, and a read of it would never
+// end. The other has no writer and no reader: its open would never end.
 func TestAFileSwappedInDuringTheOpenIsNeverUsed(t *testing.T) {
 	dir := realTemp(t)
-	file, fifo, other := filepath.Join(dir, "file"), filepath.Join(dir, "fifo"), filepath.Join(dir, "other")
+	file, other := filepath.Join(dir, "file"), filepath.Join(dir, "other")
+	fifo, alone := filepath.Join(dir, "fifo"), filepath.Join(dir, "alone")
 	for _, path := range []string{file, other} {
 		if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{fifo, alone} {
+		if err := syscall.Mkfifo(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	writer, err := os.OpenFile(fifo, os.O_RDWR, 0)
 	if err != nil {
@@ -399,6 +403,11 @@ func TestAFileSwappedInDuringTheOpenIsNeverUsed(t *testing.T) {
 		{"stream read, file", other, streamRead(dir, "file", 100, 100), "EAGAIN"},
 		{"read, FIFO", fifo, openRead(file, 100), codeNotRegular},
 		{"read, file", other, openRead(file, 100), "EAGAIN"},
+		{"stream read, FIFO alone", alone, streamRead(dir, "file", 100, 100), "EAGAIN"},
+		{"read, FIFO alone", alone, openRead(file, 100), codeNotRegular},
+		{"write, FIFO", fifo, write(file, "new"), codeNotRegular},
+		// An open for a write of a FIFO with no reader, which does not wait.
+		{"write, FIFO alone", alone, write(file, "new"), "ENXIO"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			swaps := 0
@@ -406,6 +415,12 @@ func TestAFileSwappedInDuringTheOpenIsNeverUsed(t *testing.T) {
 			betweenOpens = func() { swaps++; exchange(c.with) }
 			h := serve(t, Options{})
 			m := h.Try(h.Open(c.body), 5*time.Second)
+			if m == nil {
+				// An open for both ends frees the open that waits, so that the spawner can end.
+				if f, err := os.OpenFile(file, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+					defer func() { _ = f.Close() }()
+				}
+			}
 			// The spawner has ended before the seam is read and put back.
 			h.close()
 			betweenOpens = before
@@ -418,6 +433,9 @@ func TestAFileSwappedInDuringTheOpenIsNeverUsed(t *testing.T) {
 			}
 			if m.GetError().GetCode() != c.code {
 				t.Fatalf("%v, not %s", m, c.code)
+			}
+			if b, err := os.ReadFile(file); err != nil || string(b) != "data" {
+				t.Fatalf("the file is %q (%v) after the call", b, err)
 			}
 		})
 	}

@@ -1912,7 +1912,8 @@ func (x *Signal) GetName() string {
 }
 
 // Pause stops the reads of a Spawn's output. Its pipes fill, and then its writes wait. The output that the
-// guest agent read before the Pause still comes.
+// guest agent read before the Pause still comes, and so does what is on the way. A peer whose reader does not read
+// bounds what it holds of the output, and ends the process when more than that comes: the Harness holds 16 MiB.
 type Pause struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields

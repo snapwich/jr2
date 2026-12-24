@@ -3,7 +3,7 @@
 // most about two times its bytes, in whatever parts they came.
 
 /** The size of the block that small parts are copied into. A part of this size or more is a piece of its own. */
-const BLOCK = 16 * 1024;
+export const JOINED_BLOCK = 16 * 1024;
 
 /** `bytes`, or a copy when they are less than half of the memory that they keep: a small Buffer is a part of node's
  * pool, and one that is held keeps the whole pool. */
@@ -28,16 +28,16 @@ export class JoinedBytes {
 
   push(part: Buffer): void {
     this.#size += part.length;
-    if (part.length >= BLOCK) {
+    if (part.length >= JOINED_BLOCK) {
       this.#close();
       this.#pieces.push(own(part));
       return;
     }
     for (let rest = part; rest.length > 0; ) {
-      this.#block ??= Buffer.allocUnsafeSlow(BLOCK);
+      this.#block ??= Buffer.allocUnsafeSlow(JOINED_BLOCK);
       const n = rest.copy(this.#block, this.#used);
       this.#used += n;
-      if (this.#used === BLOCK) this.#close();
+      if (this.#used === JOINED_BLOCK) this.#close();
       rest = rest.subarray(n);
     }
   }

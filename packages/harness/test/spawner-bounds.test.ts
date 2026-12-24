@@ -3,32 +3,24 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
+import { pipeline } from "node:stream/promises";
 import { setImmediate as tick } from "node:timers/promises";
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import { runIn, type ChildPolicy } from "../src/children.ts";
+import { claudeSpawner, MAX_UNREAD, type GuestClaudeProcess } from "../src/claude-process.ts";
+import { Execs } from "../src/exec.ts";
 import { decode } from "../src/guest-frame.ts";
 import { FromGuestSchema } from "../src/guestpb/jr2/guest/v1/guest_pb.js";
 import { JoinedBytes } from "../src/joined-bytes.ts";
+import { JoinedText } from "../src/joined-text.ts";
 import { SpawnerStdioTransport } from "../src/mcp-stdio.ts";
 import { OutputBound } from "../src/output-folder.ts";
 import { STREAM_WINDOW } from "../src/spawner.ts";
-import { guestStepIO } from "../src/step-io.ts";
+import { guestStepIO, MAX_ERR } from "../src/step-io.ts";
 import { bashOps } from "../src/tool-ops.ts";
 import { bytesOf, sharedCases } from "./support/frame-cases.ts";
 import { fromGuest, wire } from "./support/guest-wire.ts";
-
-// A full collection, with no flag on the command line.
-setFlagsFromString("--expose-gc");
-const gc = runInNewContext("gc") as () => void;
-const MIB = 1024 * 1024;
-/** The MiB that the process holds in its heap and in buffers. */
-function held(): number {
-  gc();
-  gc();
-  const { heapUsed, arrayBuffers } = process.memoryUsage();
-  return (heapUsed + arrayBuffers) / MIB;
-}
+import { held, MIB } from "./support/held.ts";
 
 test("a window that comes in parts of 1 byte, and that no one reads, costs about its bytes", async () => {
   const w = wire();
@@ -53,6 +45,40 @@ test("a window that comes in parts of 1 byte, and that no one reads, costs about
   for (let i = 0; i < 2000 && !body.readableEnded; i++) await tick();
   assert.equal(got, STREAM_WINDOW);
   assert.ok(body.readableEnded);
+  w.spawner.close();
+});
+
+test("a copy whose bytes come in parts of 1 byte, to a file that takes none, costs about its bytes", async () => {
+  const w = wire();
+  const size = STREAM_WINDOW / 4 + 64;
+  const src = w.spawner.readStream("/r", "from", { max: size });
+  const dst = w.spawner.writeStream("/r", "to");
+  w.push(1, "readOpened", { size: BigInt(size), links: 1n });
+  w.push(2, "writeOpened");
+  await src.opened;
+  const copied = pipeline(src.body, dst.body);
+  const part = fromGuest(1, "part", { data: Buffer.from("a") });
+  const before = held();
+  for (let i = 0; i < size; i++) {
+    w.bytes(part);
+    await tick();
+  }
+  const cost = held() - before;
+  // It was above 40 MiB: the queue of the write held each part.
+  assert.ok(cost < 6, `${cost} MiB for a copy of 256 KiB`);
+  w.push(1, "readEnd", { total: BigInt(size) });
+  let [done, answered] = [0, 0];
+  while (w.of("close").length === 0 || done < size) {
+    for (const chunk of w.of("chunk").slice(answered)) {
+      answered++;
+      done += (chunk.body.data as Buffer).length;
+      w.push(2, "wrote", { total: BigInt(done) });
+    }
+    await tick();
+  }
+  w.push(2, "writeEnd", { total: BigInt(size) });
+  await copied;
+  assert.equal(await dst.done, size);
   w.spawner.close();
 });
 
@@ -140,6 +166,165 @@ test("a program's output that comes in parts of 1 byte costs about its bytes, wh
   // Each was about 30 MiB with a Buffer for each part.
   const costs = { runIn: run.cost, step: step.cost, shell: shell.cost, mcp: mcp.cost };
   assert.ok(Math.max(...Object.values(costs)) < 4, `MiB for 256 KiB: ${JSON.stringify(costs)}`);
+});
+
+/** A wire whose guest agent says that each process started, and `count` frames that each hold `data` of the first one. */
+function started() {
+  const w = wire({ reply: (f) => (f.kind === "spawn" ? fromGuest(f.call, "started", { pid: 7 }) : undefined) });
+  const frames = (count: number, data: Buffer, stream = 1): Buffer => {
+    const { call } = w.of("spawn")[0]!;
+    return Buffer.concat(Array<Buffer>(count).fill(fromGuest(call, "output", { stream, data })));
+  };
+  return { w, frames, domain: { env: {}, spawner: w.spawner } as ChildPolicy };
+}
+
+test("the stream of an exec costs about its bytes, and each part of it costs its own size", async () => {
+  const { w, frames, domain } = started();
+  const execs = new Execs({ children: domain });
+  execs.start("e", { argv: ["yes"], timeoutMs: 60_000, tail: 300_000 });
+  await tick();
+  await tick();
+  const some = frames(4096, Buffer.from("a"));
+  const before = held();
+  for (let sent = 0; sent < MIB; sent += 4096) w.bytes(some);
+  const cost = held() - before;
+  // It was 32 MiB with a string for each part.
+  assert.ok(cost < 6, `${cost} MiB for the first MiB`);
+  // The stream is full now. Each part copied all of it: 0.4 ms for each, so 8 s for these.
+  const at = performance.now();
+  for (let i = 0; i < 5; i++) w.bytes(some);
+  const ms = performance.now() - at;
+  assert.ok(ms < 2000, `${ms} ms for 20480 parts of 1 byte`);
+  w.bytes(frames(1, Buffer.from("the end")));
+  const { call } = w.of("spawn")[0]!;
+  w.push(call, "exit", { end: { case: "code", value: 0 } });
+  await tick();
+  const read = (await execs.read("e", { offset: 0 }))!;
+  assert.equal(read.next, MIB + 5 * 4096 + 7);
+  assert.equal(read.dropped, 5 * 4096 + 7);
+  assert.equal(read.stream.length, MIB);
+  assert.ok(read.stream.endsWith("aathe end"));
+  assert.equal(read.output!.tail.length, 300_000);
+  assert.ok(read.stream.endsWith(read.output!.tail));
+  w.spawner.close();
+});
+
+test("joined text: it is the end of the text, whatever the sizes of its parts", () => {
+  let seed = 7;
+  const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+  for (const max of [0, 1, 1000, 40_000]) {
+    const joined = new JoinedText(max);
+    let all = "";
+    for (let i = 0; i < 4000; i++) {
+      const part = String.fromCharCode(97 + (i % 26)).repeat(random(50) === 0 ? random(30_000) : random(3));
+      joined.push(part);
+      all += part;
+      if (i % 97 !== 0) continue;
+      assert.equal(joined.end, all.length);
+      assert.equal(joined.start, Math.max(0, all.length - max));
+      for (const offset of [0, joined.start, joined.end - random(max + 1), joined.end, joined.end + 5]) {
+        // Not `assert.equal`: the text of its failure is large.
+        assert.ok(joined.from(offset) === all.slice(Math.max(offset, joined.start)), `${max}, ${i}, ${offset}`);
+      }
+    }
+  }
+});
+
+test("the stderr of a step is held up to its bound", async () => {
+  const { w, frames, domain } = started();
+  const run = guestStepIO(domain).run({ argv: ["git"], cwd: "/", env: {}, maxOut: 1024 });
+  await tick();
+  const before = held();
+  const some = frames(16, Buffer.alloc(64 * 1024, "e"), 2);
+  for (let i = 0; i < 8; i++) w.bytes(some);
+  const cost = held() - before;
+  // The bytes of `some` are 1 MiB.
+  assert.ok(cost < 3, `${cost} MiB of 8 MiB of stderr`);
+  w.push(w.of("spawn")[0]!.call, "exit", { end: { case: "code", value: 1 } });
+  const { err } = await run;
+  assert.equal(err.length, MAX_ERR);
+  w.spawner.close();
+});
+
+/** The `claude` of a guest harness whose stdout the test sends. */
+async function claude() {
+  const { w, frames, domain } = started();
+  const signal = new AbortController().signal;
+  const spawn = claudeSpawner(domain, () => {});
+  const proc = spawn({ command: "claude", args: [], cwd: "/", env: {}, signal }) as GuestClaudeProcess;
+  await tick();
+  return { w, frames, proc };
+}
+
+test("a line of claude that comes in parts of 1 byte costs about its bytes, with a reader by lines", async () => {
+  const { w, frames, proc } = await claude();
+  const lines: string[] = [];
+  // As the Agent SDK reads it.
+  const reading = (async () => {
+    for await (const line of createInterface({ input: proc.stdout })) lines.push(line);
+  })();
+  const some = frames(4096, Buffer.from(" "));
+  const before = held();
+  for (let sent = 0; sent < MIB; sent += 4096) {
+    w.bytes(some);
+    await tick();
+  }
+  const cost = held() - before;
+  // It was 32 MiB.
+  assert.ok(cost < 6, `${cost} MiB for a line of 1 MiB`);
+  w.bytes(frames(1, Buffer.from('{"a":1}\n{"b":')));
+  for (let i = 0; i < 10; i++) await tick();
+  assert.deepEqual(
+    lines.map((l) => l.trim()),
+    ['{"a":1}'],
+  );
+  assert.equal(lines[0]!.length, MIB + 7);
+  // What waits goes before the end of the stream.
+  w.bytes(frames(1, Buffer.from("2}")));
+  w.push(w.of("spawn")[0]!.call, "exit", { end: { case: "code", value: 0 } });
+  await reading;
+  assert.equal(lines[1], '{"b":2}');
+  assert.equal(w.of("pause").length, w.of("resume").length);
+  w.spawner.close();
+});
+
+test("a reader of claude that waits gets each byte later, after one Pause and one Resume", async () => {
+  const { w, frames, proc } = await claude();
+  const line = Buffer.from(`${"x".repeat(99)}\n`);
+  for (let i = 0; i < 100; i++) w.bytes(frames(100, line));
+  assert.equal(w.of("pause").length, 1);
+  assert.equal(w.of("resume").length, 0);
+  let got = 0;
+  proc.stdout.on("data", (b: Buffer) => (got += b.length));
+  for (let i = 0; i < 1000 && got < 1e6; i++) await tick();
+  assert.equal(got, 1e6);
+  assert.equal(w.of("pause").length, 1);
+  assert.equal(w.of("resume").length, 1);
+  assert.equal(proc.fault, undefined);
+  w.spawner.close();
+});
+
+test("a guest agent that sends on after a Pause ends claude at a bound, and the Harness holds nothing of it", async () => {
+  const { w, frames, proc } = await claude();
+  const line = Buffer.from(`${"x".repeat(64 * 1024 - 1)}\n`);
+  const some = frames(16, line);
+  const before = held();
+  for (let sent = 0; sent < MAX_UNREAD; sent += MIB) w.bytes(some);
+  assert.equal(proc.fault, undefined, "the bound itself is not above it");
+  w.bytes(some);
+  assert.match(proc.fault!, /sent more than 16 MiB of the stdout of claude after the Harness told it to stop/);
+  for (let i = 0; i < 32; i++) w.bytes(some);
+  assert.equal(w.of("pause").length, 1);
+  for (let i = 0; i < 1000 && w.of("signal").length < 2; i++) await tick();
+  assert.deepEqual(
+    w.of("signal").map((f) => f.body.name),
+    ["SIGTERM", "SIGKILL"],
+  );
+  const cost = held() - before;
+  assert.ok(cost < 4, `${cost} MiB after the end`);
+  w.push(w.of("spawn")[0]!.call, "exit", { end: { case: "signal", value: "SIGKILL" } });
+  await proc.exited;
+  w.spawner.close();
 });
 
 test("the end of a long output that comes in parts of 1 byte costs about its bytes, and is its last bytes", () => {

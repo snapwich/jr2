@@ -12,6 +12,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { setImmediate as tick } from "node:timers/promises";
 import { runIn, type ChildPolicy } from "../src/children.ts";
 import type { CutAnswer, CutPaths } from "../src/cut.ts";
 import { bundleHandoff, type BundleOptions } from "../src/handoff-bundle.ts";
@@ -20,6 +21,7 @@ import type { Execs } from "../src/exec.ts";
 import type { ExecOutcome, HandoffFrame } from "../src/wire.ts";
 import { fakeFetches } from "./support/fetches.ts";
 import { apartChildren, type Apart } from "./support/children.ts";
+import { held } from "./support/held.ts";
 
 const CUT_ARGV = ["/opt/jr2/bin/node", "/opt/jr2/src/cut.ts"];
 const GIT_ENV = {
@@ -218,6 +220,41 @@ test("a Handoff carried between two apart Sandboxes: the bundle and its one good
   assert.equal(await sh(child, `test -f ${store(objects.piped.oid)} && echo file || echo other`), "file");
   assert.equal(await sh(child, `sha256sum ${store(objects.piped.oid)} | cut -c1-64`), objects.piped.oid);
   assert.equal(await sh(child, `test -e ${child.work}/.jr2/handoffs/${id} && echo there || echo gone`), "gone");
+});
+
+test("a bundle that comes in parts of 1 byte costs the step about its bytes, and each byte goes on (ADR-0088)", async () => {
+  // Below the size of a data frame, so that the step holds each byte until the last one.
+  const size = 60_000;
+  let cost = 0;
+  const parts = async function* () {
+    const before = held();
+    for (let i = 0; i < size; i++) {
+      // As the parts of a connection come: V8 frees some of what a turn of the event loop used only after it.
+      if (i % 100 === 0) await tick();
+      if (i === size - 1) cost = held() - before;
+      yield Buffer.from([i % 251]);
+    }
+  };
+  const real = parent.children.spawner;
+  const spawner = new Proxy(real, {
+    get: (_, name) => {
+      if (name === "readStream") {
+        return (...args: Parameters<typeof real.readStream>) =>
+          args[1] === "handoff.bundle"
+            ? { opened: Promise.resolve({ size, links: 1 }), body: Readable.from(parts(), { highWaterMark: 1 }) }
+            : real.readStream(...args);
+      }
+      const value: unknown = Reflect.get(real, name, real);
+      return typeof value === "function" ? (value as () => unknown).bind(real) : value;
+    },
+  });
+  const got = await collect(take({}, { ...parent.children, spawner }));
+  assert.deepEqual(got.frames.at(-1), { end: true });
+  const bundle = got.parts.get("bundle")!;
+  assert.equal(bundle.length, size);
+  assert.ok(bundle.every((b, i) => b === i % 251));
+  // It was above 5 MiB with a Buffer for each part.
+  assert.ok(cost < 2, `${cost} MiB for ${size} bytes`);
 });
 
 test("in the child, a FIFO in place of the landed bundle is refused and holds nothing; a link in place of a landed object is left out, and the cut is refused when no store holds it", async () => {

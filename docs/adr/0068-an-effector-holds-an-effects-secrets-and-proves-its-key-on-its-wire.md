@@ -386,7 +386,10 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   `action=mac secret=… alg=… match=…`, and `action=exit error=…` for a start that cannot serve. Its listener for guest
   agents (ADR-0084) writes `action=refuse listener=guest-agent reason=… msg=…` for each connection that it refuses, with
   the words of the Harness's listener for its guest agent, and `action=replace listener=guest-agent msg=…` when a new
-  connection of a guest agent replaces the live one. Never a value, a path, a query, a header or a body.
+  connection of a guest agent replaces the live one. It writes
+  `action=channel-broken listener=guest-agent reason=frame error=… msg=…` when a wrong frame ends a connection
+  ([ADR-0088](0088-the-guest-protocol-is-defined-in-protobuf-and-each-end-refuses-what-it-does-not-know.md)). Never a
+  value, a path, a query, a header or a body.
 
 ## Considered options
 

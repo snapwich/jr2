@@ -74,8 +74,8 @@ type Listener struct {
 }
 
 // NewListener is a listener whose TLS is conf (custodian.GuestTLS). log gets one line in the log
-// form (package logline) for each connection that it refuses or replaces, in words that hold none
-// of the connection's bytes; nil says nothing.
+// form (package logline) for each connection that it refuses or replaces, and for each that
+// a wrong frame ends, in words that hold none of the connection's bytes; nil says nothing.
 func NewListener(conf *tls.Config, log func(string)) *Listener {
 	if log == nil {
 		log = func(string) {}
@@ -234,7 +234,7 @@ func (l *Listener) accept(raw net.Conn, source string) {
 	}
 	_ = raw.SetDeadline(time.Time{})
 	release()
-	c := NewConn(conn)
+	c := NewConn(conn, l.log)
 	l.mu.Lock()
 	if l.closed || !l.values[d] {
 		l.mu.Unlock()

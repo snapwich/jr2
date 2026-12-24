@@ -133,7 +133,9 @@ export function guestTurnsAt(
         if (attempt > 0) {
           // A pause before the next try, so a short fault of `proxy` (a restart) does not use up
           // the tries in a few milliseconds.
-          await new Promise((resolve) => setTimeout(resolve, Math.min(withdrawMs / 10, deadline - Date.now())));
+          const wait = Math.min(withdrawMs / 10, deadline - Date.now());
+          if (wait <= 0) break;
+          await new Promise((resolve) => setTimeout(resolve, wait));
         }
         const left = deadline - Date.now();
         if (left <= 0) break;
