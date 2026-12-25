@@ -86,7 +86,8 @@ import {
   vocabularyOf,
 } from "../turns/vocabulary.ts";
 import { isEffect, type Arg } from "../effects/effect.ts";
-import { attachLent, copyOpenBody, lentIn, openBodiesOf, openBodyDeclarationOf } from "./open-body.ts";
+import { attachLent, lentIn, openBodiesOf, openBodyDeclarationOf } from "./open-body.ts";
+import { copyOpenBody } from "../chart/open-body-actor.ts";
 import { effectChecks } from "./effect-checks.ts";
 import type { NamedSecret, Text } from "../effects/http-parts.ts";
 import type { EventsOf, HookKinds, NoWildcardKeys } from "../hook-kinds/index.ts";

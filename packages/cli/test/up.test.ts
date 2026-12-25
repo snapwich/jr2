@@ -5874,7 +5874,7 @@ test("the Orchestrator's Role writes no Service: a pod on the Fence has none (AD
 // --- Chart wrappers (ADR-0070): the walk reads an Open body's declaration --------------------------
 
 /** The Open body's constructor, by its module: the same module instance the kit's index loads. */
-const OPEN_BODY_SRC = new URL("./authoring/open-body.ts", KIT_SRC).href;
+const OPEN_BODY_SRC = new URL("./chart/open-body-actor.ts", KIT_SRC).href;
 
 /** A Chart wrapper lending `coder`, `tests` and a guard, allowing two models and `none`, with a
  * Chart door and one Chart file (`chart`: its TOML text, by default one the door admits). */

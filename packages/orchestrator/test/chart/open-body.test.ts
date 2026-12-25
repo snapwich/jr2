@@ -3,6 +3,7 @@
 // over a fake Harness exec, and persistence goes through the real SqliteSnapshotStore and a second
 // RunHost, as a restart does.
 
+import { jsonOver } from "../../src/chart/references.ts";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -20,21 +21,22 @@ import { commandWith } from "../../src/effects/command-effect.ts";
 import { isFailure } from "../../src/turns/fail.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import {
-  boundChartsOf,
-  boundMachineOf,
-  compileChart,
   lentOf,
   openBodiesOf,
+  MAX_CHART_SIZE,
+  type Ceilings,
+  type OpenBodyLogic,
+} from "../../src/authoring/open-body.ts";
+import {
+  boundChartsOf,
+  boundMachineOf,
   openBodyWith,
   admitWrapperChart,
   COMPILE_MEMO_SIZE,
   compiledCount,
-  jsonOver,
-  MAX_CHART_SIZE,
   WALL_CLOCK_EVENT,
-  type Ceilings,
-  type OpenBodyLogic,
-} from "../../src/authoring/open-body.ts";
+} from "../../src/chart/open-body-actor.ts";
+import { compileChart } from "../../src/chart/compile.ts";
 import { chartWrapperOf } from "../../src/chart/charts.ts";
 import { attachWrapperBody } from "../../src/authoring/parts.ts";
 import { fromPick } from "../../src/turns/pick.ts";

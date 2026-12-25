@@ -25,7 +25,7 @@ import { file, secret } from "../../src/effects/http-parts.ts";
 import { push } from "../../src/effects/sandbox-effect.ts";
 import { arg } from "../../src/effects/effect.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
-import { openBody } from "../../src/authoring/open-body.ts";
+import { openBody } from "../../src/chart/open-body-actor.ts";
 import { pool, source } from "../../src/authoring/pool.ts";
 import { workspace } from "../../src/authoring/workspace.ts";
 import { defineEvent } from "@jr2/agent-protocol";

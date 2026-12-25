@@ -183,19 +183,16 @@ import {
   isChartSchema,
 } from "../chart/chart.ts";
 import type { ChartOrigin, NamedChart } from "../chart/charts.ts";
+import { isOpenBody, lentIn, openBodiesOf, openBodyDeclarationOf } from "../authoring/open-body.ts";
 import {
   admitBodyChart,
   admitWrapperChart,
   boundChartRoutesOf,
   chartWrapperMachineOf,
   boundMachineOf,
-  compileChart,
-  isOpenBody,
-  lentIn,
-  openBodiesOf,
-  openBodyDeclarationOf,
   type BoundChartRoute,
-} from "../authoring/open-body.ts";
+} from "../chart/open-body-actor.ts";
+import { compileChart } from "../chart/compile.ts";
 
 /** The actors filled into a run's named slots — `.provide()` is the unit-test seam (ADR-0015);
  * production instances inject nothing. Built fresh at start and at restore. */

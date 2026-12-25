@@ -10,7 +10,7 @@
 //   `agent.fault` route. In `jr2Setup().createMachine` and in the load walk (`partsOf`), beside the
 //   lost-output refusal, so `jr2 check`, `jr2 up` and the Orchestrator's load show it. Not for a
 //   compiled Chart: there the route is optional, and the Open body sends an `agent.fault` that no
-//   transition of the Chart takes to the Machine that invoked it (open-body.ts; ADR-0070).
+//   transition of the Chart takes to the Machine that invoked it (open-body-actor.ts; ADR-0070).
 // - `refuseUnroutedLost`: a non-final leaf state of a `workspace()` body, when that state and all
 //   its ancestors have no `workspace.lost` route. In `workspace()`, the one place that knows that a
 //   Machine is a body. A compound or parallel state is not judged by itself: an event goes to the

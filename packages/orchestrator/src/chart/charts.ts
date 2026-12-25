@@ -20,17 +20,15 @@ import type { AnyStateMachine } from "xstate";
 import { DURABLE_TMP, fsyncPath, writeDurably } from "../assembly/assembly.ts";
 import { ChartRefusal, chartTextHash, isChartSchema, narrowedChartSchema, type AdmittedChart } from "./chart.ts";
 import {
-  chartInputOf,
-  admitBodyChart,
-  chartWrapperMachineOf,
   isOpenBody,
   lentIn,
   openBodyDeclarationOf,
-  repoSlotsAround,
   type LentParts,
   type OpenBodyDeclaration,
   type OpenBodyLogic,
 } from "../authoring/open-body.ts";
+import { chartInputOf } from "./compile.ts";
+import { admitBodyChart, chartWrapperMachineOf, repoSlotsAround } from "./open-body-actor.ts";
 import type { RunHost, WorkflowListing } from "../runs/run-host.ts";
 import { inputSchemaOf } from "../turns/vocabulary.ts";
 
@@ -329,7 +327,7 @@ export function chartWrapperOf(machine: AnyStateMachine): ChartWrapper | undefin
   if (!bodies.length) return undefined;
   const shape = (inputSchemaOf(machine)?.shape ?? {}) as Record<string, unknown>;
   const chartFields = Object.keys(shape).filter((k) => isChartSchema(shape[k]));
-  // The door's other fields, less the body's placement: a Chart reads no url (open-body.ts).
+  // The door's other fields, less the body's placement: a Chart reads no url (compile.ts).
   const inputKeys = Object.keys(chartInputOf(shape)).filter((k) => !chartFields.includes(k));
   const repoSlots = repoSlotsAround(machine);
   return { body: bodies[0]!.slot, bodies, chartFields, inputKeys, ...(repoSlots ? { repoSlots } : {}) };

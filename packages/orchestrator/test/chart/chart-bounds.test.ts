@@ -8,17 +8,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { UnknownActorLogic } from "xstate";
+import { admitChart, ChartRefusal, MAX_REPORT_LINE, MAX_REPORT_LINES } from "../../src/chart/chart.ts";
 import {
-  admitChart,
-  ChartRefusal,
   ChartSizeFault,
   jsonOver,
   MAX_CONTEXT_SIZE,
   MAX_PATH_INDEX,
-  MAX_REPORT_LINE,
-  MAX_REPORT_LINES,
   resolveReferences,
-} from "../../src/chart/chart.ts";
+} from "../../src/chart/references.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import { callOf, MAX_ATTRIBUTE_CHARS, spanName } from "../../src/telemetry/trace.ts";
 import type { LentParts, OpenBodyDeclaration } from "../../src/authoring/open-body.ts";

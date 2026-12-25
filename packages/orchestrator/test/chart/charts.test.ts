@@ -27,7 +27,7 @@ import {
   type NamedChart,
 } from "../../src/chart/charts.ts";
 import { chartTextHash } from "../../src/chart/chart.ts";
-import { openBody } from "../../src/authoring/open-body.ts";
+import { openBody } from "../../src/chart/open-body-actor.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { chartedSrc, machineOf, plainSrc, reviewLoop, reviewLoopData } from "../_assembly.ts";
 import { toml } from "../_toml.ts";

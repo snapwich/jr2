@@ -13,7 +13,7 @@ import { agent } from "../../src/turns/agent-slot.ts";
 import { unroutedMechanismEvent } from "../../src/authoring/mechanism-routes.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
 import { RunHost, type RunStatus, type WorkflowDef } from "../../src/runs/run-host.ts";
-import { openBody } from "../../src/authoring/open-body.ts";
+import { openBody } from "../../src/chart/open-body-actor.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { workspace } from "../../src/authoring/workspace.ts";
 import { mkStore, waitFor } from "../_fixtures.ts";

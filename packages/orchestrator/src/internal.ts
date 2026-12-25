@@ -28,7 +28,49 @@ export * from "./turns/pick.ts";
 export * from "./authoring/steer.ts";
 export * from "./turns/notices.ts";
 export * from "./chart/chart.ts";
-export * from "./authoring/open-body.ts";
+// The Open body and the Chart by name: a helper that these files share with each other stays in them.
+export {
+  ChartSizeFault,
+  jsonOver,
+  jsonSize,
+  MAX_CONTEXT_SIZE,
+  MAX_PATH_INDEX,
+  pathSegments,
+  referencesOf,
+  resolveReferences,
+  resolveSource,
+} from "./chart/references.ts";
+export {
+  CHART_INPUT_KEY,
+  chartInputOf,
+  compileChart,
+  PLACEMENT_KEYS,
+  READY_GUARD,
+  slotFolderFault,
+  type CompileOptions,
+  type OpenBodyOptions,
+} from "./chart/compile.ts";
+export * from "./chart/open-body-actor.ts";
+export {
+  attachLent,
+  declarationFaults,
+  durationMs,
+  GENERIC_ACTIONS,
+  isOpenBody,
+  lentIn,
+  lentOf,
+  MAX_CHART_SIZE,
+  openBodiesOf,
+  openBodyDeclarationOf,
+  type Ceilings,
+  type Lends,
+  type LentParts,
+  type OpenBodyDeclaration,
+  type OpenBodyInput,
+  type OpenBodyLogic,
+  type OpenBodyOutput,
+  type OpenBodySlot,
+} from "./authoring/open-body.ts";
 export * from "./chart/charts.ts";
 export * from "./authoring/parts.ts";
 export * from "./turns/guest-harness.ts";

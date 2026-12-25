@@ -67,7 +67,7 @@ export function invokingMachine(self: AnyActorRef): AnyStateMachine | undefined 
 // The Machine an Open body's actor runs (ADR-0070): compiled from the Chart the run bound, per
 // actor, at start and again at restore. Keyed on the ACTOR, not on a config: two runs of one
 // wrapper bind two Charts under the same slot. Kept here, beside the vocabulary, so this module
-// stays a leaf: open-body.ts writes it, and `invokingMachine` reads it.
+// stays a leaf: open-body-actor.ts writes it, and `invokingMachine` reads it.
 const boundMachines = new WeakMap<AnyActorRef, AnyStateMachine>();
 
 /** Record the Machine an Open body's actor runs. jr2-internal: the Open body's logic calls it. */

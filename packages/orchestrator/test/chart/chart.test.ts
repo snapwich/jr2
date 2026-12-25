@@ -18,14 +18,23 @@ import {
   ChartRefusal,
   chartSchema,
   chartSchemaFor,
-  GENERIC_ACTIONS,
   isChartSchema,
   narrowedChartSchema,
-  referencesOf,
-  resolveReferences,
   type AdmitOptions,
   type ParsedChart,
 } from "../../src/chart/chart.ts";
+import {
+  GENERIC_ACTIONS,
+  attachLent,
+  declarationFaults,
+  isOpenBody,
+  lentOf,
+  MAX_CHART_SIZE,
+  openBodyDeclarationOf,
+  type LentParts,
+  type OpenBodyDeclaration,
+} from "../../src/authoring/open-body.ts";
+import { referencesOf, resolveReferences } from "../../src/chart/references.ts";
 import { toml } from "../_toml.ts";
 import { defineEvent } from "@jr2/agent-protocol";
 import { gate } from "../../src/authoring/gate.ts";
@@ -35,17 +44,7 @@ import { agent } from "../../src/turns/agent-slot.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { worktree } from "../../src/effects/worktree.ts";
 import { parse } from "smol-toml";
-import {
-  attachLent,
-  declarationFaults,
-  isOpenBody,
-  lentOf,
-  MAX_CHART_SIZE,
-  openBody,
-  openBodyDeclarationOf,
-  type LentParts,
-  type OpenBodyDeclaration,
-} from "../../src/authoring/open-body.ts";
+import { openBody } from "../../src/chart/open-body-actor.ts";
 
 const noPort: ExecPortFactory = () => {
   throw new Error("no exec in a door test");
@@ -1831,7 +1830,7 @@ test("the grammar's JSON Schema ids are jr2's own, so an author's id beside it n
   for (const id of ids) assert.ok(id.startsWith("jr2."), id);
 });
 
-// --- The declaration half of open-body.ts --------------------------------------------------------
+// --- The declaration of an Open body (open-body.ts) ----------------------------------------------
 
 test("openBody validates its declaration and carries it as its brand", () => {
   const body = openBody(decl);

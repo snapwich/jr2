@@ -16,7 +16,7 @@ import { agent } from "../../src/turns/agent-slot.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { chartSchema, ChartRefusal } from "../../src/chart/chart.ts";
 import { toml } from "../_toml.ts";
-import { openBody } from "../../src/authoring/open-body.ts";
+import { openBody } from "../../src/chart/open-body-actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { observe, RunHost, type RunStatus, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { boundRun, EventValidationError, type DispatchedBy } from "../../src/turns/registration.ts";
@@ -33,8 +33,8 @@ import {
   tick,
   waitFor,
   workspaceDef,
+  type Ctx,
 } from "../_fixtures.ts";
-import type { Ctx } from "../_fixtures.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import type { HarnessRestarts, SandboxPort } from "../../src/authoring/workspace.ts";
 

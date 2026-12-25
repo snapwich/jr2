@@ -14,7 +14,8 @@ import { agent } from "../../src/turns/agent-slot.ts";
 import { bindRun, mayMove, RegistrationTable, wouldMove, type RunBinding } from "../../src/turns/registration.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { inputSchemaOf, loadWarningsOf, vocabularyOf } from "../../src/turns/vocabulary.ts";
-import { lentOf, openBody } from "../../src/authoring/open-body.ts";
+import { lentOf } from "../../src/authoring/open-body.ts";
+import { openBody } from "../../src/chart/open-body-actor.ts";
 import { MockFlueClient } from "../_fixtures.ts";
 
 /** The Agent every fixture here carries. Its content never matters — no model is called — but a

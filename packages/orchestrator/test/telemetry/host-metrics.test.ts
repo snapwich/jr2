@@ -31,7 +31,7 @@ import { secret } from "../../src/effects/http-parts.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { carry, pool, source } from "../../src/authoring/pool.ts";
 import { chartSchema } from "../../src/chart/chart.ts";
-import { openBodyWith } from "../../src/authoring/open-body.ts";
+import { openBodyWith } from "../../src/chart/open-body-actor.ts";
 import { approveDef, mkStore, waitFor } from "../_fixtures.ts";
 import { toml } from "../_toml.ts";
 

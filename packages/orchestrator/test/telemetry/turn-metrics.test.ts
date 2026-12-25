@@ -14,7 +14,7 @@ import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { chartSchema } from "../../src/chart/chart.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import type { LevelSample } from "../../src/telemetry/metrics.ts";
-import { openBodyWith } from "../../src/authoring/open-body.ts";
+import { openBodyWith } from "../../src/chart/open-body-actor.ts";
 import { pool, source, type PoolNextInput } from "../../src/authoring/pool.ts";
 import { bindRun, RegistrationTable, type RunBinding } from "../../src/turns/registration.ts";
 import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";

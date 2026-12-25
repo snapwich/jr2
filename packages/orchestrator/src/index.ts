@@ -40,8 +40,8 @@ export type { Binding, RepoSlot } from "./authoring/parts.ts";
 export { arg } from "./effects/effect.ts";
 export type { CommandOutput, LaterOutcome } from "./effects/effect.ts";
 export { command } from "./effects/command-effect.ts";
-export { http } from "./effects/http-effect.ts";
 export { basic, bearer, file, secret, text } from "./effects/http-parts.ts";
+export { http } from "./effects/http-effect.ts";
 export type { HttpOutput } from "./effects/effector-wire.ts";
 export { push } from "./effects/sandbox-effect.ts";
 export type { PushOutput } from "./effects/sandbox-effect.ts";
@@ -84,7 +84,7 @@ export type { PoolNextInput, SourceReply, SourceVerdict } from "./authoring/pool
 // Charts: the Open body a Chart wrapper places in `actors`, and the Chart field that a door field
 // or a planner's pick declares: a string, the Chart's TOML text, whose description is the Chart
 // briefing, whole or narrowed to one wrapper (ADR-0070).
-export { openBody } from "./authoring/open-body.ts";
+export { openBody } from "./chart/open-body-actor.ts";
 export type { OpenBodyDeclaration, OpenBodyOutput } from "./authoring/open-body.ts";
 export { chartSchema, chartSchemaFor } from "./chart/chart.ts";
 
