@@ -40,14 +40,16 @@ export type { Binding, RepoSlot } from "./authoring/parts.ts";
 export { arg } from "./effects/effect.ts";
 export type { CommandOutput, LaterOutcome } from "./effects/effect.ts";
 export { command } from "./effects/command-effect.ts";
-export { basic, bearer, file, secret, text } from "./effects/http-parts.ts";
+export { basic, bearer, file } from "./effects/http-parts.ts";
 export { http } from "./effects/http-effect.ts";
+export { secret, text } from "./effects/http-parts.ts";
 export type { HttpOutput } from "./effects/effector-wire.ts";
 export { push } from "./effects/sandbox-effect.ts";
 export type { PushOutput } from "./effects/sandbox-effect.ts";
 export { branchName, isReady, readyOf, worktree } from "./effects/worktree.ts";
 export { handoff } from "./effects/handoff.ts";
 export type { Handoff } from "./effects/handoff.ts";
+export type { AnyFramePath } from "./turns/actor.ts";
 export type {
   AnyWorktreePath,
   FramePath,
@@ -59,7 +61,6 @@ export type {
   WorktreeReady,
   WorktreeRefused,
 } from "./effects/worktree.ts";
-export type { AnyFramePath } from "./turns/actor.ts";
 export { dispatch } from "./effects/dispatch-effect.ts";
 export type { DispatchOutput } from "./effects/effect.ts";
 export { mcp } from "./effects/mcp-effect.ts";
