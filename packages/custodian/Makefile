@@ -35,8 +35,8 @@ vet: ## Run go vet against code.
 
 .PHONY: test
 test: fmt vet ## Run the tests (loopback only; no docker, no cluster).
-# -count=1: Go's cache of results does not see a file outside this module, and some tests read the shared cases of
-# proto/ and packages/operator/testdata/.
+# -count=1: Go's cache of results does not see a file outside this module, and some tests read the shared files of
+# proto/ and of packages/agent-protocol/testdata/.
 	go test ./... -count=1 -coverprofile cover.out
 
 .PHONY: build

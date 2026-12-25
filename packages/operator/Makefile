@@ -70,8 +70,8 @@ vet: ## Run go vet against code.
 
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
-# -count=1: Go's cache of results does not see a file outside this module, and the test of the log line reads
-# packages/agent-protocol/testdata/log-line-vectors.json.
+# -count=1: Go's cache of results does not see a file outside this module, and some tests read the shared files in
+# the testdata/ of packages/agent-protocol, cli, custodian and orchestrator.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -count=1 -coverprofile cover.out
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.

@@ -4,11 +4,13 @@ on:
   push:
     paths:
       - "packages/custodian/**"
+      - "packages/*/testdata/**"
       - "proto/**"
       - ".github/workflows/custodian-test.yml"
   pull_request:
     paths:
       - "packages/custodian/**"
+      - "packages/*/testdata/**"
       - "proto/**"
       - ".github/workflows/custodian-test.yml"
 

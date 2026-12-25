@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "packages/operator/**"
+      - "packages/*/testdata/**"
       - ".github/workflows/operator-test.yml"
   pull_request:
     paths:
       - "packages/operator/**"
+      - "packages/*/testdata/**"
       - ".github/workflows/operator-test.yml"
 
 permissions: {}
