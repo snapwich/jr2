@@ -11,7 +11,7 @@ import { claudeSpawner, MAX_UNREAD, type GuestClaudeProcess } from "../src/claud
 import { Execs } from "../src/exec.ts";
 import { decode } from "../src/guest-frame.ts";
 import { FromGuestSchema } from "../src/guestpb/jr2/guest/v1/guest_pb.js";
-import { JoinedBytes } from "../src/joined-bytes.ts";
+import { JOINED_BLOCK, JoinedBytes } from "../src/joined-bytes.ts";
 import { JoinedText } from "../src/joined-text.ts";
 import { SpawnerStdioTransport } from "../src/mcp-stdio.ts";
 import { OutputBound } from "../src/output-folder.ts";
@@ -285,6 +285,32 @@ test("a line of claude that comes in parts of 1 byte costs about its bytes, with
   await reading;
   assert.equal(lines[1], '{"b":2}');
   assert.equal(w.of("pause").length, w.of("resume").length);
+  w.spawner.close();
+});
+
+test("a line of claude that comes 1 byte in each turn of the event loop reaches the reader in whole blocks", async () => {
+  const { w, frames, proc } = await claude();
+  let pieces = 0;
+  proc.stdout.on("data", () => pieces++);
+  const lines: string[] = [];
+  createInterface({ input: proc.stdout }).on("line", (line) => lines.push(line));
+  // A whole line comes at once. What comes after it is a part of the next line, and waits.
+  w.bytes(frames(1, Buffer.from('{"a":1}\n')));
+  for (let i = 0; i < 10; i++) await tick();
+  assert.deepEqual(lines, ['{"a":1}']);
+  pieces = 0;
+  const one = frames(1, Buffer.from(" "));
+  const size = 4 * JOINED_BLOCK;
+  for (let sent = 0; sent < size; sent++) {
+    w.bytes(one);
+    // The reader asks again in each turn, so each byte that does not wait is a piece.
+    await tick();
+  }
+  assert.ok(pieces <= size / JOINED_BLOCK, `${pieces} pieces for a line of ${size} bytes`);
+  w.bytes(frames(1, Buffer.from("{}\n")));
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(lines.length, 2);
+  assert.equal(lines[1]!.length, size + 2);
   w.spawner.close();
 });
 
