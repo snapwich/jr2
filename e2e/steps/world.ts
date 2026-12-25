@@ -176,9 +176,10 @@ let sharedKind: SharedKind | undefined;
 export class E2EWorld {
   /** The temp instance folder (holds `jr2.config.ts`, `workflows/`, and the runtime `.jr2/`). */
   dir = "";
-  /** Whether `dir` is this scenario's own, so `cleanup` deletes it. The fixed instance folders of the
-   * cluster tiers are workspace packages that every scenario shares. */
-  private ownsDir = false;
+  /** The temp folder that this scenario made, the only folder that `cleanup` deletes. It is a field of
+   * its own, not `dir`: a cluster tier sets `dir` to a fixed instance folder, which is a workspace
+   * package in git that every scenario shares. */
+  private madeDir?: string;
   /** The running server-entrypoint child, while serving. */
   private serverProc?: ChildProcess;
   /** The last boot's announce line, whole (ADR-0030 reports unresumed runs on it). */
@@ -353,8 +354,7 @@ export class E2EWorld {
   /** Allocate a fresh, isolated instance folder. Called from the `Before` hook. */
   async setup(): Promise<void> {
     await mkdir(TMP_BASE, { recursive: true });
-    this.dir = await mkdtemp(join(TMP_BASE, "inst-"));
-    this.ownsDir = true;
+    this.dir = this.madeDir = await mkdtemp(join(TMP_BASE, "inst-"));
   }
 
   /**
@@ -614,8 +614,7 @@ export class E2EWorld {
    */
   async setupDist(kit: InstalledKit): Promise<void> {
     const name = `jr2dist-${randomBytes(4).toString("hex")}`;
-    this.dir = join(tmpdir(), name);
-    this.ownsDir = true;
+    this.dir = this.madeDir = join(tmpdir(), name);
     await mkdir(this.dir);
     this.namespace = name;
     this.dist = kit;
@@ -650,8 +649,8 @@ export class E2EWorld {
     // A cluster tier's fixed instance folder stays: it is a workspace package shared by every
     // scenario, so its scenarios own a namespace and nothing on disk. @dist's temp folder is its
     // own, and goes.
-    if (this.ownsDir) {
-      await rm(this.dir, { recursive: true, force: true });
+    if (this.madeDir) {
+      await rm(this.madeDir, { recursive: true, force: true });
     }
   }
 
