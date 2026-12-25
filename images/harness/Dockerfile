@@ -61,11 +61,32 @@ RUN set -eux; \
 # runtime dependencies are exact-pinned where it matters (a pi minor can break, ADR-0027). The Agent
 # SDK's optional platform packages each hold a `claude` program: a guest harness runs in the Sandbox,
 # never in the Harness, so they are removed (ADR-0086), and image-check.cjs fails on one.
+#
+# `@jr2/agent-protocol`, what the Harness shares with the Orchestrator, comes from this checkout and
+# never from a registry, as in images/orchestrator/Dockerfile. That image runs tsx; this one runs node
+# alone, and node strips no types in a file below `node_modules`. So the package is a folder beside
+# `src`, and npm makes `node_modules/@jr2/agent-protocol` a link to it: node resolves the link, and the
+# file that it loads is not below `node_modules`. A `workspace:` dependency on a package that this
+# stage did not copy fails the build and names the package.
 FROM node:24-slim AS deps
 WORKDIR /opt/jr2-harness
 COPY --chmod=a+rX packages/harness/package.json ./package.json
-RUN node -e 'const f="package.json",j=JSON.parse(require("fs").readFileSync(f));delete j.devDependencies;require("fs").writeFileSync(f,JSON.stringify(j,null,2))' \
- && npm install --no-audit --no-fund --omit=dev \
+COPY --chmod=a+rX packages/agent-protocol/package.json ./agent-protocol/package.json
+RUN node -e ' \
+  const fs = require("fs"); \
+  const read = (f) => JSON.parse(fs.readFileSync(f, "utf8")); \
+  const kit = { [read("agent-protocol/package.json").name]: "file:./agent-protocol" }; \
+  for (const f of ["package.json", "agent-protocol/package.json"]) { \
+    const j = read(f); \
+    delete j.devDependencies; \
+    for (const [name, range] of Object.entries(j.dependencies ?? {})) { \
+      if (!range.startsWith("workspace:")) continue; \
+      if (!(name in kit)) { console.error(`jr2: ${j.name} depends on ${name} (${range}), which this image does not copy`); process.exit(1); } \
+      j.dependencies[name] = kit[name]; \
+    } \
+    fs.writeFileSync(f, JSON.stringify(j, null, 2)); \
+  }' \
+ && npm install --no-audit --no-fund --omit=dev --install-links=false \
  && rm -rf node_modules/@anthropic-ai/claude-agent-sdk-*
 
 # The root of the image: node and the libraries that it links, and nothing else of Debian. The
@@ -90,9 +111,11 @@ COPY --from=go --chmod=0755 /out/jr2-probe /usr/local/bin/jr2-probe
 WORKDIR /opt/jr2-harness
 COPY --from=deps /opt/jr2-harness/package.json ./package.json
 COPY --from=deps /opt/jr2-harness/node_modules ./node_modules
+COPY --from=deps /opt/jr2-harness/agent-protocol/package.json ./agent-protocol/package.json
 # Node 24 strips the types natively: @jr2/harness ships as source, with no build step (ADR-0010). The
 # code of the guest protocol is in it, generated and checked in as JavaScript (src/guest/guestpb, ADR-0088).
 # `a+rX`: the modes come from the CHECKOUT, whose umask may be 077.
+COPY --chmod=a+rX packages/agent-protocol/src ./agent-protocol/src
 COPY --chmod=a+rX packages/harness/src ./src
 ENV NODE_ENV=production HOME=/run/jr2/home TMPDIR=/tmp PATH=/usr/local/bin
 # The check of the image, with no shell (exec form): image-check.cjs, mounted for this step alone

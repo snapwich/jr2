@@ -325,16 +325,14 @@ test("each kit image addresses its own sources and platform set; the registry pr
   });
 });
 
-test("an agent-protocol edit moves the Orchestrator ref and no other Kit ref (ADR-0069)", async () => {
-  // The Orchestrator image packs `@jr2/agent-protocol` beside `@jr2/orchestrator`, so an edit there
-  // changes the image's bytes. A hash that skipped it would ship the old wire at an unchanged tag.
+test("an agent-protocol edit moves the Orchestrator ref and the Harness ref, and no other Kit ref (ADR-0069)", async () => {
+  // Each of the two images holds `@jr2/agent-protocol`, so an edit there changes the bytes of both.
+  // A hash that skipped it would ship the old wire at an unchanged tag.
   const before = await kitImageRefs(await mkTree(kitFiles("export const x = 1;\n")), { platforms: AMD64 });
   const after = await kitImageRefs(await mkTree(kitFiles("export const x = 1;\n", "export const v = 2;\n")), {
     platforms: AMD64,
   });
-  assert.notEqual(after.orchestrator, before.orchestrator, "the Orchestrator ref moves with agent-protocol");
-  assert.equal(after.harness, before.harness, "…and the Harness's does not");
-  assert.equal(after.operator, before.operator, "…nor the operator's");
+  assert.deepEqual(moved(before, after), ["harness", "orchestrator"]);
 });
 
 test("an edit to the Orchestrator's own package, its Dockerfile or its closure pin moves only its ref", async () => {

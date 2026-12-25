@@ -376,7 +376,7 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     // hono, …) comes from the registry, each package forced to the version
     // `images/orchestrator/closure.json` pins, so the tag addresses it through that file. closure.json equals
     // pnpm-lock.yaml's closure, and this list equals the Orchestrator's `workspace:` dependencies, both asserted in
-    // test/orchestrator-image.test.ts.
+    // test/kit-image-packages.test.ts.
     sources: ["packages/orchestrator", "packages/agent-protocol", "images/orchestrator"],
     exclude: KIT_ORCHESTRATOR_EXCLUDE,
   },
@@ -387,13 +387,14 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     sources: ["packages/operator", "images/operator"],
     exclude: KIT_OPERATOR_EXCLUDE,
   },
-  // The Harness of a Custodian (ADR-0005): its package, its Dockerfile's folder, and jr2-probe,
-  // its exec probe (ADR-0063). Nothing of a Sandbox: the guest agent's files are the `guest` image's.
+  // The Harness of a Custodian (ADR-0005): its package, the kit package that it depends on, its
+  // Dockerfile's folder, and jr2-probe, its exec probe (ADR-0063). Nothing of a Sandbox: the guest
+  // agent's files are the `guest` image's.
   harness: {
     repo: "jr2-harness",
     dockerfile: "images/harness/Dockerfile",
     context: ".",
-    sources: ["packages/harness", "images/harness"],
+    sources: ["packages/harness", "packages/agent-protocol", "images/harness"],
     exclude: KIT_PACKAGE_EXCLUDE,
     goModule: true,
   },

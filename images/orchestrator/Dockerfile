@@ -19,7 +19,7 @@
 # THE THIRD-PARTY CLOSURE IS PINNED. closure.json beside this file names every third-party package
 # in the image at the version the kit's pnpm-lock.yaml resolves, and the install forces each one
 # with npm `overrides`. So one Kit tag names the same bytes on every day it is built, and the image
-# runs the versions every test tier runs. packages/cli/test/orchestrator-image.test.ts asserts that
+# runs the versions every test tier runs. packages/cli/test/kit-image-packages.test.ts asserts that
 # closure.json equals the lockfile's closure, and the install step below asserts that npm installed
 # exactly closure.json.
 #

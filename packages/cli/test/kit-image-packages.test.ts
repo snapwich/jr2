@@ -1,10 +1,12 @@
-// The Orchestrator Kit image's inputs, held to the files that already state them (ADR-0069,
-// ADR-0038). The image packs kit packages and installs a third-party closure, and each of those is
-// written down in two places: the Orchestrator's `workspace:` dependencies against
-// `KIT_IMAGES.orchestrator.sources` and the Dockerfile's pack stage, and the kit's pnpm-lock.yaml
-// against `images/orchestrator/closure.json`. Two lists, one truth: a second copy that drifts is a
-// silent stale image (a kit package edit that does not move the tag) or an image that runs versions
-// no test tier runs. So each copy is asserted here, socket-free, rather than commented at.
+// The inputs of the Orchestrator Kit image, and the kit packages of the Harness Kit image, held to
+// the files that already state them (ADR-0069, ADR-0038). The Orchestrator image packs kit packages
+// and installs a third-party closure, and each of those is written down in two places: the
+// Orchestrator's `workspace:` dependencies against `KIT_IMAGES.orchestrator.sources` and the
+// Dockerfile's pack stage, and the kit's pnpm-lock.yaml against `images/orchestrator/closure.json`.
+// The Harness image is held the same way to the Harness's `workspace:` dependencies; its third-party
+// closure is not pinned. Two lists, one truth: a second copy that drifts is a silent stale image (a
+// kit package edit that does not move the tag) or an image that runs versions no test tier runs. So
+// each copy is asserted here, socket-free, rather than commented at.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -33,8 +35,8 @@ async function kitPackages(): Promise<Map<string, string>> {
   return out;
 }
 
-/** `packages/orchestrator` and every kit package its RUNTIME `workspace:` dependencies reach. */
-async function orchestratorKitDirs(): Promise<string[]> {
+/** The kit package at `root` and every kit package its RUNTIME `workspace:` dependencies reach. */
+async function kitDirsOf(root: string): Promise<string[]> {
   const byName = await kitPackages();
   const seen = new Set<string>();
   const visit = async (dir: string): Promise<void> => {
@@ -48,9 +50,11 @@ async function orchestratorKitDirs(): Promise<string[]> {
       await visit(next);
     }
   };
-  await visit("packages/orchestrator");
+  await visit(root);
   return [...seen].sort();
 }
+
+const orchestratorKitDirs = (): Promise<string[]> => kitDirsOf("packages/orchestrator");
 
 /** The parts of pnpm-lock.yaml (lockfile v9) the closure walk reads: each importer's runtime
  * dependencies and each snapshot's dependencies, as `name → version` with the peer suffix kept
@@ -125,6 +129,25 @@ test("the Orchestrator image's sources and pack stage name exactly the kit packa
     dirs,
     "the pack stage packs exactly the packages it copies",
   );
+});
+
+test("the Harness image's sources and Dockerfile name exactly the kit packages it depends on", async () => {
+  const dirs = await kitDirsOf("packages/harness");
+  assert.deepEqual(
+    KIT_IMAGES.harness.sources.filter((s) => s.startsWith("packages/")).sort(),
+    dirs,
+    "KIT_IMAGES.harness.sources hashes each kit package that the image holds, and no other",
+  );
+  // The Go module is `goModule` of the image, not a source.
+  const dockerfile = await readFile(join(REPO, "images/harness/Dockerfile"), "utf8");
+  const copied = (what: string): string[] =>
+    [...dockerfile.matchAll(/^COPY (?:--chmod=\S+ )?(packages\/\S+) /gm)]
+      .map((m) => m[1]!)
+      .filter((p) => !p.startsWith("packages/custodian/") && p.endsWith(`/${what}`))
+      .map((p) => p.slice(0, -what.length - 1))
+      .sort();
+  assert.deepEqual(copied("package.json"), dirs, "the manifest of each one, for the install");
+  assert.deepEqual(copied("src"), dirs, "the source of each one");
 });
 
 test("closure.json pins the image's third-party closure at the kit lockfile's versions", async () => {

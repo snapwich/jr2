@@ -59,7 +59,10 @@ scenarios pull Kit images through `kitRegistry` like any self-host.)
 
 Running the loop found what running checkout mode forever had hidden: Node's type stripping **refuses files under
 `node_modules`**, and an installed kit is nothing else — `jr2 --help` died on its own shebang. The image bundle already
-knew (its entrypoint runs through `tsx`, ADR-0038); the host-side binary had nowhere to learn it.
+knew (its entrypoint runs through `tsx`, ADR-0038); the host-side binary had nowhere to learn it. The Harness image runs
+Node alone and needs no loader: its own source is not under `node_modules`, and the one kit package that it depends on,
+`@jr2/agent-protocol`, is a folder beside that source, with a link to it in `node_modules`. Node resolves the link
+before it looks at the path. So the image that holds the Harness's key gets no `tsx` and no `esbuild` program.
 
 So `bin/jr2.js` replaces `bin/jr2.ts`: it registers a `module.registerHooks` load hook that erases types with
 `ts-blank-space` — the same erasure ADR-0034 already makes for the Console — and then imports `../src/cli.ts`. What
