@@ -18,7 +18,7 @@ const layout: Layout = {
     ["provider", "the model providers, and the way to them through `proxy`"],
     ["guest", "the guest agent: its protocol, its connection, its programs and its memory kills"],
     ["engine", "the engine seam, and what each engine uses: the record, the transcript, the tool rules"],
-    ["pi", "each import of pi's engine, Compaction and Working tools"],
+    ["pi", "pi's engine loop, Compaction and Working tools, behind jr2's own shapes"],
     ["tools", "the Working tools and their I/O"],
     ["mcp", "the client of the MCP servers"],
     ["repo", "jr2's git in the Sandbox: the attach, the cut and the sync"],

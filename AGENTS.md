@@ -17,6 +17,12 @@ jr2 is greenfield. Nothing currently runs in production. Therefore:
   machine. Where enforcement bites, the refusal is clear and final, so the Agent goes back to its task and does not
   probe. A design that adds a sign of mediation in the Sandbox must give the reason. (GLOSSARY.md "Sandbox", ADR-0076.)
 
+## Where a source file goes
+
+The folders of `src` in `@jr2/orchestrator` and in `@jr2/harness`, what each one has, and the direction of the imports
+between them are in `test/folders.test.ts` of each package. Read that list before you add or move a file. The test of a
+file in `src/<folder>` is in `test/<folder>`.
+
 ## ADRs
 
 An ADR in [docs/adr/](./docs/adr/) states a decision that is in force now. Keep each one true:
