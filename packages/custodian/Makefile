@@ -1,7 +1,7 @@
 # The Go programs of jr2 (ADR-0068, ADR-0084), each a static binary. `effector` and `jr2-guest` link
 # google.golang.org/protobuf for the guest protocol (ADR-0088), and the others the standard library
 # alone (cmd/links_test.go). `effector` is the `effector` container of a Custodian
-# (deploy/effector). `jr2-guest` is the guest agent of a Sandbox and of a Command pod: it links the
+# (images/effector). `jr2-guest` is the guest agent of a Sandbox and of a Command pod: it links the
 # spawner, the reaper and the memory guard alone, none of the Effector's kinds. `jr2-proxy` is the
 # `proxy` container of a Custodian (ADR-0059, ADR-0084): it links the dial guard and package proxy
 # alone. `jr2-install` and `jr2-probe` are the guest's installer and the exec probe of jr2's

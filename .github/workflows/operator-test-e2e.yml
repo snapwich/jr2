@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "packages/operator/**"
+      - "images/operator/**"
       - ".github/workflows/operator-test-e2e.yml"
   pull_request:
     paths:
       - "packages/operator/**"
+      - "images/operator/**"
       - ".github/workflows/operator-test-e2e.yml"
 
 permissions: {}

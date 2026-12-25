@@ -1,5 +1,5 @@
 # Keep the Docker build context small. Image builds copy only what they need
-# (see harness/Dockerfile); everything heavy or irrelevant is excluded.
+# (see images/harness/Dockerfile); everything heavy or irrelevant is excluded.
 **/node_modules
 **/dist
 .git
@@ -14,5 +14,5 @@ tmp
 # context, so a local docs:build changes neither the image nor its tag (build.ts KIT_ORCHESTRATOR_EXCLUDE).
 packages/orchestrator/**/docs
 packages/agent-protocol/**/docs
-deploy/orchestrator/**/docs
+images/orchestrator/**/docs
 **/.env

@@ -5,7 +5,7 @@
 # tool of an Agent. Each program of an Agent runs in the Sandbox, through the guest agent
 # (ADR-0084), so this image is never on a Sandbox's filesystem.
 #
-# Build context is the KIT repo root:  docker build -f deploy/harness/Dockerfile -t jr2-harness:local .
+# Build context is the KIT repo root:  docker build -f images/harness/Dockerfile -t jr2-harness:local .
 # That exact path is load-bearing beyond this comment: ADR-0038's kit-checkout detection resolves
 # it from the CLI's own module URL, so moving this file changes when `jr2 up` builds kit images.
 #
@@ -97,7 +97,7 @@ COPY --chmod=a+rX packages/harness/src ./src
 ENV NODE_ENV=production HOME=/run/jr2/home TMPDIR=/tmp PATH=/usr/local/bin
 # The check of the image, with no shell (exec form): image-check.cjs, mounted for this step alone
 # and never a file of the image (it says what it checks).
-RUN --mount=type=bind,source=deploy/harness/image-check.cjs,target=/tmp/image-check.cjs \
+RUN --mount=type=bind,source=images/harness/image-check.cjs,target=/tmp/image-check.cjs \
     ["/usr/local/bin/node", "/tmp/image-check.cjs"]
 USER 65532:65532
 # tini is process 1 and the Harness its one child. --disable-sigusr1 keeps SIGUSR1 from opening

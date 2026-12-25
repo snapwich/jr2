@@ -4,7 +4,7 @@
 # container's command (ADR-0037). This image is an ordinary Sandbox Image, with the floor that ADR
 # states and a small toolchain.
 #
-# Build context is this folder alone:  docker build -t jr2-sandbox:local deploy/sandbox
+# Build context is this folder alone:  docker build -t jr2-sandbox:local images/sandbox
 #
 # The floor (ADR-0037): a POSIX shell, `git` on the system PATH at prefix /usr (so it reads
 # /etc/gitconfig, and the guest agent's default identity applies), a writable HOME for the image's

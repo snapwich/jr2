@@ -42,7 +42,7 @@ export const CHECK_CONTAINER = "check";
 /** The `proxy` container in that pod. */
 export const CHECK_PROXY_CONTAINER = "proxy";
 
-/** Where the stock Harness image keeps its programs (deploy/harness/Dockerfile). */
+/** Where the stock Harness image keeps its programs (images/harness/Dockerfile). */
 const TINI = "/usr/local/bin/tini";
 const NODE = "/usr/local/bin/node";
 const PREFLIGHT_SCRIPT = "/opt/jr2-harness/src/provider-preflight.ts";

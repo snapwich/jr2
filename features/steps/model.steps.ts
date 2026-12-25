@@ -94,7 +94,7 @@ const exec = promisify(execFile);
 /** The Sandbox Image's own node, on its PATH: jr2 brings no node into a Sandbox (ADR-0037). The
  * tier's image is `node:24-slim` (`features/model-instance/images/default`). A probe's interpreter. */
 const IMAGE_NODE = "node";
-/** The node of the Harness image, which has no shell (`deploy/harness/Dockerfile`). */
+/** The node of the Harness image, which has no shell (`images/harness/Dockerfile`). */
 const HARNESS_NODE = "/usr/local/bin/node";
 
 /** Where the run's scorecard goes, and where the committed ledgers live (ADR-0066). */
@@ -1544,7 +1544,7 @@ const unknownOutcome: Driver = async (world, input) => {
   }
   const before = restartsOf(await podJson(world, pod), "harness") ?? 0;
   // Process 1 of the container is tini, which sends each SIGTERM on to the Harness
-  // (`deploy/harness/Dockerfile`). The image has no shell: its own node sends them.
+  // (`images/harness/Dockerfile`). The image has no shell: its own node sends them.
   await inContainer(world, pod, "harness", [
     HARNESS_NODE,
     "-e",

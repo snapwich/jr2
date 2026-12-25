@@ -52,8 +52,8 @@ func readGitLFSPin(t *testing.T, path string) gitLFSPin {
 func TestEachKitImagePinsOneGitLFS(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..")
 	paths := []string{
-		filepath.Join(root, "deploy", "repo-cache", "Dockerfile"),
-		filepath.Join(root, "deploy", "guest", "Dockerfile"),
+		filepath.Join(root, "images", "repo-cache", "Dockerfile"),
+		filepath.Join(root, "images", "guest", "Dockerfile"),
 	}
 	first := readGitLFSPin(t, paths[0])
 	for _, arch := range []string{"amd64", "arm64"} {

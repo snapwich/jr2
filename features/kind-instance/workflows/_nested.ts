@@ -68,7 +68,7 @@ const childBody = jr2Setup({
 // its Custodian pod's 150m and the 250m overhead of the Kata RuntimeClass, and one of the tier's
 // 500m asks 900m. So four ask 2,400m, and the scenario 3,300m with its control pods' 900m: more
 // than one node of a 4-cpu runner allocates, so the release job's cluster has two nodes
-// (deploy/kind-runner.yaml; the recipe `e2e-kind` has the arithmetic; ADR-0060, ADR-0085).
+// (features/clusters/kind-runner.yaml; the recipe `e2e-kind` has the arithmetic; ADR-0060, ADR-0085).
 const SMALL = { limits: { memory: "1Gi", cpu: "200m" } };
 
 const child = workspace(childBody, { input: childDoor, resources: SMALL });

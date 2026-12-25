@@ -89,8 +89,8 @@ async function mkTree(files: Record<string, string>, prefix = "jr2-tree-"): Prom
  * simulated. */
 function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Record<string, string> {
   return {
-    "deploy/harness/Dockerfile": "FROM node:24-slim\n",
-    "packages/operator/Dockerfile": "FROM golang:1.23\n",
+    "images/harness/Dockerfile": "FROM node:24-slim\n",
+    "images/operator/Dockerfile": "FROM golang:1.23\n",
     "packages/operator/main.go": "package main\n",
     "packages/operator/go.mod": "module github.com/snapwich/jr2/packages/operator\n",
     "packages/operator/go.sum": "",
@@ -107,22 +107,22 @@ function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Re
     "packages/harness/src/main.ts": harnessSrc,
     // The Orchestrator Kit image (ADR-0069): its package, the kit packages it depends on, and its
     // Dockerfile's directory.
-    "deploy/orchestrator/Dockerfile": "FROM node:24-slim\n",
-    "deploy/orchestrator/closure.json": `{"zod":"4.4.3"}`,
+    "images/orchestrator/Dockerfile": "FROM node:24-slim\n",
+    "images/orchestrator/closure.json": `{"zod":"4.4.3"}`,
     "packages/orchestrator/package.json": `{"name":"@jr2/orchestrator"}`,
     "packages/orchestrator/src/index.ts": "export {};\n",
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
     "packages/agent-protocol/src/index.ts": protocolSrc,
     // The Docker daemon's Kit image (ADR-0085).
-    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
-    "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
+    "images/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
+    "images/dockerd/jr2-dockerd": "#!/bin/sh\n",
     // The other folders of the set (ADR-0038).
-    "deploy/proxy/Dockerfile": "FROM scratch\n",
-    "deploy/effector/Dockerfile": "FROM alpine:3.21\n",
-    "deploy/guest/Dockerfile": "FROM scratch\n",
-    "deploy/guest/gitconfig": "[user]\n",
-    "deploy/sandbox/Dockerfile": "FROM node:24-slim\n",
-    "deploy/repo-cache/Dockerfile": "FROM alpine:3.21\n",
+    "images/proxy/Dockerfile": "FROM scratch\n",
+    "images/effector/Dockerfile": "FROM alpine:3.21\n",
+    "images/guest/Dockerfile": "FROM scratch\n",
+    "images/guest/gitconfig": "[user]\n",
+    "images/sandbox/Dockerfile": "FROM node:24-slim\n",
+    "images/repo-cache/Dockerfile": "FROM alpine:3.21\n",
   };
 }
 
@@ -166,11 +166,11 @@ test("an edit moves exactly the Kit refs of the images that are built from it (A
     ["packages/custodian/cmd/a-new-program/main.go", GO_IMAGES],
     // `packages/custodian/bin` is the linter and the local build, which the kit root's .dockerignore drops.
     ["packages/custodian/bin/golangci-lint", []],
-    ["deploy/guest/gitconfig", ["guest"]],
-    ["deploy/sandbox/Dockerfile", ["sandbox"]],
+    ["images/guest/gitconfig", ["guest"]],
+    ["images/sandbox/Dockerfile", ["sandbox"]],
     // The cache is the operator's binary (`/manager instance-cache`, ADR-0051).
     ["packages/operator/main.go", ["operator", "repo-cache"]],
-    ["deploy/repo-cache/Dockerfile", ["repo-cache"]],
+    ["images/repo-cache/Dockerfile", ["repo-cache"]],
     ["packages/harness/src/main.ts", ["harness"]],
   ];
   for (const [path, images] of rows) {
@@ -207,8 +207,8 @@ test("the stock Sandbox Image's context is its own folder alone, as a built Sand
   const kit = await mkTree(kitFiles("export const x = 1;\n"));
   const refs = await kitImageRefs(kit, { platforms: AMD64 });
   const build = kitImageBuild(kit, "sandbox", refs.sandbox, AMD64);
-  assert.equal(build.context, join(kit, "deploy", "sandbox"));
-  assert.equal(build.dockerfile, join(kit, "deploy", "sandbox", "Dockerfile"));
+  assert.equal(build.context, join(kit, "images", "sandbox"));
+  assert.equal(build.dockerfile, join(kit, "images", "sandbox", "Dockerfile"));
   // The cache builds from `packages/operator/`, so the operator's .dockerignore governs its context.
   assert.equal(kitImageBuild(kit, "repo-cache", refs["repo-cache"], AMD64).context, join(kit, "packages/operator"));
 });
@@ -216,7 +216,7 @@ test("the stock Sandbox Image's context is its own folder alone, as a built Sand
 test("an edit to the Docker daemon's folder moves only its ref, and no other image's (ADR-0085)", async () => {
   const base = kitFiles("export const x = 1;\n");
   const before = await kitImageRefs(await mkTree(base), { platforms: AMD64 });
-  const after = await kitImageRefs(await mkTree({ ...base, "deploy/dockerd/jr2-dockerd": "#!/bin/sh\nexit 0\n" }), {
+  const after = await kitImageRefs(await mkTree({ ...base, "images/dockerd/jr2-dockerd": "#!/bin/sh\nexit 0\n" }), {
     platforms: AMD64,
   });
   assert.match(before.dockerd, /^jr2-dockerd:[0-9a-f]+-amd64$/);
@@ -257,14 +257,14 @@ test("a kit checkout needs BOTH markers — either alone is somebody else's tree
   // Found by walking UP, which is how the CLI's own module dir resolves it in a real checkout.
   assert.equal(await detectKitCheckout(join(full, "packages", "harness", "src")), full);
 
-  const dockerfileOnly = await mkTree({ "deploy/harness/Dockerfile": "FROM node:24-slim\n" });
+  const dockerfileOnly = await mkTree({ "images/harness/Dockerfile": "FROM node:24-slim\n" });
   assert.equal(await detectKitCheckout(dockerfileOnly), undefined);
 
   const packageOnly = await mkTree({ "packages/harness/package.json": `{"name":"@jr2/harness"}` });
   assert.equal(await detectKitCheckout(packageOnly), undefined);
 
   const wrongName = await mkTree({
-    "deploy/harness/Dockerfile": "FROM node:24-slim\n",
+    "images/harness/Dockerfile": "FROM node:24-slim\n",
     "packages/harness/package.json": `{"name":"@someone/harness"}`,
   });
   assert.equal(await detectKitCheckout(wrongName), undefined);
@@ -308,7 +308,7 @@ test("each kit image addresses its own sources and platform set; the registry pr
     // nothing, which is what deletes the manual step whose forgetting was the failure.
     platforms: AMD64,
     context: kit,
-    dockerfile: join(kit, "deploy", "harness", "Dockerfile"),
+    dockerfile: join(kit, "images", "harness", "Dockerfile"),
     // Stamped on the command line, because the committed Dockerfile stays plain (ADR-0039).
     labels: { "jr2.dev/kind": "kit" },
   });
@@ -317,7 +317,7 @@ test("each kit image addresses its own sources and platform set; the registry pr
     tag: refs.orchestrator,
     platforms: AMD64,
     context: kit,
-    dockerfile: join(kit, "deploy", "orchestrator", "Dockerfile"),
+    dockerfile: join(kit, "images", "orchestrator", "Dockerfile"),
     labels: { "jr2.dev/kind": "kit" },
   });
 });
@@ -341,8 +341,8 @@ test("an edit to the Orchestrator's own package, its Dockerfile or its closure p
   const before = await kitImageRefs(await mkTree(base), { platforms: AMD64 });
   for (const [path, text] of [
     ["packages/orchestrator/src/index.ts", "export const y = 1;\n"],
-    ["deploy/orchestrator/Dockerfile", "FROM node:24-slim\nEXPOSE 4000\n"],
-    ["deploy/orchestrator/closure.json", `{"zod":"4.4.4"}`],
+    ["images/orchestrator/Dockerfile", "FROM node:24-slim\nEXPOSE 4000\n"],
+    ["images/orchestrator/closure.json", `{"zod":"4.4.4"}`],
   ] as const) {
     const after = await kitImageRefs(await mkTree({ ...base, [path]: text }), { platforms: AMD64 });
     assert.notEqual(after.orchestrator, before.orchestrator, `an edit to ${path} moves the Orchestrator ref`);
@@ -390,7 +390,7 @@ test("kit hashes exclude only what each context's OWN .dockerignore drops", asyn
   );
   assert.equal(withDocs.orchestrator, base.orchestrator, "packages/orchestrator/docs is dockerignored, so excluded");
   const ignore = await readFile(new URL("../../../.dockerignore", import.meta.url), "utf8");
-  for (const source of ["packages/orchestrator", "packages/agent-protocol", "deploy/orchestrator"]) {
+  for (const source of ["packages/orchestrator", "packages/agent-protocol", "images/orchestrator"]) {
     assert.match(ignore, new RegExp(`^${source}/\\*\\*/docs$`, "m"), `${source}/**/docs is in .dockerignore`);
   }
 });

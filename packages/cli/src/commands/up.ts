@@ -1261,7 +1261,7 @@ export async function up(args: string[], io: Io): Promise<number> {
         const user = converged.sandboxUser[key];
         return { ref: converged.sandbox[key]!, fallbackUser: user === "", ...(user !== undefined ? { user } : {}) };
       }
-      // The stock Sandbox Image declares `USER 1000` (deploy/sandbox/Dockerfile); a registry ref's `USER` is not read
+      // The stock Sandbox Image declares `USER 1000` (images/sandbox/Dockerfile); a registry ref's `USER` is not read
       // (ADR-0037).
       return { ref: image ?? refs.sandbox, fallbackUser: false };
     };

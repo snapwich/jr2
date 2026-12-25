@@ -1,6 +1,6 @@
 """Render the kata-deploy manifest that the CLI ships (ADR-0085), from `helm template` on stdin.
 
-usage: helm template … | python3 -I deploy/kata/render.py deploy/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json
+usage: helm template … | python3 -I packages/cli/manifests-src/kata/render.py packages/cli/manifests-src/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json
        [--refresh] > <new manifest>
 
 The second argument is the manifest that the CLI ships now: its pins are kept (below).
@@ -109,7 +109,7 @@ def main() -> None:
     custom = values_text[values_text.index("customRuntimes:") :]
     json.dump(
         {
-            "generated": "by `just kata-manifest` from the kata-deploy chart and deploy/kata/values.yaml; do not edit",
+            "generated": "by `just kata-manifest` from the kata-deploy chart and packages/cli/manifests-src/kata/values.yaml; do not edit",
             "chart": CHART_VERSION,
             "version": version,
             "nodes": NODES,

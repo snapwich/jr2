@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assertDockerAccess, dockerSeatOf } from "../src/docker.ts";
 
-const SCRIPT = new URL("../../../deploy/dockerd/jr2-dockerd", import.meta.url);
+const SCRIPT = new URL("../../../images/dockerd/jr2-dockerd", import.meta.url);
 
 test("Docker access is true, false or { enabled: true, resources? }, and nothing else (ADR-0085)", () => {
   for (const value of [true, false, { enabled: true }, { enabled: true, resources: { limits: { memory: "1Gi" } } }]) {

@@ -1058,7 +1058,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     Sandbox's pod is one VM on jr2's RuntimeClass: each container on the guest's kernel, the pod's
     seccomp profile held in the guest, each folder on disk a block device of the guest (not a
     virtio-fs share of the node), and no folder of the node mounted.
-    `@kvm`: the tier's cluster from `deploy/kind.yaml` on a host with KVM. The `kind-nokvm` profile
+    `@kvm`: the tier's cluster from `features/clusters/kind.yaml` on a host with KVM. The `kind-nokvm` profile
     leaves it out.
 
     Scenario: a Sandbox's pod is one VM on jr2's RuntimeClass, with block devices and guest seccomp

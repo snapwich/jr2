@@ -53,7 +53,7 @@ export function fenceTargets(opts: { api: string; dns?: string }): FenceTarget[]
 }
 
 /** The check's program: `jr2-probe fence <targets>`, a static program on Go's standard library alone
- * (packages/custodian/cmd/jr2-probe/fence.go), at this path in the Harness image (deploy/harness/Dockerfile). It starts
+ * (packages/custodian/cmd/jr2-probe/fence.go), at this path in the Harness image (images/harness/Dockerfile). It starts
  * in milliseconds, dials each target from its first instant and again and again for 5 s, each dial with a short bound,
  * then once more with a bound of 5 s, so a CNI that enforces a pod's policy only some time after the pod starts fails
  * the check at each converge, not at some (ADR-0084). It writes one line, the word and the list of what each target

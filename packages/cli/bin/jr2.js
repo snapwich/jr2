@@ -6,7 +6,7 @@
 //
 // One entry for both worlds, deliberately: a checkout-only `.ts` bin plus an installed-only `.js`
 // bin would mean the binary users run is not the binary the checkout's tiers run. The
-// Orchestrator Kit image solves the same problem with `tsx` (see deploy/orchestrator/Dockerfile)
+// Orchestrator Kit image solves the same problem with `tsx` (see images/orchestrator/Dockerfile)
 // because there the entry is the orchestrator's, not this one.
 //
 // After the hook, the launcher's one decision (ADR-0056): inside an Instance that resolves its own

@@ -2,7 +2,7 @@
 # pod's container `dockerd`. Docker's own image at the version that jr2 pins (by tag and by digest),
 # with jr2's start (`jr2-dockerd`) and jr2's probe.
 #
-# Build context is the KIT repo root:  docker build -f deploy/dockerd/Dockerfile -t jr2-dockerd:local .
+# Build context is the KIT repo root:  docker build -f images/dockerd/Dockerfile -t jr2-dockerd:local .
 #
 # The container is privileged in the guest of the Sandbox's VM, and the daemon runs as root there
 # (ADR-0085). It listens on Docker's own socket, /var/run/docker.sock, in a folder that the
@@ -28,6 +28,6 @@ FROM docker:29.9.3-dind@sha256:08a98015fce594af7c382883bea080ea206de74402a95da9d
 # No TLS for a TCP listener: the daemon has none. Unset, the image's entry script makes certificates
 # in /certs at each start, for nothing.
 ENV DOCKER_TLS_CERTDIR=
-COPY --chmod=0755 deploy/dockerd/jr2-dockerd /usr/local/bin/jr2-dockerd
+COPY --chmod=0755 images/dockerd/jr2-dockerd /usr/local/bin/jr2-dockerd
 COPY --from=go --chmod=0755 /out/jr2-probe /usr/local/bin/jr2-probe
 ENTRYPOINT ["/usr/local/bin/jr2-dockerd"]

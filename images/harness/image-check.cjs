@@ -1,4 +1,4 @@
-// The build-time check of the Kit image `jr2-harness` (deploy/harness/Dockerfile, ADR-0005). The
+// The build-time check of the Kit image `jr2-harness` (images/harness/Dockerfile, ADR-0005). The
 // Harness reads what the model and the Sandbox answer, so a fault in node must find no shell, no
 // package tool, no git and no setuid file in the container that holds the Harness's wire key and
 // its Stand-ins. The image is built on `scratch`, and this check runs in it with no shell: it fails

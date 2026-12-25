@@ -3,7 +3,7 @@
 # Effector finds them on its one fixed PATH, `/usr/local/bin:/usr/bin:/bin` (package gitclean), never
 # on the image's.
 #
-# Build context is the KIT repo root:  docker build -f deploy/effector/Dockerfile -t jr2-effector:local .
+# Build context is the KIT repo root:  docker build -f images/effector/Dockerfile -t jr2-effector:local .
 #
 # The container runs as uid 65532 with a read-only root filesystem (ADR-0005). The image has a passwd
 # entry for that uid, because OpenSSH's client asks for one before any option and exits "No user
@@ -14,14 +14,14 @@
 # Custodian's Effector is not among the shared names yet, so build.ts (KIT_COMMANDS) names no probe of
 # this container until that port exists.
 
-# On the BUILD platform, cross-compiled (deploy/harness/Dockerfile says why). The Effector
+# On the BUILD platform, cross-compiled (images/harness/Dockerfile says why). The Effector
 # links one module from outside, the protobuf runtime; jr2-probe links the standard library alone.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
 WORKDIR /custodian
 COPY packages/custodian/go.mod packages/custodian/go.sum ./
 # The protobuf runtime, for the guest protocol (ADR-0088). Up to five tries: `go` does not try a download again
-# (packages/operator/Dockerfile says why). go.sum checks the module.
+# (images/operator/Dockerfile says why). go.sum checks the module.
 RUN set -eu; \
     for try in 1 2 3 4 5; do \
       if go mod download; then exit 0; fi; \

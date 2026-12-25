@@ -2,7 +2,7 @@
 // ADR-0038). The image packs kit packages and installs a third-party closure, and each of those is
 // written down in two places: the Orchestrator's `workspace:` dependencies against
 // `KIT_IMAGES.orchestrator.sources` and the Dockerfile's pack stage, and the kit's pnpm-lock.yaml
-// against `deploy/orchestrator/closure.json`. Two lists, one truth: a second copy that drifts is a
+// against `images/orchestrator/closure.json`. Two lists, one truth: a second copy that drifts is a
 // silent stale image (a kit package edit that does not move the tag) or an image that runs versions
 // no test tier runs. So each copy is asserted here, socket-free, rather than commented at.
 
@@ -115,7 +115,7 @@ test("the Orchestrator image's sources and pack stage name exactly the kit packa
     "KIT_IMAGES.orchestrator.sources hashes no kit package the image does not hold",
   );
 
-  const dockerfile = await readFile(join(REPO, "deploy/orchestrator/Dockerfile"), "utf8");
+  const dockerfile = await readFile(join(REPO, "images/orchestrator/Dockerfile"), "utf8");
   const copied = [...dockerfile.matchAll(/^COPY (packages\/\S+) /gm)].map((m) => m[1]!).sort();
   assert.deepEqual(copied, dirs, "the Dockerfile's pack stage copies exactly the kit packages the image holds");
   const packed = /const dirs = \[([^\]]*)\]/.exec(dockerfile);
@@ -151,10 +151,10 @@ test("closure.json pins the image's third-party closure at the kit lockfile's ve
   }
   assert.ok(closure.has("xstate") && closure.has("zod"), "the walk found the class-identity packages");
 
-  const pinned = await readJson<Record<string, string>>("deploy/orchestrator/closure.json");
+  const pinned = await readJson<Record<string, string>>("images/orchestrator/closure.json");
   assert.deepEqual(
     Object.fromEntries([...Object.entries(pinned)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
     Object.fromEntries([...closure].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
-    "deploy/orchestrator/closure.json equals the lockfile's closure of the Orchestrator's packages",
+    "images/orchestrator/closure.json equals the lockfile's closure of the Orchestrator's packages",
   );
 });

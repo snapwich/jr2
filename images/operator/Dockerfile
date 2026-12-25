@@ -2,6 +2,9 @@
 # toolchain does not survive qemu user-mode emulation (`fatal error: fault`), and the foreign half
 # of a multi-arch `just kit-push` (ADR-0044) is exactly that; this is kubebuilder's own
 # `docker-buildx` pattern, applied in place instead of sed-ed into a Dockerfile.cross.
+#
+# Build context is `packages/operator/`, whose .dockerignore governs it:
+#   docker build -f images/operator/Dockerfile -t jr2-operator:local packages/operator
 FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
@@ -36,13 +39,13 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o ma
 
 # The manager, and the short pods of `jr2 up` that read a node (`/manager node-read`) and a guest
 # (`/manager guest-read`, ADR-0085). The Instance's Repo cache runs the same binary in an image of its
-# own (deploy/repo-cache/Dockerfile), with what the cache execs.
+# own (images/repo-cache/Dockerfile), with what the cache execs.
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates
 WORKDIR /
 COPY --from=builder /workspace/manager /manager
 # `asyncpreemptoff` because in a multi-arch build this run can be the emulated one, and the emulator
-# mishandles Go's preemption signal (deploy/harness/Dockerfile); GODEBUG is the process's, not the binary's.
+# mishandles Go's preemption signal (images/harness/Dockerfile); GODEBUG is the process's, not the binary's.
 RUN GODEBUG=asyncpreemptoff=1 /manager no-such-subcommand 2>&1 | grep -q '^usage: manager'
 USER 65532:65532
 

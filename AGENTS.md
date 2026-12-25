@@ -174,7 +174,7 @@ so.
 **How.**
 
 ```
-just e2e-kind-up                              # once; the same kind cluster @kind uses (deploy/kind.yaml)
+just e2e-kind-up                              # once; the same kind cluster @kind uses (features/clusters/kind.yaml)
 just e2e-model-warm                           # on a cold host, before a profile with workers above 1
 just e2e-model                                # JR2_MODEL_ENDPOINT=homelab by default
 JR2_MODEL_ENDPOINT=<name> just e2e-model      # another profile in features/model-endpoints/

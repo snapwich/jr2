@@ -40,7 +40,7 @@ cilium_version := "1.18.0"
 
 # create the local kind cluster, with Cilium
 kind-up:
-    kind create cluster --config deploy/kind.yaml
+    kind create cluster --config features/clusters/kind.yaml
     just _cilium jr2
 
 # Install Cilium at `cilium_version` on the kind cluster `name`, which a recipe here made with kind's own CNI off, and
@@ -87,13 +87,13 @@ kind-down:
 # ADR-0018: definitions are injected at pod start, so no per-instance Harness image exists.
 # build the STOCK Harness image (what a real instance runs) and load it into kind
 harness-image:
-    docker build -f deploy/harness/Dockerfile -t jr2-harness:local .
+    docker build -f images/harness/Dockerfile -t jr2-harness:local .
     kind load docker-image jr2-harness:local --name {{ cluster }}
 
 # ADR-0069: the Orchestrator is a Kit image too. It holds no Instance: `jr2 up` publishes the Assembly.
 # build the Orchestrator Kit image and load it into kind
 orchestrator-image:
-    docker build -f deploy/orchestrator/Dockerfile -t jr2-orchestrator:local .
+    docker build -f images/orchestrator/Dockerfile -t jr2-orchestrator:local .
     kind load docker-image jr2-orchestrator:local --name {{ cluster }}
 
 # --- kind e2e tier (ADR-0010; requires docker + kind) ---
@@ -104,32 +104,32 @@ orchestrator-image:
 # Sandbox Images. Pre-loading a `:local` tag here would be exactly the invisible-stale-image bug that deletes.
 # `jr2 up` writes nothing on a node: the Fence is the namespace's NetworkPolicies, which the cluster's CNI enforces
 # (ADR-0084). The CNI is Cilium at `cilium_version`, which this recipe installs (`_cilium`) before anything else runs
-# there: deploy/kind.yaml turns kindnet off, which does not hold the Fence. `jr2 up` installs no Kata (ADR-0085): this
-# recipe runs `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on each node with
-# KVM, so the tier runs in the VM case (ADR-0010). Its node read and its trial pod run the operator image: from
-# this checkout, `jr2 cluster init` builds that image and `kind load`s it as `jr2 up` does, and never pulls the
-# published tag of the checkout's version, which is not the checkout's code (ADR-0038). A second run finds Cilium and
-# the Kata and changes nothing.
-# deploy/kind.yaml holds the two node settings that Kata needs on a kind node. `config` is the kind config file: the
-# release job gives deploy/kind-runner.yaml, two nodes with those settings, because one node of a 4-vCPU runner
-# cannot place the tier's largest scenario (that file has the arithmetic). An existing cluster of this name is
-# kept as it is, whatever `config` says, and one that runs kindnet stops the recipe before it changes anything.
+# there: features/clusters/kind.yaml turns kindnet off, which does not hold the Fence. `jr2 up` installs no Kata
+# (ADR-0085): this recipe runs `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on
+# each node with KVM, so the tier runs in the VM case (ADR-0010). Its node read and its trial pod run the operator
+# image: from this checkout, `jr2 cluster init` builds that image and `kind load`s it as `jr2 up` does, and never pulls
+# the published tag of the checkout's version, which is not the checkout's code (ADR-0038). A second run finds Cilium
+# and the Kata and changes nothing.
+# features/clusters/kind.yaml holds the two node settings that Kata needs on a kind node. `config` is the kind config
+# file: the release job gives features/clusters/kind-runner.yaml, two nodes with those settings, because one node of a
+# 4-vCPU runner cannot place the tier's largest scenario (that file has the arithmetic). An existing cluster of this
+# name is kept as it is, whatever `config` says, and one that runs kindnet stops the recipe before it changes anything.
 # Nothing is instance-bound to the cluster (ADR-0019): each worker of the @kind tier `jr2 up`s into a fresh namespace,
 # operator included, and its scenarios share that Instance (ADR-0010).
-e2e-kind-up config="deploy/kind.yaml":
+e2e-kind-up config="features/clusters/kind.yaml":
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config {{ config }} --name {{ cluster }}
     just _cilium {{ cluster }}
     node packages/cli/bin/jr2.js cluster init --yes --context kind-{{ cluster }}
     @echo "now: \`just e2e-kind\`"
 
-# A kind cluster whose node has no KVM (deploy/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: no
+# A kind cluster whose node has no KVM (features/clusters/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: no
 # `jr2 cluster init` runs there, and each Sandbox shares the node's kernel. Its CNI is Cilium, as on the tier's cluster
 # (`_cilium`). Its own name and kubeconfig file, so it can stand beside the tier's cluster. The node's /dev/kvm is the empty regular file tmp/jr2-nokvm-kvm of this checkout,
-# mounted read-only: never a device of the host (deploy/kind-nokvm.yaml says why).
+# mounted read-only: never a device of the host (features/clusters/kind-nokvm.yaml says why).
 e2e-kind-nokvm-up:
     mkdir -p features/.tmp tmp
     test -f tmp/jr2-nokvm-kvm || touch tmp/jr2-nokvm-kvm
-    kind get clusters | grep -qxF jr2-nokvm || kind create cluster --config deploy/kind-nokvm.yaml --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+    kind get clusters | grep -qxF jr2-nokvm || kind create cluster --config features/clusters/kind-nokvm.yaml --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
     just _cilium jr2-nokvm
 
 # run the kind e2e tier on the no-KVM cluster (needs `just e2e-kind-nokvm-up`): each Sandbox shares the node's kernel,
@@ -162,8 +162,8 @@ e2e-kind-nokvm-down:
 # `0/1 nodes are available: 1 Insufficient cpu`). One scenario does not fit one node either: the nested Workflows
 # state a Size of 200m cpu (workflows/_nested.ts), so a Workspace of theirs asks 600m, and two Pool workers' nested
 # Workspaces, four at once, ask 2,400m, the scenario 3,300m, more than the 3,000m that one node has left. So the
-# release job's cluster has two nodes, and both take pods (deploy/kind-runner.yaml): each node is a container on the
-# runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
+# release job's cluster has two nodes, and both take pods (features/clusters/kind-runner.yaml): each node is a container
+# on the runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
 #
 # `shard` (`<i>/<n>`, from 1) runs every n-th scenario of the tier, starting at the i-th: cucumber's
 # own `--shard`. The release job runs the tier as eight shards on eight runners, each with its own
@@ -253,16 +253,17 @@ operator-manifest:
     kubectl kustomize packages/operator/config/default > packages/cli/manifests/operator.yaml
 
 # render the kata-deploy manifest shipped inside the npm package (ADR-0085; needs helm, docker buildx, and python3
-# with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release; deploy/kata/render.py splits
-# the render by Helm hook, pins each image to its digest and adds jr2's annotation. An image that the shipped manifest
-# pins keeps its digest; `just kata-manifest refresh=1` reads each digest from its registry again.
+# with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release;
+# packages/cli/manifests-src/kata/render.py splits the render by Helm hook, pins each image to its digest and adds jr2's
+# annotation. An image that the shipped manifest pins keeps its digest; `just kata-manifest refresh=1` reads each digest
+# from its registry again.
 kata-manifest refresh="":
-    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f deploy/kata/values.yaml | python3 -I deploy/kata/render.py deploy/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json {{ if refresh == "" { "" } else { "--refresh" } }} > packages/cli/manifests/kata/kata-deploy.json.new
+    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f packages/cli/manifests-src/kata/values.yaml | python3 -I packages/cli/manifests-src/kata/render.py packages/cli/manifests-src/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json {{ if refresh == "" { "" } else { "--refresh" } }} > packages/cli/manifests/kata/kata-deploy.json.new
     mv packages/cli/manifests/kata/kata-deploy.json.new packages/cli/manifests/kata/kata-deploy.json
 
 # render the agent-sandbox manifest shipped inside the npm package from the core manifest of its pinned release (ADR-0001, ADR-0019; check in the result)
 agent-sandbox-manifest version="v1.0.12":
-    curl -fsSL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/{{ version }}/sandbox.yaml | python3 -I deploy/agent-sandbox/render.py {{ version }} > packages/cli/manifests/agent-sandbox/agent-sandbox.json.new
+    curl -fsSL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/{{ version }}/sandbox.yaml | python3 -I packages/cli/manifests-src/agent-sandbox/render.py {{ version }} > packages/cli/manifests/agent-sandbox/agent-sandbox.json.new
     mv packages/cli/manifests/agent-sandbox/agent-sandbox.json.new packages/cli/manifests/agent-sandbox/agent-sandbox.json
 
 # write the Orchestrator's MODEL_KEYS from pi-ai's data at the pin (ADR-0059; run at each pi bump, check in the result)
@@ -280,7 +281,7 @@ guest-protocol:
 
 # build the operator controller image by hand and load it into kind (a shortcut, not a prerequisite)
 operator-image:
-    docker build -t jr2-operator:local packages/operator
+    docker build -f images/operator/Dockerfile -t jr2-operator:local packages/operator
     kind load docker-image jr2-operator:local --name {{ cluster }}
 
 # --- the Kit images at their PUBLISHED names (ADR-0044; requires docker + buildx) ---

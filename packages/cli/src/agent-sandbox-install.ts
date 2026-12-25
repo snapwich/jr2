@@ -2,9 +2,9 @@
 // with kubectl alone, after it asks, at each converge of an Instance whose Machines have a Workspace:
 //
 //   the manifest  the core manifest of the pinned release, rendered by `just agent-sandbox-manifest`
-//                 (deploy/agent-sandbox/) into `manifests/agent-sandbox/agent-sandbox.json`: the namespace
-//                 agent-sandbox-system with the controller's ServiceAccount, Deployment and metrics Service, a
-//                 ClusterRole and its binding, and the CRD sandboxes.agents.x-k8s.io. None of agent-sandbox's
+//                 (packages/cli/manifests-src/agent-sandbox/) into `manifests/agent-sandbox/agent-sandbox.json`: the
+//                 namespace agent-sandbox-system with the controller's ServiceAccount, Deployment and metrics Service,
+//                 a ClusterRole and its binding, and the CRD sandboxes.agents.x-k8s.io. None of agent-sandbox's
 //                 extensions. Each object has the annotation `jr2.dev/agent-sandbox` with the release's version, the
 //                 controller runs with `--cache-label-selectors=true`, and its image is pinned by digest, which
 //                 `kitRegistry` re-homes (ADR-0044).

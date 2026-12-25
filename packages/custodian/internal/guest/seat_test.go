@@ -135,7 +135,7 @@ func TestRegularFile(t *testing.T) {
 // agent@jr2.invalid`, then `[include] path = /etc/gitconfig`, in that order, so the image's system
 // file is read after jr2's lines and its values win key by key.
 func TestTheShippedGitconfigIsTheADRs(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "deploy", "guest", "gitconfig"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "images", "guest", "gitconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}

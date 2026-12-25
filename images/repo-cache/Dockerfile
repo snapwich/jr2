@@ -4,19 +4,19 @@
 # execs: git, git-lfs, ssh (a clone credential can be an ssh key, ADR-0051) and the CA store.
 #
 # Build context is `packages/operator/`, as the operator image's:
-#   docker build -f deploy/repo-cache/Dockerfile -t jr2-repo-cache:local operator
+#   docker build -f images/repo-cache/Dockerfile -t jr2-repo-cache:local packages/operator
 # so `packages/operator/.dockerignore` governs it: Go sources and the module files alone.
 #
 # It runs as uid 65532 with a read-only root filesystem; the pod gives its volumes (pod.go). Its
 # probe is the kubelet's TCP probe of port 8080: the cache is not behind the Fence.
 
-# On the BUILD platform, cross-compiling (packages/operator/Dockerfile says why).
+# On the BUILD platform, cross-compiling (images/operator/Dockerfile says why).
 FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /workspace
 COPY go.mod go.sum ./
-# Up to five tries (packages/operator/Dockerfile says why).
+# Up to five tries (images/operator/Dockerfile says why).
 RUN set -eu; \
     for try in 1 2 3 4 5; do \
       if go mod download; then exit 0; fi; \
@@ -51,7 +51,7 @@ RUN apk add --no-cache git openssh-client ca-certificates \
  && echo 'jr2:x:65532:' >>/etc/group
 COPY --from=builder /workspace/manager /manager
 COPY --from=builder /workspace/git-lfs /usr/local/bin/git-lfs
-# `asyncpreemptoff`: in a multi-arch build this run can be the emulated one (packages/operator/Dockerfile).
+# `asyncpreemptoff`: in a multi-arch build this run can be the emulated one (images/operator/Dockerfile).
 RUN GODEBUG=asyncpreemptoff=1 git lfs version && /manager instance-cache 2>&1 | grep -q 'instance-cache' \
  && su -s /bin/sh jr2 -c 'ssh -V'
 USER 65532:65532

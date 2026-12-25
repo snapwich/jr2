@@ -1124,8 +1124,8 @@ async function withOpenSlot(root: string, under?: "child" | "map"): Promise<stri
 async function mkKit(): Promise<string> {
   const kit = await mkdtemp(join(tmpdir(), "jr2-kit-"));
   const files: Record<string, string> = {
-    "deploy/harness/Dockerfile": "FROM node:24-slim\n",
-    "packages/operator/Dockerfile": "FROM golang:1.23\n",
+    "images/harness/Dockerfile": "FROM node:24-slim\n",
+    "images/operator/Dockerfile": "FROM golang:1.23\n",
     "packages/operator/go.mod": "module github.com/snapwich/jr2/packages/operator\n",
     "packages/operator/go.sum": "",
     // And the Effector (ADR-0068), on /opt/jr2 beside it.
@@ -1135,18 +1135,18 @@ async function mkKit(): Promise<string> {
     "packages/harness/package.json": `{"name":"@jr2/harness"}`,
     // The Orchestrator Kit image (ADR-0069): its Dockerfile, its package and the kit packages it
     // depends on.
-    "deploy/orchestrator/Dockerfile": "FROM node:24-slim\n",
+    "images/orchestrator/Dockerfile": "FROM node:24-slim\n",
     "packages/orchestrator/package.json": `{"name":"@jr2/orchestrator"}`,
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
     // The Docker daemon's Kit image (ADR-0085).
-    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
-    "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
+    "images/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
+    "images/dockerd/jr2-dockerd": "#!/bin/sh\n",
     // The other Kit images of ADR-0038's set: each one's own folder, and the Go programs it builds.
-    "deploy/proxy/Dockerfile": "FROM scratch\n",
-    "deploy/effector/Dockerfile": "FROM alpine:3.21\n",
-    "deploy/guest/Dockerfile": "FROM scratch\n",
-    "deploy/sandbox/Dockerfile": "FROM node:24-slim\n",
-    "deploy/repo-cache/Dockerfile": "FROM alpine:3.21\n",
+    "images/proxy/Dockerfile": "FROM scratch\n",
+    "images/effector/Dockerfile": "FROM alpine:3.21\n",
+    "images/guest/Dockerfile": "FROM scratch\n",
+    "images/sandbox/Dockerfile": "FROM node:24-slim\n",
+    "images/repo-cache/Dockerfile": "FROM alpine:3.21\n",
     "packages/custodian/cmd/jr2-probe/main.go": "package main\n",
     "packages/custodian/cmd/jr2-proxy/main.go": "package main\n",
     "packages/custodian/cmd/jr2-guest/main.go": "package main\n",

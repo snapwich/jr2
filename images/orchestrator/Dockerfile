@@ -3,7 +3,7 @@
 # nothing of any Instance: an Instance publishes its Assembly to the running process
 # (`PUT /assembly`), and the process boots from the current Assembly on its own volume.
 #
-# Build context is the KIT repo root:  docker build -f deploy/orchestrator/Dockerfile -t jr2-orchestrator:local .
+# Build context is the KIT repo root:  docker build -f images/orchestrator/Dockerfile -t jr2-orchestrator:local .
 # `KIT_IMAGES.orchestrator` (packages/cli/src/build.ts) and the row in scripts/kit-push.sh name this
 # path. Move the file and you must move both.
 #
@@ -92,7 +92,7 @@ ENV NODE_ENV=production
 # The manifest npm writes names the deleted tarballs, so it goes too: /instance holds
 # node_modules and the volume, nothing else.
 COPY --from=pack /tgz /tmp/tgz
-COPY deploy/orchestrator/closure.json /tmp/closure.json
+COPY images/orchestrator/closure.json /tmp/closure.json
 RUN node -e ' \
   const fs = require("fs"); \
   const overrides = JSON.parse(fs.readFileSync("/tmp/closure.json", "utf8")); \

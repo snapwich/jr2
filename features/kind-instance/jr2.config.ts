@@ -126,7 +126,7 @@ export default defineConfig({
   // (ADR-0084). The Size alone is not enough there: a scenario's control pods ask 900m, and each
   // Workspace its Custodian pod's 150m and, on Kata, 250m of overhead beside its Size, so 900m a
   // Workspace. So the runner runs one worker (`just e2e-kind 1`) on a cluster of two nodes
-  // (deploy/kind-runner.yaml); the recipe has the arithmetic.
+  // (features/clusters/kind-runner.yaml); the recipe has the arithmetic.
   // One named Caller token (ADR-0078): `jr2 up` makes its value in a Secret of its own and gives the
   // Orchestrator only the digest. The Callers Rule reads it, sends it and rotates it.
   callers: { tokens: { ci: { may: { read: "all" } } } },

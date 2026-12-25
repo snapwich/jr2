@@ -2,7 +2,7 @@
 // Sandbox node that has KVM, after it asks, and `jr2 cluster remove` removes the Kata that jr2 installed. `jr2 up`
 // changes no node: it finds the Isolation case at each converge from what the cluster has, and prints it.
 //
-//   the manifest  kata-deploy 4.3.1, rendered by `just kata-manifest` (deploy/kata/) into
+//   the manifest  kata-deploy 4.3.1, rendered by `just kata-manifest` (packages/cli/manifests-src/kata/) into
 //                 `manifests/kata/kata-deploy.json`: the objects of the install (in `kube-system`, a ClusterRole, a
 //                 Role in `default`, jr2's RuntimeClass `kata-jr2`, and the dispatcher Job that runs one Job on each
 //                 node of its list) and the cleanup dispatcher Job. Each object has the annotation `jr2.dev/kata`

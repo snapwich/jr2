@@ -1,6 +1,6 @@
 """Render the agent-sandbox manifest that the CLI ships (ADR-0001, ADR-0019), from the release's core manifest on stdin.
 
-usage: curl -fsSL <release>/sandbox.yaml | python3 -I deploy/agent-sandbox/render.py v1.0.12 > packages/cli/manifests/agent-sandbox/agent-sandbox.json
+usage: curl -fsSL <release>/sandbox.yaml | python3 -I packages/cli/manifests-src/agent-sandbox/render.py v1.0.12 > packages/cli/manifests/agent-sandbox/agent-sandbox.json
 
 The core manifest only: the namespace agent-sandbox-system, the controller's ServiceAccount, ClusterRole and binding,
 metrics Service and Deployment, and the CRD sandboxes.agents.x-k8s.io. None of agent-sandbox's extensions.

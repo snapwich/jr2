@@ -12,7 +12,7 @@
 #   - the cgroupfs driver of the kubelet and of runc: with the systemd driver, Kata's runtime asks
 #     systemd over D-Bus, and a kind node has no D-Bus. So this tier does not run Kata's systemd path.
 # No device of the host is mounted: a kind node is privileged and sees the host's /dev/kvm by itself,
-# and the node's systemd gives a mounted device of the host its own group (deploy/kind-nokvm.yaml).
+# and the node's systemd gives a mounted device of the host its own group (features/clusters/kind-nokvm.yaml).
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: jr2

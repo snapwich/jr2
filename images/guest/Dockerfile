@@ -1,7 +1,7 @@
 # The Kit image `jr2-guest` (ADR-0037): what the init container of each Sandbox copies into the pod's
 # volume `/opt/jr2`, and the program that copies it. It is never the image of a long-lived container.
 #
-# Build context is the KIT repo root:  docker build -f deploy/guest/Dockerfile -t jr2-guest:local .
+# Build context is the KIT repo root:  docker build -f images/guest/Dockerfile -t jr2-guest:local .
 #
 # The init container's command is `/jr2-install /opt/jr2` (the converged ConfigMap's
 # `kit.guest.install` is `["/jr2-install"]`, and the operator adds the volume's path). It copies each
@@ -24,7 +24,7 @@
 
 # ---------------------------------------------------------------------------------------------
 # The Go programs, on the BUILD platform, cross-compiled: Go needs no emulation to target another
-# arch, and the Go toolchain does not survive qemu user-mode (deploy/harness/Dockerfile says why).
+# arch, and the Go toolchain does not survive qemu user-mode (images/harness/Dockerfile says why).
 # The guest agent links one module from outside, the protobuf runtime; jr2-probe and jr2-install link
 # the standard library alone (packages/custodian/cmd/links_test.go). Only the custodian module is copied.
 # ---------------------------------------------------------------------------------------------
@@ -33,7 +33,7 @@ ARG TARGETARCH
 WORKDIR /custodian
 COPY packages/custodian/go.mod packages/custodian/go.sum ./
 # The protobuf runtime, for the guest protocol (ADR-0088). Up to five tries: `go` does not try a download again
-# (packages/operator/Dockerfile says why). go.sum checks the module.
+# (images/operator/Dockerfile says why). go.sum checks the module.
 RUN set -eu; \
     for try in 1 2 3 4 5; do \
       if go mod download; then exit 0; fi; \
@@ -99,7 +99,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26 AS files
 RUN mkdir -m 0755 -p /opt/jr2-files/bin /opt/jr2-files/etc
 COPY --from=go --chmod=0755 /out/jr2-guest /out/jr2-probe /opt/jr2-files/bin/
 COPY --from=vendor --chmod=0755 /out/rg /out/git-lfs /opt/jr2-files/bin/
-COPY --chmod=0644 deploy/guest/gitconfig /opt/jr2-files/etc/gitconfig
+COPY --chmod=0644 images/guest/gitconfig /opt/jr2-files/etc/gitconfig
 COPY --from=go --chmod=0755 /out/jr2-install /jr2-install
 RUN set -eu; \
     /opt/jr2-files/bin/rg --version >/dev/null; \
@@ -113,7 +113,7 @@ RUN set -eu; \
 # each check is an exec-form RUN. A program that needs a loader or a libc fails the build here. The
 # final image copies its files from this stage, so the check runs on each build of the image.
 # GODEBUG is a build ARG, so it is in each RUN's env and in no layer: the Go runtime's async
-# preemption does not survive the qemu user-mode emulation of a foreign arch (deploy/harness says
+# preemption does not survive the qemu user-mode emulation of a foreign arch (images/harness says
 # why).
 # ---------------------------------------------------------------------------------------------
 FROM scratch AS nolibc

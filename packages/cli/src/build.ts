@@ -368,50 +368,50 @@ const KIT_CUSTODIAN_EXCLUDE = new Set([...KIT_PACKAGE_EXCLUDE, "bin"]);
 export const KIT_IMAGES: Record<KitImageName, KitImage> = {
   orchestrator: {
     repo: "jr2-orchestrator",
-    dockerfile: "deploy/orchestrator/Dockerfile",
+    dockerfile: "images/orchestrator/Dockerfile",
     context: ".",
     // `@jr2/orchestrator` and every kit package it depends on, which the Dockerfile packs into the
     // image (ADR-0069). `packages/agent-protocol` is a runtime dependency, so
     // an edit there changes the image and must move its tag. The third-party closure (xstate, zod,
     // hono, …) comes from the registry, each package forced to the version
-    // `deploy/orchestrator/closure.json` pins, so the tag addresses it through that file. closure.json equals pnpm-lock.yaml's closure, and
-    // this list equals the Orchestrator's `workspace:` dependencies, both asserted in
+    // `images/orchestrator/closure.json` pins, so the tag addresses it through that file. closure.json equals
+    // pnpm-lock.yaml's closure, and this list equals the Orchestrator's `workspace:` dependencies, both asserted in
     // test/orchestrator-image.test.ts.
-    sources: ["packages/orchestrator", "packages/agent-protocol", "deploy/orchestrator"],
+    sources: ["packages/orchestrator", "packages/agent-protocol", "images/orchestrator"],
     exclude: KIT_ORCHESTRATOR_EXCLUDE,
   },
   operator: {
     repo: "jr2-operator",
-    dockerfile: "packages/operator/Dockerfile",
+    dockerfile: "images/operator/Dockerfile",
     context: "packages/operator",
-    sources: ["packages/operator"],
+    sources: ["packages/operator", "images/operator"],
     exclude: KIT_OPERATOR_EXCLUDE,
   },
   // The Harness of a Custodian (ADR-0005): its package, its Dockerfile's folder, and jr2-probe,
   // its exec probe (ADR-0063). Nothing of a Sandbox: the guest agent's files are the `guest` image's.
   harness: {
     repo: "jr2-harness",
-    dockerfile: "deploy/harness/Dockerfile",
+    dockerfile: "images/harness/Dockerfile",
     context: ".",
-    sources: ["packages/harness", "deploy/harness"],
+    sources: ["packages/harness", "images/harness"],
     exclude: KIT_PACKAGE_EXCLUDE,
     goModule: true,
   },
   // `proxy` (ADR-0059, ADR-0084): jr2-proxy, which links the dial guard and package proxy.
   proxy: {
     repo: "jr2-proxy",
-    dockerfile: "deploy/proxy/Dockerfile",
+    dockerfile: "images/proxy/Dockerfile",
     context: ".",
-    sources: ["deploy/proxy"],
+    sources: ["images/proxy"],
     exclude: KIT_PACKAGE_EXCLUDE,
     goModule: true,
   },
   // The Effector of a Custodian (ADR-0068), with jr2-probe.
   effector: {
     repo: "jr2-effector",
-    dockerfile: "deploy/effector/Dockerfile",
+    dockerfile: "images/effector/Dockerfile",
     context: ".",
-    sources: ["deploy/effector"],
+    sources: ["images/effector"],
     exclude: KIT_PACKAGE_EXCLUDE,
     goModule: true,
   },
@@ -419,36 +419,36 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
   // jr2-install, and the folder that holds the Dockerfile and jr2's git config.
   guest: {
     repo: "jr2-guest",
-    dockerfile: "deploy/guest/Dockerfile",
+    dockerfile: "images/guest/Dockerfile",
     context: ".",
-    sources: ["deploy/guest"],
+    sources: ["images/guest"],
     exclude: KIT_PACKAGE_EXCLUDE,
     goModule: true,
   },
   // The stock Sandbox Image (ADR-0037): its own folder is its context, as a built Sandbox Image's is.
   sandbox: {
     repo: "jr2-sandbox",
-    dockerfile: "deploy/sandbox/Dockerfile",
-    context: "deploy/sandbox",
-    sources: ["deploy/sandbox"],
+    dockerfile: "images/sandbox/Dockerfile",
+    context: "images/sandbox",
+    sources: ["images/sandbox"],
     exclude: new Set(),
   },
   // The Instance's cache of its Repos (ADR-0051): the operator's binary, built from `packages/operator/` as
   // the operator image is, so `packages/operator/.dockerignore` governs its context too.
   "repo-cache": {
     repo: "jr2-repo-cache",
-    dockerfile: "deploy/repo-cache/Dockerfile",
+    dockerfile: "images/repo-cache/Dockerfile",
     context: "packages/operator",
-    sources: ["packages/operator", "deploy/repo-cache"],
+    sources: ["packages/operator", "images/repo-cache"],
     exclude: KIT_OPERATOR_EXCLUDE,
   },
   // The Docker daemon of a Sandbox with Docker access (ADR-0085): Docker's image at jr2's pin, jr2's
   // start, and jr2-probe. Built and delivered only by a converge that has such a Workspace.
   dockerd: {
     repo: "jr2-dockerd",
-    dockerfile: "deploy/dockerd/Dockerfile",
+    dockerfile: "images/dockerd/Dockerfile",
     context: ".",
-    sources: ["deploy/dockerd"],
+    sources: ["images/dockerd"],
     exclude: KIT_PACKAGE_EXCLUDE,
     goModule: true,
   },
@@ -515,8 +515,8 @@ export function publishedKitRefs(kitRegistry?: string): KitImageRefs {
 
 /**
  * Is the CLI running out of a kit checkout (ADR-0038)? Resolve upward from this module's own URL,
- * requiring BOTH `deploy/harness/Dockerfile` and a `packages/harness/package.json` that names
- * `@jr2/harness`. Either marker alone matches an unrelated tree — someone else's `deploy/harness`,
+ * requiring BOTH `images/harness/Dockerfile` and a `packages/harness/package.json` that names
+ * `@jr2/harness`. Either marker alone matches an unrelated tree — someone else's `images/harness`,
  * or a vendored copy of one package — and a false positive means `jr2 up` tries to docker-build a
  * kit that is not there. Installed from npm the answer is `undefined`.
  *

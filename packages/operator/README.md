@@ -2,7 +2,7 @@
 
 jr2's operator: it composes a Sandbox and its Custodian from a Workspace object, and a Command pod from a Command
 object. The same binary is the Instance's Repo cache (`/manager instance-cache`, its own image
-`deploy/repo-cache/Dockerfile`) and `jr2 up`'s two short reads of a Sandbox node (`/manager node-read`,
+`images/repo-cache/Dockerfile`) and `jr2 up`'s two short reads of a Sandbox node (`/manager node-read`,
 `/manager guest-read`). The manager refuses a first argument that is not a flag and not one of these subcommands
 (exit 2), so a stale subcommand never starts a manager. A standalone Go module (kubebuilder / controller-runtime). See
 [ADR-0001](../../docs/adr/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)
@@ -49,7 +49,7 @@ Requires `kind`, `kubebuilder`, `kubectl`, Docker, Go 1.26+.
 
 ```sh
 # from repo root
-just kind-up                       # create the local kind cluster (deploy/kind.yaml)
+just kind-up                       # create the local kind cluster (features/clusters/kind.yaml)
 
 # from packages/operator/
 make install                       # install the CRDs into the cluster

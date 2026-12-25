@@ -2,8 +2,8 @@
 # shares the kernel of its node, and `jr2 up` warns at each converge. The empty regular file tmp/jr2-nokvm-kvm of this
 # checkout (the recipe makes it; kind reads a relative hostPath from the folder where it runs) is mounted read-only over
 # the node's /dev/kvm. So the node has a /dev/kvm that is not the KVM device, jr2's read of the node finds no KVM, and
-# kata-deploy never runs there. It has the registry setting of deploy/kind.yaml and its CNI setting, and not the two
-# node settings of Kata.
+# kata-deploy never runs there. It has the registry setting of features/clusters/kind.yaml and its CNI setting, and not
+# the two node settings of Kata.
 #
 # Never mount a device of the host into a kind node, and never mount a file of the host over a device of the node. At
 # its start, systemd-tmpfiles in the node applies its static-nodes-permissions.conf (`z /dev/kvm 0660 - kvm -`, and

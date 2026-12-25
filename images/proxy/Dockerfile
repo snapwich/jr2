@@ -3,7 +3,7 @@
 # shell, no git and no other program, because `proxy` parses the bytes of Workspace code at the
 # network's edge (ADR-0005).
 #
-# Build context is the KIT repo root:  docker build -f deploy/proxy/Dockerfile -t jr2-proxy:local .
+# Build context is the KIT repo root:  docker build -f images/proxy/Dockerfile -t jr2-proxy:local .
 #
 # The container runs as uid 65532 with a read-only root filesystem (ADR-0005). Its config is the
 # file that JR2_PROXY_CONFIG names, and JR2_KEY_DIR names its memory volume (package proxy). Its
@@ -14,7 +14,7 @@
 # The roots at /etc/ssl/certs/ca-certificates.crt are Go's fallback store, for a config with no
 # `roots` file; `jr2 up` gives the roots of the `jr2-ca` ConfigMap (ADR-0059).
 
-# On the BUILD platform, cross-compiled (deploy/harness/Dockerfile says why). The standard library
+# On the BUILD platform, cross-compiled (images/harness/Dockerfile says why). The standard library
 # alone (ADR-0005): `GOPROXY=off` stops the build if the program needs a module from outside.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH

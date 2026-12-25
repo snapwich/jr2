@@ -1,4 +1,4 @@
-// The Kit image `jr2-harness` (deploy/harness/Dockerfile, ADR-0076): its process 1 starts node by
+// The Kit image `jr2-harness` (images/harness/Dockerfile, ADR-0076): its process 1 starts node by
 // its full path, the path that the root stage copies, so no PATH chooses the program that runs the
 // Harness.
 
@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const DOCKERFILE = new URL("../../../deploy/harness/Dockerfile", import.meta.url);
+const DOCKERFILE = new URL("../../../images/harness/Dockerfile", import.meta.url);
 
 test("the ENTRYPOINT starts node by the full path that the image copies it to, never by a search of PATH", async () => {
   const text = await readFile(DOCKERFILE, "utf8");
