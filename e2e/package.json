@@ -16,7 +16,6 @@
     "test:e2e:kind-nokvm": "cucumber-js --profile kind-nokvm",
     "test:e2e:proto": "cucumber-js --profile proto",
     "test:e2e:dist": "cucumber-js --profile dist",
-    "test:e2e:model": "cucumber-js --profile model",
     "test:e2e-console": "cucumber-js --profile console"
   },
   "devDependencies": {

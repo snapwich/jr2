@@ -43,10 +43,11 @@ In this repository:
 | `packages/custodian/`      | Go   | The Effector and `proxy` of each Custodian (ADR-0068, ADR-0059), and the guest agent of each Sandbox (ADR-0076).          |
 
 `packages/custodian/` and `packages/operator/` are standalone Go modules; the other `packages/*` are pnpm workspace
-packages. `orchestrator`, `operator`, `harness`, `proxy`, `effector`, `guest`, `sandbox`, `repo-cache` and `dockerd`
-ship as the Kit images (ADR-0038); the Dockerfile of each is in `images/<name>/`. Each Workspace has a Custodian,
-outside its Sandbox, with the containers `harness`, `proxy` and `effector` (ADR-0059, ADR-0084). The Pinned images are
-agent-sandbox's controller (ADR-0001) and the three images of kata-deploy (ADR-0085).
+packages. `e2e/` has the acceptance suite (ADR-0010), and `evals/` measures real models (ADR-0066). `orchestrator`,
+`operator`, `harness`, `proxy`, `effector`, `guest`, `sandbox`, `repo-cache` and `dockerd` ship as the Kit images
+(ADR-0038); the Dockerfile of each is in `images/<name>/`. Each Workspace has a Custodian, outside its Sandbox, with the
+containers `harness`, `proxy` and `effector` (ADR-0059, ADR-0084). The Pinned images are agent-sandbox's controller
+(ADR-0001) and the three images of kata-deploy (ADR-0085).
 
 ## Status
 

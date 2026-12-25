@@ -81,7 +81,7 @@ export function renderProse(ctx: RefContext, text: string, from: string): string
 // `//` comment reached the page. The author's own files are not repo paths.
 const AUTHOR_FILES = new Set(["jr2.config.ts", "AGENTS.md", "CLAUDE.md"]);
 const REPO_PATH =
-  /\b(?:packages|e2e|docs|scripts|templates|test|src|poc)\/(?:[\w./*-]*[\w*])?|\b[\w-]+(?:\.[\w-]+)*\.(?:ts|md|go|sh)\b/g;
+  /\b(?:packages|e2e|evals|docs|scripts|templates|test|src|poc)\/(?:[\w./*-]*[\w*])?|\b[\w-]+(?:\.[\w-]+)*\.(?:ts|md|go|sh)\b/g;
 const COMMIT_ID = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g;
 /** Words that a commit id's pattern matches and that are not commits: the name of a signature
  * algorithm, which a Hook kind's TSDoc names (`@jr2/orchestrator/hooks`). */

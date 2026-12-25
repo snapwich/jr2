@@ -138,7 +138,7 @@ export function makeRepoScript(srv = "/srv", work = "/tmp/w"): string {
     // differently would normalize to the same identity — so it names this one instead.
     serve("other.git"),
     // A THIRD repository, its own project (ADR-0066): the billing module the command-Effect claims
-    // bind (`allowed-after-route`, `answered`; `model-instance/workflows/_seed.ts`). `total()`
+    // bind (`allowed-after-route`, `answered`; `evals/model-instance/workflows/_seed.ts`). `total()`
     // truncates where it must round, so one of its two tests fails with a message that names the
     // defect, and the Worktree holds nothing else to fix.
     `rm -rf ${work}`,

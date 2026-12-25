@@ -6,7 +6,7 @@
 //
 // The provider is REAL — a custom `harness.provider` (the home-lab vLLM) or a pi catalog provider
 // (`anthropic`), as the profile says. Everything about it comes from `model-endpoint.json`, which the fixture
-// materializes from the selected `e2e/model-endpoints/<name>.json` before the converge
+// materializes from the selected `evals/model-endpoints/<name>.json` before the converge
 // (`workflows/_profile.ts` says why a file and not env). The one deployment-varying value that
 // stays on env is the key (`JR2_MODEL_API_KEY`), never a file of this checkout. It is a literal
 // Held secret (ADR-0059): `jr2 up` writes it into the held Secret `jr2-held-secrets-<pod>` of each

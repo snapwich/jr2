@@ -23,7 +23,7 @@ export type LedgerRun = { at: string; commit: string; cells: Cells; cleared?: st
 /** The cells that the window is compared with, set by a deliberate commit, and why. */
 export type Anchor = { at: string; note: string; cells: Cells };
 
-/** One model's baseline file, `e2e/model-baselines/<id>--<model>.json`. */
+/** One model's baseline file, `evals/model-baselines/<id>--<model>.json`. */
 export type Ledger = { anchor: Anchor; runs: LedgerRun[] };
 
 /** How many accepted runs the window holds per cell: about 50 trials of a claim of 10. */

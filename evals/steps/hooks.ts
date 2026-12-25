@@ -1,9 +1,10 @@
-// The @model tier's per-scenario setup. The rest of the lifecycle is the e2e suite's (`steps/hooks.ts`):
+// The @model tier's per-scenario setup. The rest of the lifecycle is the e2e suite's (`e2e/steps/hooks.ts`):
+
 // the step timeout and the teardown.
 
 import { Before } from "@cucumber/cucumber";
 import { guestHarnessOf, scenarioRefusal } from "../lib/model-guest.ts";
-import type { ModelWorld } from "./model-world.ts";
+import type { ModelWorld } from "./world.ts";
 
 // The model tier (@model, ADR-0066) is the kind tier's shape — one shared instance, a namespace
 // per scenario — with a real endpoint profile materialized into it first. On the guest harness axis

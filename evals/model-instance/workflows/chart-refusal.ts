@@ -19,7 +19,7 @@
 //
 // `outcomes` keeps each Chart's verdict in order, as the step reads it off `jr2 status`: `refused`,
 // `admitted`, or `errored` (admitted, and then its body failed or an Agent faulted). A trial whose
-// first Chart never met a refusal at the door is void (`e2e/lib/model-chart.ts`).
+// first Chart never met a refusal at the door is void (`evals/lib/model-chart.ts`).
 //
 // Filename `chart-refusal.ts` → workflow "chart-refusal".
 

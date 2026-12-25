@@ -147,15 +147,15 @@ Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
 - **An opt-in `@model` tier, against a real model**
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). Every tier above
   fakes the model, so none can see a change in what a model DOES with what jr2 shows it — and ADR-0029/0062 measured
-  that such changes are large. This tier is `@kind` with the last fake removed: the same cluster and bring-up, `jr2 up`
-  per scenario into a fresh namespace, and behind each `proxy` a real endpoint named by a profile
-  (`e2e/model-endpoints/<name>.json`, selected by `JR2_MODEL_ENDPOINT`). Its scenarios are CLAIMS — an ADR's measured
-  claim as N trials with a floor, scored into `e2e/.tmp/model-scorecard.json` and judged against a window of accepted
-  runs — and THE RUN, one workflow from a failing test to a commit verified in the pod. It runs the endpoint profile's
-  `workers` scenarios at once, and `workers` × the profile's `parallel` runs must stay within what the endpoint serves
-  and what the host holds. Not in CI and not in `pnpm -r test`: `just e2e-model` probes the endpoint and says `skipped:`
-  when nothing answers, and whoever changes what the model reads runs it before calling the change done. A third pi
-  canary.
+  that such changes are large. This tier is in a package of its own, `evals/`, which uses the steps of this one. It is
+  `@kind` with the last fake removed: the same cluster and bring-up, `jr2 up` per scenario into a fresh namespace, and
+  behind each `proxy` a real endpoint named by a profile (`evals/model-endpoints/<name>.json`, selected by
+  `JR2_MODEL_ENDPOINT`). Its scenarios are CLAIMS — an ADR's measured claim as N trials with a floor, scored into
+  `evals/.tmp/model-scorecard.json` and judged against a window of accepted runs — and THE RUN, one workflow from a
+  failing test to a commit verified in the pod. It runs the endpoint profile's `workers` scenarios at once, and
+  `workers` × the profile's `parallel` runs must stay within what the endpoint serves and what the host holds. Not in CI
+  and not in `pnpm -r test`: `just e2e-model` probes the endpoint and says `skipped:` when nothing answers, and whoever
+  changes what the model reads runs it before calling the change done. A third pi canary.
 - **Shared cluster state is the one thing a scenario cannot own, and the pool is PROCESSES.** `--parallel` runs cucumber
   workers as separate processes, so a fixture memoized "once per process" runs once per WORKER — four times,
   concurrently, against one cluster. The tier has exactly one such fixture: the git seed (`lib/seed.ts`) it serves
@@ -192,8 +192,8 @@ Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
 - `@cucumber/cucumber` is the **first test-framework dependency** in a repo that otherwise uses only `node --test` — a
   deliberate deviation, scoped to `@jr2/e2e` (it does not leak into the kit packages). `playwright` joins it there, same
   scoping, browser binaries installed only where `@console` runs (CI, or `npx playwright install chromium` locally).
-- The suite is run with `pnpm --filter @jr2/e2e test:e2e`; `@jr2/e2e` exposes **no** `test` script, so `pnpm -r test`
-  stays fast and unit-only.
+- The suite is run with `pnpm --filter @jr2/e2e test:e2e`; its `test` script runs only the socket-free tests of
+  `e2e/lib`, so `pnpm -r test` stays fast and unit-only.
 - Human-in-the-loop delivery is covered at the gates API (`e2e/features/agent-and-gates.feature` — the agent played over
   `/agents/<iid>/*`, the human over `/runs/:id/gates/:gate/events`); the `jr2 send --gate` CLI verb is covered at the
   in-process tier. A CLI-driven e2e gate scenario remains a candidate follow-up `Rule`.

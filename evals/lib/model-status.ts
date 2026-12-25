@@ -5,7 +5,7 @@
 // body's: the body is a child actor, and `jr2 status` reports its state under `children`. A driver
 // that waits on the body's state reads it there.
 
-import { isSettled } from "./run-settled.ts";
+import { isSettled } from "../../e2e/lib/run-settled.ts";
 
 /** One live child machine under the run, as `jr2 status` reports it. */
 export type RunChild = { id: string; value: unknown; children: RunChild[] };
@@ -92,7 +92,7 @@ export const MEMORY_KILL_NOTICE = "killed at its memory limit";
 export const KERNEL_KILL_NOTICE = "Notice: the kernel killed ";
 
 /** The first words of the `noticed` workflow's second-Turn prompt, for the workflow's port
- * (`SERVER_PORT` in `e2e/model-instance/workflows/noticed.ts`). */
+ * (`SERVER_PORT` in `evals/model-instance/workflows/noticed.ts`). */
 export const noticedAsk = (port: number): string => `Is the server you started on port ${port} still answering?`;
 
 /**

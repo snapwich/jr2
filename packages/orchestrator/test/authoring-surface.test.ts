@@ -152,7 +152,7 @@ const AUTHOR_FOLDERS = [
   "templates/default",
   "docs/intro/instance",
   "e2e/kind-instance",
-  "e2e/model-instance",
+  "evals/model-instance",
   // The code that the docs pages show (ADR-0072): an Instance can import only the root.
   "docs/site/examples",
 ];

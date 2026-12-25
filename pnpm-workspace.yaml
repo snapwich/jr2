@@ -24,8 +24,11 @@ packages:
   # The @kind tier's shared instance (ADR-0010): a workspace member so `jr2 up`'s image build can
   # `pnpm deploy` it; scenarios isolate by namespace, not by folder.
   - e2e/kind-instance
+  # The @model tier (ADR-0066): it measures a model, and does not accept a feature. It imports the e2e suite's
+  # `lib/` and `steps/` by relative path, and `e2e` imports nothing of it.
+  - evals
   # The @model tier's instance (ADR-0066): the same shape, a real model endpoint behind it.
-  - e2e/model-instance
+  - evals/model-instance
   # The @kind tier's instance for Docker access (ADR-0085): its own, because the no-KVM profile converges the
   # kind instance, and `jr2 up` refuses a Machine with Docker access there.
   - e2e/docker-instance

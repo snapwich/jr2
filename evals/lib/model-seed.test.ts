@@ -13,7 +13,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { billing, suite } from "../model-instance/workflows/_seed.ts";
-import { makeRepoScript } from "./seed.ts";
+import { makeRepoScript } from "../../e2e/lib/seed.ts";
 
 const exec = promisify(execFile);
 const workflows = fileURLToPath(new URL("../model-instance/workflows/", import.meta.url));

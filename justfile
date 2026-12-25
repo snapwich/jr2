@@ -485,7 +485,7 @@ e2e-dist-down:
 #
 # The @kind tier with the last fake removed: the same cluster (`just e2e-kind-up`), and
 # behind each scenario's Custodian a REAL model endpoint, named by a profile in
-# `e2e/model-endpoints/<name>.json` and selected with `JR2_MODEL_ENDPOINT` (default
+# `evals/model-endpoints/<name>.json` and selected with `JR2_MODEL_ENDPOINT` (default
 # `homelab`); the key, if the endpoint wants one, rides `JR2_MODEL_API_KEY` alone. Not in CI and
 # not in `pnpm -r test`: it is nondeterministic by nature, and it is run by whoever changed what
 # the model reads — the Briefing, the Menu, the Working tools, Compaction, the notices, the pi pin
@@ -501,14 +501,14 @@ e2e-dist-down:
 # home-lab vLLM serves 16 streams) and what the host holds (about 0.9 CPU and 2.4 GiB a scenario,
 # plus 0.9 CPU and 2.4 GiB a Sandbox trial in flight: its Size, its Custodian and, on Kata, its VM's overhead; a 16 CPU, 45 GB host that three kind clusters
 # share). Like `e2e-kind`'s `parallel`, it is a property of the endpoint and the host, so it lives
-# in the profile, not in `cucumber.json`.
+# in the profile, not in `evals/cucumber.json`.
 #
-# `JR2_MODEL_SUITE` names this run to the lock on `e2e/model-instance/`
-# (`e2e/lib/model-lock.ts`): the workers of this run share it, and a second run in this
+# `JR2_MODEL_SUITE` names this run to the lock on `evals/model-instance/`
+# (`evals/lib/model-lock.ts`): the workers of this run share it, and a second run in this
 # checkout fails at once, whatever its profile. Two runs at once need two worktrees.
 #
 # `JR2_MODEL_GUEST_HARNESS=claude-code` runs the guest harness axis (ADR-0086,
-# `e2e/lib/model-guest.ts`): the scenarios tagged `@claude-code`, with Claude Code as the guest
+# `evals/lib/model-guest.ts`): the scenarios tagged `@claude-code`, with Claude Code as the guest
 # harness of their seats, keyed `<id>--<model>+claude-code` apart from jr2's engine. A guest harness needs
 # Anthropic Messages, so on another profile the recipe says `skipped:` and exits 0 before the probe.
 #
@@ -516,7 +516,7 @@ e2e-dist-down:
 e2e-model: (_e2e-model "model")
 
 # A COLD host builds every image the tier deploys once per worker, as `e2e-kind-warm` says of the
-# @kind tier. So one converge first, serially, with no trial (`e2e/features/model-warm.feature`): it
+# @kind tier. So one converge first, serially, with no trial (`evals/features/model-warm.feature`): it
 # spends every build once (ADR-0041), and the workers that follow find them. The same probe and the
 # same profile as `e2e-model`, because `jr2 up`'s provider preflight needs the endpoint. Not folded
 # into `e2e-model`: a warm host pays a converge for nothing.
@@ -528,11 +528,11 @@ _e2e-model cucumber_profile:
     #!/usr/bin/env bash
     set -euo pipefail
     name="${JR2_MODEL_ENDPOINT:-homelab}"
-    profile="e2e/model-endpoints/${name}.json"
+    profile="evals/model-endpoints/${name}.json"
     [ -f "$profile" ] || { echo "error: no endpoint profile ${profile} (JR2_MODEL_ENDPOINT=${name})" >&2; exit 1; }
     # The guest harness axis (ADR-0086): a name that is no guest harness stops here (exit 2), and a
     # profile that is not on Anthropic Messages skips the tier, before anything starts.
-    guest_skip=$(node e2e/lib/model-guest.ts skip --profile "$profile" --name "$name")
+    guest_skip=$(node evals/lib/model-guest.ts skip --profile "$profile" --name "$name")
     if [ -n "$guest_skip" ]; then echo "$guest_skip"; exit 0; fi
     read -r api base workers key < <(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(p.api, p.baseUrl.replace(/\/+$/,""), p.workers ?? 1, p.key ?? "")' "$profile")
     [[ "$workers" =~ ^[1-9][0-9]*$ ]] || { echo "error: profile ${name} has workers ${workers}; it must be a whole number of 1 or more" >&2; exit 1; }
@@ -572,20 +572,20 @@ _e2e-model cucumber_profile:
     clean=$([ -z "$(git status --porcelain)" ] && echo 1 || echo 0)
     status=0
     KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} JR2_MODEL_ENDPOINT="$name" JR2_MODEL_SUITE="$suite" \
-        pnpm --filter @jr2/e2e exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"} ${tags[@]+"${tags[@]}"} || status=$?
+        pnpm --filter @jr2/evals exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"} ${tags[@]+"${tags[@]}"} || status=$?
     if [ "{{ cucumber_profile }}" = "model" ]; then
-        node e2e/lib/model-verdict.ts run --suite "$suite" --commit "$commit" --clean "$clean" \
+        node evals/lib/model-verdict.ts run --suite "$suite" --commit "$commit" --clean "$clean" \
             --scenarios-failed "$([ "$status" = 0 ] && echo 0 || echo 1)" || { [ "$status" != 0 ] || status=1; }
     fi
     exit "$status"
 
 # roll the held @model run into the window, after reading it (ADR-0066)
 e2e-model-accept reason:
-    node e2e/lib/model-verdict.ts accept --reason {{ quote(reason) }}
+    node evals/lib/model-verdict.ts accept --reason {{ quote(reason) }}
 
 # set the @model anchor of the selected endpoint profile (and guest harness axis) to its current window (ADR-0066)
 e2e-model-anchor note:
-    node e2e/lib/model-verdict.ts anchor --endpoint "${JR2_MODEL_ENDPOINT:-homelab}" --note {{ quote(note) }}
+    node evals/lib/model-verdict.ts anchor --endpoint "${JR2_MODEL_ENDPOINT:-homelab}" --note {{ quote(note) }}
 
 # --- the release (ADR-0055; the tag push is the release) ---
 #

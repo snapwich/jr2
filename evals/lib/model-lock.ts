@@ -1,4 +1,4 @@
-// The lock on `e2e/model-instance/` (ADR-0066). The fixture copies the selected endpoint
+// The lock on `evals/model-instance/` (ADR-0066). The fixture copies the selected endpoint
 // profile to one fixed path there before each converge (World.setupModel), and the instance reads
 // it from that path. The workers of one suite write identical bytes, so they share the lock. A
 // second suite in the same checkout with a DIFFERENT profile would converge against whichever copy
@@ -53,7 +53,7 @@ export function conflictMessage(held: ProfileLock, want: ProfileLock): string {
     );
   return (
     `another @model suite (pid ${held.pid}) runs in this checkout with the endpoint profile "${held.profile}", ` +
-    `and this suite selects "${want.profile}". e2e/model-instance/ holds one model-endpoint.json, so this ` +
+    `and this suite selects "${want.profile}". evals/model-instance/ holds one model-endpoint.json, so this ` +
     `suite would converge against the other profile and file its cells under its own key. Two profiles at once ` +
     `need two worktrees: run this one from another worktree, or wait until the other suite ends`
   );

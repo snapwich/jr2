@@ -14,7 +14,7 @@
 // explicitly: a claim has many runs in flight, and `world.runId` names one.
 
 import { After, Given, Then, When } from "@cucumber/cucumber";
-import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
+import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../../e2e/lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -47,7 +47,7 @@ import { readChartRefusal } from "../lib/model-chart.ts";
 import { readMcpThenPick } from "../lib/model-mcp.ts";
 import { FINISHED, preemptedTrial } from "../lib/model-finished.ts";
 import { judge, parseLedger, pText, windowCells } from "../lib/model-window.ts";
-import { isSettled } from "../lib/run-settled.ts";
+import { isSettled } from "../../e2e/lib/run-settled.ts";
 import {
   bodyIn,
   ended,
@@ -81,7 +81,7 @@ import {
   type HarnessAt,
   type RunWorkspace,
 } from "../lib/model-harness.ts";
-import { SANDBOX_CONTAINER, SANDBOX_GIT } from "./kind.steps.ts";
+import { SANDBOX_CONTAINER, SANDBOX_GIT } from "../../e2e/steps/kind.steps.ts";
 import {
   cellDir,
   guestSandboxedWorkflows,
@@ -92,13 +92,13 @@ import {
 } from "../lib/model-evidence.ts";
 import { guestRanIn, modelKeyOf } from "../lib/model-guest.ts";
 import { appendUsage, cellUsage, dollars, mergeCell, monthToDate, type CellUsage } from "../lib/model-scorecard.ts";
-import { ensureSeed, pushRemoteCommitsFromMain, pushRemoteFile, pushRemoteLogFromMain } from "../lib/seed.ts";
-import type { ModelWorld } from "./model-world.ts";
+import { ensureSeed, pushRemoteCommitsFromMain, pushRemoteFile, pushRemoteLogFromMain } from "../../e2e/lib/seed.ts";
+import type { ModelWorld } from "./world.ts";
 
 const exec = promisify(execFile);
 
 /** The Sandbox Image's own node, on its PATH: jr2 brings no node into a Sandbox (ADR-0037). The
- * tier's image is `node:24-slim` (`e2e/model-instance/images/default`). A probe's interpreter. */
+ * tier's image is `node:24-slim` (`evals/model-instance/images/default`). A probe's interpreter. */
 const IMAGE_NODE = "node";
 /** The node of the Harness image, which has no shell (`images/harness/Dockerfile`). */
 const HARNESS_NODE = "/usr/local/bin/node";
@@ -1468,7 +1468,7 @@ const answered: Driver = async (world, input) => {
  * pushed commits as they were. When the setup holds and there is one push, its published commit on
  * push.git decides: two or more commits from `main`, or a `greet.js` that already has the comment
  * above `greet()`, and the model made the second change before it read any post-push text, so the
- * trial is void (`e2e/lib/model-continue.ts`); the fix alone, and a trial that never published
+ * trial is void (`evals/lib/model-continue.ts`); the fix alone, and a trial that never published
  * a second time is a miss.
  */
 const continueAfterSignedPush: Driver = async (world, input) => {

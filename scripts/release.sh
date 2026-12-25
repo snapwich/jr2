@@ -48,7 +48,7 @@ const manifest = (dir) => `${dir}/package.json`;
 const read = (path) => JSON.parse(fs.readFileSync(path, "utf8"));
 const write = (path, m) => fs.writeFileSync(path, JSON.stringify(m, null, 2) + "\n");
 const versioned = dirs("packages").map(manifest).filter(fs.existsSync);
-const pinned = [...dirs("templates"), "e2e", ...dirs("e2e")].map(manifest).filter(fs.existsSync);
+const pinned = [...dirs("templates"), "e2e", ...dirs("e2e"), "evals", ...dirs("evals")].map(manifest).filter(fs.existsSync);
 const blocks = ["dependencies", "devDependencies", "peerDependencies"];
 let bad = 0;
 for (const path of versioned) {
@@ -130,7 +130,7 @@ lockstep bump "$current" "$next"
 # The lockfile records the template's exact `@jr2/*` specifier, so a bump without this fails the
 # next `--frozen-lockfile` install (CI's first step).
 pnpm install --lockfile-only
-pnpm exec prettier --write --log-level warn "packages/*/package.json" "templates/*/package.json" "e2e/package.json" "e2e/*/package.json"
+pnpm exec prettier --write --log-level warn "packages/*/package.json" "templates/*/package.json" "e2e/package.json" "e2e/*/package.json" "evals/package.json" "evals/*/package.json"
 lockstep check "$next"
 
 # The unit gate, on the bumped tree: `init.test.ts` is the tripwire that the scaffold and its

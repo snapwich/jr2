@@ -11,7 +11,7 @@
 //   - The run never mixes with a run of jr2's own engine on the same model: its scorecard cells, its
 //     usage lines, its trial folders and its ledger are keyed apart (`modelKeyOf`).
 //
-//   node e2e/lib/model-guest.ts skip --profile <path> --name <name>
+//   node evals/lib/model-guest.ts skip --profile <path> --name <name>
 //
 // prints the skip line for the axis in `JR2_MODEL_GUEST_HARNESS`, or nothing, and exits 2 for a value
 // that names no guest harness.

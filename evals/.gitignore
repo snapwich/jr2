@@ -1,0 +1,6 @@
+# The @model tier's scorecard, usage, held run, trial evidence and lock (ADR-0066). Never checked in.
+.tmp/
+node_modules/
+
+# @model (ADR-0066): the endpoint profile the fixture materializes per run
+model-instance/model-endpoint.json

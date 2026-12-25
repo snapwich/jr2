@@ -13,6 +13,7 @@ import { E2EWorld } from "./world.ts";
 // the timeout is only the backstop for a step that hangs outright.
 setDefaultTimeout(600_000);
 
+// `evals/steps/hooks.ts` sets up a `@model` scenario.
 Before({ tags: "not @kind and not @dist and not @model" }, async function (this: E2EWorld): Promise<void> {
   await this.setup();
 });

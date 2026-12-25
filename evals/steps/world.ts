@@ -8,10 +8,10 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setWorldConstructor } from "@cucumber/cucumber";
-import { orderLookupTool, startFakeMcp } from "../lib/fake-mcp.ts";
+import { orderLookupTool, startFakeMcp } from "../../e2e/lib/fake-mcp.ts";
 import { guestHarnessOf, guestSkipLine, type GuestHarnessName } from "../lib/model-guest.ts";
 import { suiteOf, takeProfileLock } from "../lib/model-lock.ts";
-import { E2EWorld, kindHostAddress } from "./world.ts";
+import { E2EWorld, kindHostAddress } from "../../e2e/steps/world.ts";
 
 /** The name of the fake MCP server's Service in each scenario's namespace (`modelService`). */
 const MCP_SERVICE = "mcp";
@@ -27,7 +27,7 @@ const MODEL_ENDPOINTS_DIR = fileURLToPath(new URL("../model-endpoints/", import.
 /** The lock on MODEL_DIR's one profile copy (`lib/model-lock.ts`): one profile per checkout at a time. */
 const MODEL_LOCK = fileURLToPath(new URL("../.tmp/model-endpoint.lock", import.meta.url));
 
-/** An endpoint profile (`e2e/model-endpoints/<name>.json`, ADR-0066), as the World and the
+/** An endpoint profile (`evals/model-endpoints/<name>.json`, ADR-0066), as the World and the
  * model steps read it. The instance reads the same file under its own name (`_profile.ts`). */
 export type ModelEndpointProfile = {
   id: string;

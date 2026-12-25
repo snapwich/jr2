@@ -1,5 +1,5 @@
 // The endpoint profile the @model tier runs against (ADR-0066), read from `model-endpoint.json`
-// at the instance root — a file the fixture MATERIALIZES from `e2e/model-endpoints/<name>.json`
+// at the instance root — a file the fixture MATERIALIZES from `evals/model-endpoints/<name>.json`
 // before every converge (ModelWorld.setupModel), gitignored, and shipped in the Assembly by the
 // package's `files:` list. Read here, at load, rather than from env: an env read in a definition
 // is `undefined` in the pod (the kind config says why), and the in-cluster Orchestrator must see
@@ -56,7 +56,7 @@ export const profile: EndpointProfile = (() => {
   } catch (err) {
     throw new Error(
       `model-endpoint.json is not beside this instance — the @model fixture writes it from ` +
-        `e2e/model-endpoints/<name>.json (JR2_MODEL_ENDPOINT); run the tier with \`just e2e-model\` ` +
+        `evals/model-endpoints/<name>.json (JR2_MODEL_ENDPOINT); run the tier with \`just e2e-model\` ` +
         `(${err instanceof Error ? err.message : String(err)})`,
     );
   }

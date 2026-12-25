@@ -1,0 +1,22 @@
+{
+  "name": "@jr2/evals",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm run test:unit",
+    "test:unit": "node --test --test-global-setup=../scripts/test-tmpdir.ts lib/*.test.ts",
+    "test:e2e:model": "cucumber-js --profile model"
+  },
+  "devDependencies": {
+    "@cucumber/cucumber": "^13.0.0",
+    "@jr2/cli": "workspace:*",
+    "@jr2/orchestrator": "workspace:*",
+    "@types/node": "^26.0.1",
+    "xstate": "^5.18.0"
+  }
+}

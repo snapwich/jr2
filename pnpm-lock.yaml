@@ -131,7 +131,25 @@ importers:
         specifier: ^5.6.0
         version: 5.9.3
 
-  e2e/model-instance:
+  evals:
+    devDependencies:
+      '@cucumber/cucumber':
+        specifier: ^13.0.0
+        version: 13.0.0
+      '@jr2/cli':
+        specifier: workspace:*
+        version: link:../packages/cli
+      '@jr2/orchestrator':
+        specifier: workspace:*
+        version: link:../packages/orchestrator
+      '@types/node':
+        specifier: ^26.0.1
+        version: 26.0.1
+      xstate:
+        specifier: ^5.18.0
+        version: 5.32.2
+
+  evals/model-instance:
     dependencies:
       '@jr2/orchestrator':
         specifier: workspace:*

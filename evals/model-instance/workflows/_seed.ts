@@ -2,7 +2,7 @@
 // `billing.git` is its own project in the seed (`e2e/lib/seed.ts`): `total()` truncates
 // where it must round, so one of its two tests fails with a message that names the defect, and
 // the Worktree holds nothing else to fix. `run_tests` runs that real suite, so the output the
-// model reads names a test the Worktree holds. `e2e/lib/model-seed.test.ts` runs it against
+// model reads names a test the Worktree holds. `evals/lib/model-seed.test.ts` runs it against
 // the seed and holds both claims to it.
 //
 // `_`-prefixed, so workflow discovery skips it: this module is imported, never registered.

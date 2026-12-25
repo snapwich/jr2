@@ -12,7 +12,7 @@
 // can only narrow.
 //
 // Not scanned: the `@model` instance's workflows, whose endpoint profile exists only once the tier
-// materializes it (`e2e/model-instance/workflows/_profile.ts`), and the intro instance under
+// materializes it (`evals/model-instance/workflows/_profile.ts`), and the intro instance under
 // `docs/`, which is not a workspace package and so resolves no `xstate` here.
 
 import assert from "node:assert/strict";

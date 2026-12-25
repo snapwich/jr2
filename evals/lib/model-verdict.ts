@@ -2,9 +2,9 @@
 // `just e2e-model` runs `run` after the last scenario; a person runs `accept` and `anchor` through
 // their recipes. Node strips the types; no build.
 //
-//   node e2e/lib/model-verdict.ts run --suite <id> --commit <sha> --clean <0|1> --scenarios-failed <0|1>
-//   node e2e/lib/model-verdict.ts accept --reason <text>
-//   node e2e/lib/model-verdict.ts anchor --endpoint <profile> --note <text>
+//   node evals/lib/model-verdict.ts run --suite <id> --commit <sha> --clean <0|1> --scenarios-failed <0|1>
+//   node evals/lib/model-verdict.ts accept --reason <text>
+//   node evals/lib/model-verdict.ts anchor --endpoint <profile> --note <text>
 //
 // `anchor` reads the guest harness axis from `JR2_MODEL_GUEST_HARNESS`, as the tier does: the ledger
 // of a guest harness is keyed apart (`model-guest.ts`).
@@ -12,7 +12,7 @@
 // `run` judges the run's cells (those that its suite wrote) against the window of the committed
 // ledger, prints the verdict, and appends the run to the ledger when it is accepted: a clean commit
 // that did not move during the run, no failed scenario, and a total that the window does not call
-// improbable. Otherwise it keeps the run in `e2e/.tmp/model-held-run.json`, with the reasons.
+// improbable. Otherwise it keeps the run in `evals/.tmp/model-held-run.json`, with the reasons.
 // `accept` appends the held run with a person's reason, if its tree was clean. `anchor` sets the
 // anchor to the current window. Each change to the ledger is a file to commit.
 

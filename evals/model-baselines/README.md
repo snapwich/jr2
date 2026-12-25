@@ -21,8 +21,8 @@ window and anchor never mix with those of jr2's engine on the same model:
   run's total misses against the total that the window predicts (beta-binomial, Jeffreys prior), held below p = 0.05. A
   cell below p = 0.002 is named as the place to read first. The run rolls into `runs` when it is accepted: one clean
   commit for the whole run, no failed scenario, and a total that is not improbable. Otherwise it is kept in
-  `e2e/.tmp/model-held-run.json`, and `just e2e-model-accept "<reason>"` rolls it in after a person read it (a run of a
-  tree that was not clean never rolls in). Each change to a ledger is a file to commit.
+  `evals/.tmp/model-held-run.json`, and `just e2e-model-accept "<reason>"` rolls it in after a person read it (a run of
+  a tree that was not clean never rolls in). Each change to a ledger is a file to commit.
 - **The anchor** is set by a deliberate commit, `just e2e-model-anchor "<note>"`, to the current window. The verdict
   also judges the window against the anchor, so a slow slide that no one run shows is reported as `DRIFT`.
 - **One run of 10 gives no rate.** A window of one run expects about 0.5 misses in a cell of 10/10 (the prior's mean),

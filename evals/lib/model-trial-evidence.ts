@@ -1,6 +1,6 @@
 // The @model tier keeps every trial's evidence (ADR-0066): one folder per trial, pass or not, under
-// `e2e/.tmp/model-trials/<id>--<model>/<cell>/<runId>/`. The readings are pure, in
-// `e2e/lib/model-evidence.ts`; this file is what touches the cluster.
+// `evals/.tmp/model-trials/<id>--<model>/<cell>/<runId>/`. The readings are pure, in
+// `evals/lib/model-evidence.ts`; this file is what touches the cluster.
 //
 // A trial's witnesses do not outlive it. A Workspace is reaped when its run settles (ADR-0012): its
 // Sandbox and its Custodian pod go, and their logs with them; the namespace is deleted at teardown.
