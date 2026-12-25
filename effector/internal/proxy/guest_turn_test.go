@@ -1135,6 +1135,10 @@ func TestGuestAnswerBufferSharesItsBytes(t *testing.T) {
 		block := make([]byte, answerBlock)
 		for a.add(block) {
 			n += len(block)
+			// No answer holds more than its own bytes and each shared byte: a buffer that refuses nothing must fail here.
+			if n > guestAnswerOwn+guestAnswerShared {
+				t.Fatalf("an answer took %d bytes and no bound refused it", n)
+			}
 		}
 		return n
 	}
