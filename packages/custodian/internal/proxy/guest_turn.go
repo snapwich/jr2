@@ -43,7 +43,8 @@ package proxy
 // is not usage. `proxy` reads the answer at the upstream's pace, not at the client's, so the count
 // does not depend on the client: the bytes go to the client through a buffer of at most
 // guestAnswerBuffer bytes, which holds the whole of a usual answer, so a client that reads slowly
-// gets each byte. When the buffer is full, because the client stopped reading or fell that far
+// gets each byte. The bytes that all answers share have a bound for each token (guestAnswerToken).
+// When the buffer is full, because the client stopped reading or fell that far
 // behind, the client's answer is ended. A client that goes away ends nothing;
 // `proxy` reads the upstream's answer to its end all the same, and the
 // request keeps its place in the line until then. Only the withdrawal of the token cancels the call.
@@ -245,6 +246,8 @@ type guestTurn struct {
 	waiting []*guestWaiter
 	usage   map[string]*ModelUsage
 	failed  GuestFailed
+	// answers bounds the shared bytes that the answers of the token hold (guestAnswerToken).
+	answers *byteBudget
 }
 
 // GuestFailed is the `failed` of the answer to a withdraw: the calls of the Turn that failed
@@ -473,7 +476,7 @@ func (s *Server) registerGuestTurn(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.Background())
 	turn := &guestTurn{id: reg.ID, hash: sha256.Sum256([]byte(reg.Token)), target: t, standIn: reg.StandIn,
 		models: slices.Compact(slices.Clone(reg.Models)), ctx: ctx, cancel: cancel, drained: make(chan struct{}),
-		usage: map[string]*ModelUsage{}}
+		usage: map[string]*ModelUsage{}, answers: &byteBudget{free: guestAnswerToken}}
 	g := &s.guest
 	g.mu.Lock()
 	if g.stopping {
@@ -1209,6 +1212,10 @@ const (
 	// guestAnswerShared bounds the bytes that all answers together hold above guestAnswerOwn each. The
 	// container of `proxy` has a memory limit of 1Gi, and clients that stop reading must not fill it.
 	guestAnswerShared = 64 << 20
+	// guestAnswerToken bounds the part of guestAnswerShared that the answers of one token hold: one
+	// answer can fill its buffer, and one Agent alone whose client stopped reading leaves three of the
+	// four parts to the other Agents.
+	guestAnswerToken = guestAnswerShared / 4
 	// answerBlock is the size of one block of a buffer, and of one read of the upstream.
 	answerBlock = 32 << 10
 )
@@ -1231,7 +1238,7 @@ func countUsage(res *http.Response, g *guestCall, shared *byteBudget) {
 	case "application/json":
 		u = &jsonUsage{}
 	}
-	p := &answerPump{done: make(chan struct{}), buf: answerBuffer{shared: shared}}
+	p := &answerPump{done: make(chan struct{}), buf: answerBuffer{token: g.turn.answers, shared: shared}}
 	p.cond.L = &p.mu
 	g.done = p.done
 	g.answerOK = res.StatusCode/100 == 2
@@ -1269,8 +1276,10 @@ type answerPump struct {
 }
 
 // answerBuffer is the bytes of one answer that wait for its client, in blocks of answerBlock bytes.
-// The blocks above guestAnswerOwn are taken from shared, and go back as the client reads them.
+// The blocks above guestAnswerOwn are taken from shared, within the token's part of it, and go back
+// as the client reads them.
 type answerBuffer struct {
+	token  *byteBudget
 	shared *byteBudget
 	blocks [][]byte
 	// off is how much of the first block the client has read.
@@ -1278,7 +1287,7 @@ type answerBuffer struct {
 }
 
 // add puts b, at most answerBlock bytes, at the end. False: the buffer has no place for it, by
-// guestAnswerBuffer or by what the other answers hold of shared.
+// guestAnswerBuffer, by guestAnswerToken or by what the other answers hold of shared.
 func (a *answerBuffer) add(b []byte) bool {
 	if n := len(a.blocks); n > 0 {
 		last := a.blocks[n-1]
@@ -1290,11 +1299,29 @@ func (a *answerBuffer) add(b []byte) bool {
 		return true
 	}
 	held := len(a.blocks) * answerBlock
-	if held >= guestAnswerBuffer || held >= guestAnswerOwn && !a.shared.take(answerBlock) {
+	if held >= guestAnswerBuffer || held >= guestAnswerOwn && !a.take() {
 		return false
 	}
 	a.blocks = append(a.blocks, append(make([]byte, 0, answerBlock), b...))
 	return true
+}
+
+// take takes one block of the shared bytes, within the token's part.
+func (a *answerBuffer) take() bool {
+	if !a.token.take(answerBlock) {
+		return false
+	}
+	if !a.shared.take(answerBlock) {
+		a.token.release(answerBlock)
+		return false
+	}
+	return true
+}
+
+// giveBack gives back n of the shared bytes.
+func (a *answerBuffer) giveBack(n int64) {
+	a.shared.release(n)
+	a.token.release(n)
 }
 
 func (a *answerBuffer) empty() bool { return len(a.blocks) == 0 || a.off == len(a.blocks[0]) }
@@ -1311,7 +1338,7 @@ func (a *answerBuffer) read(b []byte) int {
 		a.blocks[0], a.off = first[:0], 0
 	default:
 		if len(a.blocks)*answerBlock > guestAnswerOwn {
-			a.shared.release(answerBlock)
+			a.giveBack(answerBlock)
 		}
 		a.blocks[0], a.off = nil, 0
 		a.blocks = a.blocks[1:]
@@ -1322,7 +1349,7 @@ func (a *answerBuffer) read(b []byte) int {
 // drop lets each byte go.
 func (a *answerBuffer) drop() {
 	if over := len(a.blocks)*answerBlock - guestAnswerOwn; over > 0 {
-		a.shared.release(int64(over))
+		a.giveBack(int64(over))
 	}
 	a.blocks, a.off = nil, 0
 }

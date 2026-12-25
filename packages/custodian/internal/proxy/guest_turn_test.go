@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1131,6 +1132,10 @@ func TestGuestLongAnswerReachesAClientThatReads(t *testing.T) {
 // back.
 func TestGuestAnswerBufferSharesItsBytes(t *testing.T) {
 	shared := &byteBudget{free: guestAnswerShared}
+	// Each answer is of a token of its own.
+	answer := func() *answerBuffer {
+		return &answerBuffer{token: &byteBudget{free: guestAnswerToken}, shared: shared}
+	}
 	fill := func(a *answerBuffer) (n int) {
 		block := make([]byte, answerBlock)
 		for a.add(block) {
@@ -1145,7 +1150,7 @@ func TestGuestAnswerBufferSharesItsBytes(t *testing.T) {
 	const above = guestAnswerBuffer - guestAnswerOwn
 	var full []*answerBuffer
 	for shared.free >= above {
-		a := &answerBuffer{shared: shared}
+		a := answer()
 		if n := fill(a); n != guestAnswerBuffer {
 			t.Fatalf("an answer held %d bytes, want %d", n, guestAnswerBuffer)
 		}
@@ -1156,11 +1161,11 @@ func TestGuestAnswerBufferSharesItsBytes(t *testing.T) {
 		}
 	}
 	left := int(shared.free)
-	last := &answerBuffer{shared: shared}
+	last := answer()
 	if n := fill(last); n != guestAnswerOwn+left || shared.free != 0 {
 		t.Fatalf("the answer that took the last shared bytes held %d, want %d", n, guestAnswerOwn+left)
 	}
-	own := &answerBuffer{shared: shared}
+	own := answer()
 	if n := fill(own); n != guestAnswerOwn {
 		t.Fatalf("with no shared bytes an answer held %d, want its own %d", n, guestAnswerOwn)
 	}
@@ -1179,15 +1184,115 @@ func TestGuestAnswerBufferSharesItsBytes(t *testing.T) {
 			t.Fatalf("the client read %d bytes of %d", n, guestAnswerBuffer)
 		}
 		a.drop()
+		if a.token.free != guestAnswerToken {
+			t.Fatalf("after the answer %d bytes of its token are free, want %d", a.token.free, guestAnswerToken)
+		}
 	}
 	if shared.free != guestAnswerShared {
 		t.Fatalf("after each answer %d shared bytes are free, want %d", shared.free, guestAnswerShared)
 	}
 }
 
+// The answers of one token hold at most guestAnswerToken of the shared bytes, and a block that the
+// shared bytes refuse is not counted on the token.
+func TestGuestAnswerBufferBoundsEachToken(t *testing.T) {
+	shared := &byteBudget{free: guestAnswerShared}
+	token := &byteBudget{free: guestAnswerToken}
+	block := make([]byte, answerBlock)
+	answers := make([]*answerBuffer, GuestRunning)
+	for i := range answers {
+		answers[i] = &answerBuffer{token: token, shared: shared}
+		for n := 0; n < guestAnswerBuffer && answers[i].add(block); n += answerBlock {
+		}
+	}
+	if held := guestAnswerShared - shared.free; held != guestAnswerToken || token.free != 0 {
+		t.Fatalf("the answers of one token hold %d shared bytes, want %d", held, guestAnswerToken)
+	}
+	for _, a := range answers {
+		a.drop()
+	}
+	shared.free = 0
+	a := &answerBuffer{token: token, shared: shared}
+	for n := 0; n < guestAnswerBuffer && a.add(block); n += answerBlock {
+	}
+	if token.free != guestAnswerToken {
+		t.Fatalf("%d bytes of the token are free, want %d", token.free, guestAnswerToken)
+	}
+}
+
+// The answers of one token whose client does not read cut no answer of another token (ADR-0059): its
+// client gets each byte, also when it reads nothing until the upstream has written the whole.
+func TestGuestAnswersOfOneTokenLeaveRoomForAnother(t *testing.T) {
+	g := newGuestRig(t, true, nil)
+	g.c = g.client(false)
+	hog, other := g.mustRegister("t1"), g.mustRegister("t2")
+	free := func() int64 {
+		g.srv.guestAnswers.mu.Lock()
+		defer g.srv.guestAnswers.mu.Unlock()
+		return g.srv.guestAnswers.free
+	}
+	const size = guestAnswerBuffer - 512<<10
+	block := []byte(pings)[:answerBlock]
+	ended := make(chan struct{}, GuestRunning+1)
+	g.fake.setHook(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		defer func() { ended <- struct{}{} }()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if r.Header.Get("x-role") != "hog" {
+			for n := 0; n < size; n += answerBlock {
+				if _, err := w.Write(block); err != nil {
+					return
+				}
+			}
+			return
+		}
+		// Write until the answer holds nearly a whole buffer, or until no buffer holds what came. The
+		// pause lets `proxy` read each block before the next one.
+		want := free() - (guestAnswerBuffer - guestAnswerOwn) + 8*answerBlock
+		for n := 0; n < pastBuffer && free() > want; n += answerBlock {
+			if _, err := w.Write(block); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			time.Sleep(200 * time.Microsecond)
+		}
+	})
+	call := func(tok, role string) io.ReadCloser {
+		res, err := g.call(t.Context(), "POST", guestMessages, map[string]string{"x-api-key": tok, "x-role": role}, msgBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ended:
+		case <-time.After(time.Minute):
+			t.Fatal("the upstream did not end: proxy did not read its answer")
+		}
+		return res.Body
+	}
+	for range GuestRunning {
+		body := call(hog, "hog")
+		defer func() { _ = body.Close() }()
+	}
+	// The receive buffer of the other client is small, so that the bytes wait in `proxy`.
+	g.c = g.client(false)
+	tr := g.c.Transport.(*http.Transport)
+	dial := tr.DialContext
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetReadBuffer(256 << 10)
+		}
+		return c, err
+	}
+	body := call(other, "other")
+	defer func() { _ = body.Close() }()
+	if n, err := io.Copy(io.Discard, body); err != nil || n != size {
+		t.Fatalf("beside the answers of another token, the client got %d bytes of %d: %v", n, size, err)
+	}
+}
+
 // The buffer gives the bytes in their order, for each size of write and read.
 func TestGuestAnswerBufferKeepsTheOrder(t *testing.T) {
-	a := &answerBuffer{shared: &byteBudget{free: guestAnswerShared}}
+	a := &answerBuffer{token: &byteBudget{free: guestAnswerToken}, shared: &byteBudget{free: guestAnswerShared}}
 	in := make([]byte, 5<<20)
 	_, _ = rand.Read(in)
 	var out []byte
