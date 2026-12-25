@@ -20,7 +20,7 @@ const BUSYBOX = "public.ecr.aws/docker/library/busybox:1.37";
 const PYTHON = "public.ecr.aws/docker/library/python:3.13-slim";
 /** An official image with git (Debian's), as no small official image has it. */
 const GIT = "public.ecr.aws/docker/library/buildpack-deps:bookworm-scm";
-/** The Docker daemon's uid in the guest (ADR-0085, `packages/orchestrator/src/docker.ts`). */
+/** The Docker daemon's uid in the guest (ADR-0085, `packages/orchestrator/src/config/docker.ts`). */
 /** How long one Docker call of the Agent may take: a pull of a registry through the Fence. */
 const DOCKER_MS = 600_000;
 

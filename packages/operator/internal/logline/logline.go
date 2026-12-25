@@ -34,8 +34,8 @@ SPDX-License-Identifier: MIT
 // ONE SOURCE, TWO COPIES. This file is in the custodian module (packages/custodian/internal/logline) and in
 // the operator module (packages/operator/internal/logline), byte for byte: the two modules share no code.
 // logline_test.go, the same in both, fails when the two differ. Change one, copy it to the other.
-// The TypeScript copy is packages/orchestrator/src/log-line.ts, and
-// packages/orchestrator/test/log-line-vectors.json holds the lines that each copy must make.
+// The TypeScript copy is packages/orchestrator/src/lib/log-line.ts, and
+// packages/orchestrator/test/lib/log-line-vectors.json holds the lines that each copy must make.
 package logline
 
 import (

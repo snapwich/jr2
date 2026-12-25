@@ -13,10 +13,10 @@ import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
 import type { AnyStateMachine } from "xstate";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assembliesDir, type PublishAnswer } from "../src/assembly.ts";
-import { KIT_VERSION } from "../src/config.ts";
-import { assemblyHash } from "../src/content-hash.ts";
-import type { RunningInstance } from "../src/instance.ts";
+import { assembliesDir, type PublishAnswer } from "../src/assembly/assembly.ts";
+import { KIT_VERSION } from "../src/config/config.ts";
+import { assemblyHash } from "../src/lib/content-hash.ts";
+import type { RunningInstance } from "../src/server/instance.ts";
 
 /** This package's root: a scratch folder here resolves the package's own dependencies. */
 export const PKG_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -116,10 +116,10 @@ export function chartedSrc(opts: { id?: string; lendCoder?: boolean; door?: bool
       : `z.object({ endpoint: z.string(), task: z.string(), chart: chartSchema })`;
   return (
     `import { z } from ${JSON.stringify(import.meta.resolve("zod"))};\n` +
-    `import { jr2Setup } from ${srcUrl("setup.ts")};\n` +
-    `import { agent } from ${srcUrl("harness-client.ts")};\n` +
-    `import { openBody } from ${srcUrl("open-body.ts")};\n` +
-    `import { chartSchema } from ${srcUrl("chart.ts")};\n` +
+    `import { jr2Setup } from ${srcUrl("authoring/setup.ts")};\n` +
+    `import { agent } from ${srcUrl("turns/harness-client.ts")};\n` +
+    `import { openBody } from ${srcUrl("authoring/open-body.ts")};\n` +
+    `import { chartSchema } from ${srcUrl("chart/chart.ts")};\n` +
     `export const machine = jr2Setup({\n` +
     `  events: [],\n` +
     `  actors: {\n` +

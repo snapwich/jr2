@@ -76,7 +76,7 @@ Feature: A run's record keeps its Usage
 
     That a restart does not count a Submission again is proved in-process, where the Settlement can
     be given again after a restore: "a Settlement given again after a restore is counted once" in
-    packages/orchestrator/test/swept-reads.test.ts.
+    packages/orchestrator/test/turns/swept-reads.test.ts.
 
 
     Scenario: a restart under the Turn, then the pick, then a restart after the end

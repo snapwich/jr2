@@ -7,7 +7,7 @@
 // through the same door (ADR-0010). Logic lives in `serverMain` — this file owns only what a
 // process owns: env, cwd, stdout, signals, exit.
 
-import { serverMain } from "../src/server.ts";
+import { serverMain } from "../src/server/server.ts";
 
 const inst = await serverMain({
   dir: process.cwd(),

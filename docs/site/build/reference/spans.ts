@@ -15,7 +15,7 @@ import { anchor, code, table } from "../markdown.ts";
 import { adrLinks, anchorOf, type RefContext } from "./context.ts";
 
 export const SPANS_PAGE = "reference/spans.md";
-const SPANS_FILE = "packages/orchestrator/src/trace.ts";
+const SPANS_FILE = "packages/orchestrator/src/telemetry/trace.ts";
 
 /** A run id for the example of the trace id. */
 const EXAMPLE_RUN = "0b6e0c8e-4f0b-4c4e-9a7a-6a1f2d3c4b5a";

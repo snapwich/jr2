@@ -48,7 +48,7 @@ test("the checked-in file is the script's exact text: a hand edit of any byte, t
   assert.equal(
     readFileSync(GUEST_CATALOG_FILE, "utf8"),
     await guestCatalogSource(guestCatalog(), GUEST_CATALOG_FILE),
-    "run `just guest-catalog` and check in packages/orchestrator/src/guest-catalog.generated.ts",
+    "run `just guest-catalog` and check in packages/orchestrator/src/turns/guest-catalog.generated.ts",
   );
 });
 

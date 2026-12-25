@@ -3277,7 +3277,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
 });
 
 test("the TSDoc of operator.manage, the source of the config Reference, names the Secret and the ConfigMaps that operator.manage: false needs, and where the Isolation case reads and tries the nodes (ADR-0051, ADR-0085)", async () => {
-  const source = await readFile(join(REPO_ROOT, "packages", "orchestrator", "src", "config.ts"), "utf8");
+  const source = await readFile(join(REPO_ROOT, "packages", "orchestrator", "src", "config", "config.ts"), "utf8");
   const doc = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*manage\?: boolean;/.exec(source)?.[1];
   assert.ok(doc !== undefined, "no TSDoc on operator.manage");
   for (const fact of [
@@ -5874,7 +5874,7 @@ test("the Orchestrator's Role writes no Service: a pod on the Fence has none (AD
 // --- Chart wrappers (ADR-0070): the walk reads an Open body's declaration --------------------------
 
 /** The Open body's constructor, by its module: the same module instance the kit's index loads. */
-const OPEN_BODY_SRC = new URL("./open-body.ts", KIT_SRC).href;
+const OPEN_BODY_SRC = new URL("./authoring/open-body.ts", KIT_SRC).href;
 
 /** A Chart wrapper lending `coder`, `tests` and a guard, allowing two models and `none`, with a
  * Chart door and one Chart file (`chart`: its TOML text, by default one the door admits). */

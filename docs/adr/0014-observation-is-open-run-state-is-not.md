@@ -142,6 +142,6 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   (`runs.retain`, ADR-0065). If the pod-log audience becomes unacceptable, the print is what to turn off, and the record
   stays.
 
-Evidence: `packages/orchestrator/src/http.ts` (the middlewares), `run-host.ts` (`observe` / `RunObservation` /
-`RunChild`), `test/auth.test.ts` (the boundary), `test/callers.test.ts` (each scope on its routes),
+Evidence: `packages/orchestrator/src/server/http.ts` (the middlewares), `run-host.ts` (`observe` / `RunObservation` /
+`RunChild`), `test/server/auth.test.ts` (the boundary), `test/config/callers.test.ts` (each scope on its routes),
 `test/http-viz.test.ts` (a planted secret never reaches the feed, at any depth of the child tree).

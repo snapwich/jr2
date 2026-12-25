@@ -4,9 +4,9 @@
 
 import { fromCallback, type AnyActorRef } from "xstate";
 import { Execs } from "@jr2/harness/exec";
-import { registerAmbientHandles, type AmbientHandles } from "../src/ambient.ts";
-import type { ExecPort, ExecPortFactory } from "../src/effect.ts";
-import type { ExecOutcome, ExecRead, ExecRequest } from "../src/wire.ts";
+import { registerAmbientHandles, type AmbientHandles } from "../src/turns/ambient.ts";
+import type { ExecPort, ExecPortFactory } from "../src/effects/effect.ts";
+import type { ExecOutcome, ExecRead, ExecRequest } from "../src/turns/wire.ts";
 
 /** One exec the fake Harness was asked to start. */
 export type FakeExec = { id: string; req: ExecRequest; endpoint: string; output?: ExecOutcome };

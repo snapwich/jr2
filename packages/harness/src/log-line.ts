@@ -21,9 +21,9 @@
 // function throws. A value is never refused.
 //
 // ONE SOURCE, TWO COPIES. This file is in `@jr2/orchestrator` and `@jr2/harness`, byte for byte
-// (`wire.ts` says why neither package depends on the other). `test/shared-files.test.ts` in
+// (`wire.ts` says why neither package depends on the other). `test/lib/shared-files.test.ts` in
 // `@jr2/orchestrator` fails when the two differ. Change one, copy it to the other.
-// `test/log-line-vectors.json` in `@jr2/orchestrator` holds the lines that each implementation of
+// `test/lib/log-line-vectors.json` in `@jr2/orchestrator` holds the lines that each implementation of
 // the form must make.
 
 /** One value of a pair. A string is UTF-8 encoded first (a lone surrogate becomes U+FFFD); a

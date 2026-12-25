@@ -79,8 +79,8 @@ The author writes plain xstate `after`; there is no kit timer actor, and `after`
   that fired after the last save fires again on restore, as any event after the last save replays. A delayed send to an
   actor outside the run's tree is not recorded; jr2 has no such idiom.
 - **The re-arm reads an xstate internal** (`system.getSnapshot()._scheduledEvents`, `system.scheduler.schedule`, and
-  `system.scheduler.cancel`, wrapped for the length of `start()`; `packages/orchestrator/src/timers.ts`). The same two
-  scheduler functions are also wrapped for the life of the run's system, to tell a timer that fires from an event an
+  `system.scheduler.cancel`, wrapped for the length of `start()`; `packages/orchestrator/src/turns/timers.ts`). The same
+  two scheduler functions are also wrapped for the life of the run's system, to tell a timer that fires from an event an
   actor sends at once: both reach the inspection stream alike, and the scheduler forgets a timer as it fires it. An
   outstanding pick's stopped answer needs that difference (ADR-0024). Raw-xstate tests that show xstate itself dropping
   the timer are the canary for an xstate bump. xstate 6 persists timers in the snapshot and re-arms them with the same

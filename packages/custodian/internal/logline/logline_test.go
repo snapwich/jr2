@@ -51,7 +51,7 @@ type vector struct {
 
 func readVectors(t *testing.T) (lines, refused []vector) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(root, "packages", "orchestrator", "test", "log-line-vectors.json"))
+	raw, err := os.ReadFile(filepath.Join(root, "packages", "orchestrator", "test", "lib", "log-line-vectors.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ type partsVector struct {
 }
 
 func TestThePartsVectors(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(root, "packages", "orchestrator", "test", "log-line-vectors.json"))
+	raw, err := os.ReadFile(filepath.Join(root, "packages", "orchestrator", "test", "lib", "log-line-vectors.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

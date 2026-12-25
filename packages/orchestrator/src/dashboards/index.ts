@@ -1,6 +1,6 @@
 // The dashboards that the Kit ships (ADR-0087), in the order of their links. `pnpm --filter
 // @jr2/orchestrator dashboards` writes each one to `packages/orchestrator/dashboards/<uid>.json`,
-// and `test/dashboards.test.ts` checks each one. This module does nothing when it is imported.
+// and `test/telemetry/dashboards.test.ts` checks each one. This module does nothing when it is imported.
 
 import type { Dashboard } from "./kit.ts";
 import { overview } from "./overview.ts";

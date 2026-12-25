@@ -268,11 +268,11 @@ agent-sandbox-manifest version="v1.0.12":
 
 # write the Orchestrator's MODEL_KEYS from pi-ai's data at the pin (ADR-0059; run at each pi bump, check in the result)
 model-keys:
-    node packages/harness/scripts/model-keys.ts packages/orchestrator/src/model-keys.generated.ts
+    node packages/harness/scripts/model-keys.ts packages/orchestrator/src/config/model-keys.generated.ts
 
 # write the Orchestrator's GUEST_CATALOG (the models of pi's catalog on Anthropic Messages) from pi-ai's data at the pin (ADR-0086; run at each pi bump, check in the result)
 guest-catalog:
-    node packages/harness/scripts/guest-catalog.ts packages/orchestrator/src/guest-catalog.generated.ts
+    node packages/harness/scripts/guest-catalog.ts packages/orchestrator/src/turns/guest-catalog.generated.ts
 
 # write the Go and the JavaScript code of the guest protocol from proto/ (ADR-0088; needs go; check in the result)
 guest-protocol:

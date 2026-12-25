@@ -10,7 +10,7 @@ import { adrLinks, anchorOf, type RefContext } from "./context.ts";
 import { renderTypes, typeClosure } from "./types.ts";
 
 export const HTTP_PAGE = "reference/http-api.md";
-const ROUTES_FILE = "packages/orchestrator/src/http.ts";
+const ROUTES_FILE = "packages/orchestrator/src/server/http.ts";
 
 /** The bands of ADR-0014 and ADR-0078, in the order of the credential each asks for. */
 const BANDS: { band: HttpBand; title: string; text: string }[] = [

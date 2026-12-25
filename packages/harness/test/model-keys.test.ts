@@ -78,6 +78,6 @@ test("the checked-in file is the script's exact text: a hand edit of any byte, t
   assert.equal(
     readFileSync(MODEL_KEYS_FILE, "utf8"),
     await modelKeysSource(modelKeys(), MODEL_KEYS_FILE),
-    "run `just model-keys` and check in packages/orchestrator/src/model-keys.generated.ts",
+    "run `just model-keys` and check in packages/orchestrator/src/config/model-keys.generated.ts",
   );
 });

@@ -163,8 +163,8 @@ runs in CI. **You ask to run it.**
 
 **When.** Ask for a run after any change to what the model reads or is offered, before calling the change done: the
 Briefing (`packages/harness/src/briefing.ts`), the Chart briefing (`CHART_BRIEFING`,
-`packages/orchestrator/src/chart.ts`), the Menu's rendering or its refusal text, the frame of a Steering message, the
-nudge, the Working tools and their descriptions, how the Harness gives an Agent its MCP tools and their results, the
+`packages/orchestrator/src/chart/chart.ts`), the Menu's rendering or its refusal text, the frame of a Steering message,
+the nudge, the Working tools and their descriptions, how the Harness gives an Agent its MCP tools and their results, the
 check of a tool call's arguments (`strict-arguments.ts`), the project context (which files load, their bound and their
 frame: `packages/harness/src/project-context.ts`), Compaction's summary, the admit body's notices, the pi pin, a
 provider adapter, or an authoring surface that changes a Frame. Also before bumping pi: it is the third canary beside

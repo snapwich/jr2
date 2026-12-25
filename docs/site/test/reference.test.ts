@@ -361,7 +361,7 @@ test("each SPANS row is on the Spans page, with its parent, its times, its statu
 
 test("each JR2Config field, nested, is on a config page, and keeps its anchor on the contents page", () => {
   const { checker } = ctx.program;
-  const config = sourceFile(ctx.program, "packages/orchestrator/src/config.ts");
+  const config = sourceFile(ctx.program, "packages/orchestrator/src/config/config.ts");
   const decl = config.statements.find(
     (s): s is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(s) && s.name.text === "JR2Config",
   )!;

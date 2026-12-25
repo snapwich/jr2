@@ -219,7 +219,7 @@ test("a re-answer that found its Gate gone is scored from the final record; any 
     "another refusal",
   );
   // The words are the Orchestrator's: a black-box tier cannot import them, so this pins the copy.
-  const host = readFileSync(new URL("../../packages/orchestrator/src/run-host.ts", import.meta.url), "utf8");
+  const host = readFileSync(new URL("../../packages/orchestrator/src/runs/run-host.ts", import.meta.url), "utf8");
   assert.ok(host.includes(`\`${NO_OPEN_GATE} "\${gate}" on run`), "the Orchestrator still refuses so");
 });
 

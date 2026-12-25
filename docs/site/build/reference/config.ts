@@ -19,7 +19,7 @@ import { firstSentence, type EntryPage } from "./surface.ts";
 export const CONFIG_PAGE = "reference/config.md";
 /** What the AGENTS.md block says that the folder of the config's field pages holds. */
 export const CONFIG_FOLDER_NOTE = "one file per top-level field";
-const CONFIG_FILE = "packages/orchestrator/src/config.ts";
+const CONFIG_FILE = "packages/orchestrator/src/config/config.ts";
 
 /** The page of a top-level field, which also holds each field nested in it. */
 const fieldPage = (top: string) => `reference/config/${anchorOf(top)}.md`;

@@ -4,14 +4,14 @@
 // key is a `KeyRefusal` of the transport (`forgePolls`). The test settles each Effect by hand,
 // takes a replica down, restarts one (it forgets its Effects), or stops one (it refuses new ones).
 
-import { KeyRefusal, PEER_KEY } from "../src/pinned-tls.ts";
+import { KeyRefusal, PEER_KEY } from "../src/lib/pinned-tls.ts";
 import {
   type EffectState,
   type EffectorTransport,
   type HttpOutput,
   type RawAnswer,
   type StartRequest,
-} from "../src/effector-wire.ts";
+} from "../src/effects/effector-wire.ts";
 
 type Held = { req: StartRequest; output?: unknown; pinned?: string; run?: string; waiters: Set<() => void> };
 type FakeReplica = { name: string; address: string; effects: Map<string, Held>; down: boolean; stopping: boolean };

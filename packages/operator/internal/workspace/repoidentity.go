@@ -18,7 +18,7 @@ import (
 // that matches no entry at attach, and the operator refuses it again, because a Workspace object
 // is the run's input and the list is what keeps a run from spending the cluster's credentials
 // against any host. RepoIdentity is a port of `repoIdentity` in
-// packages/orchestrator/src/repo-identity.ts; the two must give one identity for one url. Where Go
+// packages/orchestrator/src/config/repo-identity.ts; the two must give one identity for one url. Where Go
 // and the WHATWG parser could read a url two ways (a backslash, a space, a control character, a
 // percent sign in the host), the operator refuses the url, so the check can only be stricter.
 

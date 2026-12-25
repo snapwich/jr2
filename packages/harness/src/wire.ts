@@ -1,5 +1,5 @@
 // The Harness wire (ADR-0027): the five-endpoint protocol as shared shapes, plus ADR-0023's echo
-// endpoint. The stub Harness (`packages/orchestrator/src/stub-harness.ts`) is normative for the
+// endpoint. The stub Harness (`packages/orchestrator/src/turns/stub-harness.ts`) is normative for the
 // five conversation endpoints, headers, and status codes; this module is those shapes as types,
 // exported as `@jr2/harness/wire` so wire consumers (the Orchestrator client, tests) depend on
 // shapes, never on the server. Two documented divergences from the stub. First, a GET (either

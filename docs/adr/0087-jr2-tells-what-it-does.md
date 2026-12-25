@@ -324,9 +324,9 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   and `@jr2/harness`, and the package `logline` of Go, in the `custodian` and the `operator` modules. Each pair of
   copies is the same byte for byte, and a test fails when two copies differ. The CLI reads the lines of a Check pod with
   a strict reader of the form (`log-line-read.ts`), which gives no result for a line that is not wholly in the form.
-  `packages/orchestrator/test/log-line-vectors.json` holds the lines that each implementation must make, the lines that
-  each must refuse, and the parts that each must split a long text into. A test of the Orchestrator fails when a print
-  site of its source gives a literal text in place of a line of the form.
+  `packages/orchestrator/test/lib/log-line-vectors.json` holds the lines that each implementation must make, the lines
+  that each must refuse, and the parts that each must split a long text into. A test of the Orchestrator fails when a
+  print site of its source gives a literal text in place of a line of the form.
 
 - **A line says what happened in fixed words, and each fact is its own key.** `action=` is a short word of jr2's code
   that names what happened (`ready`, `refuse`, `restore-failed`), never data. An Incident's line has `kind=` in its

@@ -129,7 +129,7 @@ var edge = regexp.MustCompile(`^[^A-Za-z0-9]+|[^A-Za-z0-9]+$`)
 var trailing = regexp.MustCompile(`[^A-Za-z0-9]+$`)
 
 // WorkspaceLabel is the selector form of a Workspace path: a port of `workspaceLabel` in
-// packages/orchestrator/src/names.ts, so that both sides give one label for one path.
+// packages/orchestrator/src/config/names.ts, so that both sides give one label for one path.
 func WorkspaceLabel(path string) string {
 	// JavaScript's regex with no `u` flag replaces each UTF-16 unit, so a rune outside the BMP
 	// becomes two dashes there; it does here too.

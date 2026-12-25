@@ -31,7 +31,7 @@ export function guestCatalog(): Record<string, string[]> {
 
 /** The checked-in file, from the repo root. */
 export const GUEST_CATALOG_FILE = fileURLToPath(
-  new URL("../../orchestrator/src/guest-catalog.generated.ts", import.meta.url),
+  new URL("../../orchestrator/src/turns/guest-catalog.generated.ts", import.meta.url),
 );
 
 /** The table as the Orchestrator's source file, formatted as `out` (the file's path) is. */

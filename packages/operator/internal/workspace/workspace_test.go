@@ -139,7 +139,7 @@ func TestTheConvergedRefusals(t *testing.T) {
 	}
 }
 
-// The vectors are the TypeScript functions' own answers (packages/orchestrator/src/names.ts and
+// The vectors are the TypeScript functions' own answers (packages/orchestrator/src/config/names.ts and
 // repo-identity.ts, node 24), so the two ports give one label and one identity.
 func TestWorkspaceLabelMatchesTheOrchestrator(t *testing.T) {
 	for in, want := range map[string]string{

@@ -25,16 +25,16 @@ else.
 - **Named exports only.** `src/index.ts` names each export (`export { a } from …`, `export type { T } from …`), in
   groups by topic, and has no `export *`. Thus an Assistant that reads the file sees the full surface, and each change
   to the surface is a line in a diff.
-- **A test pins it.** `test/authoring-surface.test.ts` makes sure that `index.ts` has no `export *`, that the root's
-  runtime values are equal to a sorted list in the test, and that the type names in the `export` lists of `index.ts` are
-  equal to a second sorted list. A name that is added or removed fails the test until the list changes. The same test
-  makes sure that `@jr2/machines` and each Instance-shaped folder import the root only.
+- **A test pins it.** `test/authoring/authoring-surface.test.ts` makes sure that `index.ts` has no `export *`, that the
+  root's runtime values are equal to a sorted list in the test, and that the type names in the `export` lists of
+  `index.ts` are equal to a second sorted list. A name that is added or removed fails the test until the list changes.
+  The same test makes sure that `@jr2/machines` and each Instance-shaped folder import the root only.
 - **The kit's own packages import `@jr2/orchestrator/internal`.** It holds the surface and all that the kit shares: the
   run host, the HTTP API, the Harness wire, the Custodian, the Effector wire, the cluster names. It is not for authors,
   and it has no stability promise: any name in it can change in any release. A Machine that the kit ships
   (`@jr2/machines`) and each Instance-shaped folder in the repo import the root only. The `exports` map has `.`,
   `./internal` and `./tsconfig.instance.json`, and nothing else. Thus an Instance that imports a deep path, such as
-  `@jr2/orchestrator/src/run-host.ts`, does not resolve it, in `tsc` or in Node.
+  `@jr2/orchestrator/src/runs/run-host.ts`, does not resolve it, in `tsc` or in Node.
 
 ## `jr2Setup`: an xstate `setup()` analog, not a DSL
 

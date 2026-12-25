@@ -21,7 +21,7 @@ import { anchor, code, table } from "../markdown.ts";
 import { adrLinks, anchorOf, type RefContext } from "./context.ts";
 
 export const METRICS_PAGE = "reference/metrics.md";
-const METRICS_FILE = "packages/orchestrator/src/metrics.ts";
+const METRICS_FILE = "packages/orchestrator/src/telemetry/metrics.ts";
 
 /** What the value of each name label is. A label that is not here has fixed words on its metric. */
 export const NAME_LABEL_TEXT: Readonly<Partial<Record<LabelName, string>>> = {

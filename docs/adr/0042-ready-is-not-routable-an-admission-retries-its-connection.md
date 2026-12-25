@@ -50,12 +50,12 @@ windows more often. That is why the flake was degree-independent and serial runs
   answered, nor were the kernel's re-sends of it on the same connection, so the global `fetch` waited its 10 s connect
   timeout. The next attempt, on a new connection, connected and answered in 172 ms. A longer wait on the same connection
   buys nothing, so the bound makes a DROP cost about 2 s, not about 10.5 s. `dialFetch`
-  (`packages/orchestrator/src/dial.ts`) holds it for the two calls that can be first to reach a Harness just come into
-  service: the attach ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) to a Sandbox's, and the admission to a
-  Sandbox's (a Workspace with no Repo Slot skips the attach) or to the Instance Harness's after it restarts. The carry
-  of a Handoff ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)) uses it too, for both of its legs:
-  the child's Harness can be just come into service, and the carry streams a body that the global `fetch` sends only
-  with `duplex: "half"`.
+  (`packages/orchestrator/src/lib/dial.ts`) holds it for the two calls that can be first to reach a Harness just come
+  into service: the attach ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) to a Sandbox's, and the admission
+  to a Sandbox's (a Workspace with no Repo Slot skips the attach) or to the Instance Harness's after it restarts. The
+  carry of a Handoff ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)) uses it too, for both of its
+  legs: the child's Harness can be just come into service, and the carry streams a body that the global `fetch` sends
+  only with `duplex: "half"`.
   - **The bound starts when the name lookup has answered.** Node cannot cancel a `getaddrinfo`, so a bound that cut the
     lookup would leave it holding one of libuv's pool threads (4 by default), and in a DNS outage the retries of
     concurrent attaches would fill the pool and stall every other lookup and file read in the process. The drop measured

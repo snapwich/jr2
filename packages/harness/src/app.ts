@@ -1,5 +1,5 @@
 // The Harness wire, served (ADR-0027): the five conversation endpoints, shaped byte-for-byte on
-// the stub Harness (`packages/orchestrator/src/stub-harness.ts`, the normative model) with two
+// the stub Harness (`packages/orchestrator/src/turns/stub-harness.ts`, the normative model) with two
 // documented divergences. First, a request comes to this app only on the Orchestrator's listener
 // for Harnesses, over mutual TLS (ADR-0058, `custodian-wire.ts`): a connection that does not prove
 // the Orchestrator's key ends before any route is read. The stub is a host-side test fixture and

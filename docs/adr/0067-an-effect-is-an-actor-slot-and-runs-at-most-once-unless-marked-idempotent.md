@@ -63,8 +63,8 @@ through the run host and holds no secret.
   shapes the pick in its own send, and outside one shapes no pick while two Agents' states are active; on an entry or an
   exit below no Agent's state it sets nothing. One action object written in several places runs from each by that
   place's rule alone, never by their sum (ADR-0024): as each Machine's actor is created, before its first state is
-  entered, the run host gives each place a copy of its own (`placeAnswers`, `packages/orchestrator/src/pick.ts`). An
-  `answer` an `enqueueActions` enqueues runs from the place the enqueuing action is written: the copy given to that
+  entered, the run host gives each place a copy of its own (`placeAnswers`, `packages/orchestrator/src/turns/pick.ts`).
+  An `answer` an `enqueueActions` enqueues runs from the place the enqueuing action is written: the copy given to that
   place hands each action its `collect` enqueues, at any depth, the same seat. The load walk cannot see inside an
   `enqueueActions`, so one enqueued on an entry or exit below no Agent's state sets nothing and is not warned. That
   writes xstate internals — a state node's `entry` and `exit` lists, the `actions` of the transition objects xstate

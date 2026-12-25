@@ -12,7 +12,7 @@ import (
 )
 
 // TestTheKeyIsTheOrchestratorsKey holds vectors that the Orchestrator's
-// repoIdentity gave (packages/orchestrator/src/repo-identity.ts, 2026-12-05):
+// repoIdentity gave (packages/orchestrator/src/config/repo-identity.ts, 2026-12-05):
 // both sides derive one key from one url (ADR-0051).
 func TestTheKeyIsTheOrchestratorsKey(t *testing.T) {
 	for _, v := range [][3]string{

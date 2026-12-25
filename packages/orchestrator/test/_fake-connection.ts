@@ -1,4 +1,4 @@
-// In-memory connections for `dialFetch` (src/dial.ts), so a test of a bounded connect opens no
+// In-memory connections for `dialFetch` (src/lib/dial.ts), so a test of a bounded connect opens no
 // socket. A connection goes through the phases a TCP socket does — the name lookup, the connect —
 // each when the test says, and an HTTP server in memory answers once the request is whole.
 

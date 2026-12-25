@@ -3,9 +3,15 @@
 // operator would (ADR-0068). Each object goes through `commandObject` and `commandView`, so a test
 // reads what the port writes and what the Orchestrator reads back.
 
-import type { CommandAsk, CommandPods } from "../src/command-kube.ts";
-import { commandName, commandObject, commandValue, commandView, type CommandView } from "../src/command-object.ts";
-import type { KubeObject } from "../src/kube-client.ts";
+import type { CommandAsk, CommandPods } from "../src/cluster/command-kube.ts";
+import {
+  commandName,
+  commandObject,
+  commandValue,
+  commandView,
+  type CommandView,
+} from "../src/cluster/command-object.ts";
+import type { KubeObject } from "../src/cluster/kube-client.ts";
 
 export class FakeCommandPods implements CommandPods {
   /** Each object as written, by name: the body that the create sent. */

@@ -49,7 +49,7 @@ const keyReadBudget = 5 * time.Second
 // (ADR-0021). The kubelet writes the Event before it kills the pod, but the write goes through its
 // event broadcaster, so the Event can come after the pod's phase (on the `@kind` tier it came 2 s
 // before the pod ended). It must be shorter than the Orchestrator's hold of a Turn's fault for the
-// verdict (LOSS_VERDICT_MS, 20 s, in packages/orchestrator/src/actor.ts), less the 2 s between two
+// verdict (LOSS_VERDICT_MS, 20 s, in packages/orchestrator/src/turns/actor.ts), less the 2 s between two
 // reads: else the fault of a Turn goes on before the verdict, and the body does not get
 // `workspace.lost`.
 const EvictedEventWait = 10 * time.Second

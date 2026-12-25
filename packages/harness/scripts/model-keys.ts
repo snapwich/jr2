@@ -69,7 +69,7 @@ export function modelKeys(): Record<string, GeneratedKey> {
 
 /** The checked-in file, from the repo root. */
 export const MODEL_KEYS_FILE = fileURLToPath(
-  new URL("../../orchestrator/src/model-keys.generated.ts", import.meta.url),
+  new URL("../../orchestrator/src/config/model-keys.generated.ts", import.meta.url),
 );
 
 /** The table as the Orchestrator's source file, formatted as `out` (the file's path) is. */

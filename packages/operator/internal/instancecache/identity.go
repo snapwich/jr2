@@ -61,7 +61,7 @@ var (
 var defaultPorts = map[string]string{schemeSSH: "22", schemeHTTPS: "443", schemeHTTP: "80"}
 
 // ParseRepo resolves a url to its Repo, as the Orchestrator's repoIdentity
-// does (packages/orchestrator/src/repo-identity.ts), so both sides derive one
+// does (packages/orchestrator/src/config/repo-identity.ts), so both sides derive one
 // key from one url. It is stricter than that function: it refuses a local
 // path, `file://`, `git://` and every other scheme, a url that starts with
 // `-`, a user with a password, a query or a fragment, and a path segment with

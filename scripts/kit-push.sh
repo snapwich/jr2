@@ -49,7 +49,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # manifests and this follows them.
 #
 # The cross-check is not ceremony: `KIT_VERSION` — the constant `publishedKitRefs()` actually builds
-# its refs from — is read out of `@jr2/orchestrator`'s manifest (packages/orchestrator/src/config.ts),
+# its refs from — is read out of `@jr2/orchestrator`'s manifest (packages/orchestrator/src/config/config.ts),
 # and `@jr2/cli` depends on it by `workspace:*`, so the two are one number in every published kit. The
 # kit is LOCKSTEP (ADR-0055) and scripts/release.sh owns what that means — every `packages/*`
 # manifest and every exact `@jr2/*` pin — so it is asked, not re-implemented: a manifest that
