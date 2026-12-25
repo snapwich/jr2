@@ -170,6 +170,8 @@ test("an edit moves exactly the Kit refs of the images that are built from it (A
     ["images/sandbox/Dockerfile", ["sandbox"]],
     // The cache is the operator's binary (`/manager instance-cache`, ADR-0051).
     ["packages/operator/main.go", ["operator", "repo-cache"]],
+    // The two Dockerfiles are outside the build context, so each address names its folder.
+    ["images/operator/Dockerfile", ["operator"]],
     ["images/repo-cache/Dockerfile", ["repo-cache"]],
     ["packages/harness/src/main.ts", ["harness"]],
   ];
