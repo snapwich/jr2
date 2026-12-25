@@ -13,17 +13,15 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { format, resolveConfig } from "prettier";
+import { GUEST_HARNESS_API } from "@jr2/agent-protocol/wire";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-
-/** The wire API that a guest harness speaks. */
-const ANTHROPIC_MESSAGES = "anthropic-messages";
 
 /** The ids of the catalog's models on Anthropic Messages, by provider, in catalog order. A provider
  * with no such model is not in the table. */
 export function guestCatalog(): Record<string, string[]> {
   const table: Record<string, string[]> = {};
   for (const model of builtinModels().getModels()) {
-    if (model.api !== ANTHROPIC_MESSAGES) continue;
+    if (model.api !== GUEST_HARNESS_API) continue;
     (table[model.provider] ??= []).push(model.id);
   }
   return table;

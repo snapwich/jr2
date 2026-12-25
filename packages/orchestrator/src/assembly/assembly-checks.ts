@@ -13,7 +13,6 @@ import type { AgentMcpServer } from "../turns/agent.ts";
 import { imageContextDigest, type ImageRefs } from "../config/images.ts";
 import { openPartsText } from "../effects/open-effect.ts";
 import {
-  GUEST_HARNESS_API,
   guestHarnessShapeFault,
   guestHarnessSpecOf,
   namedExtraModels,
@@ -38,7 +37,7 @@ import {
 } from "../chart/charts.ts";
 import { doorCompat } from "../chart/door-compat.ts";
 import { inputSchemaOf, isZodSchema } from "../turns/vocabulary.ts";
-import { MCP_TOOL_NAME, mcpToolName } from "@jr2/agent-protocol/wire";
+import { GUEST_HARNESS_API, MCP_TOOL_NAME, mcpToolName } from "@jr2/agent-protocol/wire";
 
 /** One registered Workflow, as `loadWorkflows` gives it. */
 export type LoadedWorkflow = { name: string; machine: AnyStateMachine };

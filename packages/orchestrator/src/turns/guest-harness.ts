@@ -12,9 +12,6 @@ import { GUEST_CATALOG } from "./guest-catalog.generated.ts";
 
 export { GUEST_CATALOG };
 
-/** The wire API of each model of a guest harness: Claude Code sends Anthropic Messages requests. */
-export const GUEST_HARNESS_API = "anthropic-messages";
-
 /**
  * The names of the tools of Claude Code, the guest harness (ADR-0086), as the pinned `claude`
  * prints them in a kept entry: one fixed list (ADR-0087). A call of a tool whose name is not in it

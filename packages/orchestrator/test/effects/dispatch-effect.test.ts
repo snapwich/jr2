@@ -3,7 +3,7 @@
 // reached through `RunBinding.dispatch`, the callee's row carries `dispatchedBy`, the caller's
 // ledger row carries the run, `wait` settles with the callee's status and output, a door refusal is
 // output, D1 stops the wait and never the run, and a restore resumes the wait or sends the start
-// again under its key. Foreign, through `dispatchWith` over the fake Effector's signed transport:
+// again under its key. Foreign, through `dispatchWith` over the fake Effector's transport:
 // the start request is the golden fixture's, each wire outcome maps 1:1, and a dispatch is sent
 // again wherever an http Effect would settle `unknown` — it is idempotent by construction.
 

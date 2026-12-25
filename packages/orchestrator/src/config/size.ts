@@ -19,7 +19,7 @@
 //
 // `jr2 up` calls both functions for each Machine, so it refuses a Size that no pod can have. The
 // operator composes the pod from the Size and the splits that `jr2 up` writes, and does the same
-// division (`SandboxShare`, packages/operator/internal/workspace/converged.go).
+// division (`SandboxShare`, packages/operator/internal/workspace/compose.go).
 
 /** A Kubernetes quantity: `"2Gi"`, `"1500m"`, `"2"`, or a plain number (`2` cpus, bytes of memory). */
 export type Quantity = string | number;

@@ -9,10 +9,7 @@
 
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { resolveModel } from "../provider/provider.ts";
-import { GUEST_MODEL_ALIASES, type ExtraModelsSpec } from "@jr2/agent-protocol/wire";
-
-/** The wire API that a guest harness speaks: Claude Code sends Anthropic Messages requests. */
-const ANTHROPIC_MESSAGES = "anthropic-messages";
+import { GUEST_HARNESS_API, GUEST_MODEL_ALIASES, type ExtraModelsSpec } from "@jr2/agent-protocol/wire";
 
 /** The model of a guest harness's Turn (`main`) and the model of each alias. */
 export type GuestModels = {
@@ -52,11 +49,11 @@ export function guestModelsFor(
   extraModels: ExtraModelsSpec,
   catalog: GuestCatalog,
 ): GuestModels | { refusal: string } {
-  if (turnModel.api !== ANTHROPIC_MESSAGES) {
+  if (turnModel.api !== GUEST_HARNESS_API) {
     return {
       refusal:
         `the model "${refOf(turnModel)}" speaks ${turnModel.api}, and a guest harness needs a model on a provider ` +
-        `whose API is Anthropic Messages (${ANTHROPIC_MESSAGES}) (ADR-0086)`,
+        `whose API is Anthropic Messages (${GUEST_HARNESS_API}) (ADR-0086)`,
     };
   }
   const all = (model: Model<Api>): GuestModels => ({
@@ -91,9 +88,9 @@ export function guestModelsFor(
           `"${turnModel.provider}": each model of a guest harness is on the provider of the Turn's model (ADR-0086)`,
       };
     }
-    if (model.api !== ANTHROPIC_MESSAGES) {
+    if (model.api !== GUEST_HARNESS_API) {
       return {
-        refusal: `${named} speaks ${model.api}, and a guest harness needs Anthropic Messages (${ANTHROPIC_MESSAGES}) (ADR-0086)`,
+        refusal: `${named} speaks ${model.api}, and a guest harness needs Anthropic Messages (${GUEST_HARNESS_API}) (ADR-0086)`,
       };
     }
     models[alias] = model;
@@ -115,7 +112,7 @@ export function admittedModelIds(models: GuestModels): string[] {
 function cheapest(turnModel: Model<Api>, candidates: readonly Model<Api>[]): Model<Api> {
   let best = turnModel;
   for (const model of candidates) {
-    if (model.api !== ANTHROPIC_MESSAGES || !priced(model)) continue;
+    if (model.api !== GUEST_HARNESS_API || !priced(model)) continue;
     if (model.cost.input > turnModel.cost.input || model.cost.output > turnModel.cost.output) continue;
     // Only a model that costs less replaces the Turn's model: a model of the same price does not.
     if (!costsLess(model, turnModel)) continue;

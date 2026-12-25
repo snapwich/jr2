@@ -546,7 +546,7 @@ export function http<
 export function http<S extends z.ZodType | undefined = undefined>(
   def: HttpDefinition<S>,
 ): EffectLogic<HttpInput<S>, HttpOutput> {
-  // The Orchestrator signs the start, and the Effector builds the request: the definition's parts,
+  // The Orchestrator sends the start, and the Effector builds the request: the definition's parts,
   // and `request`'s from the input (ADR-0068).
   if (def.body !== undefined) return httpFileWith(sandboxEffectorPort, def);
   return httpWith(effectorClientOf, def);

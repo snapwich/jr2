@@ -76,6 +76,9 @@ export type ExtraModelsSpec = "cheaper" | "none" | Partial<Record<GuestModelAlia
  * reads one shape and keeps no default of its own. */
 export type GuestHarnessSpec = { name: "claude-code"; extraModels: ExtraModelsSpec };
 
+/** The API of each model of a guest harness, by pi's name for it: Claude Code sends Anthropic Messages requests (ADR-0086). */
+export const GUEST_HARNESS_API = "anthropic-messages";
+
 /** What the name of an MCP tool must match (ADR-0079): Anthropic's bound, which the others' refuse no
  * less. `jr2 up` refuses a listed tool whose name does not match, and the Harness offers no such tool. */
 export const MCP_TOOL_NAME = /^[A-Za-z0-9_-]{1,128}$/;

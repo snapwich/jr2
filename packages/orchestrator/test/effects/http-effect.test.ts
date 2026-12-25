@@ -302,7 +302,7 @@ test("a forged answer to a poll is a replica gone: every replica is asked, and t
   assert.equal(fake.starts.length, 1);
 });
 
-test("a signed answer that is not the wire's shape is a jr2 defect: an error, never output, never retried", async () => {
+test("an answer that is not the wire's shape is a jr2 defect: an error, never output, never retried", async () => {
   const fake = new FakeEffector();
   fake.malformed = true;
   const rig = await started(fake);

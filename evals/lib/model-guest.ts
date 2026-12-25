@@ -19,14 +19,12 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { GUEST_HARNESS_API } from "@jr2/agent-protocol/wire";
 import { printedLine, untimed } from "./model-said.ts";
 
 /** The guest harnesses that the tier can run. Claude Code is the only one (ADR-0086). */
 export const GUEST_HARNESSES = ["claude-code"] as const;
 export type GuestHarnessName = (typeof GUEST_HARNESSES)[number];
-
-/** The API that a guest harness needs (ADR-0086). */
-export const GUEST_HARNESS_API = "anthropic-messages";
 
 /** The variable that selects the axis. */
 export const GUEST_HARNESS_ENV = "JR2_MODEL_GUEST_HARNESS";
