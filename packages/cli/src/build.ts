@@ -350,20 +350,20 @@ type KitImage = {
    * `KIT_*_EXCLUDE` sets above): context-invisible, so skipping them cannot under-hash. */
   exclude: Set<string>;
   /** The image builds from the Go module `packages/custodian/`, and its address covers the whole module
-   * ({@link EFFECTOR_MODULE}), walked with its own exclusions. */
+   * ({@link CUSTODIAN_MODULE}), walked with its own exclusions. */
   goModule?: true;
 };
 
 /** The Go module of jr2's own programs, hashed whole for each image that builds from it (ADR-0038:
  * over-hash deliberately). A hand-picked list of its folders moves no tag when a Dockerfile gains a
  * `COPY packages/custodian/...`, or when a program starts to import a package of `internal/`. */
-export const EFFECTOR_MODULE = "packages/custodian";
+export const CUSTODIAN_MODULE = "packages/custodian";
 /** For the walk of `packages/custodian/`, apart from the image's other sources: what the kit root's
  * `.dockerignore` drops there, `packages/custodian/bin` (the linter and the local build), and the package dirs
  * that it drops at any depth. No package of the module is named `bin`. It is a set of its own because
  * the walk drops a name at any depth: `bin` in the set of the harness image would also drop
  * `packages/harness/bin`, which is context content. */
-const KIT_EFFECTOR_EXCLUDE = new Set([...KIT_PACKAGE_EXCLUDE, "bin"]);
+const KIT_CUSTODIAN_EXCLUDE = new Set([...KIT_PACKAGE_EXCLUDE, "bin"]);
 
 export const KIT_IMAGES: Record<KitImageName, KitImage> = {
   orchestrator: {
@@ -570,7 +570,11 @@ export async function kitImageRefs(
       image.exclude,
     );
     if (image.goModule) {
-      const module = await contentHash([join(kitRoot, EFFECTOR_MODULE)], `kit:${image.repo}:go`, KIT_EFFECTOR_EXCLUDE);
+      const module = await contentHash(
+        [join(kitRoot, CUSTODIAN_MODULE)],
+        `kit:${image.repo}:go`,
+        KIT_CUSTODIAN_EXCLUDE,
+      );
       hash = createHash("sha256").update(`${hash}\n${module}\n`).digest("hex").slice(0, 12);
     }
     refs[name] = `${opts.registry ? `${opts.registry}/` : ""}${image.repo}:${hash}${suffix}`;

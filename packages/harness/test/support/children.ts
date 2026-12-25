@@ -23,7 +23,7 @@ import { GuestListener, GuestTransport } from "../../src/guest-listener.ts";
 import { makeKeyCert } from "../../src/key-cert.ts";
 import { Spawner } from "../../src/spawner.ts";
 
-const EFFECTOR_MODULE = join(dirname(fileURLToPath(import.meta.url)), "../../../custodian");
+const CUSTODIAN_MODULE = join(dirname(fileURLToPath(import.meta.url)), "../../../custodian");
 
 const built = new Map<string, string>();
 
@@ -40,13 +40,13 @@ function goBuild(name: string): string {
   const out = join(dir, `${name}.tmp`);
   try {
     execFileSync("go", ["build", "-o", out, `./cmd/${name}`], {
-      cwd: EFFECTOR_MODULE,
+      cwd: CUSTODIAN_MODULE,
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (err) {
     const e = err as { stderr?: Buffer; message: string };
     throw new Error(
-      `these tests need ${name}, built with Go from ${EFFECTOR_MODULE}: ${e.stderr?.toString() || e.message}`,
+      `these tests need ${name}, built with Go from ${CUSTODIAN_MODULE}: ${e.stderr?.toString() || e.message}`,
     );
   }
   const bin = join(dir, name);

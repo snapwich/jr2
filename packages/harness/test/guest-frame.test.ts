@@ -9,7 +9,7 @@ import { UninterpretedOption_NamePartSchema } from "@bufbuild/protobuf/wkt";
 import { atEffector, atGuest, atHarness, check, decode, Refusal, START_BYTES } from "../src/guest-frame.ts";
 import { file_jr2_guest_v1_guest, FromGuestSchema, ToGuestSchema } from "../src/guestpb/jr2/guest/v1/guest_pb.js";
 import { bytesOf, fromDefinition, judge, sharedCases, type FrameCase, type Judged } from "./support/frame-cases.ts";
-import { EFFECTOR_DIR, goMissing } from "./support/guest-protocol.ts";
+import { CUSTODIAN_DIR, goMissing } from "./support/guest-protocol.ts";
 
 /** The cases whose verdict is not `want`, in words: at most ten, because one fault can fail many. */
 function differences(cases: Iterable<FrameCase>, want: (c: FrameCase, i: number) => Judged, who: string): string[] {
@@ -43,7 +43,7 @@ test("each case that the definition gives has its verdict", () => {
 /** Runs the Go side of the comparison. */
 function go(mode: "make" | "judge", input: string): unknown[] {
   const run = spawnSync("go", ["run", "./internal/guestframe/framecase/tool", mode], {
-    cwd: EFFECTOR_DIR,
+    cwd: CUSTODIAN_DIR,
     input,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,

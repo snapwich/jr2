@@ -35,7 +35,7 @@ import {
   sweepNodes,
   KIT_IMAGE_HOME,
   KIT_IMAGES,
-  EFFECTOR_MODULE,
+  CUSTODIAN_MODULE,
   SUPPORTED_PLATFORMS,
   type BuildPort,
   type BuildRequest,
@@ -192,7 +192,7 @@ test("each COPY of each Kit Dockerfile is a path that its image's address covers
       const paths = words.filter((w) => !w.startsWith("--")).slice(0, -1);
       for (const p of paths) {
         const path = join(image.context, p).replace(/\/+$/, "");
-        const sources = image.goModule ? [...image.sources, EFFECTOR_MODULE] : image.sources;
+        const sources = image.goModule ? [...image.sources, CUSTODIAN_MODULE] : image.sources;
         const covered = sources.some((src) => path === src || path.startsWith(`${src}/`));
         assert.ok(
           covered,

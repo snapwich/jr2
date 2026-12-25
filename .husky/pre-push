@@ -2,19 +2,19 @@
 # each here first, only when this push changes it, so a push that fails one never leaves this machine.
 zero=0000000000000000000000000000000000000000
 changed_operator=
-changed_effector=
+changed_custodian=
 while read -r _ local_sha _ remote_sha; do
   [ "$local_sha" = "$zero" ] && continue
   if [ "$remote_sha" = "$zero" ]; then
     base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=
-    [ -z "$base" ] && { changed_operator=1; changed_effector=1; continue; }
+    [ -z "$base" ] && { changed_operator=1; changed_custodian=1; continue; }
   else
     base=$remote_sha
   fi
   git diff --quiet "$base" "$local_sha" -- operator/ || changed_operator=1
-  git diff --quiet "$base" "$local_sha" -- packages/custodian/ || changed_effector=1
+  git diff --quiet "$base" "$local_sha" -- packages/custodian/ || changed_custodian=1
 done
-[ -z "$changed_operator" ] && [ -z "$changed_effector" ] && exit 0
+[ -z "$changed_operator" ] && [ -z "$changed_custodian" ] && exit 0
 
 if ! command -v go >/dev/null 2>&1; then
   echo "pre-push: a Go module changed but go is not on PATH; skipped golangci-lint (CI still runs it)" >&2
@@ -24,7 +24,7 @@ if [ -n "$changed_operator" ]; then
   echo "pre-push: operator/ changed; running golangci-lint" >&2
   make -C operator lint || exit 1
 fi
-if [ -n "$changed_effector" ]; then
+if [ -n "$changed_custodian" ]; then
   echo "pre-push: packages/custodian/ changed; running golangci-lint" >&2
   make -C packages/custodian lint || exit 1
 fi
