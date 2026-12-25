@@ -680,7 +680,7 @@ export function createMacClient(opts: { transport: EffectorTransport }): HookMac
 //
 // The signatures of the old signed wire (ADR-0068 before the mutual TLS). No client here signs: each
 // transport proves both keys. They stay only for the golden fixtures that the Go side still holds
-// (`signature.*.json`, `packages/custodian/internal/sign`); they go when those do.
+// (`signature.*.json` in `packages/custodian/testdata/wire`); they go when those do.
 
 export const HEADER_TIME = "x-jr2-time";
 export const HEADER_NONCE = "x-jr2-nonce";

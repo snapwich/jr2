@@ -9,7 +9,7 @@ package proxy
 // H-1: a request that asks the model's servers to reach the network, to read a stored object, to
 // run a server feature, or to bill what the Turn's count does not show, must not reach the upstream.
 // H-2: the largest requests that one token can have in flight must not take a large part of
-// `proxy`'s memory limit (1Gi, packages/operator/internal/workspace/resources.go).
+// `proxy`'s memory limit (1Gi, packages/operator/internal/workspace/compose.go).
 
 import (
 	"bytes"
