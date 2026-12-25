@@ -272,14 +272,17 @@ export type { HttpBand, HttpRoute } from "./server/http.ts";
 export { defaultImageContext, discoverModules, loadCharts, loadWorkflows } from "./server/instance.ts";
 
 // The types that no file writes and the compiler needs: the inferred type of an export names them, in the
-// CLI, `packages/machines`, `e2e` and `evals`. Where a tsconfig.json has `declaration: true`, such an
-// export (a Machine, for example) is TS2742 without them.
+// CLI, `packages/machines`, `e2e` and `evals`. Where a tsconfig.json has `declaration: true`, as that of a
+// package of Machines can, such an export (a Machine, for example) is TS2742 without them.
+// packages/machines/test/exported-types.ts holds the parts that such a package shares.
 export type { AgentLogic, AgentRunReceiveEvent } from "./turns/actor.ts";
 export type { FailSlot, FailureInput } from "./turns/fail.ts";
-export type { EffectLogic, EffectSnapshot, Unknown } from "./effects/effect.ts";
+export type { Arg, EffectLogic, EffectSnapshot, Unknown } from "./effects/effect.ts";
+export type { OpenSecret, OpenSecretMark, Secret, Text } from "./effects/http-parts.ts";
+export type { PushInput } from "./effects/sandbox-effect.ts";
 export type { GateSlot, PlainGate } from "./authoring/gate.ts";
 export type { OpenBodyLogic } from "./authoring/open-body.ts";
-export type { StandingPoolMachine } from "./authoring/pool.ts";
+export type { PoolMachine, StandingPoolMachine } from "./authoring/pool.ts";
 export type { WorkflowEvent } from "./authoring/setup.ts";
 export type { WorkspaceMachine } from "./authoring/workspace.ts";
 export type { EffectorMcpServer, EffectorTargetConfig } from "./assembly/secret-placement.ts";
