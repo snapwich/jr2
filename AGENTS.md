@@ -23,6 +23,24 @@ The folders of `src` in `@jr2/orchestrator` and in `@jr2/harness`, what each one
 between them are in `test/folders.test.ts` of each package. Read that list before you add or move a file. The test of a
 file in `src/<folder>` is in `test/<folder>`.
 
+## Files that two packages share
+
+When two packages hold one contract, one file of examples or one table holds them equal, and a test of each package
+reads that file. **The side that owns the definition holds the file, in its `testdata/`.** The other side reads it there
+by path and keeps no copy. A program that reads a format and refuses what it does not know owns that format; the program
+that writes it does not.
+
+| Definition                                                                                         | Files                               |
+| -------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| The guest protocol                                                                                 | `proto/jr2/guest/v1/testdata/`      |
+| The converged ConfigMap, the names that it refuses, the config and the objects of the Repo cache   | `packages/operator/testdata/`       |
+| The Effector's wire, the config files of `proxy` and of the Effector, the ranges of the dial guard | `packages/custodian/testdata/`      |
+| The log line                                                                                       | `packages/agent-protocol/testdata/` |
+| The admission policy `jr2-sandbox-privileged` (its CEL and its cases)                              | `packages/cli/testdata/`            |
+| The names of the known model keys                                                                  | `packages/orchestrator/testdata/`   |
+
+The CRDs are generated from the operator's Go types into `packages/operator/config/crd/`.
+
 ## ADRs
 
 An ADR in [docs/adr/](./docs/adr/) states a decision that is in force now. Keep each one true:

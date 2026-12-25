@@ -15,13 +15,16 @@ ships in the Kit images. The operator, which composes the pods, is a Go module o
 | `cmd/jr2-install` | The command of a Sandbox's init container, which fills `/opt/jr2` ([ADR-0037](../../docs/adr/0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). |
 | `cmd/jr2-probe`   | The exec probe of jr2's containers ([ADR-0063](../../docs/adr/0063-the-orchestrator-watches-the-cluster.md)).                                                             |
 
-Two contracts have a side in TypeScript too, and shared files hold the two sides equal:
+Some contracts have a side in another package, and shared files hold the sides equal:
 
 - The Effector's wire: `internal/wire`, and `effector-wire.ts` of `@jr2/orchestrator`. The files are in
   `testdata/wire/`.
 - The guest protocol: [`proto/`](../../proto) defines it
   ([ADR-0088](../../docs/adr/0088-the-guest-protocol-is-defined-in-protobuf-and-each-end-refuses-what-it-does-not-know.md)).
   `just guest-protocol` writes `internal/guestpb`.
+- The config files of `proxy` and of the Effector, which the operator writes: `testdata/pair-config.composed.json`.
+- The ranges of the dial guard (`internal/dialguard`), of which the Repo cache has a copy:
+  `testdata/dial-guard.cases.json`.
 
 ```sh
 just custodian-test   # loopback only: no docker and no cluster

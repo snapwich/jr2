@@ -360,10 +360,10 @@ Sandbox hold Stand-ins.
   Secret or a ConfigMap that does not exist, or that `up` cannot read, fails the converge (ADR-0019), because no check
   can see its keys. `jr2 up` makes each refusal first. The operator makes again, at converge, each one that it can
   check: the names, the kind of a `valueFrom`, the references to a held key or to a Secret or a ConfigMap of the Kit's,
-  a Held secret's name in each tier, and a known model key, of which it keeps its own table
-  (`packages/orchestrator/testdata/model-keys.json`). It reads no Secret, so only `jr2 up` reads the keys of an
-  `envFrom` source. The operator checks again the name and the reference of each entry that `jr2 up` writes for a key,
-  and it refuses converged facts that have an `envFrom`.
+  a Held secret's name in each tier, and a known model key, of which it keeps its own list (a test compares it with
+  `packages/orchestrator/testdata/model-keys.json`). It reads no Secret, so only `jr2 up` reads the keys of an `envFrom`
+  source. The operator checks again the name and the reference of each entry that `jr2 up` writes for a key, and it
+  refuses converged facts that have an `envFrom`.
 
   Each message names the config path, never a value, and says what to write instead. A SigV4 or ADC credential in
   `harness.env` is warned about, not refused. A known model key with no `hosts` is bound to the host its provider's

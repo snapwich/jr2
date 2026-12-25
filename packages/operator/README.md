@@ -32,16 +32,21 @@ agent-sandbox's `Sandbox` CR. It makes each pod one
 time, judges `Lost` by UID (ADR-0021), and copies the pods' facts into the status (ADR-0063). The composition itself is
 pure code in `internal/workspace/compose.go`.
 
-## The contracts with `jr2 up` (files)
+## The contracts (files)
 
 - `testdata/converged.json` is one complete converged ConfigMap. `testdata/converged.cli.json` is the one that
   `jr2 up`'s own code writes. A Go test parses each `testdata/converged*.json`, with unknown fields refused, and
   composes each pod of it; a test of `packages/cli` compares the writer's output to `converged.cli.json`.
-- `testdata/proxy.composed.json` and `testdata/effector.composed.json` are the files that the operator writes into
-  the pair's ConfigMap for each Workspace of `converged.json`. A test of the `custodian` module parses each one with
-  `proxy`'s and the Effector's own readers.
+- `packages/custodian/testdata/pair-config.composed.json` holds the files that the operator writes into the pair's
+  ConfigMap (`proxy.json`, `repos.json` and `effector.json`) for each Workspace of `converged.json`. `proxy` and the
+  Effector define these files, and a test of the `custodian` module parses each one with their own readers.
+- `testdata/repo-cache.config.json` is one config of the Repo cache, as `jr2 up` writes it: a test of `packages/cli`
+  compares its output to the file, and a Go test loads it.
 - `testdata/repo-cache.objects.json` is the cache's StatefulSet, Service and NetworkPolicy for one fixed Shape
-  (`internal/instancecache`). `go test ./internal/... -args -update` writes the operator's golden files again.
+  (`internal/instancecache`).
+
+`go test ./internal/workspace ./internal/instancecache -args -update` writes `repo-cache.objects.json` and
+`pair-config.composed.json` again.
 
 ## Local dev loop
 
