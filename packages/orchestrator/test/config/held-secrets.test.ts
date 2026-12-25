@@ -993,12 +993,12 @@ test("the kit's Secrets are the table's, which the operator refuses too (ADR-005
   assert.deepEqual([...KIT_SANDBOX_SECRET_SUFFIXES].sort(), [...table.sandboxSuffixes].sort());
 });
 
-// packages/operator/testdata/model-keys.json holds the names of the known model keys: the operator refuses
+// packages/orchestrator/testdata/model-keys.json holds the names of the known model keys: the operator refuses
 // each of them in each tier at converge, as `jr2 up` does first (ADR-0059).
 test("the known model keys are the operator's table (ADR-0059)", async () => {
-  const table = JSON.parse(
-    await readFile(new URL("../../../operator/testdata/model-keys.json", import.meta.url), "utf8"),
-  ) as { names: string[] };
+  const table = JSON.parse(await readFile(new URL("../../testdata/model-keys.json", import.meta.url), "utf8")) as {
+    names: string[];
+  };
   assert.deepEqual(Object.keys(MODEL_KEYS).sort(), [...table.names].sort());
 });
 

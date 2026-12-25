@@ -38,6 +38,11 @@ pnpm-lock.yaml
 # Not a pnpm package either — see pnpm-workspace.yaml.
 packages/operator/
 
+# Written by a test: the operator's contracts_test.go (`-args -update`) and the CLI's docker-guard.test.ts
+# (`JR2_UPDATE_GOLDEN=1`). Reformatting them makes the next write show a spurious diff.
+packages/custodian/testdata/pair-config.composed.json
+packages/cli/testdata/restricted-cel.cases.json
+
 # Generated from packages/operator/config by `just operator-manifest` (kubectl kustomize). Reformatting
 # them makes the next render show a spurious diff.
 packages/cli/manifests/operator.yaml

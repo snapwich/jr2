@@ -120,7 +120,7 @@ func TestEachConvergedFileComposes(t *testing.T) {
 
 // TestTheComposedFilesAreTheGoldenFile: for each Workspace of testdata/converged.json, with the
 // fixed facts of contractPair and the capability that testCapabilityKey signs, the files that the operator writes into the pair's ConfigMap
-// (`proxy.json`, `repos.json`, `effector.json`) are testdata/pair-config.composed.json. A test of
+// (`proxy.json`, `repos.json`, `effector.json`) are packages/custodian/testdata/pair-config.composed.json. A test of
 // the custodian module reads each one with `proxy`'s and the Effector's own readers, which refuse
 // an unknown field, so the operator and the programs that read its files cannot drift apart
 // unseen. `-args -update` writes the file again.
@@ -156,7 +156,7 @@ func TestTheComposedFilesAreTheGoldenFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = append(got, '\n')
-	path := filepath.Join("..", "..", "testdata", "pair-config.composed.json")
+	path := filepath.Join("..", "..", "..", "custodian", "testdata", "pair-config.composed.json")
 	if *update {
 		if err := os.WriteFile(path, got, 0o644); err != nil {
 			t.Fatal(err)

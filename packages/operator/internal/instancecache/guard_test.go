@@ -326,7 +326,7 @@ func TestTheDialGuardRefusesEachAddressWithAZone(t *testing.T) {
 	}
 }
 
-// TestTheGuardIsTheSharedTable: packages/operator/testdata/dial-guard.cases.json is
+// TestTheGuardIsTheSharedTable: packages/custodian/testdata/dial-guard.cases.json is
 // the one table of the dial guard's ranges, which packages/custodian/internal/dialguard
 // (the guard of `proxy` and of the Effector) reads too. The operator's module
 // cannot import that package, so the cache keeps its own guard, and the
@@ -334,7 +334,7 @@ func TestTheDialGuardRefusesEachAddressWithAZone(t *testing.T) {
 // the IPv4-translated form and the local-use NAT64 prefix refused also for a
 // host that the config names exactly (ADR-0059, ADR-0051).
 func TestTheGuardIsTheSharedTable(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "dial-guard.cases.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "custodian", "testdata", "dial-guard.cases.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-// TestTheGuardIsTheSharedTable: packages/operator/testdata/dial-guard.cases.json is the one table of the guard's
+// TestTheGuardIsTheSharedTable: packages/custodian/testdata/dial-guard.cases.json is the one table of the guard's
 // ranges. The Repo cache's own guard (packages/operator/internal/instancecache) reads the same table, because the
 // operator's module cannot import this package, and so the two guards cannot drift apart unseen (ADR-0059, ADR-0051).
 func TestTheGuardIsTheSharedTable(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "operator", "testdata", "dial-guard.cases.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "dial-guard.cases.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ import (
 	"k8s.io/apiserver/pkg/cel/environment"
 )
 
-// restrictedCELCases is packages/operator/testdata/restricted-cel.cases.json, which a test of packages/cli
+// restrictedCELCases is packages/cli/testdata/restricted-cel.cases.json, which a test of packages/cli
 // (docker-guard.test.ts) writes: the variables and the validations of the ValidatingAdmissionPolicy
 // jr2-sandbox-privileged, and pods, each with the names of the validations that the CLI's
 // TypeScript twin of the policy refuses for it (ADR-0085).
@@ -32,14 +32,14 @@ type restrictedCELCases struct {
 	} `json:"cases"`
 }
 
-// TestTheRestrictedCELRefusesWhatTheTypeScriptRefuses: each case of testdata/restricted-cel.cases.json
+// TestTheRestrictedCELRefusesWhatTheTypeScriptRefuses: each case of packages/cli/testdata/restricted-cel.cases.json
 // runs through the policy's CEL in the API server's CEL environment at the Kubernetes floor (1.30), as
 // a ValidatingAdmissionPolicy runs it: the variables in their order, then each validation. The
 // validations that fail are the ones that the CLI's TypeScript twin refuses, so the two forms of the
 // policy cannot drift apart unseen (ADR-0085). The pod is untyped here: the API server also checks
 // the expressions against the Pod's schema, which only the @kind tier does.
 func TestTheRestrictedCELRefusesWhatTheTypeScriptRefuses(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "restricted-cel.cases.json"))
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "cli", "testdata", "restricted-cel.cases.json"))
 	if err != nil {
 		t.Fatalf("%v — packages/cli writes it with JR2_UPDATE_GOLDEN=1", err)
 	}

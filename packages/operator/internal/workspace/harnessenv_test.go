@@ -319,15 +319,15 @@ type kitSecretsTable struct {
 	SandboxSuffixes []string          `json:"sandboxSuffixes"`
 }
 
-// modelKeysTable is testdata/model-keys.json: the names of the known model keys, which
+// modelKeysTable is packages/orchestrator/testdata/model-keys.json: the names of the known model keys, which
 // packages/orchestrator checks its MODEL_KEYS against too (ADR-0059).
 type modelKeysTable struct {
 	Names []string `json:"names"`
 }
 
-func readTestdata(t *testing.T, file string, into any) {
+func readTestdata(t *testing.T, path string, into any) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", file))
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +339,7 @@ func readTestdata(t *testing.T, file string, into any) {
 // The kit's Secrets and the known model keys of the operator are the tables'.
 func TestTheKitSecretsAndModelKeysAreTheTables(t *testing.T) {
 	var kit kitSecretsTable
-	readTestdata(t, "kit-secrets.json", &kit)
+	readTestdata(t, filepath.Join("..", "..", "testdata", "kit-secrets.json"), &kit)
 	if kitPrefix != kit.Prefix {
 		t.Errorf("kitPrefix is %q, the table's is %q", kitPrefix, kit.Prefix)
 	}
@@ -350,7 +350,7 @@ func TestTheKitSecretsAndModelKeysAreTheTables(t *testing.T) {
 		t.Errorf("kitSandboxSecretSuffixes is %v, the table's is %v", got, want)
 	}
 	var mk modelKeysTable
-	readTestdata(t, "model-keys.json", &mk)
+	readTestdata(t, filepath.Join("..", "..", "..", "orchestrator", "testdata", "model-keys.json"), &mk)
 	if got, want := sortedKeys(modelKeys), sortedStrings(mk.Names); !slices.Equal(got, want) {
 		t.Errorf("modelKeys is %v, the table's is %v", got, want)
 	}
@@ -362,7 +362,7 @@ func TestTheKitSecretsAndModelKeysAreTheTables(t *testing.T) {
 // (ADR-0059, ADR-0068, ADR-0076).
 func TestNeitherTierReadsASecretOfTheKit(t *testing.T) {
 	var kit kitSecretsTable
-	readTestdata(t, "kit-secrets.json", &kit)
+	readTestdata(t, filepath.Join("..", "..", "testdata", "kit-secrets.json"), &kit)
 	kitNamed := []string{"caller-ci", "caller-digests", "hook-digests", "capability-key", "provider-preflight-ab12cd34-0",
 		"provider-preflight-ab12cd34-0-held", "instance", "held-ca", "git-push-acme", "custodian-x", "anything"}
 	secrets := make([]string, 0, len(kitNamed)+3)

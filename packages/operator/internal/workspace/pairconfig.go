@@ -117,7 +117,7 @@ func NeedsCache(f *WorkspaceFacts, repos []RepoEntry) bool {
 // (the Egress list, the Held secrets, the targets, the bound Repos), from the converged ConfigMap
 // (the cluster's ranges, the trust files) and from what only it knows (PairFacts). Unknown fields
 // are refused by `proxy`, so this type and `proxy`'s Config change together; a test of the
-// custodian module parses testdata/pair-config.composed.json with `proxy`'s own reader.
+// custodian module parses packages/custodian/testdata/pair-config.composed.json with `proxy`'s own reader.
 type ProxyFile struct {
 	Role         string        `json:"role"`
 	Address      string        `json:"address"`

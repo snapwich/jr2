@@ -800,7 +800,7 @@ func isKitSecret(name string) bool {
 
 // modelKeys are the known model keys (ADR-0059): each env var that pi's catalog reads a provider's
 // credential from. Neither tier of the user's env sets one: the Harness holds Stand-ins only, and the
-// Agent reads each value of the Sandbox, so a model key is held instead. testdata/model-keys.json is
+// Agent reads each value of the Sandbox, so a model key is held instead. packages/orchestrator/testdata/model-keys.json is
 // the table of them, which `jr2 up` refuses first (packages/orchestrator MODEL_KEYS); a test compares
 // this map with it.
 var modelKeys = map[string]bool{

@@ -1,6 +1,6 @@
 // The cases of the rule of `jr2-sandbox-privileged` (ADR-0085): each pod, and what `restrictedViolations` refuses in
 // it. The CEL of the policy (RESTRICTED_CEL) holds the same checks: a test of docker-guard.test.ts writes the policy's CEL
-// and these cases to packages/operator/testdata/restricted-cel.cases.json, and a Go test of the operator
+// and these cases to packages/cli/testdata/restricted-cel.cases.json, and a Go test of the operator
 // (internal/workspace/restrictedcel_test.go) runs each case through that CEL with the API server's CEL library.
 
 import type { PodLike } from "../../src/pod-security.ts";
