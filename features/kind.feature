@@ -1196,11 +1196,16 @@ Feature: a workspace() run drives a real Sandbox on kind
     failure when wrong: it surfaces inside a turn, as a tool error the model has to interpret. Only
     a real pod can prove the pieces met.
 
-    Scenario: the copied runtime gives the pod git, a home, rg, umask 002, and an APPENDED PATH
+    The Harness's search tools start `rg`, `grep` and `find` by name on that PATH, so no folder of it
+    may be one where the Agent's uid can put a program: not a folder of the image, and not jr2's.
+
+    Scenario: the copied runtime gives the pod git, a home, rg, umask 002, and an APPENDED PATH that uid 1000 cannot write
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       And the Sandbox container satisfies the injection contracts
+      When the Agent's bash prints its PATH and which folders of it its uid can write or make
+      Then no folder of that PATH is one that uid 1000 can write or make
 
   Rule: exec into the Sandbox lands in the image's own environment
     ADR-0037/0005. `kubectl exec -c sandbox` gives a human the agent's tools, worktrees, and

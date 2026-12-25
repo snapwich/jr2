@@ -1853,6 +1853,55 @@ Then("the Sandbox container satisfies the injection contracts", async function (
 });
 
 /**
+ * The Harness's `grep` and `find` Working tools start `rg`, `grep` and `find` by name, on the PATH of
+ * the Agent's programs. So a program that uid 1000 puts in a folder of that PATH would run in their
+ * place. The probe runs as a program of the Agent, because only there is the PATH that the guest
+ * agent makes (ADR-0037).
+ */
+When(
+  "the Agent's bash prints its PATH and which folders of it its uid can write or make",
+  async function (this: E2EWorld): Promise<void> {
+    await waitForAttached(this);
+    assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
+    await this.provider.release("bash", {
+      command: [
+        `echo "PATH-PROBE uid=$(id -u) PATH=$PATH"`,
+        // The control: the same check says yes for a folder that the uid can write.
+        `[ -w "$HOME" ] && echo "PATH-PROBE control"`,
+        // A folder that is absent can be made when its nearest parent that exists can be written.
+        `IFS=:; for d in $PATH; do p=$d; while [ ! -e "$p" ]; do p=$(dirname "$p"); done; ` +
+          `if [ -w "$p" ]; then echo "PATH-PROBE open $d (at $p)"; fi; done`,
+        `echo "PATH-PROBE end"`,
+      ].join("\n"),
+    });
+  },
+);
+
+Then(
+  "no folder of that PATH is one that uid {int} can write or make",
+  { timeout: 360_000 },
+  async function (this: E2EWorld, uid: number): Promise<void> {
+    const said = await toolResultWith(this, "PATH-PROBE end");
+    const seen = /^PATH-PROBE uid=(\d+) PATH=(.*)$/m.exec(said);
+    assert.ok(seen, `the bash call printed its uid and its PATH: ${said}`);
+    assert.equal(seen[1], String(uid), `the bash call ran as uid ${uid}: ${said}`);
+    assert.match(said, /^PATH-PROBE control$/m, `the check says yes for HOME, which the uid can write: ${said}`);
+    const folders = seen[2]!.split(":");
+    assert.ok(
+      folders.includes("/usr/bin") && folders.includes("/opt/jr2/bin"),
+      `the PATH is the image's and jr2's: ${said}`,
+    );
+    // An empty or a relative entry is the working folder, which is the Agent's own.
+    assert.deepEqual(
+      folders.filter((d) => !d.startsWith("/")),
+      [],
+      `each entry of the PATH is an absolute path: ${said}`,
+    );
+    assert.doesNotMatch(said, /^PATH-PROBE open /m, `uid ${uid} can put a program on the PATH: ${said}`);
+  },
+);
+
+/**
  * ADR-0037/0005: `kubectl exec -c sandbox` hands a human the agent's tools, worktrees, and files —
  * and, because jr2 overrides the container's COMMAND and nothing else, the environment the image's
  * author built. images/default's WORKDIR is /srv/jr2-e2e, which the retired wrap could not have
