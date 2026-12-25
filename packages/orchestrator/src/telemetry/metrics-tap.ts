@@ -4,7 +4,7 @@
 
 import type { Exemplar, Metrics, MetricName } from "./metrics.ts";
 import type { TapEvent, TapEventType, TapListener } from "../turns/tap.ts";
-import { traceIdOf } from "../lib/trace-id.ts";
+import { traceIdOf } from "../turns/trace-id.ts";
 
 /** What feeds a metric: the events of the tap that count in it, the RunHost's levels, the
  * process's levels (also the counts that a module keeps itself), or the Kit version. */

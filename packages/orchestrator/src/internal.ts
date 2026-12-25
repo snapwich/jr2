@@ -30,14 +30,13 @@ export {
 } from "./index.ts";
 export type { AgentDefinition, EgressEntry, JR2Config, OpenBodyDeclaration, OpenBodyOutput } from "./index.ts";
 
-// lib: hashes, keys and certificates, the pinned TLS of the Harness wire, the trace id.
+// lib: hashes, keys and certificates, the pinned TLS of the Harness wire.
 export { assemblyHash, contentHash } from "./lib/content-hash.ts";
 export { makeKeyCert } from "./lib/key-cert.ts";
 export type { KeyCert } from "./lib/key-cert.ts";
 export { peerProved, pinnedFetch, pinnedServerOptions } from "./lib/pinned-tls.ts";
 export { issueCa, issueLeaf } from "./lib/pki.ts";
 export type { Pem } from "./lib/pki.ts";
-export { traceIdOf } from "./lib/trace-id.ts";
 
 // config: `jr2.config.ts`, the cluster names, the tokens and the credentials of an Instance.
 export type { CallerRecord, RunStarter } from "./config/callers.ts";
@@ -167,6 +166,7 @@ export type {
 export { startStubHarness } from "./turns/stub-harness.ts";
 export type { Admission, RunningStubHarness, StubScript } from "./turns/stub-harness.ts";
 export { CHART_WORD, OTHER_WORD } from "./turns/tap.ts";
+export { traceIdOf } from "./turns/trace-id.ts";
 export type { RunUsage, UsageRest, UsageRow } from "./turns/usage.ts";
 export { inputSchemaOf, seatLine, vocabularyOf } from "./turns/vocabulary.ts";
 export type { ModelUsage } from "./turns/wire.ts";

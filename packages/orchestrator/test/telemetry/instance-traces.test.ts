@@ -11,7 +11,7 @@ import { startInstance } from "../../src/server/instance.ts";
 import { SqliteSnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { ConversationStore } from "../../src/runs/conversations.ts";
 import { KIT_VERSION } from "../../src/config/config.ts";
-import { traceIdOf } from "../../src/lib/trace-id.ts";
+import { traceIdOf } from "../../src/turns/trace-id.ts";
 import type { Tap, TapEvent } from "../../src/turns/tap.ts";
 import { admitTree, publishTree, scratchInstance } from "../_assembly.ts";
 

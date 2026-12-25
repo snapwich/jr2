@@ -19,7 +19,7 @@ import { jr2Setup } from "../../src/authoring/setup.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { createTap, type Tap, type TapEvent } from "../../src/turns/tap.ts";
 import { checkSpan, spanIdOf, turnKeyOf, type Span, type SpanKind } from "../../src/telemetry/trace.ts";
-import { traceIdOf } from "../../src/lib/trace-id.ts";
+import { traceIdOf } from "../../src/turns/trace-id.ts";
 import { createTraceBuilder, type TraceTimer } from "../../src/telemetry/trace-tap.ts";
 import type { ModelUsage, Settlement } from "../../src/turns/wire.ts";
 import { admittedIid, codingDef, mkStore, type MockFlueClient, waitFor } from "../_fixtures.ts";

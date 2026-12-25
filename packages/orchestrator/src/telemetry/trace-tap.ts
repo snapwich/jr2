@@ -31,7 +31,7 @@ import {
   type SpanKind,
   type SpanLink,
 } from "./trace.ts";
-import { traceIdOf } from "../lib/trace-id.ts";
+import { traceIdOf } from "../turns/trace-id.ts";
 
 /** Start a timer of `ms` milliseconds that calls `fn`; returns its cancel. The default is an `unref`
  * `setTimeout`. A test gives its own, to move the time itself. */

@@ -28,7 +28,7 @@ import { workspace, type Continuity, type SandboxPort } from "../../src/authorin
 import type { HarnessRestarts } from "../../src/turns/actor.ts";
 import type { PodMemoryKill, WorkspaceReport } from "../../src/turns/wire.ts";
 import { approveDef, mkStore, waitFor } from "../_fixtures.ts";
-import { traceIdOf } from "../../src/lib/trace-id.ts";
+import { traceIdOf } from "../../src/turns/trace-id.ts";
 
 /** A Machine whose one actor hands the test the run's binding, and ends the run on `finish()`. */
 function heldDef(name = "held"): { def: WorkflowDef; binding: () => RunBinding; finish: () => void } {

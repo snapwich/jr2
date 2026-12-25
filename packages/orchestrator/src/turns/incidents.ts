@@ -13,7 +13,7 @@
 // has none, and gives a new value. No function changes its input.
 
 import { logLine, type LogPair } from "../lib/log-line.ts";
-import { traceIdOf } from "../lib/trace-id.ts";
+import { traceIdOf } from "./trace-id.ts";
 import type { KillCause, KilledProcess, PodMemoryKill, WorkspaceReport } from "./wire.ts";
 
 /** Each kind of Incident. */

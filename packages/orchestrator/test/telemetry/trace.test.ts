@@ -24,7 +24,7 @@ import {
   type Span,
   type SpanKind,
 } from "../../src/telemetry/trace.ts";
-import { traceIdOf } from "../../src/lib/trace-id.ts";
+import { traceIdOf } from "../../src/turns/trace-id.ts";
 import { EFFECT_OUTCOMES } from "../../src/telemetry/metrics.ts";
 import { ENDED_STATUSES } from "../../src/runs/run-list.ts";
 

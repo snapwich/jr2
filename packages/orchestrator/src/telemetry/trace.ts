@@ -14,7 +14,7 @@
 import type { EFFECT_OUTCOMES } from "./metrics.ts";
 import type { EndedStatus } from "../runs/run-list.ts";
 import type { TapEventType, TurnKeys, TurnNames } from "../turns/tap.ts";
-import { notZero, sha256Hex } from "../lib/trace-id.ts";
+import { notZero, sha256Hex } from "../turns/trace-id.ts";
 import { CLAUDE_CODE_TOOL_NAMES } from "../turns/guest-harness.ts";
 
 // --- Bounds -------------------------------------------------------------------------------------------

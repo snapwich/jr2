@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import type { AppendedEntries } from "../../src/runs/conversations.ts";
 import type { TapEvent, TurnNames } from "../../src/turns/tap.ts";
 import { checkSpan, SPANS, spanIdOf, spanKey, type Span, type SpanKind } from "../../src/telemetry/trace.ts";
-import { traceIdOf } from "../../src/lib/trace-id.ts";
+import { traceIdOf } from "../../src/turns/trace-id.ts";
 import { workingToolNames } from "../../src/turns/actor.ts";
 import {
   createTraceBuilder,
