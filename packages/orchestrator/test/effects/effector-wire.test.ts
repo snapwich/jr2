@@ -26,8 +26,8 @@ import {
   responseMac,
   type EffectorTransport,
 } from "../../src/effects/effector-wire.ts";
-import { basic, bearer, file, httpParts, secret, startRequestOf, text } from "../../src/effects/http-effect.ts";
-import type { CommandParts } from "../../src/effects/effect.ts";
+import { basic, bearer, file, httpParts, secret, startRequestOf, text } from "../../src/effects/http-parts.ts";
+import type { CommandParts, McpParts } from "../../src/effects/effect.ts";
 import {
   commandEnvParts,
   commandStartOf,
@@ -38,7 +38,6 @@ import {
 } from "../../src/effects/sandbox-effect.ts";
 import { dispatchParts, dispatchStartOf } from "../../src/effects/dispatch-effect.ts";
 import { mcp, mcpStartOf } from "../../src/effects/mcp-effect.ts";
-import type { McpParts } from "../../src/effects/effect.ts";
 import { FakeEffector } from "../_effector.ts";
 
 /** The fixtures, by the relative path the ADR names: one directory both languages read. */

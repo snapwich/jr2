@@ -15,7 +15,8 @@ import { CHART_BRIEFING, chartSchema, ChartRefusal, admitChart, type ParsedChart
 import { toml } from "../_toml.ts";
 import { parse } from "smol-toml";
 import { customize } from "../../src/authoring/customize.ts";
-import { arg, commandWith } from "../../src/effects/effect.ts";
+import { arg } from "../../src/effects/effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
 import { isFailure } from "../../src/turns/fail.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import {

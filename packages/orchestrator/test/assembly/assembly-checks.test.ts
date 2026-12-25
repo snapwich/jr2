@@ -22,7 +22,7 @@ import {
   type LoadedWorkflow,
 } from "../../src/assembly/assembly-checks.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
-import { secret } from "../../src/effects/http-effect.ts";
+import { secret } from "../../src/effects/http-parts.ts";
 import { open } from "../../src/turns/open.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
 import { chartedSrc, machineOf } from "../_assembly.ts";

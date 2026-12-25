@@ -15,6 +15,8 @@ export * from "./index.ts";
 export * from "@jr2/agent-protocol";
 export * from "./turns/agent.ts";
 export * from "./effects/effect.ts";
+export * from "./effects/command-effect.ts";
+export * from "./effects/http-parts.ts";
 export * from "./effects/http-effect.ts";
 export * from "./effects/sandbox-effect.ts";
 export * from "./effects/dispatch-effect.ts";

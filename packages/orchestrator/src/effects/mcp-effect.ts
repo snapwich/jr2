@@ -16,8 +16,15 @@
 
 import type { z } from "zod";
 import type { Duration, EffectLogic, McpOp, McpParts, OpenMcpParts } from "./effect.ts";
-import { MCP_SERVER, type McpCallOutput, type McpReadOutput, type McpStartRequest } from "./effector-wire.ts";
-import { effectorClientOf, instanceEffectLogic, type EffectorPortFactory } from "./http-effect.ts";
+import {
+  MCP_SERVER,
+  effectorClientOf,
+  type McpCallOutput,
+  type McpReadOutput,
+  type McpStartRequest,
+  type EffectorPortFactory,
+} from "./effector-wire.ts";
+import { instanceEffectLogic } from "./http-effect.ts";
 import { open } from "../turns/open.ts";
 import { effectBindingShape, openEffectLogic, openPartsOf, type OpenOf } from "./open-effect.ts";
 

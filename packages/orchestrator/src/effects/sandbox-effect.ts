@@ -54,18 +54,6 @@ import { posix } from "node:path";
 import type { ActorLogic, AnyActorRef, EventObject } from "xstate";
 import type { z } from "zod";
 import { ambientHandlesFor, type AmbientHandles } from "../turns/ambient.ts";
-import type {
-  Arg,
-  CommandParts,
-  Duration,
-  EffectLogic,
-  EffectMarker,
-  EffectRow,
-  EffectSnapshot,
-  HttpParts,
-  PushParts,
-  Unknown,
-} from "./effect.ts";
 import {
   cutRowOf,
   lastPushOf,
@@ -73,6 +61,16 @@ import {
   publishedInRun,
   pushPairsOf,
   worktreePathFault,
+  type Arg,
+  type CommandParts,
+  type Duration,
+  type EffectLogic,
+  type EffectMarker,
+  type EffectRow,
+  type EffectSnapshot,
+  type HttpParts,
+  type PushParts,
+  type Unknown,
   type LaterOutcome,
 } from "./effect.ts";
 import {
@@ -81,6 +79,7 @@ import {
   EffectorNotSent,
   EffectorRefused,
   MAX_START_BYTES,
+  effectorClientOf,
   type CommandStartRequest,
   type CommandWireOutput,
   type EffectorPort,
@@ -92,21 +91,20 @@ import {
   type PushWireOutput,
   type RepoRef,
   type StartRequest,
+  type EffectorPortFactory,
 } from "./effector-wire.ts";
 import { commandStarted, commandVerdict, type CommandView } from "../cluster/command-object.ts";
 import {
-  effectorClientOf,
   httpParts,
   openHttpOf,
   OPEN_SECRET,
   openSecretsIn,
   secret,
   startRequestOf,
-  type EffectorPortFactory,
   type FromInput,
   type HttpDefinition,
   type HttpOpenParts,
-} from "./http-effect.ts";
+} from "./http-parts.ts";
 import { open } from "../turns/open.ts";
 import type { OpenOf } from "./open-effect.ts";
 import { boundRun, type AnyActorSystem } from "../turns/registration.ts";

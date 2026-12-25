@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { assign, type AnyStateMachine } from "xstate";
-import { commandWith } from "../../src/effects/effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
 import { httpFileWith, pushWith } from "../../src/effects/sandbox-effect.ts";
-import { secret, file } from "../../src/effects/http-effect.ts";
+import { secret, file } from "../../src/effects/http-parts.ts";
 import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { dropSavedTails, lastPushOf, publishedInRun, pushPairsOf, type EffectRow } from "../../src/effects/effect.ts";

@@ -27,7 +27,7 @@ import type { LevelSample } from "../../src/telemetry/metrics.ts";
 import { HOOK_BODY_MAX, hookDoor } from "../../src/server/hooks.ts";
 import { gitlab } from "../../src/hook-kinds/gitlab.ts";
 import { github } from "../../src/hook-kinds/github.ts";
-import { secret } from "../../src/effects/http-effect.ts";
+import { secret } from "../../src/effects/http-parts.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { carry, pool, source } from "../../src/authoring/pool.ts";
 import { chartSchema } from "../../src/chart/chart.ts";

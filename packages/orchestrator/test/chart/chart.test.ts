@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import type { UnknownActorLogic } from "xstate";
+import { createMachine, type UnknownActorLogic } from "xstate";
 import {
   admitChart,
   CHART_BRIEFING,
@@ -27,10 +27,10 @@ import {
   type ParsedChart,
 } from "../../src/chart/chart.ts";
 import { toml } from "../_toml.ts";
-import { createMachine } from "xstate";
 import { defineEvent } from "@jr2/agent-protocol";
 import { gate } from "../../src/authoring/gate.ts";
-import { arg, commandWith, type ExecPortFactory } from "../../src/effects/effect.ts";
+import { arg, type ExecPortFactory } from "../../src/effects/effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { worktree } from "../../src/effects/worktree.ts";

@@ -10,8 +10,10 @@ import { defineEvent } from "@jr2/agent-protocol";
 import { fingerprintOf } from "../../src/runs/fingerprint.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { opaqueStates, serializeMachine, type MachineStateDoc } from "../../src/runs/machine-doc.ts";
-import { arg, commandWith } from "../../src/effects/effect.ts";
-import { bearer, httpWith, secret } from "../../src/effects/http-effect.ts";
+import { arg } from "../../src/effects/effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
+import { httpWith } from "../../src/effects/http-effect.ts";
+import { bearer, secret } from "../../src/effects/http-parts.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { open } from "../../src/turns/open.ts";
 

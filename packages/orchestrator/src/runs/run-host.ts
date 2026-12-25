@@ -161,7 +161,7 @@ import { HAND_OVER, standingCarryOf, standingPoolOf, standingTaken, standingTook
 import { sweptReadsDone, type AgentAdmission } from "../turns/actor.ts";
 import type { AnyHandler } from "../authoring/gate.ts";
 import { dropSavedTails, type EffectRow } from "../effects/effect.ts";
-import type { EffectorPlacement, EffectorTarget } from "../effects/http-effect.ts";
+import type { EffectorPlacement, EffectorTarget } from "../effects/effector-wire.ts";
 import type { CommandPods } from "../cluster/command-kube.ts";
 import type { CHART_WORD, OTHER_WORD, LevelSample, RESTORE_OUTCOMES, SAVE_KINDS } from "../telemetry/metrics.ts";
 import {

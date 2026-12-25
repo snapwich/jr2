@@ -30,8 +30,7 @@ import { harnessListener, type HarnessKeys } from "../cluster/harness-listener.t
 import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
 import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "../cluster/placement-key.ts";
 import { mkdir, readdir, stat } from "node:fs/promises";
-import type { JR2Config } from "../config/config.ts";
-import { KIT_VERSION, loadConfig, retainMs, STATE_VOLUME_DEFAULT } from "../config/config.ts";
+import { KIT_VERSION, loadConfig, retainMs, STATE_VOLUME_DEFAULT, type JR2Config } from "../config/config.ts";
 import { createMetrics, type LevelSample } from "../telemetry/metrics.ts";
 import { countTap } from "../telemetry/metrics-tap.ts";
 import { createTraceExporter } from "../telemetry/trace-export.ts";
@@ -82,20 +81,19 @@ import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush, harnessDialRetries } from "../turns/harness-client.ts";
 import { harnessWireOf, type HarnessPinned } from "../turns/harness-transport.ts";
 import { createApp } from "./http.ts";
-import { RunHost } from "../runs/run-host.ts";
-import type { RunRecord, WorkflowDef } from "../runs/run-host.ts";
-import { SqliteSnapshotStore } from "../runs/snapshot-store.ts";
-import type { SnapshotStore } from "../runs/snapshot-store.ts";
+import { RunHost, type RunRecord, type WorkflowDef } from "../runs/run-host.ts";
+import { SqliteSnapshotStore, type SnapshotStore } from "../runs/snapshot-store.ts";
 import { createAuthenticator, loadSigningKey, mintInstanceToken, namedTokens } from "../config/tokens.ts";
 import type { SandboxPort } from "../authoring/workspace.ts";
 import { jwtAuthenticator } from "../config/callers.ts";
-import type { EffectorPlacement, EffectorTarget } from "../effects/http-effect.ts";
 import {
   WORKFLOW_NAME,
   createMacClient,
   EFFECTOR_TLS_PORT,
   instanceEffectorTransport,
   pinnedEffectorTransport,
+  type EffectorPlacement,
+  type EffectorTarget,
   type EffectorTransport,
   type HookMac,
 } from "../effects/effector-wire.ts";

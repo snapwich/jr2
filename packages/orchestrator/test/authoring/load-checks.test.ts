@@ -17,8 +17,9 @@ import {
   or,
   type AnyStateMachine,
 } from "xstate";
-import { commandWith } from "../../src/effects/effect.ts";
-import { file, http } from "../../src/effects/http-effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
+import { http } from "../../src/effects/http-effect.ts";
+import { file } from "../../src/effects/http-parts.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
 import { sentBy } from "../../src/turns/party.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

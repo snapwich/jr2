@@ -32,7 +32,7 @@ import {
   type EffectRow,
 } from "../../src/effects/effect.ts";
 import { createEffectorClient } from "../../src/effects/effector-wire.ts";
-import { secret } from "../../src/effects/http-effect.ts";
+import { secret } from "../../src/effects/http-parts.ts";
 import { open } from "../../src/turns/open.ts";
 import { binderOf } from "../../src/effects/open-effect.ts";
 import { observe, RunHost, type RunFeedEvent, type RunHostOptions, type WorkflowDef } from "../../src/runs/run-host.ts";

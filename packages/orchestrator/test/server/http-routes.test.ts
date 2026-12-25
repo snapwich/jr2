@@ -26,7 +26,7 @@ import {
 } from "../../src/config/tokens.ts";
 import { gitlab } from "../../src/hook-kinds/gitlab.ts";
 import { hookDoor } from "../../src/server/hooks.ts";
-import { secret } from "../../src/effects/http-effect.ts";
+import { secret } from "../../src/effects/http-parts.ts";
 import { mkStore } from "../_fixtures.ts";
 
 const KEY = Buffer.alloc(32, 7);

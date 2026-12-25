@@ -16,7 +16,7 @@ import { github } from "../../src/hook-kinds/github.ts";
 import { slack } from "../../src/hook-kinds/slack.ts";
 import { gate } from "../../src/authoring/gate.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
-import { secret } from "../../src/effects/http-effect.ts";
+import { secret } from "../../src/effects/http-parts.ts";
 import { RunHost, type RunFeedEvent } from "../../src/runs/run-host.ts";
 import {
   hookDoor,

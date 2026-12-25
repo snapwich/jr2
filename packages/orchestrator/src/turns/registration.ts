@@ -25,14 +25,20 @@
 // never the root's problem.
 
 import type { HarnessPinned } from "./harness-client.ts";
-import { getStateNodes } from "xstate";
-import type { ActorSystem, AnyActorRef, AnyEventObject, AnyMachineSnapshot, AnyStateMachine } from "xstate";
+import {
+  getStateNodes,
+  type ActorSystem,
+  type AnyActorRef,
+  type AnyEventObject,
+  type AnyMachineSnapshot,
+  type AnyStateMachine,
+} from "xstate";
 import { SENDER_KEY, type EventDef, type Sender } from "@jr2/agent-protocol";
 import type { AgentAdmission, SweptReads } from "./actor.ts";
 import type { CallerRecord } from "../config/callers.ts";
 import type { AnyHandler, GateSlotParts } from "../authoring/gate.ts";
 import type { EffectMarker, EffectRow } from "../effects/effect.ts";
-import type { EffectorPlacement, EffectorTarget } from "../effects/http-effect.ts";
+import type { EffectorPlacement, EffectorTarget } from "../effects/effector-wire.ts";
 import type { CommandPods } from "../cluster/command-kube.ts";
 import type { LedgerBody, NoticeScope, RaiseOptions, TakenNotices } from "./notices.ts";
 import type { AnswerSeat } from "./pick.ts";

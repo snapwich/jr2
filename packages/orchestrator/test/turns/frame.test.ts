@@ -8,7 +8,7 @@ import { assign, fromPromise, setup } from "xstate";
 import { agentActorWith } from "../../src/turns/actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
-import { commandWith } from "../../src/effects/effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
 import { pool, source } from "../../src/authoring/pool.ts";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

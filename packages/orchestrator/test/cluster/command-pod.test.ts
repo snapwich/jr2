@@ -29,7 +29,8 @@ import {
   COMMAND_VALUE,
   LABEL_COMMAND_EFFECT,
 } from "../../src/cluster/command-object.ts";
-import { commandWith, type EffectLogic, type ExecPortFactory } from "../../src/effects/effect.ts";
+import type { EffectLogic, ExecPortFactory } from "../../src/effects/effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
 import {
   CommandStartShape,
   createEffectorClient,
@@ -37,7 +38,7 @@ import {
   HEADER_SIGNATURE,
   type CommandStartRequest,
 } from "../../src/effects/effector-wire.ts";
-import { secret } from "../../src/effects/http-effect.ts";
+import { secret } from "../../src/effects/http-parts.ts";
 import { effectorTarget, type SandboxCustodians } from "../../src/server/instance.ts";
 import { makeKeyCert, type KeyCert } from "../../src/lib/key-cert.ts";
 import { COMMANDS, kubeClient } from "../../src/cluster/kube-client.ts";

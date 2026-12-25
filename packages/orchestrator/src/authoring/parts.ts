@@ -1219,7 +1219,7 @@ const DISPATCH_INPUT = Symbol.for("jr2.dispatch.input");
 function originTarget(url: string): { scheme: "http" | "https"; host: string; port: number } {
   const u = new URL(url);
   const scheme = u.protocol === "http:" ? "http" : "https";
-  // As an http target's: brackets off an IPv6 literal, lower case (http-effect.ts `targetOf`).
+  // As an http target's: brackets off an IPv6 literal, lower case (http-parts.ts `targetOf`).
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   return { scheme, host, port: u.port ? Number(u.port) : scheme === "http" ? 80 : 443 };
 }

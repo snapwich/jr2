@@ -47,10 +47,15 @@
 // its slot MAP Open (`repos: open`, ADR-0051) declared exactly this: every slot is the composer's
 // to name, so the map they write is the declaration, not an addition to one.
 
-import type { CallbackActorLogic } from "xstate";
-import type { AgentRunReceiveEvent } from "../turns/actor.ts";
-import { StateMachine, type AnyStateMachine, type InputFrom, type ProvidedActor, type UnknownActorLogic } from "xstate";
-import type { AgentLogic } from "../turns/actor.ts";
+import {
+  StateMachine,
+  type CallbackActorLogic,
+  type AnyStateMachine,
+  type InputFrom,
+  type ProvidedActor,
+  type UnknownActorLogic,
+} from "xstate";
+import type { AgentRunReceiveEvent, AgentLogic } from "../turns/actor.ts";
 import { isAgent, type AgentDefinition } from "../turns/agent.ts";
 import { agent } from "../turns/agent-slot.ts";
 import {
@@ -83,7 +88,7 @@ import {
 import { isEffect, type Arg } from "../effects/effect.ts";
 import { attachLent, copyOpenBody, lentIn, openBodiesOf, openBodyDeclarationOf } from "./open-body.ts";
 import { effectChecks } from "./effect-checks.ts";
-import type { NamedSecret, Text } from "../effects/http-effect.ts";
+import type { NamedSecret, Text } from "../effects/http-parts.ts";
 import type { EventsOf, HookKinds, NoWildcardKeys } from "../hook-kinds/index.ts";
 import {
   gateSlotOf,

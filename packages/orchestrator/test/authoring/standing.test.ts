@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { fromPromise } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
-import type {} from "../../src/hook-kinds/gitlab.ts";
+import { gitlab } from "../../src/hook-kinds/gitlab.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { carry, pool, source, standingPoolOf, type PoolNextInput } from "../../src/authoring/pool.ts";
 import {
@@ -24,9 +24,8 @@ import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { standingPoolLines } from "../../src/assembly/assembly-checks.ts";
 import { mkStore } from "../_fixtures.ts";
 import { createHash } from "node:crypto";
-import { gitlab } from "../../src/hook-kinds/gitlab.ts";
 import { hookDoor } from "../../src/server/hooks.ts";
-import { secret } from "../../src/effects/http-effect.ts";
+import { secret } from "../../src/effects/http-parts.ts";
 
 const finish = defineEvent({ name: "finish", input: z.object({}) });
 const triageDoor = z.object({ sha: z.string() });

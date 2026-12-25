@@ -15,7 +15,7 @@ import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { gate } from "../../src/authoring/gate.ts";
 import { carry, pool, skip, source } from "../../src/authoring/pool.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
-import { secret } from "../../src/effects/http-effect.ts";
+import { secret } from "../../src/effects/http-parts.ts";
 import { RunHost, type HookFanIn, type HookReply, type WorkflowDef } from "../../src/runs/run-host.ts";
 import {
   chatText,

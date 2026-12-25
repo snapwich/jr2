@@ -9,7 +9,8 @@ import { assign, enqueueActions, fromPromise, raise, type AnyStateMachine } from
 import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
 import { agentActorWith } from "../../src/turns/actor.ts";
-import { arg, commandWith, type CommandOutput } from "../../src/effects/effect.ts";
+import { arg, type CommandOutput } from "../../src/effects/effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
 import { answer, fromPick, isAnswer, isPickMapper, paramsOf, seatsOfAnswer } from "../../src/turns/pick.ts";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

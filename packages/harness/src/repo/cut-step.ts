@@ -3,7 +3,7 @@
 // goes through the guest agent (`guestStepIO`).
 //
 // How the Harness knows that an exec is the cut: the Orchestrator sets `step: "cut"` on the exec
-// request of a `worktree()` alone (`effect.ts`, from the Effect's parts, never from its input), and
+// request of a `worktree()` alone (`command-effect.ts`, from the Effect's parts, never from its input), and
 // only the Orchestrator reaches the exec route (ADR-0058). An Agent's `command` is a `command()`,
 // whose request never has `step`, so it runs its argv in the Sandbox whatever that argv is: an
 // argv that names `cut.ts` is not the cut. The request's argv is `[node, cut.ts, <json>]`; the

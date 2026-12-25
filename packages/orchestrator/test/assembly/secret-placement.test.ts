@@ -17,7 +17,8 @@ import {
   type CarriedEffect,
   type WorkspacePod,
 } from "../../src/authoring/parts.ts";
-import { basic, bearer, file, http, secret, text } from "../../src/effects/http-effect.ts";
+import { http } from "../../src/effects/http-effect.ts";
+import { basic, bearer, file, secret, text } from "../../src/effects/http-parts.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { workspace } from "../../src/authoring/workspace.ts";

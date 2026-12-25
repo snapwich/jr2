@@ -1077,3 +1077,43 @@ export function instanceEffectorTransport(opts: InstanceEffectorOptions): Effect
     },
   };
 }
+
+// --- Where a placement's Effector is, and its client ---------------------------------------------
+
+/** Which Effector an Effect asks for: the Instance Effector, or the Effector of one
+ * Workspace's Sandbox (ADR-0067). */
+export type EffectorPlacement = "instance" | { sandbox: string };
+
+/**
+ * Where a placement's Effector is, as the host knows it (ADR-0068). The Instance Effector: its
+ * Service and the key its wire is signed with. The Effector of a Sandbox's Custodian: `transport`,
+ * the mutual TLS to the Custodian's address with the key that the status of the Workspace object
+ * gives (ADR-0058), and no signing key. `missing`: the host knows the placement, and the status
+ * gives no address or no Effector key for it now, so nothing can be sent: the Effect faults, with
+ * no retry (ADR-0067: "no Effector to send to"). `unknown`: the host has not read the status yet,
+ * so nothing is missing: the Effect asks again, under a bound (ADR-0021).
+ */
+export type EffectorTarget = {
+  placement: "instance" | "sandbox";
+  /** Where the placement is, for the messages: a Service's `host:port`, or a Custodian's. */
+  service: string;
+  /** The mutual TLS to its replicas (ADR-0058). Absent only with `missing` or `unknown`. */
+  transport?: EffectorTransport;
+  missing?: string;
+  unknown?: string;
+};
+/** The client of a target, over its mutual TLS. A target with no transport can send nothing: each
+ * call rejects, before any connection, with why. */
+export const effectorClientOf = (target: EffectorTarget): EffectorPort =>
+  createEffectorClient({
+    transport: target.transport ?? {
+      proven: true,
+      replicas: async () => {
+        throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
+      },
+      send: async () => {
+        throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
+      },
+    },
+  });
+export type EffectorPortFactory = (target: EffectorTarget) => EffectorPort;

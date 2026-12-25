@@ -9,13 +9,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fromPromise, setup } from "xstate";
-import { customizeLine, open, partsOf, placedEffectsOf, workspacePodsOf } from "../../src/authoring/parts.ts";
+import {
+  customizeLine,
+  open,
+  partsOf,
+  placedEffectsOf,
+  workspacePodsOf,
+  type RepoSlot,
+} from "../../src/authoring/parts.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
-import { command } from "../../src/effects/command-effect.ts";
-import { file, http, secret } from "../../src/effects/http-effect.ts";
+import { command, commandWith } from "../../src/effects/command-effect.ts";
+import { http } from "../../src/effects/http-effect.ts";
+import { file, secret } from "../../src/effects/http-parts.ts";
 import { push } from "../../src/effects/sandbox-effect.ts";
-import { arg, commandWith } from "../../src/effects/effect.ts";
+import { arg } from "../../src/effects/effect.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { openBody } from "../../src/authoring/open-body.ts";
 import { pool, source } from "../../src/authoring/pool.ts";
@@ -23,7 +31,6 @@ import { workspace } from "../../src/authoring/workspace.ts";
 import { defineEvent } from "@jr2/agent-protocol";
 import { z } from "zod";
 import { repoKey } from "../../src/config/repo-identity.ts";
-import type { RepoSlot } from "../../src/authoring/parts.ts";
 
 const def = (model: string, workspaceAccess?: "write" | "read" | "none") => ({
   model,

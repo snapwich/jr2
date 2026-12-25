@@ -11,7 +11,7 @@
 
 import { z } from "zod";
 import type { Duration, EffectLogic, ExecPortFactory, LaterOutcome, Unknown } from "./effect.ts";
-import { commandWith } from "./effect.ts";
+import { commandWith } from "./command-effect.ts";
 import { createExecPort } from "../turns/harness-client.ts";
 import { harnessWireOf } from "../turns/harness-transport.ts";
 import type { Handoff, HandoffCarrier } from "./handoff.ts";

@@ -25,7 +25,7 @@
 import type { ActorLogic, AnyActorRef, EventObject } from "xstate";
 import { open } from "../turns/open.ts";
 import type { Arg, EffectLogic, EffectParts, EffectSnapshot } from "./effect.ts";
-import type { Secret, Text } from "./http-effect.ts";
+import type { Secret, Text } from "./http-parts.ts";
 
 /** The parts of an Effect a package may leave Open: an http url, a command's argv, a secret's name,
  * a dispatch's target (its url and token together, ADR-0071), an `mcp` Effect's server and tool

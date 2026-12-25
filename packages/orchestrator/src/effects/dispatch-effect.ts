@@ -55,12 +55,14 @@ import {
   MAX_START_BYTES,
   ORIGIN,
   WORKFLOW_NAME,
+  effectorClientOf,
   type DispatchStartRequest,
   type EffectorPort,
   type EffectState,
   type Replica,
+  type EffectorPortFactory,
 } from "./effector-wire.ts";
-import { effectorClientOf, OPEN_SECRET, secret, type EffectorPortFactory, type NamedSecret } from "./http-effect.ts";
+import { OPEN_SECRET, secret, type NamedSecret } from "./http-parts.ts";
 import { boundRun, type AnyActorSystem, type DispatchedBy } from "../turns/registration.ts";
 import { open } from "../turns/open.ts";
 import { effectBindingShape, openEffectLogic, type OpenOf } from "./open-effect.ts";

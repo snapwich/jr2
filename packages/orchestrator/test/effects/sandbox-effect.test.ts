@@ -10,7 +10,6 @@ import { assign } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
 import {
-  commandWith,
   inputKeysOf,
   isEffect,
   placementOf,
@@ -19,6 +18,7 @@ import {
   type ExecPortFactory,
   type HttpParts,
 } from "../../src/effects/effect.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
 import {
   CommandOutputShape,
   createEffectorClient,
@@ -28,7 +28,8 @@ import {
   type CommandStartRequest,
   type PushStartRequest,
 } from "../../src/effects/effector-wire.ts";
-import { bearer, file, http, secret } from "../../src/effects/http-effect.ts";
+import { http } from "../../src/effects/http-effect.ts";
+import { bearer, file, secret } from "../../src/effects/http-parts.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { httpFileWith, pushParts, pushWith } from "../../src/effects/sandbox-effect.ts";
