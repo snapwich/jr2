@@ -43,22 +43,39 @@ In this repository:
 | `packages/custodian/`      | Go   | The Effector and `proxy` of each Custodian (ADR-0068, ADR-0059), and the guest agent of each Sandbox (ADR-0076).          |
 
 `packages/custodian/` and `packages/operator/` are standalone Go modules; the other `packages/*` are pnpm workspace
-packages. `e2e/` has the acceptance suite (ADR-0010), and `evals/` measures real models (ADR-0066). `orchestrator`,
-`operator`, `harness`, `proxy`, `effector`, `guest`, `sandbox`, `repo-cache` and `dockerd` ship as the Kit images
-(ADR-0038); the Dockerfile of each is in `images/<name>/`. Each Workspace has a Custodian, outside its Sandbox, with the
-containers `harness`, `proxy` and `effector` (ADR-0059, ADR-0084). The Pinned images are agent-sandbox's controller
-(ADR-0001) and the three images of kata-deploy (ADR-0085).
+packages. `e2e/` has the acceptance suite (ADR-0010), and `evals/` measures real models (ADR-0066). `proto/` defines the
+guest protocol (ADR-0088), `templates/default/` is the Instance that `jr2 init` writes, `scripts/` has the scripts of
+the release and of the tests, and `docs/intro/` is a talk with its demo Instance. `orchestrator`, `operator`, `harness`,
+`proxy`, `effector`, `guest`, `sandbox`, `repo-cache` and `dockerd` ship as the Kit images (ADR-0038); the Dockerfile of
+each is in `images/<name>/`. Each Workspace has a Custodian, outside its Sandbox, with the containers `harness`, `proxy`
+and `effector` (ADR-0059, ADR-0084). The Pinned images are agent-sandbox's controller (ADR-0001) and the three images of
+kata-deploy (ADR-0085).
 
 ## Status
 
-Pre-1.0. Design in progress via `/grill-with-docs`; see [GLOSSARY.md](./GLOSSARY.md) and [docs/adr/](./docs/adr/). The
-instance-facing packages publish to npm as `@jr2/{cli,orchestrator,agent-protocol,machines}`; 0.x minors break.
+Pre-1.0. The instance-facing packages publish to npm as `@jr2/{cli,orchestrator,agent-protocol,machines}`; 0.x minors
+break.
 
 ## Prerequisites
 
 - Node.js >= 24, pnpm
-- Go >= 1.24, [kubebuilder](https://kubebuilder.io/) (operator)
-- Docker, [kind](https://kind.sigs.k8s.io/), kubectl, [just](https://github.com/casey/just)
+- Go >= 1.26 (`packages/custodian/`, `packages/operator/`)
+- Docker, kubectl, [just](https://github.com/casey/just)
+- For a local cluster and the `@kind` tier: [kind](https://kind.sigs.k8s.io/), the
+  [cilium CLI](https://github.com/cilium/cilium-cli) (ADR-0084), and KVM on the host for Kata (ADR-0085)
+
+## Work on jr2
+
+```sh
+pnpm install
+pnpm -r test                                   # the unit tests of each TypeScript package
+pnpm --filter @jr2/e2e test:e2e --parallel 8   # the acceptance suite, with no cluster
+just --list                                    # the other recipes: clusters, images, the other tiers
+```
+
+`make test` in `packages/custodian/` and in `packages/operator/` runs the tests of each Go module.
+[AGENTS.md](./AGENTS.md) has the rules for a change, for a person and for an agent, and [e2e/AGENTS.md](./e2e/AGENTS.md)
+tells what each test tier needs.
 
 ## Releasing
 

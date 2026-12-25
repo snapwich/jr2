@@ -67,7 +67,9 @@ frame in two ways. In the other, a request loses a word on the way: a rename tha
   for the check of the two languages. It also holds recorded sessions, good and wrong, because the definition does not
   test the order: each session says what each end must do, and the tests of the three implementations read it. For the
   limits, each language makes the cases of every field from the definition, and the other one judges them. Each reader
-  also has a fuzz test: no input stops the process, and no input makes it hold more than a stated amount of memory.
+  in Go also has a fuzz test: no input stops the process. The Harness has a random test in its place, whose rounds are
+  the same at each run: no input stops the process, and each call settles. Unit tests with large inputs hold what each
+  reader keeps in memory to its bounds.
 - **`buf` generates and checks.** The version of `buf` and of the two generators is pinned. The generated files are in
   the repository, so a build of an image and a checkout need no generator. The unit gate generates them again and fails
   when they differ, and it runs `buf lint`. The TypeScript side is generated as JavaScript with type files, because node

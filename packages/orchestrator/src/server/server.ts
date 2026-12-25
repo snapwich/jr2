@@ -177,7 +177,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   // The data plane is ALWAYS wired when deployed (ADR-0069): a publish can bring the first
   // `workspace()`, and wiring a client is free. `jr2 up` still decides from its host-side walk
   // whether to DEPLOY the operator; a provision on a cluster with none fails naming `jr2 up`
-  // (sandbox-kube.ts). A host-booted process has no cluster: its `workspace()` runs fault pointedly.
+  // (cluster/workspace-kube.ts). A host-booted process has no cluster: its `workspace()` runs fault pointedly.
   const dataPlane = namespace !== undefined;
   let sandbox: KubeWorkspacesPort | undefined;
   let commandPods: CommandPods | undefined;

@@ -182,7 +182,7 @@ test('renderMessage: a command\'s long output keeps its receipt head and its end
 });
 
 test("renderMessage: an answer prints as the model received it — the Effector's scrub marks stay, nothing is added", () => {
-  // An Effector scrubs every string before it signs its answer, of the secrets it holds in the forms
+  // An Effector scrubs every string before it sends its answer, of the secrets it holds in the forms
   // it sent and in common encodings (ADR-0068). The print scrubs nothing of its own.
   const text = 'Its answer: the output of `comment`: {"outcome":"response","body":"token [secret:jira] echoed"}.';
   assert.deepEqual(renderMessage(toolResult(menuToolName("comment"), text)), [`[comment answer] ${text}`]);

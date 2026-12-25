@@ -1,7 +1,7 @@
 // The cut: one `worktree()` Effect, on the `command` machinery (ADR-0067, ADR-0075). It answers one
 // JSON line. Each thing an Agent's word can cause is a `refused` answer.
 //
-// Where it runs: the cut is a step of the Harness (`cutStep`, ADR-0076): this code runs in the
+// Where it runs: the cut is a step of the Harness (`cutStepOf`, cut-step.ts, ADR-0076): this code runs in the
 // Harness process, and each git command and each file operation of the cut goes through the guest
 // agent (`guestStepIO`, step-io.ts). It reaches the Sandbox through that seam (`StepIO`) alone.
 //

@@ -72,8 +72,8 @@ func run() int {
 	}
 	// umask 002 before any process starts, so each process of the Agent inherits it: what an Agent
 	// writes outside a repo tree lands group-writable for the pod's work group. Inside the trees the
-	// attach's default ACL governs (ADR-0005). The Harness set it for itself while it ran in the
-	// Sandbox (startup.ts); the guest agent is now the parent of every process there (ADR-0084).
+	// attach's default ACL governs (ADR-0005). The guest agent is the parent of every process
+	// of the Agent (ADR-0084).
 	syscall.Umask(0o002)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

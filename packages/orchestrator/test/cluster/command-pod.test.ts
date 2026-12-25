@@ -175,7 +175,7 @@ function pinnedRig(effectorKey: string | undefined, connect: () => Duplex, pods:
   };
 }
 
-test("the Effector of a Sandbox's Custodian is dialed at the status's address on 8444, by mutual TLS; the start carries the Command object's value and no signature, and the object goes once the outcome is read", async () => {
+test("the Effector of a Sandbox's Custodian is dialed at the status's address on 8444, by mutual TLS; the start carries the Command object's value, and the object goes once the outcome is read", async () => {
   const own = makeKeyCert();
   const outcome: { value?: unknown } = {};
   const effector = tlsEffector(own, outcome);

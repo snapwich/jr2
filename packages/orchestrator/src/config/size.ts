@@ -17,8 +17,9 @@
 //     own limit, so an OOM stays per container where it can. It refuses a split that leaves the
 //     `sandbox` container below its floor, naming where each number came from, because the fix is an edit of one of them.
 //
-// Both the provision (sandbox-kube.ts) and `jr2 up` call the same two functions, so a Size the
-// converge admits is a Size the provision composes.
+// `jr2 up` calls both functions for each Machine, so it refuses a Size that no pod can have. The
+// operator composes the pod from the Size and the splits that `jr2 up` writes, and does the same
+// division (`SandboxShare`, packages/operator/internal/workspace/converged.go).
 
 /** A Kubernetes quantity: `"2Gi"`, `"1500m"`, `"2"`, or a plain number (`2` cpus, bytes of memory). */
 export type Quantity = string | number;

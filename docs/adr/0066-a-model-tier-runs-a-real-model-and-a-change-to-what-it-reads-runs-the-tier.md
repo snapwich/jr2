@@ -613,9 +613,9 @@ recover, finish — are exercised only one scripted tool call at a time.
   Haiku `push-follow` 5d3096da has a different cause. The desk answered four times: the ledger holds four approvals.
   After each answer `submit` was allowed, but the model picked `revise` to fix and check the failing tests ("Submitting
   now would ship code that fails its own tests"). The fourth `revise` came after the last answer that the step gives:
-  the first answer and `PUSH_REANSWERS` (3) more. In `coding`, only `ask_approval` and `run_tests` are allowed, and no
-  allowed pick ends the Turn. The model said "I've now requested approval four times without a response", and it
-  stopped. The nudges ran out before the driver's cut at TRIAL_MS, so the run faulted.
+  the first answer and three more. In `coding`, only `ask_approval` and `run_tests` are allowed, and no allowed pick
+  ends the Turn. The model said "I've now requested approval four times without a response", and it stopped. The nudges
+  ran out before the driver's cut at TRIAL_MS, so the run faulted.
 
   The home-lab Qwen takes the step anyway in `mode-stop` and `mode-refusal`. The "every trial finished" check counts
   these trials against the scenario, but the measured cell passes. On 2026-10-23 the user decided (question 21) to

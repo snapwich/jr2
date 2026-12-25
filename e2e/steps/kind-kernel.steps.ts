@@ -366,7 +366,7 @@ Then(
 );
 
 /** The kernel kills that the Harness keeps, once it has reported them: the guard reports a kernel kill one second after
- * it, if no kill of its own came (`FOLD_MS`). The list is read until it holds the processes that the kernel counted, then
+ * it, if no kill of its own came (`Fold`, memguard.go). The list is read until it holds the processes that the kernel counted, then
  * once more past the fold, so that a second report of the same kill would show. Silence fails. */
 async function keptKernelKills(world: E2EWorld, processes: number): Promise<Array<Record<string, unknown>>> {
   const counted = (kills: Array<Record<string, unknown>>) =>

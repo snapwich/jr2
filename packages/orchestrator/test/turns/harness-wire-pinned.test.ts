@@ -4,7 +4,7 @@
 // attach and each leg of a Handoff"; "The echo uses the same wire"). The Harness here serves only
 // behind that TLS, as the Custodian composition does on 8443, so a call on plain HTTP gets no
 // answer. Each request must carry no bearer: the key is the credential. Socket-free (ADR-0010). The admission and the stream are in
-// `harness-client-pinned.test.ts`, and the attach in `sandbox-kube.test.ts`.
+// `harness-client-pinned.test.ts`, and the attach in `workspace-kube.test.ts`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

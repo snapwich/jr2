@@ -10,9 +10,10 @@ A folder that has rules of its own has an `AGENTS.md`. Read it before you change
 
 - [e2e/AGENTS.md](./e2e/AGENTS.md): the default e2e suite, and the tiers `@kind`, `@dist` and `@console`.
 - [evals/AGENTS.md](./evals/AGENTS.md): the `@model` tier.
-- [packages/harness/AGENTS.md](./packages/harness/AGENTS.md): the conformance suite, and what runs before a bump of pi.
-- [packages/operator/AGENTS.md](./packages/operator/AGENTS.md): the rules of Kubebuilder, and the files that it
-  generates.
+- [packages/harness/AGENTS.md](./packages/harness/AGENTS.md): the conformance suite, and what runs before a bump of pi
+  or of the Agent SDK.
+- [packages/operator/AGENTS.md](./packages/operator/AGENTS.md): what is generated there, and the rules for a change of
+  its types.
 
 ## Judging a change
 
@@ -33,9 +34,10 @@ The folders of `src` in `@jr2/orchestrator` and in `@jr2/harness`, what each one
 between them are in `test/folders.test.ts` of each package. Read that list before you add or move a file. The test of a
 file in `src/<folder>` is in `test/<folder>`.
 
-In `@jr2/cli`, `src/commands/` has one file for each verb, and `src/converge/` has the modules that `jr2 up` uses. A
-module that the verbs share (the client, kubectl, the output), or that `jr2 up` does not use, is at the root of `src`.
-Each test is directly in `test/`.
+In `@jr2/cli`, `src/commands/` has one file for each verb, and `src/converge/` has the modules that state or apply what
+`jr2 up` converges, also when another verb reads them. Each other module (the client, kubectl, the output, a report) is
+at the root of `src`. No other folder of `src` imports from `src/commands/`, and at the root only `cli.ts` does. Each
+test is directly in `test/`.
 
 ## Files that two packages share
 

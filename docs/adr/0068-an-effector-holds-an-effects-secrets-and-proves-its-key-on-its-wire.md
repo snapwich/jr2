@@ -30,9 +30,12 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   each at the version that the kit pins. It holds no `git-lfs`: the binary uploads the Git LFS objects of a push with
   its own client of the batch API (ADR-0067). So a push needs nothing of the Sandbox Image but the `git` of ADR-0037's
   floor, and `jr2 up` reads no image for a push form. The binary is configured by its env, which names where its own
-  mounts hold things and never a value: `JR2_EFFECTOR_PORT` (default 8082), `JR2_EFFECTOR_GUEST_PORT`,
-  `JR2_EFFECTOR_KEY`, `JR2_ORCHESTRATOR_PUBLIC_KEY`, `JR2_EFFECTOR_CONFIG`, `JR2_EFFECTOR_SECRETS`, `JR2_EFFECTOR_GIT`,
-  `JR2_EFFECTOR_SCRATCH`, `JR2_CA_FILE`, `JR2_EFFECTOR_DRAIN_SECONDS` and `POD_NAME`.
+  mounts hold things, and no Effect secret: `JR2_EFFECTOR_CONFIG`, `JR2_EFFECTOR_SECRETS`, `JR2_EFFECTOR_GIT`,
+  `JR2_EFFECTOR_SCRATCH`, `JR2_CA_FILE` and `JR2_KEY_DIR`. Its env also gives `JR2_EFFECTOR_DRAIN_SECONDS`, `POD_NAME`,
+  `POD_IP`, its placement (`JR2_PLACEMENT`), the Orchestrator's public key for it (`JR2_ORCHESTRATOR_KEY`) and, in a
+  Sandbox's Custodian, the value by which it knows its guest agent (`JR2_GUEST_VALUE`, ADR-0084). Its ports are fixed:
+  8082 gives its public key, 8444 takes the Orchestrator, 7444 takes the guest agents, and 8083 on loopback answers the
+  probe.
 - **Two placements, one binary.** The Instance Effector, in the Instance Custodian, runs `http` with no Worktree file,
   `mcp`
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)), and

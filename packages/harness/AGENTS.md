@@ -7,5 +7,8 @@ as part of `pnpm -r test`. `@jr2/harness` owns the pi pin; conformance is the ca
 and since ADR-0038 `@kind` is a **second** canary — it drives the same turn loop in a real pod — so **run both before
 bumping pi** — and the `@model` tier ([evals/AGENTS.md](../../evals/AGENTS.md)), the third canary.
 
+Before a bump of the Agent SDK (`@anthropic-ai/claude-agent-sdk`), or of the `claude` in the image of the evals, ask for
+a run of the guest harness axis of `@model` ("The guest harness axis" in [evals/AGENTS.md](../../evals/AGENTS.md)).
+
 The root [AGENTS.md](../../AGENTS.md) says which of these suites you ask for first, and after which changes of the
 Harness you ask for a run of `@model`.

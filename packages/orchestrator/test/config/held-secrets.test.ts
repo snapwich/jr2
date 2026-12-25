@@ -995,7 +995,7 @@ test("the kit's Secrets are the table's, which the operator refuses too (ADR-005
 
 // packages/orchestrator/testdata/model-keys.json holds the names of the known model keys: the operator refuses
 // each of them in each tier at converge, as `jr2 up` does first (ADR-0059).
-test("the known model keys are the operator's table (ADR-0059)", async () => {
+test("the known model keys are the table that the operator reads too (ADR-0059)", async () => {
   const table = JSON.parse(await readFile(new URL("../../testdata/model-keys.json", import.meta.url), "utf8")) as {
     names: string[];
   };

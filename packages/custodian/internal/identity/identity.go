@@ -96,8 +96,8 @@ var placementPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
 // ValuePattern is what a guest agent's value may hold (package guest).
 var ValuePattern = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{1,200}$`)
 
-// EnvOf reads the Custodian env, or nil when JR2_PLACEMENT is not set: the old composition, in
-// which the Effector authenticates the Orchestrator by a signed request. An error names in one line
+// EnvOf reads the Custodian env, or nil when JR2_PLACEMENT is not set: the Effector then does not
+// serve. It authenticates the Orchestrator by mutual TLS alone. An error names in one line
 // the value that is missing or wrong: an Effector that cannot check the Orchestrator's key must not
 // serve (ADR-0058).
 func EnvOf(getenv func(string) string) (*Env, error) {
