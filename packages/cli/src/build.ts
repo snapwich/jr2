@@ -1225,8 +1225,17 @@ function excludedFromStage(name: string): boolean {
  * exact argv a lockfile selects without a package manager anywhere near it. */
 export type RunCommand = (command: string, args: string[], cwd: string) => Promise<void>;
 
-const execCommand: RunCommand = async (command, args, cwd) => {
-  await exec(command, args, { cwd, ...BIG });
+/** The run of a package manager. pnpm writes its reason (`ERR_PNPM_…`) to stdout, and the message of
+ * `execFile` holds stderr alone, so a failure gets the last lines of stdout too. */
+export const execCommand: RunCommand = async (command, args, cwd) => {
+  try {
+    await exec(command, args, { cwd, ...BIG });
+  } catch (err) {
+    const { stdout } = err as { stdout?: unknown };
+    const said = typeof stdout === "string" ? stdout.trimEnd().split("\n").slice(-20).join("\n") : "";
+    if (err instanceof Error && said) err.message = `${err.message.trimEnd()}\n${said}`;
+    throw err;
+  }
 };
 
 /**

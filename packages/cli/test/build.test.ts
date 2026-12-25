@@ -17,6 +17,7 @@ import {
   choosePlatforms,
   crictlLabels,
   detectKitCheckout,
+  execCommand,
   formatBytes,
   hostSweepPlan,
   failureReason,
@@ -721,6 +722,17 @@ test("a failed removal names docker's own reason, not the command line that fail
   // With no stderr, the first line after the command line.
   assert.equal(failureReason(new Error(`Command failed: docker rmi x\n${said}`)), said);
   assert.equal(failureReason(new Error("Cannot connect to the Docker daemon")), "Cannot connect to the Docker daemon");
+});
+
+test("a package manager that fails and gives its reason on stdout has that reason in the error", async () => {
+  const reason = " ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/x: request failed";
+  const script = `console.log(${JSON.stringify(reason)}); console.error("a warning"); process.exit(1)`;
+  await assert.rejects(execCommand(process.execPath, ["-e", script], tmpdir()), (err: Error) => {
+    assert.match(err.message, /^Command failed: /);
+    assert.match(err.message, /a warning/);
+    assert.match(err.message, /ERR_PNPM_META_FETCH_FAIL/);
+    return true;
+  });
 });
 
 /**
