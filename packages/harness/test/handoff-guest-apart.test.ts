@@ -225,12 +225,15 @@ test("a Handoff carried between two apart Sandboxes: the bundle and its one good
 test("a bundle that comes in parts of 1 byte costs the step about its bytes, and each byte goes on (ADR-0088)", async () => {
   // Below the size of a data frame, so that the step holds each byte until the last one.
   const size = 60_000;
+  // V8 compiles this path in its first parts, which costs up to 2 MiB one time, at any size of the bundle.
+  const warm = 10_000;
+  let before = 0;
   let cost = 0;
   const parts = async function* () {
-    const before = held();
     for (let i = 0; i < size; i++) {
       // As the parts of a connection come: V8 frees some of what a turn of the event loop used only after it.
       if (i % 100 === 0) await tick();
+      if (i === warm) before = held();
       if (i === size - 1) cost = held() - before;
       yield Buffer.from([i % 251]);
     }
@@ -254,7 +257,7 @@ test("a bundle that comes in parts of 1 byte costs the step about its bytes, and
   assert.equal(bundle.length, size);
   assert.ok(bundle.every((b, i) => b === i % 251));
   // It was above 5 MiB with a Buffer for each part.
-  assert.ok(cost < 2, `${cost} MiB for ${size} bytes`);
+  assert.ok(cost < 2, `${cost} MiB for ${size - warm} bytes`);
 });
 
 test("in the child, a FIFO in place of the landed bundle is refused and holds nothing; a link in place of a landed object is left out, and the cut is refused when no store holds it", async () => {
