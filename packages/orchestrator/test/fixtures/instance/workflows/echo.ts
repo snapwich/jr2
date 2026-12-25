@@ -16,7 +16,7 @@
 
 import { fromCallback } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "@jr2/orchestrator";
 import { jr2Setup } from "@jr2/orchestrator";
 import type { AgentRunInput, AgentRunReceiveEvent } from "../../../../src/turns/actor.ts";
 

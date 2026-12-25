@@ -8,7 +8,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { defineEvent, eventMap, isEventDef, type EventFrom } from "../src/define-event.ts";
+import { defineEvent, eventMap, isEventDef, type EventFrom } from "../../src/turns/define-event.ts";
 
 test("returns frozen pure data with ack default", () => {
   const approve = defineEvent({ name: "approve", input: z.object({}) });
@@ -46,7 +46,7 @@ test("`deferred` and `output` are retired: a pick's answer is the Machine's, nev
 test("no ADR names `deferred` beside `poll` as a semantics a def can still declare", async () => {
   // `deferred` is retired (ADR-0006) and `poll` is reserved (ADR-0013). Prose that lists the two
   // together (`deferred`/`poll`, `deferred` or `poll`) says a def can still declare `deferred`.
-  const adrs = fileURLToPath(new URL("../../../docs/adr/", import.meta.url));
+  const adrs = fileURLToPath(new URL("../../../../docs/adr/", import.meta.url));
   const files = (await readdir(adrs)).filter((f) => f.endsWith(".md"));
   assert.ok(files.length > 0, "the ADRs are where this test looks for them");
   const stale: string[] = [];

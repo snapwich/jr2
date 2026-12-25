@@ -37,7 +37,7 @@
 // contract, and only they are probed; any other action may do work, and is never run.
 
 import type { AnyStateMachine, UnknownActorLogic } from "xstate";
-import type { EventDef } from "@jr2/agent-protocol";
+import type { EventDef } from "../turns/define-event.ts";
 import { isAgent } from "../turns/agent.ts";
 import { isGateInvoke } from "../turns/gate-brand.ts";
 import { inputKeysOf, inputShapeOf, isEffect } from "../effects/effect.ts";

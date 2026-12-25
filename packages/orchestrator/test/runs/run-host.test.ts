@@ -10,7 +10,7 @@ import { placementKey } from "../../src/cluster/placement-key.ts";
 import assert from "node:assert/strict";
 import { assign, fromPromise, setup } from "xstate";
 import { z } from "zod";
-import { doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
+import { doneEvent, requestReviewEvent } from "../_example-events.ts";
 import { agentActorWith, type AgentAdmission, type HarnessRestarts } from "../../src/turns/actor.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

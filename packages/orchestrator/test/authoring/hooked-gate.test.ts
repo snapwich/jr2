@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fromPromise, type AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { gate, isGateSlot, lookFault } from "../../src/authoring/gate.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import { http } from "../../src/effects/http-effect.ts";

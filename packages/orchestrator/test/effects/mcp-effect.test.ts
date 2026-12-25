@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assign } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { dropSavedTails, placementOf, type EffectRow, type McpParts } from "../../src/effects/effect.ts";
 import { createEffectorClient, McpOutputShape, type McpCallOutput } from "../../src/effects/effector-wire.ts";
 import { mcp, mcpWith } from "../../src/effects/mcp-effect.ts";

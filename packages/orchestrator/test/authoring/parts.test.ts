@@ -28,7 +28,7 @@ import { jr2Setup } from "../../src/authoring/setup.ts";
 import { openBody } from "../../src/chart/open-body-actor.ts";
 import { pool, source } from "../../src/authoring/pool.ts";
 import { workspace } from "../../src/authoring/workspace.ts";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { z } from "zod";
 import { repoKey } from "../../src/config/repo-identity.ts";
 

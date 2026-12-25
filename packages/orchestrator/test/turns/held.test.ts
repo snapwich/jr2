@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assign, createMachine, fromCallback, fromPromise, raise, sendTo, type AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { agentActorWith, type HarnessRestarts } from "../../src/turns/actor.ts";
 import { OutstandingError } from "../../src/turns/registration.ts";
 import { answer } from "../../src/turns/pick.ts";

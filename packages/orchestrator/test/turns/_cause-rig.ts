@@ -4,7 +4,7 @@
 
 import type { AnyActorLogic, AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { agentActorWith } from "../../src/turns/actor.ts";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { assign, createMachine, fromCallback, setup, spawnChild, type AnyActorRef, type AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { boundRun, type Registration, type RunBinding } from "../../src/turns/registration.ts";
 import {
   effectEnded,

@@ -19,7 +19,7 @@ import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { assign } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { kubeCommands } from "../../src/cluster/command-kube.ts";
 import {
   commandObject,

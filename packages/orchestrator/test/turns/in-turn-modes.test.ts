@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assign, createActor, createMachine, fromPromise, sendTo, type AnyActorRef } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { agentActorWith, type HarnessRestarts } from "../../src/turns/actor.ts";
 import { bindRun, OutstandingError, RegistrationTable } from "../../src/turns/registration.ts";
 import { RunHost, type RunFeedEvent, type WorkflowDef } from "../../src/runs/run-host.ts";

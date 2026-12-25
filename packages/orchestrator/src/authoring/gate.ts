@@ -39,7 +39,7 @@ import {
   type InputFrom,
 } from "xstate";
 import type { z } from "zod";
-import { SENDER_KEY, type EventDef, type EventFrom } from "@jr2/agent-protocol";
+import { SENDER_KEY, type EventDef, type EventFrom } from "../turns/define-event.ts";
 import type { KindHooks } from "../hook-kinds/index.ts";
 import type { CallerRecord } from "../config/callers.ts";
 import type { Duration } from "../effects/effect.ts";

@@ -33,7 +33,7 @@ import {
   type AnyMachineSnapshot,
   type AnyStateMachine,
 } from "xstate";
-import { SENDER_KEY, type EventDef, type Sender } from "@jr2/agent-protocol";
+import { SENDER_KEY, type EventDef, type Sender } from "./define-event.ts";
 import type { AgentAdmission, SweptReads } from "./actor.ts";
 import type { CallerRecord } from "../config/callers.ts";
 import type { AnyHandler, GateSlotParts } from "../authoring/gate.ts";

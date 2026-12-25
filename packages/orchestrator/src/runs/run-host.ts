@@ -38,7 +38,7 @@ import {
   type EventSemantics,
   type Sender,
   type SenderCallerField,
-} from "@jr2/agent-protocol";
+} from "../turns/define-event.ts";
 import { allNodes, partiesAt, seatOf, senderText } from "../turns/party.ts";
 import { isGateInvoke, literalGateName } from "../turns/gate-brand.ts";
 import { GATE_ANSWERS_KEPT, type CallerRecord, type GateAnswer, type RunStarter } from "../config/callers.ts";

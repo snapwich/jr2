@@ -26,7 +26,7 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
-import { defineEvent, type EventAudience, type EventDef } from "@jr2/agent-protocol";
+import { defineEvent, type EventAudience, type EventDef } from "../turns/define-event.ts";
 import type { AgentDefinition, ThinkingLevel, WorkspaceAccess } from "../turns/agent.ts";
 import { inputKeysOf, inputShapeOf, isEffect, oneOfHolds, type InputShape } from "../effects/effect.ts";
 import { FAILURE_GUARD } from "../turns/fail.ts";

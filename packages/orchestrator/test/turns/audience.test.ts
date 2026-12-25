@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createActor, fromPromise, type AnyActorRef, type AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { defineEvent, type EventDef } from "@jr2/agent-protocol";
+import { defineEvent, type EventDef } from "../../src/turns/define-event.ts";
 import { agentActorWith } from "../../src/turns/actor.ts";
 import { bindRun, NotTakenError, RegistrationTable } from "../../src/turns/registration.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

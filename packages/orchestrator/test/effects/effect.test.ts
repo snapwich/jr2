@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assign } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { Execs } from "@jr2/harness/exec";
 import { testChildren } from "@jr2/harness/test-children";
 import { arg, type CommandOutput, type EffectLogic, type EffectRow } from "../../src/effects/effect.ts";

@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { fromPromise } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { gitlab } from "../../src/hook-kinds/gitlab.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { carry, pool, source, standingPoolOf, type PoolNextInput } from "../../src/authoring/pool.ts";

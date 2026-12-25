@@ -54,7 +54,7 @@ import {
 } from "./agent.ts";
 import { ambientHandlesFor, type AmbientHandles } from "./ambient.ts";
 import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
-import { SENDER_KEY } from "@jr2/agent-protocol";
+import { SENDER_KEY } from "./define-event.ts";
 import {
   agentAddress,
   agentSlot,

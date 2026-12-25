@@ -15,7 +15,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fromPromise, setup } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { customize } from "../../src/authoring/customize.ts";
 import { fingerprintOf } from "../../src/runs/fingerprint.ts";
 import { agent } from "../../src/turns/agent-slot.ts";

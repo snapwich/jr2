@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { discord } from "../../src/hook-kinds/discord.ts";
 import { gitlab } from "../../src/hook-kinds/gitlab.ts";
 import { slack } from "../../src/hook-kinds/slack.ts";

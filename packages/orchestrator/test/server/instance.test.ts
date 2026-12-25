@@ -788,7 +788,7 @@ test("the vocabulary rides the machine (ADR-0015) and is resolvable on the host 
     await publishTree(inst, dir, {
       "workflows/gated.ts":
         `import { z } from "zod";\n` +
-        `import { defineEvent } from "@jr2/agent-protocol";\n` +
+        `import { defineEvent } from "@jr2/orchestrator";\n` +
         `import { jr2Setup } from "@jr2/orchestrator";\n` +
         `const approve = defineEvent({ name: "approve", input: z.object({}) });\n` +
         `export const machine = jr2Setup({ events: [approve] })` +

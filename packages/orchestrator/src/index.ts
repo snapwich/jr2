@@ -12,7 +12,7 @@
 
 // Machine and events: the setup a workflow writes its Machine with, the events its parties send,
 // and the guard that makes a writing decline other senders (ADR-0011, ADR-0015).
-export { defineEvent } from "@jr2/agent-protocol";
+export { defineEvent } from "./turns/define-event.ts";
 export { jr2Setup } from "./authoring/setup.ts";
 export { sentBy } from "./turns/party.ts";
 export type { HostInjectedInput } from "./turns/vocabulary.ts";

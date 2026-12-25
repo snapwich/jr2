@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assign, createActor, sendTo, setup } from "xstate";
 import { z } from "zod";
-import { defineEvent, eventMap } from "@jr2/agent-protocol";
+import { defineEvent, eventMap } from "../../src/turns/define-event.ts";
 import {
   agentActorWith,
   workingToolNames,

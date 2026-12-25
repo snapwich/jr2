@@ -42,7 +42,8 @@ import {
   type AnyActorRef,
 } from "xstate";
 import { z } from "zod";
-import { defineEvent, doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
+import { doneEvent, requestReviewEvent } from "../_example-events.ts";
 import { agentActorWith, type AgentTurnInput, type AgentTurnPlacement } from "../../src/turns/actor.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import { pool, source, type PoolNextInput } from "../../src/authoring/pool.ts";

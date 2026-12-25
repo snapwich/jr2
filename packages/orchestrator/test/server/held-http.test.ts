@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fromPromise } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { agentActorWith } from "../../src/turns/actor.ts";
 import { createApp } from "../../src/server/http.ts";
 import { RunHost } from "../../src/runs/run-host.ts";

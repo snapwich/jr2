@@ -17,7 +17,7 @@
 
 import type { AnyStateMachine, StateNode, TransitionDefinition } from "xstate";
 import { z } from "zod";
-import type { EventAudience } from "@jr2/agent-protocol";
+import type { EventAudience } from "../turns/define-event.ts";
 import { argvText, isEffect, targetText, type EffectParts } from "../effects/effect.ts";
 import { isFailSlot } from "../turns/fail.ts";
 import { loadWarningsOf, seatsOf, vocabularyOf, type MachineSeat } from "../turns/vocabulary.ts";

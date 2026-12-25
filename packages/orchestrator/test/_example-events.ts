@@ -8,7 +8,7 @@
 // be a trap, not a starting point.
 
 import { z } from "zod";
-import { defineEvent } from "./define-event.ts";
+import { defineEvent } from "../src/turns/define-event.ts";
 
 export const doneEvent = defineEvent({
   name: "done",

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assign } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { arg, type CommandOutput } from "../../src/effects/effect.ts";
 import type { ExecPortFactory } from "../../src/turns/exec-port.ts";
 import { commandWith } from "../../src/effects/command-effect.ts";

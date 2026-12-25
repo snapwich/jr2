@@ -8,7 +8,7 @@ import { placementKey } from "../../src/cluster/placement-key.ts";
 import assert from "node:assert/strict";
 import { assign } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import {
   inputKeysOf,
   isEffect,

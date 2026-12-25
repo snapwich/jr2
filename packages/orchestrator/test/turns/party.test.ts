@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { allNodes, mayTake, partiesAt } from "../../src/turns/party.ts";
 import { NotTakenError, OutstandingError } from "../../src/turns/registration.ts";
 import type { AnyStateMachine } from "xstate";

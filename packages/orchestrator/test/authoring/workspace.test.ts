@@ -9,7 +9,7 @@ import { placementKey } from "../../src/cluster/placement-key.ts";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { assign, fromPromise, setup, spawnChild, type AnyStateMachine } from "xstate";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { agentActorWith, type MemoryKill } from "../../src/turns/actor.ts";

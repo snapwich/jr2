@@ -7,7 +7,8 @@
 
 import { assign, createMachine, spawnChild } from "xstate";
 import { z } from "zod";
-import { defineEvent, doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../src/turns/define-event.ts";
+import { doneEvent, requestReviewEvent } from "./_example-events.ts";
 import { jr2Setup } from "../src/authoring/setup.ts";
 import { agentActorWith } from "../src/turns/actor.ts";
 import { ConversationNotKept } from "../src/turns/harness-client.ts";

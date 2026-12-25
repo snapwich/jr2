@@ -23,7 +23,7 @@
 
 import type { AnyActorRef, AnyStateMachine } from "xstate";
 import type { z } from "zod";
-import type { EventDef } from "@jr2/agent-protocol";
+import type { EventDef } from "./define-event.ts";
 
 /** The key both attachments use: the machine's raw config, which survives `.provide()`. */
 type MachineKey = AnyStateMachine["config"];

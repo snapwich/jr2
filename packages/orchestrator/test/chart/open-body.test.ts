@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { assign, createActor, fromPromise, SimulatedClock, type AnyActorRef, type AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { agentActorWith, isChartAgent } from "../../src/turns/actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { CHART_BRIEFING, chartSchema, ChartRefusal, admitChart, type ParsedChart } from "../../src/chart/chart.ts";

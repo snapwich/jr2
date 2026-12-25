@@ -28,7 +28,7 @@ import type {
 } from "xstate";
 import { enqueueActions } from "xstate";
 import type { z } from "zod";
-import { SENDER_KEY, type EventDef, type Sender } from "@jr2/agent-protocol";
+import { SENDER_KEY, type EventDef, type Sender } from "./define-event.ts";
 import { isAgent } from "./agent.ts";
 import { boundRun } from "./registration.ts";
 import type { PickAnswer } from "./wire.ts";

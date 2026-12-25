@@ -36,7 +36,7 @@ import {
 } from "../../src/authoring/open-body.ts";
 import { referencesOf, resolveReferences } from "../../src/chart/references.ts";
 import { toml } from "../_toml.ts";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { gate } from "../../src/authoring/gate.ts";
 import { arg } from "../../src/effects/effect.ts";
 import type { ExecPortFactory } from "../../src/turns/exec-port.ts";

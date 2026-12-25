@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assign, createActor, fromPromise, sendTo, setup } from "xstate";
-import { doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
+import { doneEvent, requestReviewEvent } from "../_example-events.ts";
 import {
   agentActorWith,
   sweptReadsDone,

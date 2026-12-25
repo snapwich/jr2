@@ -44,7 +44,7 @@ import {
   type UnknownActorLogic,
 } from "xstate";
 import type { z } from "zod";
-import { eventMap, type EventDef, type EventFrom, type Sender } from "@jr2/agent-protocol";
+import { eventMap, type EventDef, type EventFrom, type Sender } from "../turns/define-event.ts";
 import type { AgentRunInput, AgentTurnInput, FaultTelemetry, AnyFramePath } from "../turns/actor.ts";
 import { isAgent } from "../turns/agent.ts";
 import { isEffect } from "../effects/effect.ts";

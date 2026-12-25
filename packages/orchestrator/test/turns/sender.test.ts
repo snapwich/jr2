@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
 import { assign, raise } from "xstate";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { partyHost, post, type Ran, type Slots } from "./_party.ts";
 

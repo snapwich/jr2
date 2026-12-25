@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 import { and, assign, raise, type AnyStateMachine } from "xstate";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import type { AgentLogic } from "../../src/turns/actor.ts";
 import { sentBy } from "../../src/turns/party.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

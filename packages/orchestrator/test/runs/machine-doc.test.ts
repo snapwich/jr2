@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMachine, enqueueActions, fromPromise, setup, spawnChild, type AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { fingerprintOf } from "../../src/runs/fingerprint.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { opaqueStates, serializeMachine, type MachineStateDoc } from "../../src/runs/machine-doc.ts";

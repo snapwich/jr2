@@ -18,7 +18,7 @@
 // no reply — it does not say whether work ran.
 
 import type { AnyActorRef, AnyEventObject, AnyMachineSnapshot, AnyStateMachine } from "xstate";
-import { SENDER_KEY, type Sender } from "@jr2/agent-protocol";
+import { SENDER_KEY, type Sender } from "./define-event.ts";
 import { activeBelow } from "./rest.ts";
 import type { PickAnswer } from "./wire.ts";
 

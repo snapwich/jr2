@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createActor, fromCallback, spawnChild, type AnyActorRef } from "xstate";
 import { z } from "zod";
-import { defineEvent, type EventDef } from "@jr2/agent-protocol";
+import { defineEvent, type EventDef } from "../../src/turns/define-event.ts";
 import { agentActorWith, type AgentTurnInput } from "../../src/turns/actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { agent } from "../../src/turns/agent-slot.ts";

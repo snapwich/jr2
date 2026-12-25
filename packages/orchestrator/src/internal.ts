@@ -276,6 +276,7 @@ export { defaultImageContext, discoverModules, loadCharts, loadWorkflows } from 
 // package of Machines can, such an export (a Machine, for example) is TS2742 without them.
 // packages/machines/test/exported-types.ts holds the parts that such a package shares.
 export type { AgentLogic, AgentRunReceiveEvent } from "./turns/actor.ts";
+export type { EventDef } from "./turns/define-event.ts";
 export type { FailSlot, FailureInput } from "./turns/fail.ts";
 export type { Arg, EffectLogic, EffectSnapshot, Unknown } from "./effects/effect.ts";
 export type { OpenSecret, OpenSecretMark, Secret, Text } from "./effects/http-parts.ts";

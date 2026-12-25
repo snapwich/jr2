@@ -3,7 +3,7 @@
 // ledger keeps it (ADR-0062); this module is only the action an author writes.
 
 import type { ActionFunction, EventObject, MachineContext, ParameterizedObject, ProvidedActor } from "xstate";
-import type { Sender } from "@jr2/agent-protocol";
+import type { Sender } from "../turns/define-event.ts";
 import { boundRun } from "../turns/registration.ts";
 
 /** The most text one Steering message carries, in UTF-8 bytes: the bound of

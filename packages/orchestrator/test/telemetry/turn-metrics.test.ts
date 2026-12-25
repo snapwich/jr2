@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { assign, createActor, fromPromise, sendTo, setup, type AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { defineEvent, eventMap } from "@jr2/agent-protocol";
+import { defineEvent, eventMap } from "../../src/turns/define-event.ts";
 import {
   agentActorWith,
   markChartAgent,

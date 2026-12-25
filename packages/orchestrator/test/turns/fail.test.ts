@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createActor, fromPromise, setup, toPromise } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { fail, failLogic, isFailSlot, isFailure } from "../../src/turns/fail.ts";
 import * as surface from "../../src/index.ts";
 import * as internal from "../../src/internal.ts";

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assign, fromPromise, setup } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { fail } from "../../src/turns/fail.ts";
 import { pool, source, type PoolNextInput } from "../../src/authoring/pool.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

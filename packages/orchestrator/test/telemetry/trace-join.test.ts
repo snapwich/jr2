@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { assign } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { ConversationStore, type SentEntry } from "../../src/runs/conversations.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";

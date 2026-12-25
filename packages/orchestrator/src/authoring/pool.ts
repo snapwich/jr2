@@ -52,7 +52,7 @@ import {
   type StateMachine,
 } from "xstate";
 import type { z } from "zod";
-import type { EventDef } from "@jr2/agent-protocol";
+import type { EventDef } from "../turns/define-event.ts";
 import type { KindHooks } from "../hook-kinds/index.ts";
 import type { CallerRecord } from "../config/callers.ts";
 import { poolWorker } from "../effects/dispatch-effect.ts";

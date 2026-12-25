@@ -17,7 +17,7 @@
 //   - `partyWarnings`: the load walk's warnings over parties and writings.
 
 import type { AnyActorRef, AnyEventObject, AnyMachineSnapshot, AnyStateMachine } from "xstate";
-import { SENDER_KEY, type Sender } from "@jr2/agent-protocol";
+import { SENDER_KEY, type Sender } from "./define-event.ts";
 import { isAgent } from "./agent.ts";
 import { isGateInvoke } from "./gate-brand.ts";
 import { vocabularyOf } from "./vocabulary.ts";

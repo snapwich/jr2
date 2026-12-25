@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assign, fromPromise } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { customize } from "../../src/authoring/customize.ts";
 import { arg, isEffect, type CommandOutput, type EffectLogic } from "../../src/effects/effect.ts";
 import { commandWith } from "../../src/effects/command-effect.ts";

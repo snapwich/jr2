@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assign } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
+import { defineEvent } from "../../src/turns/define-event.ts";
 import { dropSavedTails, type EffectRow } from "../../src/effects/effect.ts";
 import { createEffectorClient, MAX_START_BYTES, type HttpOutput } from "../../src/effects/effector-wire.ts";
 import { httpWith } from "../../src/effects/http-effect.ts";
