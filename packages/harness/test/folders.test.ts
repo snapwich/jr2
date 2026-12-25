@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { layoutFaults, readSources, type Layout } from "../../../scripts/import-graph.mts";
 
 const layout: Layout = {
+  name: "@jr2/harness",
   folders: [
     ["lib", "general code that knows no Turn and no Sandbox"],
     ["wire", "the shapes that the Orchestrator and the Harness share"],
@@ -43,7 +44,7 @@ test("src has no cycle of value imports, and each import goes with the direction
   assert.deepEqual(layoutFaults(sources, layout), []);
 });
 
-test("the check fails on a planted cycle, on a planted import the wrong way, and when it finds no files", () => {
+test("the check fails on a planted cycle, a planted import the wrong way or by the package's own name, and when it finds no files", () => {
   const planted = (files: Record<string, string>) =>
     layoutFaults(new Map([...sources, ...Object.entries(files)]), layout);
 
@@ -57,5 +58,16 @@ test("the check fails on a planted cycle, on a planted import the wrong way, and
   assert.deepEqual(planted({ "lib/planted.ts": 'import type { X } from "../server/serve.ts";\n' }), [
     "lib/planted.ts imports server/serve.ts (type): server is above lib",
   ]);
+  // The package's own name leads through an entry, so it is a fault in each form.
+  assert.deepEqual(
+    planted({
+      "lib/planted.ts":
+        'export { x } from "@jr2/harness/wire";\nimport type { Y } from "@jr2/harness";\nawait import("@jr2/harness/wire");\n',
+    }),
+    [
+      "lib/planted.ts imports @jr2/harness/wire (value): src does not import its own package by name",
+      "lib/planted.ts imports @jr2/harness (type): src does not import its own package by name",
+    ],
+  );
   assert.match(layoutFaults(new Map(), layout)[0]!, /^src has no files/);
 });

@@ -8,6 +8,10 @@
 // The kind of an import is what Node loads, not what the program uses: `import type` is erased, and
 // `import { type A }` still loads the module, so it is a value import. A cycle of type imports alone
 // has no order of evaluation to break, so the first rule permits it. The second rule reads both kinds.
+//
+// A file of `src` does not import its own package by name: such an import goes through an entry, which
+// loads almost every folder, so neither rule would see where it goes. An `import()` of a computed URL has
+// no name to read, and no rule sees it.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -22,6 +26,8 @@ export type ImportEdge = { from: string; to: string; kind: "value" | "type" };
 export type Exception = ImportEdge & { why: string };
 
 export type Layout = {
+  /** The name of the package, which no file of its own `src` imports. */
+  name: string;
   /** The folders of `src`, from the base up, and what each one has. */
   folders: ReadonlyArray<readonly [folder: string, holds: string]>;
   /** The files at the root of `src`. */
@@ -29,21 +35,26 @@ export type Layout = {
   exceptions: readonly Exception[];
 };
 
-/** Read the modules below `src`: `.ts`, and `.js` for a generated one. A `.d.ts` is no module. */
+/** Read the modules below `src`: TypeScript, and JavaScript for a generated one. A `.d.ts` is no module. */
 export function readSources(src: string): Sources {
   const files = readdirSync(src, { recursive: true, withFileTypes: true })
-    .filter((e) => e.isFile() && /\.(ts|js)$/.test(e.name) && !e.name.endsWith(".d.ts"))
+    .filter((e) => e.isFile() && /\.[cm]?[jt]sx?$/.test(e.name) && !/\.d\.[cm]?ts$/.test(e.name))
     .map((e) => join(e.parentPath, e.name).slice(src.length).replaceAll("\\", "/").replace(/^\/+/, ""));
   return new Map(files.sort().map((f) => [f, readFileSync(join(src, f), "utf8")]));
 }
 
-/** Each relative import of each file, one edge for a pair of files and a kind. */
-export function importsOf(sources: Sources): ImportEdge[] {
+const isOwnName = (specifier: string, name: string): boolean => specifier === name || specifier.startsWith(`${name}/`);
+
+/** Each import of each file that is relative or has the package's own name, one edge for a pair of files
+ * and a kind. The `to` of the second sort is the specifier. */
+function importsOf(sources: Sources, name: string): ImportEdge[] {
   const edges = new Map<string, ImportEdge>();
   for (const [from, text] of sources) {
     const add = (specifier: ts.Node | undefined, kind: ImportEdge["kind"]): void => {
-      if (specifier === undefined || !ts.isStringLiteralLike(specifier) || !specifier.text.startsWith(".")) return;
-      const to = posix.join(posix.dirname(from), specifier.text);
+      if (specifier === undefined || !ts.isStringLiteralLike(specifier)) return;
+      const own = isOwnName(specifier.text, name);
+      if (!own && !specifier.text.startsWith(".")) return;
+      const to = own ? specifier.text : posix.join(posix.dirname(from), specifier.text);
       edges.set(`${from} ${to} ${kind}`, { from, to, kind });
     };
     const visit = (n: ts.Node): void => {
@@ -100,11 +111,15 @@ export function layoutFaults(sources: Sources, layout: Layout): string[] {
   for (const folder of order)
     if (![...sources.keys()].some((f) => folderOf(f) === folder)) faults.push(`the folder ${folder} has no files`);
 
-  const edges = importsOf(sources);
+  const edges = importsOf(sources, layout.name);
   for (const cycle of valueCycles(edges)) faults.push(`a cycle of value imports: ${cycle.join(" -> ")}`);
 
   const permitted = new Set<Exception>();
   for (const { from, to, kind } of edges) {
+    if (isOwnName(to, layout.name)) {
+      faults.push(`${from} imports ${to} (${kind}): src does not import its own package by name`);
+      continue;
+    }
     if (!sources.has(to)) {
       faults.push(`${from} imports ${to}, which is no module of src`);
       continue;

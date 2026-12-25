@@ -14,6 +14,7 @@ const BINDING =
   "a run's binding is the one way from an actor to the host, so its type names the ports and the rows of the folders above";
 
 const layout: Layout = {
+  name: "@jr2/orchestrator",
   folders: [
     ["lib", "general code that knows no Machine and no run"],
     ["hook-kinds", "the kinds of a Hook"],
@@ -76,7 +77,7 @@ test("src has no cycle of value imports, and each import goes with the direction
   assert.deepEqual(layoutFaults(sources, layout), []);
 });
 
-test("the check fails on a planted cycle, on a planted import the wrong way, and when it finds no files", () => {
+test("the check fails on a planted cycle, a planted import the wrong way or by the package's own name, and when it finds no files", () => {
   const planted = (files: Record<string, string>) =>
     layoutFaults(new Map([...sources, ...Object.entries(files)]), layout);
 
@@ -96,6 +97,17 @@ test("the check fails on a planted cycle, on a planted import the wrong way, and
     planted({ "turns/registration.ts": `${registration}\nexport { gate } from "../authoring/gate.ts";\n` }).includes(
       "turns/registration.ts imports authoring/gate.ts (value): authoring is above turns",
     ),
+  );
+  // The package's own name leads through an entry, so it is a fault in each form.
+  assert.deepEqual(
+    planted({
+      "lib/planted.ts":
+        'export { x } from "@jr2/orchestrator/internal";\nimport type { Y } from "@jr2/orchestrator";\nawait import("@jr2/orchestrator/internal");\n',
+    }),
+    [
+      "lib/planted.ts imports @jr2/orchestrator/internal (value): src does not import its own package by name",
+      "lib/planted.ts imports @jr2/orchestrator (type): src does not import its own package by name",
+    ],
   );
   assert.match(layoutFaults(new Map(), layout)[0]!, /^src has no files/);
 });
