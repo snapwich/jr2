@@ -90,7 +90,7 @@ type Converged struct {
 	ClusterCIDRs []string `json:"clusterCidrs"`
 	// HarnessConfig is the Instance's harness config: what its Harnesses can reach (the custom model
 	// provider less its key, the catalog's gateways, the remote MCP servers), as
-	// packages/harness/src/spec.ts reads it (ADR-0018, ADR-0059). `jr2 up` writes it. The
+	// packages/harness/src/wire/spec.ts reads it (ADR-0018, ADR-0059). `jr2 up` writes it. The
 	// operator never reads it: it gives it, as it is, to each `harness` container as
 	// `JR2_HARNESS_JSON`. Absent: the Harness has no provider of its own.
 	// +optional

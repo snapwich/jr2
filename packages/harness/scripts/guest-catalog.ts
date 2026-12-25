@@ -7,7 +7,7 @@
 //   node packages/harness/scripts/guest-catalog.ts [out-file]   (default: guest-catalog.generated.ts)
 //
 // `just guest-catalog` runs it. The script formats the file with the repo's prettier config itself,
-// so the checked-in text is exactly what it makes. Run it at each pi bump. `test/guest-catalog.test.ts`
+// so the checked-in text is exactly what it makes. Run it at each pi bump. `test/claude-code/guest-catalog.test.ts`
 // is the gate: it checks the table against pi itself, and that the file is this script's text.
 
 import { readFileSync, writeFileSync } from "node:fs";

@@ -5,7 +5,7 @@
 //   node packages/harness/scripts/model-keys.ts [out-file]   (default: model-keys.generated.ts)
 //
 // `just model-keys` runs it. The script formats the file with the repo's prettier config itself, so
-// the checked-in text is exactly what it makes. Run it at each pi bump. `test/model-keys.test.ts` is
+// the checked-in text is exactly what it makes. Run it at each pi bump. `test/provider/model-keys.test.ts` is
 // the gate: it checks the table against pi itself, and that the file is this script's text.
 
 import { readFileSync, writeFileSync } from "node:fs";

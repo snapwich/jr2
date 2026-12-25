@@ -1,7 +1,7 @@
 # The @kind tier's Sandbox Image for an Agent with a guest harness (ADR-0086): the base and the git
 # layer of `images/default`, and Claude Code, which the user installs in the Sandbox Image as on any
 # machine. jr2 does not deliver it. The version is the one that Stage 3 measured (2.1.346), inside the
-# range of the Harness's pinned Agent SDK (`CLAUDE_VERSIONS`, packages/harness/src/claude-process.ts).
+# range of the Harness's pinned Agent SDK (`CLAUDE_VERSIONS`, packages/harness/src/claude-code/claude-process.ts).
 # The model is the tier's scripted Anthropic Messages endpoint (`e2e/lib/fake-anthropic.ts`),
 # so the program is real and only the model is faked (ADR-0038).
 #

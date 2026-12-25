@@ -69,7 +69,7 @@ const REPO_HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])
  * letters, digits and `-`, at most 253 characters in all, that is not an address in any spelling (`isAddressLike`,
  * ADR-0084). The host of a Repo is an Intercepted host of each Sandbox that has the Repo (ADR-0053): the Sandbox's
  * resolver answers its name, and the Sandbox's CA names no address. `httpsUrlOf` in
- * `packages/harness/src/repo-network.ts` applies the same rule to a url that a run gives.
+ * `packages/harness/src/repo/repo-network.ts` applies the same rule to a url that a run gives.
  */
 export function repoHostFault(host: string): "address" | "name" | undefined {
   if (isAddressLike(host)) return "address";

@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { KIT_COMMANDS } from "../src/build.ts";
 
 type Listening = { address: { port: number }; close: () => Promise<void> };
-const wire = (await import(new URL("../../harness/src/custodian-wire.ts", import.meta.url).href)) as {
+const wire = (await import(new URL("../../harness/src/server/custodian-wire.ts", import.meta.url).href)) as {
   KEYS_PORT: number;
   HEALTH_PORT: number;
   serveKeys: (publicKey: string, opts: { port?: number; host?: string }) => Promise<Listening>;

@@ -16,7 +16,7 @@ const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 
 // clean are the `-c` keys of each git that the Effector spawns in a Sandbox: no hook, no fsmonitor,
 // no command of the Agent's config that a read would run, no auxiliary file that git trusts, and
-// any owner of the repository (the cut's CLEAN, packages/harness/src/cut.ts). This keeps the
+// any owner of the repository (the cut's CLEAN, packages/harness/src/repo/cut.ts). This keeps the
 // Agent's config from making a read of the Effector's slow or strange; what the git answers is
 // still the Sandbox's word, and the Effector checks it.
 var clean = []string{

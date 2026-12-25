@@ -471,7 +471,7 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 		},
 		// The Harness holds Stand-ins only (ADR-0059): no Secret, no file of a secret and no CA of
 		// jr2's. Its calls for a model or an MCP server go to `proxy` on the pod's loopback, as
-		// plain HTTP, so it trusts no CA (packages/harness/src/proxy-reach.ts).
+		// plain HTTP, so it trusts no CA (packages/harness/src/provider/proxy-reach.ts).
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "harness-keys", MountPath: KeyDir},
 			{Name: "conversations", MountPath: ConversationsDir},

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { KERNEL_KILL_NOTICE_FRAGMENTS, kernelKillNotice } from "./kernel-notice.ts";
 
 test("the Briefing still writes each fragment of the kernel kill's notice (ADR-0062)", () => {
-  const briefing = readFileSync(new URL("../../packages/harness/src/briefing.ts", import.meta.url), "utf8");
+  const briefing = readFileSync(new URL("../../packages/harness/src/turn/briefing.ts", import.meta.url), "utf8");
   for (const fragment of KERNEL_KILL_NOTICE_FRAGMENTS) assert.ok(briefing.includes(fragment), fragment);
 });
 

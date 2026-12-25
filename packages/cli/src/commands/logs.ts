@@ -8,7 +8,7 @@
 //
 // `-f` follows: it prints what is kept, then each new entry as the Orchestrator keeps it, and
 // starts to follow each new conversation of the run, until the run is not live and no conversation
-// is open. The line format is the Harness's `printLines` (packages/harness/src/printer.ts); the CLI
+// is open. The line format is the Harness's `printLines` (packages/harness/src/turn/printer.ts); the CLI
 // does not import the Harness, so it is stated again here, and the test holds the two the same.
 
 import { JR2Client, type ConversationEntryView, type KeptConversationView } from "../client.ts";

@@ -37,7 +37,7 @@ type ProxyFacts struct {
 	Held []HeldSecret `json:"held,omitempty"`
 	// Targets are the Harness's targets on `proxy`'s loopback listener (ADR-0059): `model-<provider
 	// id>` for a model provider and `mcp-<server name>` for a remote MCP server
-	// (packages/harness/src/proxy-reach.ts).
+	// (packages/harness/src/provider/proxy-reach.ts).
 	// +optional
 	Targets []ProxyTarget `json:"targets,omitempty"`
 	// Repos are the Repos that the Workspace binds at `jr2 up` (ADR-0053): a static Binding or a
@@ -129,7 +129,7 @@ type BoundRepo struct {
 type HarnessFacts struct {
 	// HeldSecrets are the Held secrets whose Stand-ins the Harness holds: the model keys and the
 	// MCP servers' secrets of its Agents. Each one is in `proxy.held`. The operator gives them as
-	// `JR2_HELD_SECRETS`, comma-separated (packages/harness/src/proxy-reach.ts).
+	// `JR2_HELD_SECRETS`, comma-separated (packages/harness/src/provider/proxy-reach.ts).
 	// +optional
 	HeldSecrets []string `json:"heldSecrets,omitempty"`
 	// GrantedSecrets are the Held secrets that the `workspace()` grants: the Harness gives their

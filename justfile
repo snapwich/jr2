@@ -276,7 +276,7 @@ guest-catalog:
 
 # write the Go and the JavaScript code of the guest protocol from proto/ (ADR-0088; needs go; check in the result)
 guest-protocol:
-    rm -rf packages/custodian/internal/guestpb packages/harness/src/guestpb
+    rm -rf packages/custodian/internal/guestpb packages/harness/src/guest/guestpb
     pnpm exec buf generate proto --template proto/buf.gen.yaml
 
 # build the operator controller image by hand and load it into kind (a shortcut, not a prerequisite)

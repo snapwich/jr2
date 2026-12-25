@@ -91,7 +91,7 @@ test("toolResultOf finds the result of one tool call by its id, as a string or a
  * preflight (pi 1.5.0 added a deferred placeholder tool) fails here, and not at each converge.
  */
 test("the real preflight of each admitted model is the preflight to the server, and its verdict is ok", async (t) => {
-  const provider = new URL("../../packages/harness/src/provider.ts", import.meta.url).href;
+  const provider = new URL("../../packages/harness/src/provider/provider.ts", import.meta.url).href;
   const { checkModel, modelsFor } = (await import(provider)) as {
     checkModel: (models: unknown, specifier: string) => Promise<{ kind: string; reason?: string }>;
     modelsFor: (harness: unknown, env: Record<string, string>) => unknown;
@@ -229,7 +229,7 @@ test("sumUsage adds each count to its own count", () => {
 });
 
 test("the restart text is the one the Harness gives a resumed claude (claude-turn.ts)", () => {
-  const turn = source("packages/harness/src/claude-turn.ts");
+  const turn = source("packages/harness/src/claude-code/claude-turn.ts");
   const found = /export const CLAUDE_RESTARTED =\s*"([^"]*)";/.exec(turn);
   assert.ok(found, "claude-turn.ts still states CLAUDE_RESTARTED as one string");
   assert.equal(found[1], CLAUDE_RESTARTED);
@@ -304,7 +304,7 @@ test("each refusal of the guest route is proxy's status, kind and words (guest_t
 });
 
 test("the fault of a Sandbox Image with no claude is the Harness's, with the range it states (claude-process.ts)", () => {
-  const process = source("packages/harness/src/claude-process.ts");
+  const process = source("packages/harness/src/claude-code/claude-process.ts");
   const range =
     /export const CLAUDE_VERSIONS = \{ floor: \[(\d+), (\d+), (\d+)\], below: \[(\d+), (\d+), (\d+)\] \}/.exec(process);
   assert.ok(range, "claude-process.ts still states CLAUDE_VERSIONS as a floor and a version below");

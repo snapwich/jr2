@@ -5,10 +5,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./wire": "./src/wire.ts",
-    "./exec": "./src/exec.ts",
-    "./app": "./src/app.ts",
-    "./children": "./src/children.ts",
+    "./wire": "./src/wire/wire.ts",
+    "./exec": "./src/guest/exec.ts",
+    "./app": "./src/server/app.ts",
+    "./children": "./src/guest/children.ts",
     "./test-children": "./test/support/children.ts"
   },
   "scripts": {

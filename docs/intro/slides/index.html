@@ -950,7 +950,7 @@ jr2Setup({ actors: { triager, <b>coding</b> } })
         <section data-kicker="in the box">
           <h2>any model, chosen per Agent</h2>
           <!-- Sources: ADR-0018 (harness declares reach, the definition makes the choice; one custom
-               OpenAI-compatible provider), packages/harness/src/provider.ts (pi-ai's built-in catalog plus the custom
+               OpenAI-compatible provider), packages/harness/src/provider/provider.ts (pi-ai's built-in catalog plus the custom
                provider, one registry; `<provider>/<modelId>` split at the first slash), config.ts HeldSecret and
                ADR-0059 (a held secret goes to the Custodian alone; a known model key with no `hosts` is bound to the
                host pi's catalog sends its calls to; a model key in harness.env is refused, R1), ADR-0057 (Dials: model, thinkingLevel per

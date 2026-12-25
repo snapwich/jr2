@@ -6,7 +6,7 @@
 // guest agent, on a connection that the guest agent opened and on which the Effector proved its
 // key, for the few things that a push and a file body need. EVERYTHING THAT A CONNECTION SENDS IS
 // DATA OF THE SANDBOX (or of a Command pod). So, as the Harness's listener does
-// (packages/harness/src/guest-listener.ts):
+// (packages/harness/src/guest/guest-listener.ts):
 //
 //   - the TLS handshake and the hello together have HelloTimeout (5 s), and the listener refuses a first frame whose
 //     length is above the bound of a Hello before it reads the frame;

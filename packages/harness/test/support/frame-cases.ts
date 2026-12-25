@@ -14,9 +14,9 @@ import {
   Refusal,
   START_BYTES,
   type RefusalClass,
-} from "../../src/guest-frame.ts";
-import { FromGuestSchema, ToGuestSchema } from "../../src/guestpb/jr2/guest/v1/guest_pb.js";
-import { limit as limitOption, TextKind, type Limit } from "../../src/guestpb/jr2/guest/v1/limit_pb.js";
+} from "../../src/guest/guest-frame.ts";
+import { FromGuestSchema, ToGuestSchema } from "../../src/guest/guestpb/jr2/guest/v1/guest_pb.js";
+import { limit as limitOption, TextKind, type Limit } from "../../src/guest/guestpb/jr2/guest/v1/limit_pb.js";
 
 /** A part of a message: bytes, `times` times (1 or more; default once). So a case of 64 MiB is a short line. */
 export type Piece = { hex: string; times?: number };

@@ -4,10 +4,10 @@
 // tool or the prompt from `@jr2/harness`: `fake-provider.test.ts` pins the copies against the source,
 // and `anthropic-script.test.ts` runs the real `checkModel` against the Anthropic wire.
 
-/** The one tool `jr2 up`'s provider preflight offers (`CHECK_TOOL`, `packages/harness/src/provider.ts`). */
+/** The one tool `jr2 up`'s provider preflight offers (`CHECK_TOOL`, `packages/harness/src/provider/provider.ts`). */
 export const PREFLIGHT_TOOL = "ping";
 
-/** The preflight's prompt (`checkModel`, `packages/harness/src/provider.ts`), pinned as `PREFLIGHT_TOOL` is. */
+/** The preflight's prompt (`checkModel`, `packages/harness/src/provider/provider.ts`), pinned as `PREFLIGHT_TOOL` is. */
 export const PREFLIGHT_PROMPT = "Call the ping tool.";
 
 /**

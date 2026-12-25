@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { isPreflight, PI_DEFERRED_PLACEHOLDER, PREFLIGHT_PROMPT, PREFLIGHT_TOOL } from "./preflight.ts";
 
 test("the preflight's tool and prompt are the ones the Harness's provider preflight sends", () => {
-  const provider = readFileSync(new URL("../../packages/harness/src/provider.ts", import.meta.url), "utf8");
+  const provider = readFileSync(new URL("../../packages/harness/src/provider/provider.ts", import.meta.url), "utf8");
   const checkTool = /const CHECK_TOOL: Tool = \{\s*name: "([^"]*)"/.exec(provider);
   assert.ok(checkTool, "provider.ts still names its check tool in CHECK_TOOL");
   assert.equal(checkTool[1], PREFLIGHT_TOOL);

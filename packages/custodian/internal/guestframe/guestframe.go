@@ -1,7 +1,7 @@
 // Package guestframe is the frame of the guest protocol, and the one check of a message
 // (proto/jr2/guest/v1/guest.proto, ADR-0088). The guest agent and the Effector use it, and
-// packages/harness/src/guest-frame.ts is the same in TypeScript: the cases of proto/jr2/guest/v1/testdata, and the
-// cases that each language makes from the definition, hold the two equal.
+// packages/harness/src/guest/guest-frame.ts is the same in TypeScript: the cases of proto/jr2/guest/v1/testdata, and
+// the cases that each language makes from the definition, hold the two equal.
 //
 // It holds no state. A reader does these steps for each frame, in this order (Reader.Read does the first three):
 //

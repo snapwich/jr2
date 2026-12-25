@@ -5,10 +5,10 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { create } from "@bufbuild/protobuf";
-import { atGuest, atHarness, decode } from "../../src/guest-frame.ts";
-import { FrameInput } from "../../src/guest-input.ts";
-import { FromGuestSchema, ToGuestSchema, type FromGuest } from "../../src/guestpb/jr2/guest/v1/guest_pb.js";
-import { Spawner, type ChannelSink, type GuestEvent, type SpawnerTransport } from "../../src/spawner.ts";
+import { atGuest, atHarness, decode } from "../../src/guest/guest-frame.ts";
+import { FrameInput } from "../../src/guest/guest-input.ts";
+import { FromGuestSchema, ToGuestSchema, type FromGuest } from "../../src/guest/guestpb/jr2/guest/v1/guest_pb.js";
+import { Spawner, type ChannelSink, type GuestEvent, type SpawnerTransport } from "../../src/guest/spawner.ts";
 
 /** A frame that the client sent: its call, its kind by the name of its field, and its fields. */
 export type Sent = { call: number; kind: string; body: Record<string, unknown> };

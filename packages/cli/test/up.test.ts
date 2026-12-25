@@ -54,7 +54,7 @@ import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
 type PodContainer = { name: string; image?: string };
 type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
 type McpPreflightVerdict = { kind: "listed"; tools: string[] } | { kind: "refused" | "warn" | "fault"; reason: string };
-const harnessLines = (await import(new URL("../../harness/src/preflight-line.ts", import.meta.url).href)) as {
+const harnessLines = (await import(new URL("../../harness/src/provider/preflight-line.ts", import.meta.url).href)) as {
   preflightLine: (specifier: string, verdict: PreflightVerdict) => string;
   preflightStart: (specifier: string) => string;
   mcpPreflightLine: (server: string, verdict: McpPreflightVerdict) => string;
@@ -7560,7 +7560,7 @@ test("the check pod is made as a Custodian is made: a proxy sidecar holds the va
     "/usr/local/bin/tini",
     "--",
     "/usr/local/bin/node",
-    "/opt/jr2-harness/src/provider-preflight.ts",
+    "/opt/jr2-harness/src/server/provider-preflight.ts",
     "vllm/qwen-x",
     PREFLIGHT_MCP_ARG,
     "slack",

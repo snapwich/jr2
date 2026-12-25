@@ -15,7 +15,7 @@ import { mkStore, waitFor } from "../_fixtures.ts";
 
 test("the branch rule: the Orchestrator's copy is the program's, because the program runs alone in the pod", async () => {
   // By a held string: the file is outside this package's root, and only the test reads across.
-  const program = "../../../harness/src/cut.ts";
+  const program = "../../../harness/src/repo/cut.ts";
   const cut = (await import(program)) as { BRANCH_NAME: RegExp };
   assert.equal(BRANCH_NAME.source, cut.BRANCH_NAME.source);
   assert.equal(BRANCH_NAME.flags, cut.BRANCH_NAME.flags);

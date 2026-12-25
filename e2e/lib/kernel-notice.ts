@@ -1,9 +1,9 @@
 // The words of the notice of a kernel kill that the guard counted (ADR-0061, ADR-0062), as the
-// Briefing writes them (`noticeText` in `packages/harness/src/briefing.ts`). A black-box tier cannot
+// Briefing writes them (`noticeText` in `packages/harness/src/turn/briefing.ts`). A black-box tier cannot
 // import them from `@jr2/harness`, so this is a copy, and `kernel-notice.test.ts` pins it against
 // the source.
 
-/** Why the kernel killed, as the guard tells it (`KILL_CAUSES` in `packages/harness/src/wire.ts`);
+/** Why the kernel killed, as the guard tells it (`KILL_CAUSES` in `packages/harness/src/wire/wire.ts`);
  * absent when the guard could not tell. */
 export type KernelKillCause = "limit" | "sandbox";
 

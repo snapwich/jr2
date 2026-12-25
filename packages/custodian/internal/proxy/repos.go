@@ -177,7 +177,7 @@ func parseRepo(raw string) (*repo, error) {
 
 // RepoHTTPSURL is the Repo's own https url, which a clone through `proxy` asks for: `https://<host>`,
 // the port of an https url that names one, then the path of the Repo's identity and `.git`. It is
-// the url of the Harness's attach (httpsUrlOf, packages/harness/src/repo-network.ts), so a clone of
+// the url of the Harness's attach (httpsUrlOf, packages/harness/src/repo/repo-network.ts), so a clone of
 // a Command pod lands on the path that `proxy` sends to the cache, as a Sandbox's does (ADR-0053,
 // ADR-0068). A url that the cache refuses has none.
 func RepoHTTPSURL(raw string) (string, error) {

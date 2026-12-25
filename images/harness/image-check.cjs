@@ -57,11 +57,11 @@ if (bad.length > 0) {
   process.exit(1);
 }
 Promise.all([
-  import("/opt/jr2-harness/src/custodian-wire.ts"),
+  import("/opt/jr2-harness/src/server/custodian-wire.ts"),
   // The guest protocol's client and listener, with its generated code and the protobuf runtime (ADR-0088).
-  import("/opt/jr2-harness/src/guest-listener.ts"),
+  import("/opt/jr2-harness/src/guest/guest-listener.ts"),
   // The Turn of a guest harness, with the Agent SDK and its peers (ADR-0086).
-  import("/opt/jr2-harness/src/claude-turn.ts"),
+  import("/opt/jr2-harness/src/claude-code/claude-turn.ts"),
 ]).then(
   () => console.log("jr2-harness image check: ok"),
   (err) => {

@@ -117,9 +117,9 @@ test("a kept log that lost the trial's own prompt voids the trial: never a miss,
 });
 
 test("the two answers it reads by their start are the Harness's words (menu.ts)", () => {
-  // The words are the Menu's (packages/harness/src/menu.ts `stalePickResult`, `unknownPickResult`):
+  // The words are the Menu's (packages/harness/src/turn/menu.ts `stalePickResult`, `unknownPickResult`):
   // a black-box tier cannot import them, so this pins the copy against the source.
-  const menu = readFileSync(new URL("../../packages/harness/src/menu.ts", import.meta.url), "utf8");
+  const menu = readFileSync(new URL("../../packages/harness/src/turn/menu.ts", import.meta.url), "utf8");
   const body = (name: string): string => {
     const start = menu.indexOf(`export function ${name}(`);
     assert.notEqual(start, -1, `menu.ts still has ${name}`);

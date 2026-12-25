@@ -311,7 +311,7 @@ test("a kept conversation that opens with an earlier trial's late lines is read 
 test("a kept conversation's calls are its Agents' own: the run narrative echo and another Harness's markers are not calls", () => {
   // A Workspace Harness's log: the conversation, and the echo the Orchestrator pushes beside it — a
   // status at every transition, an Emit, and an Agent's admission and pick on another Harness — in
-  // the shapes the Harness's printer writes them (packages/harness/test/echo.test.ts pins them).
+  // the shapes the Harness's printer writes them (packages/harness/test/turn/echo.test.ts pins them).
   const kept = [
     "2026-10-13T10:00:00Z [coder] [prompt] [t0-abcdef] Fix the failing test.",
     "2026-10-13T10:00:01Z [coder] [bash] node --test",
@@ -329,7 +329,7 @@ test("a kept conversation's calls are its Agents' own: the run narrative echo an
 
 // Each pick's answer in a kept conversation (ADR-0023, ADR-0066): the Harness prints a Menu call's
 // result after its call, as the model read it, in the shapes its printer writes
-// (packages/harness/test/printer.test.ts pins them).
+// (packages/harness/test/turn/printer.test.ts pins them).
 test("a kept conversation pairs each pick with the answer the model read, and a Working tool's call has none", () => {
   const kept = [
     "2026-10-13T10:00:00Z [coder] [prompt] [t0-abcdef] Commit, then publish.",

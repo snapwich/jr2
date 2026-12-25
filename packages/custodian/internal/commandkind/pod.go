@@ -404,7 +404,7 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 }
 
 // clone clones the Repo into the pod's checkout folder, as a Sandbox's attach does
-// (packages/harness/src/attach.ts, ADR-0051): `git clone --no-checkout --filter=blob:limit=1m` of
+// (packages/harness/src/repo/attach.ts, ADR-0051): `git clone --no-checkout --filter=blob:limit=1m` of
 // the Repo's own https url, with the trust of the system store, under the clean config of each git
 // of the Effector. The pod's resolver and its Fence send it to the pair's `proxy`, and `proxy` to
 // the cache. It gives "" or the words of why the command could not start: git's last lines, which

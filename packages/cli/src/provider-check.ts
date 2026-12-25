@@ -45,7 +45,7 @@ export const CHECK_PROXY_CONTAINER = "proxy";
 /** Where the stock Harness image keeps its programs (images/harness/Dockerfile). */
 const TINI = "/usr/local/bin/tini";
 const NODE = "/usr/local/bin/node";
-const PREFLIGHT_SCRIPT = "/opt/jr2-harness/src/provider-preflight.ts";
+const PREFLIGHT_SCRIPT = "/opt/jr2-harness/src/server/provider-preflight.ts";
 const UID = 65532;
 
 /** The Stand-in of a Held secret (ADR-0059): `jr2-held-<NAME>` (`standInOf` in `@jr2/harness`). It is no secret: it

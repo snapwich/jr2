@@ -3,7 +3,7 @@
 // cache's word that `mode` chooses. So a cut's read before its fetch and its read after it see one
 // ask, and that ask's word. `fake-proxy.ts` is the stand-in that serves the fetch itself.
 
-import type { FetchesReader, FetchResult, RepoFetches } from "../../src/proxy-reach.ts";
+import type { FetchesReader, FetchResult, RepoFetches } from "../../src/provider/proxy-reach.ts";
 
 export type FakeFetches = {
   read: FetchesReader;

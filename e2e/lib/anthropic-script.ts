@@ -24,7 +24,7 @@ export const MENU_PREFIX = "mcp__jr2__";
 
 /**
  * The text that the Harness gives a Turn whose `claude` ended in its middle, when it resumes it
- * (`CLAUDE_RESTARTED`, packages/harness/src/claude-turn.ts). A black-box tier cannot import it:
+ * (`CLAUDE_RESTARTED`, packages/harness/src/claude-code/claude-turn.ts). A black-box tier cannot import it:
  * `anthropic-script.test.ts` pins the copy against the source.
  */
 export const CLAUDE_RESTARTED =
@@ -294,7 +294,7 @@ function refusal(status: number, type: string, text: string): GuestRefusal {
 /**
  * The fault of a Turn of a guest harness whose Sandbox Image has no `claude` (ADR-0086): what the
  * Harness says when `claude --version` finds no program, with the range of versions that the pinned
- * Agent SDK supports (`checkClaudeVersion`, packages/harness/src/claude-process.ts).
+ * Agent SDK supports (`checkClaudeVersion`, packages/harness/src/claude-code/claude-process.ts).
  * `anthropic-script.test.ts` pins the copy against the source.
  */
 export const NO_CLAUDE =

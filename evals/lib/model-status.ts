@@ -83,11 +83,11 @@ export function outputOf(last: {
 export type HistoryMessage = { role: string; text: string };
 
 /** The fixed words of a memory kill's notice, as the Briefing writes it (`noticeText` in
- * `packages/harness/src/briefing.ts`, ADR-0062). */
+ * `packages/harness/src/turn/briefing.ts`, ADR-0062). */
 export const MEMORY_KILL_NOTICE = "killed at its memory limit";
 
 /** The fixed words of the notice of a kernel kill that the guard counted (ADR-0061), as the Briefing
- * writes it (`noticeText` in `packages/harness/src/briefing.ts`, ADR-0062): one process or several,
+ * writes it (`noticeText` in `packages/harness/src/turn/briefing.ts`, ADR-0062): one process or several,
  * with a Turn or without. */
 export const KERNEL_KILL_NOTICE = "Notice: the kernel killed ";
 

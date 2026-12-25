@@ -14,10 +14,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 for (const file of ["key-cert.ts", "pinned-tls.ts", "log-line.ts"]) {
   test(`${file} is the same in @jr2/orchestrator and @jr2/harness`, () => {
     const ours = readFileSync(join(here, "..", "..", "src", "lib", file), "utf8");
-    const theirs = readFileSync(join(here, "..", "..", "..", "harness", "src", file), "utf8");
+    const theirs = readFileSync(join(here, "..", "..", "..", "harness", "src", "lib", file), "utf8");
     assert.ok(
       ours === theirs,
-      `packages/orchestrator/src/lib/${file} and packages/harness/src/${file} differ: copy one to the other`,
+      `packages/orchestrator/src/lib/${file} and packages/harness/src/lib/${file} differ: copy one to the other`,
     );
   });
 }

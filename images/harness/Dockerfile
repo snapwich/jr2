@@ -91,7 +91,7 @@ WORKDIR /opt/jr2-harness
 COPY --from=deps /opt/jr2-harness/package.json ./package.json
 COPY --from=deps /opt/jr2-harness/node_modules ./node_modules
 # Node 24 strips the types natively: @jr2/harness ships as source, with no build step (ADR-0010). The
-# code of the guest protocol is in it, generated and checked in as JavaScript (src/guestpb, ADR-0088).
+# code of the guest protocol is in it, generated and checked in as JavaScript (src/guest/guestpb, ADR-0088).
 # `a+rX`: the modes come from the CHECKOUT, whose umask may be 077.
 COPY --chmod=a+rX packages/harness/src ./src
 ENV NODE_ENV=production HOME=/run/jr2/home TMPDIR=/tmp PATH=/usr/local/bin

@@ -1,6 +1,6 @@
 // The step-boundary check, the Orchestrator's half (ADR-0029). The Harness reads the live surface
 // at each step boundary and compares it with the last list its model READ
-// (`packages/harness/src/between-steps.ts`). So this side owes two things: the surface is the truth
+// (`packages/harness/src/turn/between-steps.ts`). So this side owes two things: the surface is the truth
 // at every moment of a Turn — after a Gate's answer, after a child's invoke settles, after a
 // restart — and a pick's receipt carries exactly the list the surface serves next, so the Agent's
 // own pick is never restated. Real `jr2Setup.createMachine` walk, real `RunHost`, socket-free. No

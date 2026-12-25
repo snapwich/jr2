@@ -2,7 +2,7 @@
 // path types that carry a body's Repo Slots to every Worktree input.
 //
 // A Worktree is a folder, `/work/<slot>/<name>`. The Workspace clones only; the Machine cuts. The cut
-// runs on the `command` machinery: a step of the Harness (`packages/harness/src/cut.ts`), marked by
+// runs on the `command` machinery: a step of the Harness (`packages/harness/src/repo/cut.ts`), marked by
 // `step: "cut"` on its exec, whose git commands and file ops run in the Sandbox through the guest
 // agent (ADR-0076); no new wire kind, marked idempotent, so a restore that finds no exec sends it
 // again with the same id. What an Agent's param can cause settles as `refused`, never `onError` (ADR-0067). A

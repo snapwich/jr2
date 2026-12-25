@@ -6,7 +6,7 @@
 // ONE SOURCE, TWO COPIES. `@jr2/orchestrator` is published to npm and `@jr2/harness` is not (it is
 // a Kit image), and neither has the other as a runtime dependency (`wire.ts` says why). So this
 // file is in both packages, byte for byte: `packages/orchestrator/src/lib/key-cert.ts` and
-// `packages/harness/src/key-cert.ts`. `test/lib/shared-files.test.ts` in `@jr2/orchestrator` fails when
+// `packages/harness/src/lib/key-cert.ts`. `test/lib/shared-files.test.ts` in `@jr2/orchestrator` fails when
 // the two differ. Change one, copy it to the other.
 //
 // Node has no API that makes a certificate, and jr2 takes no dependency for one: the DER is written

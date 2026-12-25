@@ -142,9 +142,9 @@ test("noticed's second Turn was told of the kill only when its prompt carries th
     undefined,
     "only a user message is a prompt",
   );
-  // The words are the Briefing's (packages/harness/src/briefing.ts `noticeText`): a black-box tier
+  // The words are the Briefing's (packages/harness/src/turn/briefing.ts `noticeText`): a black-box tier
   // cannot import them, so this pins the copy against the source.
-  const briefing = readFileSync(new URL("../../packages/harness/src/briefing.ts", import.meta.url), "utf8");
+  const briefing = readFileSync(new URL("../../packages/harness/src/turn/briefing.ts", import.meta.url), "utf8");
   assert.ok(briefing.includes(MEMORY_KILL_NOTICE), "the Briefing still writes the notice's words");
 });
 
@@ -170,7 +170,7 @@ test("kernel-noticed's second Turn was told only when its prompt carries the ker
   assert.equal(nextTurnNoticed(prompt(kernel), ask), false, "and the kernel's notice is not the guard's");
   assert.equal(nextTurnNoticed(prompt(""), ask, KERNEL_KILL_NOTICE), false);
   // The words are the Briefing's: this pins the copy against the source.
-  const briefing = readFileSync(new URL("../../packages/harness/src/briefing.ts", import.meta.url), "utf8");
+  const briefing = readFileSync(new URL("../../packages/harness/src/turn/briefing.ts", import.meta.url), "utf8");
   assert.ok(briefing.includes(`\`${KERNEL_KILL_NOTICE}\${one ?`), "the Briefing still writes the notice's words");
 });
 

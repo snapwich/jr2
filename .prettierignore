@@ -56,4 +56,4 @@ e2e/fixtures/servicemonitor-crd.yaml
 
 # Generated from proto/ by `just guest-protocol` (ADR-0088). A test checks that each file is what the generators make,
 # so prettier must not change them.
-packages/harness/src/guestpb/
+packages/harness/src/guest/guestpb/

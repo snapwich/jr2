@@ -1,5 +1,5 @@
-// The Go side of the test that compares the two languages (packages/harness/test/guest-frame.test.ts). It is in no
-// image. `make` writes the cases that Go makes from the definition to stdout, one JSON object on a line. `judge`
+// The Go side of the test that compares the two languages (packages/harness/test/guest/guest-frame.test.ts). It is in
+// no image. `make` writes the cases that Go makes from the definition to stdout, one JSON object on a line. `judge`
 // reads cases in that form on stdin, and writes what Go says of each one.
 package main
 

@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import type { ChildPolicy } from "../src/children.ts";
+import type { ChildPolicy } from "../src/guest/children.ts";
 import { testChildren } from "../test/support/children.ts";
 
 const STATS = 500;
