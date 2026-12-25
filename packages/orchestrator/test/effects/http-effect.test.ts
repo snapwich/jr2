@@ -1,5 +1,5 @@
 // The `http` Effect (ADR-0068), through the real `jr2Setup` walk, the real `RunHost`, and the real
-// signed client against an in-process fake Effector: the request the definition builds, the
+// client against an in-process fake Effector: the request the definition builds, the
 // write-ahead intent row, D1 on state exit (no cancel route: polling stops), and the restore rule —
 // ask every replica, follow the one that holds it, send again only an idempotent call.
 

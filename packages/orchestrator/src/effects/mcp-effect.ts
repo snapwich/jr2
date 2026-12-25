@@ -223,7 +223,7 @@ export function mcpWith<O>(portFactory: EffectorPortFactory, def: McpDefinition)
   );
 }
 
-/** The real port: the Instance Effector's headless Service, over its signed wire. */
+/** The real port: the Instance Effector's headless Service, over its mutual TLS. */
 const instancePort: EffectorPortFactory = effectorClientOf;
 
 /** A duration as milliseconds, a whole number of 1 or more. */

@@ -1,5 +1,5 @@
 // The Effector's wire from the Orchestrator's side (ADR-0068): the golden fixtures the Go tests
-// read too (`packages/custodian/testdata/wire/`), and the signed client against an in-process fake.
+// read too (`packages/custodian/testdata/wire/`), and the real client against an in-process fake.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,9 +21,7 @@ import {
   MacRequestShape,
   PushOutputShape,
   RefusalShape,
-  requestMac,
   StartRequestShape,
-  responseMac,
   type EffectorTransport,
 } from "../../src/effects/effector-wire.ts";
 import { basic, bearer, file, httpParts, secret, startRequestOf, text } from "../../src/effects/http-parts.ts";
@@ -44,25 +42,6 @@ import { FakeEffector } from "../_effector.ts";
 const FIXTURES = fileURLToPath(new URL("../../../custodian/testdata/wire/", import.meta.url));
 const fixture = (name: string): unknown => JSON.parse(readFileSync(join(FIXTURES, name), "utf8"));
 const named = (prefix: string): string[] => readdirSync(FIXTURES).filter((f) => f.startsWith(prefix));
-
-test("the golden signatures: a request and an answer signed as the Go side signs them", () => {
-  const req = fixture("signature.request.json") as Record<string, string>;
-  const key = Buffer.from(req.key!, "base64");
-  assert.equal(requestMac(key, req.method!, req.address!, req.path!, req.time!, req.nonce!, req.body!), req.signature);
-  const res = fixture("signature.response.json") as {
-    key: string;
-    status: number;
-    method: string;
-    path: string;
-    nonce: string;
-    body: string;
-    signature: string;
-  };
-  assert.equal(
-    responseMac(Buffer.from(res.key, "base64"), res.status, res.method, res.path, res.nonce, res.body),
-    res.signature,
-  );
-});
 
 test("a pin is a full commit id, sha-1 or sha-256: another length is refused before anything is sent", () => {
   const pin = (sha: string) =>

@@ -1,5 +1,5 @@
 // The Effector's wire, from the Orchestrator's side (ADR-0068): the request it encodes, the
-// answers it decodes, the signatures on both, and the client that speaks it.
+// answers it decodes, and the client that speaks it.
 //
 // The types are written by hand, here and in Go (`packages/custodian/internal/wire`). Here each zod shape is
 // the one definition, and each type is inferred from it.
@@ -14,7 +14,6 @@
 // Orchestrator (`instanceEffectorTransport`). So the transport proves both sides, and a peer that
 // does not prove the pinned key is not the Effector: nothing it sends is an outcome (ADR-0068).
 
-import { createHash, createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { z } from "zod";
@@ -674,46 +673,6 @@ export function createMacClient(opts: { transport: EffectorTransport }): HookMac
       ? last
       : new EffectorNotSent(`no Effector replica answered: ${(last as Error | undefined)?.message ?? "none"}`);
   };
-}
-
-// --- Signatures ----------------------------------------------------------------------------------
-//
-// The signatures of the old signed wire (ADR-0068 before the mutual TLS). No client here signs: each
-// transport proves both keys. They stay only for the golden fixtures that the Go side still holds
-// (`signature.*.json` in `packages/custodian/testdata/wire`); they go when those do.
-
-export const HEADER_TIME = "x-jr2-time";
-export const HEADER_NONCE = "x-jr2-nonce";
-export const HEADER_SIGNATURE = "x-jr2-signature";
-
-const digest = (body: string): string => createHash("sha256").update(body, "utf8").digest("hex");
-const mac = (key: Buffer | string, parts: string[]): string =>
-  createHmac("sha256", key).update(parts.join("\n"), "utf8").digest("base64url");
-
-/** A request's signature: over its method, the address it is sent to (the replica's `host:port`),
- * its path, time, nonce and the sha-256 of its body. */
-export function requestMac(
-  key: Buffer | string,
-  method: string,
-  address: string,
-  path: string,
-  time: string,
-  nonce: string,
-  body: string,
-): string {
-  return mac(key, ["jr2-effector-request", method, address, path, time, nonce, digest(body)]);
-}
-
-/** An answer's signature: over its status, the request's method, path and nonce, and its body. */
-export function responseMac(
-  key: Buffer | string,
-  status: number,
-  method: string,
-  path: string,
-  nonce: string,
-  body: string,
-): string {
-  return mac(key, ["jr2-effector-response", String(status), method, path, nonce, digest(body)]);
 }
 
 // --- The transport -------------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 // The `mcp` Effect (ADR-0067, ADR-0079), through the real `jr2Setup` walk, the real `RunHost`, and
-// the real signed client against an in-process fake Effector: the start names the server and one
+// the real client against an in-process fake Effector: the start names the server and one
 // request (never a url or a secret), every outcome is output, the restore rule holds as for
 // `http`, a saved row drops its text and structured value, and `jr2 up` refuses an undeclared or a
 // stdio server, and prints the line for an Open one.

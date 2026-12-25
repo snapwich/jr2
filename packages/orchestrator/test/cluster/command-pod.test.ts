@@ -36,7 +36,6 @@ import {
   CommandStartShape,
   createEffectorClient,
   EFFECTOR_TLS_PORT,
-  HEADER_SIGNATURE,
   type CommandStartRequest,
 } from "../../src/effects/effector-wire.ts";
 import { secret } from "../../src/effects/http-parts.ts";
@@ -205,7 +204,6 @@ test("the Effector of a Sandbox's Custodian is dialed at the status's address on
   assert.ok(CommandStartShape.safeParse(req).success, "the wire's shape");
   assert.equal(req.command.value, ask!.value, "the Effector knows the Command pod by this value");
   assert.equal(start.authorization, undefined, "no bearer: the key is the credential");
-  assert.equal(JSON.stringify(start).includes(HEADER_SIGNATURE), false);
 
   assert.deepEqual(pods.live(), [ask!.name], "the object lives while the command runs");
   outcome.value = { outcome: "exited", code: 0, tail: "applied\n" };

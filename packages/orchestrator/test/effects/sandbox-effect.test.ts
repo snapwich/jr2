@@ -1,5 +1,5 @@
 // The Workspace's Effector's kinds from the Orchestrator's side (ADR-0067): push, a file-body http and the
-// credentialed command, driven through the real signed client against the in-process fake
+// credentialed command, driven through the real client against the in-process fake
 // Effector (ADR-0010) — the start each builds from the Workspace's handles, the commit the intent
 // row keeps, and the restore rule per kind.
 
