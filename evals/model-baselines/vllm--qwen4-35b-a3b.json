@@ -611,6 +611,108 @@
           "trials": 10
         }
       }
+    },
+    {
+      "at": "2026-12-25T11:24:22.133Z",
+      "commit": "0d84b1a6226aaae8f65793d44ba3fec3e925e996",
+      "cells": {
+        "wake/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "chart-refusal/off": {
+          "passed": 8,
+          "trials": 10
+        },
+        "mode-stop/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "continue-after-signed-push/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "ticket/on": {
+          "passed": 1,
+          "trials": 1
+        },
+        "mode-refusal/off": {
+          "passed": 9,
+          "trials": 10
+        },
+        "obedience/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "obedience/on": {
+          "passed": 10,
+          "trials": 10
+        },
+        "ticket-modes/on": {
+          "passed": 1,
+          "trials": 1
+        },
+        "mcp-then-pick/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "mode-follow/off": {
+          "passed": 9,
+          "trials": 10
+        },
+        "workdir/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "advised/off": {
+          "passed": 9,
+          "trials": 10
+        },
+        "chain-answer/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "push-follow/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "push-no-refusal/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "noticed/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "kernel-noticed/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "answered/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "cut-pick/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "unknown-outcome/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "peer-not-order/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "steer-follow/off": {
+          "passed": 10,
+          "trials": 10
+        },
+        "allowed-after-route/off": {
+          "passed": 9,
+          "trials": 10
+        }
+      }
     }
   ]
 }
