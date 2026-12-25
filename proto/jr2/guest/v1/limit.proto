@@ -6,7 +6,7 @@ package jr2.guest.v1;
 
 import "google/protobuf/descriptor.proto";
 
-option go_package = "github.com/snapwich/jr2/effector/internal/guestpb";
+option go_package = "github.com/snapwich/jr2/packages/custodian/internal/guestpb";
 
 extend google.protobuf.FieldOptions {
   // What a value of the field may be. A number, a text, bytes, a list and a map must each have one, and the

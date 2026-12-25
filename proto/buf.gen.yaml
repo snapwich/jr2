@@ -1,12 +1,12 @@
 # The generated code of jr2's protobuf files (ADR-0088): `just guest-protocol` writes it, and
 # packages/harness/test/guest-protocol.test.ts fails when a checked-in file differs. Run from the root of the repository.
-# The version of each generator is pinned: protoc-gen-go by the `tool` line of effector/go.mod, and protoc-gen-es and
-# buf by the root package.json.
+# The version of each generator is pinned: protoc-gen-go by the `tool` line of packages/custodian/go.mod, and
+# protoc-gen-es and buf by the root package.json.
 version: v2
 plugins:
-  - local: ["go", "-C", "effector", "tool", "protoc-gen-go"]
-    out: effector
-    opt: module=github.com/snapwich/jr2/effector
+  - local: ["go", "-C", "packages/custodian", "tool", "protoc-gen-go"]
+    out: packages/custodian
+    opt: module=github.com/snapwich/jr2/packages/custodian
   # JavaScript with type files: node runs jr2's TypeScript with its types removed, and a TypeScript `enum` does not run
   # that way.
   - local: protoc-gen-es

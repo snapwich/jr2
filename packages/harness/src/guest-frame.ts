@@ -1,6 +1,6 @@
 // The frame of the guest protocol, and the one check of a message (proto/jr2/guest/v1/guest.proto, ADR-0088).
-// `effector/internal/guestframe` is the same in Go: the cases of proto/jr2/guest/v1/testdata, and the cases that
-// each language makes from the definition, hold the two equal.
+// `packages/custodian/internal/guestframe` is the same in Go: the cases of proto/jr2/guest/v1/testdata, and the cases
+// that each language makes from the definition, hold the two equal.
 //
 // It holds no state and does no I/O. A reader does these steps for each frame, in this order:
 //

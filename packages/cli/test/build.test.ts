@@ -94,15 +94,15 @@ function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Re
     "operator/main.go": "package main\n",
     "operator/go.mod": "module github.com/snapwich/jr2/operator\n",
     "operator/go.sum": "",
-    // jr2's own Go programs (the effector module): the Effector, the guest agent, `proxy`, the
+    // jr2's own Go programs (the custodian module): the Effector, the guest agent, `proxy`, the
     // probe and the install.
-    "effector/go.mod": "module github.com/snapwich/jr2/effector\n",
-    "effector/cmd/effector/main.go": "package main\n",
-    "effector/cmd/jr2-guest/main.go": "package main\n",
-    "effector/cmd/jr2-proxy/main.go": "package main\n",
-    "effector/cmd/jr2-probe/main.go": "package main\n",
-    "effector/cmd/jr2-install/main.go": "package main\n",
-    "effector/internal/wire/wire.go": "package wire\n",
+    "packages/custodian/go.mod": "module github.com/snapwich/jr2/packages/custodian\n",
+    "packages/custodian/cmd/effector/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-guest/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-proxy/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-probe/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-install/main.go": "package main\n",
+    "packages/custodian/internal/wire/wire.go": "package wire\n",
     "packages/harness/package.json": `{"name":"@jr2/harness"}`,
     "packages/harness/src/main.ts": harnessSrc,
     // The Orchestrator Kit image (ADR-0069): its package, the kit packages it depends on, and its
@@ -139,7 +139,7 @@ const ALL_KIT_IMAGES = [
   "sandbox",
 ] as const;
 
-/** The images that build from the Go module `effector/`. */
+/** The images that build from the Go module `packages/custodian/`. */
 const GO_IMAGES = ["dockerd", "effector", "guest", "harness", "proxy"];
 
 /** Which refs an edit moved, by name, sorted. */
@@ -155,17 +155,17 @@ test("an edit moves exactly the Kit refs of the images that are built from it (A
   const base = kitFiles("export const x = 1;\n");
   const before = await kitImageRefs(await mkTree(base), { platforms: AMD64 });
   const rows: Array<[string, string[]]> = [
-    // Each image that builds from the Go module `effector/` hashes the whole module (ADR-0038:
+    // Each image that builds from the Go module `packages/custodian/` hashes the whole module (ADR-0038:
     // over-hash deliberately), so an edit anywhere in it, a new folder too, moves each of them.
-    ["effector/cmd/jr2-probe/main.go", GO_IMAGES],
-    ["effector/internal/wire/wire.go", GO_IMAGES],
-    ["effector/cmd/jr2-proxy/main.go", GO_IMAGES],
-    ["effector/cmd/effector/main.go", GO_IMAGES],
-    ["effector/cmd/jr2-guest/main.go", GO_IMAGES],
-    ["effector/cmd/jr2-install/main.go", GO_IMAGES],
-    ["effector/cmd/a-new-program/main.go", GO_IMAGES],
-    // `effector/bin` is the linter and the local build, which the kit root's .dockerignore drops.
-    ["effector/bin/golangci-lint", []],
+    ["packages/custodian/cmd/jr2-probe/main.go", GO_IMAGES],
+    ["packages/custodian/internal/wire/wire.go", GO_IMAGES],
+    ["packages/custodian/cmd/jr2-proxy/main.go", GO_IMAGES],
+    ["packages/custodian/cmd/effector/main.go", GO_IMAGES],
+    ["packages/custodian/cmd/jr2-guest/main.go", GO_IMAGES],
+    ["packages/custodian/cmd/jr2-install/main.go", GO_IMAGES],
+    ["packages/custodian/cmd/a-new-program/main.go", GO_IMAGES],
+    // `packages/custodian/bin` is the linter and the local build, which the kit root's .dockerignore drops.
+    ["packages/custodian/bin/golangci-lint", []],
     ["deploy/guest/gitconfig", ["guest"]],
     ["deploy/sandbox/Dockerfile", ["sandbox"]],
     // The cache is the operator's binary (`/manager instance-cache`, ADR-0051).

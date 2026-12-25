@@ -26,7 +26,7 @@ const ProxyConfigKey = "proxy.json"
 const EffectorConfigKey = "effector.json"
 
 // ReposKey is the key of the run's Repos in the pair's ConfigMap: `repos.json` beside `proxy`'s
-// config file, which `proxy` reads (effector/internal/proxy, repos.go). The host of each Repo of
+// config file, which `proxy` reads (packages/custodian/internal/proxy, repos.go). The host of each Repo of
 // the Workspace is an Intercepted host (ADR-0084), and a per-run Repo is not in the converged
 // ConfigMap.
 const ReposKey = "repos.json"
@@ -113,11 +113,11 @@ func NeedsCache(f *WorkspaceFacts, repos []RepoEntry) bool {
 }
 
 // ProxyFile is `proxy`'s config file, as `proxy` reads it at `JR2_PROXY_CONFIG`
-// (effector/internal/proxy, config.go). The operator writes each field: from the Workspace's facts
+// (packages/custodian/internal/proxy, config.go). The operator writes each field: from the Workspace's facts
 // (the Egress list, the Held secrets, the targets, the bound Repos), from the converged ConfigMap
 // (the cluster's ranges, the trust files) and from what only it knows (PairFacts). Unknown fields
 // are refused by `proxy`, so this type and `proxy`'s Config change together; a test of the
-// effector module parses testdata/pair-config.composed.json with `proxy`'s own reader.
+// custodian module parses testdata/pair-config.composed.json with `proxy`'s own reader.
 type ProxyFile struct {
 	Role         string        `json:"role"`
 	Address      string        `json:"address"`
@@ -203,7 +203,7 @@ func ComposeProxyFile(in Input, pf PairFacts) ProxyFile {
 }
 
 // EffectorFile is the Effector's config file, as the Effector reads it at `JR2_EFFECTOR_CONFIG`
-// (effector/internal/secrets): version 1, the placement (the Workspace object's name, which only
+// (packages/custodian/internal/secrets): version 1, the placement (the Workspace object's name, which only
 // the operator knows), the targets of the Workspace's Effects, and the cluster's ranges, which the
 // Effector's dial guard refuses as `proxy`'s does (ADR-0059, ADR-0068), and the pair's capability,
 // which a push's fetch from the cache sends (ADR-0051). The Effector refuses unknown fields.

@@ -96,8 +96,8 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version-file: effector/go.mod
-          cache-dependency-path: effector/go.sum
+          go-version-file: packages/custodian/go.mod
+          cache-dependency-path: packages/custodian/go.sum
 
       - name: Typecheck
         run: pnpm typecheck

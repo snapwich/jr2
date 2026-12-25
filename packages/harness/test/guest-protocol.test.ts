@@ -12,7 +12,7 @@ import { goMissing, ROOT } from "./support/guest-protocol.ts";
 
 const BIN = join(ROOT, "node_modules/.bin");
 /** The folders that hold generated files alone. */
-const GENERATED = ["effector/internal/guestpb", "packages/harness/src/guestpb"];
+const GENERATED = ["packages/custodian/internal/guestpb", "packages/harness/src/guestpb"];
 
 function buf(...args: string[]): void {
   const run = spawnSync(join(BIN, "buf"), args, {

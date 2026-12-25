@@ -254,7 +254,7 @@ async function keptKills(world: E2EWorld): Promise<Array<Record<string, unknown>
 }
 
 /** How long a kernel kill waits for a kill of the guard before the guard reports it alone (`Fold` of
- * `effector/internal/memguard`, in the guest agent), with room for the poll. */
+ * `packages/custodian/internal/memguard`, in the guest agent), with room for the poll. */
 const FOLD_WAIT_MS = 3_000;
 
 Then("the Harness keeps one kill, the guard's, with its peak", { timeout: 60_000 }, async function (this: E2EWorld) {

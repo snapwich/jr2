@@ -610,7 +610,7 @@ test("a pick that runs a dispatch is held at Rest while it waits, and answered w
 
 // --- Foreign -------------------------------------------------------------------------------------
 
-const FIXTURES = fileURLToPath(new URL("../../../effector/testdata/wire/", import.meta.url));
+const FIXTURES = fileURLToPath(new URL("../../custodian/testdata/wire/", import.meta.url));
 const fixture = (name: string): Record<string, unknown> =>
   JSON.parse(readFileSync(`${FIXTURES}${name}`, "utf8")) as Record<string, unknown>;
 

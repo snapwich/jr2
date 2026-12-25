@@ -22,7 +22,7 @@ import (
 // ProxyFacts is what `jr2 up` writes of `proxy`'s config for one Workspace (ADR-0053, ADR-0059,
 // ADR-0084). The person who wrote `jr2.config.ts` chose each value of it, so it is trusted. The
 // operator reads it, and writes `proxy`'s config file from it (ProxyFile): the format of each part
-// is `proxy`'s own (effector/internal/proxy, config.go), and `proxy` checks the whole file again at
+// is `proxy`'s own (packages/custodian/internal/proxy, config.go), and `proxy` checks the whole file again at
 // its start.
 type ProxyFacts struct {
 	// Egress is the Workspace's Egress list (ADR-0084): each host that the Sandbox may reach. An
@@ -146,7 +146,7 @@ type HarnessFacts struct {
 // EffectorFacts is what `jr2 up` writes of the Effector's config for one Workspace (ADR-0068):
 // the targets of its Effects. The operator writes the Effector's config file from it, with the
 // version and the placement (EffectorFile); the format of a target is the Effector's
-// (effector/internal/secrets).
+// (packages/custodian/internal/secrets).
 type EffectorFacts struct {
 	// Targets are the places where an Effect of the Workspace may call, and the secrets that it
 	// may carry there.
@@ -261,7 +261,7 @@ const maxScheme = 64
 var schemeToken = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 
 // checkScheme checks a Held secret's stated scheme by the rule of `proxy`'s config
-// (effector/internal/proxy, config.go), so that the converge refuses what `proxy` would refuse at
+// (packages/custodian/internal/proxy, config.go), so that the converge refuses what `proxy` would refuse at
 // its start (ADR-0059): an RFC 7235 token of at most 64 characters, never Basic in any ASCII case
 // (Basic's credential is a pair: `basic` states it), and never with `basic`.
 func checkScheme(h HeldSecret) error {
@@ -301,7 +301,7 @@ func asciiLower(s string) string {
 // host). A raw host is never Intercepted, and a port has at most one raw host, because `proxy`
 // knows the host of a raw connection only from its port. A bound host of a Held secret that the `workspace()` does not grant (`sandbox: false`) is
 // reached by the Harness alone, through `proxy`'s loopback listener, so it is no port of the
-// Sandbox: it may be a port of the Custodian's own (effector/internal/proxy, config.go, refuses the
+// Sandbox: it may be a port of the Custodian's own (packages/custodian/internal/proxy, config.go, refuses the
 // same).
 func (p *ProxyFacts) checkPorts() error {
 	custodian := func(where string, n int) error {

@@ -173,7 +173,7 @@ test("a withdraw whose try fails after the bound starts no pause: no timer gets 
 });
 
 test("proxy's drain in the Harness is proxy's own GuestDrain (ADR-0086)", () => {
-  const go = readFileSync(new URL("../../../effector/internal/proxy/guest_turn.go", import.meta.url), "utf8");
+  const go = readFileSync(new URL("../../custodian/internal/proxy/guest_turn.go", import.meta.url), "utf8");
   const drain = /GuestDrain = (\d+) \* time\.Second/.exec(go);
   assert.ok(drain, "guest_turn.go states GuestDrain in seconds");
   assert.equal(PROXY_DRAIN_MS, Number(drain[1]) * 1000);

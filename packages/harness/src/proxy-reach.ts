@@ -18,7 +18,7 @@
 // shape and bounded: the reasons in it are git's words, which a remote chose.
 
 /** Where `proxy`'s loopback listener is, when the env names none: its config's default
- * (`listen.harness`, effector/internal/proxy). */
+ * (`listen.harness`, packages/custodian/internal/proxy). */
 export const PROXY_LOOPBACK = "http://127.0.0.1:9080";
 
 /** The env that names `proxy`'s loopback listener: `http://<loopback address>:<port>`. */

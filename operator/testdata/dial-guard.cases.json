@@ -1,5 +1,5 @@
 {
-  "about": "The one table of the dial guard's ranges (ADR-0059). Two guards read it: effector/internal/dialguard (proxy and the Effector) and operator/internal/instancecache (the Repo cache). Each case is an address and what the guard does with it: `always` is refused also for a host that the config names exactly, `unlessExact` is refused unless the config names the host exactly, `never` is not refused. `cluster` is the config's clusterCidrs.",
+  "about": "The one table of the dial guard's ranges (ADR-0059). Two guards read it: packages/custodian/internal/dialguard (proxy and the Effector) and operator/internal/instancecache (the Repo cache). Each case is an address and what the guard does with it: `always` is refused also for a host that the config names exactly, `unlessExact` is refused unless the config names the host exactly, `never` is not refused. `cluster` is the config's clusterCidrs.",
   "cluster": ["203.0.113.0/24", "2001:db8:42::/64"],
   "cases": [
     { "addr": "127.0.0.1", "refused": "always" },

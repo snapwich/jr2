@@ -1129,9 +1129,9 @@ async function mkKit(): Promise<string> {
     "operator/go.mod": "module github.com/snapwich/jr2/operator\n",
     "operator/go.sum": "",
     // And the Effector (ADR-0068), on /opt/jr2 beside it.
-    "effector/go.mod": "module github.com/snapwich/jr2/effector\n",
-    "effector/cmd/effector/main.go": "package main\n",
-    "effector/internal/wire/wire.go": "package wire\n",
+    "packages/custodian/go.mod": "module github.com/snapwich/jr2/packages/custodian\n",
+    "packages/custodian/cmd/effector/main.go": "package main\n",
+    "packages/custodian/internal/wire/wire.go": "package wire\n",
     "packages/harness/package.json": `{"name":"@jr2/harness"}`,
     // The Orchestrator Kit image (ADR-0069): its Dockerfile, its package and the kit packages it
     // depends on.
@@ -1147,10 +1147,10 @@ async function mkKit(): Promise<string> {
     "deploy/guest/Dockerfile": "FROM scratch\n",
     "deploy/sandbox/Dockerfile": "FROM node:24-slim\n",
     "deploy/repo-cache/Dockerfile": "FROM alpine:3.21\n",
-    "effector/cmd/jr2-probe/main.go": "package main\n",
-    "effector/cmd/jr2-proxy/main.go": "package main\n",
-    "effector/cmd/jr2-guest/main.go": "package main\n",
-    "effector/cmd/jr2-install/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-probe/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-proxy/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-guest/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-install/main.go": "package main\n",
   };
   for (const [rel, content] of Object.entries(files)) {
     await mkdir(join(kit, dirname(rel)), { recursive: true });
@@ -5715,8 +5715,8 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
     Object.entries(secret.data as Record<string, string>).map(([k, v]) => [k, Buffer.from(v, "base64").toString()]),
   );
   assert.equal(data.username, "x-access-token");
-  // The token is `password` (effector/internal/secrets/git.go): the Effector of a Workspace's Custodian mounts the
-  // push Secret and spends the token itself, so there is no Stand-in of it (ADR-0068).
+  // The token is `password` (packages/custodian/internal/secrets/git.go): the Effector of a Workspace's Custodian
+  // mounts the push Secret and spends the token itself, so there is no Stand-in of it (ADR-0068).
   assert.equal(data.password, "ghp_0123456789abcdef");
   assert.equal(data.token, undefined, "the token is under `password` alone");
   assert.equal(data.identity, "PRIVATE-PUSH");

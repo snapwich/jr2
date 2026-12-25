@@ -1,6 +1,6 @@
 // The guest agent's memory kills, as the Harness hears them (ADR-0061, ADR-0084). The Harness is in
 // the Sandbox's Custodian, in another pod, so it cannot read the Sandbox's cgroup or signal its
-// processes: the guest agent guards them (`effector/internal/memguard`) and sends each kill on its
+// processes: the guest agent guards them (`packages/custodian/internal/memguard`) and sends each kill on its
 // connection as an event, a frame that answers no call: a MemoryKill or a MemoryPeak of
 // proto/jr2/guest/v1/guest.proto (ADR-0088), whose words say what each field is.
 //

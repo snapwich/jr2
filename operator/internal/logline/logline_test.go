@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 */
 
 // The log form (ADR-0087): the vectors that each implementation is held to, the claim that no value
-// can break a line, and the claim that the copies in the effector and operator modules are the same.
+// can break a line, and the claim that the copies in the custodian and operator modules are the same.
 // This file is the same in both modules.
 
 package logline
@@ -311,17 +311,17 @@ func TestNoValueOfRandomBytesAddsAPairOrALine(t *testing.T) {
 	}
 }
 
-// TestTheCopiesInTheTwoModulesAreTheSame: the effector and operator modules share no code, so each
+// TestTheCopiesInTheTwoModulesAreTheSame: the custodian and operator modules share no code, so each
 // holds this package, and the two must be the same byte for byte.
 func TestTheCopiesInTheTwoModulesAreTheSame(t *testing.T) {
 	for _, file := range []string{"logline.go", "logline_test.go"} {
-		a, errA := os.ReadFile(filepath.Join(root, "effector", "internal", "logline", file))
+		a, errA := os.ReadFile(filepath.Join(root, "packages", "custodian", "internal", "logline", file))
 		b, errB := os.ReadFile(filepath.Join(root, "operator", "internal", "logline", file))
 		if errA != nil || errB != nil {
 			t.Fatalf("%s: %v %v", file, errA, errB)
 		}
 		if !bytes.Equal(a, b) {
-			t.Errorf("effector/internal/logline/%s and operator/internal/logline/%s differ: copy one to the other",
+			t.Errorf("packages/custodian/internal/logline/%s and operator/internal/logline/%s differ: copy one to the other",
 				file, file)
 		}
 	}

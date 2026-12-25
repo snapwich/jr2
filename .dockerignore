@@ -4,7 +4,7 @@
 **/dist
 .git
 operator/bin
-effector/bin
+packages/custodian/bin
 operator/testbin
 poc
 tmp

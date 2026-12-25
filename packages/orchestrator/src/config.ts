@@ -445,7 +445,7 @@ export type SecretEntry = {
    * `/`. Default: every path. Narrow it for a gateway key that can reach admin routes, such as a
    * LiteLLM key that can make new keys. The Agent could take away a key made that way. */
   paths?: readonly string[];
-  // The swap's forms are ADR-0059's; `TokenSchemes` of effector/internal/proxy is the default list.
+  // The swap's forms are ADR-0059's; `TokenSchemes` of packages/custodian/internal/proxy is the default list.
   /** The one auth scheme in which the Custodian puts the value in place of the Stand-in, such as
    * `Splunk` for `Authorization: Splunk <Stand-in>`. Default: none. With no `scheme`, the Custodian
    * swaps the Stand-in alone and a scheme of `Bearer`, `Token`, `ApiKey`, `Bot` and `SSWS`, in any

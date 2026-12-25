@@ -1,7 +1,7 @@
 // The shared cases of the guest protocol (ADR-0088): a message, and what a reader says of it.
 // proto/jr2/guest/v1/testdata/cases.json holds the cases that a person wrote, and `fromDefinition` makes the cases
-// that the definition itself gives, for every field. `effector/internal/guestframe/framecase` is the same in Go:
-// each language judges the cases that the other one makes. The two makers are written apart on purpose, so a fault
+// that the definition itself gives, for every field. `packages/custodian/internal/guestframe/framecase` is the same in
+// Go: each language judges the cases that the other one makes. The two makers are written apart on purpose, so a fault
 // in one is not in the other.
 
 import { readFileSync } from "node:fs";

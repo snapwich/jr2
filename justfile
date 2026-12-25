@@ -275,7 +275,7 @@ guest-catalog:
 
 # write the Go and the JavaScript code of the guest protocol from proto/ (ADR-0088; needs go; check in the result)
 guest-protocol:
-    rm -rf effector/internal/guestpb packages/harness/src/guestpb
+    rm -rf packages/custodian/internal/guestpb packages/harness/src/guestpb
     pnpm exec buf generate proto --template proto/buf.gen.yaml
 
 # build the operator controller image by hand and load it into kind (a shortcut, not a prerequisite)
@@ -313,17 +313,17 @@ operator-run:
 operator-test:
     cd operator && make test
 
-# --- the Effector (ADR-0068; requires go) ---
+# --- the Custodian (ADR-0068; requires go) ---
 #
 # The Go module of the Effector, the guest agent (jr2-guest) and the proxy (jr2-proxy). Its tests are loopback only.
 
-# run the Effector's tests
-effector-test:
-    cd effector && make test
+# run the tests of packages/custodian
+custodian-test:
+    cd packages/custodian && make test
 
-# lint the Effector (golangci-lint, the operator's version)
-effector-lint:
-    cd effector && make lint
+# lint packages/custodian (golangci-lint, the operator's version)
+custodian-lint:
+    cd packages/custodian && make lint
 
 # --- the manual release loop (ADR-0043/0044; requires docker + kind, and network every run) ---
 #

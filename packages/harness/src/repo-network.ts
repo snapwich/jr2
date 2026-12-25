@@ -27,7 +27,7 @@ export type NetGit = (args: readonly string[], opts?: { stdin?: string; timeoutM
 /** The blobs that a clone takes at once (ADR-0051): a larger one comes when a checkout needs it. */
 export const CLONE_FILTER = "--filter=blob:limit=1m";
 
-/** A host name as `proxy` takes it (`parseRepo` in effector/internal/proxy/repos.go). */
+/** A host name as `proxy` takes it (`parseRepo` in packages/custodian/internal/proxy/repos.go). */
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 
 /**
@@ -35,8 +35,8 @@ const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/
  * spelling (an IPv4 or IPv6 address, a name whose last label is a number, decimal or `0x` and hex, which a URL parser
  * and `inet_aton` read as an address, or `localhost` and each name below it; ADR-0084), or a name that is not labels
  * of letters, digits and `-`, at most 253 characters in all. It is the rule of `parseRepo` in
- * effector/internal/proxy/repos.go, and of `repoHostFault` in `@jr2/orchestrator`, which `jr2 up` applies to a bound
- * url. The Harness cannot import that package, so a test holds the two equal.
+ * packages/custodian/internal/proxy/repos.go, and of `repoHostFault` in `@jr2/orchestrator`, which `jr2 up` applies to
+ * a bound url. The Harness cannot import that package, so a test holds the two equal.
  */
 export function repoHostFault(host: string): "address" | "name" | undefined {
   const last = host.slice(host.lastIndexOf(".") + 1);

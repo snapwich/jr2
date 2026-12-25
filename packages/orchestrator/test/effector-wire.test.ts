@@ -1,5 +1,5 @@
 // The Effector's wire from the Orchestrator's side (ADR-0068): the golden fixtures the Go tests
-// read too (`effector/testdata/wire/`), and the signed client against an in-process fake.
+// read too (`packages/custodian/testdata/wire/`), and the signed client against an in-process fake.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -42,7 +42,7 @@ import type { McpParts } from "../src/effect.ts";
 import { FakeEffector } from "./_effector.ts";
 
 /** The fixtures, by the relative path the ADR names: one directory both languages read. */
-const FIXTURES = fileURLToPath(new URL("../../../effector/testdata/wire/", import.meta.url));
+const FIXTURES = fileURLToPath(new URL("../../custodian/testdata/wire/", import.meta.url));
 const fixture = (name: string): unknown => JSON.parse(readFileSync(join(FIXTURES, name), "utf8"));
 const named = (prefix: string): string[] => readdirSync(FIXTURES).filter((f) => f.startsWith(prefix));
 

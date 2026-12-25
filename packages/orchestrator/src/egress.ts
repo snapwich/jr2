@@ -193,8 +193,8 @@ export function egressWarnings(items: readonly EgressItem[]): string[] {
  * Whether a host (lowercase, no trailing dot, no IPv6 brackets) is an address in any spelling (ADR-0084): an IPv4 or
  * IPv6 address, a name whose last label is a number (decimal, or `0x` and hex), which a URL parser and `inet_aton`
  * read as an address (`127.1`, `0x7f.1`, `2130706433`), or `localhost` and each name below it. It is the rule of
- * `isAddressLike` in `effector/internal/proxy/rules.go`, which `proxy` applies at its load: `proxy` refuses such a
- * host for a Held secret, and for an exact or a `*.` entry of the Egress list.
+ * `isAddressLike` in `packages/custodian/internal/proxy/rules.go`, which `proxy` applies at its load: `proxy` refuses
+ * such a host for a Held secret, and for an exact or a `*.` entry of the Egress list.
  */
 export function isAddressLike(host: string): boolean {
   return isIP(host) !== 0 || lastLabelIsNumber(host) || isLoopbackName(host);

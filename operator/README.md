@@ -38,7 +38,7 @@ pure code in `internal/workspace/compose.go`.
   `jr2 up`'s own code writes. A Go test parses each `testdata/converged*.json`, with unknown fields refused, and
   composes each pod of it; a test of `packages/cli` compares the writer's output to `converged.cli.json`.
 - `testdata/proxy.composed.json` and `testdata/effector.composed.json` are the files that the operator writes into
-  the pair's ConfigMap for each Workspace of `converged.json`. A test of the `effector` module parses each one with
+  the pair's ConfigMap for each Workspace of `converged.json`. A test of the `custodian` module parses each one with
   `proxy`'s and the Effector's own readers.
 - `testdata/repo-cache.objects.json` is the cache's StatefulSet, Service and NetworkPolicy for one fixed Shape
   (`internal/instancecache`). `go test ./internal/... -args -update` writes the operator's golden files again.

@@ -239,7 +239,9 @@ test("each refusal of the guest route is proxy's status, kind and words (guest_t
   // Each run of white space is one space, so a line that gofmt breaks still matches.
   const flat = (text: string) => text.replace(/\s+/g, " ");
   const go = flat(
-    source("effector/internal/proxy/guest_turn.go") + "\n" + source("effector/internal/proxy/guest_judge.go"),
+    source("packages/custodian/internal/proxy/guest_turn.go") +
+      "\n" +
+      source("packages/custodian/internal/proxy/guest_judge.go"),
   );
   const has = (fragment: string, what: string) =>
     assert.ok(go.includes(flat(fragment)), `guest_turn.go or guest_judge.go still has ${what}`);

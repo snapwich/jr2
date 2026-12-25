@@ -117,7 +117,7 @@ const probes = (argv: readonly string[]) => ({
 const tcp = (name: string, containerPort: number) => ({ name, containerPort, protocol: "TCP" });
 const memoryDir = (name: string, sizeLimit: string) => ({ name, emptyDir: { medium: "Memory", sizeLimit } });
 
-/** `proxy`'s config file, role `instance` (effector/internal/proxy config.go). */
+/** `proxy`'s config file, role `instance` (packages/custodian/internal/proxy config.go). */
 export function instanceProxyFile(input: Pick<InstanceCustodianInput, "proxy" | "clusterCidrs" | "trust">) {
   return {
     role: "instance",
@@ -140,8 +140,8 @@ export function instanceProxyFile(input: Pick<InstanceCustodianInput, "proxy" | 
   };
 }
 
-/** The Effector's config file (effector/internal/secrets): the Instance Effector's targets and MCP servers, and
- * the cluster's ranges, which its dial guard refuses as `proxy`'s does (ADR-0059, ADR-0068). */
+/** The Effector's config file (packages/custodian/internal/secrets): the Instance Effector's targets and MCP servers,
+ * and the cluster's ranges, which its dial guard refuses as `proxy`'s does (ADR-0059, ADR-0068). */
 export function instanceEffectorFile(plan: EffectorPlan | undefined, clusterCidrs: readonly string[]) {
   return {
     version: 1,

@@ -7,7 +7,7 @@
 //   - git's push service with 403, as `proxy` refuses it;
 //   - a Git LFS download (`/<name>.git/info/lfs/objects/batch`, `/<name>.git/info/lfs/objects/<oid>`)
 //     of the objects in `lfs`;
-//   - `GET /_jr2/fetches`, in `proxy`'s form (effector/internal/proxy, config.go).
+//   - `GET /_jr2/fetches`, in `proxy`'s form (packages/custodian/internal/proxy, config.go).
 //
 // `mode` chooses what the cache says of the next fetches: `fresh`, `stale` (with `reason`), or
 // `none` (no word: the cache did not ask the remote). The apart rig's guest agent shares this

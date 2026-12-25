@@ -121,7 +121,7 @@ func TestEachConvergedFileComposes(t *testing.T) {
 // TestTheComposedFilesAreTheGoldenFile: for each Workspace of testdata/converged.json, with the
 // fixed facts of contractPair and the capability that testCapabilityKey signs, the files that the operator writes into the pair's ConfigMap
 // (`proxy.json`, `repos.json`, `effector.json`) are testdata/pair-config.composed.json. A test of
-// the effector module reads each one with `proxy`'s and the Effector's own readers, which refuse
+// the custodian module reads each one with `proxy`'s and the Effector's own readers, which refuse
 // an unknown field, so the operator and the programs that read its files cannot drift apart
 // unseen. `-args -update` writes the file again.
 func TestTheComposedFilesAreTheGoldenFile(t *testing.T) {

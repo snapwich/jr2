@@ -207,10 +207,10 @@ test("an answer that left the Agent's state ends the Turn; the answer's words na
 });
 
 test("an Effector's outcome reads as its output, decoded off the wire as the Orchestrator decodes it (ADR-0068, ADR-0067)", () => {
-  // The golden fixtures (effector/testdata/wire/) are what the Effector answers; the default answer
+  // The golden fixtures (packages/custodian/testdata/wire/) are what the Effector answers; the default answer
   // renders the output whole, so these are the texts the model reads for each outcome. A push's
   // bundle is the sync's, and the Orchestrator delivers its output without it.
-  const fixtures = fileURLToPath(new URL("../../../effector/testdata/wire/", import.meta.url));
+  const fixtures = fileURLToPath(new URL("../../custodian/testdata/wire/", import.meta.url));
   const read = (name: string) => {
     const wire = EffectStateShape.parse(JSON.parse(readFileSync(join(fixtures, name), "utf8"))).output;
     const { bundle: _bundle, ...output } = (wire ?? {}) as Record<string, unknown>;

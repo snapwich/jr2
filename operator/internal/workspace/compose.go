@@ -90,7 +90,7 @@ func port(n int32, proto corev1.Protocol) networkingv1.NetworkPolicyPort {
 // Workspace, sorted (ADR-0084): 80 and 443, the port of each entry of the Egress list (an entry
 // with no port: 443 and 80), the port of each host that a granted Held secret binds (none: 443),
 // and the port where the Sandbox fetches each bound Repo (repoSandboxPort). These are the ports
-// that `proxy` listens on (effector/internal/proxy, config.go); a per-run Repo adds none, because
+// that `proxy` listens on (packages/custodian/internal/proxy, config.go); a per-run Repo adds none, because
 // `proxy` refuses one on another port. The check of the facts refuses each port of the
 // Custodian's own (CustodianPorts).
 func SandboxPorts(f *WorkspaceFacts) []int32 {
@@ -132,7 +132,7 @@ func heldHostPort(hostPort string) int32 {
 // repoSandboxPort is the port where the Sandbox fetches a Repo through `proxy` (ADR-0053): the
 // url's port for an `https` url that names one, else 443. The cache, not the Sandbox, dials an
 // `ssh` or `http` remote at its own port, so that port is no port of `proxy` (parseRepo of
-// effector/internal/proxy, repos.go).
+// packages/custodian/internal/proxy, repos.go).
 func repoSandboxPort(raw string) int32 {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || !strings.EqualFold(u.Scheme, schemeHTTPS) || u.Port() == "" {
@@ -428,7 +428,7 @@ const (
 )
 
 // EffectorGitEntries is the folder that JR2_EFFECTOR_GIT names: the Effector reads each folder in
-// it as one push Secret's entry (effector/internal/secrets.ReadGitEntries). `@` is no character of a
+// it as one push Secret's entry (packages/custodian/internal/secrets.ReadGitEntries). `@` is no character of a
 // secret's name, so no secret's file can take it (ADR-0068).
 const EffectorGitEntries = EffectorGitDir + "/@git"
 
@@ -835,7 +835,7 @@ const (
 	// sandboxCertsDir and kitCertsDir are where the two init containers mount them.
 	sandboxCertsDir = "/run/jr2-ca"
 	kitCertsDir     = "/run/jr2-certs"
-	// EnvSystemCerts tells jr2-install the folder of volKitCerts (effector/cmd/jr2-install).
+	// EnvSystemCerts tells jr2-install the folder of volKitCerts (packages/custodian/cmd/jr2-install).
 	EnvSystemCerts = "JR2_SYSTEM_CERTS"
 )
 
@@ -881,7 +881,7 @@ const preflightDocker = `command -v docker >/dev/null 2>&1 || { echo "jr2 prefli
 `
 
 // spawnerDefaultPath is the PATH under /opt/jr2/bin when the image sets none: the guest agent's
-// own (effector/internal/spawner.DefaultPath).
+// own (packages/custodian/internal/spawner.DefaultPath).
 const spawnerDefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // preflight is the `preflight` init container (ADR-0037): the Sandbox Image, as the `sandbox`

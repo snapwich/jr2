@@ -18,10 +18,10 @@
 # alone (ADR-0005): `GOPROXY=off` stops the build if the program needs a module from outside.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
-WORKDIR /effector
-COPY effector/go.mod ./
-COPY effector/internal ./internal
-COPY effector/cmd/jr2-proxy ./cmd/jr2-proxy
+WORKDIR /custodian
+COPY packages/custodian/go.mod ./
+COPY packages/custodian/internal ./internal
+COPY packages/custodian/cmd/jr2-proxy ./cmd/jr2-proxy
 RUN set -eux; \
     GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-proxy ./cmd/jr2-proxy; \
     GODEBUG=asyncpreemptoff=1 /out/jr2-proxy 2>&1 | grep -q '^jr2\.custodian action=exit step=config '

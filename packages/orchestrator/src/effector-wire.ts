@@ -1,9 +1,9 @@
 // The Effector's wire, from the Orchestrator's side (ADR-0068): the request it encodes, the
 // answers it decodes, the signatures on both, and the client that speaks it.
 //
-// The types are written by hand, here and in Go (`effector/internal/wire`). Here each zod shape is
+// The types are written by hand, here and in Go (`packages/custodian/internal/wire`). Here each zod shape is
 // the one definition, and each type is inferred from it.
-// The golden fixtures in `effector/testdata/wire/` keep the two equal: these tests encode each
+// The golden fixtures in `packages/custodian/testdata/wire/` keep the two equal: these tests encode each
 // request fixture's shape and decode each answer; the Go tests do the reverse. An answer that does
 // not decode strictly is a jr2 defect, never an outcome.
 //
@@ -680,7 +680,7 @@ export function createMacClient(opts: { transport: EffectorTransport }): HookMac
 //
 // The signatures of the old signed wire (ADR-0068 before the mutual TLS). No client here signs: each
 // transport proves both keys. They stay only for the golden fixtures that the Go side still holds
-// (`signature.*.json`, `effector/internal/sign`); they go when those do.
+// (`signature.*.json`, `packages/custodian/internal/sign`); they go when those do.
 
 export const HEADER_TIME = "x-jr2-time";
 export const HEADER_NONCE = "x-jr2-nonce";

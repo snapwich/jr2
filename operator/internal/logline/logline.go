@@ -31,7 +31,7 @@ SPDX-License-Identifier: MIT
 // error return would make each call site handle a failure that only a change to the code can cause,
 // and a line is one statement.
 //
-// ONE SOURCE, TWO COPIES. This file is in the effector module (effector/internal/logline) and in
+// ONE SOURCE, TWO COPIES. This file is in the custodian module (packages/custodian/internal/logline) and in
 // the operator module (operator/internal/logline), byte for byte: the two modules share no code.
 // logline_test.go, the same in both, fails when the two differ. Change one, copy it to the other.
 // The TypeScript copy is packages/orchestrator/src/log-line.ts, and

@@ -1,6 +1,6 @@
-// The order rules of guest.proto a second time (ADR-0088), as `effector/internal/guestframe/frametest` holds them in
-// Go: what a client must say of the frames of a guest agent. The random test compares the spawner's client with it.
-// It is written apart from the client on purpose, and in the plainest way: it keeps every byte.
+// The order rules of guest.proto a second time (ADR-0088), as `packages/custodian/internal/guestframe/frametest` holds
+// them in Go: what a client must say of the frames of a guest agent. The random test compares the spawner's client with
+// it. It is written apart from the client on purpose, and in the plainest way: it keeps every byte.
 
 import { atHarness, decode, Refusal } from "../../src/guest-frame.ts";
 import { FromGuestSchema, type FromGuest } from "../../src/guestpb/jr2/guest/v1/guest_pb.js";

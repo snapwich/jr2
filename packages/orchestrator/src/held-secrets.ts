@@ -86,7 +86,7 @@ export function standIn(name: string): string {
   return `jr2-held-${name}`;
 }
 
-/** An auth scheme: a token of RFC 7235, which `proxy` checks too (effector/internal/proxy). */
+/** An auth scheme: a token of RFC 7235, which `proxy` checks too (packages/custodian/internal/proxy). */
 const AUTH_SCHEME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
 /** The longest auth scheme that a Held secret may state. */
 const AUTH_SCHEME_MAX = 64;
@@ -885,10 +885,10 @@ export function heldHostRefusal(config: JR2Config, claimed: ReadonlySet<string>)
 
 /**
  * Why `proxy` refuses `host` (lowercase, no trailing dot, no IPv6 brackets) as a host of a Held secret, or undefined.
- * It is the rule that `proxy` applies at its load (`addSecret` in `effector/internal/proxy/config.go`): a name of
- * labels of letters, digits, `-` and `_`, each of 1 to 63 characters, at most 253 in all, that is not an address in
- * any spelling (`isAddressLike`, ADR-0084). The Custodian checks the host's certificate against that name, and the
- * Sandbox's CA can name no address.
+ * It is the rule that `proxy` applies at its load (`addSecret` in `packages/custodian/internal/proxy/config.go`): a
+ * name of labels of letters, digits, `-` and `_`, each of 1 to 63 characters, at most 253 in all, that is not an
+ * address in any spelling (`isAddressLike`, ADR-0084). The Custodian checks the host's certificate against that name,
+ * and the Sandbox's CA can name no address.
  */
 export function heldHostFault(host: string): "address" | "name" | undefined {
   if (isAddressLike(host)) return "address";

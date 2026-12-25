@@ -41,9 +41,9 @@ test("the harness probe passes before the guest agent connects, because the Sand
 });
 
 test("no probe names a port that no program serves: the Effector's probe asks its health port 8083 on its loopback", async () => {
-  // effector/cmd/effector/custodian.go serves `/healthz` on 127.0.0.1:8083 (ADR-0063); the converged
+  // packages/custodian/cmd/effector/custodian.go serves `/healthz` on 127.0.0.1:8083 (ADR-0063); the converged
   // ConfigMap's `kit.effector.probe` is this command (operator/testdata/converged.json).
-  const src = await readFile(new URL("../../../effector/cmd/effector/custodian.go", import.meta.url), "utf8");
+  const src = await readFile(new URL("../../custodian/cmd/effector/custodian.go", import.meta.url), "utf8");
   assert.match(src, /127\.0\.0\.1:8083\s+\/healthz/);
   assert.deepEqual(
     [...KIT_COMMANDS.effector.probe],

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 /** The root of the checkout. */
 export const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 /** The Go module of jr2's own programs. */
-export const EFFECTOR_DIR = fileURLToPath(new URL("../../../../effector/", import.meta.url));
+export const EFFECTOR_DIR = fileURLToPath(new URL("../../../custodian/", import.meta.url));
 
 /** Why a test that needs Go does not run, or false. In CI it always runs, and fails when Go is absent. */
 export function goMissing(): string | false {

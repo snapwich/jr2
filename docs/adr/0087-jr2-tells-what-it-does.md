@@ -321,9 +321,9 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 
   The family and the keys are words of jr2's code, so a wrong one is an error of the code, and a value is never refused.
   Only a function of the form makes a line, never a join of strings: `logLine` of `log-line.ts`, in `@jr2/orchestrator`
-  and `@jr2/harness`, and the package `logline` of Go, in the `effector` and the `operator` modules. Each pair of copies
-  is the same byte for byte, and a test fails when two copies differ. The CLI reads the lines of a Check pod with a
-  strict reader of the form (`log-line-read.ts`), which gives no result for a line that is not wholly in the form.
+  and `@jr2/harness`, and the package `logline` of Go, in the `custodian` and the `operator` modules. Each pair of
+  copies is the same byte for byte, and a test fails when two copies differ. The CLI reads the lines of a Check pod with
+  a strict reader of the form (`log-line-read.ts`), which gives no result for a line that is not wholly in the form.
   `packages/orchestrator/test/log-line-vectors.json` holds the lines that each implementation must make, the lines that
   each must refuse, and the parts that each must split a long text into. A test of the Orchestrator fails when a print
   site of its source gives a literal text in place of a line of the form.

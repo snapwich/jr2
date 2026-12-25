@@ -28,5 +28,5 @@ with a guest agent that the test plays: the test sees each `to` that the client 
 - `ends` is the end that closes the connection now, because of the frame before it: `guest`, or `peer` for the client. A
   session with no `ends` is good to its end: the connection serves another call after it, and no other frame came.
 
-`effector/internal/guestframe/frametest` holds the order rules a second time, for the tests. It judges each session that
-a client runs, so a session does not say what `guest.proto` does not.
+`packages/custodian/internal/guestframe/frametest` holds the order rules a second time, for the tests. It judges each
+session that a client runs, so a session does not say what `guest.proto` does not.

@@ -950,7 +950,7 @@ Then(
   async function (this: E2EWorld, granted: string, model: string): Promise<void> {
     const text = await toolResultWith(this, "PROBE-SENT");
     const env = probeJson<{ granted: string; model: string }>(text, "PROBE-ENV ");
-    // A Stand-in is `jr2-held-<NAME>` (ADR-0059, effector/internal/proxy).
+    // A Stand-in is `jr2-held-<NAME>` (ADR-0059, packages/custodian/internal/proxy).
     assert.equal(env.granted, `jr2-held-${granted}`, "the granted Stand-in");
     assert.equal(env.model, "", `the child's env holds no ${model}`);
     // The Stand-in alone and `token` with it reached the model's host. `Negotiate` with it is no form that the

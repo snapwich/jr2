@@ -65,11 +65,11 @@ const REPO_HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])
 
 /**
  * Why `proxy` refuses `host` (from {@link RepoIdentity.host}) as the host of a Repo, or undefined. It is the rule of
- * `parseRepo` in `effector/internal/proxy/repos.go`, which `proxy` applies at its load: a name of labels of letters,
- * digits and `-`, at most 253 characters in all, that is not an address in any spelling (`isAddressLike`, ADR-0084).
- * The host of a Repo is an Intercepted host of each Sandbox that has the Repo (ADR-0053): the Sandbox's resolver
- * answers its name, and the Sandbox's CA names no address. `httpsUrlOf` in `packages/harness/src/repo-network.ts`
- * applies the same rule to a url that a run gives.
+ * `parseRepo` in `packages/custodian/internal/proxy/repos.go`, which `proxy` applies at its load: a name of labels of
+ * letters, digits and `-`, at most 253 characters in all, that is not an address in any spelling (`isAddressLike`,
+ * ADR-0084). The host of a Repo is an Intercepted host of each Sandbox that has the Repo (ADR-0053): the Sandbox's
+ * resolver answers its name, and the Sandbox's CA names no address. `httpsUrlOf` in
+ * `packages/harness/src/repo-network.ts` applies the same rule to a url that a run gives.
  */
 export function repoHostFault(host: string): "address" | "name" | undefined {
   if (isAddressLike(host)) return "address";

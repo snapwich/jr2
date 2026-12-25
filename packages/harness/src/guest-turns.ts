@@ -87,7 +87,7 @@ export type GuestTurns = {
 };
 
 /** The longest time that `proxy` waits for the requests of a withdrawn token to end before it
- * answers the withdraw (`GuestDrain`, effector/internal/proxy/guest_turn.go). */
+ * answers the withdraw (`GuestDrain`, packages/custodian/internal/proxy/guest_turn.go). */
 export const PROXY_DRAIN_MS = 5_000;
 
 /**

@@ -7,7 +7,7 @@
 // processes that the test made. Not itself: its own argv holds no element `stream-json`.
 
 /** The base URL of the model of a guest harness, in the Sandbox (`GuestModelName`,
- * effector/internal/proxy/guest_turn.go). */
+ * packages/custodian/internal/proxy/guest_turn.go). */
 export const GUEST_BASE_URL = "https://model.jr2.internal";
 
 /** The part of each program that finds the `claude` processes of a guest harness's Turn: `claudes()`

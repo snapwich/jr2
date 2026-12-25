@@ -530,7 +530,7 @@ test("H-9 (1b): with the real guest agent, a malformed message followed by more 
   const before = registered.length;
   // The malformed message ends the reader's loop (L-4). The bytes after it fill the stdout stream that
   // no one reads now, so the Harness pauses the spawn and never resumes it. A paused spawn's `exit`
-  // frame waits for the resume (`readOutput`, effector/internal/spawner/spawner.go), so it never comes.
+  // frame waits for the resume (`readOutput`, packages/custodian/internal/spawner/spawner.go), so it never comes.
   const r = rig([
     { op: "raw", text: '{"type":"assistant","parent_tool_use_id":null}\n' },
     { op: "flood", bytes: 8 * MiB },

@@ -3,7 +3,7 @@
 //
 // TH-1 (new; it is H-9 part 1 with the REAL guest agent). The guest agent sends a spawn's `exit`
 // only when the spawn's pipes were quiet for 100 ms after its process ended (`GraceAfterExit`,
-// effector/internal/spawner/spawner.go: "the grace counts from the end of the last send"). So a
+// packages/custodian/internal/spawner/spawner.go: "the grace counts from the end of the last send"). So a
 // process that holds the pipe and writes one byte more often than that keeps `exit` away for ever.
 // It needs no replaced program: a child that leaves the process group (`setsid`) outlives the
 // Harness's kill of the group, and Workspace code of the seat's uid can also open the pipe of a

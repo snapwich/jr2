@@ -67,7 +67,7 @@ func parseCIDRs(cidrs []string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// The ranges of the guard, as effector/internal/dialguard holds them for
+// The ranges of the guard, as packages/custodian/internal/dialguard holds them for
 // `proxy` and the Effector. The operator's module cannot import that
 // package, so the cache keeps this copy, and one table of cases
 // (operator/testdata/dial-guard.cases.json) tests both (ADR-0059).

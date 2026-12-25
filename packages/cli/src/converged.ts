@@ -72,7 +72,7 @@ export const effectorSecretName = (key: string): string => `jr2-effector-${key}`
 export const LABEL_PLACEMENT_SECRET = "jr2.dev/placement-secret";
 
 /** The ports of a Custodian that no Egress entry may name (ADR-0084): the resolver and the
- * Custodian's own listeners. `proxy` refuses them too (`ReservedPorts` of effector/internal/proxy). */
+ * Custodian's own listeners. `proxy` refuses them too (`ReservedPorts` of packages/custodian/internal/proxy). */
 export const CUSTODIAN_PORTS: readonly number[] = [
   53, 7443, 7444, 8079, 8080, 8081, 8082, 8083, 8443, 8444, 9080, 9081,
 ];

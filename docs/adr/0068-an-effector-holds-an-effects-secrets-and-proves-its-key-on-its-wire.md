@@ -22,9 +22,9 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   Machine's Effects, in both placements, and the Orchestrator's Hook door, in the Instance Effector only, which uses two
   operations: the `mac` check and one `http` call (below). It knows no Hook kind and no service. The reason above holds
   for both clients, and a Hook's secret adds one: it can forge a delivery that answers a Gate.
-- **One static Go binary, `effector`, in a Kit image of its own.** A top-level Go module, `effector/`, beside
-  `operator/`: the same toolchain and lint, `make test` and `make lint`. It links the standard library and one module
-  more, the protobuf runtime, for the guest protocol
+- **One static Go binary, `effector`, in a Kit image of its own.** A Go module, `packages/custodian/`, with the
+  toolchain and the lint of `operator/`: `make test` and `make lint`. It links the standard library and one module more,
+  the protobuf runtime, for the guest protocol
   ([ADR-0088](0088-the-guest-protocol-is-defined-in-protobuf-and-each-end-refuses-what-it-does-not-know.md)). The image,
   `jr2-effector`, holds the binary and the programs that a push runs: `git`, `ssh`, `ssh-keygen`, `gpg` and `gpg-agent`,
   each at the version that the kit pins. It holds no `git-lfs`: the binary uploads the Git LFS objects of a push with
@@ -218,12 +218,12 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   again, also after the Effector's process restarted. That an Effect starts at most one time is the ledger's rule
   (ADR-0067), not the wire's.
 - **Hand-written types, and golden fixtures.** There is no code generator. The types are Go structs in
-  `effector/internal/wire` and zod schemas in `@jr2/orchestrator`, the one definition each TypeScript type is inferred
-  from. Go decodes with unknown fields disallowed. The golden fixtures in `effector/testdata/wire/` keep the two equal:
-  one JSON file per request shape (`request.*`), per answer and outcome (`response.*`), per shape its decoder must
-  refuse (`reject.*`), and the `mac` check's request, answers and refusals (`mac.*`). Go decodes each request and
-  encodes each response; the TypeScript tests read the same files by a relative path, encode the requests and decode the
-  responses.
+  `packages/custodian/internal/wire` and zod schemas in `@jr2/orchestrator`, the one definition each TypeScript type is
+  inferred from. Go decodes with unknown fields disallowed. The golden fixtures in `packages/custodian/testdata/wire/`
+  keep the two equal: one JSON file per request shape (`request.*`), per answer and outcome (`response.*`), per shape
+  its decoder must refuse (`reject.*`), and the `mac` check's request, answers and refusals (`mac.*`). Go decodes each
+  request and encodes each response; the TypeScript tests read the same files by a relative path, encode the requests
+  and decode the responses.
 - **The Orchestrator's side.** `@jr2/orchestrator` speaks the wire through an injected transport (the unit tests' seam,
   [ADR-0010](0010-bdd-acceptance-tests.md)). It derives its key for the placement and stores none (ADR-0058). It reads
   the address and the public key of a Sandbox's Effector from the status of the Workspace object (ADR-0001), and those

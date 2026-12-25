@@ -30,10 +30,10 @@
 # The standard library alone: `GOPROXY=off` stops the build if the probe needs a module from outside.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
-WORKDIR /effector
-COPY effector/go.mod ./
-COPY effector/internal ./internal
-COPY effector/cmd/jr2-probe ./cmd/jr2-probe
+WORKDIR /custodian
+COPY packages/custodian/go.mod ./
+COPY packages/custodian/internal ./internal
+COPY packages/custodian/cmd/jr2-probe ./cmd/jr2-probe
 RUN set -eux; \
     GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-probe ./cmd/jr2-probe; \
     GODEBUG=asyncpreemptoff=1 /out/jr2-probe 2>&1 | grep -q '^usage: jr2-probe'

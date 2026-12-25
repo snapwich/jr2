@@ -23,7 +23,7 @@ import { GuestListener, GuestTransport } from "../../src/guest-listener.ts";
 import { makeKeyCert } from "../../src/key-cert.ts";
 import { Spawner } from "../../src/spawner.ts";
 
-const EFFECTOR_MODULE = join(dirname(fileURLToPath(import.meta.url)), "../../../../effector");
+const EFFECTOR_MODULE = join(dirname(fileURLToPath(import.meta.url)), "../../../custodian");
 
 const built = new Map<string, string>();
 

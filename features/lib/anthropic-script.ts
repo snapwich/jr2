@@ -178,7 +178,7 @@ export function stopReasonOf(blocks: readonly Block[]): "tool_use" | "end_turn" 
  * An answer as a stream of server-sent events, as Anthropic writes it: `message_start` with the
  * input counts (and an output of 1), a start, a delta and a stop of each block, then
  * `message_delta` with the stop reason and the output, then `message_stop`. `proxy` reads the
- * usage from `message_start` and `message_delta` (effector/internal/proxy/guest_turn.go).
+ * usage from `message_start` and `message_delta` (packages/custodian/internal/proxy/guest_turn.go).
  */
 export function streamOf(id: string, model: string, blocks: readonly Block[], usage: Usage): string {
   const frames: string[] = [];
@@ -247,7 +247,7 @@ export function countOf(raw: string): { input_tokens: number } {
 }
 
 /** The name where a guest harness calls its model, in the Sandbox (`GuestModelName`,
- * effector/internal/proxy/guest_turn.go). */
+ * packages/custodian/internal/proxy/guest_turn.go). */
 export const GUEST_MODEL_HOST = "model.jr2.internal";
 
 /** What `proxy` answers a request of the Sandbox to {@link GUEST_MODEL_HOST} that it refuses: the
@@ -256,7 +256,7 @@ export type GuestRefusal = { status: number; body: { type: "error"; error: { typ
 
 /**
  * The refusals of `proxy`'s route of a guest harness that the @kind tier provokes (ADR-0086,
- * ADR-0059), in `proxy`'s words (effector/internal/proxy/guest_turn.go). A black-box tier cannot
+ * ADR-0059), in `proxy`'s words (packages/custodian/internal/proxy/guest_turn.go). A black-box tier cannot
  * import them: `anthropic-script.test.ts` pins each one against the source.
  *
  * - `model`: a model that the Turn did not admit (403).

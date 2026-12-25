@@ -88,7 +88,7 @@ package jr2.guest.v1;
 
 import "jr2/guest/v1/limit.proto";
 
-option go_package = "github.com/snapwich/jr2/effector/internal/guestpb";
+option go_package = "github.com/snapwich/jr2/packages/custodian/internal/guestpb";
 
 // ToGuest is one frame from the Harness or the Effector to the guest agent.
 message ToGuest {

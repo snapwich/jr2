@@ -349,17 +349,17 @@ type KitImage = {
   /** What the walk skips — only entries this image's OWN `.dockerignore` really drops (see the
    * `KIT_*_EXCLUDE` sets above): context-invisible, so skipping them cannot under-hash. */
   exclude: Set<string>;
-  /** The image builds from the Go module `effector/`, and its address covers the whole module
+  /** The image builds from the Go module `packages/custodian/`, and its address covers the whole module
    * ({@link EFFECTOR_MODULE}), walked with its own exclusions. */
   goModule?: true;
 };
 
 /** The Go module of jr2's own programs, hashed whole for each image that builds from it (ADR-0038:
  * over-hash deliberately). A hand-picked list of its folders moves no tag when a Dockerfile gains a
- * `COPY effector/...`, or when a program starts to import a package of `internal/`. */
-export const EFFECTOR_MODULE = "effector";
-/** For the walk of `effector/`, apart from the image's other sources: what the kit root's
- * `.dockerignore` drops there, `effector/bin` (the linter and the local build), and the package dirs
+ * `COPY packages/custodian/...`, or when a program starts to import a package of `internal/`. */
+export const EFFECTOR_MODULE = "packages/custodian";
+/** For the walk of `packages/custodian/`, apart from the image's other sources: what the kit root's
+ * `.dockerignore` drops there, `packages/custodian/bin` (the linter and the local build), and the package dirs
  * that it drops at any depth. No package of the module is named `bin`. It is a set of its own because
  * the walk drops a name at any depth: `bin` in the set of the harness image would also drop
  * `packages/harness/bin`, which is context content. */
@@ -475,7 +475,7 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
 export const KIT_COMMANDS = {
   harness: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8080/keys"] },
   proxy: { probe: ["/jr2-proxy", "healthcheck"] },
-  // The Effector's health port, 8083 on its loopback (effector/cmd/effector, ADR-0063).
+  // The Effector's health port, 8083 on its loopback (packages/custodian/cmd/effector, ADR-0063).
   effector: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8083/healthz"] },
   guest: { install: ["/jr2-install"], probe: ["/opt/jr2/bin/jr2-probe", "guest"] },
   dockerd: { probe: ["/usr/local/bin/jr2-probe", "unix", "/var/run/docker.sock", "/_ping"] },

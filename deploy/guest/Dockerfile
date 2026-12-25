@@ -26,12 +26,12 @@
 # The Go programs, on the BUILD platform, cross-compiled: Go needs no emulation to target another
 # arch, and the Go toolchain does not survive qemu user-mode (deploy/harness/Dockerfile says why).
 # The guest agent links one module from outside, the protobuf runtime; jr2-probe and jr2-install link
-# the standard library alone (effector/cmd/links_test.go). Only the effector module is copied.
+# the standard library alone (packages/custodian/cmd/links_test.go). Only the custodian module is copied.
 # ---------------------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
-WORKDIR /effector
-COPY effector/go.mod effector/go.sum ./
+WORKDIR /custodian
+COPY packages/custodian/go.mod packages/custodian/go.sum ./
 # The protobuf runtime, for the guest protocol (ADR-0088). Up to five tries: `go` does not try a download again
 # (operator/Dockerfile says why). go.sum checks the module.
 RUN set -eu; \
@@ -41,10 +41,10 @@ RUN set -eu; \
       sleep 2; \
     done; \
     exit 1
-COPY effector/internal ./internal
-COPY effector/cmd/jr2-guest ./cmd/jr2-guest
-COPY effector/cmd/jr2-probe ./cmd/jr2-probe
-COPY effector/cmd/jr2-install ./cmd/jr2-install
+COPY packages/custodian/internal ./internal
+COPY packages/custodian/cmd/jr2-guest ./cmd/jr2-guest
+COPY packages/custodian/cmd/jr2-probe ./cmd/jr2-probe
+COPY packages/custodian/cmd/jr2-install ./cmd/jr2-install
 RUN set -eux; \
     for p in jr2-guest jr2-probe jr2-install; do \
       CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o "/out/$p" "./cmd/$p"; \

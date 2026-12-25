@@ -86,7 +86,7 @@ func TestTheDialGuardJudgesEachAddress(t *testing.T) {
 // the pod's own interfaces reaches each listener of the pod, so the guard
 // refuses it, also for the host that the config names exactly, and in the
 // dial itself; when it cannot read the pod's addresses, it refuses each one,
-// as effector/internal/dialguard does (ADR-0059, ADR-0051).
+// as packages/custodian/internal/dialguard does (ADR-0059, ADR-0051).
 func TestTheDialGuardRefusesThePodsOwnAddresses(t *testing.T) {
 	ownIP := netip.MustParseAddr("10.244.1.17")
 	own := func() ([]netip.Addr, error) { return []netip.Addr{ownIP, netip.MustParseAddr("fd00:10:244::17")}, nil }
@@ -327,7 +327,7 @@ func TestTheDialGuardRefusesEachAddressWithAZone(t *testing.T) {
 }
 
 // TestTheGuardIsTheSharedTable: operator/testdata/dial-guard.cases.json is
-// the one table of the dial guard's ranges, which effector/internal/dialguard
+// the one table of the dial guard's ranges, which packages/custodian/internal/dialguard
 // (the guard of `proxy` and of the Effector) reads too. The operator's module
 // cannot import that package, so the cache keeps its own guard, and the
 // table keeps the two the same: the cluster's CIDRs as a private range, and

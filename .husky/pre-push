@@ -1,4 +1,4 @@
-# operator / Lint and effector / Lint (CI) run golangci-lint on any change under their module. Run
+# operator / Lint and custodian / Lint (CI) run golangci-lint on any change under their module. Run
 # each here first, only when this push changes it, so a push that fails one never leaves this machine.
 zero=0000000000000000000000000000000000000000
 changed_operator=
@@ -12,7 +12,7 @@ while read -r _ local_sha _ remote_sha; do
     base=$remote_sha
   fi
   git diff --quiet "$base" "$local_sha" -- operator/ || changed_operator=1
-  git diff --quiet "$base" "$local_sha" -- effector/ || changed_effector=1
+  git diff --quiet "$base" "$local_sha" -- packages/custodian/ || changed_effector=1
 done
 [ -z "$changed_operator" ] && [ -z "$changed_effector" ] && exit 0
 
@@ -25,6 +25,6 @@ if [ -n "$changed_operator" ]; then
   make -C operator lint || exit 1
 fi
 if [ -n "$changed_effector" ]; then
-  echo "pre-push: effector/ changed; running golangci-lint" >&2
-  make -C effector lint || exit 1
+  echo "pre-push: packages/custodian/ changed; running golangci-lint" >&2
+  make -C packages/custodian lint || exit 1
 fi
