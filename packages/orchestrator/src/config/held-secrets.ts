@@ -31,7 +31,6 @@ import {
 } from "./config.ts";
 import { isAddressLike } from "./egress.ts";
 import { MODEL_KEYS, MODEL_KEY_PROVIDERS, SIGNING_CREDENTIALS } from "./model-keys.ts";
-import type { PlacementRoute } from "../authoring/parts.ts";
 
 /** The start of each name of a Secret or a ConfigMap of the kit's (R13), which neither tier of the
  * user's env may read: the Instance token and signing key, each pod's literal held values, the
@@ -51,6 +50,24 @@ export const isKitSecret = (name: string): boolean =>
   name.startsWith(KIT_PREFIX) || (name.startsWith("ws-") && KIT_SANDBOX_SECRET_SUFFIXES.some((s) => name.endsWith(s)));
 /** True for a ConfigMap of the kit's: a name with {@link KIT_PREFIX}. */
 export const isKitConfigMap = (name: string): boolean => name.startsWith(KIT_PREFIX);
+
+/**
+ * One hop of a placement route (ADR-0059, ADR-0068): the `actors` slot key a child is invoked by,
+ * or — for a plain child Machine written INLINE on a state's invoke — xstate's generated invoke
+ * src for that hop (`xstate.invoke.<index>.<state id>`), which the static walk computes from the
+ * state node and the run reads off the live child. An inline hop is an object, so it can never
+ * equal a slot key.
+ */
+export type RouteHop = string | { readonly inline: string };
+
+/**
+ * Where a placement sits: the chain of hops from the registered root down to it, a wrapper's
+ * transparent body skipped as `OpenSlot`'s `path` (parts.ts) skips it. Unlike `path`, a route goes on
+ * past an inline Machine, so every placement — a Workspace's pod, an Effect — has a route of its
+ * own, and the pod keys of two Workspaces never collide. Where `path` is defined the route is that
+ * same list of slot keys, so a pod key reached by slot keys alone is what it was.
+ */
+export type PlacementRoute = readonly RouteHop[];
 
 /**
  * The pod key of one Workspace (ADR-0059): its registered workflow and the placement route to its

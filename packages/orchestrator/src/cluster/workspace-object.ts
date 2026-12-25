@@ -15,7 +15,7 @@
 
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { workspaceHeldPod } from "../config/held-secrets.ts";
+import { workspaceHeldPod, type PlacementRoute } from "../config/held-secrets.ts";
 import { parseRawKey } from "../lib/key-cert.ts";
 import { JR2_API_VERSION, type KubeObject } from "./kube-client.ts";
 import {
@@ -25,7 +25,6 @@ import {
   LABEL_SANDBOX_WORKSPACE,
   workspaceLabel,
 } from "../config/names.ts";
-import type { PlacementRoute } from "../authoring/parts.ts";
 
 /** The kind's name. */
 export const WORKSPACE_KIND = "Workspace";

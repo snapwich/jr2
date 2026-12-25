@@ -83,7 +83,8 @@ import {
 import { partsOf } from "../authoring/parts.ts";
 import { kubeClient, type KubeClient } from "../cluster/kube-client.ts";
 import { kubeWorkspaces, type KubeWorkspacesPort } from "../cluster/workspace-kube.ts";
-import { kubeCommands, type CommandPods } from "../cluster/command-kube.ts";
+import { kubeCommands } from "../cluster/command-kube.ts";
+import type { CommandPods } from "../effects/command-pods.ts";
 import { loadSigningKey, mintInstanceToken, watchCallerDigests } from "../config/tokens.ts";
 import { HARNESS_LISTENER_PORT } from "../cluster/harness-listener.ts";
 

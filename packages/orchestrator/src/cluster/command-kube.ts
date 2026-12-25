@@ -17,42 +17,8 @@ import { errorOf, orchestratorLine } from "../lib/log.ts";
 import { COMMANDS, type KubeClient, type KubeObject } from "./kube-client.ts";
 import { watchKind, type KindWatch } from "./kube-watch.ts";
 import { LABEL_SANDBOX_RUN } from "../config/names.ts";
-import {
-  commandName,
-  commandObject,
-  commandValue,
-  commandView,
-  LABEL_COMMAND_EFFECT,
-  type CommandView,
-} from "./command-object.ts";
-
-/** One ask for a Command pod. */
-export type CommandAsk = {
-  /** The name of the Command's Workspace object. */
-  workspace: string;
-  /** The Effect's slot in the Assembly. */
-  slot: string;
-  run: string;
-  effect: string;
-};
-
-/** The port of the Command pods, as a credentialed `command` Effect drives it (ADR-0068). */
-export interface CommandPods {
-  /** Write one Command object; answers its name and its random value. */
-  create(ask: CommandAsk): Promise<{ name: string; value: string }>;
-  /** True once the watch's first list has landed. Before it, `view` knows nothing. */
-  readonly synced: boolean;
-  /** The Command object of this name, as last seen, or undefined. */
-  view(name: string): CommandView | undefined;
-  /** The newest Command object of an Effect, as last seen, or undefined. */
-  ofEffect(effect: string): CommandView | undefined;
-  /** Delete each Command object of an Effect; answers their names. */
-  release(effect: string): Promise<string[]>;
-  /** Delete each Command object whose run `live` does not hold; answers their names. */
-  sweep(live: (run: string) => boolean): Promise<string[]>;
-  /** Stop the watch. */
-  stop(): void;
-}
+import { commandName, commandObject, commandValue, commandView, LABEL_COMMAND_EFFECT } from "./command-object.ts";
+import type { CommandPods, CommandView } from "../effects/command-pods.ts";
 
 export type KubeCommandsOptions = {
   namespace: string;

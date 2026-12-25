@@ -13,9 +13,8 @@ import { emit } from "xstate";
 import type { EchoEvent } from "../../src/turns/wire.ts";
 import { doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
 import { jr2Setup } from "../../src/authoring/setup.ts";
-import { agentActorWith } from "../../src/turns/actor.ts";
-import type { AgentRunInput } from "../../src/turns/actor.ts";
-import { workspace, type MemoryKill, type SandboxPort } from "../../src/authoring/workspace.ts";
+import { agentActorWith, type AgentRunInput, type MemoryKill } from "../../src/turns/actor.ts";
+import { workspace, type SandboxPort } from "../../src/authoring/workspace.ts";
 import { echoOutbox, RunHost, type RunFeedEvent, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 

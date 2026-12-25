@@ -9,7 +9,13 @@ import { readFileSync } from "node:fs";
 import { assign, createActor, fromPromise, sendTo, setup, type AnyStateMachine } from "xstate";
 import { z } from "zod";
 import { defineEvent, eventMap } from "@jr2/agent-protocol";
-import { agentActorWith, markChartAgent, type AgentAdmission, type AgentRunInput } from "../../src/turns/actor.ts";
+import {
+  agentActorWith,
+  markChartAgent,
+  type AgentAdmission,
+  type AgentRunInput,
+  type MemoryKill,
+} from "../../src/turns/actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { chartSchema } from "../../src/chart/chart.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
@@ -22,7 +28,7 @@ import { jr2Setup } from "../../src/authoring/setup.ts";
 import { createTap, type RunTapEvent, type TurnLabels } from "../../src/turns/tap.ts";
 import { attachVocabulary } from "../../src/turns/vocabulary.ts";
 import { SUBMISSION_RUNAWAY } from "../../src/turns/wire.ts";
-import { workspace, type MemoryKill, type SandboxPort } from "../../src/authoring/workspace.ts";
+import { workspace, type SandboxPort } from "../../src/authoring/workspace.ts";
 import { mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 import { toml } from "../_toml.ts";
 

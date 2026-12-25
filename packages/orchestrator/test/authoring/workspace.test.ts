@@ -12,25 +12,24 @@ import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
 import { assign, fromPromise, setup, spawnChild, type AnyStateMachine } from "xstate";
 import { jr2Setup } from "../../src/authoring/setup.ts";
-import { agentActorWith } from "../../src/turns/actor.ts";
+import { agentActorWith, type MemoryKill } from "../../src/turns/actor.ts";
 import { ambientHandlesFor } from "../../src/turns/ambient.ts";
 import { customize } from "../../src/authoring/customize.ts";
-import { open, partsOf, sandboxPartsOf, workspacePodsOf, type PlacementRoute } from "../../src/authoring/parts.ts";
+import { open, partsOf, sandboxPartsOf, workspacePodsOf } from "../../src/authoring/parts.ts";
+import { workspaceHeldPod, type PlacementRoute } from "../../src/config/held-secrets.ts";
 import { fail, isFailure } from "../../src/turns/fail.ts";
-import { workspaceHeldPod } from "../../src/config/held-secrets.ts";
 import {
   leaseDelay,
   workspace,
   workspaceName,
   type Continuity,
-  type MemoryKill,
   type PlaceRequest,
-  type PlacingWait,
   type ProvisionedRepo,
   type SandboxLoss,
   type SandboxPort,
   type Workspaced,
 } from "../../src/authoring/workspace.ts";
+import type { PlacingWait } from "../../src/turns/registration.ts";
 import { observe, RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { createTap, type TapEvent } from "../../src/turns/tap.ts";
 import { fingerprintOf } from "../../src/runs/fingerprint.ts";

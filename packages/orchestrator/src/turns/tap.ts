@@ -11,7 +11,7 @@ import { errorOf, orchestratorLine } from "../lib/log.ts";
 import type { AppendedEntries } from "../runs/conversations.ts";
 import type { Caller } from "../config/tokens.ts";
 import type { ModelUsage, Notice } from "./wire.ts";
-import type { PlacingWait } from "../authoring/workspace.ts";
+import type { PlacingWait } from "./registration.ts";
 
 /** The labels of a fact of a run's Workflow. `workflow` is the label of M7: the full name of a
  * Workflow or of a Chart from a file, else the wrapper's name. */
@@ -54,6 +54,20 @@ export type DispatchedFrom = { run: string; effect: string; key?: string };
 export type WorkspaceStartOutcome = "ready" | "failed" | "aborted";
 /** How a Sandbox's wait for capacity (Placing) ended. */
 export type PlacingOutcome = "placed" | "failed" | "aborted";
+
+/** The fixed word for a value that is not in its label's word list. */
+export const OTHER_WORD = "other";
+
+/** The fixed word for an Agent that a Chart minted and for a Gate in a Chart. */
+export const CHART_WORD = "chart";
+
+/** How a Turn ended: its own pick, something else ended it, or a fault. */
+export const TURN_END_CAUSES = ["pick", "aborted", "fault"] as const;
+
+/** What a restore did with a run it found (`RestoreOutcome`). */
+export const RESTORE_OUTCOMES = ["reattached", "lost", "drifted", "failed", "faulted"] as const;
+/** What failed to save: a run's save, or a write of its record (Incidents, figures, Usage). */
+export const SAVE_KINDS = ["run", "record"] as const;
 
 /**
  * One fact that the Orchestrator reports, one member for each kind of fact. Times are milliseconds

@@ -22,6 +22,27 @@ export const GUEST_MODEL_ALIASES = ["haiku", "sonnet", "opus", "fable"] as const
 export const GUEST_HARNESS_API = "anthropic-messages";
 
 /**
+ * The names of the tools of Claude Code, the guest harness (ADR-0086), as the pinned `claude`
+ * prints them in a kept entry: one fixed list (ADR-0087). A call of a tool whose name is not in it
+ * is `tool other`. A bump of `claude` reads this list again.
+ */
+export const CLAUDE_CODE_TOOL_NAMES: readonly string[] = Object.freeze([
+  "Bash",
+  "Read",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "Glob",
+  "Grep",
+  "Agent",
+  "Task",
+  "TodoWrite",
+  "WebFetch",
+  "Skill",
+  "ToolSearch",
+]);
+
+/**
  * The normal form of an Agent's `guestHarness`: the string `"claude-code"` and an omitted
  * `extraModels` become `{ name: "claude-code", extraModels: "cheaper" }`. Undefined when the Agent
  * has no guest harness. The one place that holds the default, so the Harness owns none.

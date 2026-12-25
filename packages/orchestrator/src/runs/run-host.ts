@@ -48,7 +48,6 @@ import type {
   EchoEvent,
   EchoStatusChild,
   LiveConversation,
-  Notice,
   PickAnswer,
   Settlement,
   WorkspaceReport,
@@ -124,7 +123,6 @@ import {
   DEFAULT_LEASE_INTERVAL_MS,
   WORKSPACE_WAIT_KEY,
   leaseDelay,
-  type HarnessRestarts,
   type SandboxPort,
   type WorkspaceWait,
 } from "../authoring/workspace.ts";
@@ -158,12 +156,11 @@ import {
 } from "./run-list.ts";
 import { grantOpens } from "../config/tokens.ts";
 import { HAND_OVER, standingCarryOf, standingPoolOf, standingTaken, standingTook } from "../authoring/pool.ts";
-import { sweptReadsDone, type AgentAdmission } from "../turns/actor.ts";
+import { sweptReadsDone, type AgentAdmission, type HarnessRestarts } from "../turns/actor.ts";
 import type { AnyHandler } from "../authoring/gate.ts";
 import { dropSavedTails, type EffectRow } from "../effects/effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "../effects/effector-wire.ts";
-import type { CommandPods } from "../cluster/command-kube.ts";
-import type { CHART_WORD, OTHER_WORD, LevelSample, RESTORE_OUTCOMES, SAVE_KINDS } from "../telemetry/metrics.ts";
+import type { LevelSample } from "../telemetry/metrics.ts";
 import {
   bindRunEvent,
   errorWord,
@@ -172,6 +169,10 @@ import {
   type RunTapEvent,
   type Tap,
   type TurnLabels,
+  type CHART_WORD,
+  type OTHER_WORD,
+  type SAVE_KINDS,
+  type RESTORE_OUTCOMES,
 } from "../turns/tap.ts";
 import { reattachAgentRuns, serializeSnapshot } from "./durability.ts";
 import {
@@ -193,6 +194,7 @@ import {
   type BoundChartRoute,
 } from "../chart/open-body-actor.ts";
 import { compileChart } from "../chart/compile.ts";
+import type { CommandPods } from "../effects/command-pods.ts";
 
 /** The actors filled into a run's named slots — `.provide()` is the unit-test seam (ADR-0015);
  * production instances inject nothing. Built fresh at start and at restore. */
@@ -916,6 +918,17 @@ export function observe(status: RunStatus): RunObservation {
     ...(status.dispatched ? { dispatched: status.dispatched.map(({ slot, run }) => ({ slot, run })) } : {}),
   };
 }
+
+/** What one restore did with the runs it found persisted (ADR-0007, ADR-0030). */
+export type RestoreOutcome = {
+  reattached: string[];
+  lost: string[];
+  drifted: string[];
+  failed: string[];
+  /** The runs that held the busy mark when `BUSY_BOOTS_MAX` boots in a row ended: ended `error`,
+   * not restored (ADR-0007). */
+  faulted: string[];
+};
 
 /** True when the read of `submissionId` under `key` is on the record's open list (ADR-0087). */
 function isOpen(record: UsageRecord | undefined, key: string, submissionId: string): boolean {

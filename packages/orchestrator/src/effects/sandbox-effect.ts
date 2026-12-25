@@ -93,7 +93,7 @@ import {
   type StartRequest,
   type EffectorPortFactory,
 } from "./effector-wire.ts";
-import { commandStarted, commandVerdict, type CommandView } from "../cluster/command-object.ts";
+import { commandStarted, commandVerdict, type CommandView } from "./command-pods.ts";
 import {
   httpParts,
   openHttpOf,

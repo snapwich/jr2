@@ -9,7 +9,13 @@ import assert from "node:assert/strict";
 import { createActor, sendTo, setup } from "xstate";
 import { z } from "zod";
 import { defineEvent, eventMap } from "@jr2/agent-protocol";
-import { agentActorWith, type AgentRunInput, type AgentRunOptions } from "../../src/turns/actor.ts";
+import {
+  agentActorWith,
+  type AgentRunInput,
+  type AgentRunOptions,
+  type HarnessRestarts,
+  type MemoryKill,
+} from "../../src/turns/actor.ts";
 import type { AgentDeclaration } from "../../src/turns/agent.ts";
 import { bindRun, RegistrationTable, type FinalRead, type RunBinding } from "../../src/turns/registration.ts";
 import { attachVocabulary } from "../../src/turns/vocabulary.ts";
@@ -20,8 +26,6 @@ import {
   workspace,
   workspaceName,
   type Continuity,
-  type HarnessRestarts,
-  type MemoryKill,
   type SandboxLoss,
   type SandboxPort,
 } from "../../src/authoring/workspace.ts";

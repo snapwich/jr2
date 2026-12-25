@@ -19,7 +19,7 @@ import {
   landingOf,
   type LandOptions,
 } from "../../src/handoff/handoff-land.ts";
-import { landedFolder } from "../../src/handoff/handoff-form.ts";
+import { landedFolder } from "../../src/repo/handoff-take.ts";
 import { HANDOFF_CARRY_MS, HANDOFF_CONTENT_TYPE } from "../../src/wire/wire.ts";
 import type { ChildPolicy } from "../../src/guest/children.ts";
 import type { SpawnHandlers, SpawnRequest, Spawned, Spawner } from "../../src/guest/spawner.ts";

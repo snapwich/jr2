@@ -12,13 +12,13 @@ import assert from "node:assert/strict";
 import { assign, createActor, createMachine, fromPromise, sendTo, type AnyActorRef } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
-import { agentActorWith } from "../../src/turns/actor.ts";
+import { agentActorWith, type HarnessRestarts } from "../../src/turns/actor.ts";
 import { bindRun, OutstandingError, RegistrationTable } from "../../src/turns/registration.ts";
 import { RunHost, type RunFeedEvent, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { loadWarningsOf } from "../../src/turns/vocabulary.ts";
 import { admittedIid, coderDefinition, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
-import type { HarnessRestarts, SandboxPort } from "../../src/authoring/workspace.ts";
+import type { SandboxPort } from "../../src/authoring/workspace.ts";
 
 const run_tests = defineEvent({ name: "run_tests", description: "Run the test suite.", input: z.object({}) });
 const ask_review = defineEvent({ name: "ask_review", description: "Ask for a review.", input: z.object({}) });

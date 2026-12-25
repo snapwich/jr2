@@ -23,7 +23,7 @@
 import { errorOf, orchestratorLine } from "../lib/log.ts";
 import { randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { AssemblyTarRefusal, unpackAssembly } from "./assembly-tar.ts";
 import { KIT_VERSION } from "../config/config.ts";
 import { assemblyHash } from "../lib/content-hash.ts";
+import { fsyncDir, DURABLE_TMP, writeDurably, fsyncPath } from "../lib/durable-file.ts";
 
 /** The Assembly a process serves: where its tree is, its hash, and the Kit version it names. */
 export type CurrentAssembly = {
@@ -277,9 +278,6 @@ export async function collectAssemblies(dir: string, roots: Set<string>): Promis
   if (collected.length) await fsyncDir(assembliesDir(dir));
   return collected;
 }
-
-/** The temp file `writeDurably` renames over its target. A crash before the rename leaves one. */
-export const DURABLE_TMP = /\.tmp-[0-9a-f]{8}$/;
 
 /** Remove every `.staging-*` a crashed publish left, and every temp file a crashed pointer or
  * record write left. A boot ignores them; this is the cleanup. */
@@ -690,31 +688,6 @@ async function syncTree(dir: string): Promise<void> {
     else if (e.isFile()) await fsyncPath(p);
   }
   await fsyncPath(dir);
-}
-
-/** Write a file so that a crash leaves the old content or the new, never a part: a temp file,
- * fsynced, renamed over the target, and the directory fsynced. */
-export async function writeDurably(path: string, text: string): Promise<void> {
-  const tmp = `${path}.tmp-${randomBytes(4).toString("hex")}`;
-  await writeFile(tmp, text);
-  await fsyncPath(tmp);
-  await rename(tmp, path);
-  await fsyncDir(join(path, ".."));
-}
-
-/** Make a rename in `dir` durable. */
-function fsyncDir(dir: string): Promise<void> {
-  return fsyncPath(dir);
-}
-
-/** fsync one file or directory. */
-export async function fsyncPath(path: string): Promise<void> {
-  const handle = await open(path, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
 }
 
 function message(err: unknown): string {

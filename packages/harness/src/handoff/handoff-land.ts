@@ -5,7 +5,7 @@
 // written with what an Agent of the child can write. The cut reads them in the same Sandbox.
 
 import type { ChildPolicy } from "../guest/children.ts";
-import { LAND_ID } from "./handoff-form.ts";
+import { LAND_ID } from "../repo/handoff-take.ts";
 import { HANDOFF_CARRY_MS } from "../wire/wire.ts";
 import { Execs } from "../guest/exec.ts";
 import { landGuest, removeLandedGuest } from "./handoff-guest.ts";

@@ -11,10 +11,11 @@
 // Never the text of a conversation, a tool's arguments, a Steering message, an event's payload or a
 // Caller's name. This module does nothing when it is imported.
 
-import { createHash } from "node:crypto";
 import type { EFFECT_OUTCOMES } from "./metrics.ts";
 import type { EndedStatus } from "../runs/run-list.ts";
 import type { TapEventType, TurnKeys, TurnNames } from "../turns/tap.ts";
+import { notZero, sha256Hex } from "../lib/trace-id.ts";
+import { CLAUDE_CODE_TOOL_NAMES } from "../turns/guest-harness.ts";
 
 // --- Bounds -------------------------------------------------------------------------------------------
 
@@ -31,23 +32,6 @@ export function boundText(text: string, max: number = MAX_ATTRIBUTE_CHARS): stri
 }
 
 // --- Ids ----------------------------------------------------------------------------------------------
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const sha256Hex = (text: string): string => createHash("sha256").update(text).digest("hex");
-/** `hex`, or the same length of hex that ends in `1` when `hex` is all zeros (an invalid id). */
-const notZero = (hex: string): string => (/^0+$/.test(hex) ? `${hex.slice(0, -1)}1` : hex);
-
-/**
- * The trace id of a run: 32 lowercase hex characters. A run id that is a UUID gives its own 32 hex
- * digits; another run id gives the first 16 bytes of its SHA-256. Never all zeros. The same run id
- * always gives the same trace id.
- *
- * @example traceIdOf("0b6e0c8e-4f0b-4c4e-9a7a-6a1f2d3c4b5a") === "0b6e0c8e4f0b4c4e9a7a6a1f2d3c4b5a"
- */
-export function traceIdOf(runId: string): string {
-  const hex = UUID.test(runId) ? runId.replaceAll("-", "").toLowerCase() : sha256Hex(runId).slice(0, 32);
-  return notZero(hex);
-}
 
 /**
  * The id of a span of a run: 16 lowercase hex characters, the first 8 bytes of the SHA-256 of
@@ -87,27 +71,6 @@ export const NOT_CALL_KINDS: readonly string[] = [
   "line",
   "cut",
 ];
-
-/**
- * The names of the tools of Claude Code, the guest harness (ADR-0086), as the pinned `claude`
- * prints them in a kept entry: one fixed list (ADR-0087). A call of a tool whose name is not in it
- * is `tool other`. A bump of `claude` reads this list again.
- */
-export const CLAUDE_CODE_TOOL_NAMES: readonly string[] = Object.freeze([
-  "Bash",
-  "Read",
-  "Edit",
-  "Write",
-  "NotebookEdit",
-  "Glob",
-  "Grep",
-  "Agent",
-  "Task",
-  "TodoWrite",
-  "WebFetch",
-  "Skill",
-  "ToolSearch",
-]);
 
 /** The kind of a kept entry that is a Compaction (jr2's engine only). */
 export const COMPACTED_KIND = "compacted";

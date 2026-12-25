@@ -13,14 +13,8 @@ import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
 import { Execs } from "@jr2/harness/exec";
 import { testChildren } from "@jr2/harness/test-children";
-import {
-  arg,
-  ExecNotSent,
-  type CommandOutput,
-  type EffectLogic,
-  type EffectRow,
-  type ExecPortFactory,
-} from "../../src/effects/effect.ts";
+import { arg, type CommandOutput, type EffectLogic, type EffectRow } from "../../src/effects/effect.ts";
+import { ExecNotSent, type ExecPortFactory } from "../../src/turns/exec-port.ts";
 import { commandWith, type CommandInput } from "../../src/effects/command-effect.ts";
 import { agentActorWith } from "../../src/turns/actor.ts";
 import { RunHost, type RunFeedEvent, type WorkflowDef } from "../../src/runs/run-host.ts";

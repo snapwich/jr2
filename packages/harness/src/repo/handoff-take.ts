@@ -27,8 +27,20 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { lastLine, pointersOfRange, rangeOf, type GitCall } from "../repo/lfs-pointer.ts";
-import { writeInto, type StepIO } from "../repo/step-io.ts";
+import { lastLine, pointersOfRange, rangeOf, type GitCall } from "./lfs-pointer.ts";
+import { writeInto, type StepIO } from "./step-io.ts";
+
+/** The folder of the landed Handoffs in a Sandbox: in `/work/.jr2/`, jr2's own folder of `/work`
+ * (ADR-0075), beside the Repo Slots, because a cut's Effect id names no slot. */
+export const HANDOFF_LAND_DIR = ".jr2/handoffs";
+
+/** An Effect id that names a folder: what the Orchestrator gives (a UUID), and nothing that is a
+ * path. */
+export const LAND_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** The folder of the landed files of the cut whose Effect id is `id`. It holds `bundle`, and
+ * `lfs/<oid>` for each Git LFS object that came with it. */
+export const landedFolder = (workRoot: string, id: string): string => join(workRoot, HANDOFF_LAND_DIR, id);
 
 export type Take = {
   /** The folder of the landed files: `bundle` and `lfs/<oid>`. */

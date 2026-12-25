@@ -45,10 +45,10 @@ import {
 } from "xstate";
 import type { z } from "zod";
 import { eventMap, type EventDef, type EventFrom, type Sender } from "@jr2/agent-protocol";
-import type { AgentRunInput, AgentTurnInput, FaultTelemetry } from "../turns/actor.ts";
+import type { AgentRunInput, AgentTurnInput, FaultTelemetry, AnyFramePath } from "../turns/actor.ts";
 import { isAgent } from "../turns/agent.ts";
 import { isEffect } from "../effects/effect.ts";
-import type { AnyFramePath, FramePath, WorktreePath, WorktreeReady } from "../effects/worktree.ts";
+import type { FramePath, WorktreePath, WorktreeReady } from "../effects/worktree.ts";
 import { effectChecks, refuseUnroutedOutcome } from "./effect-checks.ts";
 import { isGateInvoke, markAuthoredGateInput } from "../turns/gate-brand.ts";
 import { isGateSlot, plainGate, settlesOnItsOwn, type PlainGate } from "./gate.ts";

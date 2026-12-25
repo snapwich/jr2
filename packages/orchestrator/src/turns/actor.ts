@@ -52,14 +52,18 @@ import {
   type ThinkingLevel,
   type WorkspaceAccess,
 } from "./agent.ts";
-import type { AnyFramePath } from "../effects/worktree.ts";
 import { ambientHandlesFor, type AmbientHandles } from "./ambient.ts";
-import type { HarnessRestarts, MemoryKill } from "../authoring/workspace.ts";
 import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
-import { CLAUDE_CODE_TOOL_NAMES } from "../telemetry/trace.ts";
 import { SENDER_KEY } from "@jr2/agent-protocol";
-import { agentAddress, agentSlot, continuedIid, allowedPicks, resolveAccepts, runBindingOf } from "./registration.ts";
-import type { RunBinding } from "./registration.ts";
+import {
+  agentAddress,
+  agentSlot,
+  continuedIid,
+  allowedPicks,
+  resolveAccepts,
+  runBindingOf,
+  type RunBinding,
+} from "./registration.ts";
 import { sayOnce, type LedgerBody, type NoticeScope } from "./notices.ts";
 import { restOf } from "./rest.ts";
 import {
@@ -68,12 +72,24 @@ import {
   type Notice,
   type PodMemoryKill,
   type SteeringMessage,
+  type AbortCause,
+  type KillCause,
+  type KilledProcess,
+  type Settlement,
 } from "./wire.ts";
-import type { AbortCause, KillCause, KilledProcess, Settlement } from "./wire.ts";
 import { containerEndIncident, incidentKey, killIncident, restartIncidents, type Incident } from "./incidents.ts";
-import type { CHART_WORD, OTHER_WORD, TURN_END_CAUSES } from "../telemetry/metrics.ts";
-import type { RunTapEvent, TurnKeys, TurnLabels, TurnNames, TurnUsage } from "./tap.ts";
+import type {
+  RunTapEvent,
+  TurnKeys,
+  TurnLabels,
+  TurnNames,
+  TurnUsage,
+  CHART_WORD,
+  OTHER_WORD,
+  TURN_END_CAUSES,
+} from "./tap.ts";
 import { checkUsage } from "./usage.ts";
+import { CLAUDE_CODE_TOOL_NAMES } from "./guest-harness.ts";
 
 /**
  * One admitted Submission — the durable re-attach handle (ADR-0016). The wire fields are
@@ -162,6 +178,9 @@ export type AgentAdmission = {
    */
   usageCounted?: string;
 };
+
+/** A Turn's Frame: a Worktree, or `/work`, stated. `jr2Setup` narrows it to the body's slots. */
+export type AnyFramePath = "/work" | `/work/${string}`;
 
 /**
  * What a WORKFLOW writes on an Agent slot's invoke (ADR-0015/0016/0049/0057): this Turn's FRAME,
@@ -449,6 +468,34 @@ export type ListedKill = Omit<PodMemoryKill, "peak" | "limit" | "processes" | "c
   limit?: string;
   processes?: number;
   cause?: KillCause;
+};
+
+/** The restarts of the `harness` container of the Workspace's Custodian pod, and how it last ended
+ * (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
+export type HarnessRestarts = {
+  restartCount: number;
+  lastTerminated?: ContainerEnd;
+  /** The last end of the Sandbox's own container (`sandbox`), when it has one: a kernel kill of
+   * the Sandbox ends it `OOMKilled`, and the Harness, in the Custodian, lives (ADR-0061, layer 5). */
+  sandboxLastTerminated?: ContainerEnd;
+  /** The UID of the Custodian pod: a new pod counts its restarts from 0, so the key of a restart's
+   * Incident has it (ADR-0087). */
+  custodianUid?: string;
+  /** The UID of the Sandbox pod: the key of each Incident of the Sandbox (ADR-0087). */
+  sandboxUid?: string;
+};
+
+/** How a container last ended, as the Workspace object's status copies it (ADR-0063). */
+export type ContainerEnd = { reason?: string; exitCode?: number; finishedAt?: string };
+
+/** A kernel memory kill of a Sandbox's container (ADR-0061, layer 5). */
+export type MemoryKill = {
+  /** The fault reason, starting with the fixed prefix `memory limit`. */
+  reason: string;
+  /** The limit the kernel enforced, as the Sandbox states it (`1920Mi`). */
+  limit?: string;
+  /** When the container ended — which kill this was, so every Turn it ended names the same one. */
+  at?: string;
 };
 
 /** The source a guard kill's notice is raised with: the Workspace and the kill's id. Both paths use

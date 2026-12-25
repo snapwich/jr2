@@ -15,9 +15,9 @@ import {
   placementOf,
   type EffectLogic,
   type EffectRow,
-  type ExecPortFactory,
   type HttpParts,
 } from "../../src/effects/effect.ts";
+import type { ExecPortFactory } from "../../src/turns/exec-port.ts";
 import { commandWith } from "../../src/effects/command-effect.ts";
 import {
   CommandOutputShape,

@@ -9,14 +9,10 @@
 import {
   worktreePathFault,
   needsASlot,
-  ExecRefused,
-  ExecNotSent,
   type Arg,
   type EffectLogic,
   type CommandOutput,
   type Duration,
-  type ExecPort,
-  type ExecPortFactory,
   type CommandParts,
   type OpenCommandParts,
   type EffectSnapshot,
@@ -24,6 +20,7 @@ import {
   type EffectMarker,
   type EffectRow,
 } from "./effect.ts";
+import { ExecRefused, ExecNotSent, type ExecPort, type ExecPortFactory } from "../turns/exec-port.ts";
 import {
   openPartsOf,
   openEffectLogic,

@@ -23,7 +23,7 @@ import {
   type WorkspaceEntry,
 } from "../../src/turns/incidents.ts";
 import type { WorkspaceReport } from "../../src/turns/wire.ts";
-import { traceIdOf } from "../../src/telemetry/trace.ts";
+import { traceIdOf } from "../../src/lib/trace-id.ts";
 
 /** The id of the trace of the run `run-1`, as its `jr2.incident` line names it. */
 const TRACE = traceIdOf("run-1");

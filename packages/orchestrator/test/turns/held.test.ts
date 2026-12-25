@@ -10,14 +10,14 @@ import assert from "node:assert/strict";
 import { assign, createMachine, fromCallback, fromPromise, raise, sendTo, type AnyStateMachine } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
-import { agentActorWith } from "../../src/turns/actor.ts";
+import { agentActorWith, type HarnessRestarts } from "../../src/turns/actor.ts";
 import { OutstandingError } from "../../src/turns/registration.ts";
 import { answer } from "../../src/turns/pick.ts";
 import { SUBMISSION_HARNESS_RESTARTED } from "../../src/turns/wire.ts";
 import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
-import type { HarnessRestarts, SandboxPort } from "../../src/authoring/workspace.ts";
+import type { SandboxPort } from "../../src/authoring/workspace.ts";
 import { pool, source, type PoolNextInput } from "../../src/authoring/pool.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 

@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { type CutAnswer, type CutRequest } from "../../src/repo/cut.ts";
 import { cut } from "../support/steps.ts";
-import { landedFolder } from "../../src/handoff/handoff-form.ts";
+import { landedFolder } from "../../src/repo/handoff-take.ts";
 import { fakeFetches } from "../support/fetches.ts";
 
 const run = (cwd: string, ...args: string[]): string =>

@@ -17,7 +17,7 @@ import { orchestratorLine } from "../lib/log.ts";
 import { mkdir, readdir, readFile, realpath, rm, rmdir } from "node:fs/promises";
 import { join, sep } from "node:path";
 import type { AnyStateMachine } from "xstate";
-import { DURABLE_TMP, fsyncPath, writeDurably } from "../assembly/assembly.ts";
+import { DURABLE_TMP, fsyncPath, writeDurably } from "../lib/durable-file.ts";
 import { ChartRefusal, chartTextHash, isChartSchema, narrowedChartSchema, type AdmittedChart } from "./chart.ts";
 import {
   isOpenBody,

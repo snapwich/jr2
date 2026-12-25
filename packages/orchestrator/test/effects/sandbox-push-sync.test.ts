@@ -8,13 +8,8 @@ import assert from "node:assert/strict";
 import { assign, type AnyStateMachine } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
-import {
-  dropSavedTails,
-  pushPairsOf,
-  type EffectLogic,
-  type EffectRow,
-  type ExecPortFactory,
-} from "../../src/effects/effect.ts";
+import { dropSavedTails, pushPairsOf, type EffectLogic, type EffectRow } from "../../src/effects/effect.ts";
+import type { ExecPortFactory } from "../../src/turns/exec-port.ts";
 import { createEffectorClient, type PushStartRequest } from "../../src/effects/effector-wire.ts";
 import { RunHost, type RunFeedEvent } from "../../src/runs/run-host.ts";
 import { lastPushOf, pushWith } from "../../src/effects/sandbox-effect.ts";

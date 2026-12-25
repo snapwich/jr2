@@ -39,7 +39,6 @@ import type { CallerRecord } from "../config/callers.ts";
 import type { AnyHandler, GateSlotParts } from "../authoring/gate.ts";
 import type { EffectMarker, EffectRow } from "../effects/effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "../effects/effector-wire.ts";
-import type { CommandPods } from "../cluster/command-kube.ts";
 import type { LedgerBody, NoticeScope, RaiseOptions, TakenNotices } from "./notices.ts";
 import type { AnswerSeat } from "./pick.ts";
 import type { Notice, PickAnswer, PodMemoryKill, Settlement, WorkspaceReport } from "./wire.ts";
@@ -50,6 +49,7 @@ import { notTaken, senderText, takesNow, type NotTakenWriting } from "./party.ts
 import { restOf } from "./rest.ts";
 import type { RunStatus } from "../runs/run-host.ts";
 import type { RunTapEvent, TurnLabels } from "./tap.ts";
+import type { CommandPods } from "../effects/command-pods.ts";
 
 /** xstate doesn't export its internal AnyActorSystem; this matches what actors receive. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -968,6 +968,13 @@ export type RetryTelemetry = { kind: "retry"; child: string; attempt: number; re
 export type TurnMarker =
   | { kind: "admission"; agent: string; endpoint: string; prompt: string }
   | { kind: "pick"; agent: string; endpoint: string; event: string; payload?: Record<string, unknown> };
+
+/**
+ * Why a Sandbox with no node waits (ADR-0064): the scheduler found no node for it, or a
+ * ResourceQuota refused its pod. `message` is the scheduler's or the API server's own words, which
+ * can name nodes and taints — so it rides the authenticated status and the per-run feed only.
+ */
+export type PlacingWait = { on: "node" | "quota"; message: string };
 
 /**
  * ADR-0064's two feed lines per wait for capacity: a Workspace's Sandbox has no node — `placing`,

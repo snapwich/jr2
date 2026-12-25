@@ -10,12 +10,13 @@
 // there, because the row's output drops its tail and a name in an input is a Chart's word.
 
 import { z } from "zod";
-import type { Duration, EffectLogic, ExecPortFactory, LaterOutcome, Unknown } from "./effect.ts";
+import type { Duration, EffectLogic, LaterOutcome, Unknown } from "./effect.ts";
 import { commandWith } from "./command-effect.ts";
 import { createExecPort } from "../turns/harness-client.ts";
 import { harnessWireOf } from "../turns/harness-transport.ts";
 import type { Handoff, HandoffCarrier } from "./handoff.ts";
 import { handoffCarrier } from "./handoff-carry.ts";
+import type { ExecPortFactory } from "../turns/exec-port.ts";
 
 /** What a Worktree's name may start with: neither `.` nor `-`, and not the end of the path. */
 type NameStart =
@@ -90,8 +91,6 @@ export type AnyWorktreePath = `/work/${string}/${string}`;
  * digit or `_`: `${context.workspace.repos.app}/run`. The compiler sees the start of the name; a
  * `/` further on is the Effect's own refusal. */
 export type WorktreePath<S extends string> = `/work/${S}/${NameStart}${string}`;
-/** A Turn's Frame: a Worktree, or `/work`, stated. `jr2Setup` narrows it to the body's slots. */
-export type AnyFramePath = "/work" | `/work/${string}`;
 /** A Turn's Frame in a Workspace with the Repo Slots `S`. */
 export type FramePath<S extends string> = WorktreePath<S> | "/work";
 

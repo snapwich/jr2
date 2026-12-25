@@ -34,15 +34,9 @@ import { isKeyRefusal } from "../lib/pinned-tls.ts";
 import { INSTANCE_PLACEMENT, placementKey } from "./placement-key.ts";
 import { repoIdentity } from "../config/repo-identity.ts";
 import type { AttachError, AttachRequest, AttachResponse } from "../turns/wire.ts";
-import type {
-  ContainerEnd,
-  Continuity,
-  HarnessRestarts,
-  MemoryKill,
-  PlacingWait,
-  SandboxLoss,
-  SandboxPort,
-} from "../authoring/workspace.ts";
+import type { Continuity, SandboxLoss, SandboxPort } from "../authoring/workspace.ts";
+import type { ContainerEnd, HarnessRestarts, MemoryKill } from "../turns/actor.ts";
+import type { PlacingWait } from "../turns/registration.ts";
 import {
   assemblyWorkspaceId,
   containerOf,

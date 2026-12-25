@@ -81,7 +81,7 @@ import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush, harnessDialRetries } from "../turns/harness-client.ts";
 import { harnessWireOf, type HarnessPinned } from "../turns/harness-transport.ts";
 import { createApp } from "./http.ts";
-import { RunHost, type RunRecord, type WorkflowDef } from "../runs/run-host.ts";
+import { RunHost, type RunRecord, type WorkflowDef, type RestoreOutcome } from "../runs/run-host.ts";
 import { SqliteSnapshotStore, type SnapshotStore } from "../runs/snapshot-store.ts";
 import { createAuthenticator, loadSigningKey, mintInstanceToken, namedTokens } from "../config/tokens.ts";
 import type { SandboxPort } from "../authoring/workspace.ts";
@@ -97,9 +97,9 @@ import {
   type EffectorTransport,
   type HookMac,
 } from "../effects/effector-wire.ts";
-import type { CommandPods } from "../cluster/command-kube.ts";
 import type { Duplex } from "node:stream";
 import { createHookPost, hookDoor, type HookPost } from "./hooks.ts";
+import type { CommandPods } from "../effects/command-pods.ts";
 
 export type InstanceOptions = {
   /** The instance folder: the state volume `.jr2/` (its `state.db` unless `store` is supplied, and
@@ -227,17 +227,6 @@ export type InstanceOptions = {
   /** The `fetch` with which the trace exporter posts to the config's `traces.endpoint` (ADR-0087).
    * Default: the global `fetch`. A test injects its own. */
   traceFetch?: typeof fetch;
-};
-
-/** What one restore did with the runs it found persisted (ADR-0007, ADR-0030). */
-export type RestoreOutcome = {
-  reattached: string[];
-  lost: string[];
-  drifted: string[];
-  failed: string[];
-  /** The runs that held the busy mark when `BUSY_BOOTS_MAX` boots in a row ended: ended `error`,
-   * not restored (ADR-0007). */
-  faulted: string[];
 };
 
 export type RunningInstance = {

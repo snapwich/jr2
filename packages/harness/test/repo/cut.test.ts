@@ -28,7 +28,7 @@ import {
   type CutPaths,
   type CutRequest,
 } from "../../src/repo/cut.ts";
-import { landedFolder } from "../../src/handoff/handoff-form.ts";
+import { landedFolder } from "../../src/repo/handoff-take.ts";
 import { guestStepIO, type StepIO } from "../../src/repo/step-io.ts";
 import { fakeFetches } from "../support/fetches.ts";
 import { cut, stepChildren } from "../support/steps.ts";

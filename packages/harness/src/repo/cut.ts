@@ -54,8 +54,7 @@
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { LAND_ID, landedFolder } from "../handoff/handoff-form.ts";
-import { takeHandoff } from "../handoff/handoff-take.ts";
+import { LAND_ID, landedFolder, takeHandoff } from "./handoff-take.ts";
 import type { GitCall } from "./lfs-pointer.ts";
 import type { StepIO } from "./step-io.ts";
 import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } from "../provider/proxy-reach.ts";

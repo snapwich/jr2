@@ -15,6 +15,8 @@ export * from "./index.ts";
 export * from "@jr2/agent-protocol";
 export * from "./turns/agent.ts";
 export * from "./effects/effect.ts";
+export * from "./effects/command-pods.ts";
+export * from "./turns/exec-port.ts";
 export * from "./effects/command-effect.ts";
 export * from "./effects/http-parts.ts";
 export * from "./effects/http-effect.ts";
@@ -112,6 +114,7 @@ export * from "./config/held-secrets.ts";
 export * from "./assembly/secret-placement.ts";
 export * from "./config/git-push.ts";
 export * from "./config/git-clone.ts";
+export { DURABLE_TMP, fsyncPath, writeDurably } from "./lib/durable-file.ts";
 export * from "./lib/pki.ts";
 export * from "./config/harness-env.ts";
 export * from "./cluster/workspace-kube.ts";
@@ -127,6 +130,7 @@ export type {
   GateMarker,
   HookRefusedMarker,
   PlacingMarker,
+  PlacingWait,
   PoolMarker,
   RunMarker,
   SourceVerdictLine,
@@ -147,6 +151,7 @@ export * from "./telemetry/metrics-listener.ts";
 export * from "./turns/tap.ts";
 // The spans (ADR-0087): the ids and the table that the Reference page reads.
 export * from "./telemetry/trace.ts";
+export { traceIdOf } from "./lib/trace-id.ts";
 // The encoder of the OTLP body, which the collector test of e2e/lib reads (ADR-0087).
 export { encodeSpans, type TraceResource } from "./telemetry/trace-export.ts";
 export * from "./server/http.ts";

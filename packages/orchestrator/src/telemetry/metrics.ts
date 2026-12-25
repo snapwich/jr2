@@ -11,13 +11,11 @@
 // has no stored value: a function gives it at each scrape, and a scrape never awaits. jr2 writes the text itself; it uses no metrics
 // library. This module does nothing when it is imported.
 
-import type { RestoreOutcome } from "../server/instance.ts";
-import type { StandingView } from "../runs/run-host.ts";
+import type { StandingView, RestoreOutcome } from "../runs/run-host.ts";
 import type { HookLogLine } from "../runs/snapshot-store.ts";
-import type { CommandOutput, DispatchOutput, LaterOutcome } from "../effects/effect.ts";
+import { EFFECT_KINDS, type CommandOutput, type DispatchOutput, type LaterOutcome } from "../effects/effect.ts";
 import type { HttpOutput, McpOutput } from "../effects/effector-wire.ts";
 import type { PushOutput } from "../effects/sandbox-effect.ts";
-import { EFFECT_KINDS } from "../effects/effect.ts";
 import { INCIDENT_KINDS, MAX_WORKSPACES } from "../turns/incidents.ts";
 import { errorOf, orchestratorLine } from "../lib/log.ts";
 import { ENDED_STATUSES } from "../runs/run-list.ts";
@@ -28,6 +26,7 @@ import {
   SUBMISSION_HARNESS_RESTARTED,
   SUBMISSION_RUNAWAY,
 } from "../turns/wire.ts";
+import { OTHER_WORD, RESTORE_OUTCOMES, TURN_END_CAUSES, SAVE_KINDS } from "../turns/tap.ts";
 
 /** The names a label can have. `workflow`, `agent`, `gate`, `model`, `hook` and `version` are name
  * labels ({@link NAME_LABELS}); each other label has a list of fixed words on its metric. */
@@ -53,13 +52,8 @@ export type LabelName = (typeof LABEL_NAMES)[number];
 
 /** The labels whose value is a name that an author wrote, or a fixed word of the label rule. */
 export const NAME_LABELS: readonly LabelName[] = ["workflow", "agent", "gate", "model", "hook", "version"];
-
-/** The fixed word for a value that is not in its label's word list. */
-export const OTHER_WORD = "other";
 /** The fixed word for a name that is absent or empty, and for a Hook that the config does not have. */
 export const UNKNOWN_WORD = "unknown";
-/** The fixed word for an Agent that a Chart minted and for a Gate in a Chart. */
-export const CHART_WORD = "chart";
 /** The fixed word for a Settlement with no error. */
 export const NONE_WORD = "none";
 
@@ -87,8 +81,6 @@ export type MetricDef = {
 
 // --- The fixed words that no other module has -------------------------------------------------------
 
-/** How a Turn ended: its own pick, something else ended it, or a fault. */
-export const TURN_END_CAUSES = ["pick", "aborted", "fault"] as const;
 /** The `error` words of a Settlement. */
 export const SETTLEMENT_ERRORS = [
   NONE_WORD,
@@ -141,10 +133,6 @@ export const HOOK_RESULTS = [
 ] as const;
 /** The states of a standing Workflow (`StandingView.state`). */
 export const STANDING_STATES = ["live", "paused", "waiting"] as const;
-/** What a restore did with a run it found (`RestoreOutcome`). */
-export const RESTORE_OUTCOMES = ["reattached", "lost", "drifted", "failed", "faulted"] as const;
-/** What failed to save: a run's save, or a write of its record (Incidents, figures, Usage). */
-export const SAVE_KINDS = ["run", "record"] as const;
 /** The classes of an HTTP status. */
 export const HTTP_CLASSES = ["2xx", "3xx", "4xx", "5xx"] as const;
 

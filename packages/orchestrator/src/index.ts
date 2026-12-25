@@ -49,7 +49,6 @@ export { branchName, isReady, readyOf, worktree } from "./effects/worktree.ts";
 export { handoff } from "./effects/handoff.ts";
 export type { Handoff } from "./effects/handoff.ts";
 export type {
-  AnyFramePath,
   AnyWorktreePath,
   FramePath,
   WorktreeFound,
@@ -60,6 +59,7 @@ export type {
   WorktreeReady,
   WorktreeRefused,
 } from "./effects/worktree.ts";
+export type { AnyFramePath } from "./turns/actor.ts";
 export { dispatch } from "./effects/dispatch-effect.ts";
 export type { DispatchOutput } from "./effects/effect.ts";
 export { mcp } from "./effects/mcp-effect.ts";

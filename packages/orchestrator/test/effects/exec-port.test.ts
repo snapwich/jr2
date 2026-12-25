@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { harnessApp } from "@jr2/harness/app";
 import { Execs } from "@jr2/harness/exec";
 import { testChildren } from "@jr2/harness/test-children";
-import { ExecNotSent, ExecRefused } from "../../src/effects/effect.ts";
+import { ExecNotSent, ExecRefused } from "../../src/turns/exec-port.ts";
 import { createExecPort } from "../../src/turns/harness-client.ts";
 
 function wired(opts: { menuOnly?: boolean } = {}) {

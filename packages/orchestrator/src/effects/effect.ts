@@ -37,8 +37,7 @@
 import type { ActorLogic, EventObject, Snapshot } from "xstate";
 import { type AmbientHandles } from "../turns/ambient.ts";
 import type { HttpMethod, HttpOutput, McpOutput, TextPart, WireAuth } from "./effector-wire.ts";
-import type { ExecOutcome, ExecRead, ExecRequest, SyncAnswer } from "../turns/wire.ts";
-import type { HarnessPinned } from "../turns/harness-transport.ts";
+import type { ExecOutcome, SyncAnswer } from "../turns/wire.ts";
 import { open } from "../turns/open.ts";
 import { repoKey } from "../config/repo-identity.ts";
 import type { WorktreeOutput } from "./worktree.ts";
@@ -819,22 +818,6 @@ export type EffectMarker = {
   output?: CommandOutput | WorktreeOutput | HttpOutput | DispatchOutput | McpOutput;
 };
 
-// --- The port -----------------------------------------------------------------------------------
-
-/** The Harness's exec, as the Effect drives it. `read` answers undefined for an exec the Harness
- * does not know (404): it restarted, and jr2 settles `unknown`. `start` rejects with `ExecNotSent`
- * only when the request certainly never reached the Harness — the one failure it is sent again on.
- */
-export interface ExecPort {
-  start(id: string, req: ExecRequest, signal: AbortSignal): Promise<void>;
-  read(id: string, offset: number | undefined, signal: AbortSignal): Promise<ExecRead | undefined>;
-  kill(id: string): Promise<void>;
-  forget(id: string): Promise<void>;
-}
-/** An exec port for one Workspace's Harness: on its mutual TLS when `pinned` is given, otherwise
- * on the plain path (ADR-0058). */
-export type ExecPortFactory = (endpoint: string, pinned?: HarnessPinned) => ExecPort;
-
 // --- The logic of a slot -------------------------------------------------------------------------
 
 export type EffectSnapshot<O, I> = Snapshot<O> & {
@@ -900,11 +883,3 @@ export function worktreePathFault(
   }
   return undefined;
 }
-
-/** The Harness refused the request itself (a 4xx other than 404): a jr2 defect, never retried. */
-export class ExecRefused extends Error {}
-
-/** The request certainly never reached the Harness (the connection was refused, the name did not
- * resolve): a start that failed so is safe to send again. Any other transport failure may have
- * reached it. */
-export class ExecNotSent extends Error {}

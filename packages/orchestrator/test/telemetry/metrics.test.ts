@@ -13,13 +13,12 @@ import {
   MAX_SERIES,
   METRICS,
   NAME_LABELS,
-  RESTORE_OUTCOMES,
   RUN_DURATION_BUCKETS,
-  SAVE_KINDS,
   writeOpenMetrics,
   ZEROED_FOR_WORKFLOW,
   type MetricDef,
 } from "../../src/telemetry/metrics.ts";
+import { RESTORE_OUTCOMES, SAVE_KINDS } from "../../src/turns/tap.ts";
 import { ENDED_STATUSES } from "../../src/runs/run-list.ts";
 import { INCIDENT_KINDS } from "../../src/turns/incidents.ts";
 

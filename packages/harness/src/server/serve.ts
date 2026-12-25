@@ -5,7 +5,7 @@ import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo, Socket } from "node:net";
 import { serve, type ServerType } from "@hono/node-server";
 import type { HarnessServer } from "./app.ts";
-import { LAND_ID } from "../handoff/handoff-form.ts";
+import { LAND_ID } from "../repo/handoff-take.ts";
 import { logLine } from "../lib/log-line.ts";
 
 export type Served = {

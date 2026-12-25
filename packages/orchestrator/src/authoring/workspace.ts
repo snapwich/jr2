@@ -72,7 +72,6 @@ import {
   type JR2Repos,
   type JR2Wrapper,
   type RepoSlot,
-  type PlacementRoute,
   type SandboxParts,
   type WrapperActors,
 } from "./parts.ts";
@@ -83,10 +82,11 @@ import {
   type AnyActorSystem,
   type FinalRead,
   type RunBinding,
+  type PlacingWait,
 } from "../turns/registration.ts";
 import { containerEndIncident, incidentKey, restartIncidents } from "../turns/incidents.ts";
 import type { PlacingOutcome, WorkspaceStartOutcome } from "../turns/tap.ts";
-import { sweptReadsDone, sweptReadsLost } from "../turns/actor.ts";
+import { sweptReadsDone, sweptReadsLost, type HarnessRestarts, type MemoryKill } from "../turns/actor.ts";
 import { assertSize, assertUserSeat, userSeatOf, type Size, type UserContainer } from "../config/size.ts";
 import { assertDockerAccess, dockerSeatOf, type DockerDaemon } from "../config/docker.ts";
 import { parseEgressList, type EgressEntry } from "../config/egress.ts";
@@ -98,6 +98,7 @@ import {
   invokingMachine,
   type HostInjectedInput,
 } from "../turns/vocabulary.ts";
+import type { PlacementRoute } from "../config/held-secrets.ts";
 
 /** Lease cadence when the backend names none. Well inside the 30m that each renewal moves the
  * shutdown time on (ADR-0001), so a
@@ -301,31 +302,6 @@ export type Continuity = ({ present: false } | { present: true; lost?: SandboxLo
  * watch's (`PodDeleted`, `NodeLost`, `PodFailed`, `PodSucceeded`), and its message. */
 export type SandboxLoss = { reason: string; message: string };
 
-/**
- * Why a Sandbox with no node waits (ADR-0064): the scheduler found no node for it, or a
- * ResourceQuota refused its pod. `message` is the scheduler's or the API server's own words, which
- * can name nodes and taints — so it rides the authenticated status and the per-run feed only.
- */
-export type PlacingWait = { on: "node" | "quota"; message: string };
-
-/** The restarts of the `harness` container of the Workspace's Custodian pod, and how it last ended
- * (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
-export type HarnessRestarts = {
-  restartCount: number;
-  lastTerminated?: ContainerEnd;
-  /** The last end of the Sandbox's own container (`sandbox`), when it has one: a kernel kill of
-   * the Sandbox ends it `OOMKilled`, and the Harness, in the Custodian, lives (ADR-0061, layer 5). */
-  sandboxLastTerminated?: ContainerEnd;
-  /** The UID of the Custodian pod: a new pod counts its restarts from 0, so the key of a restart's
-   * Incident has it (ADR-0087). */
-  custodianUid?: string;
-  /** The UID of the Sandbox pod: the key of each Incident of the Sandbox (ADR-0087). */
-  sandboxUid?: string;
-};
-
-/** How a container last ended, as the Workspace object's status copies it (ADR-0063). */
-export type ContainerEnd = { reason?: string; exitCode?: number; finishedAt?: string };
-
 /** What the port writes when a Workspace is placed (ADR-0012, ADR-0064). */
 export type PlaceRequest = {
   name: string;
@@ -485,16 +461,6 @@ export interface SandboxPort {
    * what lets agent-sandbox delete the Sandbox. */
   readonly leaseIntervalMs?: number;
 }
-
-/** A kernel memory kill of a Sandbox's container (ADR-0061, layer 5). */
-export type MemoryKill = {
-  /** The fault reason, starting with the fixed prefix `memory limit`. */
-  reason: string;
-  /** The limit the kernel enforced, as the Sandbox states it (`1920Mi`). */
-  limit?: string;
-  /** When the container ended — which kill this was, so every Turn it ended names the same one. */
-  at?: string;
-};
 
 /** Resolve the host's Sandbox backend, failing with a pointed message on a host without one. */
 export function sandboxOf(system: AnyActorSystem): SandboxPort {

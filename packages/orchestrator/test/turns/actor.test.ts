@@ -9,8 +9,14 @@ import assert from "node:assert/strict";
 import { createActor, setup, sendTo } from "xstate";
 import { z } from "zod";
 import { defineEvent, eventMap } from "@jr2/agent-protocol";
-import { agentActorWith, type AgentRunOptions } from "../../src/turns/actor.ts";
-import type { AgentAdmission, AgentRunInput, AgentRunPort } from "../../src/turns/actor.ts";
+import {
+  agentActorWith,
+  type AgentRunOptions,
+  type AgentAdmission,
+  type AgentRunInput,
+  type AgentRunPort,
+  type HarnessRestarts,
+} from "../../src/turns/actor.ts";
 import type { AgentDeclaration, AgentDefinition } from "../../src/turns/agent.ts";
 import { open } from "../../src/turns/open.ts";
 import { registerAmbientHandles, type AmbientHandles } from "../../src/turns/ambient.ts";
@@ -22,7 +28,6 @@ import {
   type RunBinding,
 } from "../../src/turns/registration.ts";
 import { attachVocabulary } from "../../src/turns/vocabulary.ts";
-import type { HarnessRestarts } from "../../src/authoring/workspace.ts";
 import { SUBMISSION_HARNESS_RESTARTED, SUBMISSION_RUNAWAY } from "../../src/turns/wire.ts";
 import { harnessApp } from "@jr2/harness/app";
 import { createHarnessClient, harnessAgentRunPort } from "../../src/turns/harness-client.ts";

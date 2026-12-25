@@ -24,12 +24,13 @@ import { kubeCommands } from "../../src/cluster/command-kube.ts";
 import {
   commandObject,
   commandValue,
-  commandVerdict,
   commandView,
   COMMAND_VALUE,
   LABEL_COMMAND_EFFECT,
 } from "../../src/cluster/command-object.ts";
-import type { EffectLogic, ExecPortFactory } from "../../src/effects/effect.ts";
+import { commandVerdict } from "../../src/effects/command-pods.ts";
+import type { EffectLogic } from "../../src/effects/effect.ts";
+import type { ExecPortFactory } from "../../src/turns/exec-port.ts";
 import { commandWith } from "../../src/effects/command-effect.ts";
 import {
   CommandStartShape,

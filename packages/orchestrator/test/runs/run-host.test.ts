@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { assign, fromPromise, setup } from "xstate";
 import { z } from "zod";
 import { doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
-import { agentActorWith, type AgentAdmission } from "../../src/turns/actor.ts";
+import { agentActorWith, type AgentAdmission, type HarnessRestarts } from "../../src/turns/actor.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { chartSchema, ChartRefusal } from "../../src/chart/chart.ts";
@@ -36,7 +36,7 @@ import {
   type Ctx,
 } from "../_fixtures.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
-import type { HarnessRestarts, SandboxPort } from "../../src/authoring/workspace.ts";
+import type { SandboxPort } from "../../src/authoring/workspace.ts";
 
 test("an Agent's delivery routes into the owning run's Machine", async () => {
   const store = await mkStore();

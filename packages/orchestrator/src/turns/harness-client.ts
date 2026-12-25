@@ -54,7 +54,7 @@ import type {
 } from "./actor.ts";
 import type { AgentDefinition, ThinkingLevel } from "./agent.ts";
 import { guestHarnessSpecOf, type GuestHarnessSpec } from "./guest-harness.ts";
-import { ExecNotSent, ExecRefused, type ExecPort } from "../effects/effect.ts";
+import { ExecNotSent, ExecRefused, type ExecPort } from "./exec-port.ts";
 import {
   LIVE_LONG_POLL,
   STREAM_NEXT_OFFSET_HEADER,

@@ -24,10 +24,11 @@ import {
   type WorkspaceEntry,
 } from "../../src/turns/incidents.ts";
 import { SqliteSnapshotStore, type SnapshotStore } from "../../src/runs/snapshot-store.ts";
-import { workspace, type Continuity, type HarnessRestarts, type SandboxPort } from "../../src/authoring/workspace.ts";
+import { workspace, type Continuity, type SandboxPort } from "../../src/authoring/workspace.ts";
+import type { HarnessRestarts } from "../../src/turns/actor.ts";
 import type { PodMemoryKill, WorkspaceReport } from "../../src/turns/wire.ts";
 import { approveDef, mkStore, waitFor } from "../_fixtures.ts";
-import { traceIdOf } from "../../src/telemetry/trace.ts";
+import { traceIdOf } from "../../src/lib/trace-id.ts";
 
 /** A Machine whose one actor hands the test the run's binding, and ends the run on `finish()`. */
 function heldDef(name = "held"): { def: WorkflowDef; binding: () => RunBinding; finish: () => void } {

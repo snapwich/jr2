@@ -23,7 +23,9 @@ import {
 } from "../../src/cluster/workspace-kube.ts";
 import { PassThrough, type Duplex } from "node:stream";
 import { MAX_STATUS_TEXT, statusText, workspaceObject, workspaceView } from "../../src/cluster/workspace-object.ts";
-import type { Continuity, HarnessRestarts, PlaceRequest, PlacingWait } from "../../src/authoring/workspace.ts";
+import type { Continuity, PlaceRequest } from "../../src/authoring/workspace.ts";
+import type { HarnessRestarts } from "../../src/turns/actor.ts";
+import type { PlacingWait } from "../../src/turns/registration.ts";
 import { fakeKube, type FakeKube } from "../_fake-kube.ts";
 import { json, pinnedHarness } from "../_pinned-harness.ts";
 

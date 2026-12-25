@@ -16,6 +16,7 @@ import {
   type AgentAdmission,
   type AgentRunInput,
   type AgentRunOptions,
+  type MemoryKill,
 } from "../../src/turns/actor.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import {
@@ -27,7 +28,7 @@ import {
 } from "../../src/turns/registration.ts";
 import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
-import { workspace, type Continuity, type MemoryKill, type SandboxPort } from "../../src/authoring/workspace.ts";
+import { workspace, type Continuity, type SandboxPort } from "../../src/authoring/workspace.ts";
 import type { ModelUsage, Settlement } from "../../src/turns/wire.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor, type Ctx } from "../_fixtures.ts";
 import { fail } from "../../src/turns/fail.ts";

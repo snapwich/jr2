@@ -79,6 +79,7 @@ import { userSeatOf, type Size, type UserContainer } from "../config/size.ts";
 import type { EgressEntry } from "../config/egress.ts";
 import { dockerSeatOf, type DockerOption } from "../config/docker.ts";
 import type { TextPart } from "../effects/effector-wire.ts";
+import type { RouteHop, PlacementRoute } from "../config/held-secrets.ts";
 
 // --- Repo Slots (ADR-0051) ---------------------------------------------------------------------
 // A `workspace()` names each Repo it attaches under a SLOT — the Machine's own word for it, the
@@ -449,24 +450,6 @@ export type CarriedRepo = { url: string; ref?: string; identity: string; key: st
  * ADR-0051): there is no slot to name, because naming the slots is what the composer does.
  */
 export type OpenSlot = { slot: string | undefined; path: readonly string[] | undefined };
-
-/**
- * One hop of a placement route (ADR-0059, ADR-0068): the `actors` slot key a child is invoked by,
- * or — for a plain child Machine written INLINE on a state's invoke — xstate's generated invoke
- * src for that hop (`xstate.invoke.<index>.<state id>`), which the static walk computes from the
- * state node and the run reads off the live child. An inline hop is an object, so it can never
- * equal a slot key.
- */
-export type RouteHop = string | { readonly inline: string };
-
-/**
- * Where a placement sits: the chain of hops from the registered root down to it, a wrapper's
- * transparent body skipped as {@link OpenSlot}'s `path` skips it. Unlike `path`, a route goes on
- * past an inline Machine, so every placement — a Workspace's pod, an Effect — has a route of its
- * own, and the pod keys of two Workspaces never collide. Where `path` is defined the route is that
- * same list of slot keys, so a pod key reached by slot keys alone is what it was.
- */
-export type PlacementRoute = readonly RouteHop[];
 
 /** The hop xstate gives the `index`-th invoke of state node `stateId` when its `src` is inline. */
 export const inlineHop = (index: number, stateId: string): RouteHop => ({

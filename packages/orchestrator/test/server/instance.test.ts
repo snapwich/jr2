@@ -20,9 +20,9 @@ import {
   discoverModules,
   loadWorkflows,
   startInstance,
-  type RestoreOutcome,
   type RunningInstance,
 } from "../../src/server/instance.ts";
+import type { RestoreOutcome } from "../../src/runs/run-host.ts";
 import { collectAssemblies } from "../../src/assembly/assembly.ts";
 import { KIT_VERSION } from "../../src/config/config.ts";
 import { SqliteSnapshotStore } from "../../src/runs/snapshot-store.ts";
@@ -38,6 +38,7 @@ import {
   scratchInstance,
   stageTree,
 } from "../_assembly.ts";
+
 // The surface is authenticated (ADR-0013), so these tests must present the Instance token the boot
 // minted — exactly as the CLI does after reading `.jr2/dev.json`. The signing key is supplied rather
 // than loaded, so a test never writes `.jr2/secret`.
