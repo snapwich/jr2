@@ -12,7 +12,6 @@ import {
   followAcross,
   historyIid,
   publishedCommits,
-  pushRemoteLogScript,
   saidNote,
   segment,
   settledIn,
@@ -310,15 +309,6 @@ test("a push claim's published commits come off the Machine's final record, in p
   const failed = { status: "failed", context: {}, output: { reason: "r", detail: { pushes: [{ published: b }] } } };
   assert.deepEqual(publishedCommits(failed), [b]);
   assert.deepEqual(publishedCommits({ status: "failed", context: {}, output: { reason: "r" } }), []);
-});
-
-test("the push remote's log from main to a published commit: read-only git in push.git, the commit checked", () => {
-  const c = "c".repeat(40);
-  assert.equal(
-    pushRemoteLogScript(c),
-    `git -c safe.directory='*' -C /srv/push.git log --format='%H %an <%ae> | %cn <%ce> | %s' main..${c}`,
-  );
-  assert.throws(() => pushRemoteLogScript("main; rm -rf /srv"), /a commit id/);
 });
 
 test("a container's run is its pod's uid and its restart count: a new one is a new log to follow", () => {

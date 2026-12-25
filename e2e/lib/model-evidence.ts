@@ -108,15 +108,6 @@ export function publishedCommits(
   return [...out];
 }
 
-/**
- * The seed write seat's command for the push remote's log from `main` to a published commit: each
- * commit's id, its author and committer, and its subject. Read only.
- */
-export function pushRemoteLogScript(commit: string): string {
-  if (!COMMIT.test(commit)) throw new Error(`${JSON.stringify(commit)} is not a commit id`);
-  return `git -c safe.directory='*' -C /srv/push.git log --format='%H %an <%ae> | %cn <%ce> | %s' main..${commit}`;
-}
-
 /** The parts of a pod (`kubectl get pod -o json`) the follow reads. */
 export type PodSeen = {
   metadata?: { uid?: string };

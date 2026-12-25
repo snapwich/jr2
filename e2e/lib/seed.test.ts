@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { promisify } from "node:util";
-import { lfsPointer, lfsRepoScript, makeRepoScript, MANIFEST, type LfsRepoSpec } from "./seed.ts";
+import { lfsPointer, lfsRepoScript, makeRepoScript, MANIFEST, pushRemoteLogScript, type LfsRepoSpec } from "./seed.ts";
 
 const exec = promisify(execFile);
 
@@ -141,4 +141,13 @@ test("the seed's name resolves to an address outside the cluster's ranges: its p
     /^  clusterIP: None$/m,
     "kube-dns answers the seed's name with the pod's address, not a Service address",
   );
+});
+
+test("the push remote's log from main to a published commit: read-only git in push.git, the commit checked", () => {
+  const c = "c".repeat(40);
+  assert.equal(
+    pushRemoteLogScript(c),
+    `git -c safe.directory='*' -C /srv/push.git log --format='%H %an <%ae> | %cn <%ce> | %s' main..${c}`,
+  );
+  assert.throws(() => pushRemoteLogScript("main; rm -rf /srv"), /a commit id/);
 });

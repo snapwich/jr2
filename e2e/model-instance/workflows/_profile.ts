@@ -1,6 +1,6 @@
 // The endpoint profile the @model tier runs against (ADR-0066), read from `model-endpoint.json`
 // at the instance root — a file the fixture MATERIALIZES from `e2e/model-endpoints/<name>.json`
-// before every converge (World.setupModel), gitignored, and shipped in the Assembly by the
+// before every converge (ModelWorld.setupModel), gitignored, and shipped in the Assembly by the
 // package's `files:` list. Read here, at load, rather than from env: an env read in a definition
 // is `undefined` in the pod (the kind config says why), and the in-cluster Orchestrator must see
 // exactly the values the host's `jr2 up` did.
@@ -46,7 +46,7 @@ export type EndpointProfile = {
   workers?: number;
   /** The guest harness of the tier's Sandbox seats (`_guest.ts`, ADR-0086), or absent for jr2's own
    * engine. No profile file sets it: the fixture adds it to the copy that it writes, from
-   * `JR2_MODEL_GUEST_HARNESS` (World.setupModel). */
+   * `JR2_MODEL_GUEST_HARNESS` (ModelWorld.setupModel). */
   guestHarness?: "claude-code";
 };
 

@@ -45,7 +45,6 @@ import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { pushRemoteLogScript } from "./model-evidence.ts";
 
 const exec = promisify(execFile);
 
@@ -578,6 +577,15 @@ export async function pushRemoteFile(commit: string, path: string): Promise<stri
   assert.match(commit, /^[0-9a-f]{40}$/);
   assert.match(path, /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/, "a plain relative path");
   return inSeed(`git -c safe.directory='*' -C /srv/push.git show ${commit}:${path} 2>/dev/null || true`);
+}
+
+/**
+ * The seed write seat's command for the push remote's log from `main` to a published commit: each
+ * commit's id, its author and committer, and its subject. Read only.
+ */
+export function pushRemoteLogScript(commit: string): string {
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`${JSON.stringify(commit)} is not a commit id`);
+  return `git -c safe.directory='*' -C /srv/push.git log --format='%H %an <%ae> | %cn <%ce> | %s' main..${commit}`;
 }
 
 /** The push remote's log from `main` to `commit`, one line per commit (ADR-0066's kept evidence). */

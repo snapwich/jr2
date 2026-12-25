@@ -51,9 +51,7 @@ import {
 import type { Browser, Page } from "playwright";
 import { startFakeProvider, type FakeProvider } from "../lib/fake-provider.ts";
 import { startFakeAnthropic, type FakeAnthropic } from "../lib/fake-anthropic.ts";
-import { LOOKUP_TOOL, orderLookupTool, startFakeMcp, type FakeMcp } from "../lib/fake-mcp.ts";
-import { suiteOf, takeProfileLock } from "../lib/model-lock.ts";
-import { guestHarnessOf, guestSkipLine, type GuestHarnessName } from "../lib/model-guest.ts";
+import { LOOKUP_TOOL, startFakeMcp, type FakeMcp } from "../lib/fake-mcp.ts";
 import type { InstalledKit } from "../lib/dist-kit.ts";
 import { startCollector, type Collector } from "../lib/otlp-collector.ts";
 import { objectsOf, rest } from "../lib/shared-kind.ts";
@@ -89,38 +87,10 @@ const KIND_DIR = fileURLToPath(new URL("../kind-instance/", import.meta.url));
  * `jr2 up` refuses a Machine with Docker access in the node's-kernel case, which the no-KVM profile
  * converges the kind instance in. */
 const DOCKER_DIR = fileURLToPath(new URL("../docker-instance/", import.meta.url));
-/**
- * The @model tier's instance (ADR-0066): the kind instance's shape with a REAL model endpoint
- * behind it. Shared like KIND_DIR — scenarios isolate by namespace — and its `model-endpoint.json`
- * is materialized from the selected profile before every converge (`setupModel`).
- */
-const MODEL_DIR = fileURLToPath(new URL("../model-instance/", import.meta.url));
-/** Where the endpoint profiles live: `<name>.json`, selected by `JR2_MODEL_ENDPOINT`. */
-const MODEL_ENDPOINTS_DIR = fileURLToPath(new URL("../model-endpoints/", import.meta.url));
 /** How long one status read (`readRun`) may take. */
 const READ_RUN_MS = 30_000;
 /** How much of a run's feed `recordFeed` keeps: the last bytes, where an Effect's output settles. */
 const FEED_KEEP = 4 * 1024 * 1024;
-/** The lock on MODEL_DIR's one profile copy (`lib/model-lock.ts`): one profile per checkout at a time. */
-const MODEL_LOCK = fileURLToPath(new URL("../.tmp/model-endpoint.lock", import.meta.url));
-
-/** An endpoint profile (`e2e/model-endpoints/<name>.json`, ADR-0066), as the World and the
- * model steps read it. The instance reads the same file under its own name (`_profile.ts`). */
-export type ModelEndpointProfile = {
-  id: string;
-  api: string;
-  baseUrl: string;
-  model: string;
-  contextWindow?: number;
-  maxTokens?: number;
-  caBundle?: string;
-  thinking?: Partial<Record<"off" | "on", string>>;
-  trials?: number;
-  parallel?: number;
-  /** How many scenarios run at once: the recipe passes it to cucumber as `--parallel`. */
-  workers?: number;
-};
-
 /** The captured outcome of one `jr2 …` invocation. */
 export type CliResult = { stdout: string; stderr: string; code: number };
 
@@ -206,6 +176,9 @@ let sharedKind: SharedKind | undefined;
 export class E2EWorld {
   /** The temp instance folder (holds `jr2.config.ts`, `workflows/`, and the runtime `.jr2/`). */
   dir = "";
+  /** Whether `dir` is this scenario's own, so `cleanup` deletes it. The fixed instance folders of the
+   * cluster tiers are workspace packages that every scenario shares. */
+  private ownsDir = false;
   /** The running server-entrypoint child, while serving. */
   private serverProc?: ChildProcess;
   /** The last boot's announce line, whole (ADR-0030 reports unresumed runs on it). */
@@ -321,9 +294,6 @@ export class E2EWorld {
    * `harness.envFrom` loads), `E2E_SANDBOX_ENV` (`sandbox.env`) and `E2E_SANDBOX_ENVFROM` (a key of
    * the Secret that `sandbox.envFrom` loads). Each is a value that a scan can find. */
   envMarks?: Record<string, string>;
-  /** @model: the payment status of each order the `mcp-then-pick` claim's fake server knows, by
-   * order id: each trial's driver adds its own before it starts the run. */
-  readonly mcpOrders = new Map<string, string>();
   /** @kind: the `forge`, `chat` and `lab` Hooks' secrets, per scenario (`setupKind`). */
   ghHook?: string;
   chatSigning?: string;
@@ -349,12 +319,6 @@ export class E2EWorld {
    * each Service by its name (`modelService`). A Service named in `plain` serves HTTP on port 80;
    * each other Service serves HTTPS on port 443. */
   modelEndpoint?: { address: string; ports: Record<string, number>; plain?: string[] };
-  /** @model: the endpoint profile this scenario's instance converged against (ADR-0066) — what
-   * names the model id the scorecard is keyed by, and the trial counts the claim steps use. */
-  modelProfile?: ModelEndpointProfile;
-  /** @model: the guest harness of the tier's Sandbox seats (`JR2_MODEL_GUEST_HARNESS`, ADR-0086), or
-   * absent for jr2's own engine. It keys the scorecard apart (`lib/model-guest.ts`). */
-  modelGuestHarness?: GuestHarnessName;
   /** The one port-forward to this scenario's Orchestrator that every status read (`readRun`, @model)
    * and the feed (`recordFeed`, @kind) use. Opened on the first use, closed in `cleanup`, opened
    * again when a read finds it dead. */
@@ -380,7 +344,7 @@ export class E2EWorld {
   /** @kind: the run's feed as the Orchestrator sent it, from `recordFeed` on (SSE frames, raw). */
   feed = "";
 
-  /** @kind: add a variable to the env of each later `jr2` command of this scenario, such as a switch
+  /** @kind, @model: add a variable to the env of each later `jr2` command of this scenario, such as a switch
    * that the kind instance's config reads (`JR2_E2E_SERVICE_MONITOR`). */
   setCliEnv(name: string, value: string): void {
     this.extraEnv[name] = value;
@@ -390,6 +354,7 @@ export class E2EWorld {
   async setup(): Promise<void> {
     await mkdir(TMP_BASE, { recursive: true });
     this.dir = await mkdtemp(join(TMP_BASE, "inst-"));
+    this.ownsDir = true;
   }
 
   /**
@@ -638,65 +603,6 @@ export class E2EWorld {
   }
 
   /**
-   * @model (ADR-0066): the kind instance's shape, a real endpoint behind the Custodian. The
-   * selected profile is COPIED into the instance folder as `model-endpoint.json` — a file, not
-   * env, because the instance's config and definitions are evaluated in the pod too, where env
-   * set here is not (the kind config says so of its own `apiKey`). The copy changes the Assembly's
-   * hash only when the profile does (ADR-0069). The key alone stays on env, as a Held secret
-   * (ADR-0059) the config reads at `jr2 up` and the Custodian alone receives.
-   *
-   * No scripted provider, no CA of the tier's own, no echo: what `@kind` fakes, this tier has.
-   */
-  async setupModel(): Promise<void> {
-    this.dir = MODEL_DIR;
-    const name = process.env.JR2_MODEL_ENDPOINT ?? "homelab";
-    const source = join(MODEL_ENDPOINTS_DIR, `${name}.json`);
-    const raw = await readFile(source, "utf8").catch(() => {
-      throw new Error(`no endpoint profile at ${source} (JR2_MODEL_ENDPOINT=${name})`);
-    });
-    this.modelProfile = JSON.parse(raw) as ModelEndpointProfile;
-    assert.ok(
-      this.modelProfile.id && this.modelProfile.model && this.modelProfile.baseUrl,
-      `the endpoint profile ${name} names id, model and baseUrl`,
-    );
-    // The guest harness axis (ADR-0086): the copy names it, so the instance's seats take it in the pod
-    // too (`workflows/_guest.ts`). A profile off Anthropic Messages cannot run it: the recipe skips
-    // before it starts anything, and a run by hand fails here with the same reason.
-    this.modelGuestHarness = guestHarnessOf(process.env);
-    const skip = guestSkipLine(this.modelProfile, name, this.modelGuestHarness);
-    if (skip !== undefined) throw new Error(skip);
-    // The namespace only now: a scenario that the axis refuses owns nothing on the cluster to delete.
-    this.namespace = `jr2e2e-${randomBytes(3).toString("hex")}`;
-    const copy =
-      this.modelGuestHarness === undefined
-        ? raw
-        : `${JSON.stringify({ ...this.modelProfile, guestHarness: this.modelGuestHarness }, null, 2)}\n`;
-    // The workers of one suite share the lock; any other live suite fails here, whatever its profile.
-    // The axis is part of the profile's name in the lock: a suite on another axis is another profile.
-    await mkdir(dirname(MODEL_LOCK), { recursive: true });
-    const locked = this.modelGuestHarness === undefined ? name : `${name}+${this.modelGuestHarness}`;
-    await takeProfileLock(MODEL_LOCK, { profile: locked, ...suiteOf(process.env, process) });
-    // Replaced by rename, never rewritten in place: another scenario's `jr2 up` may be reading it.
-    const tmp = join(MODEL_DIR, `model-endpoint.json.${randomBytes(6).toString("hex")}`);
-    await writeFile(tmp, copy);
-    await rename(tmp, join(MODEL_DIR, "model-endpoint.json"));
-    const key = process.env.JR2_MODEL_API_KEY;
-    if (key) this.extraEnv.JR2_MODEL_API_KEY = key;
-    // The `mcp-then-pick` claim's fake MCP server (ADR-0079): every converge lists its tools from
-    // the check pod, so it is served for every scenario. This tier has no CA of its own, so it is
-    // plain HTTP with no secret. It has a name, as in @kind: the `mcp` Service of the scenario's
-    // namespace, whose one endpoint is this host (`modelService`), because an Egress entry is a name
-    // and never an address (ADR-0084).
-    this.mcp = await startFakeMcp({ tools: [orderLookupTool(this.mcpOrders)] });
-    this.modelEndpoint = {
-      address: await kindHostAddress(),
-      ports: { [MCP_SERVICE]: this.mcp.port },
-      plain: [MCP_SERVICE],
-    };
-    this.extraEnv.JR2_FAKE_MCP_URL = `http://${MCP_SERVICE}.${this.namespace}.svc.cluster.local${this.mcp.path}`;
-  }
-
-  /**
    * @dist (ADR-0043): drive the kit as a USER has it. Two facts make the tier, and both live here —
    * the `jr2` is the globally installed one (see `runCli`), and the instance is a folder in the OS
    * temp dir, outside this checkout and outside any git repo. An instance inside the workspace
@@ -709,6 +615,7 @@ export class E2EWorld {
   async setupDist(kit: InstalledKit): Promise<void> {
     const name = `jr2dist-${randomBytes(4).toString("hex")}`;
     this.dir = join(tmpdir(), name);
+    this.ownsDir = true;
     await mkdir(this.dir);
     this.namespace = name;
     this.dist = kit;
@@ -740,10 +647,10 @@ export class E2EWorld {
     if (this.namespace) {
       await execKubectl(["delete", "namespace", this.namespace, "--ignore-not-found", "--wait=false"]).catch(() => {});
     }
-    // @kind's instance folder is the ONE exception: it is a workspace package shared by every
+    // A cluster tier's fixed instance folder stays: it is a workspace package shared by every
     // scenario, so its scenarios own a namespace and nothing on disk. @dist's temp folder is its
     // own, and goes.
-    if (this.dir && this.dir !== KIND_DIR && this.dir !== MODEL_DIR && this.dir !== DOCKER_DIR) {
+    if (this.ownsDir) {
       await rm(this.dir, { recursive: true, force: true });
     }
   }

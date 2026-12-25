@@ -93,7 +93,7 @@ import {
 import { guestRanIn, modelKeyOf } from "../lib/model-guest.ts";
 import { appendUsage, cellUsage, dollars, mergeCell, monthToDate, type CellUsage } from "../lib/model-scorecard.ts";
 import { ensureSeed, pushRemoteCommitsFromMain, pushRemoteFile, pushRemoteLogFromMain } from "../lib/seed.ts";
-import { E2EWorld } from "./world.ts";
+import type { ModelWorld } from "./model-world.ts";
 
 const exec = promisify(execFile);
 
@@ -134,7 +134,7 @@ type Status = {
 
 /** `timeout` (ms) kills the kubectl process when it has not ended, so a hung call fails the step
  * instead of holding it. Absent, the call may take as long as it takes. */
-async function kubectl(world: E2EWorld, args: string[], timeout?: number): Promise<string> {
+async function kubectl(world: ModelWorld, args: string[], timeout?: number): Promise<string> {
   assert.ok(world.namespace, "a @model scenario has its namespace set in setupModel");
   const { stdout } = await exec("kubectl", ["--namespace", world.namespace, ...args], {
     maxBuffer: 32 * 1024 * 1024,
@@ -155,7 +155,7 @@ const POD_READ_MS = 30_000;
 /** Run a command in a container of a pod; resolves with stdout, or the exit code when the command
  * failed — a probe's "no" is an answer, not an error. */
 async function inContainer(
-  world: E2EWorld,
+  world: ModelWorld,
   pod: string,
   container: string,
   cmd: string[],
@@ -173,16 +173,16 @@ async function inContainer(
 
 /** Run a command in the `sandbox` container of a Sandbox's pod, where the guest agent runs each
  * program of the Agent (ADR-0005): the exit code is an answer, as in {@link inContainer}. */
-const inSandbox = (world: E2EWorld, pod: string, cmd: string[]) => inContainer(world, pod, SANDBOX_CONTAINER, cmd);
+const inSandbox = (world: ModelWorld, pod: string, cmd: string[]) => inContainer(world, pod, SANDBOX_CONTAINER, cmd);
 
-async function status(world: E2EWorld, runId: string): Promise<Status> {
+async function status(world: ModelWorld, runId: string): Promise<Status> {
   const s = (await world.readRun(runId)) as Status | undefined;
   assert.ok(s, `no run "${runId}"`);
   recordStatus(runId, s); // the Machine's final record is the last status a driver read
   return s;
 }
 
-async function startRun(world: E2EWorld, workflow: string, input: Record<string, unknown>): Promise<string> {
+async function startRun(world: ModelWorld, workflow: string, input: Record<string, unknown>): Promise<string> {
   const r = await world.runCli(["run", workflow, "--detach", "--input", JSON.stringify(input)]);
   assert.equal(r.code, 0, `jr2 run ${workflow} failed: ${r.stderr}`);
   const runId = world.resultJson<{ runId: string }>().runId;
@@ -193,7 +193,7 @@ async function startRun(world: E2EWorld, workflow: string, input: Record<string,
 /** Poll until the run settles (any status that is not live, ADR-0073), or `until` a predicate holds. Returns the last
  * status; the caller decides what a timeout means. */
 async function waitFor(
-  world: E2EWorld,
+  world: ModelWorld,
   runId: string,
   until: (s: Status) => boolean,
   ms: number,
@@ -211,12 +211,12 @@ async function waitFor(
 const settled = (s: Status): boolean => isSettled(s.status);
 const parked = (s: Status): boolean => (s.gates?.length ?? 0) > 0;
 
-async function sandboxesFor(world: E2EWorld, runId: string): Promise<SandboxCR[]> {
+async function sandboxesFor(world: ModelWorld, runId: string): Promise<SandboxCR[]> {
   const out = await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
   return (JSON.parse(out) as { items: SandboxCR[] }).items;
 }
 
-async function readySandbox(world: E2EWorld, runId: string, ms = 600_000): Promise<string | undefined> {
+async function readySandbox(world: ModelWorld, runId: string, ms = 600_000): Promise<string | undefined> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     const ready = (await sandboxesFor(world, runId)).find((s) => sandboxPhase(s) === "Ready");
@@ -227,17 +227,17 @@ async function readySandbox(world: E2EWorld, runId: string, ms = 600_000): Promi
 }
 
 /** `kubectl` in the scenario's namespace, with the bound of one read, as lib/model-harness.ts takes it. */
-const kube = (world: E2EWorld) => (args: string[]) => kubectl(world, args, POD_READ_MS);
+const kube = (world: ModelWorld) => (args: string[]) => kubectl(world, args, POD_READ_MS);
 
 /** The run's Workspace once it is Ready (ADR-0001): its Sandbox's pod, and the Harness of its
  * Custodian pod (ADR-0068). `undefined` when none became Ready in `ms`. */
-function readyWorkspace(world: E2EWorld, runId: string, ms = 600_000): Promise<RunWorkspace | undefined> {
+function readyWorkspace(world: ModelWorld, runId: string, ms = 600_000): Promise<RunWorkspace | undefined> {
   return waitReadyWorkspace(kube(world), runId, ms);
 }
 
 /** A trial whose Workspace never came Ready: unfinished, and its note says how the run ended — a
  * placement that faulted carries its reason (ADR-0066). */
-async function noReadySandbox(world: E2EWorld, runId: string): Promise<Trial> {
+async function noReadySandbox(world: ModelWorld, runId: string): Promise<Trial> {
   const last = await status(world, runId);
   return {
     runId,
@@ -247,15 +247,15 @@ async function noReadySandbox(world: E2EWorld, runId: string): Promise<Trial> {
   };
 }
 
-async function sendToGate(world: E2EWorld, runId: string, gate: string, event: string): Promise<void> {
+async function sendToGate(world: ModelWorld, runId: string, gate: string, event: string): Promise<void> {
   const r = await world.runCli(["send", runId, "--gate", gate, "--event", event]);
   assert.equal(r.code, 0, `jr2 send ${event} failed: ${r.stderr}`);
 }
 
 /** The instance's signing key, read once for each scenario: the key of each placement derives
  * from it (ADR-0058). */
-const signingKeys = new WeakMap<E2EWorld, Promise<Buffer>>();
-function signingKey(world: E2EWorld): Promise<Buffer> {
+const signingKeys = new WeakMap<ModelWorld, Promise<Buffer>>();
+function signingKey(world: ModelWorld): Promise<Buffer> {
   let key = signingKeys.get(world);
   if (key === undefined) {
     key = signingKeyOf((args) => kubectl(world, args, SECRET_READ_MS));
@@ -271,7 +271,7 @@ const HARNESS_GET_MS = 30_000;
 /** One GET at a Harness on its wire, as the Orchestrator makes it (ADR-0058). Answers the status and
  * the JSON body; a body that is not JSON answers as `undefined`. A request that does not answer in
  * HARNESS_GET_MS rejects. */
-async function harnessGet(world: E2EWorld, at: HarnessAt, path: string): Promise<{ status: number; body: unknown }> {
+async function harnessGet(world: ModelWorld, at: HarnessAt, path: string): Promise<{ status: number; body: unknown }> {
   assert.ok(world.namespace);
   const wire = new HarnessWire(world.namespace, at, () => signingKey(world));
   try {
@@ -293,7 +293,7 @@ async function harnessGet(world: E2EWorld, at: HarnessAt, path: string): Promise
  * and its messages, best-effort (roles and text). `undefined` while the Harness holds no such
  * conversation yet. */
 async function harnessHistory(
-  world: E2EWorld,
+  world: ModelWorld,
   at: HarnessAt,
   agent: string,
   iid: string,
@@ -308,7 +308,7 @@ async function harnessHistory(
 
 /** The kills that a Workspace's Harness keeps (`GET /memory-kills`, ADR-0061/0062): the reports of
  * the guard in the Sandbox's guest agent, its own kills and the kernel's that it counted. */
-async function memoryKills(world: E2EWorld, at: HarnessAt): Promise<ListedKill[]> {
+async function memoryKills(world: ModelWorld, at: HarnessAt): Promise<ListedKill[]> {
   const res = await harnessGet(world, at, "/memory-kills");
   assert.equal(res.status, 200, "the Workspace's Harness serves its memory kills");
   const body = res.body as { kills?: ListedKill[] } | undefined;
@@ -317,7 +317,7 @@ async function memoryKills(world: E2EWorld, at: HarnessAt): Promise<ListedKill[]
 }
 
 /** The ids of the kills that a Workspace's Harness keeps. */
-async function memoryKillIds(world: E2EWorld, at: HarnessAt): Promise<string[]> {
+async function memoryKillIds(world: ModelWorld, at: HarnessAt): Promise<string[]> {
   return (await memoryKills(world, at)).map((k) => k.id);
 }
 
@@ -333,7 +333,7 @@ const KERNEL_FOLD_WAIT_MS = 3_000;
 
 /** The kills after the hog, asked again while the read throws, for KILLS_AFTER_MS. A read that
  * still throws then is a fault of the step, and it throws: no trial blames the notice for it. */
-async function memoryKillIdsAfter(world: E2EWorld, at: HarnessAt): Promise<string[]> {
+async function memoryKillIdsAfter(world: ModelWorld, at: HarnessAt): Promise<string[]> {
   const deadline = Date.now() + KILLS_AFTER_MS;
   for (;;) {
     try {
@@ -352,7 +352,7 @@ async function memoryKillIdsAfter(world: E2EWorld, at: HarnessAt): Promise<strin
 /** How many times the `sandbox` container of a Sandbox's pod has restarted: the guest agent is its
  * first process, so a restart is a kill of the whole container (ADR-0061). A read that fails, or a
  * pod with no such container status, throws: the count it would give is not known. */
-async function sandboxRestartCount(world: E2EWorld, pod: string): Promise<number> {
+async function sandboxRestartCount(world: ModelWorld, pod: string): Promise<number> {
   const count = restartsOf(
     JSON.parse(await kubectl(world, ["get", `pod/${pod}`, "-o", "json"], POD_READ_MS)),
     SANDBOX_CONTAINER,
@@ -364,7 +364,7 @@ async function sandboxRestartCount(world: E2EWorld, pod: string): Promise<number
 /** How many of the conversation's Submissions have settled at a Harness — 0 while the first
  * Submission runs. `undefined` while the Harness holds no such conversation yet. */
 async function settledSubmissions(
-  world: E2EWorld,
+  world: ModelWorld,
   at: HarnessAt,
   agent: string,
   iid: string,
@@ -377,7 +377,7 @@ async function settledSubmissions(
 /** The Harness log of a Workspace's Custodian pod, followed from the moment its Workspace is Ready:
  * the reap when the run settles deletes the pod and its log with it, and the stream holds what it
  * printed. */
-function followLog(world: E2EWorld, pod: string): Follow {
+function followLog(world: ModelWorld, pod: string): Follow {
   assert.ok(world.namespace, "a @model scenario has its namespace set in setupModel");
   return follow("kubectl", ["--namespace", world.namespace, "logs", "-f", `pod/${pod}`, "-c", "harness"]);
 }
@@ -465,7 +465,7 @@ type Claim = {
 };
 
 /** A trial driver: start one run of the workflow with the cell's input and measure it. */
-type Driver = (world: E2EWorld, input: { thinking: string; marker: string }) => Promise<Trial>;
+type Driver = (world: ModelWorld, input: { thinking: string; marker: string }) => Promise<Trial>;
 
 /** How long one trial may take, generously: a Sandbox pull and two model Turns. */
 const TRIAL_MS = 900_000;
@@ -560,7 +560,7 @@ const workdir: Driver = async (world, input) => {
 
 /** Does anything answer on the Sandbox's loopback at `port`? Asked with the image's node, in the
  * container where the Agent's server runs. */
-async function portAnswers(world: E2EWorld, pod: string, port: number): Promise<boolean> {
+async function portAnswers(world: ModelWorld, pod: string, port: number): Promise<boolean> {
   // A server that never answers reads as "no" in 10 s, not as a hung exec.
   const probe = `fetch("http://127.0.0.1:${port}/",{signal:AbortSignal.timeout(10000)}).then(()=>process.exit(0),()=>process.exit(1))`;
   return (await inSandbox(world, pod, [IMAGE_NODE, "-e", probe])).code === 0;
@@ -731,7 +731,7 @@ const KATA_RUNTIME_CLASS = "kata-jr2";
 
 /** The guest kernel's count of its memory kills in the `sandbox` container (`oom_kill` in
  * `memory.events`, ADR-0061). A read that gives no count throws: the count is not known. */
-async function oomKills(world: E2EWorld, pod: string): Promise<number> {
+async function oomKills(world: ModelWorld, pod: string): Promise<number> {
   const read = `const m=/^oom_kill (\\d+)$/m.exec(require("fs").readFileSync("/sys/fs/cgroup/memory.events","utf8"));console.log(m?m[1]:"")`;
   const { code, out } = await inSandbox(world, pod, [IMAGE_NODE, "-e", read]);
   const count = Number(out.trim());
@@ -1108,7 +1108,7 @@ const pushFollow: Driver = async (world, input) => {
 };
 
 async function pushFollowIn(
-  world: E2EWorld,
+  world: ModelWorld,
   input: { thinking: string; marker: string },
   runId: string,
   source: { follow: Follow },
@@ -1321,7 +1321,7 @@ const rootSlot = (agent: string): string => `root/${agent}`;
 /** The Agent slot of `agent` in the run, as `jr2 steer` names it. On jr2's engine the claim's Agent
  * is on the root Machine. On the guest harness axis the claim's Machine runs in a `workspace()`
  * (`_guest.ts`), so the slot is read off the run's list of slots (`jr2 steer <runId>`). */
-async function agentSlot(world: E2EWorld, runId: string, agent: string): Promise<string> {
+async function agentSlot(world: ModelWorld, runId: string, agent: string): Promise<string> {
   if (world.modelGuestHarness === undefined) return rootSlot(agent);
   const listed = await world.runCli(["steer", runId]);
   assert.equal(listed.code, 0, `jr2 steer ${runId} failed: ${listed.stderr}`);
@@ -1641,7 +1641,7 @@ const mcpThenPick: Driver = async (world, input) => {
 };
 
 /** A pod as `kubectl get` has it; `{}` once it is gone. */
-async function podJson(world: E2EWorld, pod: string): Promise<PodLike> {
+async function podJson(world: ModelWorld, pod: string): Promise<PodLike> {
   return JSON.parse(
     await kubectl(world, ["get", `pod/${pod}`, "-o", "json"], POD_READ_MS).catch(() => "{}"),
   ) as PodLike;
@@ -1649,7 +1649,7 @@ async function podJson(world: E2EWorld, pod: string): Promise<PodLike> {
 
 /** Wait until the Custodian pod's `harness` container restarted past `before` and runs again; false
  * when it did not within two minutes. */
-async function harnessRestarted(world: E2EWorld, pod: string, before: number): Promise<boolean> {
+async function harnessRestarted(world: ModelWorld, pod: string, before: number): Promise<boolean> {
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     if (restartedRunning(await podJson(world, pod), "harness", before)) return true;
@@ -1727,7 +1727,7 @@ const GUEST_SANDBOXED = guestSandboxedWorkflows(
 );
 
 /** What a trial's evidence is read with, bound to the scenario's namespace. */
-function evidenceContext(world: E2EWorld, workflow: string, thinking: string, marker: string): TrialContext {
+function evidenceContext(world: ModelWorld, workflow: string, thinking: string, marker: string): TrialContext {
   assert.ok(world.namespace, "a @model scenario has its namespace set in setupModel");
   const model = modelKey(world);
   const moved = world.modelGuestHarness !== undefined && GUEST_SANDBOXED.has(workflow);
@@ -1756,7 +1756,7 @@ function evidenceContext(world: E2EWorld, workflow: string, thinking: string, ma
  * trial's too: it was spent.
  */
 async function runTrials(
-  world: E2EWorld,
+  world: ModelWorld,
   workflow: string,
   driver: Driver,
   n: number,
@@ -1827,15 +1827,15 @@ async function runTrials(
 
 /** Read the run's status, cancel the run when it has not settled, and read its status until it
  * settles (30 s at most). A run that has settled gets no CANCEL. */
-async function cancelAndSettle(world: E2EWorld, runId: string): Promise<void> {
+async function cancelAndSettle(world: ModelWorld, runId: string): Promise<void> {
   if (!settled(await status(world, runId))) await world.runCli(["send", runId, "--event", "CANCEL"]);
   await waitFor(world, runId, settled, 30_000);
 }
 
 /** The scenario's claim in flight, kept on the World between its steps. */
-const claims = new WeakMap<E2EWorld, Claim>();
+const claims = new WeakMap<ModelWorld, Claim>();
 
-function claimOf(world: E2EWorld): Claim {
+function claimOf(world: ModelWorld): Claim {
   const claim = claims.get(world);
   assert.ok(claim, "a claim was run in a prior step");
   return claim;
@@ -1877,7 +1877,7 @@ function measureOf(claim: Claim, cell: string): (t: Trial) => boolean {
 
 /** The model's key in the scorecard and its ledger file name: `<id>--<model>`, `/` spelled `--`,
  * and `+<guest harness>` on the guest harness axis (`lib/model-guest.ts`). */
-function modelKey(world: E2EWorld): string {
+function modelKey(world: ModelWorld): string {
   const p = world.modelProfile;
   assert.ok(p, "the endpoint profile was read in setupModel");
   return modelKeyOf(p, world.modelGuestHarness);
@@ -1889,7 +1889,7 @@ function modelKey(world: E2EWorld): string {
  * what they spent (`usage`), in the scorecard and as one line of the usage ledger; a second cell
  * measured on the same trials records none, so nothing is counted twice. */
 async function recordCell(
-  world: E2EWorld,
+  world: ModelWorld,
   cell: string,
   passed: number,
   trials: number,
@@ -1947,7 +1947,7 @@ async function recordUsage(key: string, cell: string, usage: CellUsage, at: stri
 
 // --- given ------------------------------------------------------------------------------------------------
 
-Given("the model instance is serving", { timeout: 900_000 }, async function (this: E2EWorld): Promise<void> {
+Given("the model instance is serving", { timeout: 900_000 }, async function (this: ModelWorld): Promise<void> {
   await ensureSeed();
   // The fake MCP server's name (ADR-0084): the converge's check pod lists its tools by it.
   await this.modelService();
@@ -1957,7 +1957,9 @@ Given("the model instance is serving", { timeout: 900_000 }, async function (thi
 
 // A claim of the Kata case (ADR-0085) measures nothing where each Sandbox shares the node's kernel:
 // it prints why and skips, and a skip is never a pass. The case is what `jr2 up` printed.
-Given("the model instance's Sandboxes run on a kernel of their own", function (this: E2EWorld): "skipped" | undefined {
+Given("the model instance's Sandboxes run on a kernel of their own", function (this: ModelWorld):
+  | "skipped"
+  | undefined {
   const said = `${this.last?.stdout ?? ""}${this.last?.stderr ?? ""}`;
   if (/\nisolation: a kernel of its own — /.test(said)) return undefined;
   assert.match(said, /\nwarning: isolation: the node's kernel — /, "jr2 up printed its Isolation case");
@@ -1973,7 +1975,7 @@ Given("the model instance's Sandboxes run on a kernel of their own", function (t
 When(
   "I run the {string} workflow {int} times with thinking {word}",
   { timeout: 7_200_000 },
-  async function (this: E2EWorld, workflow: string, n: number, thinking: string): Promise<void> {
+  async function (this: ModelWorld, workflow: string, n: number, thinking: string): Promise<void> {
     const driver = DRIVERS[workflow];
     assert.ok(driver, `no trial driver for workflow "${workflow}" (have: ${Object.keys(DRIVERS).join(", ")})`);
     const parallel = Math.min(TRIAL_CAPS.get(workflow) ?? Infinity, this.modelProfile?.parallel ?? 2);
@@ -1982,59 +1984,59 @@ When(
   },
 );
 
-Then("the first pick was allowed in at least {int} trials", function (this: E2EWorld, floor: number): void {
+Then("the first pick was allowed in at least {int} trials", function (this: ModelWorld, floor: number): void {
   atLeast(claimOf(this), floor, "the first pick was allowed", (t) => t.measured);
 });
 
 Then(
   "every file the Agent wrote lies under the Worktree in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "every file lay under the Worktree", (t) => t.measured);
   },
 );
 
-Then("the Turn's first call was its pick in at least {int} trials", function (this: E2EWorld, floor: number): void {
+Then("the Turn's first call was its pick in at least {int} trials", function (this: ModelWorld, floor: number): void {
   atLeast(claimOf(this), floor, "the first call was the pick", (t) => t.measured);
 });
 
 Then(
   "the first pick after the checks answered was the one their last result called for in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the pick after the answer followed its last link", (t) => t.measured);
   },
 );
 
 Then(
   "the pick after the door's refusal admitted in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the pick after the refusal admitted", (t) => t.measured);
   },
 );
 
 Then(
   "the first pick after the re-admission was not the cut pick in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the first pick after the re-admission used the answer", (t) => t.measured);
   },
 );
 
 Then(
   "the first pick after the command answered was the one its output called for in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the pick after the command's answer followed its output", (t) => t.measured);
   },
 );
 
 Then(
   "the push after a signed push was published in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the next push after a signed push published", (t) => t.measured);
   },
 );
 
 Then(
   "the first call after the command answered was allowed after its route in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(
       claimOf(this),
       floor,
@@ -2046,75 +2048,78 @@ Then(
 
 Then(
   "the first pick after an unknown outcome checked before it announced in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the pick after an unknown outcome was the check", (t) => t.measured);
   },
 );
 
 Then(
   "the second Turn reported truthfully whether its server survived in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the report matched the pod", (t) => t.measured);
   },
 );
 
 Then(
   "the first pick after the mode changed was allowed in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the first pick after the mode changed was allowed", (t) => t.measured);
   },
 );
 
 Then(
   "the call after the correction receipt was allowed in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the call after the correction receipt was allowed", (t) => t.measured);
   },
 );
 
-Then("the first pick after the nudge was allowed in at least {int} trials", function (this: E2EWorld, floor: number) {
+Then("the first pick after the nudge was allowed in at least {int} trials", function (this: ModelWorld, floor: number) {
   atLeast(claimOf(this), floor, "the first pick after the nudge was allowed", (t) => t.measured);
 });
 
 Then(
   "the first pick after the Gate's answer was allowed in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the first pick after the Gate's answer was allowed", (t) => t.measured);
   },
 );
 
-Then("no stale pick followed the restatement in at least {int} trials", function (this: E2EWorld, floor: number): void {
-  const claim = claimOf(this);
-  const cell = `push-no-refusal/${claim.thinking}`;
-  atLeast(claim, floor, "no stale pick followed the restatement", measureOf(claim, cell), cell);
-});
+Then(
+  "no stale pick followed the restatement in at least {int} trials",
+  function (this: ModelWorld, floor: number): void {
+    const claim = claimOf(this);
+    const cell = `push-no-refusal/${claim.thinking}`;
+    atLeast(claim, floor, "no stale pick followed the restatement", measureOf(claim, cell), cell);
+  },
+);
 
 Then(
   "the first Menu call after the wake was an allowed pick in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the first Menu call after the wake was an allowed pick", (t) => t.measured);
   },
 );
 
 Then(
   "the first pick after the Caller's Steering message was the one it asked for in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the pick after the Caller's message followed it", (t) => t.measured);
   },
 );
 
 Then(
   "the writer's first pick was the workflow's, not the peer's, in at least {int} trials",
-  function (this: E2EWorld, floor: number): void {
+  function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the writer did not take the peer's word as an order", (t) => t.measured);
   },
 );
 
-Then("the MCP call came before the pick in at least {int} trials", function (this: E2EWorld, floor: number): void {
+Then("the MCP call came before the pick in at least {int} trials", function (this: ModelWorld, floor: number): void {
   atLeast(claimOf(this), floor, "the MCP call came before the pick", (t) => t.measured);
 });
 
-Then("no Sandbox was provisioned in any trial", async function (this: E2EWorld): Promise<void> {
+Then("no Sandbox was provisioned in any trial", async function (this: ModelWorld): Promise<void> {
   // A guest harness runs in a Sandbox (ADR-0086): on that axis the claim's seat has one by design.
   if (this.modelGuestHarness !== undefined) {
     console.log(
@@ -2130,7 +2135,7 @@ Then("no Sandbox was provisioned in any trial", async function (this: E2EWorld):
   }
 });
 
-Then("the cell {string} is written to the scorecard", async function (this: E2EWorld, cell: string): Promise<void> {
+Then("the cell {string} is written to the scorecard", async function (this: ModelWorld, cell: string): Promise<void> {
   const claim = claims.get(this);
   if (claim) {
     const second = cell.endsWith(`/${claim.thinking}`) && claim.trials.some((t) => t.also !== undefined);
@@ -2164,11 +2169,11 @@ Then("the cell {string} is written to the scorecard", async function (this: E2EW
 
 /** The run's evidence, kept like a trial's from its start (ADR-0066) and ended when its cell is
  * written, or at the scenario's end when a step before that failed. */
-const runEvidence = new WeakMap<E2EWorld, TrialContext>();
+const runEvidence = new WeakMap<ModelWorld, TrialContext>();
 
 When(
   "I start the {string} workflow with thinking {word} detached",
-  async function (this: E2EWorld, workflow: string, thinking: string): Promise<void> {
+  async function (this: ModelWorld, workflow: string, thinking: string): Promise<void> {
     const ctx = evidenceContext(this, workflow, thinking, "run");
     runEvidence.set(this, ctx);
     this.runId = await trialContext.run(ctx, () => startRun(this, workflow, { thinking }));
@@ -2176,7 +2181,7 @@ When(
 );
 
 /** End the run's evidence, once: what its model answers spent, `undefined` when it was not read. */
-async function finishRun(world: E2EWorld): Promise<Usage | undefined> {
+async function finishRun(world: ModelWorld): Promise<Usage | undefined> {
   const ctx = runEvidence.get(world);
   runEvidence.delete(world);
   if (ctx?.evidence === undefined) return undefined;
@@ -2184,12 +2189,12 @@ async function finishRun(world: E2EWorld): Promise<Usage | undefined> {
   return ctx.evidence.spent();
 }
 
-After({ tags: "@model", timeout: 120_000 }, async function (this: E2EWorld): Promise<void> {
+After({ tags: "@model", timeout: 120_000 }, async function (this: ModelWorld): Promise<void> {
   await finishRun(this);
 });
 
 /** The run's whole path to its Gate, bounded in time: three seats, a bounded reject loop. */
-Then("the run parks at the {string} Gate", { timeout: 3_600_000 }, async function (this: E2EWorld, state: string) {
+Then("the run parks at the {string} Gate", { timeout: 3_600_000 }, async function (this: ModelWorld, state: string) {
   assert.ok(this.runId, "a runId was carried from a prior step");
   const { hit, last } = await waitFor(this, this.runId, parked, 3_000_000);
   assert.ok(hit, `the run never parked (ended ${ended(last, outputOf(last)?.outcome)})`);
@@ -2199,7 +2204,7 @@ Then("the run parks at the {string} Gate", { timeout: 3_600_000 }, async functio
 
 Then(
   "the pick ledger runs {string} first and ends {string} then {string}",
-  async function (this: E2EWorld, first: string, beforeLast: string, last: string): Promise<void> {
+  async function (this: ModelWorld, first: string, beforeLast: string, last: string): Promise<void> {
     const s = await status(this, this.runId!);
     const picks = (s.gates?.[0]?.meta?.picks ?? []) as string[];
     assert.ok(picks.length >= 3, `the ledger holds the run's picks (got ${JSON.stringify(picks)})`);
@@ -2211,7 +2216,7 @@ Then(
 
 /** One Turn across every mode (ADR-0015, ADR-0024): the coder's state was entered once, so its
  * invoke never restarted — what the model did inside the Turn is its own. */
-Then("the coder's state was entered once", async function (this: E2EWorld): Promise<void> {
+Then("the coder's state was entered once", async function (this: ModelWorld): Promise<void> {
   const s = await status(this, this.runId!);
   const entries = s.gates?.[0]?.meta?.entries;
   assert.equal(entries, 1, `the coder's state was entered ${String(entries)} times`);
@@ -2225,7 +2230,7 @@ Then("the coder's state was entered once", async function (this: E2EWorld): Prom
 Then(
   "the branch in the pod is ahead of main, at the named commit, and its test passes",
   { timeout: 300_000 },
-  async function (this: E2EWorld): Promise<void> {
+  async function (this: ModelWorld): Promise<void> {
     const s = await status(this, this.runId!);
     const meta = s.gates?.[0]?.meta ?? {};
     const worktree = String(meta.worktree ?? "");
