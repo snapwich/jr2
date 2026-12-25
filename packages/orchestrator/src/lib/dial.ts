@@ -32,6 +32,7 @@ import net from "node:net";
 import type { Duplex } from "node:stream";
 import { Readable } from "node:stream";
 import { urlToHttpOptions } from "node:url";
+import { ROUTABILITY_MARKER } from "@jr2/agent-protocol/wire";
 
 /**
  * How long a dial waits for its TCP connection to open, from the end of the name lookup. In a
@@ -201,14 +202,6 @@ function connectTimedOut(host: string, port: number, ms: number): Error {
 function idleTimedOut(host: string, port: number, ms: number): Error {
   return Object.assign(new Error(`no answer from ${host}:${port} in ${ms}ms`), { code: "ETIMEDOUT" });
 }
-
-/**
- * The marker the `@kind` tier greps for, and therefore a CONTRACT — duplicated verbatim in
- * `@jr2/harness`'s Menu (the two packages share no runtime dependency) and matched in
- * `e2e/steps/kind.steps.ts`. Renaming it on one side does not break a build; it silently turns
- * the tier's routability budget into a check that passes because it matches nothing.
- */
-const ROUTABILITY_MARKER = "jr2.routability";
 
 /**
  * What a retry at a lifecycle edge COST, emitted once, only when there was a cost.

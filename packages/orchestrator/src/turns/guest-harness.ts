@@ -6,17 +6,11 @@
 // find, at admission and in the check pod of `jr2 up`'s provider preflight (ADR-0019). `"cheaper"`
 // gives only a model on Anthropic Messages of the Agent's provider, so it cannot make a refusal here.
 
+import { GUEST_MODEL_ALIASES, type GuestHarnessSpec } from "@jr2/agent-protocol/wire";
 import type { AgentDefinition, ExtraModels } from "./agent.ts";
 import { GUEST_CATALOG } from "./guest-catalog.generated.ts";
 
 export { GUEST_CATALOG };
-
-/** A guest harness in its one normal form: the form that the admission carries to the Harness, and
- * that `jr2 up` gives the check pod. No string form, and `extraModels` always there. */
-export type GuestHarnessSpec = { name: "claude-code"; extraModels: ExtraModels };
-
-/** The aliases of a guest harness's models, as data: a record of `extraModels` names only these. */
-export const GUEST_MODEL_ALIASES = ["haiku", "sonnet", "opus", "fable"] as const;
 
 /** The wire API of each model of a guest harness: Claude Code sends Anthropic Messages requests. */
 export const GUEST_HARNESS_API = "anthropic-messages";

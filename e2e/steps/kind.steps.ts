@@ -3458,9 +3458,10 @@ async function allPodLogs(world: E2EWorld): Promise<string> {
 // of the window it is spending. That converts 90s from a number read off two GitHub issues into a
 // measurement of THIS cluster, with a regression test around it.
 
-/** The marker the product emits. A contract: `@jr2/orchestrator`'s dial (`dial.ts`) and `@jr2/harness`'s
- * Menu both format it, and neither import can enforce the agreement — the tests on each side quote this
- * exact shape, and a rename made in only one place checks nothing while still passing. */
+/** The marker the product emits, `ROUTABILITY_MARKER` of `@jr2/agent-protocol/wire`. A contract:
+ * `@jr2/orchestrator`'s dial (`dial.ts`) and `@jr2/harness`'s Menu both write it. A black-box tier does
+ * not import it — the tests on each side quote this exact shape, and a rename that is not made here
+ * checks nothing while still passing. */
 const ROUTABILITY_MARKER = "jr2.routability";
 
 /**

@@ -23,7 +23,7 @@
 import { open } from "./open.ts";
 
 // jr2's reasoning-effort scale (ADR-0027) — a strict subset of the runtime's, so every value
-// passes through unmapped; mirrored by `@jr2/harness`'s spec contract.
+// passes through unmapped; the wire's `ThinkingLevel` (`@jr2/agent-protocol/wire`) is the same.
 /**
  * How hard the model thinks before it answers: `"off"`, `"minimal"`, `"low"`, `"medium"`,
  * `"high"` or `"xhigh"`. Set it on an Agent's definition (`thinkingLevel`), or for one Turn in the

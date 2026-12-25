@@ -68,6 +68,7 @@ import { sayOnce, type LedgerBody, type NoticeScope } from "./notices.ts";
 import { restOf } from "./rest.ts";
 import {
   SUBMISSION_HARNESS_RESTARTED,
+  PROVIDER_LIMIT,
   SUBMISSION_RUNAWAY,
   type Notice,
   type PodMemoryKill,
@@ -689,10 +690,6 @@ function runawayReason(err: unknown): string | undefined {
   const error = (err as { settlement?: { error?: { type?: string; message?: string } } }).settlement?.error;
   return error?.type === SUBMISSION_RUNAWAY ? (error.message ?? SUBMISSION_RUNAWAY) : undefined;
 }
-
-/** The Harness's fixed prefix for a provider that refused the load (ADR-0064), restated like the
- * runaway literal: `PROVIDER_LIMIT` in `@jr2/harness`. */
-const PROVIDER_LIMIT = "provider limit";
 
 /**
  * A provider limit (ADR-0064), read STRUCTURALLY like {@link runawayReason}: the Settlement's

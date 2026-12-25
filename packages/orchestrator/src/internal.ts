@@ -147,8 +147,9 @@ export type {
 } from "./turns/actor.ts";
 export { isAgent, requireBoundAgent } from "./turns/agent.ts";
 export { GUEST_CATALOG } from "./turns/guest-catalog.generated.ts";
-export { GUEST_MODEL_ALIASES, guestHarnessSpecOf, namedExtraModels, onGuestApi } from "./turns/guest-harness.ts";
-export type { GuestHarnessSpec } from "./turns/guest-harness.ts";
+export { GUEST_MODEL_ALIASES } from "@jr2/agent-protocol/wire";
+export type { GuestHarnessSpec } from "@jr2/agent-protocol/wire";
+export { guestHarnessSpecOf, namedExtraModels, onGuestApi } from "./turns/guest-harness.ts";
 export { createHarnessClient } from "./turns/harness-client.ts";
 export { HARNESS_TLS_PORT } from "./turns/harness-transport.ts";
 export { INCIDENT_KINDS } from "./turns/incidents.ts";

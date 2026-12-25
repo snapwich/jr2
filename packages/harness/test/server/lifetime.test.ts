@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { harnessServer, type ConversationSeat, type HarnessAppDeps } from "../../src/server/app.ts";
 import { conversationDir } from "../../src/engine/record.ts";
 import { listenFault, serveHarness, spareLands } from "../../src/server/serve.ts";
-import type { AgentDefinition } from "@jr2/agent-protocol/wire";
 import {
+  type AgentDefinition,
   SUBMISSION_HARNESS_RESTARTED,
   SUBMISSION_RESTARTED_MESSAGE,
   type HistoryView,

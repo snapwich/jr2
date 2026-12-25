@@ -37,7 +37,7 @@
 // live — no push channel, no turn index (ADR-0013's enabling fact).
 
 import { isNotice, isSteering } from "../wire/notices.ts";
-import type { Notice, PickAnswer, SteeringMessage } from "@jr2/agent-protocol/wire";
+import { ROUTABILITY_MARKER, type Notice, type PickAnswer, type SteeringMessage } from "@jr2/agent-protocol/wire";
 
 /**
  * One pick on the Menu. `name` is the event's name made safe for a model API, bare: whoever
@@ -195,14 +195,6 @@ export type MenuOptions = MenuReach & {
    * 60s; tests shrink it. The poll itself has no window: it asks again while the Turn lives. */
   pollTimeoutMs?: number;
 };
-
-/**
- * The marker the `@kind` tier greps for, and therefore a CONTRACT — duplicated verbatim in
- * `@jr2/orchestrator`'s `dial.ts` (the two packages share no runtime dependency) and matched in
- * `e2e/steps/kind.steps.ts`. Renaming it on one side breaks no build; it silently turns the
- * tier's routability budget into a check that passes because it matches nothing.
- */
-const ROUTABILITY_MARKER = "jr2.routability";
 
 /** No live registration for this iid: the state exited, or the run settled. */
 class NoSurfaceError extends Error {}

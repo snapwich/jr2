@@ -43,7 +43,7 @@ export type AgentDefinition = {
    * allowlist. The transport and the secret of each are the Instance's, in the Harness's config.
    * `jr2 up` checked every rule (a declared name, a list only where jr2 can keep it); the Harness
    * checks the shape, and that each name is one it was given. */
-  mcp?: AgentMcpEntry[];
+  mcp?: readonly AgentMcpEntry[];
   /** The guest harness that runs this Agent's Turns (ADR-0086), in the one form the Orchestrator
    * sends. Absent: the engine in this Harness runs them. */
   guestHarness?: GuestHarnessSpec;
@@ -67,7 +67,7 @@ export type GuestHarnessSpec = { name: "claude-code"; extraModels: ExtraModelsSp
 
 /** One entry of an Agent's `mcp` list (an author writes it as `@jr2/orchestrator`'s
  * `AgentMcpServer`). */
-export type AgentMcpEntry = { server: string; tools?: string[] | "*" };
+export type AgentMcpEntry = { server: string; tools?: readonly string[] | "*" };
 
 /** What this Turn is ABOUT and WHERE it works — the Frame (ADR-0057). Neither identity nor a
  * Dial: a directory says where, which is the same kind of fact as the prompt, and a worktree path
@@ -247,6 +247,11 @@ export type SettlementError = { type: string; message?: string; provider?: { lim
 /** `SettlementError.type` for a Submission whose turn threw (a provider failure after its retries,
  * the Menu's connect or list failed). */
 export const SUBMISSION_FAILED = "submission_failed";
+
+/** The fixed prefix of the `message` of a Submission that failed on a provider that still refused the
+ * load after the Harness's retries (ADR-0064), and of the fault reason made from it — so `jr2 status`
+ * and the Machine can tell provider pressure from a bug. */
+export const PROVIDER_LIMIT = "provider limit";
 
 /** `SettlementError.type` for a swept Submission — continuity with what ADR-0024/0025 recorded. */
 export const SUBMISSION_ABORTED = "submission_aborted";
@@ -727,8 +732,35 @@ export const HANDOFF_MAX_OBJECTS = 100_000;
  * the parent's files hold ends `refused` first. */
 export const HANDOFF_DEADLINE_MS = 300_000;
 
-/** The longest time that the Orchestrator gives one carry of a Handoff's files, from its first ask
- * of the source to the child's answer: the byte bound at 1 MiB/s, and one wait with no byte from
- * the source (the step's deadline and 60 s). It is the Orchestrator's `HANDOFF_CARRY_MS`. The
- * child's Harness gives a `PUT /handoffs/<id>` a longer time of its own (ADR-0080). */
-export const HANDOFF_CARRY_MS = Math.ceil(HANDOFF_MAX_BYTES / (1024 ** 2 / 1000)) + HANDOFF_DEADLINE_MS + 60_000;
+/**
+ * How long the Orchestrator's carry waits with no byte from the source before it ends the carry
+ * `unknown`: longer than the bundle step's deadline, so a step that the parent's files hold ends
+ * `refused` first. The deadline counts only the step's own time, and a step that the carry holds
+ * paused (a slow child) sends nothing, so this wait also ends a carry that stays stalled, which
+ * cancels the source's stream and kills its step.
+ */
+export const HANDOFF_IDLE_MS = HANDOFF_DEADLINE_MS + 60_000;
+
+/** The slowest carry that jr2 takes: 1 MiB/s, so the bound's 1 GiB takes about 17 minutes. */
+const MIN_BYTES_PER_MS = 1024 ** 2 / 1000;
+
+/**
+ * The longest time that the Orchestrator gives one carry of a Handoff's files, from its first ask of
+ * the source to the child's answer, tries again included: the bound at the slowest rate, and one
+ * idle wait. The idle wait alone does not end a carry that a child (or a source) keeps alive with a
+ * byte now and then, and the cut's `timeout` starts only with the cut's exec, after the carry. Past
+ * it, the carry is `unknown`, and the source's step and the child's request end. The child's Harness
+ * gives a `PUT /handoffs/<id>` a longer time of its own (ADR-0080).
+ */
+export const HANDOFF_CARRY_MS = Math.ceil(HANDOFF_MAX_BYTES / MIN_BYTES_PER_MS) + HANDOFF_IDLE_MS;
+
+// ---- What a dial of the two sides cost (ADR-0042) -----------------------------------------------
+
+/**
+ * The family of the line that each side writes when a dial that is first to reach the other side had
+ * to be tried again: the Orchestrator's admission and attach, and the Harness's read of the Menu. The
+ * `@kind` tier reads the lines against its routability budget, so the family is a CONTRACT:
+ * `e2e/steps/kind.steps.ts` restates it. A rename here breaks no build; it silently turns the budget
+ * into a check that passes because it matches nothing.
+ */
+export const ROUTABILITY_MARKER = "jr2.routability";

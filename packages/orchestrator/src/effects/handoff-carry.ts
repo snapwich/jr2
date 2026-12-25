@@ -40,35 +40,15 @@ import { dialFetch, neverDelivered, transportDetail } from "../lib/dial.ts";
 import type { HandoffCarrier, HandoffSource } from "./handoff.ts";
 import { harnessTransport, harnessWireOf } from "../turns/harness-transport.ts";
 import {
+  HANDOFF_CARRY_MS,
   HANDOFF_CONTENT_TYPE,
-  HANDOFF_DEADLINE_MS,
+  HANDOFF_IDLE_MS,
   HANDOFF_MAX_BYTES,
   HANDOFF_MAX_OBJECTS,
   type HandoffFrame,
   type HandoffLandFrame,
   type HandoffRequest,
 } from "@jr2/agent-protocol/wire";
-
-/**
- * How long the carry waits with no byte from the source before it ends the carry `unknown`: longer
- * than the bundle step's deadline, so a step that the parent's files hold ends `refused` first. The
- * deadline counts only the step's own time, and a step that the carry holds paused (a slow child)
- * sends nothing, so this wait also ends a carry that stays stalled, which cancels the source's
- * stream and kills its step.
- */
-export const HANDOFF_IDLE_MS = HANDOFF_DEADLINE_MS + 60_000;
-
-/** The slowest carry that jr2 takes: 1 MiB/s, so the bound's 1 GiB takes about 17 minutes. */
-const MIN_BYTES_PER_MS = 1024 ** 2 / 1000;
-
-/**
- * The longest time a carry takes, from the first ask of the source to the child's answer, tries
- * again included: the bound at the slowest rate, and one idle wait. The idle wait alone does not
- * end a carry that a child (or a source) keeps alive with a byte now and then, and the cut's
- * `timeout` starts only with the cut's exec, after the carry. Past it, the carry is `unknown`, and
- * the source's step and the child's request end.
- */
-export const HANDOFF_CARRY_MS = Math.ceil(HANDOFF_MAX_BYTES / MIN_BYTES_PER_MS) + HANDOFF_IDLE_MS;
 
 /** The dial of both legs: a connected leg with no byte for {@link HANDOFF_IDLE_MS} ends. */
 export const HANDOFF_DIAL = { idleTimeoutMs: HANDOFF_IDLE_MS } as const;

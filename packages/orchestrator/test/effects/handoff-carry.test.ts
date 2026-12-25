@@ -12,10 +12,12 @@ import { duplexPair, type Duplex } from "node:stream";
 import { test } from "node:test";
 import { dialFetch } from "../../src/lib/dial.ts";
 import type { HandoffCarrier, HandoffSource } from "../../src/effects/handoff.ts";
-import { handoffCarrier, HANDOFF_CARRY_MS, HANDOFF_IDLE_MS } from "../../src/effects/handoff-carry.ts";
+import { handoffCarrier } from "../../src/effects/handoff-carry.ts";
 import {
+  HANDOFF_CARRY_MS,
   HANDOFF_CONTENT_TYPE,
   HANDOFF_DEADLINE_MS,
+  HANDOFF_IDLE_MS,
   HANDOFF_MAX_BYTES,
   HANDOFF_MAX_OBJECTS,
 } from "@jr2/agent-protocol/wire";

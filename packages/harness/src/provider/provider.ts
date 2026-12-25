@@ -38,7 +38,7 @@ import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { PreflightVerdict } from "./preflight-line.ts";
 import { modelTargetOf, targetUrl } from "./proxy-reach.ts";
 import type { CatalogReachSpec, ProviderSpec, HarnessSpec, ResolvedDefinition } from "../wire/spec.ts";
-import type { ThinkingLevel } from "@jr2/agent-protocol/wire";
+import { PROVIDER_LIMIT, type ThinkingLevel } from "@jr2/agent-protocol/wire";
 
 /** The wire protocols a custom provider may name. One entry today: the OpenAI-compatible path is
  * what `harness.provider` documents (vLLM/Ollama); an unlisted `api` throws at boot, never a
@@ -419,10 +419,6 @@ export function checkBusy(answer: AssistantMessage): string | undefined {
   const limit = providerLimit(answer);
   return limit && CHECK_BUSY.test(answer.errorMessage ?? "") ? limit : undefined;
 }
-
-/** The fixed prefix of a fault reason for a provider that still refused the load after the
- * Harness's retries (ADR-0064) — so `jr2 status` and the Machine can tell provider pressure from a bug. */
-export const PROVIDER_LIMIT = "provider limit";
 
 /** The load signals inside pi's retryable set (pi-ai `RETRYABLE_PROVIDER_ERROR_PATTERN`): a rate
  * limit, 429, 503/529 and overload. pi's set also retries a 500, a timeout and a refused

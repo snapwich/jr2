@@ -45,8 +45,9 @@ import {
   type RecordedConversation,
 } from "../engine/record.ts";
 import { definitionFault, frameFault, resolveDefinition, type ResolvedDefinition } from "../wire/spec.ts";
-import { type AgentDefinition, type TurnDials } from "@jr2/agent-protocol/wire";
 import {
+  type AgentDefinition,
+  type TurnDials,
   LIVE_LONG_POLL,
   STREAM_NEXT_OFFSET_HEADER,
   STREAM_UP_TO_DATE_HEADER,

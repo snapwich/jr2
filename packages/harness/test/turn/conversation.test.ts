@@ -23,8 +23,8 @@ import { END_GRACE_MS } from "../../src/claude-code/claude-process.ts";
 import { settleHoldMs } from "../../src/claude-code/claude-turn.ts";
 import { PROXY_DRAIN_MS, WITHDRAW_MS } from "../../src/claude-code/guest-turns.ts";
 import { conversationDir, readRecord, startRecord } from "../../src/engine/record.ts";
-import type { TurnDials } from "@jr2/agent-protocol/wire";
 import {
+  type TurnDials,
   SUBMISSION_ABORTED,
   type AdmissionRequest,
   type Settlement,

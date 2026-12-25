@@ -53,7 +53,7 @@ import type {
   ListedKill,
 } from "./actor.ts";
 import type { AgentDefinition, ThinkingLevel } from "./agent.ts";
-import { guestHarnessSpecOf, type GuestHarnessSpec } from "./guest-harness.ts";
+import { guestHarnessSpecOf } from "./guest-harness.ts";
 import { ExecNotSent, ExecRefused, type ExecPort } from "./exec-port.ts";
 import {
   LIVE_LONG_POLL,
@@ -62,6 +62,8 @@ import {
   VIEW_UPDATES,
   type AbortCause,
   type AbortRequest,
+  type AdmissionBody,
+  type AgentDefinition as AdmittedDefinition,
   type EchoEvent,
   type ExecRead,
   type ExecRequest,
@@ -560,7 +562,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
             // Omitted when unset, so an admission that is not for a kept conversation is
             // byte-identical to before.
             ...(sendOptions.kept ? { kept: true } : {}),
-          }),
+          } satisfies AdmissionBody),
           signal: sendOptions.signal,
         },
         sendOptions.signal,
@@ -830,20 +832,14 @@ function keyFault(what: string, url: string, err: unknown): SettlementFault {
   );
 }
 
-/** The definition as the admission carries it: {@link admittedDefinition}'s result. */
-type AdmittedDefinition = Omit<AgentDefinition, "description" | "steerable" | "guestHarness"> & {
-  /** The guest harness in its one normal form (ADR-0086): no string form, and `extraModels` always
-   * there. Absent: jr2's engine runs the Turns. */
-  guestHarness?: GuestHarnessSpec;
-};
-
 /** The definition as the ADMISSION carries it (ADR-0057): identity alone. `description` is
  * Console material the Orchestrator strips before admission — the Harness has no use for it and
  * no longer validates it. `steerable` is the Orchestrator's own (ADR-0002): it refuses Callers,
  * and the model never reads it. `guestHarness` travels in ONE form (ADR-0086): the string and an
  * omitted `extraModels` become `{ name, extraModels: "cheaper" }`, so the Harness reads one shape
  * and owns no default. Every other field travels, so a field added to the definition reaches the
- * Harness without a change here. */
+ * Harness without a change here. The result is the wire's own shape, so the compiler refuses an
+ * authored field whose type the wire does not take. */
 function admittedDefinition(definition: AgentDefinition): AdmittedDefinition {
   const { description: _description, steerable: _steerable, guestHarness, ...identity } = definition;
   const spec = guestHarnessSpecOf(guestHarness);

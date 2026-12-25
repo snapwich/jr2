@@ -9,8 +9,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { harnessApp, type HarnessAppDeps } from "../../src/server/app.ts";
-import type { AgentDefinition } from "@jr2/agent-protocol/wire";
 import {
+  type AgentDefinition,
   MAX_KILLED_PROCESSES,
   type AdmissionRequest,
   type MemoryKillsResponse,

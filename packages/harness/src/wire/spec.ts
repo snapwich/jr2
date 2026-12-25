@@ -104,7 +104,7 @@ export type ResolvedDefinition = {
   workspace: "write" | "read" | "none";
   thinkingLevel?: ThinkingLevel;
   /** The definition's MCP servers (ADR-0079), as it names them: a Turn does not change them. */
-  mcp?: AgentMcpEntry[];
+  mcp?: readonly AgentMcpEntry[];
   /** The definition's guest harness (ADR-0086): identity, so a Turn does not change it. */
   guestHarness?: GuestHarnessSpec;
 };
