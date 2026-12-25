@@ -27,8 +27,20 @@ import (
 	"unicode/utf8"
 )
 
-// root is the repository's root, from this package's folder (<module>/internal/logline).
-var root = filepath.Join("..", "..", "..")
+// root is the root of the repository: the first folder above this package that has pnpm-workspace.yaml. The two
+// modules can be at different depths, and this file is the same in both.
+var root = checkout()
+
+func checkout() string {
+	dir := ".."
+	for range 6 {
+		if _, err := os.Stat(filepath.Join(dir, "pnpm-workspace.yaml")); err == nil {
+			return dir
+		}
+		dir = filepath.Join("..", dir)
+	}
+	panic("no pnpm-workspace.yaml above this package: these tests run in a checkout of jr2")
+}
 
 type vector struct {
 	Name   string              `json:"name"`
