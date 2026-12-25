@@ -47,8 +47,8 @@ test("the start script of jr2-dockerd starts one daemon, as root in the guest, o
   assert.deepEqual(execs, ['exec dockerd-entrypoint.sh dockerd --host="unix://$socket" --group="$group"']);
   assert.match(script, /^socket=\/var\/run\/docker\.sock$/m);
   // Docker's data is in its default folder, /var/lib/docker, where the operator mounts the block device of the guest
-  // (DockerDataDir, operator/internal/workspace): a --data-root elsewhere put it on the guest's virtio-fs root, and
-  // the kernel's overlay refused each container there with EINVAL.
+  // (DockerDataDir, packages/operator/internal/workspace): a --data-root elsewhere put it on the guest's virtio-fs
+  // root, and the kernel's overlay refused each container there with EINVAL.
   assert.doesNotMatch(script, /--data-root/);
   assert.match(script, /group=\$\(stat -c %g \/work/, "the socket's group is the group of /work");
   const code = script

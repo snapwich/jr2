@@ -39,7 +39,7 @@ import type { PlacementRoute } from "./parts.ts";
  * `git.credentials` (ADR-0051), a Caller's token and the digests of the Callers and the Hooks
  * (ADR-0078), the capability key, the Secrets of each provider check pod (they hold a literal model
  * key), and a `proxy`'s config with its signed capability. A prefix and not a list, so that an object
- * that the kit adds later is the kit's at once. operator/testdata/kit-secrets.json is the one table
+ * that the kit adds later is the kit's at once. packages/operator/testdata/kit-secrets.json is the one table
  * of it, which the operator refuses in each tier at converge too; a test compares the two. */
 export const KIT_PREFIX = "jr2-";
 /** The suffixes that the kit reserves for a Secret whose name starts `ws-`, as each Sandbox's name
@@ -111,7 +111,7 @@ export const PROVIDER_KEY_NAME = "JR2_PROVIDER_API_KEY";
 /** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust, or turns its
  * TLS check off (`NODE_TLS_REJECT_UNAUTHORIZED`). jr2 sets most of them in a Sandbox's container (the
  * operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
- * choose them. operator/testdata/reserved-env.json is the one table of jr2's own env names; a test
+ * choose them. packages/operator/testdata/reserved-env.json is the one table of jr2's own env names; a test
  * compares this list with its role `trust`. */
 export const MECHANISM_ENV: readonly string[] = [
   "NODE_EXTRA_CA_CERTS",
@@ -152,7 +152,7 @@ export function isProxyEnv(name: string): boolean {
 /** The variables that make node, OpenSSL, glibc or ld.so load code from a path, and the one that makes
  * node write files to a path (`NODE_V8_COVERAGE`) (ADR-0076). No held secret (R2) and no name of
  * `harness.env` (R11) takes one: the Harness process loads no code from, and writes nothing to, a
- * path that its env names. operator/testdata/reserved-env.json is the one table of jr2's own env
+ * path that its env names. packages/operator/testdata/reserved-env.json is the one table of jr2's own env
  * names; a test compares this list with its role `loader`. */
 export const LOADER_ENV: readonly string[] = [
   "LD_PRELOAD",
@@ -198,7 +198,7 @@ export function harnessEnvNameFault(name: string): string | undefined {
 }
 
 /** The names that jr2 sets in the `sandbox` container of each Sandbox (ADR-0060, ADR-0076): the role
- * `container` of operator/testdata/reserved-env.json; a test compares the two. */
+ * `container` of packages/operator/testdata/reserved-env.json; a test compares the two. */
 export const CONTAINER_ENV: readonly string[] = ["PATH", "HOME", "OMP_NUM_THREADS", "PYTHON_CPU_COUNT", "GOMAXPROCS"];
 
 /**
@@ -228,7 +228,7 @@ export function sandboxEnvNameFault(name: string): string | undefined {
  * Agent's domain (ADR-0059). They are the trust and the proxy variables, the variables that load
  * code (`LOADER_ENV`), the ones jr2 sets in a Sandbox's container (`PATH`, `HOME`, the CPU hints),
  * and the ones the Harness sets in the domain's env. A `JR2_` name is the kit's too. They are each
- * name of operator/testdata/reserved-env.json, which the operator's converge and the Harness refuse
+ * name of packages/operator/testdata/reserved-env.json, which the operator's converge and the Harness refuse
  * as well; a test compares the two. A held secret's name has no lower-case letter, so the upper-case
  * form of a proxy variable is each form that it can take. */
 export const RESERVED_HELD_ENV: readonly string[] = [

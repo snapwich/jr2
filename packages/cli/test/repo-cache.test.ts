@@ -1,5 +1,5 @@
 // The Instance's Repo cache (ADR-0051, ADR-0084): what `jr2 up` applies is the operator's
-// `instancecache.Objects` for the same Shape, which `operator/testdata/repo-cache.objects.json` holds.
+// `instancecache.Objects` for the same Shape, which `packages/operator/testdata/repo-cache.objects.json` holds.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -19,8 +19,8 @@ import {
   repoCacheProbeArgv,
 } from "../src/repo-cache.ts";
 
-test("the cache's objects for the golden Shape are operator/testdata/repo-cache.objects.json", async () => {
-  // The Shape of goldenShape() in operator/internal/instancecache/objects_golden_test.go.
+test("the cache's objects for the golden Shape are packages/operator/testdata/repo-cache.objects.json", async () => {
+  // The Shape of goldenShape() in packages/operator/internal/instancecache/objects_golden_test.go.
   const got = repoCacheObjects({
     namespace: "jr2-demo",
     image:
@@ -30,13 +30,14 @@ test("the cache's objects for the golden Shape are operator/testdata/repo-cache.
     credentialSecrets: ["jr2-git-0123abcd", "jr2-git-ssh"],
   });
   const want = JSON.parse(
-    await readFile(new URL("../../../operator/testdata/repo-cache.objects.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../../packages/operator/testdata/repo-cache.objects.json", import.meta.url), "utf8"),
   ) as unknown;
   assert.deepEqual(JSON.parse(JSON.stringify(got)), want);
 });
 
 test("the cache's config names each entry's Secrets and holds no value; probe's argv and lines", async () => {
-  // The cache's LoadConfig reads the same file (operator/internal/instancecache), so the two cannot drift apart.
+  // The cache's LoadConfig reads the same file (packages/operator/internal/instancecache), so the two cannot
+  // drift apart.
   const cm = repoCacheConfigMap({
     namespace: "jr2-demo",
     labels: {},
@@ -48,7 +49,7 @@ test("the cache's config names each entry's Secrets and holds no value; probe's 
     capabilityKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
   }) as { data: Record<string, string> };
   const want = JSON.parse(
-    await readFile(new URL("../../../operator/testdata/repo-cache.config.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../../packages/operator/testdata/repo-cache.config.json", import.meta.url), "utf8"),
   ) as unknown;
   assert.deepEqual(JSON.parse(cm.data["config.json"]!), want);
   assert.deepEqual(repoCacheProbeArgv(["https://github.com/acme/app.git"]), [

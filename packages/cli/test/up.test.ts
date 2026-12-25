@@ -1125,9 +1125,9 @@ async function mkKit(): Promise<string> {
   const kit = await mkdtemp(join(tmpdir(), "jr2-kit-"));
   const files: Record<string, string> = {
     "deploy/harness/Dockerfile": "FROM node:24-slim\n",
-    "operator/Dockerfile": "FROM golang:1.23\n",
-    "operator/go.mod": "module github.com/snapwich/jr2/operator\n",
-    "operator/go.sum": "",
+    "packages/operator/Dockerfile": "FROM golang:1.23\n",
+    "packages/operator/go.mod": "module github.com/snapwich/jr2/packages/operator\n",
+    "packages/operator/go.sum": "",
     // And the Effector (ADR-0068), on /opt/jr2 beside it.
     "packages/custodian/go.mod": "module github.com/snapwich/jr2/packages/custodian\n",
     "packages/custodian/cmd/effector/main.go": "package main\n",
@@ -4643,8 +4643,8 @@ test("git ssh: every documented kubectl escape names a Secret key the Repo cache
   // Repo cache reads Flux's key names only (ADR-0051) — a line naming any other key builds a
   // Secret every clone refuses, reported as a credential error that never blames the key name. So
   // the prose and the agent are held to one list: whatever creds.go keys.
-  // The Instance's Repo cache reads them (operator/internal/instancecache, config.go).
-  const creds = await readFile(join(REPO_ROOT, "operator/internal/instancecache/config.go"), "utf8");
+  // The Instance's Repo cache reads them (packages/operator/internal/instancecache, config.go).
+  const creds = await readFile(join(REPO_ROOT, "packages/operator/internal/instancecache/config.go"), "utf8");
   const accepted = [...creds.matchAll(/secretKey\w+ += +"([^"]+)"/g)].map((m) => m[1]!);
   assert.ok(accepted.includes("identity") && accepted.includes("password"), "config.go still keys both shapes");
 

@@ -252,7 +252,7 @@ export const OPERATOR_DEPLOYMENT = "jr2-controller-manager";
 export const OPERATOR_SELECTOR = "control-plane=controller-manager";
 
 /** The rendered operator install manifest shipped inside this package (`just operator-manifest`
- * regenerates it from operator/config). The manager image ref is substituted at apply time, and so
+ * regenerates it from packages/operator/config). The manager image ref is substituted at apply time, and so
  * is its PriorityClass (ADR-0060): the manifest names `jr2-control`, and an Instance that names its
  * own control class gets no pod that names one `jr2 up` did not create. */
 export async function operatorManifest(image: string, controlClass = PRIORITY_CLASS_CONTROL): Promise<string> {
@@ -355,7 +355,7 @@ type KubeManifest = Record<string, unknown>;
 /**
  * jr2's own pods are kit-sized, with no config key (ADR-0060): memory request = limit, a CPU request
  * and NO CPU limit — a provisioning burst needs CPU, and no Agent Substrate move applies to them.
- * The operator's own size rides its manifest (operator/config).
+ * The operator's own size rides its manifest (packages/operator/config).
  */
 export const KIT_POD_SIZES = {
   orchestrator: { requests: { cpu: "500m", memory: "1Gi" }, limits: { memory: "1Gi" } },

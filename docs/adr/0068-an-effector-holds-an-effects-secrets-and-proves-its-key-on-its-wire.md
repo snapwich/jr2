@@ -23,8 +23,8 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   operations: the `mac` check and one `http` call (below). It knows no Hook kind and no service. The reason above holds
   for both clients, and a Hook's secret adds one: it can forge a delivery that answers a Gate.
 - **One static Go binary, `effector`, in a Kit image of its own.** A Go module, `packages/custodian/`, with the
-  toolchain and the lint of `operator/`: `make test` and `make lint`. It links the standard library and one module more,
-  the protobuf runtime, for the guest protocol
+  toolchain and the lint of `packages/operator/`: `make test` and `make lint`. It links the standard library and one
+  module more, the protobuf runtime, for the guest protocol
   ([ADR-0088](0088-the-guest-protocol-is-defined-in-protobuf-and-each-end-refuses-what-it-does-not-know.md)). The image,
   `jr2-effector`, holds the binary and the programs that a push runs: `git`, `ssh`, `ssh-keygen`, `gpg` and `gpg-agent`,
   each at the version that the kit pins. It holds no `git-lfs`: the binary uploads the Git LFS objects of a push with

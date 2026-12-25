@@ -202,8 +202,8 @@ Then(
   },
 );
 
-/** The size of the Harness's `/tmp`, an emptyDir on the node's disk (`tmpLimit`, `operator/internal/workspace/compose.go`):
- * past it the kubelet evicts the Custodian pod. */
+/** The size of the Harness's `/tmp`, an emptyDir on the node's disk (`tmpLimit`,
+ * `packages/operator/internal/workspace/compose.go`): past it the kubelet evicts the Custodian pod. */
 const HARNESS_TMP_MIB = 1024;
 
 /** A verdict that a watch of the Workspace object saw. */

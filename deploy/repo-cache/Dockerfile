@@ -1,22 +1,22 @@
 # The Kit image `jr2-repo-cache` (ADR-0051, ADR-0053): the Instance's cache of its Repos, one pod
 # `jr2-repo-cache` that no Sandbox mounts. It runs `/manager instance-cache serve`: the operator's
-# binary, whose subcommand is the cache (operator/internal/instancecache), with what the cache
+# binary, whose subcommand is the cache (packages/operator/internal/instancecache), with what the cache
 # execs: git, git-lfs, ssh (a clone credential can be an ssh key, ADR-0051) and the CA store.
 #
-# Build context is `operator/`, as the operator image's:
+# Build context is `packages/operator/`, as the operator image's:
 #   docker build -f deploy/repo-cache/Dockerfile -t jr2-repo-cache:local operator
-# so `operator/.dockerignore` governs it: Go sources and the module files alone.
+# so `packages/operator/.dockerignore` governs it: Go sources and the module files alone.
 #
 # It runs as uid 65532 with a read-only root filesystem; the pod gives its volumes (pod.go). Its
 # probe is the kubelet's TCP probe of port 8080: the cache is not behind the Fence.
 
-# On the BUILD platform, cross-compiling (operator/Dockerfile says why).
+# On the BUILD platform, cross-compiling (packages/operator/Dockerfile says why).
 FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /workspace
 COPY go.mod go.sum ./
-# Up to five tries (operator/Dockerfile says why).
+# Up to five tries (packages/operator/Dockerfile says why).
 RUN set -eu; \
     for try in 1 2 3 4 5; do \
       if go mod download; then exit 0; fi; \
@@ -26,7 +26,7 @@ RUN set -eu; \
     exit 1
 
 # git-lfs: the same version and sha256 as each other Kit image that carries it
-# (operator/internal/repocache/lfspin_test.go compares them).
+# (packages/operator/internal/instancecache/lfspin_test.go compares them).
 ARG GIT_LFS_VERSION=3.8.1
 RUN set -eux; \
     case "${TARGETARCH}" in \
@@ -51,7 +51,7 @@ RUN apk add --no-cache git openssh-client ca-certificates \
  && echo 'jr2:x:65532:' >>/etc/group
 COPY --from=builder /workspace/manager /manager
 COPY --from=builder /workspace/git-lfs /usr/local/bin/git-lfs
-# `asyncpreemptoff`: in a multi-arch build this run can be the emulated one (operator/Dockerfile).
+# `asyncpreemptoff`: in a multi-arch build this run can be the emulated one (packages/operator/Dockerfile).
 RUN GODEBUG=asyncpreemptoff=1 git lfs version && /manager instance-cache 2>&1 | grep -q 'instance-cache' \
  && su -s /bin/sh jr2 -c 'ssh -V'
 USER 65532:65532

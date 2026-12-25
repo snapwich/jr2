@@ -230,13 +230,13 @@ test("R2: the TSDoc of secrets[].name quotes the refusal that jr2 up gives", asy
   );
 });
 
-// operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
+// packages/operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
 // converge and the Harness check their lists against it too, so a name that one refuses and
 // another lets through cannot come unseen (ADR-0059, ADR-0084).
 type ReservedEnvTable = { names: Array<{ name: string; role: string }>; kitHeld: string[] };
 async function reservedEnvTable(): Promise<ReservedEnvTable & { of: (...roles: string[]) => string[] }> {
   const table = JSON.parse(
-    await readFile(new URL("../../../operator/testdata/reserved-env.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../../packages/operator/testdata/reserved-env.json", import.meta.url), "utf8"),
   ) as ReservedEnvTable;
   const of = (...roles: string[]) =>
     table.names
@@ -982,22 +982,22 @@ test("the Instance Custodian's Harness Secret reaches neither tier (ADR-0059, AD
   }
 });
 
-// operator/testdata/kit-secrets.json is the one table of the kit's Secrets: the operator refuses
+// packages/operator/testdata/kit-secrets.json is the one table of the kit's Secrets: the operator refuses
 // each of them in each tier at converge, so a Secret that one lets through cannot come unseen.
 test("the kit's Secrets are the table's, which the operator refuses too (ADR-0059, ADR-0076)", async () => {
   const table = JSON.parse(
-    await readFile(new URL("../../../operator/testdata/kit-secrets.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../../packages/operator/testdata/kit-secrets.json", import.meta.url), "utf8"),
   ) as { prefix: string; ownLiterals: Record<string, string>; sandboxSuffixes: string[] };
   assert.equal(KIT_PREFIX, table.prefix);
   assert.deepEqual(table.ownLiterals, { harness: HARNESS_ENV_SECRET, sandbox: SANDBOX_ENV_SECRET });
   assert.deepEqual([...KIT_SANDBOX_SECRET_SUFFIXES].sort(), [...table.sandboxSuffixes].sort());
 });
 
-// operator/testdata/model-keys.json holds the names of the known model keys: the operator refuses
+// packages/operator/testdata/model-keys.json holds the names of the known model keys: the operator refuses
 // each of them in each tier at converge, as `jr2 up` does first (ADR-0059).
 test("the known model keys are the operator's table (ADR-0059)", async () => {
   const table = JSON.parse(
-    await readFile(new URL("../../../operator/testdata/model-keys.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../../packages/operator/testdata/model-keys.json", import.meta.url), "utf8"),
   ) as { names: string[] };
   assert.deepEqual(Object.keys(MODEL_KEYS).sort(), [...table.names].sort());
 });
@@ -1021,7 +1021,10 @@ test("R13: an entry of either tier takes exactly one valueFrom of four kinds, an
     rules({ [tier]: { env: [{ name: "POD_IP", valueFrom: { fieldRef: { fieldPath: "status.podIP" } } }] } });
     rules({ [tier]: { env: [{ name: "CPUS", valueFrom: { resourceFieldRef: { resource: "limits.cpu" } } }] } });
   }
-  const go = await readFile(new URL("../../../operator/internal/workspace/converged.go", import.meta.url), "utf8");
+  const go = await readFile(
+    new URL("../../../packages/operator/internal/workspace/converged.go", import.meta.url),
+    "utf8",
+  );
   const list = /valueFromKinds = \[\]string\{([^}]*)\}/.exec(go)?.[1] ?? "";
   assert.deepEqual(
     list.split(",").map((s) => s.trim().replace(/"/g, "")),

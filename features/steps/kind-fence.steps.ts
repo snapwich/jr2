@@ -35,7 +35,7 @@ const PUBLIC_ADDRESS = "1.1.1.1";
 /** The names that no entry names: a public one, and the API server's own. */
 const UNLISTED_NAMES = ["example.com", "kubernetes.default.svc.cluster.local"];
 /** The port of `proxy` that the Sandbox's policy admits for a TLS host, and the port where a guest
- * agent connects to the Harness (`operator/internal/workspace/names.go`): each is a port of each
+ * agent connects to the Harness (`packages/operator/internal/workspace/names.go`): each is a port of each
  * Custodian, and only the Sandbox's own Custodian admits it (ADR-0084). */
 const PROXY_TLS_PORT = 443;
 const GUEST_HARNESS_PORT = 7443;
@@ -392,7 +392,7 @@ const UDP_PROBE =
   `s.on("message",()=>{clearTimeout(t);s.close();r("answered")});` +
   `s.on("error",(e)=>{clearTimeout(t);s.close();r("ERR "+e.code)});s.send(q,port,host)});`;
 
-/** Each port of a Custodian (operator/internal/workspace names.go, packages/cli instance-custodian.ts):
+/** Each port of a Custodian (packages/operator/internal/workspace names.go, packages/cli instance-custodian.ts):
  * the resolver, `proxy`'s ports of the Sandbox, the two ports where a guest agent connects, the
  * Harness's and the Effector's ports of the Orchestrator, and the three ports of the keys. */
 const CUSTODIAN_PORTS = [53, 80, 443, 7443, 7444, 8443, 8444, 8080, 8081, 8082];

@@ -11,7 +11,7 @@ while read -r _ local_sha _ remote_sha; do
   else
     base=$remote_sha
   fi
-  git diff --quiet "$base" "$local_sha" -- operator/ || changed_operator=1
+  git diff --quiet "$base" "$local_sha" -- packages/operator/ || changed_operator=1
   git diff --quiet "$base" "$local_sha" -- packages/custodian/ || changed_custodian=1
 done
 [ -z "$changed_operator" ] && [ -z "$changed_custodian" ] && exit 0
@@ -21,8 +21,8 @@ if ! command -v go >/dev/null 2>&1; then
   exit 0
 fi
 if [ -n "$changed_operator" ]; then
-  echo "pre-push: operator/ changed; running golangci-lint" >&2
-  make -C operator lint || exit 1
+  echo "pre-push: packages/operator/ changed; running golangci-lint" >&2
+  make -C packages/operator lint || exit 1
 fi
 if [ -n "$changed_custodian" ]; then
   echo "pre-push: packages/custodian/ changed; running golangci-lint" >&2

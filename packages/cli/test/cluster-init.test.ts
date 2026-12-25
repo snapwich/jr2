@@ -510,7 +510,7 @@ test("jr2 cluster init in a kit checkout runs its node read on the operator imag
   const { run, images, docker, err } = await initFrom(CHECKOUT);
   assert.equal(await run, 0, err());
   assert.deepEqual(docker, [
-    `build ${ref} linux/amd64 -f ${join(CHECKOUT, "operator", "Dockerfile")}`,
+    `build ${ref} linux/amd64 -f ${join(CHECKOUT, "packages", "operator", "Dockerfile")}`,
     `kind-load ${ref} → test`,
   ]);
   assert.deepEqual(

@@ -11,7 +11,7 @@
 // Orchestrator runs the Assembly's code, and a writer of the status could be hostile. So each field
 // is read by its shape: a field of the wrong type is absent, each text is cut to a bound and has no
 // control character but a newline and a tab, a list is cut to its bound, and nothing here throws.
-// `operator/api/jr2/v1alpha1/workspace_types.go` is the contract.
+// `packages/operator/api/jr2/v1alpha1/workspace_types.go` is the contract.
 
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";

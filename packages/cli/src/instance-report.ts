@@ -26,7 +26,7 @@ export const repoCacheStatusArgv: readonly string[] = ["/manager", "instance-cac
 export const REPO_CACHE_POD = `${REPO_CACHE}-0`;
 export const REPO_CACHE_CONTAINER = "cache";
 
-/** One Repo that the cache knows (`StatusLine` of operator/internal/instancecache). */
+/** One Repo that the cache knows (`StatusLine` of packages/operator/internal/instancecache). */
 export type CacheRepo = {
   identity: string;
   url: string;

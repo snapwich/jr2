@@ -316,12 +316,12 @@ func TestNoValueOfRandomBytesAddsAPairOrALine(t *testing.T) {
 func TestTheCopiesInTheTwoModulesAreTheSame(t *testing.T) {
 	for _, file := range []string{"logline.go", "logline_test.go"} {
 		a, errA := os.ReadFile(filepath.Join(root, "packages", "custodian", "internal", "logline", file))
-		b, errB := os.ReadFile(filepath.Join(root, "operator", "internal", "logline", file))
+		b, errB := os.ReadFile(filepath.Join(root, "packages", "operator", "internal", "logline", file))
 		if errA != nil || errB != nil {
 			t.Fatalf("%s: %v %v", file, errA, errB)
 		}
 		if !bytes.Equal(a, b) {
-			t.Errorf("packages/custodian/internal/logline/%s and operator/internal/logline/%s differ: copy one to the other",
+			t.Errorf("packages/custodian/internal/logline/%s and packages/operator/internal/logline/%s differ: copy one to the other",
 				file, file)
 		}
 	}

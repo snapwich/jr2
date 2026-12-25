@@ -4,9 +4,9 @@
 // operator reads it by the Workspace object's two ids (the Assembly and the Workspace's id), so a
 // Workspace object names no image, no Secret, no Size and no host.
 //
-// The format is the operator's: `operator/internal/workspace/converged.go` and `facts.go` are the
+// The format is the operator's: `packages/operator/internal/workspace/converged.go` and `facts.go` are the
 // contract, and the Go reader refuses an unknown field. The golden file
-// `operator/testdata/converged.cli.json` is what this module writes for one rich fixture Instance:
+// `packages/operator/testdata/converged.cli.json` is what this module writes for one rich fixture Instance:
 // a test here fails when the writer's output differs from the file, and a Go test parses the file
 // and composes each pod of it. So the writer and the reader cannot drift apart unseen.
 //
@@ -77,7 +77,7 @@ export const CUSTODIAN_PORTS: readonly number[] = [
   53, 7443, 7444, 8079, 8080, 8081, 8082, 8083, 8443, 8444, 9080, 9081,
 ];
 
-// --- the format (operator/internal/workspace/converged.go, facts.go) -------------------------------
+// --- the format (packages/operator/internal/workspace/converged.go, facts.go) -------------------------------
 
 export type KitImage = { image: string; probe: string[] };
 export type EnvVar = { name: string; value: string };

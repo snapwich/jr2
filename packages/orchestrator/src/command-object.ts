@@ -8,7 +8,7 @@
 //
 // The status is data that the Orchestrator did not write, as a Workspace object's is: each field is
 // read by its shape, a field of the wrong type is absent, each text is cut and has no control
-// character, and nothing here throws. `operator/api/jr2/v1alpha1/command_types.go` is the contract.
+// character, and nothing here throws. `packages/operator/api/jr2/v1alpha1/command_types.go` is the contract.
 //
 // The verdict (`commandVerdict`) is what the status tells the Settlement of the Effect: a pod that
 // could not start (Refused, an image that does not pull, no node in the command's timeout), or a pod

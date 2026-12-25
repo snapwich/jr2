@@ -784,7 +784,7 @@ test("the one manifest jr2 up applies as YAML, the operator's, holds no Secret",
   assert.ok(!/^kind:\s*Secret\s*$/m.test(yaml), "a Secret there would be applied client-side");
 });
 
-test("the shipped operator manifest is the kustomize output of operator/config/default (`just operator-manifest`)", async (t) => {
+test("the shipped operator manifest is the kustomize output of packages/operator/config/default (`just operator-manifest`)", async (t) => {
   // A Go change of a kind or of the operator's rights reaches jr2 up only through this file: a stale file installs a
   // CRD and rights for a kind that nothing serves, and `jr2 down --all` deletes by it (ADR-0001).
   const which = spawnSync("kubectl", ["version", "--client"], { encoding: "utf8" });
@@ -793,7 +793,7 @@ test("the shipped operator manifest is the kustomize output of operator/config/d
     return;
   }
   const root = fileURLToPath(new URL("../../../", import.meta.url));
-  const built = spawnSync("kubectl", ["kustomize", join(root, "operator/config/default")], {
+  const built = spawnSync("kubectl", ["kustomize", join(root, "packages/operator/config/default")], {
     encoding: "utf8",
     maxBuffer: 64 << 20,
   });

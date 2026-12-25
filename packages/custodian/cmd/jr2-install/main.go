@@ -50,11 +50,11 @@ var (
 	imageRoot = "/etc/ssl/certs/ca-certificates.crt"
 )
 
-// EnvSandboxCA is the env of the Sandbox's CA (operator/internal/workspace: EnvSandboxCA).
+// EnvSandboxCA is the env of the Sandbox's CA (packages/operator/internal/workspace: EnvSandboxCA).
 const EnvSandboxCA = "JR2_SANDBOX_CA"
 
 // EnvSystemCerts is the env of the folder that gets bundle.crt under a system store's names
-// (operator/internal/workspace: EnvSystemCerts). Absent: no such folder.
+// (packages/operator/internal/workspace: EnvSystemCerts). Absent: no such folder.
 const EnvSystemCerts = "JR2_SYSTEM_CERTS"
 
 // The names of the system's bundle in its folder: Debian's and Alpine's, which is the file, and

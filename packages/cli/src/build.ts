@@ -149,8 +149,8 @@ const KIT_PACKAGE_EXCLUDE = new Set(["node_modules", "dist"]);
  * `docs:build` must move neither the image nor its tag. */
 const KIT_ORCHESTRATOR_EXCLUDE = new Set([...KIT_PACKAGE_EXCLUDE, "docs"]);
 
-/** For the walk of `operator/`: its context is `operator/` itself, governed by
- * `operator/.dockerignore`, an ALLOWLIST (`**` then `!**\/*.go`, go.mod, go.sum). `bin/` (~400 MB
+/** For the walk of `packages/operator/`: its context is `packages/operator/` itself, governed by
+ * `packages/operator/.dockerignore`, an ALLOWLIST (`**` then `!**\/*.go`, go.mod, go.sum). `bin/` (~400 MB
  * of downloaded tooling) and `testbin/` hold no `.go`, and `cover.out` is not one — all three are
  * context-invisible, so excluding them is sound and keeps the converge walk off the tooling. The
  * rest of the non-go tree (Makefile, config/, hack/) stays hashed: over-hash, the cheap side. */
@@ -382,9 +382,9 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
   },
   operator: {
     repo: "jr2-operator",
-    dockerfile: "operator/Dockerfile",
-    context: "operator",
-    sources: ["operator"],
+    dockerfile: "packages/operator/Dockerfile",
+    context: "packages/operator",
+    sources: ["packages/operator"],
     exclude: KIT_OPERATOR_EXCLUDE,
   },
   // The Harness of a Custodian (ADR-0005): its package, its Dockerfile's folder, and jr2-probe,
@@ -433,13 +433,13 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     sources: ["deploy/sandbox"],
     exclude: new Set(),
   },
-  // The Instance's cache of its Repos (ADR-0051): the operator's binary, built from `operator/` as
-  // the operator image is, so `operator/.dockerignore` governs its context too.
+  // The Instance's cache of its Repos (ADR-0051): the operator's binary, built from `packages/operator/` as
+  // the operator image is, so `packages/operator/.dockerignore` governs its context too.
   "repo-cache": {
     repo: "jr2-repo-cache",
     dockerfile: "deploy/repo-cache/Dockerfile",
-    context: "operator",
-    sources: ["operator", "deploy/repo-cache"],
+    context: "packages/operator",
+    sources: ["packages/operator", "deploy/repo-cache"],
     exclude: KIT_OPERATOR_EXCLUDE,
   },
   // The Docker daemon of a Sandbox with Docker access (ADR-0085): Docker's image at jr2's pin, jr2's

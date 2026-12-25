@@ -28,8 +28,8 @@ docs/site/.vitepress/dist/
 docs/site/.vitepress/.temp/
 
 # go
-operator/bin/
-operator/testbin/
+packages/operator/bin/
+packages/operator/testbin/
 
 # poc — validation artifacts kept on disk but not published; conclusions live in docs/adr/
 poc/

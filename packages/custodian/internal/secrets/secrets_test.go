@@ -200,10 +200,10 @@ func TestConfigReadsItsMcpServers(t *testing.T) {
 }
 
 // TestTheOperatorsConfigReads: each `effector.json` that the operator writes into a pair's
-// ConfigMap (operator/testdata/pair-config.composed.json) reads with ReadConfig, which refuses an
+// ConfigMap (packages/operator/testdata/pair-config.composed.json) reads with ReadConfig, which refuses an
 // unknown field (ADR-0068).
 func TestTheOperatorsConfigReads(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "operator", "testdata", "pair-config.composed.json"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "operator", "testdata", "pair-config.composed.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

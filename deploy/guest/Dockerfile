@@ -33,7 +33,7 @@ ARG TARGETARCH
 WORKDIR /custodian
 COPY packages/custodian/go.mod packages/custodian/go.sum ./
 # The protobuf runtime, for the guest protocol (ADR-0088). Up to five tries: `go` does not try a download again
-# (operator/Dockerfile says why). go.sum checks the module.
+# (packages/operator/Dockerfile says why). go.sum checks the module.
 RUN set -eu; \
     for try in 1 2 3 4 5; do \
       if go mod download; then exit 0; fi; \
@@ -76,7 +76,7 @@ RUN set -eux; \
     mkdir -p /out; \
     install -m 0755 "/tmp/ripgrep-${RG_VERSION}-${rg_arch}/rg" /out/rg
 # git-lfs: the same version and sha256 as each other Kit image that carries it
-# (operator/internal/repocache/lfspin_test.go compares them).
+# (packages/operator/internal/instancecache/lfspin_test.go compares them).
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) lfs_sha='e72cf723a4a660438862282e8aecf3885fc8123e88bfcad534cf6b941a354b75' ;; \

@@ -16,7 +16,7 @@ import { targetAnswered } from "../lib/fence-bytes.ts";
 /** The resources of the objects, as kubectl names them. */
 const WORKSPACES = "workspaces.jr2.dev";
 const COMMANDS = "commands.jr2.dev";
-/** The container of a Sandbox pod where Workspace code runs (operator/internal/workspace). */
+/** The container of a Sandbox pod where Workspace code runs (packages/operator/internal/workspace). */
 const SANDBOX_CONTAINER = "sandbox";
 /** An official image from ECR Public, on the Egress list of `docker-instance/jr2.config.ts`. */
 const BUSYBOX = "public.ecr.aws/docker/library/busybox:1.37";

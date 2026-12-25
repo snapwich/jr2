@@ -250,7 +250,7 @@ e2e-kind-warm instance="kind":
 
 # render the operator install manifest shipped inside the npm package (ADR-0019; check in the result)
 operator-manifest:
-    kubectl kustomize operator/config/default > packages/cli/manifests/operator.yaml
+    kubectl kustomize packages/operator/config/default > packages/cli/manifests/operator.yaml
 
 # render the kata-deploy manifest shipped inside the npm package (ADR-0085; needs helm, docker buildx, and python3
 # with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release; deploy/kata/render.py splits
@@ -280,7 +280,7 @@ guest-protocol:
 
 # build the operator controller image by hand and load it into kind (a shortcut, not a prerequisite)
 operator-image:
-    docker build -t jr2-operator:local operator
+    docker build -t jr2-operator:local packages/operator
     kind load docker-image jr2-operator:local --name {{ cluster }}
 
 # --- the Kit images at their PUBLISHED names (ADR-0044; requires docker + buildx) ---
@@ -299,19 +299,19 @@ operator-image:
 kit-push registry platforms="linux/amd64,linux/arm64":
     scripts/kit-push.sh {{ registry }} {{ platforms }}
 
-# --- operator (requires kubebuilder; see operator/README.md) ---
+# --- operator (requires kubebuilder; see packages/operator/README.md) ---
 
 # install the Repo CRD into the current kube context
 operator-install:
-    cd operator && make install
+    cd packages/operator && make install
 
 # run the operator against the current kube context (foreground)
 operator-run:
-    cd operator && make run
+    cd packages/operator && make run
 
 # run the operator test suite (envtest + fake-client unit tests)
 operator-test:
-    cd operator && make test
+    cd packages/operator && make test
 
 # --- the Custodian (ADR-0068; requires go) ---
 #

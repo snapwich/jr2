@@ -32,10 +32,10 @@ docs/site/.vitepress/.temp/
 pnpm-lock.yaml
 
 # A Go module with its own toolchain (gofmt, `make lint`); config/** is kubebuilder-generated.
-# Also outside the pnpm workspace on purpose — see pnpm-workspace.yaml.
-operator/
+# Not a pnpm package either — see pnpm-workspace.yaml.
+packages/operator/
 
-# Generated from operator/config by `just operator-manifest` (kubectl kustomize). Reformatting
+# Generated from packages/operator/config by `just operator-manifest` (kubectl kustomize). Reformatting
 # them makes the next render show a spurious diff.
 packages/cli/manifests/operator.yaml
 

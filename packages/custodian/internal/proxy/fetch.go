@@ -18,7 +18,7 @@ import (
 // what `proxy` keeps of each answer's freshness, the fetch turn (ADR-0075) and the Harness's route
 // that reads the freshness.
 
-// The headers of the cache (operator/internal/instancecache, doc.go). `proxy` sets the first three
+// The headers of the cache (packages/operator/internal/instancecache, doc.go). `proxy` sets the first three
 // on each request to the cache, after it removed each header that the Sandbox sent; it reads the
 // other three on the answer and removes each `Jr2-` header before it answers the Sandbox.
 const (

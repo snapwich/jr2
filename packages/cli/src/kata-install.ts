@@ -69,7 +69,7 @@ export const KATA_CLEANUP_DISPATCHER = "kata-deploy-cleanup-dispatcher";
  * does not ask to install Kata for a node with no KVM again, and `jr2 up` with `operator.manage: false` reads the facts
  * of each Sandbox node from it alone. In `jr2-system`; `jr2 down --all` removes it with the namespace. */
 export const KATA_RECORD = "jr2-kata-nodes";
-/** The start of the node read's result line (`operator/internal/nodefacts`). */
+/** The start of the node read's result line (`packages/operator/internal/nodefacts`). */
 export const NODE_READ_PREFIX = "jr2.node-read ";
 /** The `app` label of the node read's pods, the Kata trial pods, and the vsock-isolation trial pods. */
 export const NODE_READ_APP = "jr2-node-read";
@@ -77,7 +77,7 @@ export const KATA_TRIAL_APP = "jr2-kata-trial";
 export const VSOCK_LISTEN_APP = "jr2-vsock-listen";
 export const VSOCK_DIAL_APP = "jr2-vsock-dial";
 export const VSOCK_CONTROL_APP = "jr2-vsock-control";
-/** The start of the vsock-isolation trial's output lines (`operator/internal/nodefacts`). */
+/** The start of the vsock-isolation trial's output lines (`packages/operator/internal/nodefacts`). */
 export const VSOCK_LISTEN_PREFIX = "jr2.vsock-listen ";
 export const VSOCK_DIAL_PREFIX = "jr2.vsock-dial ";
 export const VSOCK_CONTROL_PREFIX = "jr2.vsock-control ";
@@ -670,7 +670,7 @@ export function nodeReadPod(opts: { name: string; node: string; image: string })
   };
 }
 
-/** The start of the trial pod's result line (`/manager guest-read`, `operator/internal/nodefacts`). */
+/** The start of the trial pod's result line (`/manager guest-read`, `packages/operator/internal/nodefacts`). */
 export const KATA_TRIAL_PREFIX = "jr2.kata-trial ";
 /** Where the trial pod mounts its emptyDir, whose file system it reads. */
 const TRIAL_EMPTYDIR = "/scratch";
@@ -2727,7 +2727,7 @@ export async function sandboxesOffKata(
     spec?: { runtimeClassName?: string };
   }>({
     kind: "pod",
-    // The pod of a Sandbox, as the operator labels it: the pair's role (operator/internal/workspace names.go).
+    // The pod of a Sandbox, as the operator labels it: the pair's role (packages/operator/internal/workspace names.go).
     selector: SANDBOX_POD_SELECTOR,
     namespace: opts.namespace,
     ...ctxOf(opts.context),

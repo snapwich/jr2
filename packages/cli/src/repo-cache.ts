@@ -3,11 +3,11 @@
 // Instance alone and has no egress rule. Each request carries its Custodian's capability, which the
 // operator signs with the key of the Secret `jr2-capability-key`; the cache's config holds the public
 // half. The cache's egress is open, as a Custodian's is, and its dial guard decides each address
-// (operator/internal/instancecache/guard.go).
+// (packages/operator/internal/instancecache/guard.go).
 // `jr2 up` applies these objects when a registered Machine composes a Sandbox with a Repo Slot.
 //
 // The objects are the operator's `instancecache.Objects` for the same Shape: the golden file
-// `operator/testdata/repo-cache.objects.json` is that function's output for one fixed Shape, and a test
+// `packages/operator/testdata/repo-cache.objects.json` is that function's output for one fixed Shape, and a test
 // here compares what this module writes for the same Shape to the file. So the two writers cannot
 // drift apart unseen.
 //
@@ -26,7 +26,7 @@ const RUN_AS = 65532;
 /** The folder of the clone Secrets in the cache's container: one folder for each Secret. */
 const SECRETS_DIR = "/var/run/jr2/git";
 
-/** What the cache's objects need from `jr2 up` (the `Shape` of operator/internal/instancecache). */
+/** What the cache's objects need from `jr2 up` (the `Shape` of packages/operator/internal/instancecache). */
 export type RepoCacheShape = {
   namespace: string;
   /** The Kit image `jr2-repo-cache`. */
@@ -200,8 +200,8 @@ export function repoCacheConfigMap(opts: {
 }
 
 /** The Secret of the operator's namespace that holds the operator's Ed25519 key, which signs each pair's capability at
- * the cache (ADR-0051; operator/internal/workspace `CapabilityKeySecret`). The operator's Deployment mounts its
- * `private.pem` read-only; the operator has no right on Secrets. */
+ * the cache (ADR-0051; packages/operator/internal/workspace `CapabilityKeySecret`). The operator's Deployment mounts
+ * its `private.pem` read-only; the operator has no right on Secrets. */
 export const CAPABILITY_KEY_SECRET = "jr2-capability-key";
 /** The key of the PKCS #8 PEM of the private key, which the operator reads. */
 const CAPABILITY_KEY_PRIVATE = "private.pem";

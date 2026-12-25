@@ -26,7 +26,7 @@ export const POD_SECURITY_ENFORCE = "pod-security.kubernetes.io/enforce";
 export const podSecurityLevel = (dockerAccess: boolean): "restricted" | "privileged" =>
   dockerAccess ? "privileged" : "restricted";
 
-/** The value of the label `jr2.dev/role` on a Sandbox's pod (operator/internal/workspace names.go). */
+/** The value of the label `jr2.dev/role` on a Sandbox's pod (packages/operator/internal/workspace names.go). */
 export const ROLE_SANDBOX = "sandbox";
 
 /** The volume types that `restricted` admits. */

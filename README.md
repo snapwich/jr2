@@ -39,14 +39,14 @@ In this repository:
 | `packages/harness/`        | TS   | jr2's own Harness (ADR-0027): hosts the Agents in the `harness` container of each Custodian, outside every Sandbox.       |
 | `packages/machines/`       | TS   | The Machines that the kit ships, with their parts Open for a composer to bind (ADR-0054).                                 |
 | `packages/agent-protocol/` | TS   | The Orchestrator↔Agent wire: `defineEvent` and an example event set. A pure leaf.                                         |
-| `operator/`                | Go   | Kubernetes operator: composes each Sandbox and its Custodian, and each Command pod (ADR-0001); the Repo cache (ADR-0051). |
+| `packages/operator/`       | Go   | Kubernetes operator: composes each Sandbox and its Custodian, and each Command pod (ADR-0001); the Repo cache (ADR-0051). |
 | `packages/custodian/`      | Go   | The Effector and `proxy` of each Custodian (ADR-0068, ADR-0059), and the guest agent of each Sandbox (ADR-0076).          |
 
-`packages/custodian/` and `operator/` are standalone Go modules; the other `packages/*` are pnpm workspace packages.
-`orchestrator`, `operator`, `harness`, `proxy`, `effector`, `guest`, `sandbox`, `repo-cache` and `dockerd` ship as the
-Kit images (ADR-0038). Each Workspace has a Custodian, outside its Sandbox, with the containers `harness`, `proxy` and
-`effector` (ADR-0059, ADR-0084). The Pinned images are agent-sandbox's controller (ADR-0001) and the three images of
-kata-deploy (ADR-0085).
+`packages/custodian/` and `packages/operator/` are standalone Go modules; the other `packages/*` are pnpm workspace
+packages. `orchestrator`, `operator`, `harness`, `proxy`, `effector`, `guest`, `sandbox`, `repo-cache` and `dockerd`
+ship as the Kit images (ADR-0038). Each Workspace has a Custodian, outside its Sandbox, with the containers `harness`,
+`proxy` and `effector` (ADR-0059, ADR-0084). The Pinned images are agent-sandbox's controller (ADR-0001) and the three
+images of kata-deploy (ADR-0085).
 
 ## Status
 

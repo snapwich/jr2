@@ -146,12 +146,12 @@ test("runIn marks a process it starts with the oom_score_adj it is given, and it
   assert.notEqual(plain.stdout.trim(), "1000");
 });
 
-// operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
+// packages/operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
 // converge and `jr2 up` refuse a Held secret's name from it too, so the Harness cannot let a Stand-in
 // take a name that the domain's env, the trust or the proxy owns (ADR-0059, ADR-0084).
 test("RESERVED_ENV is each name of the table, PROXY_ENV is its proxy names, and a proxy name is reserved in any ASCII case", async () => {
   const table = JSON.parse(
-    await readFile(new URL("../../../operator/testdata/reserved-env.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../../packages/operator/testdata/reserved-env.json", import.meta.url), "utf8"),
   ) as { names: Array<{ name: string; role: string }> };
   const of = (...roles: string[]) =>
     table.names

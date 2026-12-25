@@ -21,7 +21,7 @@ import (
 )
 
 // The tests of a Repo's fetch through `proxy` (ADR-0053, ADR-0075). The cache is a stand-in, not
-// operator/internal/instancecache itself: that package is internal to the operator's Go module,
+// packages/operator/internal/instancecache itself: that package is internal to the operator's Go module,
 // which this module cannot import, and its server refuses a caller on loopback. The stand-in does
 // what doc.go of instancecache states for each request that these tests make: it reads the Repo
 // from Jr2-Repo-Url, refuses a path that is not that Repo's (404), a push (403), an LFS route other

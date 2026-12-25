@@ -1,5 +1,5 @@
-# operator/ is a Go module, not a pnpm package — intentionally excluded. packages/custodian is a Go module too: it has
-# no package.json, so `packages/*` does not take it.
+# packages/operator and packages/custodian are Go modules, not pnpm packages: they have no package.json, so `packages/*`
+# does not take them.
 
 # The scaffold pins @jr2/* at the exact KIT_VERSION (ADR-0043), so the checkout's own instances must
 # resolve that literal to the local packages rather than to npm.

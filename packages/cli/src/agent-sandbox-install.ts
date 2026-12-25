@@ -38,8 +38,9 @@ export const AGENT_SANDBOX_CONTROLLER = "agent-sandbox-controller";
 export const AGENT_SANDBOX_CRD = "sandboxes.agents.x-k8s.io";
 /** The version of the API that jr2 writes. */
 export const AGENT_SANDBOX_API = "v1beta1";
-/** The fields of a Sandbox's spec that jr2 writes (ADR-0001, `SandboxCR` in operator/internal/workspace/compose.go).
- * An install of another owner must have each: the API server drops a field that the CRD's schema does not have. */
+/** The fields of a Sandbox's spec that jr2 writes (ADR-0001, `SandboxCR` in
+ * packages/operator/internal/workspace/compose.go). An install of another owner must have each: the API server drops a
+ * field that the CRD's schema does not have. */
 export const AGENT_SANDBOX_FIELDS = [
   "podTemplate",
   "service",

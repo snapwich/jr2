@@ -5,9 +5,9 @@
 # spawner, the reaper and the memory guard alone, none of the Effector's kinds. `jr2-proxy` is the
 # `proxy` container of a Custodian (ADR-0059, ADR-0084): it links the dial guard and package proxy
 # alone. `jr2-install` and `jr2-probe` are the guest's installer and the exec probe of jr2's
-# containers. The same toolchain and lint as operator/.
+# containers. The same toolchain and lint as packages/operator/.
 
-# Pin the Go toolchain to the version go.mod declares, as operator/ does, so a build matches CI.
+# Pin the Go toolchain to the version go.mod declares, as packages/operator/ does, so a build matches CI.
 GOTOOLCHAIN ?= go$(shell sed -n 's/^go //p' go.mod)
 export GOTOOLCHAIN
 
@@ -36,7 +36,7 @@ vet: ## Run go vet against code.
 .PHONY: test
 test: fmt vet ## Run the tests (loopback only; no docker, no cluster).
 # -count=1: Go's cache of results does not see a file outside this module, and some tests read the shared cases of
-# proto/ and operator/testdata/.
+# proto/ and packages/operator/testdata/.
 	go test ./... -count=1 -coverprofile cover.out
 
 .PHONY: build

@@ -3,7 +3,7 @@
 // `.git`, a trailing `/`, a default port, an upper-case host — resolve to ONE identity (host plus
 // path, scheme and user dropped) and therefore one Repo in the Instance's Repo cache. The key is the
 // identity made into a DNS-1123 label: the name of the Repo's folder in the cache, which the cache
-// derives from the url itself (operator/internal/instancecache/identity.go is a port of this file).
+// derives from the url itself (packages/operator/internal/instancecache/identity.go is a port of this file).
 //
 // Pure, no I/O. Shared by the Orchestrator (the Machine walk's bound urls, the check that two urls
 // name one Repo, and the git credential that a url matches), the CLI (which groups the walk's

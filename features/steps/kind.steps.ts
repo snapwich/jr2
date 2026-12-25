@@ -3034,12 +3034,12 @@ async function cacheRepoOf(world: E2EWorld, url: string): Promise<CacheRepoRepor
   return (await cacheRepos(world)).find((r) => r.identity === identity || r.url === url);
 }
 
-/** The StatefulSet of the Instance's Repo cache, with its one pod (operator/internal/instancecache
+/** The StatefulSet of the Instance's Repo cache, with its one pod (packages/operator/internal/instancecache
  * pod.go `Name`). */
 const REPO_CACHE = "jr2-repo-cache";
 
 /** The entries of the folder of bare repositories on the Repo cache's volume (`/cache/repos`,
- * operator/internal/instancecache store.go), read in the cache's own container. */
+ * packages/operator/internal/instancecache store.go), read in the cache's own container. */
 async function cacheRepoFolders(world: E2EWorld): Promise<string[]> {
   const out = await kubectl(world, [
     "exec",

@@ -21,7 +21,7 @@ ARG TARGETARCH
 WORKDIR /custodian
 COPY packages/custodian/go.mod packages/custodian/go.sum ./
 # The protobuf runtime, for the guest protocol (ADR-0088). Up to five tries: `go` does not try a download again
-# (operator/Dockerfile says why). go.sum checks the module.
+# (packages/operator/Dockerfile says why). go.sum checks the module.
 RUN set -eu; \
     for try in 1 2 3 4 5; do \
       if go mod download; then exit 0; fi; \

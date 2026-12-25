@@ -2,7 +2,7 @@
 // of one pod, `jr2-instance-custodian`, with the containers `harness`, `proxy` and `effector`, as a
 // Workspace's Custodian has them. The Harness of a Menu-only Agent's Turn runs here.
 //
-// The differences from a Workspace's Custodian, which the operator composes (operator/internal/workspace):
+// The differences from a Workspace's Custodian, which the operator composes (packages/operator/internal/workspace):
 //
 //   - `jr2 up` makes it, and gives the Harness and the Effector their keys (ADR-0058): each key is in a
 //     Secret of its own container, kept across converges, and mounted as one file (`subPath`) in the
@@ -34,7 +34,7 @@ export const EFFECTOR_KEY_FILE = "effector.key";
 
 const UID = 65532;
 /** The annotations of a pod whose move loses work (ADR-0060), as the operator puts them on a pair's pods
- * (operator/internal/workspace names.go `NoDisrupt`). */
+ * (packages/operator/internal/workspace names.go `NoDisrupt`). */
 const NO_DISRUPT = {
   "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
   "karpenter.sh/do-not-disrupt": "true",

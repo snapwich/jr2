@@ -2,7 +2,7 @@
 // output of the command to a file in the Harness's own TMPDIR, with no bound on its size, and pi's
 // `bash` has no default timeout. `OutputFolder.prune` runs only after a call ends, and it keeps the
 // newest file. In a Custodian that TMPDIR is `/tmp` of the `harness` container: the emptyDir
-// `harness-tmp`, on the node's disk, with sizeLimit 1Gi (operator/internal/workspace/compose.go).
+// `harness-tmp`, on the node's disk, with sizeLimit 1Gi (packages/operator/internal/workspace/compose.go).
 // Past a sizeLimit the kubelet evicts the pod. So a command of the Workspace that prints more than
 // 1 GiB can evict the Workspace's Custodian (`harness`, `proxy` and `effector`).
 // Fixed: the output goes to pi through `OutputBound` (`output-folder.ts`), so the file in the

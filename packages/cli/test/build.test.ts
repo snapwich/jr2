@@ -90,10 +90,10 @@ async function mkTree(files: Record<string, string>, prefix = "jr2-tree-"): Prom
 function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Record<string, string> {
   return {
     "deploy/harness/Dockerfile": "FROM node:24-slim\n",
-    "operator/Dockerfile": "FROM golang:1.23\n",
-    "operator/main.go": "package main\n",
-    "operator/go.mod": "module github.com/snapwich/jr2/operator\n",
-    "operator/go.sum": "",
+    "packages/operator/Dockerfile": "FROM golang:1.23\n",
+    "packages/operator/main.go": "package main\n",
+    "packages/operator/go.mod": "module github.com/snapwich/jr2/packages/operator\n",
+    "packages/operator/go.sum": "",
     // jr2's own Go programs (the custodian module): the Effector, the guest agent, `proxy`, the
     // probe and the install.
     "packages/custodian/go.mod": "module github.com/snapwich/jr2/packages/custodian\n",
@@ -169,7 +169,7 @@ test("an edit moves exactly the Kit refs of the images that are built from it (A
     ["deploy/guest/gitconfig", ["guest"]],
     ["deploy/sandbox/Dockerfile", ["sandbox"]],
     // The cache is the operator's binary (`/manager instance-cache`, ADR-0051).
-    ["operator/main.go", ["operator", "repo-cache"]],
+    ["packages/operator/main.go", ["operator", "repo-cache"]],
     ["deploy/repo-cache/Dockerfile", ["repo-cache"]],
     ["packages/harness/src/main.ts", ["harness"]],
   ];
@@ -209,8 +209,8 @@ test("the stock Sandbox Image's context is its own folder alone, as a built Sand
   const build = kitImageBuild(kit, "sandbox", refs.sandbox, AMD64);
   assert.equal(build.context, join(kit, "deploy", "sandbox"));
   assert.equal(build.dockerfile, join(kit, "deploy", "sandbox", "Dockerfile"));
-  // The cache builds from `operator/`, so the operator's .dockerignore governs its context.
-  assert.equal(kitImageBuild(kit, "repo-cache", refs["repo-cache"], AMD64).context, join(kit, "operator"));
+  // The cache builds from `packages/operator/`, so the operator's .dockerignore governs its context.
+  assert.equal(kitImageBuild(kit, "repo-cache", refs["repo-cache"], AMD64).context, join(kit, "packages/operator"));
 });
 
 test("an edit to the Docker daemon's folder moves only its ref, and no other image's (ADR-0085)", async () => {
@@ -301,7 +301,7 @@ test("each kit image addresses its own sources and platform set; the registry pr
   assert.equal(pushed.harness, `reg.example.com/jr2/${refs.harness}`);
 
   // The build is the committed Dockerfile against its own context — the harness and the
-  // Orchestrator build from the kit ROOT (the packages ship as source), the operator from `operator/`.
+  // Orchestrator build from the kit ROOT (the packages ship as source), the operator from `packages/operator/`.
   assert.deepEqual(kitImageBuild(kit, "harness", refs.harness, AMD64), {
     tag: refs.harness,
     // Explicit on every build (ADR-0045): the daemon default and DOCKER_DEFAULT_PLATFORM steer
@@ -312,7 +312,7 @@ test("each kit image addresses its own sources and platform set; the registry pr
     // Stamped on the command line, because the committed Dockerfile stays plain (ADR-0039).
     labels: { "jr2.dev/kind": "kit" },
   });
-  assert.equal(kitImageBuild(kit, "operator", refs.operator, AMD64).context, join(kit, "operator"));
+  assert.equal(kitImageBuild(kit, "operator", refs.operator, AMD64).context, join(kit, "packages/operator"));
   assert.deepEqual(kitImageBuild(kit, "orchestrator", refs.orchestrator, AMD64), {
     tag: refs.orchestrator,
     platforms: AMD64,
@@ -356,9 +356,9 @@ test("kit hashes exclude only what each context's OWN .dockerignore drops", asyn
   // can see under-hashes (a silent stale image, ADR-0038). packages/* build from the KIT ROOT,
   // whose .dockerignore drops **/node_modules and **/dist — so a packages/harness/bin/ IS context
   // content and must move the ref (the old shared exclude set skipped it). The operator builds
-  // from operator/, whose .dockerignore allowlists go sources only — bin/testbin/cover.out are
+  // from packages/operator/, whose .dockerignore allowlists go sources only — bin/testbin/cover.out are
   // invisible there, so they must NOT move the ref (and the ~400 MB of downloaded tooling under
-  // operator/bin stays off the converge walk).
+  // packages/operator/bin stays off the converge walk).
   const src = "export const x = 1;\n";
   const base = await kitImageRefs(await mkTree(kitFiles(src)), { platforms: AMD64 });
 
@@ -373,7 +373,11 @@ test("kit hashes exclude only what each context's OWN .dockerignore drops", asyn
   assert.equal(withNm.harness, base.harness, "**/node_modules is dockerignored, so it stays excluded");
 
   const withTooling = await kitImageRefs(
-    await mkTree({ ...kitFiles(src), "operator/bin/etcd": "ELF…", "operator/cover.out": "mode: set\n" }),
+    await mkTree({
+      ...kitFiles(src),
+      "packages/operator/bin/etcd": "ELF…",
+      "packages/operator/cover.out": "mode: set\n",
+    }),
     { platforms: AMD64 },
   );
   assert.equal(withTooling.operator, base.operator, "operator's non-go tooling and coverage stay excluded");

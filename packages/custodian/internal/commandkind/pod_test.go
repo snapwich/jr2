@@ -88,7 +88,7 @@ func newPodRigFormat(t *testing.T, sandboxPath, format string) *podRig {
 	t.Cleanup(func() { _ = ln.Close(); l.Close() })
 	r := &podRig{t: t, l: l, addr: ln.Addr().String(), pub: pub, pod: gittest.NewPodFormat(t, branch, format), logs: logs}
 	// The Instance's Repo cache: the fixture's bare cache, which serves a filtered clone and a
-	// fetch of one object, as the cache does (operator/internal/instancecache, uploadpack.go).
+	// fetch of one object, as the cache does (packages/operator/internal/instancecache, uploadpack.go).
 	gittest.Git(t, r.pod.Cache, "config", "uploadpack.allowFilter", "true")
 	gittest.Git(t, r.pod.Cache, "config", "uploadpack.allowAnySHA1InWant", "true")
 

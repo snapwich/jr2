@@ -24,7 +24,7 @@ const schemeSSH = "ssh"
 //
 //   - The bound Repos: `repos` in the config, which `jr2 up` writes from the Workspace's facts.
 //   - The per-run Repos: the file `repos.json` beside the config, which the operator writes from
-//     the Workspace object's `repos` (operator/internal/workspace: ReposKey, RepoEntry). The
+//     the Workspace object's `repos` (packages/operator/internal/workspace: ReposKey, RepoEntry). The
 //     Orchestrator runs Machine code, so each field of it is hostile data: its shape and its size
 //     are checked here again. The ConfigMap that holds it is immutable, and so is the object's
 //     `repos`, so `proxy` reads it one time, at its start.
@@ -83,7 +83,7 @@ var (
 	baseName = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,255}$`)
 )
 
-// parseRepo reads a Repo's url as the cache's ParseRepo does (operator/internal/instancecache,
+// parseRepo reads a Repo's url as the cache's ParseRepo does (packages/operator/internal/instancecache,
 // identity.go), so `proxy` and the cache derive one identity, and so one path, from one url. It
 // is as strict: a url that the cache refuses is refused here.
 //

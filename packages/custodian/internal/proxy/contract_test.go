@@ -8,12 +8,12 @@ import (
 )
 
 // TestTheOperatorsFilesLoad: each `proxy.json` and `repos.json` that the operator writes into a
-// pair's ConfigMap (operator/testdata/pair-config.composed.json, which a test of the operator
+// pair's ConfigMap (packages/operator/testdata/pair-config.composed.json, which a test of the operator
 // compares to its composition) loads with this package's own reader, which refuses an unknown
 // field (ADR-0059, ADR-0084). So the operator's ProxyFile and this Config cannot drift apart
 // unseen.
 func TestTheOperatorsFilesLoad(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "operator", "testdata", "pair-config.composed.json"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "operator", "testdata", "pair-config.composed.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

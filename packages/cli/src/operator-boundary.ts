@@ -31,7 +31,7 @@ export const OPERATOR_BOUNDARY = "jr2-operator-boundary";
  * names it. */
 export const OPERATOR_SERVICE_ACCOUNT = "jr2-controller-manager";
 
-/** The kinds that the operator's ClusterRole can write, by API group (operator/config/rbac/role.yaml). Each is
+/** The kinds that the operator's ClusterRole can write, by API group (packages/operator/config/rbac/role.yaml). Each is
  * namespaced. */
 const WRITTEN: ReadonlyArray<[group: string, resources: readonly string[]]> = [
   ["", ["pods", "services", "configmaps"]],
