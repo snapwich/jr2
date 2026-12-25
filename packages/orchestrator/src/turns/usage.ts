@@ -16,9 +16,9 @@
 // The costs are floats, and a sum of floats depends on the order of the sum: a reader compares a
 // cost with a tolerance, never for equality.
 
-import type { ModelUsage, SubmissionUsage } from "./wire.ts";
+import type { ModelUsage, SubmissionUsage } from "@jr2/agent-protocol/wire";
 
-export type { ModelUsage } from "./wire.ts";
+export type { ModelUsage } from "@jr2/agent-protocol/wire";
 
 /** The Usage of one Agent on one model in a run. `agent`: the Agent's slot name (the name in its
  * Machine), which two Agents with one name in two Machines of the run share. `model`: the model

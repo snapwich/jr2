@@ -12,7 +12,7 @@ import { harnessApp } from "../../src/server/app.ts";
 import { GuestKills, killOf, MAX_KILL_AGE_MS, RATE } from "../../src/guest/guest-kills.ts";
 import { KillCause, type MemoryKill } from "../../src/guest/guestpb/jr2/guest/v1/guest_pb.js";
 import { POD_KILLS_FILE } from "../../src/guest/pod-kills.ts";
-import type { MemoryKillsResponse, StreamEvent } from "../../src/wire/wire.ts";
+import type { MemoryKillsResponse, StreamEvent } from "@jr2/agent-protocol/wire";
 import { wire, type FromKind } from "../support/guest-wire.ts";
 
 const Mi = 1024 * 1024;

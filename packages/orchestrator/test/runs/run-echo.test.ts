@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import assert from "node:assert/strict";
 import { emit } from "xstate";
-import type { EchoEvent } from "../../src/turns/wire.ts";
+import type { EchoEvent } from "@jr2/agent-protocol/wire";
 import { doneEvent, requestReviewEvent } from "../_example-events.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { agentActorWith, type AgentRunInput, type MemoryKill } from "../../src/turns/actor.ts";

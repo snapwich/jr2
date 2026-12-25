@@ -14,7 +14,7 @@
 
 import { logLine, type LogPair } from "@jr2/agent-protocol/log-line";
 import { traceIdOf } from "./trace-id.ts";
-import type { KillCause, KilledProcess, PodMemoryKill, WorkspaceReport } from "./wire.ts";
+import type { KillCause, KilledProcess, PodMemoryKill, WorkspaceReport } from "@jr2/agent-protocol/wire";
 
 /** Each kind of Incident. */
 export const INCIDENT_KINDS = [

@@ -25,7 +25,7 @@ import {
   SUBMISSION_FAILED,
   SUBMISSION_HARNESS_RESTARTED,
   SUBMISSION_RUNAWAY,
-} from "../turns/wire.ts";
+} from "@jr2/agent-protocol/wire";
 import { OTHER_WORD, RESTORE_OUTCOMES, TURN_END_CAUSES, SAVE_KINDS } from "../turns/tap.ts";
 
 /** The names a label can have. `workflow`, `agent`, `gate`, `model`, `hook` and `version` are name

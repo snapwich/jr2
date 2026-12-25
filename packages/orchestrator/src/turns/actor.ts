@@ -76,7 +76,7 @@ import {
   type KillCause,
   type KilledProcess,
   type Settlement,
-} from "./wire.ts";
+} from "@jr2/agent-protocol/wire";
 import { containerEndIncident, incidentKey, killIncident, restartIncidents, type Incident } from "./incidents.ts";
 import type {
   RunTapEvent,
@@ -680,10 +680,9 @@ export type AgentRunOptions = {
 /**
  * The runaway settlement class (ADR-0035), read STRUCTURALLY off a settle rejection: the wire
  * client's `SettlementFault` carries the Settlement, but this module never loads the wire client
- * (see header), so the shape is duck-typed. The literal is the wire's own `SUBMISSION_RUNAWAY` —
- * `./wire.ts` is shapes and constants, nothing a test load path pays for — and wire-types.test.ts
- * holds it to the Harness's. A lost conversation (404) carries no settlement, so it stays
- * terminal like every other class.
+ * (see header), so the shape is duck-typed. The literal is the wire's own `SUBMISSION_RUNAWAY`:
+ * `@jr2/agent-protocol/wire` is shapes and constants, nothing a test load path pays for. A lost
+ * conversation (404) carries no settlement, so it stays terminal like every other class.
  */
 function runawayReason(err: unknown): string | undefined {
   if (typeof err !== "object" || err === null) return undefined;
@@ -725,8 +724,8 @@ function harnessRestartReason(seen: HarnessRestarts): string {
 /**
  * A Submission the Harness settled `failed` because it restarted under it (ADR-0031): the rebuilt
  * stream says so, so the Orchestrator reads a Settlement, not a 404. Read STRUCTURALLY off the
- * Settlement's typed error, like {@link runawayReason} — the wire's `SUBMISSION_HARNESS_RESTARTED`,
- * held to the Harness's by wire-types.test.ts — and the message is only what the fault quotes.
+ * Settlement's typed error, like {@link runawayReason} — the wire's `SUBMISSION_HARNESS_RESTARTED` —
+ * and the message is only what the fault quotes.
  * It can reach the actor BEFORE the watch's restart count does, and it is the only restart signal
  * an Instance Harness gives — the watch does not see that pod.
  */

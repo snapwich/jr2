@@ -20,7 +20,7 @@ import {
   type LandOptions,
 } from "../../src/handoff/handoff-land.ts";
 import { landedFolder } from "../../src/repo/handoff-take.ts";
-import { HANDOFF_CARRY_MS, HANDOFF_CONTENT_TYPE } from "../../src/wire/wire.ts";
+import { HANDOFF_CARRY_MS, HANDOFF_CONTENT_TYPE } from "@jr2/agent-protocol/wire";
 import type { ChildPolicy } from "../../src/guest/children.ts";
 import type { SpawnHandlers, SpawnRequest, Spawned, Spawner } from "../../src/guest/spawner.ts";
 import { testChildren } from "../support/children.ts";

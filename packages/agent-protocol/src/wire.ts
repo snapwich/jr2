@@ -1,20 +1,22 @@
-// The Harness wire (ADR-0027): the five-endpoint protocol as shared shapes, plus ADR-0023's echo
-// endpoint. The stub Harness (`packages/orchestrator/src/turns/stub-harness.ts`) is normative for the
-// five conversation endpoints, headers, and status codes; this module is those shapes as types,
-// exported as `@jr2/harness/wire` so wire consumers (the Orchestrator client, tests) depend on
-// shapes, never on the server. Two documented divergences from the stub. First, a GET (either
-// view) on an unknown conversation is 404 — POST creates, abort answers `{ aborted: false }`
-// (ADR-0027). Second, a POST with `kept: true` on an unknown conversation is 404 and creates
-// nothing (ADR-0062); the stub keeps every conversation (its history view answers each one), so
-// it admits it. The echo endpoint (`POST /echo` — the run-narrative shapes at the bottom of this
-// file) is the real Harness's alone: the stub hosts turns for tests, and nothing ever narrates
-// to it. So is the live set (`PUT /agents`, ADR-0031) and the drain's 503 on admission: the stub
-// keeps nothing to free and never shuts down under a Turn.
+// The Harness wire (ADR-0027): the five-endpoint protocol as shapes, plus ADR-0023's echo endpoint
+// and the routes of a Workspace. This file is the one definition. `@jr2/harness` serves the wire, and
+// the Orchestrator's client (`packages/orchestrator/src/turns/harness-client.ts`) reads it. Both are
+// TypeScript, so the definition is plain types, with the constants that both sides use.
+//
+// The stub Harness (`packages/orchestrator/src/turns/stub-harness.ts`) is normative for the
+// five conversation endpoints, headers, and status codes; this module is those shapes as types.
+// Two documented divergences from the stub. First, a GET (either view) on an unknown conversation is
+// 404 — POST creates, abort answers `{ aborted: false }` (ADR-0027). Second, a POST with
+// `kept: true` on an unknown conversation is 404 and creates nothing (ADR-0062); the stub keeps
+// every conversation (its history view answers each one), so it admits it. The echo endpoint
+// (`POST /echo` — the run-narrative shapes below) is the real Harness's alone: the stub hosts turns
+// for tests, and nothing ever narrates to it. So is the live set (`PUT /agents`, ADR-0031) and the
+// drain's 503 on admission: the stub keeps nothing to free and never shuts down under a Turn.
 
 // ---- What an admission is made of: the definition, the Frame and the Dials ----------------------
 
-/** jr2's reasoning-effort scale (mirrors `@jr2/orchestrator`'s `ThinkingLevel`). A strict subset of
- * pi's — every value passes through to the runtime unmapped. A model can lack a level. Claude Sonnet
+/** jr2's reasoning-effort scale (an author writes it as `@jr2/orchestrator`'s `ThinkingLevel`). A
+ * strict subset of pi's — every value passes through to the runtime unmapped. A model can lack a level. Claude Sonnet
  * 5.5 has no `off`, and at `off` the Harness's request then sends effort `high`. The Harness does
  * not refuse such a level: it runs the Turn and prints the level that the model ran at (ADR-0023). */
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
@@ -53,8 +55,8 @@ export const GUEST_MODEL_ALIASES = ["haiku", "sonnet", "opus", "fable"] as const
 /** One alias of a guest harness's models: `haiku`, `sonnet`, `opus` or `fable`. */
 export type GuestModelAlias = (typeof GUEST_MODEL_ALIASES)[number];
 
-/** What a guest harness's aliases resolve to (mirrors `@jr2/orchestrator`'s `ExtraModels`):
- * `"cheaper"`, `"none"`, or a record of `<provider>/<modelId>` by alias. The Harness resolves it
+/** What a guest harness's aliases resolve to (an author writes it as `@jr2/orchestrator`'s
+ * `ExtraModels`): `"cheaper"`, `"none"`, or a record of `<provider>/<modelId>` by alias. The Harness resolves it
  * against the Turn's model. */
 export type ExtraModelsSpec = "cheaper" | "none" | Partial<Record<GuestModelAlias, string>>;
 
@@ -63,7 +65,8 @@ export type ExtraModelsSpec = "cheaper" | "none" | Partial<Record<GuestModelAlia
  * reads one shape and keeps no default of its own. */
 export type GuestHarnessSpec = { name: "claude-code"; extraModels: ExtraModelsSpec };
 
-/** One entry of an Agent's `mcp` list (mirrors `@jr2/orchestrator`'s `AgentMcpServer`). */
+/** One entry of an Agent's `mcp` list (an author writes it as `@jr2/orchestrator`'s
+ * `AgentMcpServer`). */
 export type AgentMcpEntry = { server: string; tools?: string[] | "*" };
 
 /** What this Turn is ABOUT and WHERE it works — the Frame (ADR-0057). Neither identity nor a

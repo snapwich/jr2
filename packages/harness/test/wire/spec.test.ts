@@ -19,7 +19,7 @@ import {
   resolveDefinition,
   type HarnessSpec,
 } from "../../src/wire/spec.ts";
-import { GUEST_MODEL_ALIASES, type AgentDefinition, type ExtraModelsSpec } from "../../src/wire/wire.ts";
+import { GUEST_MODEL_ALIASES, type AgentDefinition, type ExtraModelsSpec } from "@jr2/agent-protocol/wire";
 
 const coder: AgentDefinition = { instructions: "be the coder", model: "anthropic/claude-x" };
 

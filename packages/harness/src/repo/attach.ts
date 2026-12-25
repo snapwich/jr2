@@ -32,7 +32,7 @@ import {
 } from "./repo-network.ts";
 import { FileOpError } from "../guest/spawner.ts";
 import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } from "../provider/proxy-reach.ts";
-import type { AttachRequest, AttachResponse, AttachSlot } from "../wire/wire.ts";
+import type { AttachRequest, AttachResponse, AttachSlot } from "@jr2/agent-protocol/wire";
 
 /**
  * Where the attach works (ADR-0051, ADR-0053): the Sandbox's `/work`. The attach runs the image's

@@ -37,7 +37,7 @@ import { JoinedBytes } from "../lib/joined-bytes.ts";
 import { pointersOfRange, rangeOf, type GitBytes } from "../repo/lfs-pointer.ts";
 import { FileOpError, SpawnerGoneError, TOO_LARGE, type Spawner } from "../guest/spawner.ts";
 import { guestStepIO, StepStopped, type StepIO, type StepRead, type StepWrite } from "../repo/step-io.ts";
-import type { HandoffFrame } from "../wire/wire.ts";
+import type { HandoffFrame } from "@jr2/agent-protocol/wire";
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** The name of a bundle step's own folder starts with this. */

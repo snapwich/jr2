@@ -219,6 +219,12 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)) are this Submission's override layer
   over the Agent's definition, omitted when unset, and an unresolvable one is a 400 at admission rather than a
   Submission that settles `failed` — a one-line addition precisely because the protocol is jr2's own.
+- **The wire has one definition**, `wire.ts` of `@jr2/agent-protocol`: plain TypeScript types, and the constants that
+  both sides use. The Harness serves it and the Orchestrator's client reads it. The Orchestrator is an npm package and
+  the Harness is not ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)), so neither
+  can depend on the other, and what they share is a package of its own. A Harness can be older than its Orchestrator,
+  and the client reads the events of an older one: where its view is wider than what a Harness sends now, a type beside
+  the wire says so (`ReadStreamEvent`).
 
 - **The re-owned semantics are stated, not inherited:**
   - **Per-instance queue: accept and queue.** A Submission is promoted when it is the first unsettled Submission of its
@@ -319,6 +325,8 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   shape, and the mechanics tier for no identified semantic gain. The wire was never the problem; the runtime behind it
   was.
 - **Fresh on pi, wire kept** — chosen.
+- **A copy of the wire in each package, held equal by the compiler.** Rejected: a test compared each pair of types, so a
+  shape that no one added to the test could differ with no error, and each change was made two times.
 - **Run every call of a model answer one at a time, in the model's order** (pi's `toolExecution: "sequential"`).
   Rejected. It kept both measured orders. But independent reads of one model answer waited in turn: a model that read
   five files and searched three times in one model answer waited for eight calls, one after the other.

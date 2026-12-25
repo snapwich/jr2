@@ -7,7 +7,12 @@ import type { ChildPolicy } from "../guest/children.ts";
 import { pathFault } from "../repo/cut.ts";
 import { bundleGuest } from "./handoff-guest.ts";
 import type { ImageGit } from "../repo/repo-network.ts";
-import { HANDOFF_DEADLINE_MS, HANDOFF_MAX_BYTES, HANDOFF_MAX_OBJECTS, type HandoffRequest } from "../wire/wire.ts";
+import {
+  HANDOFF_DEADLINE_MS,
+  HANDOFF_MAX_BYTES,
+  HANDOFF_MAX_OBJECTS,
+  type HandoffRequest,
+} from "@jr2/agent-protocol/wire";
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 

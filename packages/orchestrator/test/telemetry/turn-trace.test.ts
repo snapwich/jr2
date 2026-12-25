@@ -21,7 +21,7 @@ import { agentAddress, bindRun, RegistrationTable, type RunBinding } from "../..
 import type { RunTapEvent } from "../../src/turns/tap.ts";
 import { callOf } from "../../src/telemetry/trace.ts";
 import { attachVocabulary } from "../../src/turns/vocabulary.ts";
-import { SUBMISSION_RUNAWAY, type ModelUsage, type Settlement, type SteeringMessage } from "../../src/turns/wire.ts";
+import { SUBMISSION_RUNAWAY, type ModelUsage, type Settlement, type SteeringMessage } from "@jr2/agent-protocol/wire";
 import { MockFlueClient, waitFor } from "../_fixtures.ts";
 
 const pingEvent = defineEvent({ name: "ping", input: z.object({}) });

@@ -49,7 +49,7 @@ import {
   type KilledProcess,
   type LiveConversation,
   type PodMemoryKill,
-} from "../wire/wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 export { KEPT_KILLS, MAX_TOLD };
 

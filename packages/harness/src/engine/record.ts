@@ -38,7 +38,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { HistoryMessage, Settlement, StreamEvent } from "../wire/wire.ts";
+import type { HistoryMessage, Settlement, StreamEvent } from "@jr2/agent-protocol/wire";
 
 /** What the Conversation writes as it goes (`conversation.ts`) — one call per record line. */
 export type ConversationRecorder = {

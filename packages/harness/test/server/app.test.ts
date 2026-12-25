@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { harnessApp, type HarnessAppDeps } from "../../src/server/app.ts";
-import type { AgentDefinition } from "../../src/wire/wire.ts";
+import type { AgentDefinition } from "@jr2/agent-protocol/wire";
 import {
   MAX_KILLED_PROCESSES,
   type AdmissionRequest,
@@ -18,7 +18,7 @@ import {
   type PodMemoryKill,
   type Settlement,
   type StreamEvent,
-} from "../../src/wire/wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 /** The definition every admission here carries (ADR-0049) — the Machine's slot, on the wire. */
 const CODER: AgentDefinition = { model: "faux/model", instructions: "code" };

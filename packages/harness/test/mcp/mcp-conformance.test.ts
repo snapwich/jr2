@@ -16,10 +16,10 @@ import { harnessServer } from "../../src/server/app.ts";
 import { MCP_TOOLS_LINE } from "../../src/turn/briefing.ts";
 import { McpHost } from "../../src/mcp/mcp.ts";
 import { admissionFault, modelsFor } from "../../src/provider/provider.ts";
-import type { AgentDefinition } from "../../src/wire/wire.ts";
+import type { AgentDefinition } from "@jr2/agent-protocol/wire";
 import type { HarnessSpec } from "../../src/wire/spec.ts";
 import { runSubmissionFor } from "../../src/turn/turn.ts";
-import type { Settlement, StreamEvent } from "../../src/wire/wire.ts";
+import type { Settlement, StreamEvent } from "@jr2/agent-protocol/wire";
 import type { Surface } from "../../src/turn/menu.ts";
 import { testChildren } from "../support/children.ts";
 import {

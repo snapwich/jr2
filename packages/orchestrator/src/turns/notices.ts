@@ -38,7 +38,7 @@
 // sent. It RETIRES, recorded "not delivered", when its Machine instance ends (`retire`). The ledger
 // also keeps the record of each message (`steering`): its author and its outcome.
 
-import { MAX_KILLED_PROCESSES, type Notice, type SteeringAuthor, type SteeringMessage } from "./wire.ts";
+import { MAX_KILLED_PROCESSES, type Notice, type SteeringAuthor, type SteeringMessage } from "@jr2/agent-protocol/wire";
 
 /** One body of the ledger: a Notice (a fact with no author) or a Steering message (an author's
  * text). The body's `scope` is the kind of its address. */

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Execs } from "../../src/guest/exec.ts";
 import { harnessApp } from "../../src/server/app.ts";
-import type { ExecRead } from "../../src/wire/wire.ts";
+import type { ExecRead } from "@jr2/agent-protocol/wire";
 import { ends } from "../support/alive.ts";
 import { testChildren } from "../support/children.ts";
 import { fromGuest, wire } from "../support/guest-wire.ts";

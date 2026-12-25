@@ -45,7 +45,7 @@ import {
   type RecordedConversation,
 } from "../engine/record.ts";
 import { definitionFault, frameFault, resolveDefinition, type ResolvedDefinition } from "../wire/spec.ts";
-import { type AgentDefinition, type TurnDials } from "../wire/wire.ts";
+import { type AgentDefinition, type TurnDials } from "@jr2/agent-protocol/wire";
 import {
   LIVE_LONG_POLL,
   STREAM_NEXT_OFFSET_HEADER,
@@ -73,7 +73,7 @@ import {
   type MemoryKillsResponse,
   type NotKeptResponse,
   type WorkspaceReport,
-} from "../wire/wire.ts";
+} from "@jr2/agent-protocol/wire";
 import { harnessBoot } from "./workspace-report.ts";
 import { noticesOf, steeringOf } from "../wire/notices.ts";
 import { ConversationKeeper, type KeepSend } from "../turn/keep.ts";

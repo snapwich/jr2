@@ -16,7 +16,7 @@
 
 import { logLine } from "@jr2/agent-protocol/log-line";
 import { randomBytes } from "node:crypto";
-import type { WorkspaceReport } from "../wire/wire.ts";
+import type { WorkspaceReport } from "@jr2/agent-protocol/wire";
 
 /** The route of `proxy`'s loopback listener that gives its counts of refusals (ADR-0087). */
 export const REFUSALS_ROUTE = "/_jr2/refusals";

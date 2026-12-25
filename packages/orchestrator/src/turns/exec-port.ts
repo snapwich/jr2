@@ -1,7 +1,7 @@
 // The port of the Harness's exec (ADR-0067): what a `command` Effect asks of a Workspace's Harness, and
 // the two faults that tell the Effect if it can ask again. harness-client.ts is the port on the wire.
 
-import type { ExecRequest, ExecRead } from "./wire.ts";
+import type { ExecRequest, ExecRead } from "@jr2/agent-protocol/wire";
 import type { HarnessPinned } from "./harness-transport.ts";
 
 /** The Harness's exec, as the Effect drives it. `read` answers undefined for an exec the Harness

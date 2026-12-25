@@ -14,7 +14,7 @@ import type { McpConversation } from "../mcp/mcp.ts";
 import { menuToolName } from "./menu-tools.ts";
 import { readMenu, type MenuItem, type MenuOptions, type MenuRead } from "./menu.ts";
 import { mcpServersFor, type HarnessSpec, type ResolvedDefinition } from "../wire/spec.ts";
-import type { AdmissionRequest } from "../wire/wire.ts";
+import type { AdmissionRequest } from "@jr2/agent-protocol/wire";
 
 /** The step budget (ADR-0035): the unconditional backstop on tool calls per Submission. Healthy
  * turns peaked at 53 on a trivial task, and an honest live bug-hunt burned 161 steps — the bound

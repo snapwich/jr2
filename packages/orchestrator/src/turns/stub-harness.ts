@@ -49,7 +49,7 @@ import {
   type SteeringMessage,
   type SubmissionSettledEvent,
   type SubmissionUsage,
-} from "./wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 /** One admission of an Agent: which slot, which durable exchange, this Turn's FRAME (the prompt
  * and where it works — ADR-0057), the DEFINITION the Machine's slot carried here (ADR-0049), and

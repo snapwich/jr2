@@ -23,14 +23,14 @@ import { END_GRACE_MS } from "../../src/claude-code/claude-process.ts";
 import { settleHoldMs } from "../../src/claude-code/claude-turn.ts";
 import { PROXY_DRAIN_MS, WITHDRAW_MS } from "../../src/claude-code/guest-turns.ts";
 import { conversationDir, readRecord, startRecord } from "../../src/engine/record.ts";
-import type { TurnDials } from "../../src/wire/wire.ts";
+import type { TurnDials } from "@jr2/agent-protocol/wire";
 import {
   SUBMISSION_ABORTED,
   type AdmissionRequest,
   type Settlement,
   type StreamEvent,
   type WorkspaceReport,
-} from "../../src/wire/wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 type ScriptedRun = {
   message: string;

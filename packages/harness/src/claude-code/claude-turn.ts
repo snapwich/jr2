@@ -104,9 +104,9 @@ import { modelTargetOf, standInOf } from "../provider/proxy-reach.ts";
 import { PROVIDER_LIMIT, resolveModel } from "../provider/provider.ts";
 import type { EngineSeat } from "../engine/record.ts";
 import { resolveDefinition, type ResolvedDefinition } from "../wire/spec.ts";
-import { type ThinkingLevel } from "../wire/wire.ts";
+import { type ThinkingLevel } from "@jr2/agent-protocol/wire";
 import { readTurnSurface, RunawayWatch, turnMcpTools, turnPrompt, type TurnMcp } from "../turn/turn-rules.ts";
-import type { HistoryMessage } from "../wire/wire.ts";
+import type { HistoryMessage } from "@jr2/agent-protocol/wire";
 
 /** The name of `proxy`'s route for the model calls of a guest harness (ADR-0086). `.internal` is the
  * top-level domain for private use: the name resolves nowhere else. */

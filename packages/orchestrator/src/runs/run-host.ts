@@ -51,7 +51,7 @@ import type {
   PickAnswer,
   Settlement,
   WorkspaceReport,
-} from "../turns/wire.ts";
+} from "@jr2/agent-protocol/wire";
 import { answerOf, childErrorOf, replyOf, type Hold } from "../turns/holds.ts";
 import { PickCauses } from "../turns/cause.ts";
 import { restOf, runningBelow } from "../turns/rest.ts";

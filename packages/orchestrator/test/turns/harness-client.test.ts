@@ -22,7 +22,7 @@ import {
 } from "../../src/turns/harness-client.ts";
 import type { AgentAdmission, AgentRunInput } from "../../src/turns/actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
-import type { EchoEvent } from "../../src/turns/wire.ts";
+import type { EchoEvent } from "@jr2/agent-protocol/wire";
 
 const admission: AgentAdmission = {
   streamUrl: "http://h.test/agents/coder/inst-1",

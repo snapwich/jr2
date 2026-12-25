@@ -29,7 +29,7 @@ import {
 import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { workspace, type Continuity, type SandboxPort } from "../../src/authoring/workspace.ts";
-import type { ModelUsage, Settlement } from "../../src/turns/wire.ts";
+import type { ModelUsage, Settlement } from "@jr2/agent-protocol/wire";
 import { coderDefinition, mkStore, MockFlueClient, waitFor, type Ctx } from "../_fixtures.ts";
 import { fail } from "../../src/turns/fail.ts";
 import type { RunUsage } from "../../src/turns/usage.ts";

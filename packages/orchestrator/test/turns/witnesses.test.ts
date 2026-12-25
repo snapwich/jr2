@@ -29,7 +29,7 @@ import {
   type SandboxLoss,
   type SandboxPort,
 } from "../../src/authoring/workspace.ts";
-import type { PodMemoryKill, Settlement, WorkspaceReport } from "../../src/turns/wire.ts";
+import type { PodMemoryKill, Settlement, WorkspaceReport } from "@jr2/agent-protocol/wire";
 import { approveDef, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 
 const T = "2026-12-14T10:00:00.000Z";

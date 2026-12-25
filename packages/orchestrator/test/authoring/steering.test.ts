@@ -14,7 +14,7 @@ import { agentActorWith, type AgentTurnInput, type AgentTurnPlacement } from "..
 import { agent } from "../../src/turns/agent-slot.ts";
 import { steer, boundSteeringText, STEERING_TEXT_MAX } from "../../src/authoring/steer.ts";
 import type { SteeringRecord } from "../../src/turns/notices.ts";
-import type { SteeringMessage } from "../../src/turns/wire.ts";
+import type { SteeringMessage } from "@jr2/agent-protocol/wire";
 import {
   admittedIid,
   codingDef,

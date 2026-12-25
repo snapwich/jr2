@@ -31,7 +31,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { ChildPolicy } from "./children.ts";
 import { JoinedText } from "../lib/joined-text.ts";
 import { SpawnLostError, thereIn, type Spawned } from "./spawner.ts";
-import type { ExecOutcome, ExecRead, ExecRequest } from "../wire/wire.ts";
+import type { ExecOutcome, ExecRead, ExecRequest } from "@jr2/agent-protocol/wire";
 
 /** Characters of stream an exec keeps for a reader behind it: past this the oldest are dropped. */
 const DEFAULT_MAX_STREAM = 1 << 20;

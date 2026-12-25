@@ -38,7 +38,7 @@ import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { PreflightVerdict } from "./preflight-line.ts";
 import { modelTargetOf, targetUrl } from "./proxy-reach.ts";
 import type { CatalogReachSpec, ProviderSpec, HarnessSpec, ResolvedDefinition } from "../wire/spec.ts";
-import type { ThinkingLevel } from "../wire/wire.ts";
+import type { ThinkingLevel } from "@jr2/agent-protocol/wire";
 
 /** The wire protocols a custom provider may name. One entry today: the OpenAI-compatible path is
  * what `harness.provider` documents (vLLM/Ollama); an unlisted `api` throws at boot, never a

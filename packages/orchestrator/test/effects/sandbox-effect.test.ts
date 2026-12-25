@@ -34,7 +34,7 @@ import { partsOf } from "../../src/authoring/parts.ts";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { httpFileWith, pushParts, pushWith } from "../../src/effects/sandbox-effect.ts";
 import { createSyncPort, type SyncPortFactory } from "../../src/effects/sync-client.ts";
-import type { SyncAnswer, SyncRequest } from "../../src/turns/wire.ts";
+import type { SyncAnswer, SyncRequest } from "@jr2/agent-protocol/wire";
 import { effectorTarget } from "../../src/server/instance.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";

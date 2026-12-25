@@ -6,7 +6,7 @@
 
 import type { ChildPolicy } from "../guest/children.ts";
 import { LAND_ID } from "../repo/handoff-take.ts";
-import { HANDOFF_CARRY_MS } from "../wire/wire.ts";
+import { HANDOFF_CARRY_MS } from "@jr2/agent-protocol/wire";
 import { Execs } from "../guest/exec.ts";
 import { landGuest, removeLandedGuest } from "./handoff-guest.ts";
 import { cutStepOf } from "../repo/cut-step.ts";

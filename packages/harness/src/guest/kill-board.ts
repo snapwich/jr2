@@ -5,7 +5,7 @@
 // no file and starts no process.
 
 import { logLine } from "@jr2/agent-protocol/log-line";
-import type { KillCause, KilledProcess } from "../wire/wire.ts";
+import type { KillCause, KilledProcess } from "@jr2/agent-protocol/wire";
 
 /** The fixed prefix of a memory kill's text — the same prefix the Orchestrator's fault reason for
  * an `OOMKilled` Harness starts with (ADR-0061, layer 5), so both read as one kind of fault. */

@@ -28,7 +28,7 @@ import {
 import { ENGINE_ADAPTER } from "../../src/turn/engine-choice.ts";
 import { piAdapter } from "../../src/pi/pi-engine.ts";
 import { modelsFor } from "../../src/provider/provider.ts";
-import type { HistoryMessage } from "../../src/wire/wire.ts";
+import type { HistoryMessage } from "@jr2/agent-protocol/wire";
 import { openEnginePart } from "../../src/engine/transcript.ts";
 import { runSubmissionFor } from "../../src/turn/turn.ts";
 import { testChildren } from "../support/children.ts";

@@ -41,7 +41,7 @@ import type { EffectMarker, EffectRow } from "../effects/effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "../effects/effector-wire.ts";
 import type { LedgerBody, NoticeScope, RaiseOptions, TakenNotices } from "./notices.ts";
 import type { AnswerSeat } from "./pick.ts";
-import type { Notice, PickAnswer, PodMemoryKill, Settlement, WorkspaceReport } from "./wire.ts";
+import type { Notice, PickAnswer, PodMemoryKill, Settlement, WorkspaceReport } from "@jr2/agent-protocol/wire";
 import type { Incident } from "./incidents.ts";
 import type { SandboxPort } from "../authoring/workspace.ts";
 import { invokingMachine, vocabularyOf } from "./vocabulary.ts";

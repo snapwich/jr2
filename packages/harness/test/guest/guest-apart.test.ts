@@ -17,7 +17,7 @@ import { frameExistsIn, runIn, type ChildPolicy } from "../../src/guest/children
 import { spawnShell } from "../../src/tools/shell.ts";
 import { FileOpError, SpawnError, type Spawned, type Spawner } from "../../src/guest/spawner.ts";
 import { workingToolsFor } from "../../src/tools/working-tools.ts";
-import type { ExecRead, MemoryKillsResponse, PodMemoryKill } from "../../src/wire/wire.ts";
+import type { ExecRead, MemoryKillsResponse, PodMemoryKill } from "@jr2/agent-protocol/wire";
 import { harnessApp } from "../../src/server/app.ts";
 import { apartChildren, type Apart } from "../support/children.ts";
 

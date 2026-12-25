@@ -23,7 +23,7 @@ import { test, type TestContext } from "node:test";
 import { bundleHandoff, handoffRequestFault, type BundleOptions } from "../../src/handoff/handoff-bundle.ts";
 import { pointerOf, rangeOf } from "../../src/repo/lfs-pointer.ts";
 import { harnessApp } from "../../src/server/app.ts";
-import { HANDOFF_CONTENT_TYPE, type HandoffFrame } from "../../src/wire/wire.ts";
+import { HANDOFF_CONTENT_TYPE, type HandoffFrame } from "@jr2/agent-protocol/wire";
 import type { Spawned } from "../../src/guest/spawner.ts";
 import { testChildren } from "../support/children.ts";
 

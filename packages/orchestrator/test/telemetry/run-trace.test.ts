@@ -16,7 +16,7 @@ import { createTap, type TapEvent } from "../../src/turns/tap.ts";
 import { countTap } from "../../src/telemetry/metrics-tap.ts";
 import { createMetrics } from "../../src/telemetry/metrics.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
-import type { ModelUsage, Settlement } from "../../src/turns/wire.ts";
+import type { ModelUsage, Settlement } from "@jr2/agent-protocol/wire";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { carry, pool, source } from "../../src/authoring/pool.ts";
 import { approveDef, mkStore, waitFor } from "../_fixtures.ts";

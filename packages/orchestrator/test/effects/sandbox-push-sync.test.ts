@@ -14,7 +14,7 @@ import { createEffectorClient, type PushStartRequest } from "../../src/effects/e
 import { RunHost, type RunFeedEvent } from "../../src/runs/run-host.ts";
 import { lastPushOf, pushWith } from "../../src/effects/sandbox-effect.ts";
 import type { SyncPortFactory } from "../../src/effects/sync-client.ts";
-import type { SyncAnswer, SyncRequest } from "../../src/turns/wire.ts";
+import type { SyncAnswer, SyncRequest } from "@jr2/agent-protocol/wire";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { worktreeWith } from "../../src/effects/worktree.ts";

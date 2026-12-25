@@ -25,7 +25,7 @@ import { readFileSync } from "node:fs";
 import { formatBytes } from "../guest/kill-board.ts";
 import { allowedPicksText, answerText, sanitizeToolNamePart } from "./menu.ts";
 import type { ResolvedDefinition } from "../wire/spec.ts";
-import type { Notice, SteeringMessage } from "../wire/wire.ts";
+import type { Notice, SteeringMessage } from "@jr2/agent-protocol/wire";
 
 type Workspace = ResolvedDefinition["workspace"];
 

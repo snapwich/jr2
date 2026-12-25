@@ -2,7 +2,7 @@
 // drives one Agent run over the five-endpoint wire. It is the HTTP client alone: `agent()` binds it to
 // an Agent slot (agent-slot.ts), and `command()` binds its exec port to an Effect (command-effect.ts).
 //
-// The wire is jr2's own (`./wire.ts` is the shape contract as this client reads it; the stub Harness
+// The wire is jr2's own (`@jr2/agent-protocol/wire` is the shape contract; the stub Harness
 // is the normative server model), so this module speaks plain `fetch` — no SDK. Keeping it here (not in `actor.ts`)
 // is what keeps the run-lifecycle actor and its unit tests wire-free (see actor.ts header). The
 // port is built over an INJECTABLE client (`harnessAgentRunPort(client)`) so the mapping logic is
@@ -84,10 +84,10 @@ import {
   type SteeringMessage,
   type Settlement,
   type SettlementError,
-  type StreamEvent,
+  type ReadStreamEvent,
   type SubmissionSettledEvent,
   type WorkspaceReport,
-} from "./wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 /** The three-verb wire client (the injectable seam — structurally what `@flue/sdk`'s
  * `agents.{send,wait,abort}` was, minus the SDK). */
@@ -597,7 +597,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         url.searchParams.set("view", VIEW_UPDATES);
         url.searchParams.set("live", LIVE_LONG_POLL);
 
-        let events: StreamEvent[];
+        let events: ReadStreamEvent[];
         let nextOffset: string | null;
         try {
           const res = await fetchImpl(url.toString(), { signal });
@@ -621,7 +621,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
               elementMax: STREAM_ELEMENT_MAX,
             })) {
               const type = (event as { type?: unknown } | null)?.type;
-              if (type === "memory-limit" || type === "submission-settled") events.push(event as StreamEvent);
+              if (type === "memory-limit" || type === "submission-settled") events.push(event as ReadStreamEvent);
             }
           }
         } catch (err) {

@@ -27,7 +27,7 @@ import type { AgentDefinition } from "../src/turns/agent.ts";
 import { SqliteSnapshotStore } from "../src/runs/snapshot-store.ts";
 import type { SnapshotStore } from "../src/runs/snapshot-store.ts";
 import type { WorkflowDef } from "../src/runs/run-host.ts";
-import type { AbortCause, Notice, PodMemoryKill, Settlement, SteeringMessage } from "../src/turns/wire.ts";
+import type { AbortCause, Notice, PodMemoryKill, Settlement, SteeringMessage } from "@jr2/agent-protocol/wire";
 
 /** An AgentRunPort the test drives by hand: capture admissions/attaches, settle or fault them. */
 export class MockFlueClient implements AgentRunPort {

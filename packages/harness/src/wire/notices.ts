@@ -2,7 +2,13 @@
 // boundary. A kind it does not know is a newer Orchestrator's — skew (ADR-0027) — and a notice
 // missing its facts cannot be said truly; both are dropped rather than rendered as half a sentence.
 
-import { KILL_CAUSES, MAX_KILLED_PROCESSES, type Notice, type PickAnswer, type SteeringMessage } from "./wire.ts";
+import {
+  KILL_CAUSES,
+  MAX_KILLED_PROCESSES,
+  type Notice,
+  type PickAnswer,
+  type SteeringMessage,
+} from "@jr2/agent-protocol/wire";
 
 /** The notices in `value` that this Harness can word. Garbage in the slot is none. */
 export function noticesOf(value: unknown): { notices?: Notice[] } {

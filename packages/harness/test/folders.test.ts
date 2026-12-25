@@ -14,7 +14,7 @@ const layout: Layout = {
   name: "@jr2/harness",
   folders: [
     ["lib", "general code that knows no Turn and no Sandbox"],
-    ["wire", "the shapes that the Orchestrator and the Harness share"],
+    ["wire", "the checks of what the Orchestrator hands the Harness, and the shapes of the Harness's config"],
     ["provider", "the model providers, and the way to them through `proxy`"],
     ["guest", "the guest agent: its protocol, its connection, its programs and its memory kills"],
     ["engine", "the engine seam, and what each engine uses: the record, the transcript, the tool rules"],
@@ -62,10 +62,10 @@ test("the check fails on a planted cycle, a planted import the wrong way or by t
   assert.deepEqual(
     planted({
       "lib/planted.ts":
-        'export { x } from "@jr2/harness/wire";\nimport type { Y } from "@jr2/harness";\nawait import("@jr2/harness/wire");\n',
+        'export { x } from "@jr2/harness/app";\nimport type { Y } from "@jr2/harness";\nawait import("@jr2/harness/app");\n',
     }),
     [
-      "lib/planted.ts imports @jr2/harness/wire (value): src does not import its own package by name",
+      "lib/planted.ts imports @jr2/harness/app (value): src does not import its own package by name",
       "lib/planted.ts imports @jr2/harness (type): src does not import its own package by name",
     ],
   );

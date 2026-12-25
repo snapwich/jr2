@@ -15,7 +15,7 @@ import type { HandoffSource } from "../../src/effects/handoff.ts";
 import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import { createSyncPort } from "../../src/effects/sync-client.ts";
-import { HANDOFF_CONTENT_TYPE } from "../../src/turns/wire.ts";
+import { HANDOFF_CONTENT_TYPE } from "@jr2/agent-protocol/wire";
 import { json, pinnedHarness } from "../_pinned-harness.ts";
 
 const SIGNING = Buffer.alloc(32, 7);

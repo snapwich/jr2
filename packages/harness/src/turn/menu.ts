@@ -37,7 +37,7 @@
 // live — no push channel, no turn index (ADR-0013's enabling fact).
 
 import { isNotice, isSteering } from "../wire/notices.ts";
-import type { Notice, PickAnswer, SteeringMessage } from "../wire/wire.ts";
+import type { Notice, PickAnswer, SteeringMessage } from "@jr2/agent-protocol/wire";
 
 /**
  * One pick on the Menu. `name` is the event's name made safe for a model API, bare: whoever

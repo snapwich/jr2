@@ -37,7 +37,7 @@
 import type { ActorLogic, EventObject, Snapshot } from "xstate";
 import { type AmbientHandles } from "../turns/ambient.ts";
 import type { HttpMethod, HttpOutput, McpOutput, TextPart, WireAuth } from "./effector-wire.ts";
-import type { ExecOutcome, SyncAnswer } from "../turns/wire.ts";
+import type { ExecOutcome, SyncAnswer } from "@jr2/agent-protocol/wire";
 import { open } from "../turns/open.ts";
 import { repoKey } from "../config/repo-identity.ts";
 import type { WorktreeOutput } from "./worktree.ts";

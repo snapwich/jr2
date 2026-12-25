@@ -18,7 +18,7 @@ import type { CutAnswer, CutPaths } from "../../src/repo/cut.ts";
 import { bundleHandoff, type BundleOptions } from "../../src/handoff/handoff-bundle.ts";
 import { landHandoff, landingExecs } from "../../src/handoff/handoff-land.ts";
 import type { Execs } from "../../src/guest/exec.ts";
-import type { ExecOutcome, HandoffFrame } from "../../src/wire/wire.ts";
+import type { ExecOutcome, HandoffFrame } from "@jr2/agent-protocol/wire";
 import { fakeFetches } from "../support/fetches.ts";
 import { apartChildren, type Apart } from "../support/children.ts";
 import { held } from "../support/held.ts";

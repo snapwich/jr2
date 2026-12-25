@@ -12,8 +12,8 @@
 //
 // Validation of a definition is per ADMISSION and LOUD: a definition that cannot run is a 400
 // naming the slot, never a silently thinner turn. The shapes of an admission are the wire's
-// (`wire.ts`). The shapes of the config, here, mirror `@jr2/orchestrator`'s `HarnessConfig`
-// deliberately without importing it — the stock image carries no Orchestrator.
+// (`@jr2/agent-protocol/wire`). The shapes of the config, here, mirror `@jr2/orchestrator`'s
+// `HarnessConfig` deliberately without importing it — the stock image carries no Orchestrator.
 
 import { isAbsolute } from "node:path";
 import {
@@ -24,7 +24,7 @@ import {
   type ThinkingLevel,
   type TurnDials,
   type TurnFrame,
-} from "./wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 /** The scale as data — what an admission's `thinkingLevel` is checked against before pi ever
  * sees it (`mapThinkingLevel` is the second gate, on the resolved value). */

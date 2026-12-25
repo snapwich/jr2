@@ -18,7 +18,7 @@ import {
   type HandoffCarrier,
 } from "../../src/effects/handoff.ts";
 import { handoffCarrier } from "../../src/effects/handoff-carry.ts";
-import { HANDOFF_CONTENT_TYPE } from "../../src/turns/wire.ts";
+import { HANDOFF_CONTENT_TYPE } from "@jr2/agent-protocol/wire";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import {

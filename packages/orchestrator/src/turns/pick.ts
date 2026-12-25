@@ -31,7 +31,7 @@ import type { z } from "zod";
 import { SENDER_KEY, type EventDef, type Sender } from "./define-event.ts";
 import { isAgent } from "./agent.ts";
 import { boundRun } from "./registration.ts";
-import type { PickAnswer } from "./wire.ts";
+import type { PickAnswer } from "@jr2/agent-protocol/wire";
 
 /**
  * Read the params of a pick from the event that entered the state. Use it in a plain `input`

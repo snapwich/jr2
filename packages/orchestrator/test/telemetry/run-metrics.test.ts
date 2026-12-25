@@ -16,7 +16,7 @@ import { createTap, type TapEvent } from "../../src/turns/tap.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import type { SandboxPort } from "../../src/authoring/workspace.ts";
 import type { FinalRead } from "../../src/turns/registration.ts";
-import type { ModelUsage, Settlement, SubmissionUsage, WorkspaceReport } from "../../src/turns/wire.ts";
+import type { ModelUsage, Settlement, SubmissionUsage, WorkspaceReport } from "@jr2/agent-protocol/wire";
 import { countSubmission, countUsage, MAX_USAGE_ROWS, unknownAdded } from "../../src/turns/usage.ts";
 import {
   foldReport,

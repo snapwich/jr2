@@ -18,7 +18,7 @@ import {
   HANDOFF_DEADLINE_MS,
   HANDOFF_MAX_BYTES,
   HANDOFF_MAX_OBJECTS,
-} from "../../src/turns/wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 const H = "a".repeat(40);
 const OID1 = "1".repeat(64);

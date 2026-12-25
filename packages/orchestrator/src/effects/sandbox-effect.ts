@@ -110,7 +110,7 @@ import type { OpenOf } from "./open-effect.ts";
 import { boundRun, type AnyActorSystem } from "../turns/registration.ts";
 import type { AnyWorktreePath } from "./worktree.ts";
 import { harnessSyncPort, type SyncPortFactory } from "./sync-client.ts";
-import type { SyncAnswer } from "../turns/wire.ts";
+import type { SyncAnswer } from "@jr2/agent-protocol/wire";
 
 /** The work root a Sandbox pod's Worktrees sit under (ADR-0004), as both containers mount it. */
 const WORK_ROOT = "/work";

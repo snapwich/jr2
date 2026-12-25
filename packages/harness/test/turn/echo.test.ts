@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { harnessApp } from "../../src/server/app.ts";
 import { renderEchoEvent } from "../../src/turn/printer.ts";
-import type { EchoEvent } from "../../src/wire/wire.ts";
+import type { EchoEvent } from "@jr2/agent-protocol/wire";
 
 test("status: an active run renders where it stands, compactly", () => {
   assert.deepEqual(renderEchoEvent({ kind: "status", status: "active", value: "working" }), ["[run] [status] working"]);

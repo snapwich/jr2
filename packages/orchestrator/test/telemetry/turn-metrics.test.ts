@@ -27,7 +27,7 @@ import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { createTap, type RunTapEvent, type TurnLabels } from "../../src/turns/tap.ts";
 import { attachVocabulary } from "../../src/turns/vocabulary.ts";
-import { SUBMISSION_RUNAWAY } from "../../src/turns/wire.ts";
+import { SUBMISSION_RUNAWAY } from "@jr2/agent-protocol/wire";
 import { workspace, type SandboxPort } from "../../src/authoring/workspace.ts";
 import { mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 import { toml } from "../_toml.ts";

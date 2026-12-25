@@ -5,7 +5,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./wire": "./src/wire/wire.ts",
     "./exec": "./src/guest/exec.ts",
     "./app": "./src/server/app.ts",
     "./children": "./src/guest/children.ts",

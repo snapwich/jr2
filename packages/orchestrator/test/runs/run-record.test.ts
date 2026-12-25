@@ -26,7 +26,7 @@ import {
 import { SqliteSnapshotStore, type SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { workspace, type Continuity, type SandboxPort } from "../../src/authoring/workspace.ts";
 import type { HarnessRestarts } from "../../src/turns/actor.ts";
-import type { PodMemoryKill, WorkspaceReport } from "../../src/turns/wire.ts";
+import type { PodMemoryKill, WorkspaceReport } from "@jr2/agent-protocol/wire";
 import { approveDef, mkStore, waitFor } from "../_fixtures.ts";
 import { traceIdOf } from "../../src/turns/trace-id.ts";
 

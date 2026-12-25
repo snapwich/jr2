@@ -31,8 +31,10 @@ time — no `-dev.N` stamping, no manifest mutation before publish (a loop that 
 `@jr2/cli`, `@jr2/orchestrator`, `@jr2/agent-protocol` flip to `private: false` — the prod-resolution chain an instance
 pulls. `@jr2/harness` stays private: it reaches users as a **Kit image**, never via npm install
 ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md),
-[ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). This amends ADR-0009's "all
-`packages/*` publish to npm" — that line wrote down a mechanism, not the intent.
+[ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). `@jr2/agent-protocol` holds what
+the Orchestrator and the Harness share, and it publishes because the Orchestrator depends on it: a published package
+cannot depend on one that is not. The Harness image takes the same package from the checkout. This amends ADR-0009's
+"all `packages/*` publish to npm" — that line wrote down a mechanism, not the intent.
 
 Losing `private: true` loses the accidental-publish guard, so the guard moves into `publishConfig`:
 

@@ -12,7 +12,7 @@ import { GUEST_CATALOG, GUEST_MODEL_ALIASES as WALK_ALIASES, onGuestApi } from "
 import { GUEST_CATALOG_FILE, guestCatalog, guestCatalogSource } from "../../scripts/guest-catalog.ts";
 import { guestCatalogOf, guestModelsFor } from "../../src/claude-code/guest-models.ts";
 import { modelsFor } from "../../src/provider/provider.ts";
-import { GUEST_MODEL_ALIASES } from "../../src/wire/wire.ts";
+import { GUEST_MODEL_ALIASES } from "@jr2/agent-protocol/wire";
 
 const models = modelsFor(undefined, {});
 const catalog = guestCatalogOf(models);

@@ -28,7 +28,7 @@ import {
   type StreamPosition,
   type SubmissionUsage,
   type WorkspaceReport,
-} from "../wire/wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 /** Run one Submission (the turn, `turn.ts`). Resolution settles `completed` — unless it resolves
  * `TURN_OVER`: a pick found the Turn over and the run ended at the step boundary, so the Submission

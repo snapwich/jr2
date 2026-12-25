@@ -21,7 +21,7 @@ import { createTap, type Tap, type TapEvent } from "../../src/turns/tap.ts";
 import { checkSpan, spanIdOf, turnKeyOf, type Span, type SpanKind } from "../../src/telemetry/trace.ts";
 import { traceIdOf } from "../../src/turns/trace-id.ts";
 import { createTraceBuilder, type TraceTimer } from "../../src/telemetry/trace-tap.ts";
-import type { ModelUsage, Settlement } from "../../src/turns/wire.ts";
+import type { ModelUsage, Settlement } from "@jr2/agent-protocol/wire";
 import { admittedIid, codingDef, mkStore, type MockFlueClient, waitFor } from "../_fixtures.ts";
 
 const hosts: RunHost[] = [];

@@ -30,7 +30,7 @@ import { logLine } from "@jr2/agent-protocol/log-line";
 import { formatBytes, KillBoard, type AnnouncedKill } from "./kill-board.ts";
 import type { GuestEvent } from "./spawner.ts";
 import { KillCause as Cause, type MemoryKill } from "./guestpb/jr2/guest/v1/guest_pb.js";
-import type { KillCause, KilledProcess } from "../wire/wire.ts";
+import type { KillCause, KilledProcess } from "@jr2/agent-protocol/wire";
 
 /** The oldest a kill may be when it arrives: a day. An older age is taken as a day. */
 export const MAX_KILL_AGE_MS = 24 * 60 * 60 * 1000;

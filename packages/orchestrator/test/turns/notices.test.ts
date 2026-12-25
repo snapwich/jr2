@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NoticeLedger, STEERING_RECORD_MAX } from "../../src/turns/notices.ts";
-import { MAX_KILLED_PROCESSES, type Notice, type SteeringMessage } from "../../src/turns/wire.ts";
+import { MAX_KILLED_PROCESSES, type Notice, type SteeringMessage } from "@jr2/agent-protocol/wire";
 
 const kill: Notice = { kind: "memory-limit", scope: "workspace", agent: "coder", limit: "1920Mi" };
 const fresh: Notice = { kind: "conversation-new", scope: "conversation", reason: "the last Turn faulted" };

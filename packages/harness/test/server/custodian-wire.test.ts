@@ -28,7 +28,7 @@ import {
 import { sandboxSeatFacts } from "../../src/turn/briefing.ts";
 import { keyCertOf, keyFromSeed, makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { isKeyRefusal, KEY_REFUSED, PEER_KEY, pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
-import type { AgentDefinition } from "../../src/wire/wire.ts";
+import type { AgentDefinition } from "@jr2/agent-protocol/wire";
 import { forgedPeer } from "../support/forge.ts";
 
 const SIGNING = Buffer.alloc(32, 7);

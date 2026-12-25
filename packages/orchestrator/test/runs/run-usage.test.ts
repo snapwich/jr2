@@ -11,7 +11,7 @@ import { observe, RunHost, type RunStatus, type WorkflowDef } from "../../src/ru
 import type { AgentAdmission } from "../../src/turns/actor.ts";
 import type { UsageRecord } from "../../src/turns/usage.ts";
 import { SqliteSnapshotStore, type SnapshotStore } from "../../src/runs/snapshot-store.ts";
-import type { ModelUsage, Settlement } from "../../src/turns/wire.ts";
+import type { ModelUsage, Settlement } from "@jr2/agent-protocol/wire";
 import { mkStore, waitFor } from "../_fixtures.ts";
 
 /** A Machine whose one actor hands the test the run's binding, and ends the run on `finish()`. */

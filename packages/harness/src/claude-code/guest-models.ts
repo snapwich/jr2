@@ -9,7 +9,7 @@
 
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { resolveModel } from "../provider/provider.ts";
-import { GUEST_MODEL_ALIASES, type ExtraModelsSpec } from "../wire/wire.ts";
+import { GUEST_MODEL_ALIASES, type ExtraModelsSpec } from "@jr2/agent-protocol/wire";
 
 /** The wire API that a guest harness speaks: Claude Code sends Anthropic Messages requests. */
 const ANTHROPIC_MESSAGES = "anthropic-messages";

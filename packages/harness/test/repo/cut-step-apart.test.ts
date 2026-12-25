@@ -13,7 +13,7 @@ import { runIn, type ChildPolicy } from "../../src/guest/children.ts";
 import type { CutAnswer, CutPaths } from "../../src/repo/cut.ts";
 import type { Execs } from "../../src/guest/exec.ts";
 import { landingExecs } from "../../src/handoff/handoff-land.ts";
-import type { ExecOutcome, ExecRequest } from "../../src/wire/wire.ts";
+import type { ExecOutcome, ExecRequest } from "@jr2/agent-protocol/wire";
 import { apartChildren, type Apart } from "../support/children.ts";
 import { fakeFetches } from "../support/fetches.ts";
 

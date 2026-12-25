@@ -169,7 +169,7 @@ export { CHART_WORD, OTHER_WORD } from "./turns/tap.ts";
 export { traceIdOf } from "./turns/trace-id.ts";
 export type { RunUsage, UsageRest, UsageRow } from "./turns/usage.ts";
 export { inputSchemaOf, seatLine, vocabularyOf } from "./turns/vocabulary.ts";
-export type { ModelUsage } from "./turns/wire.ts";
+export type { ModelUsage } from "@jr2/agent-protocol/wire";
 
 // effects: the Effector's wire, and the view of a Command pod.
 export type { CommandView } from "./effects/command-pods.ts";

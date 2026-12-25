@@ -31,7 +31,8 @@
   "exports": {
     "./key-cert": "./src/key-cert.ts",
     "./log-line": "./src/log-line.ts",
-    "./pinned-tls": "./src/pinned-tls.ts"
+    "./pinned-tls": "./src/pinned-tls.ts",
+    "./wire": "./src/wire.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

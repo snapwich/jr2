@@ -14,7 +14,7 @@ import {
 } from "../../src/turns/harness-client.ts";
 import { startStubHarness } from "../../src/turns/stub-harness.ts";
 import type { AgentAdmission, AgentRunPort } from "../../src/turns/actor.ts";
-import type { Settlement } from "../../src/turns/wire.ts";
+import type { Settlement } from "@jr2/agent-protocol/wire";
 
 const tick = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 

@@ -11,7 +11,7 @@ import type { Api, AssistantMessage, Model, ToolResultMessage, UserMessage } fro
 import type { EngineEvent, EngineMessage } from "../engine/engine.ts";
 import type { RanAt } from "../provider/provider.ts";
 import { MENU_TOOL_PREFIX } from "./menu-tools.ts";
-import type { EchoEvent } from "../wire/wire.ts";
+import type { EchoEvent } from "@jr2/agent-protocol/wire";
 
 /** What the printer needs from the engine (`engine.ts`): the in-process event stream. */
 export type PrinterSource = {

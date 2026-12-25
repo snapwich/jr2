@@ -10,7 +10,7 @@
 import { errorOf, orchestratorLine } from "../lib/log.ts";
 import type { AppendedEntries } from "../runs/conversations.ts";
 import type { Caller } from "../config/tokens.ts";
-import type { ModelUsage, Notice } from "./wire.ts";
+import type { ModelUsage, Notice } from "@jr2/agent-protocol/wire";
 import type { PlacingWait } from "./registration.ts";
 
 /** The labels of a fact of a run's Workflow. `workflow` is the label of M7: the full name of a

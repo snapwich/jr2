@@ -3,7 +3,7 @@
 // import them from `@jr2/harness`, so this is a copy, and `kernel-notice.test.ts` pins it against
 // the source.
 
-/** Why the kernel killed, as the guard tells it (`KILL_CAUSES` in `packages/harness/src/wire/wire.ts`);
+/** Why the kernel killed, as the guard tells it (`KILL_CAUSES` in `packages/agent-protocol/src/wire.ts`);
  * absent when the guard could not tell. */
 export type KernelKillCause = "limit" | "sandbox";
 

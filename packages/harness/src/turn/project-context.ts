@@ -25,7 +25,7 @@ import { logLine } from "@jr2/agent-protocol/log-line";
 import { join, normalize, relative, sep } from "node:path";
 import type { ChildPolicy } from "../guest/children.ts";
 import { loadThroughGuest } from "./project-context-guest.ts";
-import type { AgentDefinition } from "../wire/wire.ts";
+import type { AgentDefinition } from "@jr2/agent-protocol/wire";
 
 /** The most bytes of the project context: each byte goes in every request of the conversation. */
 export const PROJECT_CONTEXT_MAX_BYTES = 256 * 1024;

@@ -20,7 +20,7 @@
 import type { AnyActorRef, AnyEventObject, AnyMachineSnapshot, AnyStateMachine } from "xstate";
 import { SENDER_KEY, type Sender } from "./define-event.ts";
 import { activeBelow } from "./rest.ts";
-import type { PickAnswer } from "./wire.ts";
+import type { PickAnswer } from "@jr2/agent-protocol/wire";
 
 type Node = AnyStateMachine["root"];
 

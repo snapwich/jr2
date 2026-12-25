@@ -22,7 +22,7 @@ import {
   type IncidentRecord,
   type WorkspaceEntry,
 } from "../../src/turns/incidents.ts";
-import type { WorkspaceReport } from "../../src/turns/wire.ts";
+import type { WorkspaceReport } from "@jr2/agent-protocol/wire";
 import { traceIdOf } from "../../src/turns/trace-id.ts";
 
 /** The id of the trace of the run `run-1`, as its `jr2.incident` line names it. */

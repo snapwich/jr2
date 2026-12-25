@@ -32,7 +32,7 @@ import { uuidv7, type Api, type AssistantMessage, type Message, type Model, type
 import type { EngineMessage } from "./engine.ts";
 import { contextOf } from "../pi/pi-compaction.ts";
 import { cutTornTail, type EngineSeat } from "./record.ts";
-import type { HistoryMessage } from "../wire/wire.ts";
+import type { HistoryMessage } from "@jr2/agent-protocol/wire";
 
 /** The transcript format this Harness writes and reads. Another version does not open. */
 export const TRANSCRIPT_VERSION = 1;

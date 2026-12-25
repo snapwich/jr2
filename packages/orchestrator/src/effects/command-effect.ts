@@ -47,7 +47,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { ambientHandlesFor, enclosingHandlesFor, type AmbientHandles } from "../turns/ambient.ts";
 import { boundRun, type AnyActorSystem } from "../turns/registration.ts";
-import type { ExecRequest, ExecRead } from "../turns/wire.ts";
+import type { ExecRequest, ExecRead } from "@jr2/agent-protocol/wire";
 
 // --- The input and the options -------------------------------------------------------------------
 

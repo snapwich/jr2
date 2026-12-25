@@ -38,7 +38,7 @@ In this repository:
 | `packages/orchestrator/`   | TS   | The Orchestrator: xstate runtime, HTTP API + Console, Actors, and the Authoring surface.                                  |
 | `packages/harness/`        | TS   | jr2's own Harness (ADR-0027): hosts the Agents in the `harness` container of each Custodian, outside every Sandbox.       |
 | `packages/machines/`       | TS   | The Machines that the kit ships, with their parts Open for a composer to bind (ADR-0054).                                 |
-| `packages/agent-protocol/` | TS   | What the Orchestrator and the Harness share.                                                                              |
+| `packages/agent-protocol/` | TS   | What the Orchestrator and the Harness share: the Harness wire, the mutual TLS and its keys, and the log form.             |
 | `packages/operator/`       | Go   | Kubernetes operator: composes each Sandbox and its Custodian, and each Command pod (ADR-0001); the Repo cache (ADR-0051). |
 | `packages/custodian/`      | Go   | The Effector and `proxy` of each Custodian (ADR-0068, ADR-0059), and the guest agent of each Sandbox (ADR-0076).          |
 

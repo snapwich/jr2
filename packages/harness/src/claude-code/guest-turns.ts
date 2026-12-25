@@ -26,7 +26,7 @@
 import { logLine } from "@jr2/agent-protocol/log-line";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ModelUsage, SubmissionUsage } from "../wire/wire.ts";
+import type { ModelUsage, SubmissionUsage } from "@jr2/agent-protocol/wire";
 
 /** The route of `proxy`'s loopback listener for the Turns of a guest harness. */
 export const GUEST_TURNS_ROUTE = "/_jr2/guest-turns";

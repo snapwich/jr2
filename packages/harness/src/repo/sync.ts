@@ -40,7 +40,7 @@ import { randomUUID } from "node:crypto";
 import { runIn, type ChildPolicy } from "../guest/children.ts";
 import type { FileOps } from "../guest/spawner.ts";
 import { isAbsolute, join, resolve } from "node:path";
-import type { SyncAnswer, SyncRequest } from "../wire/wire.ts";
+import type { SyncAnswer, SyncRequest } from "@jr2/agent-protocol/wire";
 
 /** The config every sync git call gets: nothing the Agent's repository names runs, and no index of
  * commits or objects that an Agent can write changes what git reads. A commit-graph gives each

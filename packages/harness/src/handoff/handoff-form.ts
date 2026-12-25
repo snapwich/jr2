@@ -8,7 +8,7 @@
 // size; the byte bound and the object bound of the Handoff hold. A body out of the form throws
 // `LandFault`, and the land keeps nothing.
 
-import { HANDOFF_MAX_BYTES, HANDOFF_MAX_OBJECTS } from "../wire/wire.ts";
+import { HANDOFF_MAX_BYTES, HANDOFF_MAX_OBJECTS } from "@jr2/agent-protocol/wire";
 
 /** A body out of its form, or one that ended before its end frame. */
 export class LandFault extends Error {}

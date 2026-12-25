@@ -47,7 +47,7 @@ import {
   type HandoffFrame,
   type HandoffLandFrame,
   type HandoffRequest,
-} from "../turns/wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 /**
  * How long the carry waits with no byte from the source before it ends the carry `unknown`: longer

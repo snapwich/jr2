@@ -25,7 +25,7 @@ import {
   MAX_TOP_PROCESSES,
   type MemoryKillsResponse,
   type PodMemoryKill,
-} from "../../src/wire/wire.ts";
+} from "@jr2/agent-protocol/wire";
 
 function withRoot(body: (root: string) => void): void {
   const root = mkdtempSync(join(tmpdir(), "jr2-pod-kills-"));

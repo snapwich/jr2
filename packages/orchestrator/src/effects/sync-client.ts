@@ -6,7 +6,7 @@
 // never trusts.
 
 import { harnessTransport, harnessWireOf, type HarnessPinned, type HarnessWire } from "../turns/harness-transport.ts";
-import type { SyncAnswer, SyncRequest } from "../turns/wire.ts";
+import type { SyncAnswer, SyncRequest } from "@jr2/agent-protocol/wire";
 
 /** The Harness's sync, as a push drives it. It never throws: a Harness that cannot be reached, or
  * that refuses, answers `not-synced` with the reason — the push's outcome stands either way. */

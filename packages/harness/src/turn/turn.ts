@@ -82,7 +82,7 @@ import {
 import type { EngineSeat } from "../engine/record.ts";
 import type { ConversationKeeper } from "./keep.ts";
 import { resolveDefinition, type ResolvedDefinition } from "../wire/spec.ts";
-import type { HistoryMessage, SubmissionUsage } from "../wire/wire.ts";
+import type { HistoryMessage, SubmissionUsage } from "@jr2/agent-protocol/wire";
 import type { MemoryKills } from "../guest/kill-board.ts";
 import { workingToolsFor } from "../tools/working-tools.ts";
 import { AnswerResults } from "../engine/tool-result-bound.ts";

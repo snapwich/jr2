@@ -28,7 +28,7 @@ import {
   type RunBinding,
 } from "../../src/turns/registration.ts";
 import { attachVocabulary } from "../../src/turns/vocabulary.ts";
-import { SUBMISSION_HARNESS_RESTARTED, SUBMISSION_RUNAWAY } from "../../src/turns/wire.ts";
+import { SUBMISSION_HARNESS_RESTARTED, SUBMISSION_RUNAWAY } from "@jr2/agent-protocol/wire";
 import { harnessApp } from "@jr2/harness/app";
 import { createHarnessClient, harnessAgentRunPort } from "../../src/turns/harness-client.ts";
 import { NoticeLedger } from "../../src/turns/notices.ts";
