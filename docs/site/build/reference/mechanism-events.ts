@@ -9,7 +9,7 @@ import { declaredText, docOf, sourceFile, typeText, where } from "../tsdoc.ts";
 import { anchorOf, checkVoice, renderProse, typeDocTail, type RefContext } from "./context.ts";
 
 export const EVENTS_PAGE = "reference/mechanism-events.md";
-const SETUP_FILE = "packages/orchestrator/src/setup.ts";
+const SETUP_FILE = "packages/orchestrator/src/authoring/setup.ts";
 
 /** Who delivers each Mechanism event, by its `type`. */
 export const SENDERS: Readonly<Record<string, string>> = {

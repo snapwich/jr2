@@ -1,5 +1,5 @@
 // The converged ConfigMap (ADR-0001, ADR-0059, ADR-0068, ADR-0084): what `jr2 up` writes for each
-// Assembly, in the operator's format. The golden file `operator/testdata/converged.cli.json` is what
+// Assembly, in the operator's format. The golden file `packages/operator/testdata/converged.cli.json` is what
 // the real writer writes for one rich fixture Instance, through the real placement of its secrets;
 // a Go test of the operator parses the file with unknown fields refused and composes each pod of it.
 // `JR2_UPDATE_GOLDEN=1` writes the file again.
@@ -19,7 +19,7 @@ import {
   type PlacementWalk,
   type WorkspacePod,
 } from "@jr2/orchestrator/internal";
-import { KIT_COMMANDS } from "../src/build.ts";
+import { KIT_COMMANDS } from "../src/converge/build.ts";
 import {
   containerSecretObject,
   convergedConfigMap,
@@ -30,9 +30,9 @@ import {
   egressFactsOf,
   effectorSecretName,
   type ConvergedInput,
-} from "../src/converged.ts";
+} from "../src/converge/converged.ts";
 
-const GOLDEN = new URL("../../../operator/testdata/converged.cli.json", import.meta.url);
+const GOLDEN = new URL("../../operator/testdata/converged.cli.json", import.meta.url);
 
 /** The values of the fixture's secrets: each one must appear in a Secret, and in nothing else. */
 const VALUES = {
@@ -220,7 +220,7 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
   };
 }
 
-test("the writer's output for the fixture Instance is the golden file operator/testdata/converged.cli.json", async () => {
+test("the writer's output for the fixture Instance is the golden file packages/operator/testdata/converged.cli.json", async () => {
   const { converged } = convergedOf(fixtureInput());
   const text = `${JSON.stringify(converged, null, 2)}\n`;
   if (process.env.JR2_UPDATE_GOLDEN === "1") await writeFile(GOLDEN, text);
@@ -233,8 +233,8 @@ test("the writer's output for the fixture Instance is the golden file operator/t
   assert.deepEqual(
     JSON.parse(text),
     want,
-    "the converged ConfigMap differs from operator/testdata/converged.cli.json; if the change is meant, write it " +
-      "with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace/...` in operator/",
+    "the converged ConfigMap differs from packages/operator/testdata/converged.cli.json; if the change is meant, write it " +
+      "with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace/...` in packages/operator/",
   );
 });
 

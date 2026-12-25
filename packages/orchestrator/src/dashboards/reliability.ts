@@ -5,7 +5,7 @@
 // Settlements, the Custodian's refusals and the Effects. Each panel's title is the name that a
 // metric's `reader` gives.
 
-import { canonicalNumber, RATIO_BUCKETS } from "../metrics.ts";
+import { canonicalNumber, RATIO_BUCKETS } from "../telemetry/metrics.ts";
 import {
   bars,
   COUNT_INTERVAL,

@@ -1,0 +1,64 @@
+// The limit of a field of the guest protocol (ADR-0088), as an option of the field. The definition states each
+// limit, and the check of each language reads it there, so no end holds a bound of its own for it.
+edition = "2023";
+
+package jr2.guest.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "github.com/snapwich/jr2/packages/custodian/internal/guestpb";
+
+extend google.protobuf.FieldOptions {
+  // What a value of the field may be. A number, a text, bytes, a list and a map must each have one, and the
+  // check refuses a field that needs one and has none. A bool, an enum and a message that is not in a list or a
+  // map need none: they have no value to bound but their own fields and names.
+  Limit limit = 50088;
+}
+
+// Limit is what a value of one field may be. In a list or a map, `max_items` is of the list or the map, `key`
+// is of each key of the map, and each other field is of each item or value.
+message Limit {
+  // The least number. A number must have `min` and `max`.
+  int64 min = 1;
+  // The largest number. It and `min` are safe integers of JavaScript (at most 2^53 - 1 from 0), so a checked
+  // number of 64 bits is the same number in both languages.
+  int64 max = 2;
+  // The least length of a text or of bytes, in bytes, and never in characters. Absent: 0.
+  uint32 min_bytes = 3;
+  // The largest length of a text or of bytes, in bytes. A text and bytes must have it.
+  uint32 max_bytes = 4;
+  // The most items of a list or a map. A list and a map must have it.
+  uint32 max_items = 5;
+  // What a text holds. Absent: any UTF-8, and a NUL too.
+  TextKind kind = 6;
+  // The limit of each key of a map. A map must have it.
+  Limit key = 7;
+  // The largest length of a text as JSON text, in bytes, its quotes not counted: `"`, `\` and the control
+  // characters with a short escape (`\b`, `\t`, `\n`, `\f`, `\r`) are 2 bytes, each other character below U+0020
+  // is 6, and each other byte is 1. Absent: the length as JSON text has no limit of its own.
+  uint32 max_json_bytes = 8;
+}
+
+// TextKind is what a text holds. Each kind but the first is also a text with no NUL.
+enum TextKind {
+  // Never stated: a text of no kind has no `kind`.
+  TEXT_KIND_UNSPECIFIED = 0;
+  // Any text with no NUL.
+  TEXT_KIND_NO_NUL = 1;
+  // A path that starts with `/`.
+  TEXT_KIND_ABSOLUTE_PATH = 2;
+  // `/`, or `/` and then a TEXT_KIND_RELATIVE_PATH: no part is empty, `.` or `..`.
+  TEXT_KIND_CLEAN_ABSOLUTE_PATH = 3;
+  // A path beneath a root: parts with one `/` between them, and no part is empty, `.` or `..`.
+  TEXT_KIND_RELATIVE_PATH = 4;
+  // One name in a folder: not empty, `.` or `..`, and with no `/`.
+  TEXT_KIND_FILE_NAME = 5;
+  // The name of an env variable: not empty, and with no `=`.
+  TEXT_KIND_ENV_NAME = 6;
+  // The name of an errno in C, or a code in its form: `E` and then 1 to 20 characters of `A-Z` and `0-9`.
+  TEXT_KIND_ERRNO = 7;
+  // The name of a signal on Linux: `SIG` and then 1 to 10 characters of `A-Z` and `0-9`.
+  TEXT_KIND_SIGNAL_NAME = 8;
+  // The name of a secret file: characters of `A-Za-z0-9._-`, with no `.` first.
+  TEXT_KIND_SECRET_NAME = 9;
+}

@@ -1,5 +1,5 @@
 {
- "generated": "by `just kata-manifest` from the kata-deploy chart and deploy/kata/values.yaml; do not edit",
+ "generated": "by `just kata-manifest` from the kata-deploy chart and packages/cli/manifests-src/kata/values.yaml; do not edit",
  "chart": "4.3.1",
  "version": "4.3.1-87ada508a648",
  "nodes": "JR2_NODES",

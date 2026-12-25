@@ -9,7 +9,13 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BEGIN_MARKER, END_MARKER, rewriteAgentsBlock, scaffoldAgentsMd, syncAgentsMd } from "../src/agents-md.ts";
+import {
+  BEGIN_MARKER,
+  END_MARKER,
+  rewriteAgentsBlock,
+  scaffoldAgentsMd,
+  syncAgentsMd,
+} from "../src/converge/agents-md.ts";
 import { up } from "../src/commands/up.ts";
 import { linkKit } from "./_kit.ts";
 import type { Io } from "../src/output.ts";

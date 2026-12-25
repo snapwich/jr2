@@ -27,9 +27,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { KIT_VERSION } from "@jr2/orchestrator/internal";
-import { KIT_IMAGES, publishedKitRefs, type KitImageName } from "../build.ts";
-import { agentSandboxMirrorRef } from "../agent-sandbox-install.ts";
-import { kataMirrorRefs } from "../kata-install.ts";
+import { KIT_IMAGES, publishedKitRefs, type KitImageName } from "../converge/build.ts";
+import { agentSandboxMirrorRef } from "../converge/agent-sandbox-install.ts";
+import { kataMirrorRefs } from "../converge/kata-install.ts";
 import { activity, result, type Io } from "../output.ts";
 import { commandNamed, parseCommand, renderCommand } from "../command-table.ts";
 

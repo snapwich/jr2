@@ -7,10 +7,12 @@
 
 import { assign, createMachine, spawnChild } from "xstate";
 import { z } from "zod";
-import { defineEvent, doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
-import { jr2Setup } from "../src/setup.ts";
-import { agentActorWith } from "../src/actor.ts";
-import { agent, ConversationNotKept } from "../src/harness-client.ts";
+import { defineEvent } from "../src/turns/define-event.ts";
+import { doneEvent, requestReviewEvent } from "./_example-events.ts";
+import { jr2Setup } from "../src/authoring/setup.ts";
+import { agentActorWith } from "../src/turns/actor.ts";
+import { ConversationNotKept } from "../src/turns/harness-client.ts";
+import { agent } from "../src/turns/agent-slot.ts";
 import type {
   AgentAdmission,
   AgentAdmitOptions,
@@ -20,12 +22,12 @@ import type {
   AgentTurnPlacement,
   StreamedKill,
   ListedKill,
-} from "../src/actor.ts";
-import type { AgentDefinition } from "../src/agent.ts";
-import { SqliteSnapshotStore } from "../src/snapshot-store.ts";
-import type { SnapshotStore } from "../src/snapshot-store.ts";
-import type { WorkflowDef } from "../src/run-host.ts";
-import type { AbortCause, Notice, PodMemoryKill, Settlement, SteeringMessage } from "../src/wire.ts";
+} from "../src/turns/actor.ts";
+import type { AgentDefinition } from "../src/turns/agent.ts";
+import { SqliteSnapshotStore } from "../src/runs/snapshot-store.ts";
+import type { SnapshotStore } from "../src/runs/snapshot-store.ts";
+import type { WorkflowDef } from "../src/runs/run-host.ts";
+import type { AbortCause, Notice, PodMemoryKill, Settlement, SteeringMessage } from "@jr2/agent-protocol/wire";
 
 /** An AgentRunPort the test drives by hand: capture admissions/attaches, settle or fault them. */
 export class MockFlueClient implements AgentRunPort {

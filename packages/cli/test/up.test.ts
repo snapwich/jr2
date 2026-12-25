@@ -22,7 +22,7 @@ import {
   type PlacementWalk,
 } from "@jr2/orchestrator/internal";
 import { linkKit } from "./_kit.ts";
-import { MAP_PROPAGATION, mountedDigests } from "../src/mount-wait.ts";
+import { MAP_PROPAGATION, mountedDigests } from "../src/converge/mount-wait.ts";
 import {
   checkPodsOf,
   podFault,
@@ -38,7 +38,7 @@ import {
   tlsCauses,
   up,
 } from "../src/commands/up.ts";
-import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
+import { newCustodianKey, rawPublicKeyOf } from "../src/converge/instance-custodian.ts";
 import {
   harnessConfigJson,
   instanceObjects,
@@ -46,15 +46,15 @@ import {
   trustObject,
   PREFLIGHT_GUEST_ARG,
   PREFLIGHT_MCP_ARG,
-} from "../src/deploy.ts";
-import { fenceRefusal, fenceSeenOf } from "../src/fence-check.ts";
-import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
+} from "../src/converge/deploy.ts";
+import { fenceRefusal, fenceSeenOf } from "../src/converge/fence-check.ts";
+import { restrictedViolations, type PodLike } from "../src/converge/pod-security.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
 type PodContainer = { name: string; image?: string };
 type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
 type McpPreflightVerdict = { kind: "listed"; tools: string[] } | { kind: "refused" | "warn" | "fault"; reason: string };
-const harnessLines = (await import(new URL("../../harness/src/preflight-line.ts", import.meta.url).href)) as {
+const harnessLines = (await import(new URL("../../harness/src/provider/preflight-line.ts", import.meta.url).href)) as {
   preflightLine: (specifier: string, verdict: PreflightVerdict) => string;
   preflightStart: (specifier: string) => string;
   mcpPreflightLine: (server: string, verdict: McpPreflightVerdict) => string;
@@ -75,14 +75,14 @@ import {
   CAPABILITY_KEY_SECRET,
   capabilityKeyConfigMap,
   newCapabilityKey,
-} from "../src/repo-cache.ts";
-import type { BuildPort, ObservedImage } from "../src/build.ts";
+} from "../src/converge/repo-cache.ts";
+import type { BuildPort, ObservedImage } from "../src/converge/build.ts";
 import type { Io } from "../src/output.ts";
-import type { WorkspaceFacts } from "../src/converged.ts";
-import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
-import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
-import { OPERATOR_BOUNDARY, operatorBoundaryObjects } from "../src/operator-boundary.ts";
-import { vsockNodeLabel } from "../src/nodes.ts";
+import type { WorkspaceFacts } from "../src/converge/converged.ts";
+import { agentSandboxManifest, agentSandboxQuestion } from "../src/converge/agent-sandbox-install.ts";
+import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/converge/kata-install.ts";
+import { OPERATOR_BOUNDARY, operatorBoundaryObjects } from "../src/converge/operator-boundary.ts";
+import { vsockNodeLabel } from "../src/converge/nodes.ts";
 
 /** jr2's label of each sandbox.vsock value on a node (ADR-0085). */
 const VSOCK_LABELS: Record<string, string> = {
@@ -1124,33 +1124,33 @@ async function withOpenSlot(root: string, under?: "child" | "map"): Promise<stri
 async function mkKit(): Promise<string> {
   const kit = await mkdtemp(join(tmpdir(), "jr2-kit-"));
   const files: Record<string, string> = {
-    "deploy/harness/Dockerfile": "FROM node:24-slim\n",
-    "operator/Dockerfile": "FROM golang:1.23\n",
-    "operator/go.mod": "module github.com/snapwich/jr2/operator\n",
-    "operator/go.sum": "",
+    "images/harness/Dockerfile": "FROM node:24-slim\n",
+    "images/operator/Dockerfile": "FROM golang:1.23\n",
+    "packages/operator/go.mod": "module github.com/snapwich/jr2/packages/operator\n",
+    "packages/operator/go.sum": "",
     // And the Effector (ADR-0068), on /opt/jr2 beside it.
-    "effector/go.mod": "module github.com/snapwich/jr2/effector\n",
-    "effector/cmd/effector/main.go": "package main\n",
-    "effector/internal/wire/wire.go": "package wire\n",
+    "packages/custodian/go.mod": "module github.com/snapwich/jr2/packages/custodian\n",
+    "packages/custodian/cmd/effector/main.go": "package main\n",
+    "packages/custodian/internal/wire/wire.go": "package wire\n",
     "packages/harness/package.json": `{"name":"@jr2/harness"}`,
     // The Orchestrator Kit image (ADR-0069): its Dockerfile, its package and the kit packages it
     // depends on.
-    "deploy/orchestrator/Dockerfile": "FROM node:24-slim\n",
+    "images/orchestrator/Dockerfile": "FROM node:24-slim\n",
     "packages/orchestrator/package.json": `{"name":"@jr2/orchestrator"}`,
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
     // The Docker daemon's Kit image (ADR-0085).
-    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
-    "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
+    "images/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
+    "images/dockerd/jr2-dockerd": "#!/bin/sh\n",
     // The other Kit images of ADR-0038's set: each one's own folder, and the Go programs it builds.
-    "deploy/proxy/Dockerfile": "FROM scratch\n",
-    "deploy/effector/Dockerfile": "FROM alpine:3.21\n",
-    "deploy/guest/Dockerfile": "FROM scratch\n",
-    "deploy/sandbox/Dockerfile": "FROM node:24-slim\n",
-    "deploy/repo-cache/Dockerfile": "FROM alpine:3.21\n",
-    "effector/cmd/jr2-probe/main.go": "package main\n",
-    "effector/cmd/jr2-proxy/main.go": "package main\n",
-    "effector/cmd/jr2-guest/main.go": "package main\n",
-    "effector/cmd/jr2-install/main.go": "package main\n",
+    "images/proxy/Dockerfile": "FROM scratch\n",
+    "images/effector/Dockerfile": "FROM alpine:3.21\n",
+    "images/guest/Dockerfile": "FROM scratch\n",
+    "images/sandbox/Dockerfile": "FROM node:24-slim\n",
+    "images/repo-cache/Dockerfile": "FROM alpine:3.21\n",
+    "packages/custodian/cmd/jr2-probe/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-proxy/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-guest/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-install/main.go": "package main\n",
   };
   for (const [rel, content] of Object.entries(files)) {
     await mkdir(join(kit, dirname(rel)), { recursive: true });
@@ -3277,7 +3277,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
 });
 
 test("the TSDoc of operator.manage, the source of the config Reference, names the Secret and the ConfigMaps that operator.manage: false needs, and where the Isolation case reads and tries the nodes (ADR-0051, ADR-0085)", async () => {
-  const source = await readFile(join(REPO_ROOT, "packages", "orchestrator", "src", "config.ts"), "utf8");
+  const source = await readFile(join(REPO_ROOT, "packages", "orchestrator", "src", "config", "config.ts"), "utf8");
   const doc = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*manage\?: boolean;/.exec(source)?.[1];
   assert.ok(doc !== undefined, "no TSDoc on operator.manage");
   for (const fact of [
@@ -4643,8 +4643,8 @@ test("git ssh: every documented kubectl escape names a Secret key the Repo cache
   // Repo cache reads Flux's key names only (ADR-0051) — a line naming any other key builds a
   // Secret every clone refuses, reported as a credential error that never blames the key name. So
   // the prose and the agent are held to one list: whatever creds.go keys.
-  // The Instance's Repo cache reads them (operator/internal/instancecache, config.go).
-  const creds = await readFile(join(REPO_ROOT, "operator/internal/instancecache/config.go"), "utf8");
+  // The Instance's Repo cache reads them (packages/operator/internal/instancecache, config.go).
+  const creds = await readFile(join(REPO_ROOT, "packages/operator/internal/instancecache/config.go"), "utf8");
   const accepted = [...creds.matchAll(/secretKey\w+ += +"([^"]+)"/g)].map((m) => m[1]!);
   assert.ok(accepted.includes("identity") && accepted.includes("password"), "config.go still keys both shapes");
 
@@ -5715,8 +5715,8 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
     Object.entries(secret.data as Record<string, string>).map(([k, v]) => [k, Buffer.from(v, "base64").toString()]),
   );
   assert.equal(data.username, "x-access-token");
-  // The token is `password` (effector/internal/secrets/git.go): the Effector of a Workspace's Custodian mounts the
-  // push Secret and spends the token itself, so there is no Stand-in of it (ADR-0068).
+  // The token is `password` (packages/custodian/internal/secrets/git.go): the Effector of a Workspace's Custodian
+  // mounts the push Secret and spends the token itself, so there is no Stand-in of it (ADR-0068).
   assert.equal(data.password, "ghp_0123456789abcdef");
   assert.equal(data.token, undefined, "the token is under `password` alone");
   assert.equal(data.identity, "PRIVATE-PUSH");
@@ -5874,7 +5874,7 @@ test("the Orchestrator's Role writes no Service: a pod on the Fence has none (AD
 // --- Chart wrappers (ADR-0070): the walk reads an Open body's declaration --------------------------
 
 /** The Open body's constructor, by its module: the same module instance the kit's index loads. */
-const OPEN_BODY_SRC = new URL("./open-body.ts", KIT_SRC).href;
+const OPEN_BODY_SRC = new URL("./chart/open-body-actor.ts", KIT_SRC).href;
 
 /** A Chart wrapper lending `coder`, `tests` and a guard, allowing two models and `none`, with a
  * Chart door and one Chart file (`chart`: its TOML text, by default one the door admits). */
@@ -7560,7 +7560,7 @@ test("the check pod is made as a Custodian is made: a proxy sidecar holds the va
     "/usr/local/bin/tini",
     "--",
     "/usr/local/bin/node",
-    "/opt/jr2-harness/src/provider-preflight.ts",
+    "/opt/jr2-harness/src/server/provider-preflight.ts",
     "vllm/qwen-x",
     PREFLIGHT_MCP_ARG,
     "slack",

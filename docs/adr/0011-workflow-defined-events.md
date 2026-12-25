@@ -51,10 +51,10 @@ invoked the agent** (bubbling to ancestor states per statechart semantics — a 
 - **One catch point.** A call for an unregistered iid (settled run, exited state) is rejected at the demux.
 
 **Transport: the Agent's registration is read from the Sandbox** (ADR-0013). The Orchestrator speaks no MCP: it serves
-`GET /agents/:iid/surface` + `POST /agents/:iid/events` as requests that the Harness signs (ADR-0058), and the Harness
-of the Agent's placement reads them and presents the surface to its model as the Menu (the Harness re-reads per
-Submission, so the iid in the path is all the addressing needed). Lookup, validation, delivery, and lifecycle stay
-implemented once, in the registration table.
+`GET /agents/:iid/surface` + `POST /agents/:iid/events` to the Harness, on mutual TLS (ADR-0058), and the Harness of the
+Agent's placement reads them and presents the surface to its model as the Menu (the Harness re-reads per Submission, so
+the iid in the path is all the addressing needed). Lookup, validation, delivery, and lifecycle stay implemented once, in
+the registration table.
 
 ## External side: the same primitive over HTTP (`gate`), and each gate is a resource
 

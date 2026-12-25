@@ -7,23 +7,21 @@
 //   node packages/harness/scripts/guest-catalog.ts [out-file]   (default: guest-catalog.generated.ts)
 //
 // `just guest-catalog` runs it. The script formats the file with the repo's prettier config itself,
-// so the checked-in text is exactly what it makes. Run it at each pi bump. `test/guest-catalog.test.ts`
+// so the checked-in text is exactly what it makes. Run it at each pi bump. `test/claude-code/guest-catalog.test.ts`
 // is the gate: it checks the table against pi itself, and that the file is this script's text.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { format, resolveConfig } from "prettier";
+import { GUEST_HARNESS_API } from "@jr2/agent-protocol/wire";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-
-/** The wire API that a guest harness speaks. */
-const ANTHROPIC_MESSAGES = "anthropic-messages";
 
 /** The ids of the catalog's models on Anthropic Messages, by provider, in catalog order. A provider
  * with no such model is not in the table. */
 export function guestCatalog(): Record<string, string[]> {
   const table: Record<string, string[]> = {};
   for (const model of builtinModels().getModels()) {
-    if (model.api !== ANTHROPIC_MESSAGES) continue;
+    if (model.api !== GUEST_HARNESS_API) continue;
     (table[model.provider] ??= []).push(model.id);
   }
   return table;
@@ -31,7 +29,7 @@ export function guestCatalog(): Record<string, string[]> {
 
 /** The checked-in file, from the repo root. */
 export const GUEST_CATALOG_FILE = fileURLToPath(
-  new URL("../../orchestrator/src/guest-catalog.generated.ts", import.meta.url),
+  new URL("../../orchestrator/src/turns/guest-catalog.generated.ts", import.meta.url),
 );
 
 /** The table as the Orchestrator's source file, formatted as `out` (the file's path) is. */

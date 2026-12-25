@@ -1,12 +1,14 @@
-# operator/ is a Go module, not a pnpm package — intentionally excluded.
+# packages/operator and packages/custodian are Go modules, not pnpm packages: they have no package.json, so `packages/*`
+# does not take them.
 
 # The scaffold pins @jr2/* at the exact KIT_VERSION (ADR-0043), so the checkout's own instances must
 # resolve that literal to the local packages rather than to npm.
 linkWorkspacePackages: true
 
-# harness and orchestrator are devDependencies of each other: each one's tests hold the other's copy
-# of a shape equal to its own (the wire, the model keys). No runtime code crosses, and the kit is
-# zero-build, so no `pnpm -r` script depends on their order.
+# harness and orchestrator are devDependencies of each other: each one's tests use the other (the
+# client against the real Harness, the model keys that the two hold equal). No runtime code crosses:
+# what they share at run time is in agent-protocol. The kit is zero-build, so no `pnpm -r` script
+# depends on their order.
 ignoreWorkspaceCycles: true
 
 packages:
@@ -19,15 +21,18 @@ packages:
   - templates/*
   # System e2e acceptance suite (ADR-0010): black-box Cucumber.js specs that drive the real `jr2`
   # binary. A package so it owns its own `xstate`/cucumber deps (scaffolded instances resolve them).
-  - features
+  - e2e
   # The @kind tier's shared instance (ADR-0010): a workspace member so `jr2 up`'s image build can
   # `pnpm deploy` it; scenarios isolate by namespace, not by folder.
-  - features/kind-instance
+  - e2e/kind-instance
+  # The @model tier (ADR-0066): it measures a model, and does not accept a feature. It imports the e2e suite's
+  # `lib/` and `steps/` by relative path, and `e2e` imports nothing of it.
+  - evals
   # The @model tier's instance (ADR-0066): the same shape, a real model endpoint behind it.
-  - features/model-instance
+  - evals/model-instance
   # The @kind tier's instance for Docker access (ADR-0085): its own, because the no-KVM profile converges the
   # kind instance, and `jr2 up` refuses a Machine with Docker access there.
-  - features/docker-instance
+  - e2e/docker-instance
   # The docs site's hand-written pages and its navigation (ADR-0072): a member so its tests run in
   # `pnpm -r test`. Its tutorial fixture (`tutorial/greet/`) is NOT a member — its one failing test
   # is the tutorial's task, and the guard test in this package runs it.

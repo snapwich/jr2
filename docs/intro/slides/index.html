@@ -310,7 +310,7 @@ stateDiagram-v2
 
         <section data-kicker="agent work belongs off your laptop">
           <h2>headless: every UI can be a client</h2>
-          <!-- The routes are the Orchestrator's own (packages/orchestrator/src/http.ts). jr2 and the
+          <!-- The routes are the Orchestrator's own (packages/orchestrator/src/server/http.ts). jr2 and the
                Console ship; GitHub and your app are what the same API admits, not features. A Gate
                takes its answer from any caller — a person, CI, or a webhook translator. -->
           <div class="hub">
@@ -878,7 +878,7 @@ jr2Setup({
           <h2>Machines compose</h2>
           <!-- Sources: ADR-0049 (a package exports a Machine; composition is invoke; one run, one snapshot, one
                run id; customize), ADR-0054 (@jr2/machines ships `task` with Open parts; jr2 up refuses an unbound
-               one and prints the customize line), ADR-0012 (workspace()), ADR-0017 + packages/orchestrator/src/pool.ts
+               one and prints the customize line), ADR-0012 (workspace()), ADR-0017 + packages/orchestrator/src/authoring/pool.ts
                (pool(worker, spec): source, itemId, cap). The first block is the demo's own task.ts.
                A `task` nested under a parent gets no run id to name its branch after, so the parent passes `branch`
                in its input (branchOf in packages/machines/src/task.ts); pool's `itemInput` does the same per item.
@@ -950,7 +950,7 @@ jr2Setup({ actors: { triager, <b>coding</b> } })
         <section data-kicker="in the box">
           <h2>any model, chosen per Agent</h2>
           <!-- Sources: ADR-0018 (harness declares reach, the definition makes the choice; one custom
-               OpenAI-compatible provider), packages/harness/src/provider.ts (pi-ai's built-in catalog plus the custom
+               OpenAI-compatible provider), packages/harness/src/provider/provider.ts (pi-ai's built-in catalog plus the custom
                provider, one registry; `<provider>/<modelId>` split at the first slash), config.ts HeldSecret and
                ADR-0059 (a held secret goes to the Custodian alone; a known model key with no `hosts` is bound to the
                host pi's catalog sends its calls to; a model key in harness.env is refused, R1), ADR-0057 (Dials: model, thinkingLevel per
@@ -1007,8 +1007,8 @@ secrets: [{
                refused, kept, announced), ADR-0023/0031 (conversations are live-only: a restarted Harness has no
                history), ADR-0016/0027 (a dead Harness surfaces as agent.fault), task.ts (routes it to the review Gate
                and re-briefs with turns: 0).
-               Tested: features/kind.feature "a live Sandbox survives an orchestrator restart";
-               features/assembly.feature "a run whose Assembly the volume lost is refused, kept, readable and announced".
+               Tested: e2e/features/kind.feature "a live Sandbox survives an orchestrator restart";
+               e2e/features/assembly.feature "a run whose Assembly the volume lost is refused, kept, readable and announced".
                Caveat, not on the slide: a kill in the instant between admit and persist is at-most-once (ADR-0007). -->
           <div class="durable">
             <div class="line">

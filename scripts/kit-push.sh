@@ -32,7 +32,7 @@ registry="${1:-}"
 # The platforms the kit RELEASES for — both of the architectures a jr2 cluster runs on today (the home
 # cluster's nodes are arm64, this checkout's dev box is amd64); see docs/adr/0044, docs/adr/0045.
 #
-# MIRRORS `SUPPORTED_PLATFORMS` in packages/cli/src/build.ts, the set a checkout `jr2 up` intersects
+# MIRRORS `SUPPORTED_PLATFORMS` in packages/cli/src/converge/build.ts, the set a checkout `jr2 up` intersects
 # its cluster's node architectures with. Two lists, one truth — packages/cli/test/kit-push.test.ts
 # reads this default and fails the unit gate if the two ever disagree: a published set narrower than
 # the supported one is a cluster that resolves a Kit image it cannot run.
@@ -49,7 +49,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # manifests and this follows them.
 #
 # The cross-check is not ceremony: `KIT_VERSION` — the constant `publishedKitRefs()` actually builds
-# its refs from — is read out of `@jr2/orchestrator`'s manifest (packages/orchestrator/src/config.ts),
+# its refs from — is read out of `@jr2/orchestrator`'s manifest (packages/orchestrator/src/config/config.ts),
 # and `@jr2/cli` depends on it by `workspace:*`, so the two are one number in every published kit. The
 # kit is LOCKSTEP (ADR-0055) and scripts/release.sh owns what that means — every `packages/*`
 # manifest and every exact `@jr2/*` pin — so it is asked, not re-implemented: a manifest that
@@ -63,19 +63,19 @@ version="$(node -p "require('$root/packages/cli/package.json').version")"
 
 # The Kit images: repo, Dockerfile, build context (contexts are relative to the kit root).
 #
-# MIRRORS `KIT_IMAGES` in packages/cli/src/build.ts, which is what a CHECKOUT `jr2 up` builds from
+# MIRRORS `KIT_IMAGES` in packages/cli/src/converge/build.ts, which is what a CHECKOUT `jr2 up` builds from
 # the same sources at content-addressed tags. Two lists, one truth — packages/cli/test/kit-push.test.ts
 # reads this block and fails the unit gate if the two ever disagree, so the drift cannot be silent.
 images=(
-  "jr2-orchestrator|deploy/orchestrator/Dockerfile|."
-  "jr2-operator|operator/Dockerfile|operator"
-  "jr2-harness|deploy/harness/Dockerfile|."
-  "jr2-proxy|deploy/proxy/Dockerfile|."
-  "jr2-effector|deploy/effector/Dockerfile|."
-  "jr2-guest|deploy/guest/Dockerfile|."
-  "jr2-sandbox|deploy/sandbox/Dockerfile|deploy/sandbox"
-  "jr2-repo-cache|deploy/repo-cache/Dockerfile|operator"
-  "jr2-dockerd|deploy/dockerd/Dockerfile|."
+  "jr2-orchestrator|images/orchestrator/Dockerfile|."
+  "jr2-operator|images/operator/Dockerfile|packages/operator"
+  "jr2-harness|images/harness/Dockerfile|."
+  "jr2-proxy|images/proxy/Dockerfile|."
+  "jr2-effector|images/effector/Dockerfile|."
+  "jr2-guest|images/guest/Dockerfile|."
+  "jr2-sandbox|images/sandbox/Dockerfile|images/sandbox"
+  "jr2-repo-cache|images/repo-cache/Dockerfile|packages/operator"
+  "jr2-dockerd|images/dockerd/Dockerfile|."
 )
 
 # A named docker-container builder, created once: the default `docker` driver cannot build more than

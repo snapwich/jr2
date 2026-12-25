@@ -1,9 +1,9 @@
 // The cases of the rule of `jr2-sandbox-privileged` (ADR-0085): each pod, and what `restrictedViolations` refuses in
 // it. The CEL of the policy (RESTRICTED_CEL) holds the same checks: a test of docker-guard.test.ts writes the policy's CEL
-// and these cases to operator/testdata/restricted-cel.cases.json, and a Go test of the operator
+// and these cases to packages/cli/testdata/restricted-cel.cases.json, and a Go test of the operator
 // (internal/workspace/restrictedcel_test.go) runs each case through that CEL with the API server's CEL library.
 
-import type { PodLike } from "../../src/pod-security.ts";
+import type { PodLike } from "../../src/converge/pod-security.ts";
 
 type Sc = NonNullable<PodLike["spec"]["containers"][number]["securityContext"]>;
 
@@ -15,7 +15,8 @@ export const RESTRICTED_SC: Sc = {
   seccompProfile: { type: "RuntimeDefault" },
 };
 
-/** A Sandbox's pod with the Docker daemon, as the operator composes it (operator/internal/workspace compose.go). */
+/** A Sandbox's pod with the Docker daemon, as the operator composes it
+ * (packages/operator/internal/workspace compose.go). */
 export function daemonPod(runtimeClassName?: string, role = "sandbox"): PodLike {
   return {
     metadata: { name: "p", labels: { "jr2.dev/role": role, "jr2.dev/pair": "p" } },

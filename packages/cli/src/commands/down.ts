@@ -26,15 +26,15 @@
 
 import { basename } from "node:path";
 import { loadConfig, SANDBOX_PRIVILEGED_POLICY } from "@jr2/orchestrator/internal";
-import { pnpmDockerBuild } from "../build.ts";
-import { uninstallAgentSandbox } from "../agent-sandbox-install.ts";
-import { removeDockerGuard } from "../docker-guard.ts";
-import { OPERATOR_BOUNDARY, removeOperatorBoundary } from "../operator-boundary.ts";
-import { KIT_VERSION, LABEL_INSTANCE, operatorManifest } from "../deploy.ts";
+import { pnpmDockerBuild } from "../converge/build.ts";
+import { uninstallAgentSandbox } from "../converge/agent-sandbox-install.ts";
+import { removeDockerGuard } from "../converge/docker-guard.ts";
+import { OPERATOR_BOUNDARY, removeOperatorBoundary } from "../converge/operator-boundary.ts";
+import { KIT_VERSION, LABEL_INSTANCE, operatorManifest } from "../converge/deploy.ts";
 import { resolveRoot } from "../instance.ts";
 import { kubectlAdmin } from "../kube.ts";
 import { activity, confirmOrBail, type Io } from "../output.ts";
-import { sweepImages } from "../sweep.ts";
+import { sweepImages } from "../converge/sweep.ts";
 import { parseCommand } from "../command-table.ts";
 
 export async function down(args: string[], io: Io): Promise<number> {

@@ -1,0 +1,32 @@
+{
+  "name": "@jr2/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm run test:unit",
+    "test:unit": "node --test --test-global-setup=../scripts/test-tmpdir.ts lib/*.test.ts",
+    "test:e2e": "cucumber-js",
+    "test:e2e:kind": "cucumber-js --profile kind",
+    "test:e2e:kind-docker": "cucumber-js --profile kind-docker",
+    "test:e2e:kind-nokvm": "cucumber-js --profile kind-nokvm",
+    "test:e2e:proto": "cucumber-js --profile proto",
+    "test:e2e:dist": "cucumber-js --profile dist",
+    "test:e2e-console": "cucumber-js --profile console"
+  },
+  "devDependencies": {
+    "@cucumber/cucumber": "^13.0.0",
+    "@jr2/agent-protocol": "workspace:*",
+    "@jr2/cli": "workspace:*",
+    "@jr2/orchestrator": "workspace:*",
+    "@types/node": "^26.0.1",
+    "playwright": "^1.62.1",
+    "smol-toml": "^1.9.1",
+    "xstate": "^5.18.0",
+    "zod": "^4.4.3"
+  }
+}

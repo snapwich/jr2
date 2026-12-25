@@ -6,8 +6,8 @@
 
 // First, before any other module of the Harness runs: node must look for modules in jr2's folders
 // alone (ADR-0076, `module-paths.ts`).
-import "./module-paths-guard.ts";
-import { logLine } from "./log-line.ts";
+import "./lib/module-paths-guard.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 
 if (!process.env.JR2_PLACEMENT) {
   const why = "JR2_PLACEMENT is not set: the Harness runs only as the `harness` container of a Custodian (ADR-0058)";
@@ -19,4 +19,4 @@ if (!process.env.JR2_PLACEMENT) {
   );
   process.exit(2);
 }
-await import("./custodian-main.ts");
+await import("./server/custodian-main.ts");

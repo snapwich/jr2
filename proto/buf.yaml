@@ -1,0 +1,6 @@
+# The lint of jr2's protobuf files (ADR-0088). Each file is in the folder that its package names.
+version: v2
+lint:
+  use:
+    - STANDARD
+    - COMMENTS

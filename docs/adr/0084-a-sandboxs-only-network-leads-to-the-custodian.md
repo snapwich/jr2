@@ -97,14 +97,15 @@ and that holds when Workspace code is root in the Sandbox.
   the dial guard and the Egress list, in jr2's own code, decide it.
 - **The guest agent dials its Custodian.** The Sandbox admits no connection, so the guest agent opens each connection to
   the Harness and to the Effector, each on a port for the guest agent alone, over TLS in which it accepts only their two
-  keys (ADR-0058), and they send their calls on those connections. At the start of each connection the guest agent gives
-  the value of that listener. The operator derives one value for each listener from the random value of the Workspace
-  object (ADR-0001): HMAC-SHA256 keyed with that value, over `jr2-guest/harness` and over `jr2-guest/effector`, in
-  base64url with no padding. The `harness` container holds only the first, the `effector` container only the second, and
-  the Sandbox's guest agent both; no container of the Custodian holds the Workspace object's value. The two containers
-  share the pod's network, so each can reach the other's guest listener, and with one value for both the `harness`
-  container could give the hello that the Effector's listener accepts. The guest agent of a Command pod gives the value
-  of its Command object to the Effector alone
+  keys (ADR-0058), and they send their calls on those connections, in the frames of the guest protocol
+  ([ADR-0088](0088-the-guest-protocol-is-defined-in-protobuf-and-each-end-refuses-what-it-does-not-know.md)). At the
+  start of each connection the guest agent gives the value of that listener. The operator derives one value for each
+  listener from the random value of the Workspace object (ADR-0001): HMAC-SHA256 keyed with that value, over
+  `jr2-guest/harness` and over `jr2-guest/effector`, in base64url with no padding. The `harness` container holds only
+  the first, the `effector` container only the second, and the Sandbox's guest agent both; no container of the Custodian
+  holds the Workspace object's value. The two containers share the pod's network, so each can reach the other's guest
+  listener, and with one value for both the `harness` container could give the hello that the Effector's listener
+  accepts. The guest agent of a Command pod gives the value of its Command object to the Effector alone
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), and the operator refuses a
   Command object whose value is the Workspace object's value or one of the two derived from it. So the Harness and the
   Effector know which pod a connection is from, and a Command pod cannot answer as the Sandbox. A value is not a secret

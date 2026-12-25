@@ -17,10 +17,10 @@ import { createServer, type Server } from "node:http";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import { orchestratorReach } from "../../src/custodian-wire.ts";
-import { makeKeyCert } from "../../src/key-cert.ts";
-import type { MenuReach, Surface } from "../../src/menu.ts";
-import { pinnedServerOptions } from "../../src/pinned-tls.ts";
+import { orchestratorReach } from "../../src/server/custodian-wire.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
+import type { MenuReach, Surface } from "../../src/turn/menu.ts";
+import { pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 
 // ─── the scripted provider ───────────────────────────────────────────────────
 

@@ -257,8 +257,8 @@ ends apart, and the two details have one shape.
 
 ## Tests
 
-The default e2e tier (`features/standing-pool.feature`) and `pool-sources.test.ts` prove the standing Pool of runs: a
-push Source, the held items and `hold`, `cap`, `reread`, the latch and merged reads, a restart and a hand-over with no
+The default e2e tier (`e2e/features/standing-pool.feature`) and `pool-sources.test.ts` prove the standing Pool of runs:
+a push Source, the held items and `hold`, `cap`, `reread`, the latch and merged reads, a restart and a hand-over with no
 item lost or started twice, a hand-over across a changed callee door, and the key per Workflow. They read with a
 promise, because the default tier has no Instance Effector. The `@kind` tier proves a read through an `http` Effect.
 

@@ -1,0 +1,3817 @@
+[
+  {
+    "name": "a read",
+    "run": ["guest", "harness"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a read that fails, and then one that is good",
+    "run": ["guest", "harness"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/none",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ENOENT",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a read of a file above the max",
+    "run": ["guest", "harness"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "9"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ETOOLARGE",
+            "message": "words"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a write, a rename that keeps a file, and one that replaces it",
+    "run": ["guest", "harness"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "write": {
+            "path": "ROOT/g",
+            "data": "bmV3"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "done": {}
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "rename": {
+            "root": "ROOT",
+            "from": "f",
+            "to": "g",
+            "ifThere": "IF_THERE_FAIL"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "error": {
+            "code": "EEXIST",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 3,
+          "rename": {
+            "root": "ROOT",
+            "from": "f",
+            "to": "g",
+            "ifThere": "IF_THERE_REPLACE"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 3,
+          "done": {}
+        }
+      }
+    ],
+    "after": {
+      "f": null,
+      "g": "0123456789"
+    }
+  },
+  {
+    "name": "a stat, an lstat and a readdir",
+    "run": ["guest", "harness"],
+    "files": {
+      "f": "0123456789",
+      "h": ""
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "stat": {
+            "path": "ROOT/f"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "statResult": {
+            "kind": "STAT_KIND_FILE",
+            "size": "10",
+            "mtimeMs": "1700000000000",
+            "realpath": "ROOT/f"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "lstat": {
+            "path": "ROOT/f"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "lstatResult": {
+            "kind": "FILE_KIND_FILE",
+            "size": "10",
+            "mtimeMs": "1700000000000",
+            "target": ""
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 3,
+          "readdir": {
+            "path": "ROOT",
+            "max": 5
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 3,
+          "readdirResult": {
+            "names": ["f", "h"]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "an unlink, a mkdir and a remove in two calls",
+    "run": ["guest", "harness"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "unlink": {
+            "path": "ROOT/f"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "done": {}
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "mkdir": {
+            "root": "ROOT",
+            "path": "a/b"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "done": {}
+        }
+      },
+      {
+        "to": {
+          "call": 3,
+          "remove": {
+            "root": "ROOT",
+            "path": "a",
+            "max": 1
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 3,
+          "removeResult": {
+            "removed": "REMOVED_PART"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 4,
+          "remove": {
+            "root": "ROOT",
+            "path": "a",
+            "max": 1
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 4,
+          "removeResult": {
+            "removed": "REMOVED_ALL"
+          }
+        }
+      }
+    ],
+    "after": {
+      "f": null,
+      "a": null
+    }
+  },
+  {
+    "name": "a process: its output and its exit code",
+    "run": ["guest", "harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sh", "-c", "printf out; exit 3"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "output": {
+            "stream": "OUTPUT_STREAM_STDOUT",
+            "data": "b3V0"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 3
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a process with a stdin",
+    "run": ["guest", "harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["cat"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": true,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "output": {
+            "stream": "OUTPUT_STREAM_STDOUT",
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "Y2Q="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "output": {
+            "stream": "OUTPUT_STREAM_STDOUT",
+            "data": "Y2Q="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdinEnd": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a process that gets a signal, and later frames after its exit do nothing",
+    "run": ["guest", "harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "signal": {
+            "name": "SIGTERM"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "signal": "SIGTERM"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "signal": {
+            "name": "SIGKILL"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "exit": {
+            "code": 0
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "each later frame of a process that has ended does nothing",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": true,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "YQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdinEnd": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "pause": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "resume": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "signal": {
+            "name": "no name"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a program that is not there",
+    "run": ["guest", "harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["no-such-program"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ENOENT",
+            "message": "words"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "two calls at a time, the later one first",
+    "run": ["guest", "harness"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["cat"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": true,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdinEnd": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a stream read in its first window",
+    "run": ["guest", "harness", "effector"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 100
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "part": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readEnd": {
+            "total": "10"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a stream read that waits for each credit",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 3
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "part": {
+            "data": "MDEy"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "credit": {
+            "bytes": 4
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "part": {
+            "data": "MzQ1Ng=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "credit": {
+            "bytes": 3
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "part": {
+            "data": "Nzg5"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readEnd": {
+            "total": "10"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "credit": {
+            "bytes": 1
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "cancel": {}
+        }
+      },
+      {
+        "to": {
+          "call": 3,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 3,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a stream read that is canceled",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 0
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "cancel": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ECANCELED",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "cancel": {}
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a stream read of a file above the max: no ReadOpened",
+    "run": ["guest", "harness", "effector"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "9",
+            "window": 9
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ETOOLARGE",
+            "message": "words"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a stream write",
+    "run": ["guest", "harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "YWJj"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "wrote": {
+            "total": "3"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "ZGU="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "wrote": {
+            "total": "5"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "close": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeEnd": {
+            "total": "5"
+          }
+        }
+      }
+    ],
+    "after": {
+      "new": "abcde"
+    }
+  },
+  {
+    "name": "a stream write that is canceled",
+    "run": ["guest", "harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "YWJj"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "wrote": {
+            "total": "3"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "cancel": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ECANCELED",
+            "message": "words"
+          }
+        }
+      }
+    ],
+    "after": {
+      "new": null
+    }
+  },
+  {
+    "name": "a stream write onto a name that is there",
+    "run": ["guest", "harness", "effector"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "f",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EEXIST",
+            "message": "words"
+          }
+        }
+      }
+    ],
+    "after": {
+      "f": "0123456789"
+    }
+  },
+  {
+    "name": "the peer skips numbers",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 5,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 5,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 4294967295,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 4294967295,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a request with a wrong value: EINVAL, and the connection goes on",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "../f",
+            "max": "100",
+            "window": 100
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "error": {
+            "code": "EINVAL",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "credit": {
+            "bytes": 1
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 3,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 3,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a signal with a wrong value fails its process: Error in the place of Exit",
+    "run": ["guest", "harness"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "signal": {
+            "name": "TERM"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a signal that Linux does not have fails its process",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "signal": {
+            "name": "SIGNOPE"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a credit of 0 fails its stream",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 0
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "credit": {
+            "bytes": 0
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "an empty chunk fails its stream, and its file is removed",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": ""
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ],
+    "after": {
+      "new": null
+    }
+  },
+  {
+    "name": "stdin for a process with no stdin fails it",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "stdin: the process has no stdin"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "stdin after its end fails the process",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": true,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdinEnd": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "stdin": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "stdin: it came after the end of the stdin"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a cancel for a process fails it",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["sleep", "100"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "cancel": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "cancel: a process takes no such frame"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a chunk for a stream read fails it",
+    "run": ["guest"],
+    "files": {
+      "f": "0123"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 0
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "4",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "YWI="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "chunk: this stream takes no such frame"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a credit for a stream write fails it, and its file is removed",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "f",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "credit": {
+            "bytes": 5
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "credit: this stream takes no such frame"
+          }
+        }
+      }
+    ],
+    "after": {
+      "f": null
+    }
+  },
+  {
+    "name": "a call number of 0",
+    "run": ["guest"],
+    "steps": [
+      {
+        "toHex": "00000009 0800 4205 0a012f 1001"
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a call number that is used again",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a new call with a smaller number",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 7,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 7,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 6,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a number that a wrong request used",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "EINVAL",
+            "message": "words"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a later frame before any call",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "credit": {
+            "bytes": 1
+          }
+        }
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a later frame for a number that the peer skipped",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 3,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 3,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "cancel": {}
+        }
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a later frame with a wrong value for a call that was never opened",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "credit": {
+            "bytes": 0
+          }
+        }
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "an unlink and a pause in one frame: nothing is removed",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "unlink": {
+            "path": "ROOT/f"
+          }
+        },
+        "append": "3200"
+      },
+      {
+        "ends": "guest"
+      }
+    ],
+    "after": {
+      "f": "0123456789"
+    }
+  },
+  {
+    "name": "a length of 0",
+    "run": ["guest"],
+    "steps": [
+      {
+        "toHex": "00000000"
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a length above the bound",
+    "run": ["guest"],
+    "steps": [
+      {
+        "toHex": "04000001"
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a request with a field that the definition does not name",
+    "run": ["guest"],
+    "steps": [
+      {
+        "toHex": "00000009 0801 5205 0a012f 1001"
+      },
+      {
+        "ends": "guest"
+      }
+    ]
+  },
+  {
+    "name": "a rename that does not say what becomes of the new name: nothing moves",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789",
+      "g": "keep"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "rename": {
+            "root": "ROOT",
+            "from": "f",
+            "to": "g"
+          }
+        }
+      },
+      {
+        "ends": "guest"
+      }
+    ],
+    "after": {
+      "f": "0123456789",
+      "g": "keep"
+    }
+  },
+  {
+    "name": "a rename whose word is 0: nothing moves",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789",
+      "g": "keep"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "rename": {
+            "root": "ROOT",
+            "from": "f",
+            "to": "g",
+            "ifThere": "IF_THERE_UNSPECIFIED"
+          }
+        }
+      },
+      {
+        "ends": "guest"
+      }
+    ],
+    "after": {
+      "f": "0123456789",
+      "g": "keep"
+    }
+  },
+  {
+    "name": "a wrong frame ends the calls that are open: a stream write removes its file",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "YWJj"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "wrote": {
+            "total": "3"
+          }
+        }
+      },
+      {
+        "toHex": "00000000"
+      },
+      {
+        "ends": "guest"
+      }
+    ],
+    "after": {
+      "new": null
+    }
+  },
+  {
+    "name": "a write that is cut: nothing is written",
+    "run": ["guest"],
+    "files": {
+      "f": "0123456789"
+    },
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "write": {
+            "path": "ROOT/f",
+            "data": "bmV3"
+          }
+        },
+        "cut": 1
+      },
+      {
+        "ends": "peer"
+      }
+    ],
+    "after": {
+      "f": "0123456789"
+    }
+  },
+  {
+    "name": "the peer ends the connection in a stream write: its file is removed",
+    "run": ["guest"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ],
+    "after": {
+      "new": null
+    }
+  },
+  {
+    "name": "the hello, and then the events: a call goes on beside them",
+    "run": ["harness"],
+    "greeting": true,
+    "steps": [
+      {
+        "from": {
+          "call": 0,
+          "hello": {
+            "value": "pod-value-1"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 0,
+          "memoryKill": {
+            "limitBytes": "1000",
+            "ageMs": "0",
+            "dropped": 0,
+            "guard": {
+              "peakBytes": "900",
+              "top": [
+                {
+                  "name": "node",
+                  "bytes": "5"
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 0,
+          "memoryPeak": {
+            "peakBytes": "5",
+            "limitBytes": "9"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 0,
+          "memoryKill": {
+            "limitBytes": "1000",
+            "ageMs": "0",
+            "dropped": 0,
+            "kernel": {
+              "processes": 2,
+              "cause": "KILL_CAUSE_SANDBOX"
+            }
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a kill with a wrong name: the list goes, and the kill stays",
+    "run": ["harness"],
+    "steps": [
+      {
+        "from": {
+          "call": 0,
+          "memoryKill": {
+            "limitBytes": "1000",
+            "ageMs": "0",
+            "dropped": 0,
+            "guard": {
+              "peakBytes": "900",
+              "top": [
+                {
+                  "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "bytes": "5"
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a peak with a wrong value is dropped",
+    "run": ["harness"],
+    "steps": [
+      {
+        "from": {
+          "call": 0,
+          "memoryPeak": {
+            "peakBytes": "0",
+            "limitBytes": "9"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a kill with a wrong limit",
+    "run": ["harness"],
+    "steps": [
+      {
+        "from": {
+          "call": 0,
+          "memoryKill": {
+            "limitBytes": "0",
+            "ageMs": "0",
+            "dropped": 0,
+            "kernel": {
+              "processes": 2,
+              "cause": "KILL_CAUSE_LIMIT"
+            }
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an event before the hello",
+    "run": ["harness"],
+    "greeting": true,
+    "steps": [
+      {
+        "from": {
+          "call": 0,
+          "memoryPeak": {
+            "peakBytes": "5",
+            "limitBytes": "9"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a second hello",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "from": {
+          "call": 0,
+          "hello": {
+            "value": "pod-value-1"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an event at the Effector",
+    "run": ["effector"],
+    "steps": [
+      {
+        "from": {
+          "call": 0,
+          "memoryPeak": {
+            "peakBytes": "5",
+            "limitBytes": "9"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an answer for a call that was never opened",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a frame after the exit",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "output": {
+            "stream": "OUTPUT_STREAM_STDOUT",
+            "data": "bGF0ZQ=="
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a second exit",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "output before started",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "output": {
+            "stream": "OUTPUT_STREAM_STDOUT",
+            "data": "ZWFybHk="
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an exit before started",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "started two times",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "the answer of another request",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "done": {}
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a read that gets a stat",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "statResult": {
+            "kind": "STAT_KIND_FILE",
+            "size": "1",
+            "mtimeMs": "1",
+            "realpath": "/f"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a file above the max of its read",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "3"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "MDEyMw=="
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "more names than the max of the readdir",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "readdir": {
+            "path": "ROOT",
+            "max": 1
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readdirResult": {
+            "names": ["a", "b"]
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a target for a file that is no link",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "lstat": {
+            "path": "ROOT/f"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "lstatResult": {
+            "kind": "FILE_KIND_FILE",
+            "size": "1",
+            "mtimeMs": "1",
+            "target": "x"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a link with no target",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "lstat": {
+            "path": "/l"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "lstatResult": {
+            "kind": "FILE_KIND_LINK",
+            "size": "1",
+            "mtimeMs": "5",
+            "target": ""
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "names that are not sorted, and one two times: a peer takes them",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "readdir": {
+            "path": "/d",
+            "max": 10
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readdirResult": {
+            "names": ["b", "a", "a"]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "ETOOLARGE for a request with no max",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "mkdir": {
+            "root": "/r",
+            "path": "d"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ETOOLARGE",
+            "message": "large"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "ETOOLARGE for a stream write",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "/r",
+            "path": "f",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ETOOLARGE",
+            "message": "large"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "ETOOLARGE for a process",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["x"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "error": {
+            "code": "ETOOLARGE",
+            "message": "large"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a kind that the call cannot get: the Harness does not wait for the rest of a large frame",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["x"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "fromHex": "03c0000c0801428580801e0a8080801e6161616161616161"
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream read: a part before it is open",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 100
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "part": {
+            "data": "MA=="
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream read: open two times",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 100
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream read: a size above the max",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "9",
+            "window": 9
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream read: a part above the credit",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 3
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "part": {
+            "data": "MDEyMw=="
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream read: parts above the max",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "3",
+            "window": 3
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "3",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "part": {
+            "data": "MDEyMw=="
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream read: a wrong total at the end",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamRead": {
+            "root": "ROOT",
+            "path": "f",
+            "max": "100",
+            "window": 100
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readOpened": {
+            "size": "10",
+            "links": "1"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "part": {
+            "data": "MDEyMw=="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readEnd": {
+            "total": "5"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream write: a count of a chunk that was not sent",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "wrote": {
+            "total": "1"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream write: a wrong count",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "YWJj"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "wrote": {
+            "total": "2"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream write: the end before the close",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "YWJj"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "wrote": {
+            "total": "3"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeEnd": {
+            "total": "3"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a stream write: a wrong total at the end",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "streamWrite": {
+            "root": "ROOT",
+            "path": "new",
+            "mode": 384
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeOpened": {}
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "chunk": {
+            "data": "YWJj"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "wrote": {
+            "total": "3"
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 1,
+          "close": {}
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "writeEnd": {
+            "total": "4"
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a caller gives up on a read: its late answer is dropped, and the next call is good",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "giveUp": 1
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "bGF0ZQ=="
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "readResult": {
+            "data": "MDEyMzQ1Njc4OQ=="
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a caller gives up on a read: a frame after its last one is wrong",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "giveUp": 1
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "bGF0ZQ=="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "readResult": {
+            "data": "bGF0ZQ=="
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a caller gives up on a process: its frames are dropped until its exit",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "giveUp": 1
+      },
+      {
+        "from": {
+          "call": 1,
+          "output": {
+            "stream": "OUTPUT_STREAM_STDOUT",
+            "data": "bGF0ZQ=="
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {
+            "code": 0
+          }
+        }
+      },
+      {
+        "to": {
+          "call": 2,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 2,
+          "exit": {
+            "code": 0
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a caller gives up on a process: its frames still have an order",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "giveUp": 1
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an answer with a wrong value",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 1
+          }
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an answer with an absent field",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "exit": {}
+        }
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an answer with an event's number",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "fromHex": "00000006 0800 2a020802"
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "started and exit in one frame",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "fromHex": "0000000a 0801 2a020802 3a020800"
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an answer with a field that the definition does not name",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "fromHex": "00000008 0801 2a0408023801"
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a length of 0 from the guest agent",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "fromHex": "00000000"
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a length above the bound of the Harness",
+    "run": ["harness"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "read": {
+            "path": "ROOT/f",
+            "max": "100"
+          }
+        }
+      },
+      {
+        "fromHex": "04000001"
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "a length above the bound of the Effector",
+    "run": ["effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "fromHex": "00040001"
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  },
+  {
+    "name": "an output that is cut",
+    "run": ["harness", "effector"],
+    "steps": [
+      {
+        "to": {
+          "call": 1,
+          "spawn": {
+            "argv": ["true"],
+            "env": {
+              "PATH": "/usr/bin:/bin"
+            },
+            "cwd": "ROOT",
+            "stdin": false,
+            "atEnd": "AT_END_KILL",
+            "oomInherit": {},
+            "guestHarness": false
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "started": {
+            "pid": 4321
+          }
+        }
+      },
+      {
+        "from": {
+          "call": 1,
+          "output": {
+            "stream": "OUTPUT_STREAM_STDOUT",
+            "data": "YWJj"
+          }
+        },
+        "cut": 1
+      },
+      {
+        "ends": "peer"
+      }
+    ]
+  }
+]

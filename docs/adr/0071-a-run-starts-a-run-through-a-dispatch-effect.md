@@ -176,10 +176,10 @@ composition and does not replace it. The two uses stay two mechanisms.
   the caller's. A publish that keeps the caller and drops the callee is refused by the walk, as above; one that drops
   both leaves a live caller to answer `refused` with the 404's report when it dispatches; pinning a dispatch to the
   caller's Assembly would run a Workflow the Instance no longer publishes.
-- **Tests.** The mechanics tier (socket-free, the stub Harness; `features/dispatch.feature`) owns the in-process path:
-  the ledger row and the listing both ways, `wait` and the served output, restore mid-wait with one run, cancel of the
-  caller with the callee live, the 400 and the 404 as output, the publish refusal of a miss, and two HTTP starts under
-  one key as one run. One `@kind` scenario has the Instance dispatch to ITSELF by url and token, so the Instance
+- **Tests.** The mechanics tier (socket-free, the stub Harness; `e2e/features/dispatch.feature`) owns the in-process
+  path: the ledger row and the listing both ways, `wait` and the served output, restore mid-wait with one run, cancel of
+  the caller with the callee live, the 400 and the 404 as output, the publish refusal of a miss, and two HTTP starts
+  under one key as one run. One `@kind` scenario has the Instance dispatch to ITSELF by url and token, so the Instance
   Effector's foreign path, the key and the poll run with no second cluster, across an Orchestrator restart. No `@model`
   claim: the four new pick answer texts are rendered by the generic path every Effect's answer takes.
 

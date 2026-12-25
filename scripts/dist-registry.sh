@@ -99,7 +99,7 @@ case "${1:-}" in
     # An exact version: verdaccio 7 refuses the fake publish token above, so an unpinned npx broke
     # this loop the day 7.0.0 became `latest`.
     VERDACCIO_STORAGE_PATH="$dir/registry" nohup npx --yes verdaccio@6.11.1 \
-      --config "$root/deploy/verdaccio.yaml" --listen "$port" > "$log_file" 2>&1 &
+      --config "$root/e2e/clusters/verdaccio.yaml" --listen "$port" > "$log_file" 2>&1 &
     echo $! > "$pid_file"
     set +m
     # First run pulls verdaccio through npx, so the wait is generous.

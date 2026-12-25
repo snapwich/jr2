@@ -1,7 +1,7 @@
 {
   "name": "@jr2/agent-protocol",
   "version": "0.13.0",
-  "description": "The jr2 Orchestrator↔Agent wire: defineEvent and nothing else.",
+  "description": "What the jr2 Orchestrator and its Harness share.",
   "license": "MIT",
   "private": false,
   "publishConfig": {
@@ -29,15 +29,14 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    "./key-cert": "./src/key-cert.ts",
+    "./log-line": "./src/log-line.ts",
+    "./pinned-tls": "./src/pinned-tls.ts",
+    "./wire": "./src/wire.ts"
   },
-  "types": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-global-setup=../../scripts/test-tmpdir.ts"
-  },
-  "dependencies": {
-    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^26.0.1"

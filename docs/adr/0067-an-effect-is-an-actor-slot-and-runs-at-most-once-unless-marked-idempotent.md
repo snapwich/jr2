@@ -63,8 +63,8 @@ through the run host and holds no secret.
   shapes the pick in its own send, and outside one shapes no pick while two Agents' states are active; on an entry or an
   exit below no Agent's state it sets nothing. One action object written in several places runs from each by that
   place's rule alone, never by their sum (ADR-0024): as each Machine's actor is created, before its first state is
-  entered, the run host gives each place a copy of its own (`placeAnswers`, `packages/orchestrator/src/pick.ts`). An
-  `answer` an `enqueueActions` enqueues runs from the place the enqueuing action is written: the copy given to that
+  entered, the run host gives each place a copy of its own (`placeAnswers`, `packages/orchestrator/src/turns/pick.ts`).
+  An `answer` an `enqueueActions` enqueues runs from the place the enqueuing action is written: the copy given to that
   place hands each action its `collect` enqueues, at any depth, the same seat. The load walk cannot see inside an
   `enqueueActions`, so one enqueued on an entry or exit below no Agent's state sets nothing and is not warned. That
   writes xstate internals — a state node's `entry` and `exit` lists, the `actions` of the transition objects xstate
@@ -129,7 +129,7 @@ through the run host and holds no secret.
   A secret the auth or a header names may be `secret(open)`, whose name the composer binds once in the same way; one in
   the url is refused. `request(input)` returns the run's part alone: `path` segments and a JSON or text body. So an
   Agent's param reaches a path segment or a body, never the host, a header or a secret. It runs in the Instance
-  Effector, which builds the request and holds the secrets (ADR-0068); the Orchestrator signs the call and holds none.
+  Effector, which builds the request and holds the secrets (ADR-0068); the Orchestrator sends the call and holds none.
   Its body may instead be a Worktree file, `body: file(path, { segments?, contentType? })`: the file's path relative to
   the Worktree its input names (`worktree`), which needs a cut's settled row, as a `push` does — or to `/work` itself in
   a Workspace with no Repo Slot (ADR-0051), the folder its steps share — and the url's path segments — each a value or a
@@ -365,7 +365,7 @@ through the run host and holds no secret.
   the published tip's tree. The map's cost is bounded by the push's size.
 - **The sync: after every push whose published commit is not the Agent's own, the Agent's branch moves to it** — signed
   copies, or one squashed commit, signed or not; the decision keys on `published` ≠ `source`, never on `sign` — in the
-  Sandbox, at the Harness's call (`POST /sync`, on the Harness's signed wire, ADR-0058), from the bundle the Effector
+  Sandbox, at the Harness's call (`POST /sync`, on the Harness's mutual TLS, ADR-0058), from the bundle the Effector
   wrote, which the Orchestrator relays: the Effector writes nothing into the Sandbox. The Harness sends the bundle to
   the guest agent. Under a cleared environment and a config that names no hook, no fsmonitor, no alternate-refs command
   and no maintenance, and reads no commit-graph and no multi-pack-index, which an Agent can forge (ADR-0075), the guest

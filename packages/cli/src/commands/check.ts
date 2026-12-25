@@ -15,7 +15,7 @@ import { basename } from "node:path";
 import { loadConfig } from "@jr2/orchestrator/internal";
 import { parseCommand } from "../command-table.ts";
 import { resolveRoot } from "../instance.ts";
-import { checkInstance } from "../instance-check.ts";
+import { checkInstance } from "../converge/instance-check.ts";
 import { activity, type Io } from "../output.ts";
 
 export async function check(args: string[], io: Io): Promise<number> {

@@ -112,12 +112,12 @@ comment "the run faults rather than lie about a decision", and that run ended `d
   run, and the host does their cleanup.
 - **`done` now means that the work succeeded**, by the convention that the docs teach: a Machine that did not succeed
   fails.
-- The e2e and `@model` settle loops treat every status that is not `live` as settled (`features/lib/run-settled.ts`), so
-  a `failed`, `cancelled` or `lost` run does not poll until the timeout. The Workflow fixtures of the `@kind` and
-  `@model` tiers that end in a `faulted` or `lost` final state invoke `fail`. A trial's note prints the Failure of a
-  `failed` run: `EXPLAINED_STATUSES` in `features/lib/model-status.ts` lists `failed` with the other statuses that it
-  explains, and `model-finished.ts` counts only `done` as finished. The Chart fixtures keep their final states: no
-  wrapper that runs them lends `fail`, and they test the door and the routing, not how a run ends.
+- The e2e and `@model` settle loops treat every status that is not `live` as settled (`e2e/lib/run-settled.ts`), so a
+  `failed`, `cancelled` or `lost` run does not poll until the timeout. The Workflow fixtures of the `@kind` and `@model`
+  tiers that end in a `faulted` or `lost` final state invoke `fail`. A trial's note prints the Failure of a `failed`
+  run: `EXPLAINED_STATUSES` in `evals/lib/model-status.ts` lists `failed` with the other statuses that it explains, and
+  `model-finished.ts` counts only `done` as finished. The Chart fixtures keep their final states: no wrapper that runs
+  them lends `fail`, and they test the door and the routing, not how a run ends.
 - The change touches what a model reads (the docs, the AGENTS.md index, the fixtures' Machines), so the `@model` tier
   runs before it is done
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)), and the agents-md

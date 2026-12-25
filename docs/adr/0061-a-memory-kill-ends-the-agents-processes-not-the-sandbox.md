@@ -52,7 +52,7 @@ Layers, each a backstop for the one before:
    reported as a kill of the guard is, with the count of processes, its cause where the guard can tell it, and no peak
    (below). The names of a kill of the guard are for a person who reads the run's record: the verdict does not name
    them. The guard also keeps the most memory that it read, a peak that never goes down, and the guest agent sends it to
-   the Harness as a `memory-peak` frame: at the start of each connection, then when it passes the last one sent by 1/64
+   the Harness as a `MemoryPeak` event: at the start of each connection, then when it passes the last one sent by 1/64
    of the limit, at most once a second (ADR-0087).
 5. **The kernel's group kill is the last backstop, and it is a notice, not a fault.** Where the kernel ends the whole
    container, the guest agent ends with it, the kubelet starts the container again, and the new guest agent dials its

@@ -5,15 +5,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
-import { KIT_VERSION } from "../src/deploy.ts";
+import { KIT_VERSION } from "../src/converge/deploy.ts";
 import {
   applyDockerGuard,
   checkDockerGuard,
   dockerGuardObjects,
   dockerProbePod,
   removeDockerGuard,
-} from "../src/docker-guard.ts";
-import { restrictedViolations, RESTRICTED_CEL, type PodLike } from "../src/pod-security.ts";
+} from "../src/converge/docker-guard.ts";
+import { restrictedViolations, RESTRICTED_CEL, type PodLike } from "../src/converge/pod-security.ts";
 import { policyCluster } from "./support/policy-cluster.ts";
 import { daemonPod, RESTRICTED_CASES } from "./support/restricted-cases.ts";
 
@@ -102,9 +102,9 @@ function validationOf(line: string): string {
   return line;
 }
 
-const CEL_CASES = new URL("../../../operator/testdata/restricted-cel.cases.json", import.meta.url);
+const CEL_CASES = new URL("../testdata/restricted-cel.cases.json", import.meta.url);
 
-test("the policy's CEL and the cases, each with the validations that the TypeScript refuses, are the golden file operator/testdata/restricted-cel.cases.json", async () => {
+test("the policy's CEL and the cases, each with the validations that the TypeScript refuses, are the golden file packages/cli/testdata/restricted-cel.cases.json", async () => {
   const { items } = dockerGuardObjects() as { items: Array<Record<string, any>> };
   const names = new Set(RESTRICTED_CEL.validations.map((v) => v.name));
   const cases = RESTRICTED_CASES.map(({ name, pod, violations }) => {
@@ -134,8 +134,8 @@ test("the policy's CEL and the cases, each with the validations that the TypeScr
   assert.deepEqual(
     JSON.parse(text),
     want,
-    "the policy's CEL or the cases differ from operator/testdata/restricted-cel.cases.json; if the change is meant, " +
-      "write it with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace -run TestTheRestrictedCEL` in operator/",
+    "the policy's CEL or the cases differ from packages/cli/testdata/restricted-cel.cases.json; if the change is meant, " +
+      "write it with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace -run TestTheRestrictedCEL` in packages/operator/",
   );
 });
 

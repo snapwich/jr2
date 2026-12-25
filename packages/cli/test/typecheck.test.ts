@@ -18,7 +18,7 @@ import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tscTypecheck } from "../src/typecheck.ts";
+import { tscTypecheck } from "../src/converge/typecheck.ts";
 import { mkInstalledInstance } from "./support/installed.ts";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");

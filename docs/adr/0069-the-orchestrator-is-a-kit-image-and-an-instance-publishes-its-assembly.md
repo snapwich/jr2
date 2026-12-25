@@ -22,7 +22,7 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
   dependency closure and nothing of any Instance. The closure is installed hoisted at `/instance/node_modules`, and an
   Assembly lives at `/instance/.jr2/assemblies/<hash>/`, so Node's walk up from any file in an Assembly reaches the
   image's copies: that walk is the resolution rule of the next bullet. The third-party closure is pinned at the versions
-  the kit's own lockfile resolves (`deploy/orchestrator/closure.json`, checked against the lockfile by a test and by the
+  the kit's own lockfile resolves (`images/orchestrator/closure.json`, checked against the lockfile by a test and by the
   build), so one Kit tag names the same bytes on every day it is built, and the image runs the versions every test tier
   runs. The image an Instance produced retires: an installed Instance with no `workspace()` needs no docker for
   `jr2 up`.

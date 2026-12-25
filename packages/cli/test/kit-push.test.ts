@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KIT_IMAGES, SUPPORTED_PLATFORMS, type KitImageName } from "../src/build.ts";
+import { KIT_IMAGES, SUPPORTED_PLATFORMS, type KitImageName } from "../src/converge/build.ts";
 
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 

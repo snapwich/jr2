@@ -3,9 +3,9 @@
 // (`cluster-init.ts`). `remove` removes what `init` installed, with kata-deploy's cleanup. `jr2 up` changes no node,
 // and `jr2 down` removes nothing from a node.
 
-import { pnpmDockerBuild } from "../build.ts";
+import { pnpmDockerBuild } from "../converge/build.ts";
 import { clusterInit, operatorImageSource } from "../cluster-init.ts";
-import { KATA_DIRECT_VOLUME_FOLDERS, KATA_DIRECT_VOLUMES, uninstallKata } from "../kata-install.ts";
+import { KATA_DIRECT_VOLUME_FOLDERS, KATA_DIRECT_VOLUMES, uninstallKata } from "../converge/kata-install.ts";
 import { kubectlAdmin } from "../kube.ts";
 import { activity, confirmOrBail, type Io } from "../output.ts";
 import { commandNamed, parseCommand, renderCommand } from "../command-table.ts";

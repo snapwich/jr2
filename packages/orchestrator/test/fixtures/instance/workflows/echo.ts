@@ -8,14 +8,17 @@
 // unbranded logic is not an Agent slot, so the menu walk leaves its input alone and the invoke
 // states the finalized shape itself — the same path a plain `setup()` machine takes.
 //
-// Every import is a bare name, as an Instance's are: the suite publishes a COPY of this folder
-// (ADR-0069), and the copy resolves `@jr2/orchestrator` by the package's self-reference and the
-// rest from this package's `node_modules`, the way an Assembly resolves from the Kit image.
+// Every import that Node loads is a bare name, as an Instance's are: the suite publishes a COPY of
+// this folder (ADR-0069), and the copy resolves `@jr2/orchestrator` by the package's self-reference
+// and the rest from this package's `node_modules`, the way an Assembly resolves from the Kit image.
+// The types of the actor are not on the Authoring surface, so they come from the source file; Node
+// erases that import.
 
 import { fromCallback } from "xstate";
 import { z } from "zod";
-import { defineEvent } from "@jr2/agent-protocol";
-import { jr2Setup, type AgentRunInput, type AgentRunReceiveEvent } from "@jr2/orchestrator/internal";
+import { defineEvent } from "@jr2/orchestrator";
+import { jr2Setup } from "@jr2/orchestrator";
+import type { AgentRunInput, AgentRunReceiveEvent } from "../../../../src/turns/actor.ts";
 
 const done = defineEvent({ name: "done", input: z.object({ summary: z.string().optional() }) });
 

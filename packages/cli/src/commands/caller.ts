@@ -13,12 +13,12 @@
 
 import { basename } from "node:path";
 import { callerTokenSecret, loadConfig, ORCHESTRATOR_PORT, ORCHESTRATOR_SERVICE } from "@jr2/orchestrator/internal";
-import { rotateCallerToken } from "../caller-tokens.ts";
+import { rotateCallerToken } from "../converge/caller-tokens.ts";
 import { commandNamed, parseCommand, renderCommand, usageLine } from "../command-table.ts";
-import { CALLER_TOKEN_KEY } from "../deploy.ts";
+import { CALLER_TOKEN_KEY } from "../converge/deploy.ts";
 import { resolveRoot } from "../instance.ts";
 import { kubectlAdmin, kubectlKube } from "../kube.ts";
-import { awaitMounts, staleLine, type MountsView } from "../mount-wait.ts";
+import { awaitMounts, staleLine, type MountsView } from "../converge/mount-wait.ts";
 import { activity, type Io } from "../output.ts";
 
 export async function caller(args: string[], io: Io): Promise<number> {

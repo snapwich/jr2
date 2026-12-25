@@ -25,7 +25,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KIT_VERSION } from "@jr2/orchestrator/internal";
 import { init, scaffoldBlock } from "../src/commands/init.ts";
-import { BEGIN_MARKER, END_MARKER, rewriteAgentsBlock, scaffoldAgentsMd } from "../src/agents-md.ts";
+import { BEGIN_MARKER, END_MARKER, rewriteAgentsBlock, scaffoldAgentsMd } from "../src/converge/agents-md.ts";
 import type { Io } from "../src/output.ts";
 
 const TEMPLATE = fileURLToPath(new URL("../../../templates/default", import.meta.url));

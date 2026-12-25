@@ -3,18 +3,18 @@ name: operator / Lint
 on:
   push:
     paths:
-      - "operator/**"
+      - "packages/operator/**"
       - ".github/workflows/operator-lint.yml"
   pull_request:
     paths:
-      - "operator/**"
+      - "packages/operator/**"
       - ".github/workflows/operator-lint.yml"
 
 permissions: {}
 
 defaults:
   run:
-    working-directory: operator
+    working-directory: packages/operator
 
 jobs:
   lint:
@@ -31,8 +31,8 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
-          go-version-file: operator/go.mod
-          cache-dependency-path: operator/go.sum
+          go-version-file: packages/operator/go.mod
+          cache-dependency-path: packages/operator/go.sum
 
       - name: Check linter configuration
         run: make lint-config

@@ -3,9 +3,9 @@
 // The guest agent shares this process's files, so a test's fixtures are where the cut looks. The
 // apart rig (`apartChildren`) proves the cut where they are not.
 
-import type { ChildPolicy } from "../../src/children.ts";
-import { cut as cutIn, type CutAnswer, type CutPaths, type CutRequest } from "../../src/cut.ts";
-import { guestStepIO } from "../../src/step-io.ts";
+import type { ChildPolicy } from "../../src/guest/children.ts";
+import { cut as cutIn, type CutAnswer, type CutPaths, type CutRequest } from "../../src/repo/cut.ts";
+import { guestStepIO } from "../../src/repo/step-io.ts";
 import { testChildren } from "./children.ts";
 
 let shared: ChildPolicy | undefined;

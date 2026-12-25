@@ -13,7 +13,7 @@ import {
   recordNodes,
   recordVsockIsolation,
   type NodeFacts,
-} from "../src/kata-install.ts";
+} from "../src/converge/kata-install.ts";
 
 type Json = Record<string, any>;
 const readLine = NODE_READ_PREFIX + JSON.stringify({ kvm: "yes", vsockOk: true, vsock: [], shmBytes: 2 ** 30 });

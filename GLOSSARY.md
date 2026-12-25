@@ -397,6 +397,12 @@ code that takes its place gets nothing outside the Sandbox.
 _Avoid_: agent (unqualified: an Agent is a role of a model), Harness (which is never in a Sandbox), spawner, runner, execd,
 shim
 
+**guest protocol**:
+What a guest agent and its Custodian say to each other: the calls that the Harness and the Effector open on the
+connection that the guest agent made, and its answers. What comes from the guest agent is the Sandbox's word, and never
+jr2's.
+_Avoid_: guest wire, spawner protocol, RPC
+
 **guest harness**:
 A program of another maker that has an engine of its own, such as Claude Code or Codex, and that the Harness starts in
 the Sandbox and drives for one conversation. It is in the Sandbox with Workspace code, so jr2 trusts what it puts out as

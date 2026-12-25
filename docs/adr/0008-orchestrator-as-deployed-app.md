@@ -1,9 +1,10 @@
 # jr2 is a library + CLI; an Orchestrator instance hosts many workflows
 
-jr2 ships as a **library** (engine + agent-protocol) and a **CLI** (`jr2`). You don't build a workflow into its own
-image. Instead you `jr2 init` an **Orchestrator instance** — a small, user-owned _code_ project (a folder) that imports
-the kit, configures it, and holds one or more **workflows** (Machines authored via `jr2Setup`, ADR-0015). One instance
-hosts **many** workflows; the CLI publishes that instance's workflow modules to a running Orchestrator as its Assembly
+jr2 ships as a **library** (the engine, and the package that it shares with the Harness) and a **CLI** (`jr2`). You
+don't build a workflow into its own image. Instead you `jr2 init` an **Orchestrator instance** — a small, user-owned
+_code_ project (a folder) that imports the kit, configures it, and holds one or more **workflows** (Machines authored
+via `jr2Setup`, ADR-0015). One instance hosts **many** workflows; the CLI publishes that instance's workflow modules to
+a running Orchestrator as its Assembly
 ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)). The instance folder is the
 **jr2 Application** — the GitOps unit; the same folder/manifests run on kind locally and on a real cluster.
 

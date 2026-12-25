@@ -48,10 +48,10 @@ import {
   vsockRefusal,
   type KataManifest,
   type NodeRead,
-} from "../src/kata-install.ts";
+} from "../src/converge/kata-install.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
-import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
-import { vsockNodeLabel, type NodeObject } from "../src/nodes.ts";
+import { restrictedViolations, type PodLike } from "../src/converge/pod-security.ts";
+import { vsockNodeLabel, type NodeObject } from "../src/converge/nodes.ts";
 
 const ISOLATED = vsockNodeLabel("isolated");
 const NO_LISTENERS = vsockNodeLabel("no-listeners");

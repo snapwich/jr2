@@ -1,5 +1,5 @@
 // `npm run seed` — serve the toy repo (`../repo/`) from inside the cluster, so `task` clones with no
-// network. The same shape as the @kind tier's seed (features/steps/seed.ts): a bare repository over
+// network. The same shape as the @kind tier's seed (e2e/lib/seed.ts): a bare repository over
 // the dumb HTTP protocol, one Deployment and one Service, named by its url and configured nowhere
 // else. `workflows/task.ts` binds that url, and the fence in `jr2.config.ts` admits it with no
 // credential.

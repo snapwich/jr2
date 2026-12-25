@@ -33,7 +33,7 @@ const DECK_PORT = Number(process.env.JR2_DECK_PORT ?? 9000);
 const TERMINAL_PORT = Number(process.env.JR2_TERMINAL_PORT ?? 7681);
 const K9S_PORT = Number(process.env.JR2_K9S_PORT ?? 7682);
 const CONSOLE_PORT = Number(process.env.JR2_CONSOLE_PORT ?? 8080);
-/** The Service `jr2 up` deploys (packages/orchestrator/src/names.ts). */
+/** The Service `jr2 up` deploys (packages/orchestrator/src/config/names.ts). */
 const ORCHESTRATOR_PORT = 4000;
 /** llama-server as seen from THIS machine — the instance's own url is the pod's view of it. */
 const LLAMA = "http://127.0.0.1:8000/v1/models";

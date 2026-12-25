@@ -18,17 +18,17 @@ import {
   KATA_RECORD,
   KATA_RUNTIME_CLASS,
   kataManifest,
-} from "../src/kata-install.ts";
+} from "../src/converge/kata-install.ts";
 import type { KubeAdmin } from "../src/kube.ts";
-import { OPERATOR_BOUNDARY } from "../src/operator-boundary.ts";
-import { kitImageRefs, publishedKitRefs, type BuildPort } from "../src/build.ts";
+import { OPERATOR_BOUNDARY } from "../src/converge/operator-boundary.ts";
+import { kitImageRefs, publishedKitRefs, type BuildPort } from "../src/converge/build.ts";
 import { cluster } from "../src/commands/cluster.ts";
 import type { Io } from "../src/output.ts";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { vsockNodeLabel, type NodeObject } from "../src/nodes.ts";
+import { vsockNodeLabel, type NodeObject } from "../src/converge/nodes.ts";
 import { COMMANDS, commandNamed } from "../src/command-table.ts";
 
 const none: ClusterInitFacts["kata"] = {
@@ -510,7 +510,7 @@ test("jr2 cluster init in a kit checkout runs its node read on the operator imag
   const { run, images, docker, err } = await initFrom(CHECKOUT);
   assert.equal(await run, 0, err());
   assert.deepEqual(docker, [
-    `build ${ref} linux/amd64 -f ${join(CHECKOUT, "operator", "Dockerfile")}`,
+    `build ${ref} linux/amd64 -f ${join(CHECKOUT, "images", "operator", "Dockerfile")}`,
     `kind-load ${ref} → test`,
   ]);
   assert.deepEqual(

@@ -14,9 +14,9 @@
 
 import { basename } from "node:path";
 import { IMAGES_CONFIGMAP, IMAGES_KEY, INSTANCE_SECRET, loadConfig, type ImageRefs } from "@jr2/orchestrator/internal";
-import { detectKitCheckout, KIT_IMAGE_HOME } from "../build.ts";
+import { detectKitCheckout, KIT_IMAGE_HOME } from "../converge/build.ts";
 import type { InstanceIdentity } from "../client.ts";
-import { compareVersions, LABEL_VERSION, OPERATOR_DEPLOYMENT, OPERATOR_NAMESPACE } from "../deploy.ts";
+import { compareVersions, LABEL_VERSION, OPERATOR_DEPLOYMENT, OPERATOR_NAMESPACE } from "../converge/deploy.ts";
 import { forwardedFrom } from "../forward.ts";
 import { targetOptions, type TargetOptions } from "../instance.ts";
 import { checkKitVersion, CLI_ROOT, CLI_VERSION } from "../kit-version.ts";

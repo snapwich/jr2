@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fullServiceName, shortServiceNameWarnings } from "../src/service-names.ts";
+import { fullServiceName, shortServiceNameWarnings } from "../src/converge/service-names.ts";
 
 test("a single label is a short name of a cluster Service: its full form adds the namespace and svc.cluster.local", () => {
   assert.equal(fullServiceName("ops"), "ops.<namespace>.svc.cluster.local");

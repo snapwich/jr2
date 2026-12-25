@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { main } from "../src/cli.ts";
 import { gc } from "../src/commands/gc.ts";
-import type { BuildPort, ObservedImage } from "../src/build.ts";
+import type { BuildPort, ObservedImage } from "../src/converge/build.ts";
 import type { KubeAdmin, KubePort } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
 import type { WorkspaceKube } from "../src/workspaces.ts";

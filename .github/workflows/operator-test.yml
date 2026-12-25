@@ -3,18 +3,20 @@ name: operator / Tests
 on:
   push:
     paths:
-      - "operator/**"
+      - "packages/operator/**"
+      - "packages/*/testdata/**"
       - ".github/workflows/operator-test.yml"
   pull_request:
     paths:
-      - "operator/**"
+      - "packages/operator/**"
+      - "packages/*/testdata/**"
       - ".github/workflows/operator-test.yml"
 
 permissions: {}
 
 defaults:
   run:
-    working-directory: operator
+    working-directory: packages/operator
 
 jobs:
   test:
@@ -31,8 +33,8 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
-          go-version-file: operator/go.mod
-          cache-dependency-path: operator/go.sum
+          go-version-file: packages/operator/go.mod
+          cache-dependency-path: packages/operator/go.sum
 
       - name: Running Tests
         run: |

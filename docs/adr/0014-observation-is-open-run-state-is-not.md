@@ -89,7 +89,8 @@ guarded        each route below, opened by one scope of a Caller   run state + c
 
 ## Consequences
 
-- **`auth.test.ts` holds the band.** A request that a Harness signed gets **403** on a run read and **403** on CANCEL.
+- **`auth.test.ts` holds the band.** A request with the token of a Harness gets **403** on a run read and **403** on
+  CANCEL.
 - **The API is a cluster Service** (ADR-0019), so "open" means open to whoever can reach it — in-cluster peers, a
   port-forward, or an ingress — deliberately, since what is open is structure plus lit states. Anything that would
   embarrass a user if seen belongs in the guarded band, and that is where it is. The metrics port is open in the same
@@ -130,18 +131,18 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   — the file contents, command output, API responses it returns never print, so the mechanical leak (an Agent `cat`s a
   config while debugging and its secrets ride a log shipper into 30-day retention) is off the table, leaving what an
   Agent reasons aloud and what jr2 answered its picks. What an Effector returns in that answer is scrubbed before it
-  signs it as ADR-0068 claims: no secret the Effector holds, in the forms it sent or in common encodings. The scrub does
-  not try to catch a transformed secret (a hash, a truncation, an encoding it does not list), a partial echo, or a side
-  channel, and a credentialed command's child reads the secret its command names, so it can print that secret in such a
-  form; then it prints there as the model read it. The answer also carries an Effect's output as the model read it: a
-  `command` Effect's output prints there up to the bound, and a Held value an upstream echoed into that output prints
-  with it (ADR-0023, ADR-0059). What remains, deliberately, is that on a shared cluster the population who can read an
-  Agent's reasoning, and what its picks answered, is whoever can read pod logs. The Orchestrator's kept copy of the same
-  conversation is not part of the exception: it is on this surface, behind `read`, and `jr2 logs` and the Console read
-  it there (ADR-0023). Thus `read` opens the same residual of a pick's answer for as long as the run is kept
-  (`runs.retain`, ADR-0065). If the pod-log audience becomes unacceptable, the print is what to turn off, and the record
-  stays.
+  sends it, as ADR-0068 claims: no secret the Effector holds, in the forms it sent or in common encodings. The scrub
+  does not try to catch a transformed secret (a hash, a truncation, an encoding it does not list), a partial echo, or a
+  side channel, and a credentialed command's child reads the secret its command names, so it can print that secret in
+  such a form; then it prints there as the model read it. The answer also carries an Effect's output as the model read
+  it: a `command` Effect's output prints there up to the bound, and a Held value an upstream echoed into that output
+  prints with it (ADR-0023, ADR-0059). What remains, deliberately, is that on a shared cluster the population who can
+  read an Agent's reasoning, and what its picks answered, is whoever can read pod logs. The Orchestrator's kept copy of
+  the same conversation is not part of the exception: it is on this surface, behind `read`, and `jr2 logs` and the
+  Console read it there (ADR-0023). Thus `read` opens the same residual of a pick's answer for as long as the run is
+  kept (`runs.retain`, ADR-0065). If the pod-log audience becomes unacceptable, the print is what to turn off, and the
+  record stays.
 
-Evidence: `packages/orchestrator/src/http.ts` (the middlewares), `run-host.ts` (`observe` / `RunObservation` /
-`RunChild`), `test/auth.test.ts` (the boundary), `test/callers.test.ts` (each scope on its routes),
-`test/http-viz.test.ts` (a planted secret never reaches the feed, at any depth of the child tree).
+Evidence: `packages/orchestrator/src/server/http.ts` (the middlewares), `run-host.ts` (`observe` / `RunObservation` /
+`RunChild`), `test/server/auth.test.ts` (the boundary), `test/config/callers.test.ts` (each scope on its routes),
+`test/server/http-console.test.ts` (a secret in a context never reaches the feed, at any depth of the child tree).

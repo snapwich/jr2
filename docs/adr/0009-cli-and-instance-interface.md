@@ -103,7 +103,7 @@ in its Worktree ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-t
 ## Orchestrator HTTP API (hono, run-addressed-by-id)
 
 Push + control + observe only — the **pull** path needs no HTTP (the Orchestrator's Source pulls, ADR-0017). Auth bands
-per ADR-0014: structure + observation open; the Agent surface takes a request that a Harness signed (ADR-0058); run
+per ADR-0014: structure + observation open; the Agent surface takes a Harness's request, on mutual TLS (ADR-0058); run
 state, control, and gates take a Caller with the scope in brackets (ADR-0078); `[instance]` is the Instance token alone.
 
 ```

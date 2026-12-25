@@ -1,6 +1,6 @@
 // Writes the JSON file of each dashboard of `DASHBOARDS` to `packages/orchestrator/dashboards/`
 // (ADR-0087). Run it with `pnpm --filter @jr2/orchestrator dashboards` after a change to a
-// dashboard's source, and commit the files. `test/dashboards.test.ts` fails when a file is not what
+// dashboard's source, and commit the files. `test/telemetry/dashboards.test.ts` fails when a file is not what
 // its source gives.
 
 import { mkdir, writeFile } from "node:fs/promises";

@@ -13,7 +13,7 @@ build-it-yourself-first image on top of that.
 ## Decision
 
 - **Every image `jr2 up` deploys, `jr2 up` builds — when its source is visible.** The CLI detects a kit checkout by
-  resolving from its own module URL and requiring _both_ `deploy/harness/Dockerfile` and `packages/harness/package.json`
+  resolving from its own module URL and requiring _both_ `images/harness/Dockerfile` and `packages/harness/package.json`
   naming `@jr2/harness`. In a checkout it builds the Kit images — `orchestrator`
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)), `operator`, the three of
   a Custodian (`harness`, `proxy` and `effector`, [ADR-0005](0005-sandbox-pod-composition.md)), `guest` (the guest agent
@@ -175,5 +175,5 @@ build-it-yourself-first image on top of that.
   [ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)**: only a workspace-member
   instance leans on it. A standalone instance invokes whichever package manager wrote its lockfile, and `pnpm deploy` is
   never reached.)
-- **`just` recipes stop being load-bearing**, and the `images:` line in `features/kind-instance/jr2.config.ts` is
-  deleted with the block.
+- **`just` recipes stop being load-bearing**, and the `images:` line in `e2e/kind-instance/jr2.config.ts` is deleted
+  with the block.

@@ -2,7 +2,7 @@
 // preflight talks to in a unit test. It speaks only what `tools/list` needs, and records each
 // request it got.
 
-import type { FetchLike } from "../../src/mcp-list.ts";
+import type { FetchLike } from "../../src/mcp/mcp-list.ts";
 
 export type FakeMcp = {
   fetch: FetchLike;

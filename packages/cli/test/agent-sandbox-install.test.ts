@@ -13,7 +13,7 @@ import {
   foreignCrdRefusal,
   planAgentSandbox,
   uninstallAgentSandbox,
-} from "../src/agent-sandbox-install.ts";
+} from "../src/converge/agent-sandbox-install.ts";
 import type { KubeObject } from "../src/kube.ts";
 
 const m = await agentSandboxManifest();

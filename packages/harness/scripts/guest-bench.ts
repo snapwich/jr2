@@ -1,5 +1,5 @@
-// The cost of the guest agent's wire (ADR-0084): the spawner's frames on loopback TLS to
-// `jr2-guest`. Each op runs one at a time, so each time is one round trip and the work of the op.
+// The cost of the guest protocol (ADR-0088): its calls on loopback TLS to `jr2-guest`.
+// Each op runs one at a time, so each time is one round trip and the work of the op.
 //
 //   node packages/harness/scripts/guest-bench.ts
 //
@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import type { ChildPolicy } from "../src/children.ts";
+import type { ChildPolicy } from "../src/guest/children.ts";
 import { testChildren } from "../test/support/children.ts";
 
 const STATS = 500;

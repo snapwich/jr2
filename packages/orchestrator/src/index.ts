@@ -6,49 +6,51 @@
 // reads this file reads the whole of what it may write.
 //
 // Named re-exports only, never `export *`: each name below is a decision, and
-// test/authoring-surface.test.ts pins the list. The kit's own packages (the CLI, the e2e suite,
-// the Harness's tests) import "@jr2/orchestrator/internal", which holds everything here and the
-// runtime besides.
+// test/authoring/authoring-surface.test.ts pins the list. The kit's own packages (the CLI, the e2e suite,
+// the Harness's tests) import "@jr2/orchestrator/internal", which has the names here that
+// they use, and the runtime besides.
 
 // Machine and events: the setup a workflow writes its Machine with, the events its parties send,
 // and the guard that makes a writing decline other senders (ADR-0011, ADR-0015).
-export { defineEvent } from "@jr2/agent-protocol";
-export { jr2Setup } from "./setup.ts";
-export { sentBy } from "./party.ts";
-export type { HostInjectedInput } from "./vocabulary.ts";
+export { defineEvent } from "./turns/define-event.ts";
+export { jr2Setup } from "./authoring/setup.ts";
+export { sentBy } from "./turns/party.ts";
+export type { HostInjectedInput } from "./turns/vocabulary.ts";
 
 // Gates: a Gate slot hears a Hook (ADR-0011).
-export { gate } from "./gate.ts";
-export type { Delivered, GateLook, GateOutcome, GateReply } from "./gate.ts";
+export { gate } from "./authoring/gate.ts";
+export type { Delivered, GateLook, GateOutcome, GateReply } from "./authoring/gate.ts";
 
 // Failure: the Part a Machine invokes to fail its run, and the guard that tells a Failure from a
 // defect in an `onError` (ADR-0073).
-export { fail, isFailure } from "./fail.ts";
+export { fail, isFailure } from "./turns/fail.ts";
 
 // Agents: an Agent slot and the definition it carries (ADR-0028, ADR-0049).
-export { agent } from "./harness-client.ts";
-export type { AgentDefinition, AgentMcpServer, ExtraModels, GuestHarness, ThinkingLevel } from "./agent.ts";
+export { agent } from "./turns/agent-slot.ts";
+export type { AgentDefinition, AgentMcpServer, ExtraModels, GuestHarness, ThinkingLevel } from "./turns/agent.ts";
 
 // Workspaces and Repos: a Sandbox and the Repo Slots it binds (ADR-0012, ADR-0051).
-export { workspace } from "./workspace.ts";
-export type { Workspaced } from "./workspace.ts";
-export type { Binding, RepoSlot } from "./parts.ts";
+export { workspace } from "./authoring/workspace.ts";
+export type { Workspaced } from "./authoring/workspace.ts";
+export type { Binding, RepoSlot } from "./authoring/parts.ts";
 
 // Effects: work a Machine does outside itself, as an actor slot (ADR-0067, ADR-0068, ADR-0071,
 // ADR-0079),
 // and what an author writes between a pick and that work.
-export { arg } from "./effect.ts";
-export type { CommandOutput, LaterOutcome } from "./effect.ts";
-export { command } from "./harness-client.ts";
-export { basic, bearer, file, http, secret, text } from "./http-effect.ts";
-export type { HttpOutput } from "./effector-wire.ts";
-export { push } from "./sandbox-effect.ts";
-export type { PushOutput } from "./sandbox-effect.ts";
-export { branchName, isReady, readyOf, worktree } from "./worktree.ts";
-export { handoff } from "./handoff.ts";
-export type { Handoff } from "./handoff.ts";
+export { arg } from "./effects/effect.ts";
+export type { CommandOutput, LaterOutcome } from "./effects/effect.ts";
+export { command } from "./effects/command-effect.ts";
+export { basic, bearer, file } from "./effects/http-parts.ts";
+export { http } from "./effects/http-effect.ts";
+export { secret, text } from "./effects/http-parts.ts";
+export type { HttpOutput } from "./effects/effector-wire.ts";
+export { push } from "./effects/sandbox-effect.ts";
+export type { PushOutput } from "./effects/sandbox-effect.ts";
+export { branchName, isReady, readyOf, worktree } from "./effects/worktree.ts";
+export { handoff } from "./effects/handoff.ts";
+export type { Handoff } from "./effects/handoff.ts";
+export type { AnyFramePath } from "./turns/actor.ts";
 export type {
-  AnyFramePath,
   AnyWorktreePath,
   FramePath,
   WorktreeFound,
@@ -58,37 +60,37 @@ export type {
   WorktreePath,
   WorktreeReady,
   WorktreeRefused,
-} from "./worktree.ts";
-export { dispatch } from "./dispatch-effect.ts";
-export type { DispatchOutput } from "./effect.ts";
-export { mcp } from "./mcp-effect.ts";
-export type { McpOptions } from "./mcp-effect.ts";
-export type { McpCallOutput, McpOutput, McpReadOutput } from "./effector-wire.ts";
-export { answer, fromPick, paramsOf } from "./pick.ts";
+} from "./effects/worktree.ts";
+export { dispatch } from "./effects/dispatch-effect.ts";
+export type { DispatchOutput } from "./effects/effect.ts";
+export { mcp } from "./effects/mcp-effect.ts";
+export type { McpOptions } from "./effects/mcp-effect.ts";
+export type { McpCallOutput, McpOutput, McpReadOutput } from "./effects/effector-wire.ts";
+export { answer, fromPick, paramsOf } from "./turns/pick.ts";
 
 // Steering: the Machine's free text to one of its Agents, which the Agent hears once (ADR-0002).
-export { steer } from "./steer.ts";
+export { steer } from "./authoring/steer.ts";
 
 // Composition: a part left Open, a Machine's parts retuned, a Pool over a Source (ADR-0017,
 // ADR-0049, ADR-0054, ADR-0060).
-export { open } from "./parts.ts";
-export { customize } from "./customize.ts";
-export type { Customize } from "./customize.ts";
-export type { EffectBinding } from "./open-effect.ts";
-export type { Size, UserContainer } from "./size.ts";
-export type { DockerDaemon } from "./docker.ts";
-export { carry, pool, reread, skip, source } from "./pool.ts";
-export type { PoolNextInput, SourceReply, SourceVerdict } from "./pool.ts";
+export { open } from "./authoring/parts.ts";
+export { customize } from "./authoring/customize.ts";
+export type { Customize } from "./authoring/customize.ts";
+export type { EffectBinding } from "./effects/open-effect.ts";
+export type { Size, UserContainer } from "./config/size.ts";
+export type { DockerDaemon } from "./config/docker.ts";
+export { carry, pool, reread, skip, source } from "./authoring/pool.ts";
+export type { PoolNextInput, SourceReply, SourceVerdict } from "./authoring/pool.ts";
 
 // Charts: the Open body a Chart wrapper places in `actors`, and the Chart field that a door field
 // or a planner's pick declares: a string, the Chart's TOML text, whose description is the Chart
 // briefing, whole or narrowed to one wrapper (ADR-0070).
-export { openBody } from "./open-body.ts";
-export type { OpenBodyDeclaration, OpenBodyOutput } from "./open-body.ts";
-export { chartSchema, chartSchemaFor } from "./chart.ts";
+export { openBody } from "./chart/open-body-actor.ts";
+export type { OpenBodyDeclaration, OpenBodyOutput } from "./authoring/open-body.ts";
+export { chartSchema, chartSchemaFor } from "./chart/chart.ts";
 
 // Config: `jr2.config.ts`, the deployment facts a Machine cannot carry (ADR-0050).
-export { defineConfig } from "./config.ts";
+export { defineConfig } from "./config/config.ts";
 export type {
   JR2Config,
   McpRemoteServer,
@@ -97,5 +99,5 @@ export type {
   MetricsConfig,
   RunsConfig,
   TracesConfig,
-} from "./config.ts";
-export type { EgressEntry, EgressHost } from "./egress.ts";
+} from "./config/config.ts";
+export type { EgressEntry, EgressHost } from "./config/egress.ts";

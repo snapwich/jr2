@@ -1,0 +1,67 @@
+# e2e: the acceptance tests (ADR-0010)
+
+The root [AGENTS.md](../AGENTS.md) says which tests you run freely, and which you ask for first. Each path in this file
+is from the root of the repo.
+
+## The default suite
+
+**E2e:** Gherkin `.feature` specs in `e2e/` (`@jr2/e2e`), run by Cucumber.js — black-box, each step spawns the real
+`jr2` binary against a real orchestrator process served per scenario. `Rule` = acceptance criterion; `Scenario` =
+isolation unit (own temp instance + orchestrator, torn down in `After`), so `--parallel` is safe. Run with
+`pnpm --filter @jr2/e2e test:e2e`; its `test` script runs only `test:unit` (the socket-free tests of `e2e/lib`), so the
+unit gate stays fast. Zero-build: Node 24 strips `.ts` step defs (no ts-node).
+
+## `@kind`
+
+**`@kind` (opt-in, needs docker + kind + go + the cilium CLI, and KVM on the host: its Sandboxes run on Kata,
+ADR-0085):** the data-plane tier — real Sandboxes for `workspace()` flows (ADR-0012), running the **stock** Harness
+against a host-side scripted model provider, so only the LLM is faked (ADR-0038). Excluded from the default profile, so
+the everyday suite needs no infra.
+
+Bring-up builds nothing: `jr2 up` from this checkout builds and loads every image it deploys, and converges the operator
+in-cluster (the tier's config never sets `operator.manage: false`) and the pinned agent-sandbox, which makes each
+Sandbox's pod from the template that the Orchestrator writes (ADR-0001), so it is exactly two commands —
+`just e2e-kind-up`, then `just e2e-kind`.
+
+The cluster's CNI is Cilium at the justfile's `cilium_version`, which `just e2e-kind-up` installs: kindnet does not hold
+the Fence, and `jr2 up` refuses it (ADR-0084). The recipe stops, and changes nothing, on a cluster that runs kindnet:
+delete it and make it again.
+
+Its `@kvm` Rules need a kernel of its own; `just e2e-kind-nokvm-up`, then `just e2e-kind-nokvm`, run the tier on a node
+with no KVM (the `kind-nokvm` profile: the `@nokvm` Rules, not the `@kvm` ones).
+
+The `@docker` Rules (Docker access, ADR-0085) converge a second Instance, `e2e/docker-instance`; a converge sweeps the
+node's images that no live root names, so `just e2e-kind` runs them after the rest, as the `kind-docker` profile
+(ADR-0039). They pull Docker's official images from ECR Public with no login, at each run; not from Docker Hub, which
+counts the pulls with no login of each address, and hosted runners share addresses.
+
+**The time budget of `@kind` is 20 minutes** on the user's host (ADR-0010). `just e2e-kind` prints the time against it
+and the slowest scenarios. When the tier is over, the next change to the tier wins the time back: merge two scenarios
+that prove one claim, move a claim to a faster suite, or make the setup faster. Only the user raises the budget. Before
+you add a `@kind` scenario, ask if it needs a real cluster: if not, it goes in a faster suite. It shares the Instance of
+its worker; give it the tag `@own-instance`, which costs a converge of about 70 s, only when it changes the Instance
+itself or asserts on its converge.
+
+## `@dist`
+
+**`@dist` (opt-in, needs docker + kind + network):** the distribution tier — the kit as a USER installs it (ADR-0043).
+Only the REGISTRY is faked: a suite fixture publishes `@jr2/{cli,orchestrator,agent-protocol}` into an ephemeral
+verdaccio, builds the Kit images at their published tags, and `npm i -g @jr2/cli` into a throwaway prefix; each scenario
+then drives that INSTALLED binary — `jr2 init` a temp dir outside any checkout or git repo, install with npm (one
+scenario) or pnpm (the other), `jr2 up`, `jr2 run ping`, and (npm) `jr2 down`.
+
+So `npm pack`, the `files:` lists, the exact-version pin the scaffold writes, the lockfile-dispatched bundle install,
+and installed mode itself execute here and in no other tier. Publish is once per suite run, so the profile is
+deliberately serial; scenarios isolate by namespace like `@kind`.
+
+Its cluster comes from the kind config file that the install page gives, as a user makes one. No scenario has a Sandbox,
+so of Kata it proves only the packed manifest. Two commands: `just e2e-dist-up`, then `just e2e-dist` — and
+`just dist-up` is the same loop with a human at the wheel.
+
+## `@console`
+
+**`@console` (opt-in, needs a Playwright chromium):** browser scenarios for the Console's UX — a Playwright page held
+inside Cucumber steps against the same per-scenario orchestrator; no docker, except the login scenario, also tagged
+`@dex`, which runs Dex in a container (ADR-0010 as amended, ADR-0032). The `console` profile runs it; on a host with no
+docker, add `--tags "@console and not @dex"`. Excluded from the default e2e profile; store logic stays unit-tested in
+`console-store.test.ts`.

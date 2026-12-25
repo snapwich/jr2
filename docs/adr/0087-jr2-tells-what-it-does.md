@@ -119,7 +119,7 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 
 - **The guard keeps a running peak.** The peak is the most memory (anon + shmem) that the guard read since it started.
   It never goes down: not after a kill, and not when the limit changes. The guest agent sends it to the Harness as a
-  `memory-peak` frame, with the last limit that the guard read: once at the start of each connection, then each time the
+  `MemoryPeak` event, with the last limit that the guard read: once at the start of each connection, then each time the
   peak passes the last peak sent by 1/64 of the limit, at most once a second. The Harness keeps the largest. These
   frames do not count against the bound of kill reports (ADR-0061).
 
@@ -320,13 +320,14 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   parts in their order. `logParts` of `log-line.ts` and `Parts` of the package `logline` make them.
 
   The family and the keys are words of jr2's code, so a wrong one is an error of the code, and a value is never refused.
-  Only a function of the form makes a line, never a join of strings: `logLine` of `log-line.ts`, in `@jr2/orchestrator`
-  and `@jr2/harness`, and the package `logline` of Go, in the `effector` and the `operator` modules. Each pair of copies
-  is the same byte for byte, and a test fails when two copies differ. The CLI reads the lines of a Check pod with a
-  strict reader of the form (`log-line-read.ts`), which gives no result for a line that is not wholly in the form.
-  `packages/orchestrator/test/log-line-vectors.json` holds the lines that each implementation must make, the lines that
-  each must refuse, and the parts that each must split a long text into. A test of the Orchestrator fails when a print
-  site of its source gives a literal text in place of a line of the form.
+  Only a function of the form makes a line, never a join of strings: `logLine` of `log-line.ts`, in
+  `@jr2/agent-protocol`, which the Orchestrator and the Harness share, and the package `logline` of Go, in the
+  `custodian` and the `operator` modules. The two Go modules share no code, so each has a copy: the copies are the same
+  byte for byte, and a test fails when they differ. The CLI reads the lines of a Check pod with a strict reader of the
+  form (`log-line-read.ts`), which gives no result for a line that is not wholly in the form.
+  `packages/agent-protocol/testdata/log-line-vectors.json` holds the lines that each implementation must make, the lines
+  that each must refuse, and the parts that each must split a long text into. A test of the Orchestrator fails when a
+  print site of its source gives a literal text in place of a line of the form.
 
 - **A line says what happened in fixed words, and each fact is its own key.** `action=` is a short word of jr2's code
   that names what happened (`ready`, `refuse`, `restore-failed`), never data. An Incident's line has `kind=` in its

@@ -22,15 +22,20 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   Machine's Effects, in both placements, and the Orchestrator's Hook door, in the Instance Effector only, which uses two
   operations: the `mac` check and one `http` call (below). It knows no Hook kind and no service. The reason above holds
   for both clients, and a Hook's secret adds one: it can forge a delivery that answers a Gate.
-- **One static Go binary, `effector`, in a Kit image of its own.** A top-level Go module, `effector/`, beside
-  `operator/`: the same toolchain and lint, `make test` and `make lint`, the standard library only. The image,
+- **One static Go binary, `effector`, in a Kit image of its own.** A Go module, `packages/custodian/`, with the
+  toolchain and the lint of `packages/operator/`: `make test` and `make lint`. It links the standard library and one
+  module more, the protobuf runtime, for the guest protocol
+  ([ADR-0088](0088-the-guest-protocol-is-defined-in-protobuf-and-each-end-refuses-what-it-does-not-know.md)). The image,
   `jr2-effector`, holds the binary and the programs that a push runs: `git`, `ssh`, `ssh-keygen`, `gpg` and `gpg-agent`,
   each at the version that the kit pins. It holds no `git-lfs`: the binary uploads the Git LFS objects of a push with
   its own client of the batch API (ADR-0067). So a push needs nothing of the Sandbox Image but the `git` of ADR-0037's
   floor, and `jr2 up` reads no image for a push form. The binary is configured by its env, which names where its own
-  mounts hold things and never a value: `JR2_EFFECTOR_PORT` (default 8082), `JR2_EFFECTOR_GUEST_PORT`,
-  `JR2_EFFECTOR_KEY`, `JR2_ORCHESTRATOR_PUBLIC_KEY`, `JR2_EFFECTOR_CONFIG`, `JR2_EFFECTOR_SECRETS`, `JR2_EFFECTOR_GIT`,
-  `JR2_EFFECTOR_SCRATCH`, `JR2_CA_FILE`, `JR2_EFFECTOR_DRAIN_SECONDS` and `POD_NAME`.
+  mounts hold things, and no Effect secret: `JR2_EFFECTOR_CONFIG`, `JR2_EFFECTOR_SECRETS`, `JR2_EFFECTOR_GIT`,
+  `JR2_EFFECTOR_SCRATCH`, `JR2_CA_FILE` and `JR2_KEY_DIR`. Its env also gives `JR2_EFFECTOR_DRAIN_SECONDS`, `POD_NAME`,
+  `POD_IP`, its placement (`JR2_PLACEMENT`), the Orchestrator's public key for it (`JR2_ORCHESTRATOR_KEY`) and, in a
+  Sandbox's Custodian, the value by which it knows its guest agent (`JR2_GUEST_VALUE`, ADR-0084). Its ports are fixed:
+  8082 gives its public key, 8444 takes the Orchestrator, 7444 takes the guest agents, and 8083 on loopback answers the
+  probe.
 - **Two placements, one binary.** The Instance Effector, in the Instance Custodian, runs `http` with no Worktree file,
   `mcp`
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)), and
@@ -216,12 +221,12 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   again, also after the Effector's process restarted. That an Effect starts at most one time is the ledger's rule
   (ADR-0067), not the wire's.
 - **Hand-written types, and golden fixtures.** There is no code generator. The types are Go structs in
-  `effector/internal/wire` and zod schemas in `@jr2/orchestrator`, the one definition each TypeScript type is inferred
-  from. Go decodes with unknown fields disallowed. The golden fixtures in `effector/testdata/wire/` keep the two equal:
-  one JSON file per request shape (`request.*`), per answer and outcome (`response.*`), per shape its decoder must
-  refuse (`reject.*`), and the `mac` check's request, answers and refusals (`mac.*`). Go decodes each request and
-  encodes each response; the TypeScript tests read the same files by a relative path, encode the requests and decode the
-  responses.
+  `packages/custodian/internal/wire` and zod schemas in `@jr2/orchestrator`, the one definition each TypeScript type is
+  inferred from. Go decodes with unknown fields disallowed. The golden fixtures in `packages/custodian/testdata/wire/`
+  keep the two equal: one JSON file per request shape (`request.*`), per answer and outcome (`response.*`), per shape
+  its decoder must refuse (`reject.*`), and the `mac` check's request, answers and refusals (`mac.*`). Go decodes each
+  request and encodes each response; the TypeScript tests read the same files by a relative path, encode the requests
+  and decode the responses.
 - **The Orchestrator's side.** `@jr2/orchestrator` speaks the wire through an injected transport (the unit tests' seam,
   [ADR-0010](0010-bdd-acceptance-tests.md)). It derives its key for the placement and stores none (ADR-0058). It reads
   the address and the public key of a Sandbox's Effector from the status of the Workspace object (ADR-0001), and those
@@ -384,7 +389,10 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   `action=mac secret=… alg=… match=…`, and `action=exit error=…` for a start that cannot serve. Its listener for guest
   agents (ADR-0084) writes `action=refuse listener=guest-agent reason=… msg=…` for each connection that it refuses, with
   the words of the Harness's listener for its guest agent, and `action=replace listener=guest-agent msg=…` when a new
-  connection of a guest agent replaces the live one. Never a value, a path, a query, a header or a body.
+  connection of a guest agent replaces the live one. It writes
+  `action=channel-broken listener=guest-agent reason=frame error=… msg=…` when a wrong frame ends a connection
+  ([ADR-0088](0088-the-guest-protocol-is-defined-in-protobuf-and-each-end-refuses-what-it-does-not-know.md)). Never a
+  value, a path, a query, a header or a body.
 
 ## Considered options
 
@@ -410,7 +418,8 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   cannot carry a second list: the pod would need proxy variables, which not every tool reads, or a forwarder in the pod.
   So a host that a command needs is on its Workspace's Egress list, where the Agent reaches it with no credential.
 - **A code generator for the wire types.** Rejected for now: the wire is small. Later, zod 4 emits JSON Schema and Go
-  types can be generated from it; the fixtures stay either way.
+  types can be generated from it; the fixtures stay either way. Not protobuf, which defines the guest protocol
+  (ADR-0088): what this wire carries is the author's JSON, and it has few bytes that are not text.
 - **Follow redirects.** Rejected: the host is the definition's, and a redirect names another.
 - **`git-lfs` in the Effector for the upload of a push, with its dials through the connector.** Rejected: git-lfs does
   not send a loopback address through a proxy, so an LFS server could name a listener of the pod as an href, and git-lfs

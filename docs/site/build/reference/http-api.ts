@@ -3,14 +3,15 @@
 // its declaration.
 
 import ts from "typescript";
+import { relative } from "node:path";
 import { HTTP_ROUTES, type HttpBand, type HttpRoute } from "@jr2/orchestrator/internal";
 import { anchor, code } from "../markdown.ts";
-import { exportedSymbol, sourceFile } from "../tsdoc.ts";
+import { exportedSymbol, isKitSource, sourceFile } from "../tsdoc.ts";
 import { adrLinks, anchorOf, type RefContext } from "./context.ts";
 import { renderTypes, typeClosure } from "./types.ts";
 
 export const HTTP_PAGE = "reference/http-api.md";
-const ROUTES_FILE = "packages/orchestrator/src/http.ts";
+const ROUTES_FILE = "packages/orchestrator/src/server/http.ts";
 
 /** The bands of ADR-0014 and ADR-0078, in the order of the credential each asks for. */
 const BANDS: { band: HttpBand; title: string; text: string }[] = [
@@ -45,15 +46,22 @@ const BANDS: { band: HttpBand; title: string; text: string }[] = [
 export const routeAnchor = (r: HttpRoute): string => anchorOf(r.method, r.path.replace(/\{[^}]*\}/g, ""));
 
 /** The type names a route's body and answer use: each capitalized word the kit's internal root
- * exports as a type. */
-export function namedTypes(ctx: RefContext): string[] {
+ * exports as a type. A word that names a kit type which the root does not export is an error: the
+ * page would print the word with no declaration. */
+export function namedTypes(ctx: RefContext, routes: readonly HttpRoute[] = HTTP_ROUTES): string[] {
   const internal = sourceFile(ctx.program, "packages/orchestrator/src/internal.ts");
-  const words = new Set(
-    HTTP_ROUTES.flatMap((r) => `${r.body ?? ""} ${r.response}`.match(/\b[A-Z][A-Za-z0-9]+\b/g) ?? []),
-  );
+  const words = new Set(routes.flatMap((r) => `${r.body ?? ""} ${r.response}`.match(/\b[A-Z][A-Za-z0-9]+\b/g) ?? []));
+  const isType = (sym: ts.Symbol | undefined): boolean =>
+    !!sym?.declarations?.some((d) => ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d));
+  const kitFiles = ctx.program.program.getSourceFiles().filter((sf) => isKitSource(ctx.program, sf));
   return [...words].filter((w) => {
-    const sym = exportedSymbol(ctx.program, internal, w);
-    return sym?.declarations?.some((d) => ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d));
+    if (isType(exportedSymbol(ctx.program, internal, w))) return true;
+    const owner = kitFiles.find((sf) => isType(exportedSymbol(ctx.program, sf, w)));
+    if (owner)
+      throw new Error(
+        `docs:build: a route names the type ${w} of ${relative(ctx.repo, owner.fileName)}, and @jr2/orchestrator/internal does not export it`,
+      );
+    return false;
   });
 }
 

@@ -8,7 +8,7 @@
 // `workflow=~"$workflow"` when the metric has that label. The JSON is for Grafana 11 and later, at
 // `schemaVersion` 41. This module does nothing when it is imported.
 
-import { METRICS, type CounterName, type GaugeName, type HistogramName, type LabelName } from "../metrics.ts";
+import { METRICS, type CounterName, type GaugeName, type HistogramName, type LabelName } from "../telemetry/metrics.ts";
 
 // --- The source form -------------------------------------------------------------------------------
 

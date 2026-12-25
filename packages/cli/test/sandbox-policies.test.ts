@@ -1,10 +1,10 @@
 // jr2's admission policy beside agent-sandbox (ADR-0019, ADR-0021): its shape and its apply. What the API server does
-// with it is the @kind tier's (features/kind.feature).
+// with it is the @kind tier's (e2e/features/kind.feature).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KIT_VERSION } from "../src/deploy.ts";
-import { applySandboxPolicies, CREATED_ONCE, sandboxPolicyObjects } from "../src/sandbox-policies.ts";
+import { KIT_VERSION } from "../src/converge/deploy.ts";
+import { applySandboxPolicies, CREATED_ONCE, sandboxPolicyObjects } from "../src/converge/sandbox-policies.ts";
 import { policyCluster } from "./support/policy-cluster.ts";
 
 type Obj = Record<string, any>;

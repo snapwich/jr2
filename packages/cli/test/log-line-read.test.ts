@@ -4,12 +4,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readLogLine } from "../src/log-line-read.ts";
+import { readLogLine } from "../src/converge/log-line-read.ts";
 
 type VectorValue = string | number | null | { hex: string };
 type Vector = { name: string; family: string; pairs: [string, VectorValue][]; line?: string };
 const vectors = JSON.parse(
-  readFileSync(new URL("../../orchestrator/test/log-line-vectors.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../agent-protocol/testdata/log-line-vectors.json", import.meta.url), "utf8"),
 ) as { lines: Vector[] };
 
 for (const v of vectors.lines) {
