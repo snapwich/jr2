@@ -7,8 +7,8 @@
 // each leg of a Handoff; the live set, an exec of a `command` Effect and the sync go on it too.
 
 import type { Duplex } from "node:stream";
-import type { KeyCert } from "../lib/key-cert.ts";
-import { pinnedFetch } from "../lib/pinned-tls.ts";
+import type { KeyCert } from "@jr2/agent-protocol/key-cert";
+import { pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 
 /** The port of a Harness in a Custodian where the Orchestrator dials it, with mutual TLS (ADR-0058). */
 export const HARNESS_TLS_PORT = 8443;

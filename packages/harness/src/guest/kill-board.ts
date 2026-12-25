@@ -4,7 +4,7 @@
 // kills here: they come on its connection as events (`guest-kills.ts`, ADR-0084). This module reads
 // no file and starts no process.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import type { KillCause, KilledProcess } from "../wire/wire.ts";
 
 /** The fixed prefix of a memory kill's text — the same prefix the Orchestrator's fault reason for

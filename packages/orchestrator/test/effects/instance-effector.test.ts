@@ -16,7 +16,7 @@ import {
   MAC_PATH,
   type StartRequest,
 } from "../../src/effects/effector-wire.ts";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import { json, pinnedHarness, type PinnedRequest } from "../_pinned-harness.ts";
 

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { logLine, logParts, MAX_LOG_VALUE_BYTES, type LogPair, type LogValue } from "../../src/lib/log-line.ts";
+import { logLine, logParts, MAX_LOG_VALUE_BYTES, type LogPair, type LogValue } from "../src/log-line.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -21,7 +21,7 @@ type PartsVector = {
   tail: string;
   bytes: number[];
 };
-const vectors = JSON.parse(readFileSync(join(here, "log-line-vectors.json"), "utf8")) as {
+const vectors = JSON.parse(readFileSync(join(here, "..", "testdata", "log-line-vectors.json"), "utf8")) as {
   lines: Vector[];
   refused: Vector[];
   parts: PartsVector[];

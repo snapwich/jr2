@@ -18,9 +18,9 @@ import { createServer as createTlsServer, type Server as TlsServer } from "node:
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { orchestratorReach } from "../../src/server/custodian-wire.ts";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import type { MenuReach, Surface } from "../../src/turn/menu.ts";
-import { pinnedServerOptions } from "../../src/lib/pinned-tls.ts";
+import { pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 
 // ─── the scripted provider ───────────────────────────────────────────────────
 

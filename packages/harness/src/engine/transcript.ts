@@ -25,7 +25,7 @@
 // The model then reads the conversation's words without its tool traffic, which is enough to
 // continue a decision and says nothing false.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { uuidv7, type Api, type AssistantMessage, type Message, type Model, type Usage } from "@earendil-works/pi-ai";

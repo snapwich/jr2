@@ -23,7 +23,7 @@
 // write the file, as it can the conversation records: what it could do there it can do to its
 // own conversation.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import {
   appendFileSync,
   closeSync,

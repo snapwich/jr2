@@ -25,7 +25,7 @@
 // so a folder there that an Agent filled with more files is not pruned, and the log says so. jr2's own
 // files pass the bound long before that count.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { open, unlink } from "node:fs/promises";
 import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";

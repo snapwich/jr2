@@ -41,7 +41,7 @@ import {
 } from "../../src/effects/effector-wire.ts";
 import { secret } from "../../src/effects/http-parts.ts";
 import { effectorTarget, type SandboxCustodians } from "../../src/server/instance.ts";
-import { makeKeyCert, type KeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert, type KeyCert } from "@jr2/agent-protocol/key-cert";
 import { COMMANDS, kubeClient } from "../../src/cluster/kube-client.ts";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import { RunHost } from "../../src/runs/run-host.ts";

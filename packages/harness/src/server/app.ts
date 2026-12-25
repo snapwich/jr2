@@ -83,7 +83,7 @@ import {
 import { harnessBoot } from "./workspace-report.ts";
 import { noticesOf, steeringOf } from "../wire/notices.ts";
 import { ConversationKeeper, type KeepSend } from "../turn/keep.ts";
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 
 /** One conversation's identity and stream seam, as the app hands it to the turn factory. */
 export type ConversationSeat = {

@@ -21,7 +21,7 @@
 // memory, so the system prompt is the same bytes on each later Submission and the provider's
 // prefix cache holds (ADR-0029). A Harness restart loads it again.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { join, normalize, relative, sep } from "node:path";
 import type { ChildPolicy } from "../guest/children.ts";
 import { loadThroughGuest } from "./project-context-guest.ts";

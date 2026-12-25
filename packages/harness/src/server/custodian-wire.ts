@@ -15,7 +15,7 @@
 //     `JR2_ORCHESTRATOR_ADDR`, TLS 1.3, the placement as the server name, this key as the client
 //     certificate, and the Orchestrator's key pinned. The key is the credential.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { closeSync, constants, fsyncSync, openSync, readSync, renameSync, writeSync } from "node:fs";
 import {
@@ -28,8 +28,8 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer, type TLSSocket } from "node:tls";
 import { getRequestListener } from "@hono/node-server";
-import { keyCertOf, parseRawKey, type KeyCert } from "../lib/key-cert.ts";
-import { peerProved, pinnedFetch, pinnedServerOptions } from "../lib/pinned-tls.ts";
+import { keyCertOf, parseRawKey, type KeyCert } from "@jr2/agent-protocol/key-cert";
+import { peerProved, pinnedFetch, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 import type { MenuReach } from "../turn/menu.ts";
 import { spareLands } from "./serve.ts";
 

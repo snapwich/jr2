@@ -4,7 +4,7 @@
 // key is a `KeyRefusal` of the transport (`forgePolls`). The test settles each Effect by hand,
 // takes a replica down, restarts one (it forgets its Effects), or stops one (it refuses new ones).
 
-import { KeyRefusal, PEER_KEY } from "../src/lib/pinned-tls.ts";
+import { KeyRefusal, PEER_KEY } from "@jr2/agent-protocol/pinned-tls";
 import {
   type EffectState,
   type EffectorTransport,

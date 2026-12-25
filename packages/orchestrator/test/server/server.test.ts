@@ -19,9 +19,9 @@ import { KIT_VERSION } from "../../src/config/config.ts";
 import { assemblyHash } from "../../src/lib/content-hash.ts";
 import { workspaceHeldPod } from "../../src/config/held-secrets.ts";
 import { kubeWorkspaces } from "../../src/cluster/workspace-kube.ts";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { placementKey } from "../../src/cluster/placement-key.ts";
-import { pinnedFetch } from "../../src/lib/pinned-tls.ts";
+import { pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 import { FIXTURE_ASSEMBLY, publishTree, scratchInstance } from "../_assembly.ts";
 
 const KEY_B64 = Buffer.alloc(32, 7).toString("base64");

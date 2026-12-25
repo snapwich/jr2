@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPrivateKey, sign, verify, createPublicKey } from "node:crypto";
 import { isPlacement, placementKey, placementSeed } from "../../src/cluster/placement-key.ts";
-import { keyCertOf, keyFromSeed, rawPublicKey } from "../../src/lib/key-cert.ts";
+import { keyCertOf, keyFromSeed, rawPublicKey } from "@jr2/agent-protocol/key-cert";
 
 const SIGNING = Buffer.from(Array.from({ length: 32 }, (_, i) => i));
 

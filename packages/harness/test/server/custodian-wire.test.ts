@@ -26,8 +26,8 @@ import {
   serveOrchestrator,
 } from "../../src/server/custodian-wire.ts";
 import { sandboxSeatFacts } from "../../src/turn/briefing.ts";
-import { keyCertOf, keyFromSeed, makeKeyCert } from "../../src/lib/key-cert.ts";
-import { isKeyRefusal, KEY_REFUSED, PEER_KEY, pinnedFetch } from "../../src/lib/pinned-tls.ts";
+import { keyCertOf, keyFromSeed, makeKeyCert } from "@jr2/agent-protocol/key-cert";
+import { isKeyRefusal, KEY_REFUSED, PEER_KEY, pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 import type { AgentDefinition } from "../../src/wire/spec.ts";
 import { forgedPeer } from "../support/forge.ts";
 

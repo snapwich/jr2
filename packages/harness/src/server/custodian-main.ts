@@ -58,7 +58,7 @@ import { contextScopeOf } from "../turn/project-context.ts";
 import { OutputFolder } from "../tools/output-folder.ts";
 import { keepSendOver } from "../turn/keep.ts";
 import { GuestListener, GuestTransport } from "../guest/guest-listener.ts";
-import { logLine, type LogPair } from "../lib/log-line.ts";
+import { logLine, type LogPair } from "@jr2/agent-protocol/log-line";
 import {
   custodianEnvOf,
   custodianPortsOf,
@@ -71,7 +71,7 @@ import {
   type CustodianEnv,
   type CustodianPorts,
 } from "./custodian-wire.ts";
-import type { KeyCert } from "../lib/key-cert.ts";
+import type { KeyCert } from "@jr2/agent-protocol/key-cert";
 
 process.title = "jr2-harness";
 

@@ -21,7 +21,7 @@
 // One connection is live at a time: a new good connection replaces the live one, whose socket is
 // destroyed. Its open calls then fail, as when a spawner ends.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { createSecureContext, TLSSocket } from "node:tls";

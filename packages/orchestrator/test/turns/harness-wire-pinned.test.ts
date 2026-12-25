@@ -12,7 +12,7 @@ import { createEchoPush, createExecPort, createLiveSetPush } from "../../src/tur
 import { harnessTransport } from "../../src/turns/harness-transport.ts";
 import { handoffCarrier } from "../../src/effects/handoff-carry.ts";
 import type { HandoffSource } from "../../src/effects/handoff.ts";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import { createSyncPort } from "../../src/effects/sync-client.ts";
 import { HANDOFF_CONTENT_TYPE } from "../../src/turns/wire.ts";

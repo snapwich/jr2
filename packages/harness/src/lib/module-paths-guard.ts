@@ -4,7 +4,7 @@
 // exits 1. A test imports `module-paths.ts`, never this module.
 
 import { writeFileSync } from "node:fs";
-import { logLine, logParts } from "./log-line.ts";
+import { logLine, logParts } from "@jr2/agent-protocol/log-line";
 import { globalPaths, globalPathsFault, modulePathsRemedy, outsideModulePaths } from "./module-paths.ts";
 
 const fault = globalPathsFault(globalPaths());

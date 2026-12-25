@@ -18,7 +18,7 @@
 // and a restart. A `listChanged` notice is not read. jr2 declares no client capability, so a server
 // that asks for input gets no answer from a person, and the call fails with jr2's text.
 
-import { logLine, type LogPair } from "../lib/log-line.ts";
+import { logLine, type LogPair } from "@jr2/agent-protocol/log-line";
 import {
   McpClient,
   McpConnectionClosedError,

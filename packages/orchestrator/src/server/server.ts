@@ -68,7 +68,7 @@ import { readImageRefs } from "../config/images.ts";
 import { loadedDigests, readMountDigests } from "../config/mount-digest.ts";
 import { loadWorkflows, startInstance, type RunningInstance } from "./instance.ts";
 import { EFFECTOR_TLS_PORT } from "../effects/effector-wire.ts";
-import { parseRawKey } from "../lib/key-cert.ts";
+import { parseRawKey } from "@jr2/agent-protocol/key-cert";
 import {
   IMAGES_KEY,
   IMAGES_MOUNT,

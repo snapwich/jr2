@@ -18,8 +18,8 @@ import { connect as tlsConnect } from "node:tls";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { KEY_FILE } from "../../src/server/custodian-wire.ts";
-import { keyCertOf, makeKeyCert } from "../../src/lib/key-cert.ts";
-import { isKeyRefusal, pinnedFetch } from "../../src/lib/pinned-tls.ts";
+import { keyCertOf, makeKeyCert } from "@jr2/agent-protocol/key-cert";
+import { isKeyRefusal, pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 import { guestProbeEnv, testGuestBinary } from "../support/children.ts";
 
 const HARNESS_DIR = new URL("../..", import.meta.url).pathname;

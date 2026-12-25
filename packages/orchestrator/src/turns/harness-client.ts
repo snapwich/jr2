@@ -40,9 +40,9 @@
 import { orchestratorLine } from "../lib/log.ts";
 import { boundedText, jsonArrayElements } from "../lib/bounded-read.ts";
 import { checkUsage } from "./usage.ts";
-import type { LogPair } from "../lib/log-line.ts";
+import type { LogPair } from "@jr2/agent-protocol/log-line";
 import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "../lib/dial.ts";
-import { isKeyRefusal } from "../lib/pinned-tls.ts";
+import { isKeyRefusal } from "@jr2/agent-protocol/pinned-tls";
 import { harnessTransport, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
 import type {
   AgentAdmission,

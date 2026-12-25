@@ -18,7 +18,7 @@ import {
   MAX_GUEST_QUEUE,
   type GuestConnection,
 } from "../../src/guest/guest-listener.ts";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { Spawner, SpawnerGoneError } from "../../src/guest/spawner.ts";
 import { guestChildPolicy } from "../../src/guest/children.ts";
 import { atHarness } from "../../src/guest/guest-frame.ts";

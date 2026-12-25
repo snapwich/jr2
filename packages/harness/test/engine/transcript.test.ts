@@ -20,7 +20,7 @@ import type { Api, Message, Model, Usage } from "@earendil-works/pi-ai";
 import { EnginePart, openEnginePart, type TranscriptEntry } from "../../src/engine/transcript.ts";
 import type { EngineSeat } from "../../src/engine/record.ts";
 import type { HistoryMessage } from "../../src/wire/wire.ts";
-import { logLine } from "../../src/lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 
 const model = { id: "model-x", api: "openai-completions", provider: "fake" } as Model<Api>;
 const usage: Usage = {

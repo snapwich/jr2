@@ -28,7 +28,7 @@ import {
 import { createApp, limitedBody } from "../../src/server/http.ts";
 import { createAuthenticator, mintInstanceToken } from "../../src/config/tokens.ts";
 import { createMacClient, MAC_PATH, EffectorForged, type HookMac } from "../../src/effects/effector-wire.ts";
-import { KeyRefusal, PEER_KEY } from "../../src/lib/pinned-tls.ts";
+import { KeyRefusal, PEER_KEY } from "@jr2/agent-protocol/pinned-tls";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { createTap, type TapEvent } from "../../src/turns/tap.ts";
 import { mkStore, waitFor } from "../_fixtures.ts";

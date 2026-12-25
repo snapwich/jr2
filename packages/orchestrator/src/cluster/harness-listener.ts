@@ -29,10 +29,10 @@ import {
   type TLSSocket,
 } from "node:tls";
 import { getRequestListener, type HttpBindings, type Http2Bindings } from "@hono/node-server";
-import { makeKeyCert, parseRawKey } from "../lib/key-cert.ts";
+import { makeKeyCert, parseRawKey } from "@jr2/agent-protocol/key-cert";
 import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
 import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "./placement-key.ts";
-import { peerProved, pinnedServerOptions } from "../lib/pinned-tls.ts";
+import { peerProved, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 import { controlToken } from "../config/tokens.ts";
 
 /** The port of the listener for Harnesses, on the Orchestrator's Service. */

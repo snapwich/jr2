@@ -9,7 +9,7 @@
 // other, because each Custodian pins its own placement's public key.
 
 import { createHmac } from "node:crypto";
-import { keyCertOf, keyFromSeed, type KeyCert } from "../lib/key-cert.ts";
+import { keyCertOf, keyFromSeed, type KeyCert } from "@jr2/agent-protocol/key-cert";
 
 /** The placement of the Instance Custodian. No Workspace object has this name (ADR-0058). */
 export const INSTANCE_PLACEMENT = "instance";

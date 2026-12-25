@@ -8,7 +8,7 @@ import { once } from "node:events";
 import { X509Certificate } from "node:crypto";
 import { connect, createServer, type TLSSocket } from "node:tls";
 import type { AddressInfo } from "node:net";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "../src/key-cert.ts";
 
 test("the certificate parses, carries the key, and its own key signed it", () => {
   // The issuer is the name of the anchor that a peer makes from the pinned key (`anchorFor`), so

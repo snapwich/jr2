@@ -8,12 +8,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { kubeClient } from "../../src/cluster/kube-client.ts";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import { workspaceHeldPod } from "../../src/config/held-secrets.ts";
 import { neverDelivered } from "../../src/lib/dial.ts";
 import { effectorTarget } from "../../src/server/instance.ts";
-import { isKeyRefusal, pinnedFetch } from "../../src/lib/pinned-tls.ts";
+import { isKeyRefusal, pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 import {
   attachDialRetries,
   harnessUrlOf,

@@ -23,7 +23,7 @@
 // spent, and the Harness writes it to its log: the Settlement of such a Turn was made by the rebuild,
 // with no usage (ADR-0031).
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ModelUsage, SubmissionUsage } from "../wire/wire.ts";

@@ -6,7 +6,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { serve, type ServerType } from "@hono/node-server";
 import type { HarnessServer } from "./app.ts";
 import { LAND_ID } from "../repo/handoff-take.ts";
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 
 export type Served = {
   server: ServerType;

@@ -20,7 +20,7 @@ import {
   ToGuestSchema,
   type ToGuest,
 } from "../../src/guest/guestpb/jr2/guest/v1/guest_pb.js";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { EXIT_AFTER_KILL_MS, REMOVE_BATCH, Spawner, SpawnerGoneError, type Spawned } from "../../src/guest/spawner.ts";
 import { fromGuest, readsSent, type Sent } from "../support/guest-wire.ts";
 

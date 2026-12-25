@@ -26,7 +26,7 @@
 // The kills then go on the board (`KillBoard`): to the running `bash` calls, the streams, and the
 // pod's list (`pod-kills.ts`).
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { formatBytes, KillBoard, type AnnouncedKill } from "./kill-board.ts";
 import type { GuestEvent } from "./spawner.ts";
 import { KillCause as Cause, type MemoryKill } from "./guestpb/jr2/guest/v1/guest_pb.js";

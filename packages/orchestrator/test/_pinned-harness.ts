@@ -7,8 +7,8 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { createServer as createTlsServer, type TLSSocket } from "node:tls";
-import type { KeyCert } from "../src/lib/key-cert.ts";
-import { peerProved, pinnedServerOptions } from "../src/lib/pinned-tls.ts";
+import type { KeyCert } from "@jr2/agent-protocol/key-cert";
+import { peerProved, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 import { linkedPair } from "./_tls-pair.ts";
 
 export type PinnedRequest = { method: string; url: string; authorization?: string; body: Buffer };

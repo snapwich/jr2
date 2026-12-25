@@ -17,7 +17,7 @@
 //   <conversation dir>/engine/claude-code/state.json        { sessionId }
 //   <conversation dir>/engine/claude-code/<session-id>.jsonl the copy
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { createHash } from "node:crypto";
 import {
   createReadStream,

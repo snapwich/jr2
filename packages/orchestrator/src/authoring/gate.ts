@@ -29,7 +29,7 @@
 //     command. `look: open` for a packaged Machine, which its composer binds with `customize()`.
 
 import { errorOf, orchestratorLine } from "../lib/log.ts";
-import type { LogPair } from "../lib/log-line.ts";
+import type { LogPair } from "@jr2/agent-protocol/log-line";
 import {
   createActor,
   fromCallback,

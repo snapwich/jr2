@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnv, guestChildPolicy, grantedOf, type ChildPolicy } from "../../src/guest/children.ts";
 import { GuestListener, GuestTransport } from "../../src/guest/guest-listener.ts";
-import { makeKeyCert } from "../../src/lib/key-cert.ts";
+import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { Spawner } from "../../src/guest/spawner.ts";
 
 const CUSTODIAN_MODULE = join(dirname(fileURLToPath(import.meta.url)), "../../../custodian");

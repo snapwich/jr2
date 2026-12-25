@@ -14,7 +14,7 @@
 // one start of its process: its counts start at 0 again with a new `boot`, so within one `boot` a
 // count only goes up, and this module keeps the highest that it read.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { randomBytes } from "node:crypto";
 import type { WorkspaceReport } from "../wire/wire.ts";
 

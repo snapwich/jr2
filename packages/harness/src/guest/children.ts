@@ -14,7 +14,7 @@
 // the start env's own `GIT_CONFIG_*` entries (ADR-0080). A model key's Stand-in that no grant names
 // is never in it.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { GuestKills } from "./guest-kills.ts";

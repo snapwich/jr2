@@ -15,7 +15,7 @@
 //   <conversation dir>/record/keep.json       { sent, slot }: the last seq the Orchestrator took,
 //                                              and the slot the batches state (ADR-0076)
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";

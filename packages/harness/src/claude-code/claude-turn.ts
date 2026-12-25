@@ -51,7 +51,7 @@
 // `claude` that ends in the middle of a Turn is resumed once in the same Turn, with the text that the
 // machine restarted; a second end fails the Submission (ADR-0016, ADR-0061).
 
-import { logLine, logParts } from "../lib/log-line.ts";
+import { logLine, logParts } from "@jr2/agent-protocol/log-line";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import {
   query,

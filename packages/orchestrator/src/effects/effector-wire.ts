@@ -19,8 +19,8 @@ import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { z } from "zod";
 import type { LaterOutcome } from "./effect.ts";
-import { parseRawKey, type KeyCert } from "../lib/key-cert.ts";
-import { isKeyRefusal, pinnedFetch } from "../lib/pinned-tls.ts";
+import { parseRawKey, type KeyCert } from "@jr2/agent-protocol/key-cert";
+import { isKeyRefusal, pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 
 // --- The request (POST /effects/<id>) ------------------------------------------------------------
 //

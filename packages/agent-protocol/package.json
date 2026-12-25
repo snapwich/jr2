@@ -29,9 +29,10 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    "./key-cert": "./src/key-cert.ts",
+    "./log-line": "./src/log-line.ts",
+    "./pinned-tls": "./src/pinned-tls.ts"
   },
-  "types": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-global-setup=../../scripts/test-tmpdir.ts"

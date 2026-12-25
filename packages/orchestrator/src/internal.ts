@@ -32,9 +32,9 @@ export type { AgentDefinition, EgressEntry, JR2Config, OpenBodyDeclaration, Open
 
 // lib: hashes, keys and certificates, the pinned TLS of the Harness wire.
 export { assemblyHash, contentHash } from "./lib/content-hash.ts";
-export { makeKeyCert } from "./lib/key-cert.ts";
-export type { KeyCert } from "./lib/key-cert.ts";
-export { peerProved, pinnedFetch, pinnedServerOptions } from "./lib/pinned-tls.ts";
+export { makeKeyCert } from "@jr2/agent-protocol/key-cert";
+export type { KeyCert } from "@jr2/agent-protocol/key-cert";
+export { peerProved, pinnedFetch, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 export { issueCa, issueLeaf } from "./lib/pki.ts";
 export type { Pem } from "./lib/pki.ts";
 

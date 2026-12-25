@@ -13,7 +13,7 @@
 // (`logParts`: `reason=`, then `reason2=` and on when it is longer than the bound of one value), so
 // the person who reads it in `jr2 up`'s fault reads all of it.
 
-import { logLine, logParts } from "../lib/log-line.ts";
+import { logLine, logParts } from "@jr2/agent-protocol/log-line";
 
 /** How one model answered the check (`checkModel`): `ok` — it called the tool; `fault` — the
  * converge fails; `busy` — the provider refused the load after the retries, and so answered with

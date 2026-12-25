@@ -34,7 +34,7 @@
 // guard's running peak (ADR-0087). A client with a taker (`onEvent`) gives each good one to it; with
 // no `onEvent` an event breaks the channel.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { Readable, Writable } from "node:stream";
 import { create } from "@bufbuild/protobuf";
 import { atGuest, atHarness, check, decode, LENGTH_BYTES, Refusal, type Start } from "./guest-frame.ts";

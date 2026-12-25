@@ -12,7 +12,7 @@
 // Each function takes the saved value as it is, or `undefined` for a run (or an older blob) that
 // has none, and gives a new value. No function changes its input.
 
-import { logLine, type LogPair } from "../lib/log-line.ts";
+import { logLine, type LogPair } from "@jr2/agent-protocol/log-line";
 import { traceIdOf } from "./trace-id.ts";
 import type { KillCause, KilledProcess, PodMemoryKill, WorkspaceReport } from "./wire.ts";
 

@@ -16,7 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { workspaceHeldPod, type PlacementRoute } from "../config/held-secrets.ts";
-import { parseRawKey } from "../lib/key-cert.ts";
+import { parseRawKey } from "@jr2/agent-protocol/key-cert";
 import { JR2_API_VERSION, type KubeObject } from "./kube-client.ts";
 import {
   ANNOTATION_HOLD,

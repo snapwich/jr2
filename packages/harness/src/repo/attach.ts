@@ -14,7 +14,7 @@
 // there runs in git's process. The slot's folder is made in the Sandbox too: the Harness process
 // makes nothing under `/work`.
 
-import { logLine } from "../lib/log-line.ts";
+import { logLine } from "@jr2/agent-protocol/log-line";
 import { runIn, type ChildPolicy, type RunResult } from "../guest/children.ts";
 import {
   askLfs,

@@ -25,7 +25,7 @@
 // remains a seam for tests, not a wiring obligation.
 
 import { errorOf, orchestratorLine } from "../lib/log.ts";
-import { logParts } from "../lib/log-line.ts";
+import { logParts } from "@jr2/agent-protocol/log-line";
 import { harnessListener, type HarnessKeys } from "../cluster/harness-listener.ts";
 import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
 import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "../cluster/placement-key.ts";

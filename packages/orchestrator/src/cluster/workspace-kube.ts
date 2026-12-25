@@ -30,7 +30,7 @@ import { HARNESS_TLS_PORT, harnessTransport, type HarnessPinned } from "../turns
 import type { HarnessKeys } from "./harness-listener.ts";
 import { isAlreadyExists, isNotFound, WORKSPACES, type KubeClient } from "./kube-client.ts";
 import { ANNOTATION_HOLD, HOLD_HELD, HOLD_RELEASED, LABEL_SANDBOX_RUN } from "../config/names.ts";
-import { isKeyRefusal } from "../lib/pinned-tls.ts";
+import { isKeyRefusal } from "@jr2/agent-protocol/pinned-tls";
 import { INSTANCE_PLACEMENT, placementKey } from "./placement-key.ts";
 import { repoIdentity } from "../config/repo-identity.ts";
 import type { AttachError, AttachRequest, AttachResponse } from "../turns/wire.ts";
