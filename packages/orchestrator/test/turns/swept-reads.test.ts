@@ -17,7 +17,7 @@ import {
   type AgentRunInput,
   type AgentRunOptions,
 } from "../../src/turns/actor.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import {
   bindRun,
   RegistrationTable,

@@ -12,7 +12,7 @@ import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { chartSchema, type ParsedChart } from "../../src/chart/chart.ts";
 import { toml } from "../_toml.ts";
 import { arg, commandWith } from "../../src/effects/effect.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { openBodyWith, type Ceilings } from "../../src/authoring/open-body.ts";
 import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

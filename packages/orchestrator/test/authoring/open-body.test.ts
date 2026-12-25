@@ -17,7 +17,7 @@ import { parse } from "smol-toml";
 import { customize } from "../../src/authoring/customize.ts";
 import { arg, commandWith } from "../../src/effects/effect.ts";
 import { isFailure } from "../../src/turns/fail.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import {
   boundChartsOf,
   boundMachineOf,

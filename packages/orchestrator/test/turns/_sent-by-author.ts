@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { and, assign } from "xstate";
 import { defineEvent } from "@jr2/agent-protocol";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { sentBy } from "../../src/turns/party.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 

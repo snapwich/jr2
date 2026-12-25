@@ -6,7 +6,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createMachine, fromCallback, setup } from "xstate";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { workspace } from "../../src/authoring/workspace.ts";
 import { boundRun, type RunBinding } from "../../src/turns/registration.ts";

@@ -13,7 +13,7 @@ import {
 import type { AgentDefinition } from "../../src/turns/agent.ts";
 import type { JR2Config } from "../../src/config/config.ts";
 import { customize } from "../../src/authoring/customize.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { workspace } from "../../src/authoring/workspace.ts";

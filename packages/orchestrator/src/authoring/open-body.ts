@@ -52,7 +52,7 @@ import {
 import { inputShapeOf, isEffect, oneOfHolds, type Duration, type InputShape } from "../effects/effect.ts";
 import { handoffShapeFault } from "../effects/handoff.ts";
 import { fail, FAILURE_GUARD, failureGuard } from "../turns/fail.ts";
-import { agent } from "../turns/harness-client.ts";
+import { agent } from "../turns/agent-slot.ts";
 import { markChartAgent } from "../turns/actor.ts";
 import { SENT_BY } from "../turns/party.ts";
 import { composesSandbox, sandboxPartsOf, wrapperBodyOf } from "./parts.ts";

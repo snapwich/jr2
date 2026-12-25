@@ -24,7 +24,7 @@
 //
 // The port factory — `(endpoint) => AgentRunPort`, not a wire client — is the dependency, so the
 // actor is unit-testable without a live Harness: `agentActorWith(() => mock, def)` is the seam,
-// and the canonical `agent(def)` (bound to the real wire client) lives in harness-client.ts so
+// and the canonical `agent(def)` (bound to the real wire client) lives in agent-slot.ts so
 // this module never pulls the wire client onto the test load path.
 //
 // The other closure is the DEFINITION (ADR-0049): one logic object per Agent slot, carrying the
@@ -848,7 +848,7 @@ export type AgentLogic = CallbackActorLogic<
 
 /**
  * Build one Agent slot's actor logic over an injected port factory — the seam `agent()` (bound to
- * the real wire client, harness-client.ts) and every unit test share.
+ * the real wire client, agent-slot.ts) and every unit test share.
  *
  * On start it registers the invocation's event surface, then either admits `prompt` (recording
  * the admission in the host ledger — the durable handle) or, when the host set `attach` on

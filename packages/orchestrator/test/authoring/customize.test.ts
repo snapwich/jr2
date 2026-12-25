@@ -18,7 +18,7 @@ import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
 import { customize } from "../../src/authoring/customize.ts";
 import { fingerprintOf } from "../../src/runs/fingerprint.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { isAgent } from "../../src/turns/agent.ts";
 import { open, partsOf, sandboxPartsOf } from "../../src/authoring/parts.ts";
 import { pool, source } from "../../src/authoring/pool.ts";

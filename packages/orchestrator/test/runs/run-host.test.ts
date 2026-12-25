@@ -12,7 +12,7 @@ import { assign, fromPromise, setup } from "xstate";
 import { z } from "zod";
 import { doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
 import { agentActorWith, type AgentAdmission } from "../../src/turns/actor.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { chartSchema, ChartRefusal } from "../../src/chart/chart.ts";
 import { toml } from "../_toml.ts";

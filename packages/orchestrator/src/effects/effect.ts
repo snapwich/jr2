@@ -34,7 +34,7 @@
 //     defect only — a command outside a Workspace, an argv slot with no value.
 //
 // The port factory is the dependency, as for `agentActorWith`: `commandWith(() => fake, argv)` is
-// the seam, and `command()` (bound to the real wire client) lives in harness-client.ts.
+// the seam, and `command()` (bound to the real wire client) lives in command-effect.ts.
 
 import { randomUUID } from "node:crypto";
 import type { ActorLogic, AnyActorRef, EventObject, Snapshot } from "xstate";

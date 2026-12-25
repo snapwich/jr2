@@ -12,7 +12,7 @@ import { defineEvent, eventMap } from "@jr2/agent-protocol";
 import { agentActorWith, markChartAgent, type AgentAdmission, type AgentRunInput } from "../../src/turns/actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { chartSchema } from "../../src/chart/chart.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import type { LevelSample } from "../../src/telemetry/metrics.ts";
 import { openBodyWith } from "../../src/authoring/open-body.ts";
 import { pool, source, type PoolNextInput } from "../../src/authoring/pool.ts";

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { setup, type AnyStateMachine, type UnknownActorLogic } from "xstate";
 import type { CommandOutput, DispatchOutput, LaterOutcome } from "../../src/effects/effect.ts";
 import type { HttpOutput } from "../../src/effects/effector-wire.ts";
-import { command } from "../../src/turns/harness-client.ts";
+import { command } from "../../src/effects/command-effect.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
 import type { PushOutput } from "../../src/effects/sandbox-effect.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";

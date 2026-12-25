@@ -19,7 +19,7 @@ import {
   MAX_REPORT_LINES,
   resolveReferences,
 } from "../../src/chart/chart.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { callOf, MAX_ATTRIBUTE_CHARS, spanName } from "../../src/telemetry/trace.ts";
 import type { LentParts, OpenBodyDeclaration } from "../../src/authoring/open-body.ts";
 

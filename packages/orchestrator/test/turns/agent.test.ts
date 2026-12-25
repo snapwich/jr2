@@ -13,7 +13,7 @@ import {
   type AgentDeclaration,
   type AgentDefinition,
 } from "../../src/turns/agent.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { open } from "../../src/turns/open.ts";
 
 test("agent(def) is actor logic BRANDED with its definition — the whole slot mechanism (ADR-0049)", () => {

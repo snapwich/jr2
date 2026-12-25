@@ -52,7 +52,7 @@ import type { AgentRunReceiveEvent } from "../turns/actor.ts";
 import { StateMachine, type AnyStateMachine, type InputFrom, type ProvidedActor, type UnknownActorLogic } from "xstate";
 import type { AgentLogic } from "../turns/actor.ts";
 import { isAgent, type AgentDefinition } from "../turns/agent.ts";
-import { agent } from "../turns/harness-client.ts";
+import { agent } from "../turns/agent-slot.ts";
 import {
   asMachine,
   assertNodeClass,

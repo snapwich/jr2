@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { fromCallback, setup, type AnyStateMachine } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "@jr2/agent-protocol";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { unroutedMechanismEvent } from "../../src/authoring/mechanism-routes.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
 import { RunHost, type RunStatus, type WorkflowDef } from "../../src/runs/run-host.ts";

@@ -44,7 +44,7 @@ import {
 import { z } from "zod";
 import { defineEvent, doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
 import { agentActorWith, type AgentTurnInput, type AgentTurnPlacement } from "../../src/turns/actor.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { pool, source, type PoolNextInput } from "../../src/authoring/pool.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";

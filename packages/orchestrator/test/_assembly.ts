@@ -117,7 +117,7 @@ export function chartedSrc(opts: { id?: string; lendCoder?: boolean; door?: bool
   return (
     `import { z } from ${JSON.stringify(import.meta.resolve("zod"))};\n` +
     `import { jr2Setup } from ${srcUrl("authoring/setup.ts")};\n` +
-    `import { agent } from ${srcUrl("turns/harness-client.ts")};\n` +
+    `import { agent } from ${srcUrl("turns/agent-slot.ts")};\n` +
     `import { openBody } from ${srcUrl("authoring/open-body.ts")};\n` +
     `import { chartSchema } from ${srcUrl("chart/chart.ts")};\n` +
     `export const machine = jr2Setup({\n` +

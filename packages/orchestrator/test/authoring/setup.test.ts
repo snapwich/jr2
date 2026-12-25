@@ -10,7 +10,7 @@ import { z } from "zod";
 import { defineEvent, type EventDef } from "@jr2/agent-protocol";
 import { agentActorWith, type AgentTurnInput } from "../../src/turns/actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { bindRun, mayMove, RegistrationTable, wouldMove, type RunBinding } from "../../src/turns/registration.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { inputSchemaOf, loadWarningsOf, vocabularyOf } from "../../src/turns/vocabulary.ts";

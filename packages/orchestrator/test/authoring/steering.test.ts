@@ -11,7 +11,7 @@ import { RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { createApp } from "../../src/server/http.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { agentActorWith, type AgentTurnInput, type AgentTurnPlacement } from "../../src/turns/actor.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { steer, boundSteeringText, STEERING_TEXT_MAX } from "../../src/authoring/steer.ts";
 import type { SteeringRecord } from "../../src/turns/notices.ts";
 import type { SteeringMessage } from "../../src/turns/wire.ts";

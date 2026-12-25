@@ -31,7 +31,7 @@ import { createMachine } from "xstate";
 import { defineEvent } from "@jr2/agent-protocol";
 import { gate } from "../../src/authoring/gate.ts";
 import { arg, commandWith, type ExecPortFactory } from "../../src/effects/effect.ts";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { worktree } from "../../src/effects/worktree.ts";
 import { parse } from "smol-toml";

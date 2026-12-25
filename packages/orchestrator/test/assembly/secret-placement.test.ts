@@ -23,7 +23,7 @@ import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { workspace } from "../../src/authoring/workspace.ts";
 import { pool, source } from "../../src/authoring/pool.ts";
 import { fromPromise } from "xstate";
-import { agent } from "../../src/turns/harness-client.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import {
   refuseEffectSecrets,
   secretPlacementsOf,

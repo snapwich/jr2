@@ -26,7 +26,7 @@ export type { Delivered, GateLook, GateOutcome, GateReply } from "./authoring/ga
 export { fail, isFailure } from "./turns/fail.ts";
 
 // Agents: an Agent slot and the definition it carries (ADR-0028, ADR-0049).
-export { agent } from "./turns/harness-client.ts";
+export { agent } from "./turns/agent-slot.ts";
 export type { AgentDefinition, AgentMcpServer, ExtraModels, GuestHarness, ThinkingLevel } from "./turns/agent.ts";
 
 // Workspaces and Repos: a Sandbox and the Repo Slots it binds (ADR-0012, ADR-0051).
@@ -39,7 +39,7 @@ export type { Binding, RepoSlot } from "./authoring/parts.ts";
 // and what an author writes between a pick and that work.
 export { arg } from "./effects/effect.ts";
 export type { CommandOutput, LaterOutcome } from "./effects/effect.ts";
-export { command } from "./turns/harness-client.ts";
+export { command } from "./effects/command-effect.ts";
 export { basic, bearer, file, http, secret, text } from "./effects/http-effect.ts";
 export type { HttpOutput } from "./effects/effector-wire.ts";
 export { push } from "./effects/sandbox-effect.ts";

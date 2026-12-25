@@ -1,6 +1,6 @@
 // The real, Harness-wire-backed `AgentRunPort` (ADR-0027, on ADR-0002/0007/0016) — the client that
-// drives one Agent run over the five-endpoint wire — and `agent(definition)`, the Agent slot built
-// on it (ADR-0049: a Machine carries its Agents; the client is constructed from `input.endpoint`).
+// drives one Agent run over the five-endpoint wire. It is the HTTP client alone: `agent()` binds it to
+// an Agent slot (agent-slot.ts), and `command()` binds its exec port to an Effect (command-effect.ts).
 //
 // The wire is jr2's own (`./wire.ts` is the shape contract as this client reads it; the stub Harness
 // is the normative server model), so this module speaks plain `fetch` — no SDK. Keeping it here (not in `actor.ts`)
@@ -41,36 +41,20 @@ import { orchestratorLine } from "../lib/log.ts";
 import { boundedText, jsonArrayElements } from "../lib/bounded-read.ts";
 import { checkUsage } from "./usage.ts";
 import type { LogPair } from "../lib/log-line.ts";
-import { agentActorWith } from "./actor.ts";
 import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "../lib/dial.ts";
 import { isKeyRefusal } from "../lib/pinned-tls.ts";
-import { harnessTransport, harnessWireOf, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
+import { harnessTransport, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
 import type {
   AgentAdmission,
   AgentAdmitOptions,
-  AgentLogic,
   AgentRunInput,
   AgentRunPort,
   AgentSettleOptions,
   ListedKill,
 } from "./actor.ts";
-import type { AgentDeclaration, AgentDefinition, ThinkingLevel } from "./agent.ts";
+import type { AgentDefinition, ThinkingLevel } from "./agent.ts";
 import { guestHarnessSpecOf, type GuestHarnessSpec } from "./guest-harness.ts";
-import {
-  commandWith,
-  ExecNotSent,
-  ExecRefused,
-  type Arg,
-  type CommandInput,
-  type CommandOptions,
-  type CommandOutput,
-  type OpenCommandInput,
-  type EnvOpenParts,
-  type EffectLogic,
-  type ExecPort,
-} from "../effects/effect.ts";
-import { open } from "./open.ts";
-import type { OpenEffect, OpenOf } from "../effects/open-effect.ts";
+import { ExecNotSent, ExecRefused, type ExecPort } from "../effects/effect.ts";
 import {
   LIVE_LONG_POLL,
   STREAM_NEXT_OFFSET_HEADER,
@@ -992,162 +976,6 @@ export function createLiveSetPush(
 }
 
 /**
- * Make an Agent: an actor slot that runs one Turn of a model each time a state invokes it. Put it
- * under `actors` in `jr2Setup`, and invoke it by its key: `actors: { coder: agent(…) }`, then
- * `invoke: { src: "coder", input: { prompt } }`. The key is the Agent's name.
- *
- * The invoke's `input` is the Turn: `prompt` (required), `cwd`, `model`, `thinkingLevel` and
- * `continue`. `cwd` is the absolute directory where the Working tools work. Under Repo Slots it
- * is required: a Worktree that a cut made, `<slot>/default` to read, or `/work`. An Agent with
- * `workspace: "none"`, and a Workspace with no Repo Slot, need no `cwd`. `continue: true` continues the Agent's conversation
- * in this Machine. Absent, each Turn starts a new conversation. `continue` is the literal `true`,
- * not a `boolean`. A Turn can join only a conversation that an earlier Turn started with
- * `continue: true`. Thus in a retry loop, put `continue: true` on each Turn, also on the first, so
- * that attempt 2 sees attempt 1. Then a Runaway on the first Turn gets no second start, because a
- * continued Turn gets none (ADR-0035). Spread it only when a state must start a clean conversation
- * on some Turns only: `...(context.clean ? {} : { continue: true as const })`. A clean Turn does not
- * start the continued conversation again: the next Turn with `continue: true` joins the earlier
- * one. The Turn ends when the state that invoked the Agent exits, usually on a pick from the
- * Agent's Menu.
- *
- * The actor of an Agent never finishes, so an `onDone` on its invoke never runs. Give the Agent a
- * pick, such as `finish`, and route on it. When a Turn fails with no pick, jr2 sends the event
- * `agent.fault` to the Machine. It is an event, not an error of the invoke, so an `onError` does
- * not get it. Route it on each state that invokes an Agent, or once on a state above them:
- * `on: { "agent.fault": "failed" }`. `jr2 check` and `jr2 up` refuse a state that invokes an
- * Agent with no route for it, and an `agent.fault` that no transition takes ends the run `error`.
- *
- * An Agent with `workspace: "write"` or `"read"` works in a Sandbox, so invoke it inside a
- * `workspace()` body. An Agent with `workspace: "none"` can run anywhere. A model can lack the
- * definition's thinking level: see {@link ThinkingLevel}.
- *
- * When a Turn starts, it refuses:
- * - a key in `input` that a Turn does not have: ``agent "<slot>": the Turn's input carries
- *   `<key>`, which a Turn has no use for — its input is its Frame (`prompt`, `cwd`), its Dials
- *   (`model`, `thinkingLevel`), and `continue` (ADR-0057)``
- * - no `cwd` under Repo Slots: ``turn <id>: agent "<slot>" works under a Workspace with Repo Slots
- *   (<slots>) and its Turn framed no `cwd`: say where it works, a Worktree, or `cwd: "/work"` above
- *   them (ADR-0057)``
- * - a `cwd` that is not an absolute path: ``agent "<slot>": the Turn's Frame carries a `cwd` that
- *   is not an absolute path — the Frame says WHERE this Turn works (ADR-0057), and a Turn rooted
- *   anywhere else would work in the wrong directory silently``. The Harness makes this refusal
- *   when it admits the Turn, and the error starts with `harness admission failed (400): `.
- * - an Agent with Working tools outside a `workspace()`: ``turn <id>: agent "<slot>" has
- *   workspace: "<access>" — invoke it inside a workspace() (ambient resolution)``
- * - a Turn that states its Turn Placement on a deployed Instance: ``turn <id>: agent "<slot>"
- *   states its Turn Placement (endpoint "<url>"): this Instance dials each Harness on the mutual
- *   TLS of the placement that it resolves (ADR-0058), so a Turn takes its Harness from its
- *   definition or its enclosing workspace()``
- * - a `model` that is still `open`: ``agent "<slot>" has an Open model — nobody bound it; bind it
- *   where the Machine is registered (`customize(<machine>, { agents: { <slot>: { model:
- *   "<provider>/<model>" } } })`), because a packaged Machine cannot pick a model on your behalf
- *   (ADR-0054)``. `jr2 up` refuses this before it builds anything.
- *
- * @param declaration - The Agent's definition (see {@link AgentDefinition}). `model` may be `open`
- *   in a Machine that you publish as a package.
- * @returns The actor logic of the Agent's slot.
- *
- * @example
- * ```ts
- * import { z } from "zod";
- * import {
- *   agent,
- *   defineEvent,
- *   fail,
- *   isReady,
- *   jr2Setup,
- *   workspace,
- *   worktree,
- *   type Workspaced,
- * } from "@jr2/orchestrator";
- *
- * const finish = defineEvent({
- *   name: "finish",
- *   description: "Call this when `node --test` passes.",
- *   input: z.object({}),
- * });
- * const runInput = z.object({ branch: z.string() });
- * type BodyInput = Workspaced<z.infer<typeof runInput>, "app">;
- *
- * const fixTree = (context: BodyInput) => `${context.workspace.repos.app}/fix` as const;
- *
- * const body = jr2Setup({
- *   types: {} as { input: BodyInput; context: BodyInput },
- *   events: [finish],
- *   actors: {
- *     coder: agent({
- *       model: "anthropic/claude-haiku-5-5",
- *       instructions: "You fix failing tests. You change no test.",
- *     }),
- *     cut: worktree(),
- *     fail: fail(),
- *   },
- * }).createMachine({
- *   id: "fix",
- *   context: ({ input }) => input,
- *   on: { "workspace.lost": ".lost", "agent.fault": ".failed" },
- *   initial: "cutting",
- *   states: {
- *     cutting: {
- *       invoke: {
- *         src: "cut",
- *         input: ({ context }) => ({ path: fixTree(context), branch: context.branch }),
- *         onDone: [{ guard: ({ event }) => isReady(event.output), target: "coding" }, { target: "notCut" }],
- *       },
- *     },
- *     coding: {
- *       invoke: {
- *         src: "coder",
- *         input: ({ context }) => ({
- *           prompt: "Make `node --test` pass, then commit.",
- *           cwd: fixTree(context),
- *           thinkingLevel: "high",
- *         }),
- *       },
- *       on: { finish: "done" },
- *     },
- *     done: { type: "final" },
- *     notCut: { invoke: { src: "fail", input: { reason: "the Worktree was not cut" } } },
- *     failed: { invoke: { src: "fail", input: { reason: "the Agent's Turn could not go on" } } },
- *     lost: { invoke: { src: "fail", input: { reason: "the Sandbox is gone" } } },
- *   },
- * });
- *
- * export const machine = workspace(body, {
- *   input: runInput,
- *   repos: { app: "https://github.com/you/app.git" },
- * });
- * ```
- *
- * @see docs/concepts/agents-and-turns.md
- * @see docs/guides/write-a-workflow.md
- * @see docs/reference/decisions/0049-a-machine-carries-its-parts-and-composes-by-invoke.md
- * @see docs/reference/decisions/0057-a-turn-is-its-frame-its-dials-and-whether-it-continues.md
- */
-export function agent<const D extends AgentDeclaration>(
-  declaration: D,
-): AgentLogic & (D extends { workspace: "none" } ? { readonly definition: { readonly workspace: "none" } } : unknown);
-export function agent(declaration: AgentDeclaration): AgentLogic {
-  // THE authoring surface for an Agent (ADR-0049): one definition in, one actor slot out. The
-  // slot key is the Agent's name (the Harness route, the minted iid, the markers), so a name the
-  // Machine does not carry is a compile error on `src`, and two Machines in one run may each carry
-  // their own `coder`.
-  //
-  // Everything live is constructed per-invocation from serializable input: the wire client from
-  // `input.endpoint` (which Sandbox's Harness — or the wire-compatible dev stub; either way it's
-  // only a URL, one code path). Lives here, not in actor.ts, so the actor logic and its unit
-  // tests never touch the wire.
-  //
-  // It takes a DECLARATION (ADR-0054), so a packaged Machine may write `agent({ model: open, … })`
-  // and leave the one part it cannot honestly fill to whoever registers it. What rides the Turn
-  // is still an `AgentDefinition`: the actor narrows on start and refuses an Open one there.
-  return agentActorWith(
-    (endpoint, pinned) => createHarnessAgentRunClient({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
-    declaration,
-  );
-}
-
-/**
  * The Harness's exec (ADR-0067), as a `command` Effect drives it: `POST /exec/:id` to start,
  * `GET /exec/:id` long-polled by offset, `POST /exec/:id/kill` when the Effect's state exits (sent
  * again until the Harness keeps it), `DELETE /exec/:id` once the output is ledgered. A start that
@@ -1211,199 +1039,6 @@ export function createExecPort(
       await res.body?.cancel();
     },
   };
-}
-
-/**
- * Make a `command` Effect: an actor slot that runs one program in the Workspace's Sandbox when a
- * state invokes it. Put it under `actors` and invoke it by its key: `actors: { tests:
- * command(["node", "--test"]) }`, then `invoke: { src: "tests", onDone: … }`.
- *
- * `argv` is a list, never shell text: each entry is one argument. An `arg("name")` entry is filled
- * from the invoke's `input` (`input: { name: "…" }`), as one argument whatever its text. To use a
- * shell, write it: `["sh", "-c", "…"]`.
- *
- * Where it runs:
- * - With no Effect secret in `env`, in the enclosing Workspace's Sandbox, beside the Agent. It runs
- *   in the Worktree that `worktree` of the invoke's input names, or in `/work` in a Workspace with
- *   no Repo Slot. The Agent's Working tools also run there.
- * - With an Effect secret in `env`, in a Command pod of that Workspace, which the Effector of its
- *   Custodian drives, against a commit of the branch. This is the branch tip when it starts, or
- *   with `pin: true` the commit that the invoke's `input.sha` names. The output then says
- *   `dirty: true` when the Worktree held edits that the command did not see.
- *
- * Every outcome is output for `onDone`, never an error: `{ outcome: "exited", code, tail }`,
- * `{ outcome: "timeout", tail }`, `{ outcome: "killed", signal, tail }`, or `{ outcome: "unknown",
- * reason }` when jr2 cannot know what happened. `tail` is the end of the output stream.
- *
- * After an Orchestrator restart:
- * - A command with no Effect secret in `env` never runs twice. jr2 attaches to it again, or settles
- *   `unknown`.
- * - A command with an Effect secret in `env` runs again, in a new Command pod, when the Effector no
- *   longer holds it. It runs against the same commit. If jr2 has no commit for it, it settles
- *   `unknown`.
- *
- * When the state exits, the command stops: jr2 kills its process group. `onError` is only for a
- * Machine or config defect.
- *
- * It refuses, when you call it:
- * - an empty `argv`: `command(argv): argv is a non-empty list — each entry one argument, never
- *   shell text`
- * - an entry that is not a string or `arg()`: `command(argv): an argv entry is a string or
- *   arg("name"), got <entry>`
- * - a `timeout` that is not a positive duration: `command: timeout "<timeout>" is not a positive
- *   duration (like "90s", "10m", "1h")`
- * - an `env` name that is not a variable name, or `PATH`, `HOME` or `TMPDIR`: ``command(argv, {
- *   env }): "<name>" is not a variable the author sets — PATH, HOME and TMPDIR are the Effector's
- *   (ADR-0067)``
- * - `pin: true` with no Effect secret in `env`: ``command(argv, { pin: true }) names no secret in
- *   its env: `pin` chooses the commit a credentialed command runs against in a Command pod, and a
- *   command that names no secret runs in the live Worktree (ADR-0067) — name its secret,
- *   command(argv, { env: { NAME: secret("x") }, pin: true }), or drop `pin` ``
- *
- * And when it starts, with no Effect secret in `env`:
- * - outside a `workspace()`: `command "<slot>" runs in the Sandbox of a Workspace, and
- *   its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
- * - no `worktree` under Repo Slots: `` command "<slot>" runs under a Workspace with Repo Slots
- *   (<slots>) and its input names no `worktree`: say which, a Worktree that a cut gave or
- *   `<slot>/default` ``
- * - an `arg()` with no string in `input`: `command "<slot>": argv slot <<name>> has no string
- *   value in its input (got <type>) — map it in the invoke's input`. The angle brackets around the
- *   arg's name are in the text: `argv slot <file>`. `<type>` is `nothing` when `input` has no such
- *   field, or the type of its value, such as `number`.
- *
- * And when it starts, with an Effect secret in `env`:
- * - outside a `workspace()`: `command "<slot>" runs in the Effector of a Workspace's Custodian, and
- *   its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
- * - a Workspace with no Repo Slot: `command "<slot>" runs under a Workspace with no Repo Slot: a
- *   command with an Effect secret runs against one commit of a Repo Slot's branch, and there is
- *   none — declare a Repo Slot, or name no secret in its env, and it runs in /work beside the Agent
- *   (ADR-0051)`. `jr2 up` refuses it first, with the same reason
- * - a `worktree` that no cut made in this Sandbox: the output is `exited` 127, with `no cut made
- *   <path> in this Sandbox: cut it with worktree()` in its tail. A detached Worktree gets the same
- *   form
- * - `pin: true` and an `input.sha` that is not a full commit id: `command "<slot>" (pin): its
- *   input's sha is not a full commit id`
- * - an `arg()` with no string in `input`: the same text as above.
- *
- * @param argv - The program and its arguments: strings and `arg("name")` entries. Or `open`, in a
- *   Machine that you publish as a package, for the Instance that registers it to bind with
- *   `customize()`.
- * @param options - Optional. `timeout`: `"90s"`, `"10m"` or `"1h"`, default
- *   `"10m"`; when it expires, the output is `timeout`. `tail`: how many characters of the end of
- *   the output stream to keep, default 4096. `env`: environment variables. Each value is
- *   `secret("name")` for the value of an Effect secret, or `secret("name").path` for the path of a
- *   file that holds it. `pin`: `true` to run against the commit in `input.sha`. Use `pin` only
- *   with an Effect secret in `env`.
- * @returns The actor logic of the Effect's slot. Its output is a `CommandOutput`.
- *
- * @example
- * ```ts
- * import { z } from "zod";
- * import {
- *   arg,
- *   command,
- *   fail,
- *   isReady,
- *   jr2Setup,
- *   workspace,
- *   worktree,
- *   type Workspaced,
- * } from "@jr2/orchestrator";
- *
- * const runInput = z.object({ branch: z.string() });
- * type BodyInput = Workspaced<z.infer<typeof runInput>, "app">;
- *
- * const testTree = (context: BodyInput) => `${context.workspace.repos.app}/test` as const;
- *
- * const body = jr2Setup({
- *   types: {} as { input: BodyInput; context: BodyInput },
- *   actors: {
- *     cut: worktree(),
- *     tests: command(["node", "--test", arg("file")], { timeout: "5m" }),
- *     fail: fail(),
- *   },
- * }).createMachine({
- *   id: "check",
- *   context: ({ input }) => input,
- *   on: { "workspace.lost": ".lost" },
- *   initial: "cutting",
- *   states: {
- *     cutting: {
- *       invoke: {
- *         src: "cut",
- *         input: ({ context }) => ({ path: testTree(context), branch: context.branch }),
- *         onDone: [{ guard: ({ event }) => isReady(event.output), target: "testing" }, { target: "notCut" }],
- *       },
- *     },
- *     testing: {
- *       invoke: {
- *         src: "tests",
- *         input: ({ context }) => ({ file: "test/greet.test.js", worktree: testTree(context) }),
- *         onDone: [
- *           {
- *             guard: ({ event }) => event.output.outcome === "exited" && event.output.code === 0,
- *             target: "passed",
- *           },
- *           { target: "failed" },
- *         ],
- *       },
- *     },
- *     passed: { type: "final" },
- *     // Not final states: each one fails the run, and the run ends `failed`.
- *     failed: { invoke: { src: "fail", input: { reason: "the test did not pass" } } },
- *     notCut: { invoke: { src: "fail", input: { reason: "the Worktree was not cut" } } },
- *     lost: { invoke: { src: "fail", input: { reason: "the Sandbox is gone" } } },
- *   },
- * });
- *
- * export const machine = workspace(body, {
- *   input: runInput,
- *   repos: { app: "https://github.com/you/app.git" },
- * });
- * ```
- *
- * @see docs/concepts/effects.md
- * @see docs/guides/run-a-command-or-call-a-url.md
- * @see docs/reference/decisions/0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
- */
-export function command<const A extends readonly (string | Arg)[], const Opt extends CommandOptions = CommandOptions>(
-  argv: A,
-  options?: Opt,
-): EffectLogic<CommandInput<A, Opt["pin"], Opt>, CommandOutput> & OpenOf<EnvOpenParts<Opt>>;
-/**
- * Make a `command` Effect whose argv is Open: `command(open, options)`, in a Machine that you
- * publish as a package. The Instance that registers the Machine binds the argv one time:
- * `customize(machine, { effects: { <slot>: { argv } } })`. {@link command} tells the rest, and
- * what it refuses.
- *
- * @param argv - `open`.
- * @param options - Optional. The same options as for a written argv.
- * @returns The actor logic of the Effect's slot. Its output is a `CommandOutput`.
- *
- * @see docs/guides/bind-open-parts.md
- * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
- */
-export function command<const Opt extends CommandOptions = CommandOptions>(
-  argv: typeof open,
-  options?: Opt,
-): EffectLogic<OpenCommandInput<Opt["pin"], Opt>, CommandOutput> & OpenEffect<"argv" | EnvOpenParts<Opt>>;
-export function command(
-  argv: readonly (string | Arg)[] | typeof open,
-  options: CommandOptions = {},
-  // The implementation of the overloads above: each one states the input type.
-): EffectLogic<any, CommandOutput> {
-  // THE authoring surface for a `command` Effect (ADR-0067). `argv` is never shell text — an
-  // `arg("x")` entry is ONE argument, filled from the invoke's input — and `sh -c` is the author's
-  // explicit choice. Bound to the real exec port here; `commandWith` in effect.ts is the seam the
-  // unit tests share.
-  //
-  // An Open argv (ADR-0054) is the composer's to bind with `customize()`; see open-effect.ts.
-  return commandWith(
-    (endpoint, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
-    argv as readonly (string | Arg)[],
-    options,
-  );
 }
 
 /** What a draining Harness answers an admission (ADR-0031): refused before anything is queued. */

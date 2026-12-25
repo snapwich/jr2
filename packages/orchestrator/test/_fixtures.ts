@@ -10,7 +10,8 @@ import { z } from "zod";
 import { defineEvent, doneEvent, requestReviewEvent } from "@jr2/agent-protocol";
 import { jr2Setup } from "../src/authoring/setup.ts";
 import { agentActorWith } from "../src/turns/actor.ts";
-import { agent, ConversationNotKept } from "../src/turns/harness-client.ts";
+import { ConversationNotKept } from "../src/turns/harness-client.ts";
+import { agent } from "../src/turns/agent-slot.ts";
 import type {
   AgentAdmission,
   AgentAdmitOptions,
