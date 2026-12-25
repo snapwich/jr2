@@ -34,11 +34,13 @@ In this repository:
 
 | Path                       | Lang | What it is                                                                                                                |
 | -------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------- |
-| `packages/cli/`            | TS   | The `jr2` binary: `init`, `check`, `up`, `down`, `gc`, `kit push`, `run`, `send`, `status`, `runs`, `logs` (ADR-0009).    |
+| `packages/cli/`            | TS   | The `jr2` binary: each command of the [CLI reference](https://snapwich.github.io/jr2/reference/cli) (ADR-0009).           |
 | `packages/orchestrator/`   | TS   | The Orchestrator: xstate runtime, HTTP API + Console, Actors, and the Authoring surface.                                  |
 | `packages/harness/`        | TS   | jr2's own Harness (ADR-0027): hosts the Agents in the `harness` container of each Custodian, outside every Sandbox.       |
-| `packages/agent-protocol/` | TS   | The Orchestrator↔Agent wire: `defineEvent` and nothing else — a pure leaf.                                                |
+| `packages/machines/`       | TS   | The Machines that the kit ships, with their parts Open for a composer to bind (ADR-0054).                                 |
+| `packages/agent-protocol/` | TS   | The Orchestrator↔Agent wire: `defineEvent` and an example event set. A pure leaf.                                         |
 | `operator/`                | Go   | Kubernetes operator: composes each Sandbox and its Custodian, and each Command pod (ADR-0001); the Repo cache (ADR-0051). |
+| `effector/`                | Go   | The Effector and `proxy` of each Custodian (ADR-0068, ADR-0059), and the guest agent of each Sandbox (ADR-0076).          |
 
 `packages/*` are pnpm workspace packages; `operator/` and `effector/` are standalone Go modules. `orchestrator`,
 `operator`, `harness`, `proxy`, `effector`, `guest`, `sandbox`, `repo-cache` and `dockerd` ship as the Kit images
@@ -49,7 +51,7 @@ In this repository:
 ## Status
 
 Pre-1.0. Design in progress via `/grill-with-docs`; see [GLOSSARY.md](./GLOSSARY.md) and [docs/adr/](./docs/adr/). The
-instance-facing packages publish to npm as `@jr2/{cli,orchestrator,agent-protocol,hooks,machines}`; 0.x minors break.
+instance-facing packages publish to npm as `@jr2/{cli,orchestrator,agent-protocol,machines}`; 0.x minors break.
 
 ## Prerequisites
 
