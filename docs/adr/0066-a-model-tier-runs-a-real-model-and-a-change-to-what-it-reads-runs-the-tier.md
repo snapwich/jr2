@@ -154,8 +154,8 @@ recover, finish — are exercised only one scripted tool call at a time.
   an Agent its MCP tools and their results, the check of a tool call's arguments, the project context (which files load,
   their bound, and their frame; `project-context.ts`), Compaction's summary, the admit body's notices, the pi pin, a
   provider adapter, or an authoring surface that changes a Frame. An agent reviewing a feature or refactor that touched
-  one of these runs the tier and reports the scorecard's floors and drift, or the skip, in its report. AGENTS.md states
-  the rule. One scenario runs alone by its title, which is the scenario filter:
+  one of these runs the tier and reports the scorecard's floors and drift, or the skip, in its report. The root
+  AGENTS.md states the rule. One scenario runs alone by its title, which is the scenario filter:
   `cucumber-js --profile model --name "a Gate's answer during a command is followed"`.
 - **A third pi canary.** Conformance and `@kind` drive the turn loop against a script; this tier drives it against a
   model that can misread. Run all three before bumping the pin.
@@ -196,8 +196,8 @@ recover, finish — are exercised only one scripted tool call at a time.
   project context is read through it (ADR-0062). The first run of the tier on that build measures each cell again, and
   the window changes only by accepted runs.
 
-- ADR-0010's tier list gains `@model`; ADR-0027's canary sentence names three canaries; AGENTS.md's testing strategy
-  gains the tier and the rule about when to run it.
+- ADR-0010's tier list gains `@model`; ADR-0027's canary sentence names three canaries; the root AGENTS.md has the rule
+  about when to run the tier, and `evals/AGENTS.md` has how to run it and how to read its result.
 - New: `evals/features/model.feature`, `evals/steps/model.steps.ts`, `evals/model-instance/` (config, `_agents.ts`, the
   claim workflows and `ticket.ts`), `evals/model-endpoints/homelab.json`, `evals/model-baselines/`, the `model` and
   `model-warm` profiles in `evals/cucumber.json`, `evals/features/model-warm.feature`, `evals/lib/model-lock.ts`, the

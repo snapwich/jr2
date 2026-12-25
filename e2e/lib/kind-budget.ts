@@ -1,6 +1,6 @@
 // The time budget of the @kind tier (ADR-0010): `just e2e-kind` prints how long the whole tier took
 // against it, and the slowest scenarios. It is a warning and never a failure, because a loaded host
-// makes a run slow too. AGENTS.md says what a change to the tier does when the tier is over.
+// makes a run slow too. e2e/AGENTS.md says what a change to the tier does when the tier is over.
 //
 //   node lib/kind-budget.ts <message file>...   (cucumber's `message` format, one file per profile)
 
@@ -49,7 +49,7 @@ export function budgetReport(runs: readonly string[], minutes = KIND_BUDGET_MINU
   const over = seconds > minutes * 60;
   return [
     `time budget: ${scenarios.length} scenarios in ${took} of ${minutes} minutes` +
-      (over ? ` — OVER by ${((seconds - minutes * 60) / 60).toFixed(1)}: win it back (AGENTS.md)` : ""),
+      (over ? ` — OVER by ${((seconds - minutes * 60) / 60).toFixed(1)}: win it back (e2e/AGENTS.md)` : ""),
     ...scenarios
       .sort((a, b) => b.seconds - a.seconds)
       .slice(0, SLOWEST)
