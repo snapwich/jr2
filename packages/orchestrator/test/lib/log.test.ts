@@ -10,6 +10,8 @@ import { errorOf, orchestratorLine } from "../../src/lib/log.ts";
 import { discoverChartFiles } from "../../src/chart/charts.ts";
 
 const SRC = join(import.meta.dirname, "..", "..", "src");
+/** The files that the Orchestrator shares with the Harness run in the Orchestrator's process too. */
+const SHARED = join(SRC, "..", "..", "agent-protocol", "src");
 
 test("a line is the family jr2.orchestrator, its action first, then its facts in their order", () => {
   assert.equal(
@@ -53,10 +55,15 @@ test("a Chart file that the Orchestrator ignores is a line of its log on stderr,
 });
 
 test("no print site in src builds its line from a literal: each goes through the log line function", async () => {
-  const files = (await readdir(SRC, { recursive: true })).filter((f) => f.endsWith(".ts"));
+  const files: string[] = [];
+  for (const dir of [SRC, SHARED]) {
+    const own = (await readdir(dir, { recursive: true })).filter((f) => f.endsWith(".ts"));
+    assert.ok(own.length > 0, `${dir} has source files`);
+    files.push(...own.map((f) => join(dir, f)));
+  }
   const found: string[] = [];
   for (const file of files) {
-    const text = await readFile(join(SRC, file), "utf8");
+    const text = await readFile(file, "utf8");
     for (const m of text.matchAll(/\b(console\.(log|error|warn)|log|warn|print)\(\s*[`'"]/g)) {
       const at = text.slice(0, m.index).split("\n");
       // A comment that names a call is not a call.

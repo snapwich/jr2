@@ -16,6 +16,9 @@ import { custodianCutPaths } from "../../src/repo/cut.ts";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
 
+/** The files that the Harness shares with the Orchestrator run in the Harness's container too. */
+const SHARED = join(SRC, "..", "..", "agent-protocol", "src");
+
 const ALLOWED: Readonly<Record<string, string>> = {
   // The Harness's own files.
   "turn/keep.ts": "the Harness's own files: the conversations' entries, under JR2_CONVERSATIONS_DIR",
@@ -54,6 +57,15 @@ test("each module that reaches a filesystem or starts a process itself is named,
   for (const [name, why] of Object.entries(ALLOWED)) {
     assert.match(why, /^(the Harness's own files: |waits for step 2b: )/, name);
   }
+});
+
+test("no file of @jr2/agent-protocol reaches a filesystem or starts a process itself (ADR-0084)", () => {
+  const shared = readdirSync(SHARED, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts"));
+  assert.ok(shared.includes("wire.ts"), "the shared files are where this test reads them");
+  assert.deepEqual(
+    shared.filter((n) => SPECIFIER.test(readFileSync(join(SHARED, n), "utf8"))),
+    [],
+  );
 });
 
 /** The programs of jr2's in a Sandbox of a Custodian that the Harness names (ADR-0037, ADR-0053):

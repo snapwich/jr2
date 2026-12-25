@@ -113,7 +113,7 @@ function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Re
     "packages/orchestrator/package.json": `{"name":"@jr2/orchestrator"}`,
     "packages/orchestrator/src/index.ts": "export {};\n",
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
-    "packages/agent-protocol/src/index.ts": protocolSrc,
+    "packages/agent-protocol/src/wire.ts": protocolSrc,
     // The Docker daemon's Kit image (ADR-0085).
     "images/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
     "images/dockerd/jr2-dockerd": "#!/bin/sh\n",

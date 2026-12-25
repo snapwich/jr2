@@ -5,9 +5,10 @@
 # resolve that literal to the local packages rather than to npm.
 linkWorkspacePackages: true
 
-# harness and orchestrator are devDependencies of each other: each one's tests hold the other's copy
-# of a shape equal to its own (the wire, the model keys). No runtime code crosses, and the kit is
-# zero-build, so no `pnpm -r` script depends on their order.
+# harness and orchestrator are devDependencies of each other: each one's tests use the other (the
+# client against the real Harness, the model keys that the two hold equal). No runtime code crosses:
+# what they share at run time is in agent-protocol. The kit is zero-build, so no `pnpm -r` script
+# depends on their order.
 ignoreWorkspaceCycles: true
 
 packages:
