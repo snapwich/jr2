@@ -5,15 +5,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
-import { KIT_VERSION } from "../src/deploy.ts";
+import { KIT_VERSION } from "../src/converge/deploy.ts";
 import {
   applyDockerGuard,
   checkDockerGuard,
   dockerGuardObjects,
   dockerProbePod,
   removeDockerGuard,
-} from "../src/docker-guard.ts";
-import { restrictedViolations, RESTRICTED_CEL, type PodLike } from "../src/pod-security.ts";
+} from "../src/converge/docker-guard.ts";
+import { restrictedViolations, RESTRICTED_CEL, type PodLike } from "../src/converge/pod-security.ts";
 import { policyCluster } from "./support/policy-cluster.ts";
 import { daemonPod, RESTRICTED_CASES } from "./support/restricted-cases.ts";
 

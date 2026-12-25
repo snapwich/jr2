@@ -22,7 +22,7 @@ import {
   type PlacementWalk,
 } from "@jr2/orchestrator/internal";
 import { linkKit } from "./_kit.ts";
-import { MAP_PROPAGATION, mountedDigests } from "../src/mount-wait.ts";
+import { MAP_PROPAGATION, mountedDigests } from "../src/converge/mount-wait.ts";
 import {
   checkPodsOf,
   podFault,
@@ -38,7 +38,7 @@ import {
   tlsCauses,
   up,
 } from "../src/commands/up.ts";
-import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
+import { newCustodianKey, rawPublicKeyOf } from "../src/converge/instance-custodian.ts";
 import {
   harnessConfigJson,
   instanceObjects,
@@ -46,9 +46,9 @@ import {
   trustObject,
   PREFLIGHT_GUEST_ARG,
   PREFLIGHT_MCP_ARG,
-} from "../src/deploy.ts";
-import { fenceRefusal, fenceSeenOf } from "../src/fence-check.ts";
-import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
+} from "../src/converge/deploy.ts";
+import { fenceRefusal, fenceSeenOf } from "../src/converge/fence-check.ts";
+import { restrictedViolations, type PodLike } from "../src/converge/pod-security.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
 type PodContainer = { name: string; image?: string };
@@ -75,14 +75,14 @@ import {
   CAPABILITY_KEY_SECRET,
   capabilityKeyConfigMap,
   newCapabilityKey,
-} from "../src/repo-cache.ts";
-import type { BuildPort, ObservedImage } from "../src/build.ts";
+} from "../src/converge/repo-cache.ts";
+import type { BuildPort, ObservedImage } from "../src/converge/build.ts";
 import type { Io } from "../src/output.ts";
-import type { WorkspaceFacts } from "../src/converged.ts";
-import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
-import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
-import { OPERATOR_BOUNDARY, operatorBoundaryObjects } from "../src/operator-boundary.ts";
-import { vsockNodeLabel } from "../src/nodes.ts";
+import type { WorkspaceFacts } from "../src/converge/converged.ts";
+import { agentSandboxManifest, agentSandboxQuestion } from "../src/converge/agent-sandbox-install.ts";
+import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/converge/kata-install.ts";
+import { OPERATOR_BOUNDARY, operatorBoundaryObjects } from "../src/converge/operator-boundary.ts";
+import { vsockNodeLabel } from "../src/converge/nodes.ts";
 
 /** jr2's label of each sandbox.vsock value on a node (ADR-0085). */
 const VSOCK_LABELS: Record<string, string> = {

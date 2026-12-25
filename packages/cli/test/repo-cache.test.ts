@@ -17,7 +17,7 @@ import {
   repoCacheConfigMap,
   repoCacheObjects,
   repoCacheProbeArgv,
-} from "../src/repo-cache.ts";
+} from "../src/converge/repo-cache.ts";
 
 test("the cache's objects for the golden Shape are packages/operator/testdata/repo-cache.objects.json", async () => {
   // The Shape of goldenShape() in packages/operator/internal/instancecache/objects_golden_test.go.
@@ -30,7 +30,7 @@ test("the cache's objects for the golden Shape are packages/operator/testdata/re
     credentialSecrets: ["jr2-git-0123abcd", "jr2-git-ssh"],
   });
   const want = JSON.parse(
-    await readFile(new URL("../../../packages/operator/testdata/repo-cache.objects.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../operator/testdata/repo-cache.objects.json", import.meta.url), "utf8"),
   ) as unknown;
   assert.deepEqual(JSON.parse(JSON.stringify(got)), want);
 });
@@ -49,7 +49,7 @@ test("the cache's config names each entry's Secrets and holds no value; probe's 
     capabilityKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
   }) as { data: Record<string, string> };
   const want = JSON.parse(
-    await readFile(new URL("../../../packages/operator/testdata/repo-cache.config.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../operator/testdata/repo-cache.config.json", import.meta.url), "utf8"),
   ) as unknown;
   assert.deepEqual(JSON.parse(cm.data["config.json"]!), want);
   assert.deepEqual(repoCacheProbeArgv(["https://github.com/acme/app.git"]), [

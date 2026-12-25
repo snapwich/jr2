@@ -7,7 +7,7 @@
 //                          `workspace()`'s), into items, or the first refusal
 //   egressWarnings(...)    the warning of each `"*"` and `*.` entry: each one is a channel out
 //
-// `egressFactsOf` (`packages/cli/src/converged.ts`) turns the items into the facts that `proxy` reads.
+// `egressFactsOf` (`packages/cli/src/converge/converged.ts`) turns the items into the facts that `proxy` reads.
 
 import { isIP } from "node:net";
 

@@ -3,7 +3,7 @@
 // and these cases to packages/cli/testdata/restricted-cel.cases.json, and a Go test of the operator
 // (internal/workspace/restrictedcel_test.go) runs each case through that CEL with the API server's CEL library.
 
-import type { PodLike } from "../../src/pod-security.ts";
+import type { PodLike } from "../../src/converge/pod-security.ts";
 
 type Sc = NonNullable<PodLike["spec"]["containers"][number]["securityContext"]>;
 

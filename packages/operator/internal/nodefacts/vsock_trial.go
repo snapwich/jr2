@@ -24,15 +24,15 @@ import (
 )
 
 // VsockListenPrefix starts the output line of `/manager vsock-listen`. `jr2 up` and `jr2 cluster init`
-// match it (`packages/cli/src/kata-install.ts`); the two change together.
+// match it (`packages/cli/src/converge/kata-install.ts`); the two change together.
 const VsockListenPrefix = "jr2.vsock-listen "
 
 // VsockDialPrefix starts the output line of `/manager vsock-dial`. `jr2 up` and `jr2 cluster init`
-// match it (`packages/cli/src/kata-install.ts`); the two change together.
+// match it (`packages/cli/src/converge/kata-install.ts`); the two change together.
 const VsockDialPrefix = "jr2.vsock-dial "
 
 // VsockControlPrefix starts the output line of `/manager vsock-control`. `jr2 up` and `jr2 cluster init`
-// match it (`packages/cli/src/kata-install.ts`); the two change together.
+// match it (`packages/cli/src/converge/kata-install.ts`); the two change together.
 const VsockControlPrefix = "jr2.vsock-control "
 
 // The outcomes of `/manager vsock-dial`. A refusal is not the proof of isolation by itself: a host

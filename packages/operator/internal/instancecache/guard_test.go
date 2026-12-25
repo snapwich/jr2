@@ -409,7 +409,7 @@ func TestTheCacheRefusesTheClustersCIDRs(t *testing.T) {
 			t.Errorf("%s: %v", c.json, err)
 		}
 	}
-	// The config that `jr2 up` writes (packages/cli/src/repo-cache.ts, whose
+	// The config that `jr2 up` writes (packages/cli/src/converge/repo-cache.ts, whose
 	// test compares its output to the same file).
 	golden, err := LoadConfig(filepath.Join("..", "..", "testdata", "repo-cache.config.json"))
 	if err != nil || len(golden.ClusterCIDRs) == 0 || len(golden.Credentials) == 0 || golden.CapabilityKey == "" ||

@@ -37,8 +37,8 @@ import {
   kitImageRefs,
   publishedKitRefs,
   type BuildPort,
-} from "./build.ts";
-import { OPERATOR_NAMESPACE } from "./deploy.ts";
+} from "./converge/build.ts";
+import { OPERATOR_NAMESPACE } from "./converge/deploy.ts";
 import {
   convergeKata,
   trialAndLabelKataNodes,
@@ -55,11 +55,11 @@ import {
   type KataManifest,
   type KataPlan,
   type NodeRead,
-} from "./kata-install.ts";
+} from "./converge/kata-install.ts";
 import { ensureNamespace, type KubeAdmin } from "./kube.ts";
-import { applyOperatorBoundary } from "./operator-boundary.ts";
-import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./nodes.ts";
-import { kindCluster } from "./sweep.ts";
+import { applyOperatorBoundary } from "./converge/operator-boundary.ts";
+import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./converge/nodes.ts";
+import { kindCluster } from "./converge/sweep.ts";
 
 /** What the command does before it reads a node, from the API's facts alone. */
 export type ClusterInitPlan =

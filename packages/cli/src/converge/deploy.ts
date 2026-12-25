@@ -256,7 +256,7 @@ export const OPERATOR_SELECTOR = "control-plane=controller-manager";
  * is its PriorityClass (ADR-0060): the manifest names `jr2-control`, and an Instance that names its
  * own control class gets no pod that names one `jr2 up` did not create. */
 export async function operatorManifest(image: string, controlClass = PRIORITY_CLASS_CONTROL): Promise<string> {
-  const raw = await readFile(fileURLToPath(new URL("../manifests/operator.yaml", import.meta.url)), "utf8");
+  const raw = await readFile(fileURLToPath(new URL("../../manifests/operator.yaml", import.meta.url)), "utf8");
   if (!raw.includes("image: controller:latest")) {
     throw new Error("packaged operator.yaml has no `image: controller:latest` placeholder — regenerate it");
   }

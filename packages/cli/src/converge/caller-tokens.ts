@@ -12,7 +12,7 @@
 
 import { CALLER_TOKEN_PREFIX, mintCallerToken } from "@jr2/orchestrator/internal";
 import { CALLER_TOKEN_KEY, callerTokenObjects, LABEL_CALLER_TOKEN, LABEL_INSTANCE } from "./deploy.ts";
-import type { KubeAdmin, KubeObject } from "./kube.ts";
+import type { KubeAdmin, KubeObject } from "../kube.ts";
 import { mountedDigests, type AppliedObject } from "./mount-wait.ts";
 
 type Ctx = { context?: string };

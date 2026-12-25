@@ -4,7 +4,7 @@
 # (`PUT /assembly`), and the process boots from the current Assembly on its own volume.
 #
 # Build context is the KIT repo root:  docker build -f images/orchestrator/Dockerfile -t jr2-orchestrator:local .
-# `KIT_IMAGES.orchestrator` (packages/cli/src/build.ts) and the row in scripts/kit-push.sh name this
+# `KIT_IMAGES.orchestrator` (packages/cli/src/converge/build.ts) and the row in scripts/kit-push.sh name this
 # path. Move the file and you must move both.
 #
 # THE LAYOUT IS LOAD-BEARING. The closure is installed HOISTED at /instance/node_modules, and

@@ -81,7 +81,7 @@ const (
 // (ADR-0084): the resolver, the guest agent's two ports, the Orchestrator's two, the key ports of
 // `harness`, `proxy` and `effector`, the health ports of the Harness and the Effector, and the two
 // loopback ports of `proxy`. The containers of a pod share its network, so `proxy` could not listen
-// on such a port for the Sandbox. `jr2 up` (CUSTODIAN_PORTS of packages/cli/src/converged.ts) and
+// on such a port for the Sandbox. `jr2 up` (CUSTODIAN_PORTS of packages/cli/src/converge/converged.ts) and
 // `proxy` (ReservedPorts of packages/custodian/internal/proxy) refuse them too.
 var CustodianPorts = []int{PortDNS, PortGuestHarness, PortGuestEffector, 8079, PortHarnessKeys, PortProxyKeys, PortEffectorKeys,
 	8083, PortOrchHarness, PortOrchEffector, 9080, 9081}

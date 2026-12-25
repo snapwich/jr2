@@ -10,8 +10,8 @@ import {
   newCustodianKey,
   rawPublicKeyOf,
   type InstanceCustodianInput,
-} from "../src/instance-custodian.ts";
-import { KIT_COMMANDS } from "../src/build.ts";
+} from "../src/converge/instance-custodian.ts";
+import { KIT_COMMANDS } from "../src/converge/build.ts";
 
 const input = (): InstanceCustodianInput => ({
   name: "demo",

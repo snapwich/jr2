@@ -46,7 +46,7 @@ import {
   placeAgentsBlock,
   readAgentsBlock,
   scaffoldAgentsMd,
-} from "../agents-md.ts";
+} from "../converge/agents-md.ts";
 import { CLI_ROOT, CLI_VERSION, resolvePackage, type ResolvedPackage } from "../kit-version.ts";
 import { activity, type Io } from "../output.ts";
 

@@ -47,7 +47,7 @@ import {
   type CarriedSize,
 } from "@jr2/orchestrator/internal";
 import { convergedConfigRefusals } from "./converged.ts";
-import { activity, type Io } from "./output.ts";
+import { activity, type Io } from "../output.ts";
 import { dialedNamesOf, shortServiceNameWarnings } from "./service-names.ts";
 import { tscTypecheck } from "./typecheck.ts";
 

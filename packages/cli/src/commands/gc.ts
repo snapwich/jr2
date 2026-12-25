@@ -17,11 +17,11 @@
 // resolves no instance folder: "disk is full now" has to work from anywhere, and a kube context is
 // the only address this command needs.
 
-import { pnpmDockerBuild } from "../build.ts";
+import { pnpmDockerBuild } from "../converge/build.ts";
 import { DEFAULT_REPO_TTL, parseRepoTtl, sweepInstances } from "../instance-gc.ts";
 import { kubectlAdmin, kubectlKube } from "../kube.ts";
 import { activity, type Io } from "../output.ts";
-import { sweepImages } from "../sweep.ts";
+import { sweepImages } from "../converge/sweep.ts";
 import { parseCommand } from "../command-table.ts";
 import { kubectlWorkspaces } from "../workspaces.ts";
 

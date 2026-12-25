@@ -17,7 +17,7 @@ import {
   withKataSandbox,
   vsockNodeLabel,
   type NodeObject,
-} from "../src/nodes.ts";
+} from "../src/converge/nodes.ts";
 
 const node = (name: string, over: Partial<NodeObject> = {}): NodeObject => ({
   metadata: { name, ...(over.metadata ?? {}) },

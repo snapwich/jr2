@@ -82,7 +82,7 @@ fi
 
 # Images FIRST (ADR-0044): a package whose images are not at the home fails at pull on the user's
 # first `jr2 up`; images with no package are inert. The canonical home is BAKED into the binary
-# (`KIT_IMAGE_HOME`, packages/cli/src/build.ts), so it is spelled here to match, not derived from
+# (`KIT_IMAGE_HOME`, packages/cli/src/converge/build.ts), so it is spelled here to match, not derived from
 # the repository owner: a fork that pushed to its own GHCR would ship a CLI that still pulls from
 # this one.
 if [[ -n "$platforms" ]]; then

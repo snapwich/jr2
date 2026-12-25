@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { kindCluster, readRoots } from "../src/sweep.ts";
+import { kindCluster, readRoots } from "../src/converge/sweep.ts";
 import type { KubeAdmin } from "../src/kube.ts";
 
 type Listing = {

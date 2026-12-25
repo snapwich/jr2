@@ -6,7 +6,7 @@
 // data, a new Caller token or Hook secret works, and a rotated value has stopped working.
 
 import { configMapDigest, DIGEST_SECRETS, MOUNTED_CONFIGMAPS } from "@jr2/orchestrator/internal";
-import { activity, type Io } from "./output.ts";
+import { activity, type Io } from "../output.ts";
 
 /**
  * How long a command waits for the Orchestrator to read what it wrote, and how often it asks. The

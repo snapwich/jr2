@@ -44,7 +44,7 @@ import {
   type RunCommand,
   gitConfigWarnings,
   manifestListEnv,
-} from "../src/build.ts";
+} from "../src/converge/build.ts";
 import { imageContextDigest } from "@jr2/orchestrator/internal";
 
 /** Every verb, inert. Each test overrides the two or three it is about; the rest answering with

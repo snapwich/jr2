@@ -11,7 +11,7 @@ import { workspaceView, type WorkspaceView } from "@jr2/orchestrator/internal";
 import { kubectl, SANDBOX_CONTAINER, sandboxPodOf, toolResultWith, waitForAttached } from "./kind.steps.ts";
 import type { E2EWorld } from "./world.ts";
 
-/** jr2's RuntimeClass (`packages/cli/src/kata-install.ts`). */
+/** jr2's RuntimeClass (`packages/cli/src/converge/kata-install.ts`). */
 const KATA_RUNTIME_CLASS = "kata-jr2";
 
 type PodJson = {

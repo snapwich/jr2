@@ -15,7 +15,7 @@ import (
 )
 
 // GuestPrefix starts the result line of `/manager guest-read`. `jr2 up` matches it
-// (packages/cli/src/kata-install.ts); the two change together.
+// (packages/cli/src/converge/kata-install.ts); the two change together.
 const GuestPrefix = "jr2.kata-trial "
 
 // Guest is what the trial pod on jr2's RuntimeClass reads in its own kernel (ADR-0085): the kernel's

@@ -23,7 +23,8 @@ import (
 	"time"
 )
 
-// fenceWord is the first word of the check's line. The CLI reads the line after it (packages/cli/src/fence-check.ts).
+// fenceWord is the first word of the check's line. The CLI reads the line after it
+// (packages/cli/src/converge/fence-check.ts).
 const fenceWord = "jr2.fence-check"
 
 // fenceTermination is where the kubelet reads a container's termination message.

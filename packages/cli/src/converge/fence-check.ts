@@ -16,7 +16,7 @@
 // a Custodian from the converged facts, and it has no entry point that composes one for a check (operator track).
 
 import { randomBytes } from "node:crypto";
-import type { KubeAdmin } from "./kube.ts";
+import type { KubeAdmin } from "../kube.ts";
 import type { SandboxPlacement } from "@jr2/orchestrator/internal";
 
 export const FENCE_CHECK_APP = "jr2-fence-check";

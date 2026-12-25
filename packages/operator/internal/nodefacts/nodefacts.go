@@ -31,7 +31,8 @@ import (
 	"os"
 )
 
-// Prefix starts the result line. `jr2 up` matches it (packages/cli/src/kata-install.ts); the two change together.
+// Prefix starts the result line. `jr2 up` matches it
+// (packages/cli/src/converge/kata-install.ts); the two change together.
 const Prefix = "jr2.node-read "
 
 // The numbers of the KVM device (the misc device KVM_MINOR, in linux/miscdevice.h).

@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { activity, type Io } from "./output.ts";
+import { activity, type Io } from "../output.ts";
 
 export const AGENTS_MD = "AGENTS.md";
 export const BEGIN_MARKER = "<!-- BEGIN:jr2-docs -->";

@@ -13,7 +13,8 @@ import type { E2EWorld } from "./world.ts";
 
 const AGENT_SANDBOX = "sandboxes.agents.x-k8s.io";
 const STAND_IN = "jr2-e2e-once";
-/** jr2's one admission policy of agent-sandbox, and its binding of the same name (`packages/cli/src/sandbox-policies.ts`). */
+/** jr2's one admission policy of agent-sandbox, and its binding of the same name
+ * (`packages/cli/src/converge/sandbox-policies.ts`). */
 const CREATED_ONCE = "jr2-sandbox-created-once";
 
 function run(args: string[], input?: string): Promise<{ ok: boolean; said: string }> {

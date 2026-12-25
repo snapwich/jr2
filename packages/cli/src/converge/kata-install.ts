@@ -51,7 +51,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { SANDBOX_VSOCK_DEFAULT, SANDBOX_VSOCK_VALUES, type SandboxVsock } from "@jr2/orchestrator/internal";
 import { KIT_POD_SIZES, OPERATOR_NAMESPACE } from "./deploy.ts";
-import { failedSandbox, NAMESPACE_SA_WAIT_MS, readConfigMap, type KubeAdmin, type KubeObject } from "./kube.ts";
+import { failedSandbox, NAMESPACE_SA_WAIT_MS, readConfigMap, type KubeAdmin, type KubeObject } from "../kube.ts";
 import { KATA_NODE_LABEL, VSOCK_NODE_LABEL_PREFIX, vsockNodeLabel, type NodeObject } from "./nodes.ts";
 
 /** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. On jr2's
@@ -96,7 +96,7 @@ export const KIND_CONFIG_URL = "https://snapwich.github.io/jr2/get-started/insta
 export const KATA_GUIDE_URL =
   "https://snapwich.github.io/jr2/guides/move-from-kind-to-a-shared-cluster.html#kata-on-the-sandbox-nodes";
 
-const FILES = fileURLToPath(new URL("../manifests/kata/", import.meta.url));
+const FILES = fileURLToPath(new URL("../../manifests/kata/", import.meta.url));
 /** How long the install may take on all its nodes: the image pull and the copy of /opt/kata. */
 const INSTALL_WAIT_MS = 900_000;
 /** How long the removal may take. */

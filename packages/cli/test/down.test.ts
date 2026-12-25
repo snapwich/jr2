@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { down } from "../src/commands/down.ts";
-import type { BuildPort, ObservedImage } from "../src/build.ts";
+import type { BuildPort, ObservedImage } from "../src/converge/build.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
 import { linkKit } from "./_kit.ts";
@@ -462,7 +462,7 @@ test("a Sandbox CR another instance parked keeps its image alive across this ins
 });
 
 test("--all removes no Kata: what jr2 cluster init installed stays until jr2 cluster remove (ADR-0019, ADR-0085)", async () => {
-  const { kataManifest } = await import("../src/kata-install.ts");
+  const { kataManifest } = await import("../src/converge/kata-install.ts");
   const version = (await kataManifest()).version;
   const kube = mkKube({
     ...ownNs,

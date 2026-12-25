@@ -156,7 +156,7 @@ type KitImage struct {
 	// Image is the image ref.
 	Image string `json:"image"`
 	// Probe is the command of the container's exec probe, the Kit image's own (`KIT_COMMANDS` of
-	// packages/cli/src/build.ts): a small static program of the image that asks a listener of the
+	// packages/cli/src/converge/build.ts): a small static program of the image that asks a listener of the
 	// container on its loopback (ADR-0063). The kubelet runs it.
 	Probe []string `json:"probe"`
 }

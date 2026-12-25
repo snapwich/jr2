@@ -25,8 +25,8 @@
 // (a Workspace object's Assembly and urls join the hold set); it never makes another object garbage.
 
 import { commandView, repoIdentity } from "@jr2/orchestrator/internal";
-import { CONVERGED_KEY, CONVERGED_PREFIX, LABEL_CONVERGED } from "./converged.ts";
-import { LABEL_INSTANCE } from "./deploy.ts";
+import { CONVERGED_KEY, CONVERGED_PREFIX, LABEL_CONVERGED } from "./converge/converged.ts";
+import { LABEL_INSTANCE } from "./converge/deploy.ts";
 import { cacheStatusLines, REPO_CACHE_CONTAINER, REPO_CACHE_POD, type CacheRepo } from "./instance-report.ts";
 import {
   isMissingResourceType,
@@ -36,7 +36,7 @@ import {
   type KubePort,
 } from "./kube.ts";
 import { activity, type Io } from "./output.ts";
-import { REPO_CACHE } from "./repo-cache.ts";
+import { REPO_CACHE } from "./converge/repo-cache.ts";
 import { rowsOf, WorkspaceChangedError, type WorkspaceKube, type WorkspaceRow } from "./workspaces.ts";
 
 /** The Command kind, fully qualified, and its API path for a delete with a precondition. */

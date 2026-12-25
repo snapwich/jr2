@@ -121,8 +121,8 @@ import {
   serviceMonitorLabels,
   SANDBOX_VSOCK_DEFAULT,
 } from "@jr2/orchestrator/internal";
-import { stageAssembly, stagedCopyOf } from "../assembly.ts";
-import { checkFence, fenceRefusal, onClass } from "../fence-check.ts";
+import { stageAssembly, stagedCopyOf } from "../converge/assembly.ts";
+import { checkFence, fenceRefusal, onClass } from "../converge/fence-check.ts";
 import {
   CHECK_CONTAINER,
   CHECK_PROXY_CONTAINER,
@@ -133,7 +133,7 @@ import {
   checkHarnessEnvSecret,
   LABEL_PROVIDER_PREFLIGHT,
   PROVIDER_PREFLIGHT,
-} from "../provider-check.ts";
+} from "../converge/provider-check.ts";
 import {
   EFFECTOR_KEY_FILE,
   HARNESS_KEY_FILE,
@@ -144,7 +144,7 @@ import {
   instanceCustodianObjects,
   newCustodianKey,
   rawPublicKeyOf,
-} from "../instance-custodian.ts";
+} from "../converge/instance-custodian.ts";
 import {
   CAPABILITY_KEY_CONFIGMAP,
   CAPABILITY_KEY_SECRET,
@@ -156,7 +156,7 @@ import {
   repoCacheObjects,
   repoCacheProbeArgv,
   type RepoCacheCredential,
-} from "../repo-cache.ts";
+} from "../converge/repo-cache.ts";
 import {
   clusterCidrsOf,
   containerSecretObject,
@@ -172,8 +172,8 @@ import {
   LABEL_PLACEMENT_SECRET,
   type ConvergedInput,
   type ResolvedImageRef,
-} from "../converged.ts";
-import { awaitMounts, digestSecretsOf, mountedDigests, staleLine } from "../mount-wait.ts";
+} from "../converge/converged.ts";
+import { awaitMounts, digestSecretsOf, mountedDigests, staleLine } from "../converge/mount-wait.ts";
 import {
   buildSandboxImage,
   choosePlatforms,
@@ -189,7 +189,7 @@ import {
   type BuildPort,
   type KitImageName,
   type KitImageRefs,
-} from "../build.ts";
+} from "../converge/build.ts";
 import {
   ANNOTATION_IMAGES,
   compareVersions,
@@ -223,20 +223,20 @@ import {
   POLICY_ORCHESTRATOR,
   CUSTODIAN_POD_SELECTOR,
   LABEL_PAIR,
-} from "../deploy.ts";
+} from "../converge/deploy.ts";
 import {
   agentSandboxManifest,
   agentSandboxQuestion,
   describeAgentSandbox,
   installAgentSandbox,
   planAgentSandbox,
-} from "../agent-sandbox-install.ts";
-import { applySandboxPolicies } from "../sandbox-policies.ts";
-import { userContainerWarnings } from "../docker-access.ts";
-import { guestHarnessNotice } from "../guest-harness.ts";
-import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
-import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
-import { applyOperatorBoundary, readOperatorBoundary } from "../operator-boundary.ts";
+} from "../converge/agent-sandbox-install.ts";
+import { applySandboxPolicies } from "../converge/sandbox-policies.ts";
+import { userContainerWarnings } from "../converge/docker-access.ts";
+import { guestHarnessNotice } from "../converge/guest-harness.ts";
+import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../converge/docker-guard.ts";
+import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../converge/pod-security.ts";
+import { applyOperatorBoundary, readOperatorBoundary } from "../converge/operator-boundary.ts";
 import {
   hasServiceMonitorCrd,
   noServiceMonitorCrdRefusal,
@@ -244,7 +244,7 @@ import {
   ORCHESTRATOR_MONITOR,
   removeOrchestratorMonitor,
   serviceMonitorObjects,
-} from "../service-monitor.ts";
+} from "../converge/service-monitor.ts";
 import {
   convergeKata,
   KATA_RUNTIME_CLASS,
@@ -255,9 +255,9 @@ import {
   planKata,
   sandboxesOffKata,
   type IsolationCase,
-} from "../kata-install.ts";
-import { syncAgentsMd } from "../agents-md.ts";
-import { planCallerTokens } from "../caller-tokens.ts";
+} from "../converge/kata-install.ts";
+import { syncAgentsMd } from "../converge/agents-md.ts";
+import { planCallerTokens } from "../converge/caller-tokens.ts";
 import { resolveRoot } from "../instance.ts";
 import { resolvePackage } from "../kit-version.ts";
 import {
@@ -286,13 +286,13 @@ import {
   withKataSandbox,
   type NodeObject,
   type SetMember,
-} from "../nodes.ts";
+} from "../converge/nodes.ts";
 import { activity, chooseOrBail, confirmOrBail, promptLine, readSecretInput, type Io } from "../output.ts";
-import { imagesIn, kindCluster, sweepImages } from "../sweep.ts";
-import { chartFilesIn, checkInstance, onMachine, type CheckedInstance } from "../instance-check.ts";
+import { imagesIn, kindCluster, sweepImages } from "../converge/sweep.ts";
+import { chartFilesIn, checkInstance, onMachine, type CheckedInstance } from "../converge/instance-check.ts";
 import { standingLine } from "./status.ts";
 import { parseCommand } from "../command-table.ts";
-import { joinLogParts, readLogLine } from "../log-line-read.ts";
+import { joinLogParts, readLogLine } from "../converge/log-line-read.ts";
 
 export async function up(args: string[], io: Io): Promise<number> {
   const { values } = parseCommand("up", args);

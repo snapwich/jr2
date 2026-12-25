@@ -15,7 +15,7 @@
 import { DOCKERD_CONTAINER, SANDBOX_PRIVILEGED_POLICY } from "@jr2/orchestrator/internal";
 import { KIT_VERSION, LABEL_INSTANCE, LABEL_ROLE, LABEL_VERSION, policyItemsToApply } from "./deploy.ts";
 import { KATA_RUNTIME_CLASS } from "./kata-install.ts";
-import type { KubeAdmin } from "./kube.ts";
+import type { KubeAdmin } from "../kube.ts";
 import { RESTRICTED_CEL, ROLE_SANDBOX } from "./pod-security.ts";
 
 /** How long a new policy may take to be in force: the API server reads it from a watch. */

@@ -2032,7 +2032,7 @@ type PolicyView = {
 };
 
 /** The NetworkPolicy of `jr2 up` that denies all traffic of each pod of Workspace code: a Sandbox or a
- * Command pod (ADR-0084; `POLICY_DENY_WORKSPACE_CODE` of packages/cli/src/deploy.ts). */
+ * Command pod (ADR-0084; `POLICY_DENY_WORKSPACE_CODE` of packages/cli/src/converge/deploy.ts). */
 const POLICY_DENY_WORKSPACE_CODE = "jr2-deny-workspace-code";
 
 /** The containers that a Sandbox pod may have (ADR-0005, ADR-0085): the Sandbox Image's, and the

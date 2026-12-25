@@ -18,7 +18,7 @@ import (
 //
 // ECONNRESET stays a refusal here on purpose: an isolated host answers a connect with a reset, and so does a host
 // with NO LISTENER (seen live, 2026-12-20: tmp/redteam-v0.12.0/D.md). So the errno is never the whole proof: the
-// control that the listener was alive after the dial is in the trial (`packages/cli/src/kata-install.ts`,
+// control that the listener was alive after the dial is in the trial (`packages/cli/src/converge/kata-install.ts`,
 // `vsockIsolationOf`), and its test is there.
 func TestRedteamADialWithNoAnswerIsNotProofOfIsolation(t *testing.T) {
 	for _, err := range []syscall.Errno{syscall.ETIMEDOUT} {

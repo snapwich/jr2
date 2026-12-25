@@ -3,8 +3,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KIT_VERSION } from "../src/deploy.ts";
-import { applySandboxPolicies, CREATED_ONCE, sandboxPolicyObjects } from "../src/sandbox-policies.ts";
+import { KIT_VERSION } from "../src/converge/deploy.ts";
+import { applySandboxPolicies, CREATED_ONCE, sandboxPolicyObjects } from "../src/converge/sandbox-policies.ts";
 import { policyCluster } from "./support/policy-cluster.ts";
 
 type Obj = Record<string, any>;

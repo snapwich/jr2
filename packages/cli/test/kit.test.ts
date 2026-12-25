@@ -10,9 +10,9 @@ import assert from "node:assert/strict";
 import { KIT_VERSION } from "@jr2/orchestrator/internal";
 import { main } from "../src/cli.ts";
 import { kit, type RunDocker } from "../src/commands/kit.ts";
-import { KIT_IMAGES, publishedKitRefs, type KitImageName } from "../src/build.ts";
-import { agentSandboxMirrorRef } from "../src/agent-sandbox-install.ts";
-import { kataMirrorRefs } from "../src/kata-install.ts";
+import { KIT_IMAGES, publishedKitRefs, type KitImageName } from "../src/converge/build.ts";
+import { agentSandboxMirrorRef } from "../src/converge/agent-sandbox-install.ts";
+import { kataMirrorRefs } from "../src/converge/kata-install.ts";
 import type { Io } from "../src/output.ts";
 
 /** cwd "/" and an empty env on purpose: the command is instance-less (ADR-0044), so it must run

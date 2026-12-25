@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { KIT_VERSION, OPERATOR_NAMESPACE } from "../src/deploy.ts";
+import { KIT_VERSION, OPERATOR_NAMESPACE } from "../src/converge/deploy.ts";
 import {
   OPERATOR_BOUNDARY,
   OPERATOR_SERVICE_ACCOUNT,
@@ -14,7 +14,7 @@ import {
   operatorBoundaryObjects,
   readOperatorBoundary,
   removeOperatorBoundary,
-} from "../src/operator-boundary.ts";
+} from "../src/converge/operator-boundary.ts";
 import { policyCluster } from "./support/policy-cluster.ts";
 
 const manifest = await readFile(fileURLToPath(new URL("../manifests/operator.yaml", import.meta.url)), "utf8");

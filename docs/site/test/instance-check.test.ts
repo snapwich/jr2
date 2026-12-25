@@ -42,7 +42,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadConfig, secretPlacementsOf, type JR2Config } from "@jr2/orchestrator/internal";
-import { checkInstance } from "../../../packages/cli/src/instance-check.ts";
+import { checkInstance } from "../../../packages/cli/src/converge/instance-check.ts";
 import { allPages, readSitemap } from "../build/sitemap.ts";
 
 const SITE = fileURLToPath(new URL("..", import.meta.url));

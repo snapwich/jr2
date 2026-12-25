@@ -15,10 +15,10 @@
 // input can name. Each line is read by its shape, each text is cut and has no control character, and a
 // line that is not one is left out.
 
-import { OPERATOR_DEPLOYMENT, OPERATOR_NAMESPACE, LABEL_VERSION, deployedIsolation } from "./deploy.ts";
-import { INSTANCE_CUSTODIAN } from "./instance-custodian.ts";
+import { OPERATOR_DEPLOYMENT, OPERATOR_NAMESPACE, LABEL_VERSION, deployedIsolation } from "./converge/deploy.ts";
+import { INSTANCE_CUSTODIAN } from "./converge/instance-custodian.ts";
 import { ORCHESTRATOR_SERVICE, type KubeAdmin } from "./kube.ts";
-import { REPO_CACHE } from "./repo-cache.ts";
+import { REPO_CACHE } from "./converge/repo-cache.ts";
 
 /** The argv of `status` in the cache's container: one JSON line for each Repo that it knows. */
 export const repoCacheStatusArgv: readonly string[] = ["/manager", "instance-cache", "status"];

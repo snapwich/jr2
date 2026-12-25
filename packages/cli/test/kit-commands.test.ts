@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { KIT_COMMANDS } from "../src/build.ts";
+import { KIT_COMMANDS } from "../src/converge/build.ts";
 
 type Listening = { address: { port: number }; close: () => Promise<void> };
 const wire = (await import(new URL("../../harness/src/server/custodian-wire.ts", import.meta.url).href)) as {

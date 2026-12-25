@@ -35,8 +35,8 @@ import { IMAGES_CONFIGMAP, IMAGES_KEY } from "@jr2/orchestrator/internal";
 import { CONVERGED_KEY, CONVERGED_PREFIX, LABEL_CONVERGED } from "./converged.ts";
 import { formatBytes, mergeSweeps, sweepHost, sweepNodes, type BuildPort, type SweepResult } from "./build.ts";
 import { LABEL_INSTANCE, OPERATOR_NAMESPACE } from "./deploy.ts";
-import { isMissingResourceType, type KubeAdmin } from "./kube.ts";
-import { activity, type Io } from "./output.ts";
+import { isMissingResourceType, type KubeAdmin } from "../kube.ts";
+import { activity, type Io } from "../output.ts";
 
 /** The Sandbox CR, fully qualified so the read cannot collide with another `sandboxes` resource. */
 const SANDBOX_KIND = "sandboxes.agents.x-k8s.io";

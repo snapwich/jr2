@@ -10,7 +10,7 @@
 
 import { LABEL_POD_CREATED } from "@jr2/orchestrator/internal";
 import { KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION, policyItemsToApply } from "./deploy.ts";
-import type { KubeAdmin } from "./kube.ts";
+import type { KubeAdmin } from "../kube.ts";
 
 /** The policy (and its binding) that refuses a second pod for a Sandbox. */
 export const CREATED_ONCE = "jr2-sandbox-created-once";

@@ -24,11 +24,11 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { LABEL_INSTANCE } from "./deploy.ts";
-import { isMissingResourceType, type KubeAdmin, type KubeObject } from "./kube.ts";
+import { isMissingResourceType, type KubeAdmin, type KubeObject } from "../kube.ts";
 import { describeSandboxPolicies, planSandboxPolicies, removeSandboxPolicies } from "./sandbox-policies.ts";
 
 /** The folder of the shipped manifest. */
-const FILES = fileURLToPath(new URL("../manifests/agent-sandbox/", import.meta.url));
+const FILES = fileURLToPath(new URL("../../manifests/agent-sandbox/", import.meta.url));
 /** The annotation of each object that jr2 installed: the release's version. */
 export const AGENT_SANDBOX_ANNOTATION = "jr2.dev/agent-sandbox";
 export const AGENT_SANDBOX_NAMESPACE = "agent-sandbox-system";

@@ -19,7 +19,7 @@ import {
   type PlacementWalk,
   type WorkspacePod,
 } from "@jr2/orchestrator/internal";
-import { KIT_COMMANDS } from "../src/build.ts";
+import { KIT_COMMANDS } from "../src/converge/build.ts";
 import {
   containerSecretObject,
   convergedConfigMap,
@@ -30,9 +30,9 @@ import {
   egressFactsOf,
   effectorSecretName,
   type ConvergedInput,
-} from "../src/converged.ts";
+} from "../src/converge/converged.ts";
 
-const GOLDEN = new URL("../../../packages/operator/testdata/converged.cli.json", import.meta.url);
+const GOLDEN = new URL("../../operator/testdata/converged.cli.json", import.meta.url);
 
 /** The values of the fixture's secrets: each one must appear in a Secret, and in nothing else. */
 const VALUES = {

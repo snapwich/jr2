@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BlockList } from "node:net";
-import { CLUSTER_CIDRS_MAX, clusterCidrsOf } from "../src/converged.ts";
+import { CLUSTER_CIDRS_MAX, clusterCidrsOf } from "../src/converge/converged.ts";
 
 const node = (i: number, dual: boolean) => ({
   spec: { podCIDRs: dual ? [`10.244.${i}.0/24`, `fd00:10:244:${i.toString(16)}::/64`] : [`10.244.${i}.0/24`] },

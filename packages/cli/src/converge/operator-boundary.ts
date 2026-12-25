@@ -23,7 +23,7 @@ import {
   compareVersions,
   policyItemsToApply,
 } from "./deploy.ts";
-import type { KubeAdmin } from "./kube.ts";
+import type { KubeAdmin } from "../kube.ts";
 
 /** The name of the policy and of its binding. */
 export const OPERATOR_BOUNDARY = "jr2-operator-boundary";

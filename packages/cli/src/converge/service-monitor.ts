@@ -5,7 +5,7 @@
 
 import { METRICS_PATH, ORCHESTRATOR_SERVICE } from "@jr2/orchestrator/internal";
 import { LABEL_INSTANCE, OPERATOR_NAMESPACE } from "./deploy.ts";
-import type { KubeAdmin } from "./kube.ts";
+import type { KubeAdmin } from "../kube.ts";
 
 /** The CRD of the Prometheus Operator's ServiceMonitor. */
 export const SERVICE_MONITOR_CRD = "servicemonitors.monitoring.coreos.com";

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { userContainerWarnings } from "../src/docker-access.ts";
+import { userContainerWarnings } from "../src/converge/docker-access.ts";
 
 test("a workspace() with Docker access and a User Container gets one warning; one with no User Container gets none (ADR-0085)", () => {
   const lines = userContainerWarnings([

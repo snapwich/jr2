@@ -331,7 +331,7 @@ Then("the instance's namespace is gone", async function (this: E2EWorld): Promis
  * is a Kit image since ADR-0069, so an installed kit pulls it like the others.
  *
  * Spelled the way a user's `kubectl` would (ADR-0010), namespace and selector included — they are
- * `OPERATOR_NAMESPACE`/`OPERATOR_SELECTOR` in packages/cli/src/deploy.ts, and a black-box step is
+ * `OPERATOR_NAMESPACE`/`OPERATOR_SELECTOR` in packages/cli/src/converge/deploy.ts, and a black-box step is
  * not entitled to import them from the kit it is testing at arm's length.
  */
 Then("the cluster pulled its Kit images from the local registry", async function (this: E2EWorld): Promise<void> {

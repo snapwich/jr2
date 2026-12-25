@@ -6,11 +6,11 @@
 // unit-testable: tests pass buffers for out/err, a fixed cwd/env, and (optionally) a `fetch` bound to a
 // hono app so the whole client path runs without a socket.
 
-import type { BuildPort } from "./build.ts";
+import type { BuildPort } from "./converge/build.ts";
 import type { FetchLike } from "./client.ts";
 import type { KubeAdmin, KubePort } from "./kube.ts";
 import type { WorkspaceKube } from "./workspaces.ts";
-import type { TypecheckPort } from "./typecheck.ts";
+import type { TypecheckPort } from "./converge/typecheck.ts";
 
 export type Io = {
   stdout: (s: string) => void;

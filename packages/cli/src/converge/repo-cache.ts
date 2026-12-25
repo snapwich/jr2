@@ -15,7 +15,7 @@
 // Repo to it with `probe`, by `kubectl exec`, with the rights of the person who runs `jr2 up`.
 
 import { createPrivateKey, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { readConfigMap, type KubeAdmin } from "./kube.ts";
+import { readConfigMap, type KubeAdmin } from "../kube.ts";
 
 /** The name of the cache's StatefulSet, Service, NetworkPolicy and ConfigMap. */
 export const REPO_CACHE = "jr2-repo-cache";
