@@ -1,8 +1,8 @@
 // The provider preflight's result lines (ADR-0019): what `provider-preflight.ts` writes, one per model, and
 // what `jr2 up` reads off the check container's log. Each line is in the log form (ADR-0087,
 // `log-line.ts`), so a reason, a name or a list of a provider or a server cannot add a pair or a
-// line. The only import is `log-line.ts`, so the CLI's test can load this file from beside it and
-// hold its own parser to the same lines.
+// line. The only import is `log-line.ts`, so the CLI's test can load this file and hold its own parser
+// to the same lines.
 //
 //   jr2.preflight model=<specifier> result=start
 //   jr2.preflight model=<specifier> result=ok

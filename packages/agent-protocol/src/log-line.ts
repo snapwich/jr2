@@ -20,11 +20,8 @@
 // The family and the keys are words of jr2's code, so a wrong one is an error of the code: the
 // function throws. A value is never refused.
 //
-// ONE SOURCE, TWO COPIES. This file is in `@jr2/orchestrator` and `@jr2/harness`, byte for byte
-// (`wire.ts` says why neither package depends on the other). `test/lib/shared-files.test.ts` in
-// `@jr2/orchestrator` fails when the two differ. Change one, copy it to the other.
-// `test/lib/log-line-vectors.json` in `@jr2/orchestrator` holds the lines that each implementation of
-// the form must make.
+// This file is the owner of the form. Go has it in the package `logline`, and
+// `testdata/log-line-vectors.json` holds the lines that each implementation must make.
 
 /** One value of a pair. A string is UTF-8 encoded first (a lone surrogate becomes U+FFFD); a
  * `Uint8Array` is taken as bytes as they are, which can be invalid UTF-8; a number is its

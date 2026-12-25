@@ -3,9 +3,6 @@
 // one connection are good on another. Each side was given the other's public key, and it reads
 // nothing from a certificate but the key (`key-cert.ts`).
 //
-// ONE SOURCE, TWO COPIES, as `key-cert.ts`: this file is in `@jr2/orchestrator` and in
-// `@jr2/harness`, byte for byte, and `test/lib/shared-files.test.ts` fails when the two differ.
-//
 // The side that accepts a connection (`pinnedServerOptions`, `peerProved`):
 //   - OpenSSL refuses, IN the handshake, a client certificate that the pinned key did not sign
 //     (the anchor of `key-cert.ts`), and the handshake's CertificateVerify proves the private key.

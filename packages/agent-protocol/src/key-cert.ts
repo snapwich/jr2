@@ -3,12 +3,6 @@
 // key with the one that it was given and reads no name, no date and no issuer. So the certificate's
 // names and dates are fixed, and its dates are wide.
 //
-// ONE SOURCE, TWO COPIES. `@jr2/orchestrator` is published to npm and `@jr2/harness` is not (it is
-// a Kit image), and neither has the other as a runtime dependency (`wire.ts` says why). So this
-// file is in both packages, byte for byte: `packages/orchestrator/src/lib/key-cert.ts` and
-// `packages/harness/src/lib/key-cert.ts`. `test/lib/shared-files.test.ts` in `@jr2/orchestrator` fails when
-// the two differ. Change one, copy it to the other.
-//
 // Node has no API that makes a certificate, and jr2 takes no dependency for one: the DER is written
 // here. For Ed25519 it is small (RFC 5280, RFC 8410): a tbsCertificate (version 3, a serial, the
 // algorithm, the issuer, the dates, the subject, the public key), the algorithm again
