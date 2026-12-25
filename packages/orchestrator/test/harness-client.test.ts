@@ -262,7 +262,7 @@ test("a retry that SUCCEEDED still says what it cost — an absorbed fault must 
   await measured.send("coder", "inst-1", { message: "do the thing", definition: coder });
 
   assert.equal(lines.length, 1);
-  // This shape is a CONTRACT with features/steps/kind.steps.ts, which parses it for the tier's
+  // This shape is a CONTRACT with e2e/steps/kind.steps.ts, which parses it for the tier's
   // routability budget — a rename here that is not made there fails nothing and checks nothing.
   assert.match(
     lines[0]!,

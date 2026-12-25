@@ -123,10 +123,10 @@ the one part ADR-0049/0051 left a package unable to leave unsaid: **the model.**
 ## Consequences
 
 - **Every Machine in `@jr2/machines` ships with a `@kind` scenario.** These are for end users, and the only proof a
-  shipped Machine works in jr2 is the stock Harness driving it in a real Sandbox. `features/kind-instance` registers
-  each one the way a consumer would — `customize(task, { repos, agents })` over the tier's fixture repo and scripted
-  model — and the scenario walks its Gates. The socket-free mechanics test beside the Machine covers the default
-  `pnpm -r test` gate; it does not stand in for the scenario.
+  shipped Machine works in jr2 is the stock Harness driving it in a real Sandbox. `e2e/kind-instance` registers each one
+  the way a consumer would — `customize(task, { repos, agents })` over the tier's fixture repo and scripted model — and
+  the scenario walks its Gates. The socket-free mechanics test beside the Machine covers the default `pnpm -r test`
+  gate; it does not stand in for the scenario.
 - `@jr2/machines` joins the `PUBLIC` list in `publish.test.ts` and the guard loop in `scripts/dist-publish.sh`; the
   `@dist` tier publishes it to verdaccio, so its pack and `files:` list execute there even though no `@dist` scenario
   runs it.

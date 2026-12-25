@@ -40,14 +40,14 @@ cilium_version := "1.18.0"
 
 # create the local kind cluster, with Cilium
 kind-up:
-    kind create cluster --config features/clusters/kind.yaml
+    kind create cluster --config e2e/clusters/kind.yaml
     just _cilium jr2
 
 # Install Cilium at `cilium_version` on the kind cluster `name`, which a recipe here made with kind's own CNI off, and
 # wait until it is ready and each node is Ready. A second run finds Cilium at that version and only waits. It stops,
 # and changes nothing, when the cluster runs kindnet (it was made with kind's own CNI, and a CNI is not changed under
 # a live cluster: the user makes it again) or Cilium at another version. It writes the cluster's kubeconfig file
-# `features/.tmp/kubeconfig-<name>`, as the tiers read it.
+# `e2e/.tmp/kubeconfig-<name>`, as the tiers read it.
 _cilium name:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -55,8 +55,8 @@ _cilium name:
       echo "the cilium CLI is not on PATH: install it (https://github.com/cilium/cilium-cli/releases), then run this recipe again" >&2
       exit 1
     fi
-    mkdir -p features/.tmp
-    kc={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ name }}
+    mkdir -p e2e/.tmp
+    kc={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ name }}
     kind export kubeconfig --name {{ name }} --kubeconfig "$kc" 2>/dev/null || { echo "there is no kind cluster {{ name }}" >&2; exit 1; }
     if command kubectl --kubeconfig "$kc" -n kube-system get daemonset kindnet >/dev/null 2>&1; then
       echo "the kind cluster {{ name }} was made with kind's own CNI (kindnet), which does not hold the Fence (ADR-0084), and this recipe does not change it: delete it (kind delete cluster --name {{ name }}) and run this recipe again, which makes it with Cilium" >&2
@@ -104,65 +104,65 @@ orchestrator-image:
 # Sandbox Images. Pre-loading a `:local` tag here would be exactly the invisible-stale-image bug that deletes.
 # `jr2 up` writes nothing on a node: the Fence is the namespace's NetworkPolicies, which the cluster's CNI enforces
 # (ADR-0084). The CNI is Cilium at `cilium_version`, which this recipe installs (`_cilium`) before anything else runs
-# there: features/clusters/kind.yaml turns kindnet off, which does not hold the Fence. `jr2 up` installs no Kata
+# there: e2e/clusters/kind.yaml turns kindnet off, which does not hold the Fence. `jr2 up` installs no Kata
 # (ADR-0085): this recipe runs `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on
 # each node with KVM, so the tier runs in the VM case (ADR-0010). Its node read and its trial pod run the operator
 # image: from this checkout, `jr2 cluster init` builds that image and `kind load`s it as `jr2 up` does, and never pulls
 # the published tag of the checkout's version, which is not the checkout's code (ADR-0038). A second run finds Cilium
 # and the Kata and changes nothing.
-# features/clusters/kind.yaml holds the two node settings that Kata needs on a kind node. `config` is the kind config
-# file: the release job gives features/clusters/kind-runner.yaml, two nodes with those settings, because one node of a
+# e2e/clusters/kind.yaml holds the two node settings that Kata needs on a kind node. `config` is the kind config
+# file: the release job gives e2e/clusters/kind-runner.yaml, two nodes with those settings, because one node of a
 # 4-vCPU runner cannot place the tier's largest scenario (that file has the arithmetic). An existing cluster of this
 # name is kept as it is, whatever `config` says, and one that runs kindnet stops the recipe before it changes anything.
 # Nothing is instance-bound to the cluster (ADR-0019): each worker of the @kind tier `jr2 up`s into a fresh namespace,
 # operator included, and its scenarios share that Instance (ADR-0010).
-e2e-kind-up config="features/clusters/kind.yaml":
+e2e-kind-up config="e2e/clusters/kind.yaml":
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config {{ config }} --name {{ cluster }}
     just _cilium {{ cluster }}
     node packages/cli/bin/jr2.js cluster init --yes --context kind-{{ cluster }}
     @echo "now: \`just e2e-kind\`"
 
-# A kind cluster whose node has no KVM (features/clusters/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: no
+# A kind cluster whose node has no KVM (e2e/clusters/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: no
 # `jr2 cluster init` runs there, and each Sandbox shares the node's kernel. Its CNI is Cilium, as on the tier's cluster
 # (`_cilium`). Its own name and kubeconfig file, so it can stand beside the tier's cluster. The node's /dev/kvm is the empty regular file tmp/jr2-nokvm-kvm of this checkout,
-# mounted read-only: never a device of the host (features/clusters/kind-nokvm.yaml says why).
+# mounted read-only: never a device of the host (e2e/clusters/kind-nokvm.yaml says why).
 e2e-kind-nokvm-up:
-    mkdir -p features/.tmp tmp
+    mkdir -p e2e/.tmp tmp
     test -f tmp/jr2-nokvm-kvm || touch tmp/jr2-nokvm-kvm
-    kind get clusters | grep -qxF jr2-nokvm || kind create cluster --config features/clusters/kind-nokvm.yaml --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+    kind get clusters | grep -qxF jr2-nokvm || kind create cluster --config e2e/clusters/kind-nokvm.yaml --name jr2-nokvm --kubeconfig e2e/.tmp/kubeconfig-jr2-nokvm
     just _cilium jr2-nokvm
 
 # run the kind e2e tier on the no-KVM cluster (needs `just e2e-kind-nokvm-up`): each Sandbox shares the node's kernel,
 # and the last line names the case.
 e2e-kind-nokvm parallel="":
-    kind export kubeconfig --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-jr2-nokvm pnpm --filter @jr2/e2e test:e2e:kind-nokvm {{ if parallel != "" { "--parallel " + parallel } else { "" } }}; rc=$?; just _isolation jr2-nokvm; exit $rc
+    kind export kubeconfig --name jr2-nokvm --kubeconfig e2e/.tmp/kubeconfig-jr2-nokvm
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-jr2-nokvm pnpm --filter @jr2/e2e test:e2e:kind-nokvm {{ if parallel != "" { "--parallel " + parallel } else { "" } }}; rc=$?; just _isolation jr2-nokvm; exit $rc
 
 # delete the no-KVM kind cluster
 e2e-kind-nokvm-down:
-    kind delete cluster --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+    kind delete cluster --name jr2-nokvm --kubeconfig e2e/.tmp/kubeconfig-jr2-nokvm
 
 # run the kind e2e tier (needs `just e2e-kind-up`). The tier addresses the kind cluster by its own
 # exported kubeconfig, never the shell's current context: `jr2 up` converges whatever `kubectl`
 # points at (ADR-0019), and a shell pointed at a real cluster would otherwise fail every scenario
 # at "is serving" — or worse, converge into it. The file is one per cluster
-# (`features/.tmp/kubeconfig-<cluster>`): `kind export kubeconfig` merges into its file and sets
+# (`e2e/.tmp/kubeconfig-<cluster>`): `kind export kubeconfig` merges into its file and sets
 # that file's current context, and each `jr2` call reads the current context again. With one
 # shared file, a recipe started on jr2-b moves a run on jr2-c from the same checkout to jr2-b in
 # the middle of its run.
 #
 # `parallel` is the worker count, and it is a property of the HOST, not the tier: the profile's
-# default (4, features/cucumber.json) is measured on a dev box. The requests are the kit's, sized for a real cluster,
+# default (4, e2e/cucumber.json) is measured on a dev box. The requests are the kit's, sized for a real cluster,
 # and are not lowered for a runner (ADR-0060). A scenario's control pods ask 900m (Orchestrator 500m, the Instance
 # Custodian 350m, the Repo cache 50m). Each Workspace asks its Custodian pod's 150m (`harness` 100m, `proxy` and
-# `effector` 25m each), its Size (500m, features/kind-instance/jr2.config.ts) and, on Kata (ADR-0085), the
+# `effector` 25m each), its Size (500m, e2e/kind-instance/jr2.config.ts) and, on Kata (ADR-0085), the
 # RuntimeClass's 250m overhead: 900m. A 4-vCPU hosted runner's node allocates 4,000m, and its system pods with
 # Cilium and jr2's operator ask 1,000m (measured on a kind node). So one scenario with one Workspace asks 1,800m, and
 # two scenarios at once do not fit: the release job passes 1 (v0.4.0's run of four workers: every Sandbox Pending,
 # `0/1 nodes are available: 1 Insufficient cpu`). One scenario does not fit one node either: the nested Workflows
 # state a Size of 200m cpu (workflows/_nested.ts), so a Workspace of theirs asks 600m, and two Pool workers' nested
 # Workspaces, four at once, ask 2,400m, the scenario 3,300m, more than the 3,000m that one node has left. So the
-# release job's cluster has two nodes, and both take pods (features/clusters/kind-runner.yaml): each node is a container
+# release job's cluster has two nodes, and both take pods (e2e/clusters/kind-runner.yaml): each node is a container
 # on the runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
 #
 # `shard` (`<i>/<n>`, from 1) runs every n-th scenario of the tier, starting at the i-th: cucumber's
@@ -171,29 +171,29 @@ e2e-kind-nokvm-down:
 # one worker on a runner. The n shards together run every scenario once.
 #
 # The tier converges two Instances: the kind instance, and the `@docker` scenarios' Instance with Docker access
-# (features/docker-instance). Each converge sweeps the node's images that no live root names, so two Instances that
+# (e2e/docker-instance). Each converge sweeps the node's images that no live root names, so two Instances that
 # converge at once take each other's images between a `kind load` and the image map (ADR-0039). So the `@docker`
 # scenarios run in a second run (the `kind-docker` profile) after the first ends, and the recipe fails when either run
 # fails. A shard of that run with no scenario makes cucumber's parallel coordinator wait forever (see
 # `e2e-kind-warm`), so the second run is not sharded: the first shard runs all of it, and the n shards together still
 # run every scenario once.
 e2e-kind parallel="" shard="":
-    mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    rm -f features/.tmp/kind-run.ndjson features/.tmp/kind-docker-run.ndjson
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind --format message:.tmp/kind-run.ndjson {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker --format message:.tmp/kind-docker-run.ndjson {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; [ -n "{{ shard }}" ] || node features/lib/kind-budget.ts features/.tmp/kind-run.ndjson features/.tmp/kind-docker-run.ndjson || true; exit $rc
+    mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ cluster }}
+    rm -f e2e/.tmp/kind-run.ndjson e2e/.tmp/kind-docker-run.ndjson
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind --format message:.tmp/kind-run.ndjson {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker --format message:.tmp/kind-docker-run.ndjson {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; [ -n "{{ shard }}" ] || node e2e/lib/kind-budget.ts e2e/.tmp/kind-run.ndjson e2e/.tmp/kind-docker-run.ndjson || true; exit $rc
 
 # The cluster is addressed by its own exported kubeconfig, as `e2e-kind` does. Six scenarios, one at a time.
-# run the prototype of the v1 data plane (features/proto.feature; needs `just e2e-kind-up`)
+# run the prototype of the v1 data plane (e2e/features/proto.feature; needs `just e2e-kind-up`)
 e2e-proto:
-    mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:proto; rc=$?; just _isolation {{ cluster }}; exit $rc
+    mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ cluster }}
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:proto; rc=$?; just _isolation {{ cluster }}; exit $rc
 
 # Print the Isolation case that the tier's converges found on the cluster (ADR-0085), so that a run on a host with no
 # KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata. With
 # `require=kata` it also fails in the node's-kernel case.
 _isolation name require="":
     #!/usr/bin/env bash
-    kc={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ name }}
+    kc={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ name }}
     nodes=$(command kubectl --kubeconfig "$kc" get nodes -l katacontainers.io/kata-runtime=true -o name 2>/dev/null | sed 's|node/||' | tr '\n' ' ')
     if command kubectl --kubeconfig "$kc" get runtimeclass kata-jr2 >/dev/null 2>&1 && [ -n "$nodes" ]; then
       echo "isolation of this run: a kernel of its own where a Sandbox node has jr2's Kata ($nodes)"
@@ -213,9 +213,9 @@ e2e-kind-require-kata:
 # run, and when to ask"). `profile` is `kind-docker` for a `@docker` scenario. A name that matches nothing fails: a run
 # of no scenario is not a pass. That check is serial, because cucumber's parallel mode never ends with no scenario to run.
 e2e-kind-only name profile="kind":
-    mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    cd features && npx cucumber-js --profile {{ profile }} --parallel 0 --dry-run --name {{ quote(name) }} | grep -qE '^[1-9][0-9]* scenario' || { echo "no scenario of the profile {{ profile }} matches" >&2; exit 1; }
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile {{ profile }} --name {{ quote(name) }}; rc=$?; just _isolation {{ cluster }}; exit $rc
+    mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ cluster }}
+    cd e2e && npx cucumber-js --profile {{ profile }} --parallel 0 --dry-run --name {{ quote(name) }} | grep -qE '^[1-9][0-9]* scenario' || { echo "no scenario of the profile {{ profile }} matches" >&2; exit 1; }
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile {{ profile }} --name {{ quote(name) }}; rc=$?; just _isolation {{ cluster }}; exit $rc
 
 # A COLD host builds every image the tier deploys four times over: the tier runs four workers, and
 # the first scenario of each converges its own namespace from nothing — Harness, operator,
@@ -235,7 +235,7 @@ e2e-kind-only name profile="kind":
 # parallel coordinator given zero scenarios starts no worker and waits forever, which is how the
 # v0.3.0 release job sat in this step until its timeout.
 #
-# `instance=docker` warms the Instance with Docker access (features/docker-instance) the same way, with
+# `instance=docker` warms the Instance with Docker access (e2e/docker-instance) the same way, with
 # a scenario of the `kind-docker` profile: its converge builds the daemon's Kit image `jr2-dockerd` and
 # the tier's Sandbox Image with the docker CLI, which no converge of the kind instance builds. The
 # release job runs it in the shard that runs the `@docker` scenarios (the first), before the tier, so
@@ -245,8 +245,8 @@ e2e-kind-only name profile="kind":
 # them again from BuildKit's cache, which no sweep touches, and loads them. The warm still saves the
 # pulls of their base images and the cold build.
 e2e-kind-warm instance="kind":
-    mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as root of the guest, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
+    mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ cluster }}
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as root of the guest, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
 
 # render the operator install manifest shipped inside the npm package (ADR-0019; check in the result)
 operator-manifest:
@@ -345,8 +345,8 @@ custodian-lint:
 dist_dir := env_var_or_default("TMPDIR", "/tmp") / "jr2-dist"
 
 # the kind cluster for `dist-up` and for the walk of the output blocks: the install page's kind config file and the registry patch, then Cilium, as the install page tells; it refuses when the cluster exists
-dist-kind-up: (_install-page-kind-config "features/.tmp/kind-" + cluster + "-installed.yaml")
-    kind create cluster --config features/.tmp/kind-{{ cluster }}-installed.yaml --name {{ cluster }}
+dist-kind-up: (_install-page-kind-config "e2e/.tmp/kind-" + cluster + "-installed.yaml")
+    kind create cluster --config e2e/.tmp/kind-{{ cluster }}-installed.yaml --name {{ cluster }}
     just _cilium {{ cluster }}
 
 # publish the kit locally, push its images at the published tags, install the CLI globally
@@ -464,28 +464,28 @@ _install-page-kind-config out:
     { cat "$config"; printf '%s\n' '  - |-' '    [plugins."io.containerd.grpc.v1.cri".registry]' '      config_path = "/etc/containerd/certs.d"'; } > '{{ out }}'
 
 # a fresh kind cluster for the @dist tier from the install page's kind config file, with Cilium and no image in it
-e2e-dist-up: (_install-page-kind-config "features/.tmp/kind-" + dist_cluster + ".yaml")
+e2e-dist-up: (_install-page-kind-config "e2e/.tmp/kind-" + dist_cluster + ".yaml")
     #!/usr/bin/env bash
     set -euo pipefail
-    kind delete cluster --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
-    kind create cluster --config features/.tmp/kind-{{ dist_cluster }}.yaml --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
+    kind delete cluster --name {{ dist_cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ dist_cluster }}
+    kind create cluster --config e2e/.tmp/kind-{{ dist_cluster }}.yaml --name {{ dist_cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ dist_cluster }}
     just _cilium {{ dist_cluster }}
     echo "now: \`just e2e-dist\`, then \`just e2e-dist-down\`"
 
 # run the @dist e2e tier (needs `just e2e-dist-up`, and network on every run — the storage is wiped)
 e2e-dist:
-    mkdir -p features/.tmp && kind export kubeconfig --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ dist_cluster }} pnpm --filter @jr2/e2e test:e2e:dist
+    mkdir -p e2e/.tmp && kind export kubeconfig --name {{ dist_cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ dist_cluster }}
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ dist_cluster }} pnpm --filter @jr2/e2e test:e2e:dist
 
 # delete the @dist tier's kind cluster
 e2e-dist-down:
-    kind delete cluster --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
+    kind delete cluster --name {{ dist_cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ dist_cluster }}
 
 # --- @model e2e tier (ADR-0066; requires docker + kind + a model endpoint) ---
 #
 # The @kind tier with the last fake removed: the same cluster (`just e2e-kind-up`), and
 # behind each scenario's Custodian a REAL model endpoint, named by a profile in
-# `features/model-endpoints/<name>.json` and selected with `JR2_MODEL_ENDPOINT` (default
+# `e2e/model-endpoints/<name>.json` and selected with `JR2_MODEL_ENDPOINT` (default
 # `homelab`); the key, if the endpoint wants one, rides `JR2_MODEL_API_KEY` alone. Not in CI and
 # not in `pnpm -r test`: it is nondeterministic by nature, and it is run by whoever changed what
 # the model reads — the Briefing, the Menu, the Working tools, Compaction, the notices, the pi pin
@@ -503,12 +503,12 @@ e2e-dist-down:
 # share). Like `e2e-kind`'s `parallel`, it is a property of the endpoint and the host, so it lives
 # in the profile, not in `cucumber.json`.
 #
-# `JR2_MODEL_SUITE` names this run to the lock on `features/model-instance/`
-# (`features/lib/model-lock.ts`): the workers of this run share it, and a second run in this
+# `JR2_MODEL_SUITE` names this run to the lock on `e2e/model-instance/`
+# (`e2e/lib/model-lock.ts`): the workers of this run share it, and a second run in this
 # checkout fails at once, whatever its profile. Two runs at once need two worktrees.
 #
 # `JR2_MODEL_GUEST_HARNESS=claude-code` runs the guest harness axis (ADR-0086,
-# `features/lib/model-guest.ts`): the scenarios tagged `@claude-code`, with Claude Code as the guest
+# `e2e/lib/model-guest.ts`): the scenarios tagged `@claude-code`, with Claude Code as the guest
 # harness of their seats, keyed `<id>--<model>+claude-code` apart from jr2's engine. A guest harness needs
 # Anthropic Messages, so on another profile the recipe says `skipped:` and exits 0 before the probe.
 #
@@ -516,7 +516,7 @@ e2e-dist-down:
 e2e-model: (_e2e-model "model")
 
 # A COLD host builds every image the tier deploys once per worker, as `e2e-kind-warm` says of the
-# @kind tier. So one converge first, serially, with no trial (`features/model-warm.feature`): it
+# @kind tier. So one converge first, serially, with no trial (`e2e/features/model-warm.feature`): it
 # spends every build once (ADR-0041), and the workers that follow find them. The same probe and the
 # same profile as `e2e-model`, because `jr2 up`'s provider preflight needs the endpoint. Not folded
 # into `e2e-model`: a warm host pays a converge for nothing.
@@ -528,11 +528,11 @@ _e2e-model cucumber_profile:
     #!/usr/bin/env bash
     set -euo pipefail
     name="${JR2_MODEL_ENDPOINT:-homelab}"
-    profile="features/model-endpoints/${name}.json"
+    profile="e2e/model-endpoints/${name}.json"
     [ -f "$profile" ] || { echo "error: no endpoint profile ${profile} (JR2_MODEL_ENDPOINT=${name})" >&2; exit 1; }
     # The guest harness axis (ADR-0086): a name that is no guest harness stops here (exit 2), and a
     # profile that is not on Anthropic Messages skips the tier, before anything starts.
-    guest_skip=$(node features/lib/model-guest.ts skip --profile "$profile" --name "$name")
+    guest_skip=$(node e2e/lib/model-guest.ts skip --profile "$profile" --name "$name")
     if [ -n "$guest_skip" ]; then echo "$guest_skip"; exit 0; fi
     read -r api base workers key < <(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(p.api, p.baseUrl.replace(/\/+$/,""), p.workers ?? 1, p.key ?? "")' "$profile")
     [[ "$workers" =~ ^[1-9][0-9]*$ ]] || { echo "error: profile ${name} has workers ${workers}; it must be a whole number of 1 or more" >&2; exit 1; }
@@ -564,28 +564,28 @@ _e2e-model cucumber_profile:
     # On the guest harness axis the tier runs only the scenarios tagged for it; the warm has none.
     tags=()
     if [ "{{ cucumber_profile }}" = "model" ] && [ -n "${JR2_MODEL_GUEST_HARNESS:-}" ]; then tags=(--tags "@${JR2_MODEL_GUEST_HARNESS}"); fi
-    mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
+    mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ cluster }}
     # The verdict rolls a run into the window only from one clean commit (ADR-0066): read it now,
     # and the verdict checks that HEAD did not move and the tree stayed clean.
     suite="$$-$(date +%s)"
     commit=$(git rev-parse HEAD)
     clean=$([ -z "$(git status --porcelain)" ] && echo 1 || echo 0)
     status=0
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} JR2_MODEL_ENDPOINT="$name" JR2_MODEL_SUITE="$suite" \
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} JR2_MODEL_ENDPOINT="$name" JR2_MODEL_SUITE="$suite" \
         pnpm --filter @jr2/e2e exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"} ${tags[@]+"${tags[@]}"} || status=$?
     if [ "{{ cucumber_profile }}" = "model" ]; then
-        node features/lib/model-verdict.ts run --suite "$suite" --commit "$commit" --clean "$clean" \
+        node e2e/lib/model-verdict.ts run --suite "$suite" --commit "$commit" --clean "$clean" \
             --scenarios-failed "$([ "$status" = 0 ] && echo 0 || echo 1)" || { [ "$status" != 0 ] || status=1; }
     fi
     exit "$status"
 
 # roll the held @model run into the window, after reading it (ADR-0066)
 e2e-model-accept reason:
-    node features/lib/model-verdict.ts accept --reason {{ quote(reason) }}
+    node e2e/lib/model-verdict.ts accept --reason {{ quote(reason) }}
 
 # set the @model anchor of the selected endpoint profile (and guest harness axis) to its current window (ADR-0066)
 e2e-model-anchor note:
-    node features/lib/model-verdict.ts anchor --endpoint "${JR2_MODEL_ENDPOINT:-homelab}" --note {{ quote(note) }}
+    node e2e/lib/model-verdict.ts anchor --endpoint "${JR2_MODEL_ENDPOINT:-homelab}" --note {{ quote(note) }}
 
 # --- the release (ADR-0055; the tag push is the release) ---
 #

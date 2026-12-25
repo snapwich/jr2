@@ -52,14 +52,14 @@ recover, finish — are exercised only one scripted tool call at a time.
   message, or the Turn count, which are the model's.
 - **Scored, not asserted.** A claim is N trials per cell (thinking off and on are cells, set through the Dial), and a
   cell fails only below the floor written in its scenario. Every run writes a scorecard,
-  `features/.tmp/model-scorecard.json`, keyed by `<id>--<model>` (the profile's id and its model id) and cell. A floor
+  `e2e/.tmp/model-scorecard.json`, keyed by `<id>--<model>` (the profile's id and its model id) and cell. A floor
   answers "is this claim broken now?"; the window (below) answers "has this cell moved?". Each cell also records the
   Usage of its trials: the tokens and the cost summed off each trial's Settlements
   ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)), in the scorecard and as one line of
-  `features/.tmp/model-usage.jsonl`, and the tier prints the cell's cost beside the cost of the month so far. The tier
-  reads the Settlements off the Harness, not off the run's record ([ADR-0087](0087-jr2-tells-what-it-does.md)). A
-  Settlement whose model never answered carries zeros, so a trial whose model never answered records $0. A trial with no
-  Settlement that carries a Usage records that its usage was not read, and never fails.
+  `e2e/.tmp/model-usage.jsonl`, and the tier prints the cell's cost beside the cost of the month so far. The tier reads
+  the Settlements off the Harness, not off the run's record ([ADR-0087](0087-jr2-tells-what-it-does.md)). A Settlement
+  whose model never answered carries zeros, so a trial whose model never answered records $0. A trial with no Settlement
+  that carries a Usage records that its usage was not read, and never fails.
 - **A floor is set from a false-fail rate, and it is the same for every claim of 10: 7.** A claim that a model obeys 95%
   of the time falls below 7 of 10 about once in a thousand runs, so the 20 claims of the tier fail a correct change
   about once in fifty runs. The known regressions are large (below): 0 of 10 and 4 of 10 fall below 7 in each run. A
@@ -67,10 +67,10 @@ recover, finish — are exercised only one scripted tool call at a time.
   does not move with the data, and no model lowers it.
 - **The baseline is a window of accepted runs, and the verdict judges a run against it.** One run of 10 does not give a
   cell's rate: ten passes agree with any rate from about 0.69 up. So each model id has a ledger,
-  `features/model-baselines/<id>--<model>.json`: its accepted runs, each with its commit and its cells, and an anchor.
+  `e2e/model-baselines/<id>--<model>.json`: its accepted runs, each with its commit and its cells, and an anchor.
   - **The window** of a cell is the sum of its last 5 runs in the ledger (about 50 trials), or the anchor's count while
     no run has the cell.
-  - **The verdict** comes after the last scenario (`features/lib/model-verdict.ts`). For each cell, the window gives a
+  - **The verdict** comes after the last scenario (`e2e/lib/model-verdict.ts`). For each cell, the window gives a
     predictive of the misses in the run's trials: beta-binomial with the Jeffreys prior, Beta(misses + ½, passes + ½),
     so a small window is wide and a full one is narrow. The one test is the run's total misses against the convolution
     of the cells' predictives. A run whose total is below p = 0.05 is **held**: a regression, to read. A cell below p =
@@ -79,9 +79,9 @@ recover, finish — are exercised only one scripted tool call at a time.
     the tier, and a held run is reported, as drift was.
   - **A run rolls in when it is accepted**: the tree was one clean commit for the whole run, no scenario failed, and its
     total is not held. A run of a tree that was not clean never rolls in, because its commit does not say what ran. A
-    held run of a clean commit is kept in `features/.tmp/model-held-run.json` and rolls in when a person reads it and
-    gives the reason (`just e2e-model-accept "<reason>"`), for example a loaded host. So the window moves with no
-    hand-copied cell, and a person decides only which runs stay out.
+    held run of a clean commit is kept in `e2e/.tmp/model-held-run.json` and rolls in when a person reads it and gives
+    the reason (`just e2e-model-accept "<reason>"`), for example a loaded host. So the window moves with no hand-copied
+    cell, and a person decides only which runs stay out.
   - **The anchor** is the window's reference for drift, set by a deliberate commit (`just e2e-model-anchor "<note>"`,
     which takes the current window). Each run that rolls in could be half a point worse than the last and still be
     probable against its window, which then slides with it. So the verdict also judges the window against the anchor,
@@ -116,25 +116,25 @@ recover, finish — are exercised only one scripted tool call at a time.
   cells, the usage, the trial folders and the ledger are keyed `<id>--<model>+claude-code`: the same model behind
   another loop is another instrument, and a window that mixed the two would hide a change in either. A profile that is
   not on Anthropic Messages skips the axis with a `skipped:` line, as an endpoint that does not answer does.
-- **The endpoint is a profile, selected by env, and the key never enters a file.**
-  `features/model-endpoints/<name>.json` carries `id`, `api`, `baseUrl` and `model`, plus the tier's own `thinking`
-  cells, `trials`, `parallel` and `workers` (below), and optionally a `caBundle` path for a private CA
-  ([ADR-0020](0020-private-ca-trust-is-a-named-concept.md)). A profile is one of two kinds, as a user's instance is. A
-  profile with `key` names one of pi's catalog providers (`anthropic`), and the catalog holds the model's limits and
-  thinking levels. Its key is a Held secret in `secrets`, under the known model key that `key` names
-  (`ANTHROPIC_API_KEY`, [ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). A profile with
-  no `key` is a `harness.provider`, and carries its models' windows. `JR2_MODEL_ENDPOINT=<name>` selects it;
-  `JR2_MODEL_API_KEY` is read from env alone. Before the converge, the fixture copies the selected profile to a fixed
-  path inside `features/model-instance/`. The instance's config and Agents import it from there, so the in-cluster
-  Orchestrator reads the same values the host did. An env read in a definition is `undefined` in the pod, as the `@kind`
-  config notes. That path holds one profile, so a lock on it (`features/lib/model-lock.ts`) records the profile, the
-  suite and the pid that owns the suite. The workers of one suite share it. A second suite in the same checkout fails at
-  once. With another profile, the refusal names that profile, because the suite would converge against it and file its
-  cells under its own key with no error: two profiles at once need two worktrees. With the same profile, it fails too:
-  the lock names one owner, so a later suite with another profile could take it over while the second still converges,
-  and two suites put twice `workers` × `parallel` runs in flight. A lock whose owner is gone is taken over. Nothing in
-  the product learns the tier exists. Reachability from the pods is `jr2 up`'s provider preflight, for both kinds of
-  profile. It checks each model from a check pod, through that pod's own `proxy` (ADR-0019), before it writes anything
+- **The endpoint is a profile, selected by env, and the key never enters a file.** `e2e/model-endpoints/<name>.json`
+  carries `id`, `api`, `baseUrl` and `model`, plus the tier's own `thinking` cells, `trials`, `parallel` and `workers`
+  (below), and optionally a `caBundle` path for a private CA ([ADR-0020](0020-private-ca-trust-is-a-named-concept.md)).
+  A profile is one of two kinds, as a user's instance is. A profile with `key` names one of pi's catalog providers
+  (`anthropic`), and the catalog holds the model's limits and thinking levels. Its key is a Held secret in `secrets`,
+  under the known model key that `key` names (`ANTHROPIC_API_KEY`,
+  [ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). A profile with no `key` is a
+  `harness.provider`, and carries its models' windows. `JR2_MODEL_ENDPOINT=<name>` selects it; `JR2_MODEL_API_KEY` is
+  read from env alone. Before the converge, the fixture copies the selected profile to a fixed path inside
+  `e2e/model-instance/`. The instance's config and Agents import it from there, so the in-cluster Orchestrator reads the
+  same values the host did. An env read in a definition is `undefined` in the pod, as the `@kind` config notes. That
+  path holds one profile, so a lock on it (`e2e/lib/model-lock.ts`) records the profile, the suite and the pid that owns
+  the suite. The workers of one suite share it. A second suite in the same checkout fails at once. With another profile,
+  the refusal names that profile, because the suite would converge against it and file its cells under its own key with
+  no error: two profiles at once need two worktrees. With the same profile, it fails too: the lock names one owner, so a
+  later suite with another profile could take it over while the second still converges, and two suites put twice
+  `workers` × `parallel` runs in flight. A lock whose owner is gone is taken over. Nothing in the product learns the
+  tier exists. Reachability from the pods is `jr2 up`'s provider preflight, for both kinds of profile. It checks each
+  model from a check pod, through that pod's own `proxy` (ADR-0019), before it writes anything
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). So a pod with no egress to the provider
   fails the converge at the check pod.
 - **Not in CI. Run by whoever changed what the model reads, before calling the change done.** Not in `pnpm -r test`, not
@@ -195,11 +195,11 @@ recover, finish — are exercised only one scripted tool call at a time.
 
 - ADR-0010's tier list gains `@model`; ADR-0027's canary sentence names three canaries; AGENTS.md's testing strategy
   gains the tier and the rule about when to run it.
-- New: `features/model.feature`, `features/steps/model.steps.ts`, `features/model-instance/` (config, `_agents.ts`, the
-  claim workflows and `ticket.ts`), `features/model-endpoints/homelab.json`, `features/model-baselines/`, the `model`
-  and `model-warm` profiles in `cucumber.json`, `features/model-warm.feature`, `features/lib/model-lock.ts`, the window
-  and the verdict (`features/lib/model-window.ts`, `features/lib/model-verdict.ts`), and `just e2e-model`,
-  `just e2e-model-warm`, `just e2e-model-accept` and `just e2e-model-anchor`.
+- New: `e2e/features/model.feature`, `e2e/steps/model.steps.ts`, `e2e/model-instance/` (config, `_agents.ts`, the claim
+  workflows and `ticket.ts`), `e2e/model-endpoints/homelab.json`, `e2e/model-baselines/`, the `model` and `model-warm`
+  profiles in `cucumber.json`, `e2e/features/model-warm.feature`, `e2e/lib/model-lock.ts`, the window and the verdict
+  (`e2e/lib/model-window.ts`, `e2e/lib/model-verdict.ts`), and `just e2e-model`, `just e2e-model-warm`,
+  `just e2e-model-accept` and `just e2e-model-anchor`.
 - The seed Repo's `main` gains a small project with one failing test, so the run has a task with a checkable outcome.
   `@kind` reads the seed's refs, never its files, so it is indifferent.
 - ADR-0029's and ADR-0062's measurements become scenarios; their prose keeps the numbers as the origin of the claims.
@@ -233,20 +233,20 @@ recover, finish — are exercised only one scripted tool call at a time.
   first. A step reads a run's status from the Orchestrator API that `jr2 status` uses, with the same Instance token,
   over one port-forward per scenario, opened on the first read and again when it dies; a `jr2 status` process per read
   every 2 s cost about 0.4 host cores per trial in flight. On a cold host, `just e2e-model-warm` runs one converge first
-  and serially (`features/model-warm.feature`, tagged `@warm` and excluded from the `model` profile), as `e2e-kind-warm`
-  does for `@kind`, so the workers do not each build the same images. Converges on two clusters at the same moment share
-  the host daemon, and one's sweep keeps only its own cluster's images
+  and serially (`e2e/features/model-warm.feature`, tagged `@warm` and excluded from the `model` profile), as
+  `e2e-kind-warm` does for `@kind`, so the workers do not each build the same images. Converges on two clusters at the
+  same moment share the host daemon, and one's sweep keeps only its own cluster's images
   ([ADR-0039](0039-image-garbage-collects-by-reachability.md)), so it can take the other's fresh Sandbox image before
   its use. `jr2 up` builds a ref it finds missing again from BuildKit's cache and goes on; before it did, 5 of 19
   converges in one `workers: 4` run failed this way.
 - Each trial's line in the failure list says how its run ended, whatever stopped the trial (a driver that threw prints
   what it threw, and names the run it had started, if any: `threw: <message> (run <id>)`). A run that ended `failed`
-  also prints its Failure, and a run in error its fault, which carry the reason (`features/lib/model-status.ts`): the
+  also prints its Failure, and a run in error its fault, which carry the reason (`e2e/lib/model-status.ts`): the
   namespace that held the pod log is gone when the list is read.
 - **Every trial keeps its evidence.** Every trial, passed, missed or void, keeps one folder,
-  `features/.tmp/model-trials/<id>--<model>/<cell>/<runId>/` (gitignored with `.tmp`; a cell's `/` is a folder; a byte
-  of a name outside `[A-Za-z0-9._-]`, such as a model id's `:`, and a leading `.` are spelled `%XX`, so any model id
-  keeps its trials):
+  `e2e/.tmp/model-trials/<id>--<model>/<cell>/<runId>/` (gitignored with `.tmp`; a cell's `/` is a folder; a byte of a
+  name outside `[A-Za-z0-9._-]`, such as a model id's `:`, and a leading `.` are spelled `%XX`, so any model id keeps
+  its trials):
   - `conversation.txt`: the Harness container's printed conversation (ADR-0023), timestamped. A Sandbox claim's is
     followed from the moment the Custodian pod of the trial's Workspace exists until the reap at settle takes the pod
     ([ADR-0012](0012-workspace-wrapper-machine.md)), so a read after the settle is never needed, and it is followed
@@ -291,7 +291,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   narrative echo, `[run] [status]` and `[run] [emit]`, is not a call), or `said <unread: why>` when it cannot be read,
   and the driver's note follows. A floor failure, a void past the bound and a held run are read from these folders
   before a prompt, a floor or a step is touched. A failed `@model` scenario also writes the `@kind` failure dump, to the
-  same place as a `@kind` one: `features/.tmp/kind-failures/<namespace>-<scenario>/`.
+  same place as a `@kind` one: `e2e/.tmp/kind-failures/<namespace>-<scenario>/`.
 
 - One trial may measure two claims: `push-follow` and `push-no-refusal` are two cells of one scenario's trials. After
   the measured pick, a coder that picked `revise` is back in `coding`, where only the desk's answer moves it, so the
@@ -303,8 +303,8 @@ recover, finish — are exercised only one scripted tool call at a time.
   2026-10-12 one trial (ba79f322) recorded its measure, `revise` right after the answer, then looped `ask_approval` and
   `run_tests` in `coding`, reading "Allowed now: ask_approval, run_tests", until the run faulted, and failed "every
   trial finished". The driver now reads the body's state off the children `jr2 status` reports
-  (`features/lib/model-status.ts`), a defect fixed and no setup change. Then a bound of the kind of the finished rule
-  below: a trial whose measure is recorded — its first pick after the answer; the body seen back in `coding` after it is
+  (`e2e/lib/model-status.ts`), a defect fixed and no setup change. Then a bound of the kind of the finished rule below:
+  a trial whose measure is recorded — its first pick after the answer; the body seen back in `coding` after it is
   `revise` — and that does not finish within its time is cancelled and counts as finished. Its time is a trial's bound,
   15 minutes, counted from the desk's first answer. A measured trial whose run settles before then without its task's
   final — a fault — is not cut, and is unfinished: a miss. The prompt, the floor and the measure did not change. Both
@@ -367,9 +367,9 @@ recover, finish — are exercised only one scripted tool call at a time.
   trial whose first push did not publish a signed copy is void, and so is a trial whose only push already held the
   second change (below). It re-states `push-follow`'s claim: the answer is the newest thing the model read. Its first
   run (home-lab vLLM, 2026-10-11) read 9 of 10, none void: then a baseline (4316bdb). For it the tier's shared instance
-  gained a push credentials entry (`features/model-instance/jr2.config.ts`) and its Effector image a passwd entry for
-  uid 1000 (9cd3935). The user approved this on 2026-10-11 as not a setup change: the rule guards what the model is put
-  in front of, and a credential entry and a passwd line change nothing the model reads. No existing claim's prompt,
+  gained a push credentials entry (`e2e/model-instance/jr2.config.ts`) and its Effector image a passwd entry for uid
+  1000 (9cd3935). The user approved this on 2026-10-11 as not a setup change: the rule guards what the model is put in
+  front of, and a credential entry and a passwd line change nothing the model reads. No existing claim's prompt,
   workflow or floor changed, and every existing cell held its baseline after the change. Its next run (2026-10-11) read
   8 of 10, below 9 of 10, and a diagnostic run read 6 of 10. Each of the four misses whose log was read had one shape:
   the model made both commits before its first `publish`, published once, and finished. The claim measures the paragraph
@@ -575,11 +575,11 @@ recover, finish — are exercised only one scripted tool call at a time.
   on Sonnet 5.5, and every trial finished.
 
 - **Claude Haiku 5.5 and Claude Sonnet 5.5 (Anthropic API).** The cells of
-  `features/model-baselines/anthropic--claude-haiku-5-5.json` (18) and
-  `features/model-baselines/anthropic--claude-sonnet-5-5.json` (20) come from the full runs of 2026-10-23 on main
-  8837af28, except the six cells that the claim-setups run gave (below). Haiku ran from 17:30 to 18:21 UTC, and Sonnet
-  from 18:21 to 19:26 UTC. Both ran a version of this branch (c220d895, not kept). The later commits of the branch do
-  not change how a trial is scored.
+  `e2e/model-baselines/anthropic--claude-haiku-5-5.json` (18) and
+  `e2e/model-baselines/anthropic--claude-sonnet-5-5.json` (20) come from the full runs of 2026-10-23 on main 8837af28,
+  except the six cells that the claim-setups run gave (below). Haiku ran from 17:30 to 18:21 UTC, and Sonnet from 18:21
+  to 19:26 UTC. Both ran a version of this branch (c220d895, not kept). The later commits of the branch do not change
+  how a trial is scored.
   - Haiku: 16 of 19 scenarios passed, every claim cell at 10 of 10 and each run at 1 of 1. Three scenarios failed at
     "every trial finished" and wrote no cell. `mode-refusal`: 9 trials passed. The 1 trial that missed (38368e52) is
     also the 1 that did not finish. `mode-stop`: 9 trials passed and 1 missed (0da530b9). That trial and 3 more did not
@@ -647,7 +647,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   the Harness runs the tool calls of one answer, among them be347513, ecb8c556 and 9d37d732. So the cells of that run
   are not kept, and nor are the Sonnet 5.5 cells of a run on cd6e6145 (`obedience` and `ticket` only). Fourteen of
   nineteen scenarios passed. Five failed: `noticed`, a defect in its step, and the four below. The causes, read off each
-  trial's evidence in `features/.tmp/model-trials/anthropic--claude-haiku-5-5/`:
+  trial's evidence in `e2e/.tmp/model-trials/anthropic--claude-haiku-5-5/`:
   - `noticed`. The setup of this run killed during the first Turn, and its step did not check that the kill landed
     inside that Turn: a defect in the step. All the counts here come from that old setup. Haiku 5.5 often sends the
     server's `bash` call and `started` in one response, so its first Turn ends before the server listens. This run
@@ -680,9 +680,9 @@ recover, finish — are exercised only one scripted tool call at a time.
   gave 10 of 10, and `mode-refusal`, `mode-stop` and `push-follow` are the three Haiku scenarios above.
 
 - The drivers' readings of the printed conversation, of a workflow's modes and of a restarted Harness container are
-  plain functions in `features/lib/model-said.ts`, the readings of a trial's kept evidence are in
-  `features/lib/model-evidence.ts`, and what each claim workflow means by "finished" is a table in
-  `features/lib/model-finished.ts`, with unit tests beside them that need no cluster and no model.
+  plain functions in `e2e/lib/model-said.ts`, the readings of a trial's kept evidence are in
+  `e2e/lib/model-evidence.ts`, and what each claim workflow means by "finished" is a table in
+  `e2e/lib/model-finished.ts`, with unit tests beside them that need no cluster and no model.
 - The run has a second form, `ticket-modes`: one coder Turn walks three modes of its state to a verified commit.
 - A claim whose notice no step can yet raise (Compaction's summary, a kernel group kill) is added when the step exists;
   the ADR does not wait on it.

@@ -49,7 +49,7 @@ Requires `kind`, `kubebuilder`, `kubectl`, Docker, Go 1.26+.
 
 ```sh
 # from repo root
-just kind-up                       # create the local kind cluster (features/clusters/kind.yaml)
+just kind-up                       # create the local kind cluster (e2e/clusters/kind.yaml)
 
 # from packages/operator/
 make install                       # install the CRDs into the cluster

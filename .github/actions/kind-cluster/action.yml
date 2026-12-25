@@ -14,8 +14,8 @@ inputs:
   config:
     description: >-
       the kind config file that the recipe makes the cluster from, when the recipe takes one: the @kind shards give
-      features/clusters/kind-runner.yaml, two nodes, because one node of this runner cannot place the tier's largest
-      scenario (that file has the arithmetic). Empty, the recipe's default.
+      e2e/clusters/kind-runner.yaml, two nodes, because one node of this runner cannot place the tier's largest scenario
+      (that file has the arithmetic). Empty, the recipe's default.
     required: false
     default: ""
 
@@ -39,7 +39,7 @@ runs:
 
     # PINNED, unlike the operator's own e2e job: this is the one workflow whose outcome cannot be
     # re-run into a different result, so a kind release that changes the node image or the
-    # containerd config features/clusters/kind.yaml patches (ADR-0044) must not be able to make a tag
+    # containerd config e2e/clusters/kind.yaml patches (ADR-0044) must not be able to make a tag
     # unpublishable, or a release from last month unreproducible.
     - name: Install kind
       shell: bash

@@ -60,7 +60,7 @@ importers:
         specifier: ^4.4.3
         version: 4.4.3
 
-  features:
+  e2e:
     devDependencies:
       '@cucumber/cucumber':
         specifier: ^13.0.0
@@ -90,7 +90,7 @@ importers:
         specifier: ^4.4.3
         version: 4.4.3
 
-  features/docker-instance:
+  e2e/docker-instance:
     dependencies:
       '@jr2/orchestrator':
         specifier: workspace:*
@@ -109,7 +109,7 @@ importers:
         specifier: ^5.6.0
         version: 5.9.3
 
-  features/kind-instance:
+  e2e/kind-instance:
     dependencies:
       '@jr2/machines':
         specifier: workspace:*
@@ -131,7 +131,7 @@ importers:
         specifier: ^5.6.0
         version: 5.9.3
 
-  features/model-instance:
+  e2e/model-instance:
     dependencies:
       '@jr2/orchestrator':
         specifier: workspace:*
@@ -4420,7 +4420,7 @@ snapshots:
   normalize-package-data@8.0.0:
     dependencies:
       hosted-git-info: 9.0.3
-      semver: 7.8.1
+      semver: 7.8.5
       validate-npm-package-license: 3.0.4
 
   npm-run-path@5.3.0:

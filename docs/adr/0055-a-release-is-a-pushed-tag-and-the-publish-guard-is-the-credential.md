@@ -70,8 +70,8 @@ version, images, gate, trigger.
   cpu ask more than the 4 cpu of the runner, so each shard runs one worker, and the shards are twice as many as two
   workers needed. One node of the runner does not place every scenario of one worker either: the tier's scenario of two
   Pool workers' nested Workspaces holds four at once and asks 3.3 cpu. So each shard's kind cluster has two nodes that
-  both take pods (`features/clusters/kind-runner.yaml`, which `just e2e-kind-up` takes from the job): each node reports
-  the runner's 4 cpu, so the two place 8 cpu of requests on 4 real ones. On a 16-cpu host, with each of two kind nodes
+  both take pods (`e2e/clusters/kind-runner.yaml`, which `just e2e-kind-up` takes from the job): each node reports the
+  runner's 4 cpu, so the two place 8 cpu of requests on 4 real ones. On a 16-cpu host, with each of two kind nodes
   allocating 4 cpu and both pinned to 4 host cpus, one worker ran the whole tier with each Sandbox on Kata, 128
   scenarios, in 201 minutes, and each passed (2026-12-10); on one such node, with a Custodian that asked 350m, the
   scenario of four nested Workspaces and a Handoff scenario each failed on `Insufficient cpu`. A Sandbox of the tier's

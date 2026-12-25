@@ -20,15 +20,15 @@ packages:
   - templates/*
   # System e2e acceptance suite (ADR-0010): black-box Cucumber.js specs that drive the real `jr2`
   # binary. A package so it owns its own `xstate`/cucumber deps (scaffolded instances resolve them).
-  - features
+  - e2e
   # The @kind tier's shared instance (ADR-0010): a workspace member so `jr2 up`'s image build can
   # `pnpm deploy` it; scenarios isolate by namespace, not by folder.
-  - features/kind-instance
+  - e2e/kind-instance
   # The @model tier's instance (ADR-0066): the same shape, a real model endpoint behind it.
-  - features/model-instance
+  - e2e/model-instance
   # The @kind tier's instance for Docker access (ADR-0085): its own, because the no-KVM profile converges the
   # kind instance, and `jr2 up` refuses a Machine with Docker access there.
-  - features/docker-instance
+  - e2e/docker-instance
   # The docs site's hand-written pages and its navigation (ADR-0072): a member so its tests run in
   # `pnpm -r test`. Its tutorial fixture (`tutorial/greet/`) is NOT a member — its one failing test
   # is the tutorial's task, and the guard test in this package runs it.

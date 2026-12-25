@@ -4,7 +4,7 @@ jr2's per-package tests are `node --test` suites that run in-process and socket-
 `main(argv, io)` with `fetch` bound to `app.request`). Those are fast and cover unit and integration behavior, but
 nothing exercises the _system_ the way a user does — the real `jr2` binary, a real HTTP socket, exit codes, signals.
 This ADR adds a second, complementary tier: **black-box end-to-end acceptance tests, written in Gherkin and run by
-Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`).
+Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
 
 ## What we decided
 
@@ -45,10 +45,10 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   ([ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)). That makes this tier a second pi canary. They are tagged
   `@kind` and **excluded from the default profile**, so the everyday suite needs no docker. Bring-up is the product's
   own path (ADR-0019): one shared kind cluster with no image in it, made from the kind config file that jr2 ships, of
-  one node on a developer's host and of two nodes on each runner of the release job
-  (`features/clusters/kind-runner.yaml`: one node of a 4-vCPU runner cannot place the scenario that holds four
-  Workspaces at once, [ADR-0055](0055-a-release-is-a-pushed-tag-and-the-publish-guard-is-the-credential.md)); then
-  `jr2 cluster init` one time, which installs Kata with jr2's handler on each node that has KVM
+  one node on a developer's host and of two nodes on each runner of the release job (`e2e/clusters/kind-runner.yaml`:
+  one node of a 4-vCPU runner cannot place the scenario that holds four Workspaces at once,
+  [ADR-0055](0055-a-release-is-a-pushed-tag-and-the-publish-guard-is-the-credential.md)); then `jr2 cluster init` one
+  time, which installs Kata with jr2's handler on each node that has KVM
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); then **`jr2 up` into
   a fresh namespace**, one time for the scenarios that a worker shares (below) — which builds and loads every image it
   deploys, so no image is pre-loaded by hand, and which applies the operator, agent-sandbox, jr2's admission policies
@@ -63,9 +63,9 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   runs that path, and no tier of this ADR does. Namespace-as-identity keeps the Instances of the workers apart, so
   nothing is instance-bound to the cluster. **The scenarios of a worker share one Instance.** A converge into a fresh
   namespace takes about 70 s of a scenario that needs about 25 s more (2026-12-21), so a worker converges one time and
-  each later scenario takes the Instance over (`features/steps/shared-kind.ts`). Inside it the isolation unit is the
-  run: a step finds its Sandboxes, its Commands and its logs by the run's id. After a scenario that passed, the Instance
-  goes back to rest: its live runs are cancelled, its Workspaces go with their pods, the scripted servers forget their
+  each later scenario takes the Instance over (`e2e/lib/shared-kind.ts`). Inside it the isolation unit is the run: a
+  step finds its Sandboxes, its Commands and its logs by the run's id. After a scenario that passed, the Instance goes
+  back to rest: its live runs are cancelled, its Workspaces go with their pods, the scripted servers forget their
   requests, and the namespace must hold the same objects as after the converge. An Instance that does not get there, or
   whose scenario failed, is thrown away, and the next scenario converges a new one: a fault of one scenario costs a
   converge, and never the result of another scenario. A scenario that changes the Instance itself, or that asserts on
@@ -103,10 +103,10 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   `kind` profile ends: two Instances that converge at once take each other's images from the node
   ([ADR-0039](0039-image-garbage-collects-by-reachability.md)). Three tier changes came out of the hunt and stay. A
   FAILED `@kind` scenario dumps its evidence (the provider's request count, `jr2 status`, the Harness's `?view=history`,
-  every pod log with timestamps, events, EndpointSlices) to `features/.tmp/kind-failures/` before its namespace is
-  deleted. The tier's own workflow ROUTES `agent.fault` instead of ignoring it — an ignored terminal fault is an
-  invisible one, and a tier that hangs where it could name the reason is a tier that costs a session per defect. And
-  **every** scenario, passing or not, is now scraped for what ADR-0042's retries COST
+  every pod log with timestamps, events, EndpointSlices) to `e2e/.tmp/kind-failures/` before its namespace is deleted.
+  The tier's own workflow ROUTES `agent.fault` instead of ignoring it — an ignored terminal fault is an invisible one,
+  and a tier that hangs where it could name the reason is a tier that costs a session per defect. And **every**
+  scenario, passing or not, is now scraped for what ADR-0042's retries COST
   (`jr2.routability seat=… attempts=… ms=… last=…`), against a budget of 30s or 8 attempts judged per worker in
   `AfterAll` — two meters because a REJECT spends attempts and a dropped SYN spends time, and the tier measured one of
   each in its first two runs (2 attempts / 10667ms, then 3 attempts / 502ms / `ECONNREFUSED`). That last one is the tier
@@ -149,22 +149,22 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   fakes the model, so none can see a change in what a model DOES with what jr2 shows it — and ADR-0029/0062 measured
   that such changes are large. This tier is `@kind` with the last fake removed: the same cluster and bring-up, `jr2 up`
   per scenario into a fresh namespace, and behind each `proxy` a real endpoint named by a profile
-  (`features/model-endpoints/<name>.json`, selected by `JR2_MODEL_ENDPOINT`). Its scenarios are CLAIMS — an ADR's
-  measured claim as N trials with a floor, scored into `features/.tmp/model-scorecard.json` and judged against a window
-  of accepted runs — and THE RUN, one workflow from a failing test to a commit verified in the pod. It runs the endpoint
-  profile's `workers` scenarios at once, and `workers` × the profile's `parallel` runs must stay within what the
-  endpoint serves and what the host holds. Not in CI and not in `pnpm -r test`: `just e2e-model` probes the endpoint and
-  says `skipped:` when nothing answers, and whoever changes what the model reads runs it before calling the change done.
-  A third pi canary.
+  (`e2e/model-endpoints/<name>.json`, selected by `JR2_MODEL_ENDPOINT`). Its scenarios are CLAIMS — an ADR's measured
+  claim as N trials with a floor, scored into `e2e/.tmp/model-scorecard.json` and judged against a window of accepted
+  runs — and THE RUN, one workflow from a failing test to a commit verified in the pod. It runs the endpoint profile's
+  `workers` scenarios at once, and `workers` × the profile's `parallel` runs must stay within what the endpoint serves
+  and what the host holds. Not in CI and not in `pnpm -r test`: `just e2e-model` probes the endpoint and says `skipped:`
+  when nothing answers, and whoever changes what the model reads runs it before calling the change done. A third pi
+  canary.
 - **Shared cluster state is the one thing a scenario cannot own, and the pool is PROCESSES.** `--parallel` runs cucumber
   workers as separate processes, so a fixture memoized "once per process" runs once per WORKER — four times,
-  concurrently, against one cluster. The tier has exactly one such fixture: the git seed (`steps/seed.ts`) it serves
+  concurrently, against one cluster. The tier has exactly one such fixture: the git seed (`lib/seed.ts`) it serves
   in-cluster, which is cluster-scoped where everything else is namespaced per scenario. `kubectl apply` creates with
   GET-then-POST, so the workers that lose that race are told `AlreadyExists` — which an `ensure` treats as success,
   because the object being there is the whole ask. The rollout wait that follows is the real rendezvous, and it is
   idempotent for every worker. (The same property is why the `@dist` profile is serial: its publish would otherwise
   stand up one verdaccio per worker on a single port.)
-- **A workspace package, not a bare folder.** `./features/` is `@jr2/e2e` so it owns its own `xstate` (+ cucumber)
+- **A workspace package, not a bare folder.** `./e2e/` is `@jr2/e2e` so it owns its own `xstate` (+ cucumber)
   dependency: a scaffolded instance's `workflows/*.ts` `import "xstate"`, resolved by walking up from the temp dir, and
   the repo root has no `xstate`. The package's `node_modules` satisfies it. It is top-level (not under `packages/cli/`)
   because an e2e test exercises most packages at once — the CLI is the common entry point, not the only conceivable one.
@@ -194,6 +194,6 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   scoping, browser binaries installed only where `@console` runs (CI, or `npx playwright install chromium` locally).
 - The suite is run with `pnpm --filter @jr2/e2e test:e2e`; `@jr2/e2e` exposes **no** `test` script, so `pnpm -r test`
   stays fast and unit-only.
-- Human-in-the-loop delivery is covered at the gates API (`features/agent-and-gates.feature` — the agent played over
+- Human-in-the-loop delivery is covered at the gates API (`e2e/features/agent-and-gates.feature` — the agent played over
   `/agents/<iid>/*`, the human over `/runs/:id/gates/:gate/events`); the `jr2 send --gate` CLI verb is covered at the
   in-process tier. A CLI-driven e2e gate scenario remains a candidate follow-up `Rule`.

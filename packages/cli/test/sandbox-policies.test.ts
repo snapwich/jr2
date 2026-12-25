@@ -1,5 +1,5 @@
 // jr2's admission policy beside agent-sandbox (ADR-0019, ADR-0021): its shape and its apply. What the API server does
-// with it is the @kind tier's (features/kind.feature).
+// with it is the @kind tier's (e2e/features/kind.feature).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

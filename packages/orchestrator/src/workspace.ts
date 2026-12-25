@@ -727,7 +727,7 @@ export type WorkspaceMachine<TInput, TOutput, TBody extends AnyStateMachine, TSl
  * input through untouched, so a root-placed wrapper feeds its body that field too — while a nested
  * one does not, and no type can see which. Of the two answers a type can give, this takes the
  * permissive one: holding the body to the door alone rejects one that declares the field honestly
- * (`features/kind-instance/workflows/*.ts` do) with a diagnostic telling the author to widen the
+ * (`e2e/kind-instance/workflows/*.ts` do) with a diagnostic telling the author to widen the
  * door — the wrong fix, since the field is host-supplied, never sent, and never served as JSON
  * Schema (ADR-0033).
  *

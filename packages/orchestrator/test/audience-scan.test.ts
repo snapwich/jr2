@@ -12,7 +12,7 @@
 // can only narrow.
 //
 // Not scanned: the `@model` instance's workflows, whose endpoint profile exists only once the tier
-// materializes it (`features/model-instance/workflows/_profile.ts`), and the intro instance under
+// materializes it (`e2e/model-instance/workflows/_profile.ts`), and the intro instance under
 // `docs/`, which is not a workspace package and so resolves no `xstate` here.
 
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ const FILES = [
   "packages/orchestrator/test/_fixtures.ts",
   "packages/cli/test/_fixtures.ts",
   ...["guarded", "guarded-reshaped", "intake", "looked", "loop", "nested", "review", "workspaced"].map(
-    (f) => `features/fixtures/${f}.ts`,
+    (f) => `e2e/fixtures/${f}.ts`,
   ),
   ...[
     "_body",
@@ -44,7 +44,7 @@ const FILES = [
     "task",
     "turn-end",
     "unsynced",
-  ].map((f) => `features/kind-instance/workflows/${f}.ts`),
+  ].map((f) => `e2e/kind-instance/workflows/${f}.ts`),
 ];
 
 type Node = AnyStateMachine["root"];

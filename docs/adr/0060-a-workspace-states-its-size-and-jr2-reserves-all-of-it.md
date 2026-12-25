@@ -224,6 +224,5 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   ask about 1, and one scenario with one Workspace of the tier's Size asks 1.8 cpu (the 900m, and 900m for the
   Workspace). One worker on one node is still too little: the tier's scenario of two Pool workers' nested Workspaces
   asks 3.3 cpu (four Workspaces of a 200m Size, 600m each, and the 900m). So the runner's kind cluster has two nodes
-  that both take pods (`features/clusters/kind-runner.yaml`): each node is a container on the runner and reports its 4
-  cpu, so the cluster places 8 cpu of requests on 4 real ones. The requests are the kit's and are not lowered for a
-  runner.
+  that both take pods (`e2e/clusters/kind-runner.yaml`): each node is a container on the runner and reports its 4 cpu,
+  so the cluster places 8 cpu of requests on 4 real ones. The requests are the kit's and are not lowered for a runner.

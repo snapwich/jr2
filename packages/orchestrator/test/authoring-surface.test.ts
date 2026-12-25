@@ -151,8 +151,8 @@ const AUTHOR_FOLDERS = [
   "packages/machines/src",
   "templates/default",
   "docs/intro/instance",
-  "features/kind-instance",
-  "features/model-instance",
+  "e2e/kind-instance",
+  "e2e/model-instance",
   // The code that the docs pages show (ADR-0072): an Instance can import only the root.
   "docs/site/examples",
 ];
