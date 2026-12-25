@@ -5,7 +5,7 @@ container, the Harness, is [`packages/harness`](../harness).
 
 A standalone Go module, `github.com/snapwich/jr2/packages/custodian`, with no `package.json`: npm does not get it. It
 ships in the Kit images. The operator, which composes the pods, is a Go module of its own
-([`packages/operator/`](../../operator)), and the two share no code.
+([`packages/operator/`](../operator)), and the two share no code.
 
 | Program           | What it is                                                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

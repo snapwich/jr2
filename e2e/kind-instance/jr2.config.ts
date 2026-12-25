@@ -111,9 +111,9 @@ export default defineConfig({
     { name: "ANTHROPIC_API_KEY", value: process.env.JR2_FAKE_ANTHROPIC_KEY },
   ],
   // The fake remote MCP server (ADR-0079), on the host, as the scripted model is: HTTPS under the
-  // tier's CA (`caBundle` below), at a url that rides env like the provider's (`e2e/steps/
-  // fake-mcp.ts`). Two names for one server, each with its own secret, as an Instance with two
-  // workspaces of one service declares them. In-cluster the url reads empty, which is safe: the
+  // tier's CA (`caBundle` below), at a url that rides env like the provider's
+  // (`e2e/lib/fake-mcp.ts`). Two names for one server, each with its own secret, as an Instance with
+  // two workspaces of one service declares them. In-cluster the url reads empty, which is safe: the
   // Harness and the Effector read what `jr2 up` resolved.
   mcp: {
     "lookup-a": { url: process.env.JR2_FAKE_MCP_URL ?? "", secret: "MCP_A_KEY" },

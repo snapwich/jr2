@@ -1,5 +1,4 @@
 // The @model tier's per-scenario setup. The rest of the lifecycle is the e2e suite's (`e2e/steps/hooks.ts`):
-
 // the step timeout and the teardown.
 
 import { Before } from "@cucumber/cucumber";
