@@ -1420,6 +1420,19 @@ test("customize: a wrapper's retuned lent Agent is the one its Open body lends, 
   assert.equal(Object.getPrototypeOf(borrowed), lent.actors.coder);
 });
 
+test("customize: the copy of an Open body keeps the options that it was made with, and so does a copy of the copy", async () => {
+  const { ports, machine, def } = rig();
+  const retune = (m: AnyStateMachine, model: string) =>
+    customize(m as never, { agents: { coder: { model } } } as never) as AnyStateMachine;
+  const host = newHost({ store: await mkStore() });
+  host.register({ ...def(), machine: retune(retune(machine, "other/model"), "third/model") });
+  await started(host);
+  await waitFor(() => ports.coder.admits.length === 1);
+  host.sendToAgent(ports.coder.admits[0]!.instanceId, { type: "submit" });
+  await waitFor(() => ports.minted.admits.length === 1);
+  assert.equal(ports.minted.admits[0]!.agentName, "reviewer", "`mintAgent` made the Chart's own Agent");
+});
+
 test("an Agent that a Chart mints is marked: its metrics count it as `chart`; a lent Agent keeps its name (ADR-0087)", () => {
   const { machine } = rig();
   const decl = openBodyDecl(machine);

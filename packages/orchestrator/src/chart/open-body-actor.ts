@@ -3,6 +3,7 @@
 // authoring/open-body.ts, and the Machine of a Chart is built in compile.ts.
 
 import {
+  attachCopier,
   declarationFaults,
   frozen,
   openBodyDeclarationOf,
@@ -126,26 +127,14 @@ export function openBody(decl: OpenBodyDeclaration): OpenBodyLogic {
 export function openBodyWith(decl: OpenBodyDeclaration, options: OpenBodyOptions = {}): OpenBodyLogic {
   const faults = declarationFaults(decl);
   if (faults.length) throw new Error(`openBody: ${faults.join("; ")}`);
-  const declaration = frozen(decl);
-  const logic = openBodyLogic(declaration, options);
-  bodyOptions.set(logic, options);
-  return Object.assign(logic, { openBody: declaration }) as OpenBodyLogic;
+  return slotOf(frozen(decl), options);
 }
 
-/** The options each Open body slot was built with, so a copy keeps them. */
-const bodyOptions = new WeakMap<object, OpenBodyOptions>();
-
-/**
- * A new Open body slot with the same declaration and options: what `customize()` stamps a retuned
- * lent set on, so the Machine it was given keeps its own (ADR-0049: two customizations of one
- * import are two Machines).
- */
-export function copyOpenBody(logic: OpenBodyLogic): OpenBodyLogic {
-  const options = bodyOptions.get(logic) ?? {};
-  const declaration = openBodyDeclarationOf(logic);
-  const copy = openBodyLogic(declaration, options);
-  bodyOptions.set(copy, options);
-  return Object.assign(copy, { openBody: declaration }) as OpenBodyLogic;
+/** The slot of one frozen declaration, with the copier that makes it again with the same options. */
+function slotOf(declaration: OpenBodyDeclaration, options: OpenBodyOptions): OpenBodyLogic {
+  const logic = Object.assign(openBodyLogic(declaration, options), { openBody: declaration }) as OpenBodyLogic;
+  attachCopier(logic, () => slotOf(declaration, options));
+  return logic;
 }
 
 // --- The actor half ------------------------------------------------------------------------------

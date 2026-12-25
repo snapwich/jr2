@@ -51,12 +51,6 @@ const layout: Layout = {
       why: "the view of a Command pod has the view of a pod, which cluster reads off each object's status",
     },
     {
-      from: "authoring/customize.ts",
-      to: "chart/open-body-actor.ts",
-      kind: "value",
-      why: "customize() copies an Open body to retune what it lends, and only the maker of its actor can copy it",
-    },
-    {
       from: "chart/charts.ts",
       to: "runs/run-host.ts",
       kind: "type",

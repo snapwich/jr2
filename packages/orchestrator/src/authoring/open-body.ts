@@ -240,6 +240,28 @@ export function openBodyDeclarationOf(logic: OpenBodyLogic): OpenBodyDeclaration
   return logic.openBody;
 }
 
+/** The copier an Open body slot carries, as an Open Effect carries its binder (effects/open-effect.ts): the
+ * maker of the actor writes it, so this folder copies a slot and does not import the maker. The key is
+ * `Symbol.for`, so a second copy of this module reads it, and the property is enumerable as the brand
+ * is, so what keeps the brand keeps the copier. */
+const COPY: unique symbol = Symbol.for("jr2.openBody.copy");
+
+/** Put the copier on an Open body slot: a function that makes the slot again, with no lent set. */
+export function attachCopier(logic: OpenBodyLogic, copy: () => OpenBodyLogic): void {
+  Object.assign(logic, { [COPY]: copy });
+}
+
+/**
+ * A new Open body slot with the same declaration and options: what `customize()` stamps a retuned
+ * lent set on, so the Machine it was given keeps its own (ADR-0049: two customizations of one
+ * import are two Machines).
+ */
+export function copyOpenBody(logic: OpenBodyLogic): OpenBodyLogic {
+  const copy = (logic as { [COPY]?: () => OpenBodyLogic })[COPY];
+  if (copy === undefined) throw new Error("an Open body slot is made by openBody(), and this one is not");
+  return copy();
+}
+
 // Keyed on the logic object, as the vocabulary is keyed on a Machine's config: `customize` and the
 // host's per-run `provide` rebuild the actors map, and a WeakMap keeps the logic bit-identical.
 const lentSets = new WeakMap<object, LentParts>();
