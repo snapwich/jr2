@@ -38,7 +38,7 @@ test("the surface names fail and isFailure, and nothing that makes or reads the 
   assert.equal(typeof surface.fail, "function");
   assert.equal(typeof surface.isFailure, "function");
   for (const name of ["failLogic", "failurePayload", "isFailSlot"]) assert.ok(!(name in surface), name);
-  // The kit's own packages read a Failure through internal, but get no second way to make one.
+  // The kit's own packages get no second way to make a Failure: `internal` itself is the subject here.
   assert.ok(!("failLogic" in internal), "internal does not export the logic that throws a Failure");
 });
 

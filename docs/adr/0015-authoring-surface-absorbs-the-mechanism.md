@@ -29,11 +29,14 @@ else.
   root's runtime values are equal to a sorted list in the test, and that the type names in the `export` lists of
   `index.ts` are equal to a second sorted list. A name that is added or removed fails the test until the list changes.
   The same test makes sure that `@jr2/machines` and each Instance-shaped folder import the root only.
-- **The kit's own packages import `@jr2/orchestrator/internal`.** It holds the surface and all that the kit shares: the
-  run host, the HTTP API, the Harness wire, the Custodian, the Effector wire, the cluster names. It is not for authors,
-  and it has no stability promise: any name in it can change in any release. A Machine that the kit ships
+- **The kit's own packages import `@jr2/orchestrator/internal`.** It has what they share and no other name: the run
+  host, the HTTP API, the Harness wire, the Custodian, the Effector wire, the cluster names, and the names of the
+  surface that they use. `src/internal.ts` names each export too, and a name goes with its last user. It is not for
+  authors, and it has no stability promise: any name in it can change in any release. A Machine that the kit ships
   (`@jr2/machines`) and each Instance-shaped folder in the repo import the root only. The `exports` map has `.`,
-  `./internal` and `./tsconfig.instance.json`, and nothing else. Thus an Instance that imports a deep path, such as
+  `./internal`, `./hooks` with a subpath for each kind of a Hook
+  ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)), and
+  `./tsconfig.instance.json`, and nothing else. Thus an Instance that imports a deep path, such as
   `@jr2/orchestrator/src/runs/run-host.ts`, does not resolve it, in `tsc` or in Node.
 
 ## `jr2Setup`: an xstate `setup()` analog, not a DSL

@@ -15,7 +15,7 @@ import { generateReference, referenceContext, REPO } from "../build/build.ts";
 import { commandAnchor } from "../build/reference/cli.ts";
 import { checkVoice, seeLink, typeDocTail } from "../build/reference/context.ts";
 import { firstSentence } from "../build/reference/surface.ts";
-import { routeAnchor } from "../build/reference/http-api.ts";
+import { namedTypes, routeAnchor } from "../build/reference/http-api.ts";
 import { allPages, readSitemap } from "../build/sitemap.ts";
 import { sourceFile } from "../build/tsdoc.ts";
 
@@ -291,6 +291,14 @@ test("each HTTP_ROUTES row is on the HTTP page, and each type it names is define
     assert.ok(text.includes(`<a id="${m[1]}">`), `#${m[1]} is not on the page`);
   for (const name of ["RunStatus", "GateView", "MachineDoc", "AgentSurfaceView"])
     assert.ok(text.includes(`\n### \`${name}\`\n`), name);
+});
+
+test("a route that names a kit type which the internal root does not export is an error", () => {
+  const route = { ...HTTP_ROUTES[0]!, response: "`AgentRunOptions`" };
+  assert.throws(
+    () => namedTypes(ctx, [route]),
+    /a route names the type AgentRunOptions of packages\/orchestrator\/src\/turns\/actor\.ts/,
+  );
 });
 
 test("each METRICS row is on the Metrics page, with its sample names, its unit and the fixed words of each label", () => {

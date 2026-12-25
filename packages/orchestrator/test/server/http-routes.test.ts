@@ -13,10 +13,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdir } from "node:fs/promises";
 import { RunHost } from "../../src/runs/run-host.ts";
-import { createApp } from "../../src/server/http.ts";
-// The kit's specifier, not the root: the table is not on the Authoring surface (ADR-0015), and the
-// Reference generator reads it from here.
-import { HTTP_ROUTES, type HttpRoute } from "../../src/internal.ts";
+import { createApp, HTTP_ROUTES, type HttpRoute } from "../../src/server/http.ts";
 import {
   callerTokenDigest,
   createAuthenticator,

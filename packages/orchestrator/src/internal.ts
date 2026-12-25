@@ -1,166 +1,286 @@
-// @jr2/orchestrator/internal — NOT for workflow authors. Everything the kit's own packages share
-// that is not on the Authoring surface (index.ts): the run host, the HTTP API, the Harness wire,
-// the Custodian, the Effector wire, the cluster names, the load walk. The CLI, the e2e suite,
-// and any other kit package that imports this one use it. No stability promise: any
-// name here can change or go in any release, so a workflow or a `jr2.config.ts` that imports it
-// is wrong, whatever compiles.
+// @jr2/orchestrator/internal — NOT for workflow authors. What the kit's own packages share that is
+// not on the Authoring surface (index.ts): the run host, the HTTP API, the Harness wire, the
+// Custodian, the Effector's wire, the cluster names, the load walk. The CLI, the e2e suite, and any
+// other kit package that imports this one use it. No stability promise: any name here can change or
+// go in any release, so a workflow or a `jr2.config.ts` that imports it is wrong, whatever compiles.
 //
-// It is the whole of index.ts plus the rest, so a kit file imports one specifier. The Orchestrator
-// does NOT speak MCP (ADR-0013): the Harness presents the Menu to its model itself, and reaches the
-// surface here through the Custodian in its pod.
+// It also has the names of index.ts that a kit file uses, so a kit file imports one specifier. The
+// Orchestrator does NOT speak MCP (ADR-0013): the Harness presents the Menu to its model itself, and
+// reaches the surface here through the Custodian in its pod.
+//
+// Named exports only, never `export *`: a name is here when a file outside this package uses it, or
+// when the compiler needs it for one (the last group), and it goes with its last user. The generated
+// Reference is such a user: each type that a route of `HTTP_ROUTES` names must be here. A test of this
+// package imports the source file.
 
-export * from "./index.ts";
+// The Authoring surface, as far as a kit file uses it.
+export {
+  agent,
+  chartSchemaFor,
+  customize,
+  defineEvent,
+  fail,
+  fromPick,
+  gate,
+  jr2Setup,
+  openBody,
+  pool,
+  source,
+  workspace,
+} from "./index.ts";
+export type { AgentDefinition, EgressEntry, JR2Config, OpenBodyDeclaration, OpenBodyOutput } from "./index.ts";
 
-// The wire contract (ADR-0011): `defineEvent` is on the surface; the rest is the kit's.
-export * from "@jr2/agent-protocol";
-export * from "./turns/agent.ts";
-export * from "./effects/effect.ts";
-export * from "./effects/command-pods.ts";
-export * from "./turns/exec-port.ts";
-export * from "./effects/command-effect.ts";
-export * from "./effects/http-parts.ts";
-export * from "./effects/http-effect.ts";
-export * from "./effects/sandbox-effect.ts";
-export * from "./effects/dispatch-effect.ts";
-export * from "./effects/mcp-effect.ts";
-export type { EffectBinding, OpenEffect, OpenEffectPart } from "./effects/open-effect.ts";
-export { openPartsText } from "./effects/open-effect.ts";
-export * from "./effects/effector-wire.ts";
-export * from "./turns/pick.ts";
-export * from "./authoring/steer.ts";
-export * from "./turns/notices.ts";
-export * from "./chart/chart.ts";
-// The Open body and the Chart by name: a helper that these files share with each other stays in them.
+// lib: hashes, keys and certificates, the pinned TLS of the Harness wire, the trace id.
+export { assemblyHash, contentHash } from "./lib/content-hash.ts";
+export { makeKeyCert } from "./lib/key-cert.ts";
+export type { KeyCert } from "./lib/key-cert.ts";
+export { peerProved, pinnedFetch, pinnedServerOptions } from "./lib/pinned-tls.ts";
+export { issueCa, issueLeaf } from "./lib/pki.ts";
+export type { Pem } from "./lib/pki.ts";
+export { traceIdOf } from "./lib/trace-id.ts";
+
+// config: `jr2.config.ts`, the cluster names, the tokens and the credentials of an Instance.
+export type { CallerRecord, RunStarter } from "./config/callers.ts";
 export {
-  ChartSizeFault,
-  jsonOver,
-  jsonSize,
-  MAX_CONTEXT_SIZE,
-  MAX_PATH_INDEX,
-  pathSegments,
-  referencesOf,
-  resolveReferences,
-  resolveSource,
-} from "./chart/references.ts";
+  CUSTOM_PROVIDER_APIS,
+  KIT_VERSION,
+  SANDBOX_VSOCK_DEFAULT,
+  SANDBOX_VSOCK_VALUES,
+  STATE_VOLUME_DEFAULT,
+  gitCredentialSecrets,
+  gitTokenSecretName,
+  isSshUrl,
+  isStdioServer,
+  loadConfig,
+  matchCredential,
+  mcpTimeoutMs,
+  serviceMonitorLabels,
+} from "./config/config.ts";
+export type {
+  HarnessConfig,
+  PriorityClasses,
+  SandboxConfig,
+  SandboxPlacement,
+  SandboxVsock,
+  Scopes,
+  Toleration,
+} from "./config/config.ts";
+export { DOCKERD_CONTAINER, SANDBOX_PRIVILEGED_POLICY } from "./config/docker.ts";
+export { parseEgressList } from "./config/egress.ts";
+export type { EgressItem } from "./config/egress.ts";
+export { LABEL_GIT_CLONE, gitCloneSecretsOf } from "./config/git-clone.ts";
+export type { GitCloneSecret } from "./config/git-clone.ts";
+export { LABEL_GIT_PUSH, gitPushPlansOf, gitPushSecretName } from "./config/git-push.ts";
+export type { GitPushManifest } from "./config/git-push.ts";
+export { containerEnvLiterals, containerEnvOf, envFromSkipped } from "./config/harness-env.ts";
+export type { ContainerEnvEntry, EnvFromKeys } from "./config/harness-env.ts";
 export {
-  CHART_INPUT_KEY,
-  chartInputOf,
-  compileChart,
-  PLACEMENT_KEYS,
-  READY_GUARD,
-  slotFolderFault,
-  type CompileOptions,
-  type OpenBodyOptions,
-} from "./chart/compile.ts";
-export * from "./chart/open-body-actor.ts";
+  PROVIDER_KEY_NAME,
+  heldHostFault,
+  heldHostRefusal,
+  heldSecretsOf,
+  workspaceHeldPod,
+} from "./config/held-secrets.ts";
+export type { HeldBinding, HeldManifest } from "./config/held-secrets.ts";
+export { imageContextDigest } from "./config/images.ts";
+export type { ImageRefs } from "./config/images.ts";
+export { MODEL_KEYS } from "./config/model-keys.generated.ts";
+export { DIGEST_SECRETS, MOUNTED_CONFIGMAPS, configMapDigest } from "./config/mount-digest.ts";
 export {
-  attachLent,
-  declarationFaults,
-  durationMs,
-  GENERIC_ACTIONS,
-  isOpenBody,
-  lentIn,
-  lentOf,
-  MAX_CHART_SIZE,
-  openBodiesOf,
-  openBodyDeclarationOf,
-  type Ceilings,
-  type Lends,
-  type LentParts,
-  type OpenBodyDeclaration,
-  type OpenBodyInput,
-  type OpenBodyLogic,
-  type OpenBodyOutput,
-  type OpenBodySlot,
-} from "./authoring/open-body.ts";
-export * from "./chart/charts.ts";
-export * from "./authoring/parts.ts";
-export * from "./turns/guest-harness.ts";
-export * from "./config/size.ts";
-export * from "./config/docker.ts";
-export * from "./authoring/customize.ts";
-export * from "./turns/ambient.ts";
-export * from "./config/config.ts";
-export * from "./config/egress.ts";
-export * from "./config/repo-identity.ts";
-export * from "./authoring/pool.ts";
-export * from "./authoring/setup.ts";
-export { sentBy } from "./turns/party.ts";
-export * from "./turns/vocabulary.ts";
-export * from "./config/tokens.ts";
-// What a run records of its Callers (ADR-0078): the CLI's `jr2 status` walks `startedBy`.
-export type { CallerRecord, GateAnswer, RunStarter } from "./config/callers.ts";
-export * from "./runs/durability.ts";
-export * from "./runs/snapshot-store.ts";
-// The run listing of `GET /runs` (ADR-0009): the CLI reads its summary and its query words.
-export * from "./runs/run-list.ts";
-export * from "./turns/actor.ts";
-// The `gate` actor: jr2Setup pre-registers it and a state invokes it as `src: "gate"` (ADR-0015).
-// The Authoring surface has `gate({ … })`, a Gate slot that hears a Hook (ADR-0011).
-export * from "./authoring/gate.ts";
-// The Failure's brand stays in fail.ts, and so does the logic that throws it: the kit makes a Failure
-// only through `fail()` and `workspace()`, which imports that logic from fail.ts (ADR-0073).
-export { failurePayload, isFailSlot } from "./turns/fail.ts";
-export type { Failure, FailSlot, FailureInput } from "./turns/fail.ts";
-export * from "./authoring/workspace.ts";
-export * from "./config/images.ts";
-export * from "./lib/content-hash.ts";
-export * from "./assembly/assembly-tar.ts";
-export * from "./assembly/assembly.ts";
-export * from "./assembly/assembly-checks.ts";
-export * from "./config/mount-digest.ts";
-export * from "./config/model-keys.ts";
-export * from "./config/held-secrets.ts";
-export * from "./assembly/secret-placement.ts";
-export * from "./config/git-push.ts";
-export * from "./config/git-clone.ts";
-export { DURABLE_TMP, fsyncPath, writeDurably } from "./lib/durable-file.ts";
-export * from "./lib/pki.ts";
-export * from "./config/harness-env.ts";
-export * from "./cluster/workspace-kube.ts";
-export * from "./cluster/workspace-object.ts";
-export * from "./cluster/command-object.ts";
-export * from "./cluster/command-kube.ts";
-export * from "./cluster/workspace-watch.ts";
-// Type-only: what a workflow event delivery looks like (the registration TABLE stays internal
-// even here — ADR-0011).
+  ANNOTATION_WORKSPACE_PATH,
+  CALLER_DIGESTS_KEY,
+  CALLER_DIGESTS_MOUNT,
+  CALLER_DIGESTS_SECRET,
+  CA_CONFIGMAP,
+  GIT_SSH_SECRET,
+  HARNESS_CONFIG_KEY,
+  HARNESS_ENV_SECRET,
+  HOLD_HELD,
+  HOLD_RELEASED,
+  HOOK_DIGESTS_KEY,
+  HOOK_DIGESTS_MOUNT,
+  HOOK_DIGESTS_SECRET,
+  IMAGES_CONFIGMAP,
+  IMAGES_KEY,
+  IMAGES_MOUNT,
+  INSTANCE_CUSTODIAN_HARNESS_SECRET,
+  INSTANCE_HARNESS_HELD_POD,
+  INSTANCE_SECRET,
+  LABEL_POD_CREATED,
+  LABEL_SANDBOX_WORKSPACE,
+  METRICS_PORT,
+  ORCHESTRATOR_PORT,
+  ORCHESTRATOR_SERVICE,
+  PRIORITY_CLASS_CONTROL,
+  PRIORITY_CLASS_SANDBOX,
+  REPO_CACHE,
+  SANDBOX_ENV_SECRET,
+  SERVICE_ACCOUNT_CA,
+  STATE_PVC,
+  callerTokenSecret,
+  heldSecretsSecret,
+  workspaceLabel,
+} from "./config/names.ts";
+export { repoHostFault, repoIdentity } from "./config/repo-identity.ts";
+export { cpuMillis, formatCpu, formatMemory, memoryBytes, resolveSize, splitSize } from "./config/size.ts";
+export type { ResolvedSize } from "./config/size.ts";
+export {
+  CALLER_TOKEN_PREFIX,
+  ON_BEHALF_OF_HEADER,
+  ON_BEHALF_OF_MAX,
+  SLOT_HEADER,
+  callerTokenDigest,
+  controlToken,
+  mintCallerToken,
+} from "./config/tokens.ts";
+export type { Caller } from "./config/tokens.ts";
+
+// turns: the Agent's actor, the Harness wire and its client, and what a Turn tells of its run.
+export { agentActorWith } from "./turns/actor.ts";
+export type {
+  AgentAdmission,
+  AgentAdmitOptions,
+  AgentRunInput,
+  AgentRunPort,
+  AgentTurnInput,
+  AgentTurnPlacement,
+  MemoryKill,
+} from "./turns/actor.ts";
+export { isAgent, requireBoundAgent } from "./turns/agent.ts";
+export { GUEST_CATALOG } from "./turns/guest-catalog.generated.ts";
+export { GUEST_MODEL_ALIASES, guestHarnessSpecOf, namedExtraModels, onGuestApi } from "./turns/guest-harness.ts";
+export type { GuestHarnessSpec } from "./turns/guest-harness.ts";
+export { createHarnessClient } from "./turns/harness-client.ts";
+export { HARNESS_TLS_PORT } from "./turns/harness-transport.ts";
+export { INCIDENT_KINDS } from "./turns/incidents.ts";
+export type { Incident, IncidentKind, WorkspaceFigures } from "./turns/incidents.ts";
+export { DISPATCHED_BY_HEADER } from "./turns/registration.ts";
 export type {
   ChildErrorMarker,
-  DeliveredEvent,
+  DispatchedBy,
   GateMarker,
   HookRefusedMarker,
   PlacingMarker,
   PlacingWait,
   PoolMarker,
-  RunMarker,
-  SourceVerdictLine,
-  TurnMarker,
 } from "./turns/registration.ts";
-export type { HookOutcome } from "./server/hooks.ts";
+export { startStubHarness } from "./turns/stub-harness.ts";
+export type { Admission, RunningStubHarness, StubScript } from "./turns/stub-harness.ts";
+export { CHART_WORD, OTHER_WORD } from "./turns/tap.ts";
+export type { RunUsage, UsageRest, UsageRow } from "./turns/usage.ts";
+export { inputSchemaOf, seatLine, vocabularyOf } from "./turns/vocabulary.ts";
+export type { ModelUsage } from "./turns/wire.ts";
+
+// effects: the Effector's wire, and the view of a Command pod.
+export type { CommandView } from "./effects/command-pods.ts";
+export { targetText } from "./effects/effect.ts";
+export { EffectStateShape, MAC_PATH } from "./effects/effector-wire.ts";
+
+// authoring: what the load walk reads off a Machine, and the port of a Sandbox.
+export { openBodiesOf } from "./authoring/open-body.ts";
+export { asMachine, partsOf } from "./authoring/parts.ts";
+export type { CarriedEffect, CarriedImage, CarriedRepo, CarriedSize, WorkspacePod } from "./authoring/parts.ts";
+export type { Continuity, PlaceRequest, ProvisionedRepo, SandboxPort } from "./authoring/workspace.ts";
+
+// cluster: the views of the objects, and the listener for Harnesses with its keys.
+export { commandView } from "./cluster/command-object.ts";
+export { HARNESS_LISTENER_PORT, harnessListener } from "./cluster/harness-listener.ts";
+export { INSTANCE_PLACEMENT, placementKey, placementSeed } from "./cluster/placement-key.ts";
+export { assemblyWorkspaceId, statusText, workspaceView } from "./cluster/workspace-object.ts";
+export type { WorkspaceView } from "./cluster/workspace-object.ts";
+
+// chart: the door of a Chart, and its files.
+export { ChartRefusal, chartBriefingOf } from "./chart/chart.ts";
+export { CHART_FILE, chartFileRefusals } from "./chart/charts.ts";
+export { doorCompat } from "./chart/door-compat.ts";
+export { admitWrapperChart, chartWrapperMachineOf } from "./chart/open-body-actor.ts";
+
+// assembly: what `jr2 up` packs and publishes, and the checks of it.
+export {
+  dispatchRefusals,
+  doorRefusals,
+  gateLookWarnings,
+  gateScopeChecks,
+  guestHarnessRefusals,
+  mcpRefusals,
+  mcpUrlRefusals,
+  nodeClassRefusals,
+  openPartRefusals,
+  placementWalkOf,
+  standingPoolLines,
+  standingPoolRefusals,
+} from "./assembly/assembly-checks.ts";
+export { packAssembly } from "./assembly/assembly-tar.ts";
+export type { AssemblyView } from "./assembly/assembly.ts";
+export {
+  claimedNamesOf,
+  refuseEffectSecrets,
+  secretPlacementsOf,
+  storedValueLength,
+  storedValueSha256,
+} from "./assembly/secret-placement.ts";
+export type {
+  EffectorPlan,
+  HeldPodPlan,
+  PlacementWalk,
+  SandboxEffectorPlan,
+  SecretPlacements,
+} from "./assembly/secret-placement.ts";
+
+// runs: the run host, its store, and its views (ADR-0009).
+export { machineBodies, serializeMachine } from "./runs/machine-doc.ts";
+export type { MachineBodyDoc, MachineDoc, MachineStateDoc, MachineTransitionDoc } from "./runs/machine-doc.ts";
+export { RunHost } from "./runs/run-host.ts";
+export type {
+  AgentDeliveryReceipt,
+  AgentSurfaceView,
+  GateInboxEntry,
+  GateView,
+  RunChild,
+  RunObservation,
+  RunStatus,
+  RunWaiting,
+  StandingView,
+  WorkflowDef,
+  WorkflowListing,
+} from "./runs/run-host.ts";
+export { placingOf } from "./runs/run-list.ts";
+export type { RunPage, RunSummary, ShownStatus } from "./runs/run-list.ts";
+export { SqliteSnapshotStore } from "./runs/snapshot-store.ts";
 export type { HookLogLine } from "./runs/snapshot-store.ts";
-export * from "./runs/machine-doc.ts";
-export * from "./runs/run-host.ts";
-export { INCIDENT_KINDS, type Incident, type IncidentKind, type WorkspaceFigures } from "./turns/incidents.ts";
-// The Usage of a run as `RunStatus` shows it (ADR-0087): the CLI's mirror and the Console read it.
-export { OTHER_MODEL, type ModelUsage, type RunUsage, type UsageRest, type UsageRow } from "./turns/usage.ts";
-// The metrics (ADR-0087): the table that the Reference page and the dashboards' test read, the
-// registry, the writer, the tap and the listener.
-export * from "./telemetry/metrics.ts";
-export * from "./telemetry/metrics-tap.ts";
-export * from "./telemetry/metrics-listener.ts";
-export * from "./turns/tap.ts";
-// The spans (ADR-0087): the ids and the table that the Reference page reads.
-export * from "./telemetry/trace.ts";
-export { traceIdOf } from "./lib/trace-id.ts";
-// The encoder of the OTLP body, which the collector test of e2e/lib reads (ADR-0087).
-export { encodeSpans, type TraceResource } from "./telemetry/trace-export.ts";
-export * from "./server/http.ts";
-export * from "./turns/harness-client.ts";
-export * from "./turns/stub-harness.ts";
-export * from "./server/instance.ts";
-export * from "./server/server.ts";
-export * from "./config/names.ts";
-export * from "./cluster/harness-listener.ts";
-export * from "./cluster/placement-key.ts";
-export { KEY_REFUSED, PEER_KEY, isKeyRefusal, peerProved, pinnedFetch, pinnedServerOptions } from "./lib/pinned-tls.ts";
-export { makeKeyCert, type KeyCert } from "./lib/key-cert.ts";
+
+// telemetry: the tables of the metrics and the spans, which the Reference pages read too (ADR-0087).
+export { METRICS_PATH } from "./telemetry/metrics-listener.ts";
+export {
+  MAX_SERIES,
+  METRICS,
+  NONE_WORD,
+  OPENMETRICS_CONTENT_TYPE,
+  UNKNOWN_WORD,
+  ZEROED_FOR_WORKFLOW,
+  canonicalNumber,
+} from "./telemetry/metrics.ts";
+export type { LabelName, MetricDef } from "./telemetry/metrics.ts";
+export { encodeSpans } from "./telemetry/trace-export.ts";
+export { MAX_ATTRIBUTE_CHARS, MAX_SPAN_EVENTS, SPANS } from "./telemetry/trace.ts";
+export type { Span, SpanAttrDef, SpanDef } from "./telemetry/trace.ts";
+
+// server: the HTTP API with its route table, and the load of an Instance's modules.
+export type { HookOutcome } from "./server/hooks.ts";
+export { HTTP_ROUTES, createApp } from "./server/http.ts";
+export type { HttpBand, HttpRoute } from "./server/http.ts";
+export { defaultImageContext, discoverModules, loadCharts, loadWorkflows } from "./server/instance.ts";
+
+// The types that no file writes and the compiler needs: the inferred type of an export names them, in the
+// CLI, `packages/machines`, `e2e`, `evals` and the examples of the docs. Where a tsconfig.json has
+// `declaration: true`, such an export (a Machine, for example) is TS2742 without them.
+export type { AgentLogic, AgentRunReceiveEvent } from "./turns/actor.ts";
+export type { FailSlot, FailureInput } from "./turns/fail.ts";
+export type { EffectLogic, EffectSnapshot, Unknown } from "./effects/effect.ts";
+export type { PushInput } from "./effects/sandbox-effect.ts";
+export type { GateSlot, PlainGate } from "./authoring/gate.ts";
+export type { OpenBodyLogic } from "./authoring/open-body.ts";
+export type { PoolMachine, StandingPoolMachine } from "./authoring/pool.ts";
+export type { WorkflowEvent } from "./authoring/setup.ts";
+export type { WorkspaceMachine } from "./authoring/workspace.ts";
+export type { EffectorMcpServer, EffectorTargetConfig } from "./assembly/secret-placement.ts";

@@ -37,10 +37,6 @@ import {
   type ChartFile,
 } from "../chart/charts.ts";
 import { doorCompat } from "../chart/door-compat.ts";
-
-// The comparison is the same one `jr2 up`'s foreign preflight makes, so it is exported beside the
-// walk the CLI already imports (ADR-0071).
-export { doorCompat, type DoorCompat } from "../chart/door-compat.ts";
 import { inputSchemaOf, isZodSchema } from "../turns/vocabulary.ts";
 
 /** One registered Workflow, as `loadWorkflows` gives it. */

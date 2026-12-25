@@ -7,8 +7,8 @@
 //
 // Named re-exports only, never `export *`: each name below is a decision, and
 // test/authoring/authoring-surface.test.ts pins the list. The kit's own packages (the CLI, the e2e suite,
-// the Harness's tests) import "@jr2/orchestrator/internal", which holds everything here and the
-// runtime besides.
+// the Harness's tests) import "@jr2/orchestrator/internal", which has the names here that
+// they use, and the runtime besides.
 
 // Machine and events: the setup a workflow writes its Machine with, the events its parties send,
 // and the guard that makes a writing decline other senders (ADR-0011, ADR-0015).
