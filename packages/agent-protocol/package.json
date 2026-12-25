@@ -1,6 +1,6 @@
 {
   "name": "@jr2/agent-protocol",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "What the jr2 Orchestrator and its Harness share.",
   "license": "MIT",
   "private": false,
