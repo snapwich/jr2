@@ -34,7 +34,7 @@ import { guestTurnsAt } from "../../src/claude-code/guest-turns.ts";
 import type { Surface } from "../../src/turn/menu.ts";
 import { modelsFor } from "../../src/provider/provider.ts";
 import { engineSeat } from "../../src/engine/record.ts";
-import type { AgentDefinition } from "../../src/wire/spec.ts";
+import type { AgentDefinition } from "../../src/wire/wire.ts";
 import type { AdmissionRequest, HistoryMessage } from "../../src/wire/wire.ts";
 import { testChildren } from "../support/children.ts";
 import { severKeepAliveSockets, startFakeOrchestrator, until, type FakeOrchestrator } from "../support/rig.ts";

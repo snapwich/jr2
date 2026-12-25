@@ -44,14 +44,8 @@ import {
   type McpToolsSeat,
   type RecordedConversation,
 } from "../engine/record.ts";
-import {
-  definitionFault,
-  frameFault,
-  resolveDefinition,
-  type AgentDefinition,
-  type ResolvedDefinition,
-  type TurnDials,
-} from "../wire/spec.ts";
+import { definitionFault, frameFault, resolveDefinition, type ResolvedDefinition } from "../wire/spec.ts";
+import { type AgentDefinition, type TurnDials } from "../wire/wire.ts";
 import {
   LIVE_LONG_POLL,
   STREAM_NEXT_OFFSET_HEADER,

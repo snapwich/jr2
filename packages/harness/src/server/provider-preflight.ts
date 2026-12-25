@@ -34,7 +34,8 @@ import {
 } from "../provider/preflight-line.ts";
 import { modelsFor, checkModel, resolveModel } from "../provider/provider.ts";
 import { PROXY_LOOPBACK_ENV, proxyLoopbackOf } from "../provider/proxy-reach.ts";
-import { definitionFault, loadHarnessSpec, type GuestHarnessSpec, type HarnessSpec } from "../wire/spec.ts";
+import { definitionFault, loadHarnessSpec, type HarnessSpec } from "../wire/spec.ts";
+import { type GuestHarnessSpec } from "../wire/wire.ts";
 
 /** Each model's whole budget (`PREFLIGHT_MODEL_BUDGET_SECONDS`): past it the model is a fault, and
  * the next model has its own budget, so one slow model never uses the time of the others. */

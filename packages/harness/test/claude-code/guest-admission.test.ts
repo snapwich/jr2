@@ -10,7 +10,8 @@ import { promisify } from "node:util";
 import { guestAdmissionFault } from "../../src/claude-code/guest-admission.ts";
 import { guestPreflightLine, PREFLIGHT_GUEST_ARG } from "../../src/provider/preflight-line.ts";
 import { modelsFor } from "../../src/provider/provider.ts";
-import { resolveDefinition, type AgentDefinition, type GuestHarnessSpec } from "../../src/wire/spec.ts";
+import { resolveDefinition } from "../../src/wire/spec.ts";
+import { type AgentDefinition, type GuestHarnessSpec } from "../../src/wire/wire.ts";
 import { startAnthropicGateway } from "../support/anthropic-gateway.ts";
 
 const models = modelsFor(

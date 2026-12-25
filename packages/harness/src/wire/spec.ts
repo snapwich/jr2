@@ -7,21 +7,24 @@
 //     roster could not hold two Machines' `coder`s, and the pod would need a restart to learn a
 //     definition the Orchestrator already knows.
 //   - The harness CONFIG (`JR2_HARNESS_JSON`) is what this instance can REACH — the custom model
-//     provider, and where pi's catalog providers send their calls (ADR-0018, ADR-0059). Deployment fact, not a Machine's, so it stays
-//     mounted config (ADR-0050) and is read once at boot.
+//     provider, and where pi's catalog providers send their calls (ADR-0018, ADR-0059). Deployment
+//     fact, not a Machine's, so it stays mounted config (ADR-0050) and is read once at boot.
 //
 // Validation of a definition is per ADMISSION and LOUD: a definition that cannot run is a 400
-// naming the slot, never a silently thinner turn. Shapes mirror `@jr2/orchestrator`'s
-// `AgentDefinition` and `HarnessConfig` deliberately without importing them — the stock image
-// carries no Orchestrator.
+// naming the slot, never a silently thinner turn. The shapes of an admission are the wire's
+// (`wire.ts`). The shapes of the config, here, mirror `@jr2/orchestrator`'s `HarnessConfig`
+// deliberately without importing it — the stock image carries no Orchestrator.
 
 import { isAbsolute } from "node:path";
-
-/** jr2's reasoning-effort scale (mirrors `@jr2/orchestrator`'s `ThinkingLevel`). A strict subset of
- * pi's — every value passes through to the runtime unmapped. A model can lack a level. Claude Sonnet
- * 5.5 has no `off`, and at `off` the Harness's request then sends effort `high`. The Harness does
- * not refuse such a level: it runs the Turn and prints the level that the model ran at (ADR-0023). */
-export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+import {
+  GUEST_MODEL_ALIASES,
+  type AgentDefinition,
+  type AgentMcpEntry,
+  type GuestHarnessSpec,
+  type ThinkingLevel,
+  type TurnDials,
+  type TurnFrame,
+} from "./wire.ts";
 
 /** The scale as data — what an admission's `thinkingLevel` is checked against before pi ever
  * sees it (`mapThinkingLevel` is the second gate, on the resolved value). */
@@ -29,53 +32,6 @@ const THINKING_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "
 
 /** What an Agent may DO to the Workspace (ADR-0028), as data — same reason. */
 const WORKSPACE_ACCESS: readonly string[] = ["write", "read", "none"];
-
-/** The plain-data Agent definition (ADR-0018), as the admission body carries it (ADR-0049) —
- * IDENTITY alone (ADR-0057). What a Turn is about and where it works is the Turn's Frame
- * ({@link TurnFrame}), how hard to run is its Dials ({@link TurnDials}), and the Agent's
- * `description` never arrives: it is Console material, which the Orchestrator strips before
- * admission. */
-export type AgentDefinition = {
-  /** Model specifier, `<provider>/<modelId>`. REQUIRED — there is no instance-wide default
-   * (ADR-0018): an Agent is independently valid, and this is the only place a model is
-   * checkable before a workflow names one. An invocation may override it (see {@link TurnDials}). */
-  model: string;
-  /** The Agent's system prompt. */
-  instructions: string;
-  /** Reasoning effort. Omitted → `off`. A model with no `off` runs at the level its provider
-   * chooses; the printed conversation names it. */
-  thinkingLevel?: ThinkingLevel;
-  /** What the Agent may DO to the Workspace (ADR-0028): `"read"` withholds write/edit from the
-   * Working tools; `"none"` withholds them all — the Menu-only Agent. Default `"write"`. */
-  workspace?: "write" | "read" | "none";
-  /** The MCP servers whose tools the Agent holds (ADR-0079), by the config's names, each with its
-   * allowlist. The transport and the secret of each are the Instance's: {@link HarnessSpec}'s `mcp`.
-   * `jr2 up` checked every rule (a declared name, a list only where jr2 can keep it); the Harness
-   * checks the shape, and that each name is one it was given ({@link mcpServersFor}). */
-  mcp?: AgentMcpEntry[];
-  /** The guest harness that runs this Agent's Turns (ADR-0086), in the one form the Orchestrator
-   * sends. Absent: the engine in this Harness runs them. */
-  guestHarness?: GuestHarnessSpec;
-};
-
-/** The aliases of a guest harness's models (ADR-0086), as data: a record names only these. */
-export const GUEST_MODEL_ALIASES = ["haiku", "sonnet", "opus", "fable"] as const;
-
-/** One alias of a guest harness's models: `haiku`, `sonnet`, `opus` or `fable`. */
-export type GuestModelAlias = (typeof GUEST_MODEL_ALIASES)[number];
-
-/** What a guest harness's aliases resolve to (mirrors `@jr2/orchestrator`'s `ExtraModels`):
- * `"cheaper"`, `"none"`, or a record of `<provider>/<modelId>` by alias. `guest-models.ts`
- * resolves it against the Turn's model. */
-export type ExtraModelsSpec = "cheaper" | "none" | Partial<Record<GuestModelAlias, string>>;
-
-/** A guest harness (ADR-0086) in its one normal form on the wire: the Orchestrator turns the
- * string `"claude-code"` and an omitted `extraModels` into `extraModels: "cheaper"`, so this side
- * reads one shape and keeps no default of its own. */
-export type GuestHarnessSpec = { name: "claude-code"; extraModels: ExtraModelsSpec };
-
-/** One entry of an Agent's `mcp` list (mirrors `@jr2/orchestrator`'s `AgentMcpServer`). */
-export type AgentMcpEntry = { server: string; tools?: string[] | "*" };
 
 /** One MCP server of the Instance, as `jr2 up` publishes it (ADR-0079): a remote server's url and
  * the NAME of its Held secret — the Harness holds that name's Stand-in, and the Custodian the value
@@ -136,34 +92,6 @@ export type HarnessSpec = {
   /** The Instance's MCP servers, by the config's name (ADR-0079). An Agent's definition names the
    * ones it holds. */
   mcp?: Record<string, McpServerSpec>;
-};
-
-/** What this Turn is ABOUT and WHERE it works — the Frame (ADR-0057). Neither identity nor a
- * Dial: a directory says where, which is the same kind of fact as the prompt, and a worktree path
- * (`/work/<slot>/<name>`) exists only once a Machine has cut it, so no definition can name one.
- * `message` is the prompt as the wire spells it; both ride the admit body, `cwd` beside the
- * prompt and the Dials. */
-export type TurnFrame = {
-  /** The prompt — this Turn's next user message on the conversation. */
-  message: string;
-  /** Where the Working tools are rooted. Absent → `/work` (ADR-0005), which is what a
-   * stub-Harness run with no Workspace wants. */
-  cwd?: string;
-  /** Whose conversation this is (ADR-0076): the Agent's slot, the actor path of its Machine and
-   * its agent name, as the Orchestrator registered it. The Harness states it on each control
-   * request of this Turn. It is never read off an Instance ID: an actor id (a Pool item's) may
-   * hold a `/`. */
-  slot?: string;
-};
-
-/** What a Machine state may set for one Turn on top of the definition (ADR-0018) — the DIALS:
- * how hard to run. Never identity (`instructions`/`workspace`, which would make the Agent's name a
- * lie) and never the Frame (`message`/`cwd` — what the Turn is about and where it works, ADR-0057;
- * a directory is not a measure of effort). Rides the admit body per Submission, so one `continue`
- * conversation may queue Submissions at different settings. */
-export type TurnDials = {
-  model?: string;
-  thinkingLevel?: ThinkingLevel;
 };
 
 /** One definition with its per-Submission resolution applied: the Submission's dials, the Frame's

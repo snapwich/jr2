@@ -18,7 +18,8 @@ import {
   PROVIDER_LIMIT,
 } from "../../src/provider/provider.ts";
 import { startFakeProvider } from "../support/rig.ts";
-import { resolveDefinition, type HarnessSpec, type ThinkingLevel } from "../../src/wire/spec.ts";
+import { resolveDefinition, type HarnessSpec } from "../../src/wire/spec.ts";
+import { type ThinkingLevel } from "../../src/wire/wire.ts";
 import { CUSTOM_APIS, unlimitedPayload } from "../../src/provider/provider.ts";
 import { CUSTOM_PROVIDER_APIS } from "@jr2/orchestrator/internal";
 

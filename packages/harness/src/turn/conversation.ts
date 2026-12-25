@@ -9,6 +9,7 @@
 import type { ConversationRecorder, RecordedConversation } from "../engine/record.ts";
 import {
   SUBMISSION_ABORTED,
+  SUBMISSION_FAILED,
   SUBMISSION_HARNESS_RESTARTED,
   SUBMISSION_RESTARTED_MESSAGE,
   SUBMISSION_RUNAWAY,
@@ -634,13 +635,13 @@ export class Conversation {
           this.settle(record, "failed", { type: SUBMISSION_RUNAWAY, message: err.message });
         } else if (err instanceof ProviderError) {
           this.settle(record, "failed", {
-            type: "submission_failed",
+            type: SUBMISSION_FAILED,
             message: err.message,
             provider: { limit: err.limit },
           });
         } else {
           this.settle(record, "failed", {
-            type: "submission_failed",
+            type: SUBMISSION_FAILED,
             message: err instanceof Error ? err.message : String(err),
           });
         }

@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { harnessApp, type HarnessAppDeps } from "../../src/server/app.ts";
-import type { AgentDefinition } from "../../src/wire/spec.ts";
+import type { AgentDefinition } from "../../src/wire/wire.ts";
 import {
   MAX_KILLED_PROCESSES,
   type AdmissionRequest,

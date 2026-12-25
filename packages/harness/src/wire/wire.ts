@@ -11,7 +11,88 @@
 // to it. So is the live set (`PUT /agents`, ADR-0031) and the drain's 503 on admission: the stub
 // keeps nothing to free and never shuts down under a Turn.
 
-import type { AgentDefinition, TurnDials, TurnFrame } from "./spec.ts";
+// ---- What an admission is made of: the definition, the Frame and the Dials ----------------------
+
+/** jr2's reasoning-effort scale (mirrors `@jr2/orchestrator`'s `ThinkingLevel`). A strict subset of
+ * pi's — every value passes through to the runtime unmapped. A model can lack a level. Claude Sonnet
+ * 5.5 has no `off`, and at `off` the Harness's request then sends effort `high`. The Harness does
+ * not refuse such a level: it runs the Turn and prints the level that the model ran at (ADR-0023). */
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+/** The plain-data Agent definition (ADR-0018), as the admission body carries it (ADR-0049) —
+ * IDENTITY alone (ADR-0057). What a Turn is about and where it works is the Turn's Frame
+ * ({@link TurnFrame}), how hard to run is its Dials ({@link TurnDials}), and the Agent's
+ * `description` never arrives: it is Console material, which the Orchestrator strips before
+ * admission. */
+export type AgentDefinition = {
+  /** Model specifier, `<provider>/<modelId>`. REQUIRED — there is no instance-wide default
+   * (ADR-0018): an Agent is independently valid, and this is the only place a model is
+   * checkable before a workflow names one. An invocation may override it (see {@link TurnDials}). */
+  model: string;
+  /** The Agent's system prompt. */
+  instructions: string;
+  /** Reasoning effort. Omitted → `off`. A model with no `off` runs at the level its provider
+   * chooses; the printed conversation names it. */
+  thinkingLevel?: ThinkingLevel;
+  /** What the Agent may DO to the Workspace (ADR-0028): `"read"` withholds write/edit from the
+   * Working tools; `"none"` withholds them all — the Menu-only Agent. Default `"write"`. */
+  workspace?: "write" | "read" | "none";
+  /** The MCP servers whose tools the Agent holds (ADR-0079), by the config's names, each with its
+   * allowlist. The transport and the secret of each are the Instance's, in the Harness's config.
+   * `jr2 up` checked every rule (a declared name, a list only where jr2 can keep it); the Harness
+   * checks the shape, and that each name is one it was given. */
+  mcp?: AgentMcpEntry[];
+  /** The guest harness that runs this Agent's Turns (ADR-0086), in the one form the Orchestrator
+   * sends. Absent: the engine in this Harness runs them. */
+  guestHarness?: GuestHarnessSpec;
+};
+
+/** The aliases of a guest harness's models (ADR-0086), as data: a record names only these. */
+export const GUEST_MODEL_ALIASES = ["haiku", "sonnet", "opus", "fable"] as const;
+
+/** One alias of a guest harness's models: `haiku`, `sonnet`, `opus` or `fable`. */
+export type GuestModelAlias = (typeof GUEST_MODEL_ALIASES)[number];
+
+/** What a guest harness's aliases resolve to (mirrors `@jr2/orchestrator`'s `ExtraModels`):
+ * `"cheaper"`, `"none"`, or a record of `<provider>/<modelId>` by alias. The Harness resolves it
+ * against the Turn's model. */
+export type ExtraModelsSpec = "cheaper" | "none" | Partial<Record<GuestModelAlias, string>>;
+
+/** A guest harness (ADR-0086) in its one normal form on the wire: the Orchestrator turns the
+ * string `"claude-code"` and an omitted `extraModels` into `extraModels: "cheaper"`, so this side
+ * reads one shape and keeps no default of its own. */
+export type GuestHarnessSpec = { name: "claude-code"; extraModels: ExtraModelsSpec };
+
+/** One entry of an Agent's `mcp` list (mirrors `@jr2/orchestrator`'s `AgentMcpServer`). */
+export type AgentMcpEntry = { server: string; tools?: string[] | "*" };
+
+/** What this Turn is ABOUT and WHERE it works — the Frame (ADR-0057). Neither identity nor a
+ * Dial: a directory says where, which is the same kind of fact as the prompt, and a worktree path
+ * (`/work/<slot>/<name>`) exists only once a Machine has cut it, so no definition can name one.
+ * `message` is the prompt as the wire spells it; both ride the admit body, `cwd` beside the
+ * prompt and the Dials. */
+export type TurnFrame = {
+  /** The prompt — this Turn's next user message on the conversation. */
+  message: string;
+  /** Where the Working tools are rooted. Absent → `/work` (ADR-0005), which is what a
+   * stub-Harness run with no Workspace wants. */
+  cwd?: string;
+  /** Whose conversation this is (ADR-0076): the Agent's slot, the actor path of its Machine and
+   * its agent name, as the Orchestrator registered it. The Harness states it on each control
+   * request of this Turn. It is never read off an Instance ID: an actor id (a Pool item's) may
+   * hold a `/`. */
+  slot?: string;
+};
+
+/** What a Machine state may set for one Turn on top of the definition (ADR-0018) — the DIALS:
+ * how hard to run. Never identity (`instructions`/`workspace`, which would make the Agent's name a
+ * lie) and never the Frame (`message`/`cwd` — what the Turn is about and where it works, ADR-0057;
+ * a directory is not a measure of effort). Rides the admit body per Submission, so one `continue`
+ * conversation may queue Submissions at different settings. */
+export type TurnDials = {
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+};
 
 /** What `POST /agents/:name/:id` accepts — one Turn, in the three pieces ADR-0057 names it by.
  * The FRAME is `message` (the prompt) and `cwd` (where the Working tools are rooted): flat
@@ -145,6 +226,8 @@ export type AdmissionResponse = {
  *     Harness's wait for it — or it was over before it started (ADR-0026), or it was queued behind
  *     a swept Submission. */
 export type SettlementOutcome = "completed" | "ended" | "failed" | "aborted";
+/** Each {@link SettlementOutcome}. */
+export const SETTLEMENT_OUTCOMES: readonly SettlementOutcome[] = ["completed", "ended", "failed", "aborted"];
 
 /** The error payload a `failed` or `aborted` Settlement carries. A `completed` or an `ended` one
  * carries none: nothing went wrong. `provider`: the Turn failed on its model provider (ADR-0087). In
@@ -154,8 +237,13 @@ export type SettlementOutcome = "completed" | "ended" | "failed" | "aborted";
  * of them was a 429 or a 529: the text of the Sandbox is never its source (ADR-0086). `boot`: on a
  * `harness_restarted` Settlement that a rebuild settled, the id of the new Harness process, so the
  * Orchestrator counts one restart once. The cut of a drain has no `boot`: the Harness that cuts is
- * the one that stops. */
+ * the one that stops. The Orchestrator drops a `provider` or a `boot` that is out of its shape, and
+ * keeps the Settlement. */
 export type SettlementError = { type: string; message?: string; provider?: { limit: boolean }; boot?: string };
+
+/** `SettlementError.type` for a Submission whose turn threw (a provider failure after its retries,
+ * the Menu's connect or list failed). */
+export const SUBMISSION_FAILED = "submission_failed";
 
 /** `SettlementError.type` for a swept Submission — continuity with what ADR-0024/0025 recorded. */
 export const SUBMISSION_ABORTED = "submission_aborted";
@@ -285,6 +373,17 @@ export type MemoryLimitEvent = StreamChunk<"memory-limit"> & {
 
 /** One event on the durable stream (`GET ?offset=…&view=updates` → 200 JSON array). */
 export type StreamEvent = MessageAppendedEvent | SubmissionSettledEvent | MemoryLimitEvent;
+
+// What the client READS is wider than what this Harness sends, in two places: a Harness can be older
+// than its Orchestrator (ADR-0027, the skew of the two images), and the guard kill's event of an older
+// Harness has no `id` (ADR-0062) and no `at` (ADR-0087). These two types are made from the types above, so
+// a field added there is read here.
+
+/** A {@link MemoryLimitEvent} as the client reads it: an older Harness's has no `id` and no `at`. */
+export type ReadMemoryLimitEvent = Omit<MemoryLimitEvent, "id" | "at"> & Partial<Pick<MemoryLimitEvent, "id" | "at">>;
+
+/** A {@link StreamEvent} as the client reads it. */
+export type ReadStreamEvent = Exclude<StreamEvent, MemoryLimitEvent> | ReadMemoryLimitEvent;
 
 /** The conversation snapshot (`GET ?view=history` → 200). `settlements` is the contract;
  * `messages` is observability. */

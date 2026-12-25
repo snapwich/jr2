@@ -39,7 +39,7 @@ import {
   resolveToCwd,
   type PiToolDefinition,
 } from "../pi/pi-tools.ts";
-import type { AgentDefinition } from "../wire/spec.ts";
+import type { AgentDefinition } from "../wire/wire.ts";
 import { thereIn, type FileOps, type Spawner } from "../guest/spawner.ts";
 import { bashOps, editOps, findOps, ImageOmitted, readOps, writeOps, type ReadPin } from "./tool-ops.ts";
 

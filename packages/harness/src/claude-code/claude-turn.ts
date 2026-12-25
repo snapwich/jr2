@@ -103,7 +103,8 @@ import { printLines, renderMessage, type PrinterOut } from "../turn/printer.ts";
 import { modelTargetOf, standInOf } from "../provider/proxy-reach.ts";
 import { PROVIDER_LIMIT, resolveModel } from "../provider/provider.ts";
 import type { EngineSeat } from "../engine/record.ts";
-import { resolveDefinition, type ResolvedDefinition, type ThinkingLevel } from "../wire/spec.ts";
+import { resolveDefinition, type ResolvedDefinition } from "../wire/spec.ts";
+import { type ThinkingLevel } from "../wire/wire.ts";
 import { readTurnSurface, RunawayWatch, turnMcpTools, turnPrompt, type TurnMcp } from "../turn/turn-rules.ts";
 import type { HistoryMessage } from "../wire/wire.ts";
 

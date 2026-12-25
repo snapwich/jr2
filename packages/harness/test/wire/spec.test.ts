@@ -17,11 +17,9 @@ import {
   mcpAdmissionFault,
   mcpServersFor,
   resolveDefinition,
-  GUEST_MODEL_ALIASES,
-  type AgentDefinition,
-  type ExtraModelsSpec,
   type HarnessSpec,
 } from "../../src/wire/spec.ts";
+import { GUEST_MODEL_ALIASES, type AgentDefinition, type ExtraModelsSpec } from "../../src/wire/wire.ts";
 
 const coder: AgentDefinition = { instructions: "be the coder", model: "anthropic/claude-x" };
 
