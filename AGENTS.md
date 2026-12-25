@@ -33,6 +33,10 @@ The folders of `src` in `@jr2/orchestrator` and in `@jr2/harness`, what each one
 between them are in `test/folders.test.ts` of each package. Read that list before you add or move a file. The test of a
 file in `src/<folder>` is in `test/<folder>`.
 
+In `@jr2/cli`, `src/commands/` has one file for each verb, and `src/converge/` has the modules that `jr2 up` uses. A
+module that the verbs share (the client, kubectl, the output), or that `jr2 up` does not use, is at the root of `src`.
+Each test is directly in `test/`.
+
 ## Files that two packages share
 
 When two packages hold one contract, one file of examples or one table holds them equal, and a test of each package
