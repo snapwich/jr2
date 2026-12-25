@@ -10,8 +10,9 @@ import { harnessListener, registrationNameOf } from "../../src/cluster/harness-l
 import { makeKeyCert, type KeyCert } from "@jr2/agent-protocol/key-cert";
 import { isKeyRefusal, KEY_REFUSED, PEER_KEY, pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 import { placementKey } from "../../src/cluster/placement-key.ts";
-import { createAuthenticator, SLOT_HEADER, type Principal } from "../../src/config/tokens.ts";
+import { createAuthenticator, type Principal } from "../../src/config/tokens.ts";
 import { linkedPair } from "../_tls-pair.ts";
+import { SLOT_HEADER } from "@jr2/agent-protocol/wire";
 
 const SIGNING = Buffer.alloc(32, 9);
 const INSTANCE_TOKEN = "the-instance-token";

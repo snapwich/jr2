@@ -28,7 +28,7 @@ import { errorOf, orchestratorLine } from "../lib/log.ts";
 import { logParts } from "@jr2/agent-protocol/log-line";
 import { harnessListener, type HarnessKeys } from "../cluster/harness-listener.ts";
 import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
-import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "../cluster/placement-key.ts";
+import { isPlacement, placementKey } from "../cluster/placement-key.ts";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { KIT_VERSION, loadConfig, retainMs, STATE_VOLUME_DEFAULT, type JR2Config } from "../config/config.ts";
 import { createMetrics, type LevelSample } from "../telemetry/metrics.ts";
@@ -100,6 +100,7 @@ import {
 import type { Duplex } from "node:stream";
 import { createHookPost, hookDoor, type HookPost } from "./hooks.ts";
 import type { CommandPods } from "../effects/command-pods.ts";
+import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
 
 export type InstanceOptions = {
   /** The instance folder: the state volume `.jr2/` (its `state.db` unless `store` is supplied, and

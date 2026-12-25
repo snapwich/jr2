@@ -56,6 +56,7 @@ import type { AgentDefinition, ThinkingLevel } from "./agent.ts";
 import { guestHarnessSpecOf } from "./guest-harness.ts";
 import { ExecNotSent, ExecRefused, type ExecPort } from "./exec-port.ts";
 import {
+  BOOT_ID,
   LIVE_LONG_POLL,
   STREAM_NEXT_OFFSET_HEADER,
   VIEW_HISTORY,
@@ -322,9 +323,7 @@ function killFacts(
   return { facts, whole };
 }
 
-/** A `boot` as the Harness and `proxy` write one: short, and only these characters (ADR-0087). */
-const BOOT = /^[A-Za-z0-9._:-]{1,64}$/;
-const isBoot = (v: unknown): v is string => typeof v === "string" && BOOT.test(v);
+const isBoot = (v: unknown): v is string => typeof v === "string" && BOOT_ID.test(v);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**

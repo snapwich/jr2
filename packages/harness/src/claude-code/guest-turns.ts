@@ -26,7 +26,7 @@
 import { logLine } from "@jr2/agent-protocol/log-line";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ModelUsage, SubmissionUsage } from "@jr2/agent-protocol/wire";
+import { OTHER_MODEL, type ModelUsage, type SubmissionUsage } from "@jr2/agent-protocol/wire";
 
 /** The route of `proxy`'s loopback listener for the Turns of a guest harness. */
 export const GUEST_TURNS_ROUTE = "/_jr2/guest-turns";
@@ -284,9 +284,6 @@ export function withdrawnOf(body: unknown): GuestTurnWithdrawn {
   if (!count(limit) || !count(other)) return { byModel };
   return { byModel, failed: { limit, other } };
 }
-
-/** The key of `byModel` for a model id that is not one of the Turn's models (`SubmissionUsage`). */
-export const OTHER_MODEL = "other";
 
 /**
  * A Turn's usage in the Settlement's shape: the tokens of each model summed, and the cost priced

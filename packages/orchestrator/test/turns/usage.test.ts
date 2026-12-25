@@ -13,7 +13,6 @@ import {
   MAX_OPEN_READS,
   MAX_USAGE_NAME_BYTES,
   MAX_USAGE_ROWS,
-  OTHER_MODEL,
   openRead,
   readUsage,
   restoreOpen,
@@ -24,6 +23,7 @@ import {
   type ModelUsage,
   type UsageRecord,
 } from "../../src/turns/usage.ts";
+import { OTHER_MODEL } from "@jr2/agent-protocol/wire";
 
 const u = (input: number, output: number, cost: number, cacheRead = 0, cacheWrite = 0): ModelUsage => ({
   input,

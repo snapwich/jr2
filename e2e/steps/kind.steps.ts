@@ -35,10 +35,8 @@ import {
   HARNESS_TLS_PORT,
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
-  INSTANCE_PLACEMENT,
   ORCHESTRATOR_PORT,
   ORCHESTRATOR_SERVICE,
-  pinnedFetch,
   placementKey,
   repoIdentity,
   workspaceView,
@@ -64,6 +62,8 @@ import {
 import { isSettled } from "../lib/run-settled.ts";
 import { targetAnswered } from "../lib/fence-bytes.ts";
 import { E2EWorld } from "./world.ts";
+import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
+import { pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 
 const exec = promisify(execFile);
 

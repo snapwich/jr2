@@ -22,15 +22,10 @@ import type { AddressInfo } from "node:net";
 import { createServer as createTlsServer, type Server, type TLSSocket } from "node:tls";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  MAC_PATH,
-  makeKeyCert,
-  peerProved,
-  pinnedServerOptions,
-  placementKey,
-  type KeyCert,
-} from "@jr2/orchestrator/internal";
+import { MAC_PATH, placementKey } from "@jr2/orchestrator/internal";
 import { E2EWorld } from "./world.ts";
+import { makeKeyCert, type KeyCert } from "@jr2/agent-protocol/key-cert";
+import { peerProved, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 
 /** What the scenario's Hooks hold, and what they saw. */
 type HookFixture = {

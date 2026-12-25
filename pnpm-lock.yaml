@@ -136,6 +136,9 @@ importers:
       '@cucumber/cucumber':
         specifier: ^13.0.0
         version: 13.0.0
+      '@jr2/agent-protocol':
+        specifier: workspace:*
+        version: link:../packages/agent-protocol
       '@jr2/cli':
         specifier: workspace:*
         version: link:../packages/cli

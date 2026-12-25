@@ -35,14 +35,7 @@ import { MCP_PROTOCOL_VERSION } from "./mcp-list.ts";
 import { SpawnerStdioTransport } from "./mcp-stdio.ts";
 import type { McpToolsSeat, RecordedMcpTool } from "../engine/record.ts";
 import type { AgentMcpServerSpec, McpServerSpec } from "../wire/spec.ts";
-
-/** What a name in the tools block must match: the bound of the providers' tool names (ADR-0079). */
-export const MCP_TOOL_NAME = /^[A-Za-z0-9_-]{1,128}$/;
-
-/** The name the model sees for a server's tool. */
-export function mcpToolName(server: string, tool: string): string {
-  return `mcp__${server}__${tool}`;
-}
+import { MCP_TOOL_NAME, mcpToolName } from "@jr2/agent-protocol/wire";
 
 /** The longest result the model reads, in bytes of UTF-8 (ADR-0079). */
 export const MCP_RESULT_BYTES = 64 * 1024;

@@ -44,13 +44,14 @@ import { isGateInvoke, literalGateName } from "../turns/gate-brand.ts";
 import { GATE_ANSWERS_KEPT, type CallerRecord, type GateAnswer, type RunStarter } from "../config/callers.ts";
 import { placeAnswers, type AnswerSeat } from "../turns/pick.ts";
 import { inputSchemaOf } from "../turns/vocabulary.ts";
-import type {
-  EchoEvent,
-  EchoStatusChild,
-  LiveConversation,
-  PickAnswer,
-  Settlement,
-  WorkspaceReport,
+import {
+  OTHER_MODEL,
+  type EchoEvent,
+  type EchoStatusChild,
+  type LiveConversation,
+  type PickAnswer,
+  type Settlement,
+  type WorkspaceReport,
 } from "@jr2/agent-protocol/wire";
 import { answerOf, childErrorOf, replyOf, type Hold } from "../turns/holds.ts";
 import { PickCauses } from "../turns/cause.ts";
@@ -107,7 +108,6 @@ import {
   countUnknown,
   hasCounted,
   openRead,
-  OTHER_MODEL,
   readUsage,
   restoreOpen,
   unknownAdded,

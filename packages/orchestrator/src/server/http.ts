@@ -77,7 +77,6 @@ import {
   mayDeliverToAgent,
   ON_BEHALF_OF_HEADER,
   ON_BEHALF_OF_MAX,
-  SLOT_HEADER,
   type Authenticator,
   type Caller,
   type Principal,
@@ -102,6 +101,7 @@ import type { AssemblyDoor } from "../assembly/assembly.ts";
 import { ChartRefusal } from "../chart/chart.ts";
 import { HOOK_LOG_DEFAULT, HOOK_LOG_MAX, type HookDoor } from "./hooks.ts";
 import { chartName, NamedChartError, splitChartName, type NamedCharts } from "../chart/charts.ts";
+import { SLOT_HEADER } from "@jr2/agent-protocol/wire";
 
 // ---- The route table (ADR-0072) -------------------------------------------------------------
 // The routes `createApp` registers, as data. It is the source of the HTTP API Reference page, so a

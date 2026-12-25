@@ -8,8 +8,9 @@ import { Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { controlToken, SLOT_HEADER } from "@jr2/orchestrator/internal";
+import { controlToken } from "@jr2/orchestrator/internal";
 import { E2EWorld } from "./world.ts";
+import { SLOT_HEADER } from "@jr2/agent-protocol/wire";
 
 type Entry = { id: string; seq: number; at: string; kind: string; text: string };
 type Kept = { agent: string; instanceId: string; open: boolean; bytes: number; cut: boolean; slot?: string };

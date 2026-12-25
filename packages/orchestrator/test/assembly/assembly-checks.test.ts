@@ -15,7 +15,6 @@ import {
   dispatchRefusals,
   doorRefusals,
   mcpRefusals,
-  mcpToolName,
   mcpUrlRefusals,
   nodeClassRefusals,
   placementWalkOf,
@@ -34,6 +33,7 @@ import { customize } from "../../src/authoring/customize.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { workspace } from "../../src/authoring/workspace.ts";
 import { secretPlacementsOf } from "../../src/assembly/secret-placement.ts";
+import { mcpToolName } from "@jr2/agent-protocol/wire";
 
 function boxed(image: string) {
   const body = jr2Setup({

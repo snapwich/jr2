@@ -270,10 +270,6 @@ export type Principal =
    * other. */
   | { kind: "agent"; sandbox: string; slot: string };
 
-/** The header the Harness states a control request's slot in (ADR-0076): the Agent's actor path
- * and agent name, its continued conversation's Instance ID without the run id. */
-export const SLOT_HEADER = "x-jr2-slot";
-
 /** Resolve a bearer token, and the slot a control request states, to a principal; undefined = not a
  * token we minted, or a control token with no slot (→ 401). */
 export type Authenticator = (bearer: string | undefined, slot?: string) => Promise<Principal | undefined>;

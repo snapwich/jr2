@@ -33,22 +33,6 @@ export const INSTANCE_CUSTODIAN = "jr2-custodian-instance";
  * so neither tier of the user's env reads it (ADR-0059). */
 export const INSTANCE_CUSTODIAN_HARNESS_SECRET = "jr2-instance-custodian-harness";
 
-/** Where a Harness persists its conversations (ADR-0031): a folder of the `harness` container of
- * the Custodian, which no Sandbox mounts. */
-export const CONVERSATIONS_DIR = "/run/jr2/conversations";
-
-/** The Harness's own folder under `/run/jr2`, which the Harness makes at its start. No pod mounts
- * it. A test of `@jr2/harness` holds the Harness's own paths equal to this one and to the three
- * below. */
-export const HARNESS_DIR = "/run/jr2/harness";
-/** The folder of the Harness folder for the socket of a person's shell (ADR-0076). */
-export const SHELL_DIR = `${HARNESS_DIR}/shell`;
-/** The folder of the Harness folder for the whole output of a long `bash` call (ADR-0076). */
-export const OUTPUT_DIR = `${HARNESS_DIR}/output`;
-
-/** The path from which the Harness reads the user context (ADR-0062). No pod mounts it. */
-export const USER_CONTEXT_DIR = "/run/jr2/user-context";
-
 /** The key of the harness config (ADR-0018): what this instance can REACH — the custom model
  * provider minus its key, and the catalog providers' gateways (ADR-0059). No Agents ride it: a
  * Machine carries its own (ADR-0049). */
@@ -109,9 +93,6 @@ export const SANDBOX_ENV_SECRET = "jr2-sandbox-env";
  * nothing else. It exists only while a `caBundle` is set. Public data by nature. */
 export const CA_CONFIGMAP = "jr2-ca";
 
-/** A Secret name that the kit reserves (`KIT_SECRETS`): no jr2 object has it, and neither tier
- * of the user's env can name it. Each Custodian's `proxy` has a CA of its own (ADR-0059, ADR-0084). */
-export const HELD_CA_SECRET = "jr2-held-ca";
 /** The prefix of each pod's literal held values (`heldSecretsSecret`): one Secret per pod, one key
  * per name it holds — which only the Custodian reads. */
 export const HELD_SECRETS_SECRET = "jr2-held-secrets";
@@ -119,12 +100,9 @@ export const HELD_SECRETS_SECRET = "jr2-held-secrets";
 export function heldSecretsSecret(pod: string): string {
   return `${HELD_SECRETS_SECRET}-${pod}`;
 }
-/** A Secret name that the kit reserves (`KIT_SECRETS`): no jr2 object has it, and neither tier
- * of the user's env can name it. */
-export const HELD_TLS_SECRET = "jr2-held-tls";
 /** The stem of the names of a Workspace's Custodian (ADR-0084): the operator names its pod, its
- * Service and its NetworkPolicy `jr2-custodian-<pair>`. Each Secret name that starts
- * `jr2-custodian-` is the kit's (`KIT_SECRET_PREFIXES`). */
+ * Service and its NetworkPolicy `jr2-custodian-<pair>`. Each Secret name that starts with `jr2-` is
+ * the kit's (`KIT_PREFIX`, held-secrets.ts). */
 export const CUSTODIAN_SERVICE = "jr2-custodian";
 /** The Instance Custodian's placement, as its held objects are keyed. A Workspace's is
  * `ws-<digest>` (`workspaceHeldPod`), so the two cannot collide. */

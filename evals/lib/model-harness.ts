@@ -7,15 +7,10 @@
 // a port-forward reaches it.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  HARNESS_TLS_PORT,
-  INSTANCE_PLACEMENT,
-  pinnedFetch,
-  placementKey,
-  workspaceView,
-  type WorkspaceView,
-} from "@jr2/orchestrator/internal";
+import { HARNESS_TLS_PORT, placementKey, workspaceView, type WorkspaceView } from "@jr2/orchestrator/internal";
 import { kubectlKube } from "@jr2/cli";
+import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
+import { pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
 
 /** The Instance Custodian's StatefulSet, and so its pod's name and its label `app` (ADR-0068). */
 export const INSTANCE_CUSTODIAN = "jr2-instance-custodian";

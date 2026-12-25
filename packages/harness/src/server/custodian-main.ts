@@ -62,7 +62,6 @@ import { logLine, type LogPair } from "@jr2/agent-protocol/log-line";
 import {
   custodianEnvOf,
   custodianPortsOf,
-  INSTANCE_PLACEMENT,
   keptKey,
   orchestratorReach,
   serveHealth,
@@ -72,6 +71,7 @@ import {
   type CustodianPorts,
 } from "./custodian-wire.ts";
 import type { KeyCert } from "@jr2/agent-protocol/key-cert";
+import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
 
 process.title = "jr2-harness";
 

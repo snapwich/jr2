@@ -37,7 +37,13 @@
 // live — no push channel, no turn index (ADR-0013's enabling fact).
 
 import { isNotice, isSteering } from "../wire/notices.ts";
-import { ROUTABILITY_MARKER, type Notice, type PickAnswer, type SteeringMessage } from "@jr2/agent-protocol/wire";
+import {
+  SLOT_HEADER,
+  ROUTABILITY_MARKER,
+  type Notice,
+  type PickAnswer,
+  type SteeringMessage,
+} from "@jr2/agent-protocol/wire";
 
 /**
  * One pick on the Menu. `name` is the event's name made safe for a model API, bare: whoever
@@ -881,9 +887,6 @@ export async function ackNotices(
 function base(opts: MenuOptions): string {
   return opts.url.replace(/\/+$/, "");
 }
-
-/** The header that states the slot (ADR-0076). */
-export const SLOT_HEADER = "x-jr2-slot";
 
 /** The stated slot, on every control request (ADR-0076). */
 function slotHeader(opts: MenuOptions): Record<string, string> {

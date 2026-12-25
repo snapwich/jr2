@@ -31,9 +31,10 @@ import {
 import { getRequestListener, type HttpBindings, type Http2Bindings } from "@hono/node-server";
 import { makeKeyCert, parseRawKey } from "@jr2/agent-protocol/key-cert";
 import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
-import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "./placement-key.ts";
+import { isPlacement, placementKey } from "./placement-key.ts";
 import { peerProved, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 import { controlToken } from "../config/tokens.ts";
+import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
 
 /** The port of the listener for Harnesses, on the Orchestrator's Service. */
 export const HARNESS_LISTENER_PORT = 9443;

@@ -16,7 +16,7 @@
 
 import { logLine } from "@jr2/agent-protocol/log-line";
 import { randomBytes } from "node:crypto";
-import type { WorkspaceReport } from "@jr2/agent-protocol/wire";
+import { BOOT_ID, type WorkspaceReport } from "@jr2/agent-protocol/wire";
 
 /** The route of `proxy`'s loopback listener that gives its counts of refusals (ADR-0087). */
 export const REFUSALS_ROUTE = "/_jr2/refusals";
@@ -35,8 +35,6 @@ export const REFUSALS_READ_MS = 5_000;
 export const REPORT_FRESH_MS = 1_000;
 /** The most bytes of `/_jr2/refusals` that the Harness reads: its body is a few numbers. */
 const MAX_REFUSALS_BYTES = 4 * 1024;
-/** A `boot` as `proxy` writes one: short, and only these characters. */
-const BOOT = /^[A-Za-z0-9._:-]{1,64}$/;
 
 /** An id for one start of this Harness process (ADR-0087): random, and new at each start. */
 export function harnessBoot(): string {
@@ -49,7 +47,7 @@ export function refusalsOf(body: unknown): ProxyRefusals | undefined {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
   const { boot, egress, dns, dialGuard } = body as Record<string, unknown>;
   const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-  if (typeof boot !== "string" || !BOOT.test(boot)) return undefined;
+  if (typeof boot !== "string" || !BOOT_ID.test(boot)) return undefined;
   if (!count(egress) || !count(dns) || !count(dialGuard)) return undefined;
   return { boot, egress, dns, dialGuard };
 }

@@ -11,9 +11,6 @@
 import { createHmac } from "node:crypto";
 import { keyCertOf, keyFromSeed, type KeyCert } from "@jr2/agent-protocol/key-cert";
 
-/** The placement of the Instance Custodian. No Workspace object has this name (ADR-0058). */
-export const INSTANCE_PLACEMENT = "instance";
-
 /** The longest placement name: a Kubernetes object name (a DNS-1123 subdomain). */
 export const MAX_PLACEMENT = 253;
 

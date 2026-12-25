@@ -20,7 +20,8 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { cutTornTail, type RecordFault } from "../engine/record.ts";
-import { SLOT_HEADER, type MenuReach } from "./menu.ts";
+import type { MenuReach } from "./menu.ts";
+import { SLOT_HEADER } from "@jr2/agent-protocol/wire";
 
 /** One entry, as the Harness sends it. The Orchestrator adds the Agent, from its ledger. */
 export type KeptEntry = { id: string; seq: number; at: string; kind: string; text: string };

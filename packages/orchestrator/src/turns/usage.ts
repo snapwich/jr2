@@ -16,7 +16,7 @@
 // The costs are floats, and a sum of floats depends on the order of the sum: a reader compares a
 // cost with a tolerance, never for equality.
 
-import type { ModelUsage, SubmissionUsage } from "@jr2/agent-protocol/wire";
+import { OTHER_MODEL, type ModelUsage, type SubmissionUsage } from "@jr2/agent-protocol/wire";
 
 export type { ModelUsage } from "@jr2/agent-protocol/wire";
 
@@ -60,8 +60,6 @@ export const MAX_OPEN_READS = 64;
 export const MAX_BY_MODEL_KEYS = 8;
 /** The most bytes of a key of `byModel`, of a model on a row, and of an Agent's name on a row. */
 export const MAX_USAGE_NAME_BYTES = 200;
-/** The model of a row for each model that is not one of the Turn's models. */
-export const OTHER_MODEL = "other";
 
 const FIELDS = ["input", "output", "cacheRead", "cacheWrite", "cost"] as const;
 

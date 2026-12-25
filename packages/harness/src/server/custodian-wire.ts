@@ -32,9 +32,8 @@ import { keyCertOf, parseRawKey, type KeyCert } from "@jr2/agent-protocol/key-ce
 import { peerProved, pinnedFetch, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 import type { MenuReach } from "../turn/menu.ts";
 import { spareLands } from "./serve.ts";
+import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
 
-/** The placement of the Instance Custodian (ADR-0058). */
-export const INSTANCE_PLACEMENT = "instance";
 /** The port where the operator reads the public key, by plain HTTP. */
 export const KEYS_PORT = 8080;
 /** The port where the Orchestrator dials the Harness, with mutual TLS. */

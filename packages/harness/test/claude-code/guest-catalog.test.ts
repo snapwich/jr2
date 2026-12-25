@@ -8,11 +8,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-import { GUEST_CATALOG, GUEST_MODEL_ALIASES as WALK_ALIASES, onGuestApi } from "@jr2/orchestrator/internal";
+import { GUEST_CATALOG, onGuestApi } from "@jr2/orchestrator/internal";
 import { GUEST_CATALOG_FILE, guestCatalog, guestCatalogSource } from "../../scripts/guest-catalog.ts";
 import { guestCatalogOf, guestModelsFor } from "../../src/claude-code/guest-models.ts";
 import { modelsFor } from "../../src/provider/provider.ts";
-import { GUEST_MODEL_ALIASES } from "@jr2/agent-protocol/wire";
 
 const models = modelsFor(undefined, {});
 const catalog = guestCatalogOf(models);
@@ -50,8 +49,4 @@ test("the checked-in file is the script's exact text: a hand edit of any byte, t
     await guestCatalogSource(guestCatalog(), GUEST_CATALOG_FILE),
     "run `just guest-catalog` and check in packages/orchestrator/src/turns/guest-catalog.generated.ts",
   );
-});
-
-test("the walk and the Harness know the same aliases of a guest harness's models", () => {
-  assert.deepEqual([...WALK_ALIASES], [...GUEST_MODEL_ALIASES]);
 });

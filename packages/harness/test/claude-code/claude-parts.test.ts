@@ -36,7 +36,6 @@ import type { EngineTool } from "../../src/engine/engine.ts";
 import {
   guestTurnsAt,
   newGuestTurn,
-  OTHER_MODEL,
   priceGuestUsage,
   PROXY_DRAIN_MS,
   usageOf,
@@ -49,6 +48,7 @@ import { resolveDefinition } from "../../src/wire/spec.ts";
 import type { ChildPolicy } from "../../src/guest/children.ts";
 import type { SpawnExit, SpawnRequest, Spawned } from "../../src/guest/spawner.ts";
 import { wire } from "../support/guest-wire.ts";
+import { OTHER_MODEL } from "@jr2/agent-protocol/wire";
 
 const models = modelsFor(undefined, {});
 

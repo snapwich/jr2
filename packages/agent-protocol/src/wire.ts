@@ -1,7 +1,8 @@
 // The Harness wire (ADR-0027): the five-endpoint protocol as shapes, plus ADR-0023's echo endpoint
 // and the routes of a Workspace. This file is the one definition. `@jr2/harness` serves the wire, and
 // the Orchestrator's client (`packages/orchestrator/src/turns/harness-client.ts`) reads it. Both are
-// TypeScript, so the definition is plain types, with the constants that both sides use.
+// TypeScript, so the definition is plain types, with the constants that both sides use, and the form
+// of the one name that both sides build (`mcpToolName`).
 //
 // The stub Harness (`packages/orchestrator/src/turns/stub-harness.ts`) is normative for the
 // five conversation endpoints, headers, and status codes; this module is those shapes as types.
@@ -12,6 +13,16 @@
 // (`POST /echo` — the run-narrative shapes below) is the real Harness's alone: the stub hosts turns
 // for tests, and nothing ever narrates to it. So is the live set (`PUT /agents`, ADR-0031) and the
 // drain's 503 on admission: the stub keeps nothing to free and never shuts down under a Turn.
+
+// ---- Who speaks on the wire ---------------------------------------------------------------------
+
+/** The placement of the Instance Custodian (ADR-0058). No Workspace object has this name: the
+ * placement of a Sandbox's Custodian is the name of its Workspace object. */
+export const INSTANCE_PLACEMENT = "instance";
+
+/** The header in which the Harness states the slot of a control request (ADR-0076): the Agent's actor
+ * path and its agent name, which is its continued conversation's Instance ID without the run id. */
+export const SLOT_HEADER = "x-jr2-slot";
 
 // ---- What an admission is made of: the definition, the Frame and the Dials ----------------------
 
@@ -64,6 +75,15 @@ export type ExtraModelsSpec = "cheaper" | "none" | Partial<Record<GuestModelAlia
  * string `"claude-code"` and an omitted `extraModels` into `extraModels: "cheaper"`, so this side
  * reads one shape and keeps no default of its own. */
 export type GuestHarnessSpec = { name: "claude-code"; extraModels: ExtraModelsSpec };
+
+/** What the name of an MCP tool must match (ADR-0079): Anthropic's bound, which the others' refuse no
+ * less. `jr2 up` refuses a listed tool whose name does not match, and the Harness offers no such tool. */
+export const MCP_TOOL_NAME = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** The name that the model reads for one MCP tool (ADR-0079). */
+export function mcpToolName(server: string, tool: string): string {
+  return `mcp__${server}__${tool}`;
+}
 
 /** One entry of an Agent's `mcp` list (an author writes it as `@jr2/orchestrator`'s
  * `AgentMcpServer`). */
@@ -287,14 +307,21 @@ export const SUBMISSION_RESTARTED_MESSAGE = "Harness restarted before this Submi
  * no rates costs 0. */
 export type ModelUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
 
+/** The key of `SubmissionUsage.byModel`, and the model of a row of a run's Usage, for each model that
+ * is not one of the Turn's models. */
+export const OTHER_MODEL = "other";
+
 /** The Usage of a Submission, summed over its model calls (for jr2's engine, also the summary call
  * of a Compaction). `byModel`: the same Usage, split by model. Each key is the model specifier
- * (`<provider>/<model id>`) of a model that the Turn was admitted with, or the fixed word `other`
+ * (`<provider>/<model id>`) of a model that the Turn was admitted with, or `OTHER_MODEL`
  * for each other model; at most 8 keys. A model specifier always has a `/`, so `other` is never a
  * real model. When `byModel` is present, the Orchestrator reads only `byModel`, and the fields
  * above are its sum; when it is absent, the Orchestrator counts the fields under the model of the
  * Turn's admission. */
 export type SubmissionUsage = ModelUsage & { byModel?: Record<string, ModelUsage> };
+
+/** What a `boot` must match, the Harness's and `proxy`'s (ADR-0087): short, and only these characters. */
+export const BOOT_ID = /^[A-Za-z0-9._:-]{1,64}$/;
 
 /** The figures of a Workspace that its Harness reports (ADR-0087): with each Settlement, and at
  * `GET /report`. `at`: when the Harness made the report. `memory`: the highest memory use of the

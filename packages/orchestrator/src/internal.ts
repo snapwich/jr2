@@ -30,11 +30,8 @@ export {
 } from "./index.ts";
 export type { AgentDefinition, EgressEntry, JR2Config, OpenBodyDeclaration, OpenBodyOutput } from "./index.ts";
 
-// lib: hashes, keys and certificates, the pinned TLS of the Harness wire.
+// lib: hashes, and the CA of an Instance.
 export { assemblyHash, contentHash } from "./lib/content-hash.ts";
-export { makeKeyCert } from "@jr2/agent-protocol/key-cert";
-export type { KeyCert } from "@jr2/agent-protocol/key-cert";
-export { peerProved, pinnedFetch, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 export { issueCa, issueLeaf } from "./lib/pki.ts";
 export type { Pem } from "./lib/pki.ts";
 
@@ -127,7 +124,6 @@ export {
   CALLER_TOKEN_PREFIX,
   ON_BEHALF_OF_HEADER,
   ON_BEHALF_OF_MAX,
-  SLOT_HEADER,
   callerTokenDigest,
   controlToken,
   mintCallerToken,
@@ -147,7 +143,6 @@ export type {
 } from "./turns/actor.ts";
 export { isAgent, requireBoundAgent } from "./turns/agent.ts";
 export { GUEST_CATALOG } from "./turns/guest-catalog.generated.ts";
-export { GUEST_MODEL_ALIASES } from "@jr2/agent-protocol/wire";
 export type { GuestHarnessSpec } from "@jr2/agent-protocol/wire";
 export { guestHarnessSpecOf, namedExtraModels, onGuestApi } from "./turns/guest-harness.ts";
 export { createHarnessClient } from "./turns/harness-client.ts";
@@ -186,7 +181,7 @@ export type { Continuity, PlaceRequest, ProvisionedRepo, SandboxPort } from "./a
 // cluster: the views of the objects, and the listener for Harnesses with its keys.
 export { commandView } from "./cluster/command-object.ts";
 export { HARNESS_LISTENER_PORT, harnessListener } from "./cluster/harness-listener.ts";
-export { INSTANCE_PLACEMENT, placementKey, placementSeed } from "./cluster/placement-key.ts";
+export { placementKey, placementSeed } from "./cluster/placement-key.ts";
 export { assemblyWorkspaceId, statusText, workspaceView } from "./cluster/workspace-object.ts";
 export type { WorkspaceView } from "./cluster/workspace-object.ts";
 

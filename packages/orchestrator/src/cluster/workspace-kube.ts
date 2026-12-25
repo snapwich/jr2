@@ -31,9 +31,14 @@ import type { HarnessKeys } from "./harness-listener.ts";
 import { isAlreadyExists, isNotFound, WORKSPACES, type KubeClient } from "./kube-client.ts";
 import { ANNOTATION_HOLD, HOLD_HELD, HOLD_RELEASED, LABEL_SANDBOX_RUN } from "../config/names.ts";
 import { isKeyRefusal } from "@jr2/agent-protocol/pinned-tls";
-import { INSTANCE_PLACEMENT, placementKey } from "./placement-key.ts";
+import { placementKey } from "./placement-key.ts";
 import { repoIdentity } from "../config/repo-identity.ts";
-import type { AttachError, AttachRequest, AttachResponse } from "@jr2/agent-protocol/wire";
+import {
+  INSTANCE_PLACEMENT,
+  type AttachError,
+  type AttachRequest,
+  type AttachResponse,
+} from "@jr2/agent-protocol/wire";
 import type { Continuity, SandboxLoss, SandboxPort } from "../authoring/workspace.ts";
 import type { ContainerEnd, HarnessRestarts, MemoryKill } from "../turns/actor.ts";
 import type { PlacingWait } from "../turns/registration.ts";

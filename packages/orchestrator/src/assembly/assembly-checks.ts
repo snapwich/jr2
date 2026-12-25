@@ -38,6 +38,7 @@ import {
 } from "../chart/charts.ts";
 import { doorCompat } from "../chart/door-compat.ts";
 import { inputSchemaOf, isZodSchema } from "../turns/vocabulary.ts";
+import { MCP_TOOL_NAME, mcpToolName } from "@jr2/agent-protocol/wire";
 
 /** One registered Workflow, as `loadWorkflows` gives it. */
 export type LoadedWorkflow = { name: string; machine: AnyStateMachine };
@@ -224,14 +225,6 @@ export function nodeClassRefusals(workflows: readonly LoadedWorkflow[], config: 
     }
   }
   return [...lines];
-}
-
-/** A tool name that a model takes (ADR-0079): Anthropic's bound, which the others' refuse no less. */
-export const MCP_TOOL_NAME = /^[A-Za-z0-9_-]{1,128}$/;
-
-/** The name the model reads for one MCP tool (ADR-0079). */
-export function mcpToolName(server: string, tool: string): string {
-  return `mcp__${server}__${tool}`;
 }
 
 /** One `mcp` entry as an author writes it, for a fix line. */
