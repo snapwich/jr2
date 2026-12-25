@@ -36,9 +36,6 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-global-setup=../../scripts/test-tmpdir.ts"
   },
-  "dependencies": {
-    "zod": "^4.4.3"
-  },
   "devDependencies": {
     "@types/node": "^26.0.1"
   },
