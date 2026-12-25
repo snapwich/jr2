@@ -13,7 +13,7 @@ import { BRANCH_NAME, branchName, worktreeWith } from "../../src/effects/worktre
 import { fakeWorkspace, FakeHarnessExec, handles } from "../_effects.ts";
 import { mkStore, waitFor } from "../_fixtures.ts";
 
-test("the branch rule: the Orchestrator's copy is the program's, because the program runs alone in the pod", async () => {
+test("the branch rule: the Orchestrator's copy is the program's, because the Harness runs the program", async () => {
   // By a held string: the file is outside this package's root, and only the test reads across.
   const program = "../../../harness/src/repo/cut.ts";
   const cut = (await import(program)) as { BRANCH_NAME: RegExp };

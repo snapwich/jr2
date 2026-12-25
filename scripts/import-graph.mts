@@ -10,8 +10,8 @@
 // has no order of evaluation to break, so the first rule permits it. The second rule reads both kinds.
 //
 // A file of `src` does not import its own package by name: such an import goes through an entry, which
-// loads almost every folder, so neither rule would see where it goes. An `import()` of a computed URL has
-// no name to read, and no rule sees it.
+// loads almost every folder, so neither rule would see where it goes. No rule sees
+// an `import()` of a computed URL, which has no name to read, or a `require()`, which no file of `src` uses.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
