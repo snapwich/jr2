@@ -1186,9 +1186,13 @@ export async function readNodes(
   return reads;
 }
 
-/** How many times a write of jr2's record reads it again after another command changed it between the read and the
- * write. Two commands at once on one cluster change it once each; more is a loop that a refusal stops. */
-const RECORD_WRITE_ROUNDS = 5;
+/** How many times a write of jr2's record is tried, when another command changes it between the read and the write.
+ * Commands that run at once on one cluster (the converges of some Instances) write it at the same moment, and one write
+ * is taken in each round, so a try waits a random time first: with no wait they stay in step, and the last one of six
+ * is refused. More tries than this is a loop that a refusal stops. */
+const RECORD_WRITE_ROUNDS = 8;
+/** The longest wait before the second try, in ms; before each later try it is longer by this much again. */
+const RECORD_WRITE_WAIT_MS = 200;
 
 /**
  * Write the entries of `entries` in jr2's record, and keep each other entry as the record has it at the write (M-10).
@@ -1201,6 +1205,7 @@ async function writeRecord(
   ctx: Ctx,
 ): Promise<void> {
   for (let round = 0; round < RECORD_WRITE_ROUNDS; round++) {
+    if (round > 0) await sleep(Math.random() * RECORD_WRITE_WAIT_MS * round);
     const { record, resourceVersion } = await readRecordAt(kube, ctx);
     for (const [node, facts] of Object.entries(entries)) record[node] = facts;
     const manifest = JSON.stringify({

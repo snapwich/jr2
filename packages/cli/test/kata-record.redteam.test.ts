@@ -166,12 +166,31 @@ test("M-10: a write that another command's write overtakes reads the record agai
   assert.deepEqual(Object.keys(k.record()).sort(), ["a", "b", "c"]);
 });
 
+test("M-10: eight commands that write the record at one time each write their entry", async () => {
+  // All of them read the same version, so one write is taken in each round and the others read again.
+  const k = new Fake({});
+  const names = [..."abcdefgh"];
+  await Promise.all(
+    names.map((n) =>
+      recordVsockIsolation(
+        k as any,
+        { record: {} },
+        new Map([[n, { kvm: "yes" as const, vsockOk: true }]]),
+        [node(n, `u${n}`)],
+        new Map([[n, { why: "none" }]]),
+        {},
+      ),
+    ),
+  );
+  assert.deepEqual(Object.keys(k.record()).sort(), names);
+});
+
 test("M-10: a record that changes at each write is a refusal that names it, not a write with no version", async () => {
   const k = new Fake({});
   k.beforeWrite = () => k.put({ ...k.data! });
   const reads = new Map([["b", { kvm: "yes" as const, vsockOk: true }]]);
   await assert.rejects(
     recordVsockIsolation(k as any, { record: {} }, reads, [node("b", "ub")], new Map([["b", { why: "none" }]]), {}),
-    /jr2-system\/jr2-kata-nodes, changed 5 times between jr2's read of it and its write/,
+    /jr2-system\/jr2-kata-nodes, changed 8 times between jr2's read of it and its write/,
   );
 });
