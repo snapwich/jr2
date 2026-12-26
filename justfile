@@ -152,7 +152,7 @@ e2e-kind-nokvm-down:
 # the middle of its run.
 #
 # `parallel` is the worker count, and it is a property of the HOST, not the tier: the profile's
-# default (4, e2e/cucumber.json) is measured on a dev box. The requests are the kit's, sized for a real cluster,
+# default (5, e2e/cucumber.json) is measured on a dev box. The requests are the kit's, sized for a real cluster,
 # and are not lowered for a runner (ADR-0060). A scenario's control pods ask 900m (Orchestrator 500m, the Instance
 # Custodian 350m, the Repo cache 50m). Each Workspace asks its Custodian pod's 150m (`harness` 100m, `proxy` and
 # `effector` 25m each), its Size (500m, e2e/kind-instance/jr2.config.ts) and, on Kata (ADR-0085), the
@@ -165,22 +165,35 @@ e2e-kind-nokvm-down:
 # release job's cluster has two nodes, and both take pods (e2e/clusters/kind-runner.yaml): each node is a container
 # on the runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
 #
-# `shard` (`<i>/<n>`, from 1) runs every n-th scenario of the tier, starting at the i-th: cucumber's
-# own `--shard`. The release job runs the tier as eight shards on eight runners, each with its own
-# cluster and one worker, because two workers on one runner took 37 minutes (v0.5.0) and Kata leaves room for only
-# one worker on a runner. The n shards together run every scenario once.
+# `shard` takes a part of the tier for one runner of the release job: `<i>/<n>` (from 1) runs every n-th scenario of
+# the `kind` profile, starting at the i-th (cucumber's own `--shard`), and `docker` runs the `kind-docker` profile. The
+# n shards and `docker` together run every scenario once. The release job runs seven shards and `docker` on eight
+# runners, each with its own cluster and one worker, because two workers on one runner took 37 minutes (v0.5.0) and
+# Kata leaves room for only one worker on a runner.
 #
 # The tier converges two Instances: the kind instance, and the `@docker` scenarios' Instance with Docker access
 # (e2e/docker-instance). Each converge sweeps the node's images that no live root names, so two Instances that
-# converge at once take each other's images between a `kind load` and the image map (ADR-0039). So the `@docker`
-# scenarios run in a second run (the `kind-docker` profile) after the first ends, and the recipe fails when either run
-# fails. A shard of that run with no scenario makes cucumber's parallel coordinator wait forever (see
-# `e2e-kind-warm`), so the second run is not sharded: the first shard runs all of it, and the n shards together still
-# run every scenario once.
+# converge at once take each other's images between a `kind load` and the image map (ADR-0039). So with no `shard` the
+# `@docker` scenarios run in a second run (the `kind-docker` profile) after the first ends, and the recipe fails when
+# either run fails.
 e2e-kind parallel="" shard="":
-    mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ cluster }}
+    #!/usr/bin/env bash
+    set -u
+    kc={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }}
+    mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig "$kc" || exit
     rm -f e2e/.tmp/kind-run.ndjson e2e/.tmp/kind-docker-run.ndjson
-    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind --format message:.tmp/kind-run.ndjson {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker --format message:.tmp/kind-docker-run.ndjson {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; [ -n "{{ shard }}" ] || node e2e/lib/kind-budget.ts e2e/.tmp/kind-run.ndjson e2e/.tmp/kind-docker-run.ndjson || true; exit $rc
+    rc=0
+    run() { # <profile> <message file> <more flags>
+      KUBECONFIG=$kc pnpm --filter @jr2/e2e "test:e2e:$1" --format "message:.tmp/$2" {{ if parallel != "" { "--parallel " + parallel } else { "" } }} "${@:3}" || rc=1
+    }
+    case "{{ shard }}" in
+      "") run kind kind-run.ndjson; run kind-docker kind-docker-run.ndjson ;;
+      docker) run kind-docker kind-docker-run.ndjson ;;
+      *) run kind kind-run.ndjson --shard "{{ shard }}" ;;
+    esac
+    just _isolation {{ cluster }}
+    [ -n "{{ shard }}" ] || node e2e/lib/kind-budget.ts e2e/.tmp/kind-run.ndjson e2e/.tmp/kind-docker-run.ndjson || true
+    exit $rc
 
 # The cluster is addressed by its own exported kubeconfig, as `e2e-kind` does. Six scenarios, one at a time.
 # run the prototype of the v1 data plane (e2e/features/proto.feature; needs `just e2e-kind-up`)
@@ -217,11 +230,11 @@ e2e-kind-only name profile="kind":
     cd e2e && npx cucumber-js --profile {{ profile }} --parallel 0 --dry-run --name {{ quote(name) }} | grep -qE '^[1-9][0-9]* scenario' || { echo "no scenario of the profile {{ profile }} matches" >&2; exit 1; }
     KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile {{ profile }} --name {{ quote(name) }}; rc=$?; just _isolation {{ cluster }}; exit $rc
 
-# A COLD host builds every image the tier deploys four times over: the tier runs four workers, and
+# A COLD host builds every image the tier deploys once for each worker (the profile's default is five), and
 # the first scenario of each converges its own namespace from nothing — Harness, operator,
-# Orchestrator, Sandbox Image — with no cross-process lock on a build, so four identical cold builds
-# contend for the same cores and the first step of all four scenarios can pass its bound (measured
-# on a 4-core hosted runner, at a bound of 10 minutes: every worker's first scenario timed out,
+# Orchestrator, Sandbox Image — with no cross-process lock on a build, so identical cold builds
+# contend for the same cores and the first step of each of those scenarios can pass its bound (measured with
+# four workers on a 4-core hosted runner, at a bound of 10 minutes: every worker's first scenario timed out,
 # everything after passed on the warm cache). A maintainer's box is warm from the last run; a runner never is. So
 # ONE scenario first, serially: it spends every build once (ADR-0041 — a build the host holds is
 # not spent again), and the parallel tier that follows finds them. Any scenario that converges
@@ -238,9 +251,9 @@ e2e-kind-only name profile="kind":
 # `instance=docker` warms the Instance with Docker access (e2e/docker-instance) the same way, with
 # a scenario of the `kind-docker` profile: its converge builds the daemon's Kit image `jr2-dockerd` and
 # the tier's Sandbox Image with the docker CLI, which no converge of the kind instance builds. The
-# release job runs it in the shard that runs the `@docker` scenarios (the first), before the tier, so
-# that the first `@docker` scenario does not build both inside its bound. A converge of the kind
-# instance later sweeps those images from the node AND from the host's docker, because no live
+# release job runs it on the runner that runs the `@docker` scenarios, before them, so
+# that the first `@docker` scenario does not build both inside its bound. On a host that runs both
+# profiles, a converge of the kind instance later sweeps those images from the node AND from the host's docker, because no live
 # Instance names them then (one keep set for both, ADR-0039), so the first `@docker` converge builds
 # them again from BuildKit's cache, which no sweep touches, and loads them. The warm still saves the
 # pulls of their base images and the cold build.
@@ -593,7 +606,7 @@ e2e-model-anchor note:
 # never rewritten at publish time. The recipe bumps, runs the unit gate, commits `release: <ver>`
 # and tags `v<ver>`; the human pushes `main` and the tag, and .github/workflows/release.yml does
 # the rest in order — check the tag against the manifests and every refusal of the publish, every
-# tier (each heavy tier on its own runner kind cluster with each Sandbox on Kata, @kind as eight shards), Kit images to their
+# tier (each heavy tier on its own runner kind cluster with each Sandbox on Kata, @kind on eight runners), Kit images to their
 # home, THEN the packages STAGED on npm — a 2FA approval per package makes them
 # live. `just publish` is the same irreversible half run by hand from the pushed tag, for a 0.x
 # release that cannot wait on the job: a 2FA prompt per package instead of an approval, and the

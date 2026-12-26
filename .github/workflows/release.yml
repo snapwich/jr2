@@ -4,7 +4,7 @@
 #      (`scripts/publish.sh --stage --check`: the tree, the ref, the strict docs build, no output
 #      block not yet run). Seconds, so nothing heavy starts for a tag that cannot publish.
 #   2. every tier, in parallel jobs that each need `check`: `gate` (unit, conformance, default e2e,
-#      the docs site build), `kind` (the @kind tier as eight shards, each on a kind cluster of two
+#      the docs site build), `kind` (the @kind tier on eight runners, each with a kind cluster of two
 #      nodes on its own runner) and `dist` (the @dist tier on one more), each Sandbox on Kata — the
 #      installed path proven on the exact tree that ships, not on a maintainer's box the day before
 #   3. `release`, only when every tier passed: the Kit images, multi-arch, to their canonical home
@@ -123,15 +123,16 @@ jobs:
     needs: check
     permissions:
       contents: read
-    name: "@kind tier, shard ${{ matrix.shard }}/8"
+    name: "@kind tier, ${{ matrix.shard }}"
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
       # Every shard runs to its end when another fails: a release is re-run whole, so one run
-      # should name every failing scenario, not the first shard's.
+      # should name every failing scenario, not the first runner's.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        # Seven shards of the `kind` profile, and the `@docker` scenarios (the recipe `e2e-kind` says why).
+        shard: ["1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7", "docker"]
     steps:
       - name: Clone the code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -160,33 +161,20 @@ jobs:
         with:
           config: e2e/clusters/kind-runner.yaml
 
-      # The runner is cold and the tier is parallel: four workers' first converges built every image
-      # four times over and all four timed out (v0.1.1's run). One scenario first, serially, spends
-      # each build once; the recipe says why. Each shard is a cold runner, so each warms. Kata is on
-      # the node already: `just e2e-kind-up` above ran `jr2 cluster init` (ADR-0085).
-      - name: Warm the Kit images
-        run: just e2e-kind-warm
+      # The runner is cold, and the first converge builds every image. One scenario first, serially, spends
+      # each build once, outside the bound of the tier's first scenario; the recipe says why. Each runner
+      # warms the Instance that its scenarios converge: for `docker`, that also pulls the base images of
+      # the daemon's Kit image and of its Sandbox Image (about 760 MB unpacked) and builds both. Kata is
+      # on the node already: `just e2e-kind-up` above ran `jr2 cluster init` (ADR-0085).
+      - name: Warm the images
+        run: just e2e-kind-warm ${{ matrix.shard == 'docker' && 'docker' || 'kind' }}
 
       # The warm converge found the Isolation case. The tier runs on Kata here, never on the node's
       # kernel in its place, so a node that did not get jr2's Kata stops the shard with that line.
       - name: Each Sandbox runs on Kata
         run: just e2e-kind-require-kata
 
-      # The first shard also runs the `@docker` scenarios (the recipe says why), which converge a second
-      # Instance: one of its scenarios first, serially, pulls the base images of the daemon's Kit image
-      # and of its Sandbox Image and builds both once, as the warm above does for the kind instance. A
-      # later converge of the kind instance sweeps both from the node and from the host, so the first
-      # `@docker` converge builds them again from BuildKit's cache (seconds) and loads them. The time
-      # of the first shard, measured on a 16-cpu host: this warm about 2 min with the images built;
-      # the six `@docker` scenarios 8.5 to 9 min of scenario time; and its eighth of the tier, about 15
-      # scenarios of about 1.6 min each, about 24 min. With the two warms and the cluster, about 40
-      # min, so the 75-minute bound leaves about 35 min for a slower runner and for the cold pulls of
-      # the base images of the daemon's image and of the Sandbox Image (about 760 MB unpacked).
-      - name: Warm the Instance with Docker access
-        if: matrix.shard == 1
-        run: just e2e-kind-warm docker
-
-      # ONE worker, not the profile's four: a scenario with one Workspace asks 1.8 cpu of requests on
+      # ONE worker, not the profile's five: a scenario with one Workspace asks 1.8 cpu of requests on
       # Kata (the kit-sized control pods' 900m, ADR-0060; the Workspace's Custodian 150m, its 500m
       # Sandbox and the 250m overhead of its RuntimeClass, ADR-0085), and the scenario of four nested
       # Workspaces 3.3 cpu. The two nodes place 8 cpu, of which the system pods ask about 1, so two
@@ -194,11 +182,11 @@ jobs:
       # on the node's kernel: four workers, 16 of 47 failed on `Insufficient cpu`). The recipe has
       # the arithmetic. Guest memory is in the runner's /dev/shm (7.9 GiB), which the two nodes
       # share: a Sandbox of the tier's Size holds 1.4 GiB there, the tier's largest (2 GiB, 1 cpu)
-      # about 2.4 GiB, and the four 1-GiB Sandboxes of the nested Workflows 5.6 GiB. The shard is
-      # cucumber's: every eighth scenario, so the eight shards run each scenario once.
-      # The recipe runs the `@docker` scenarios after the others, in the first shard only (it says why).
+      # about 2.4 GiB, and the four 1-GiB Sandboxes of the nested Workflows 5.6 GiB. A shard is
+      # cucumber's: every seventh scenario of the `kind` profile. The seven shards and `docker` run each
+      # scenario of the tier once.
       - name: "@kind tier"
-        run: just e2e-kind 1 ${{ matrix.shard }}/8
+        run: just e2e-kind 1 ${{ matrix.shard }}
 
       # A failed @kind scenario dumps its evidence — pod logs, the Harness's own history view with
       # the failure message verbatim, the Sandbox CRs — into this folder before its namespace goes
@@ -208,7 +196,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: kind-failures-${{ matrix.shard }}
+          # An artifact's name takes no slash, so it has the number of the job.
+          name: kind-failures-${{ strategy.job-index }}
           path: e2e/.tmp/kind-failures
           if-no-files-found: ignore
 
