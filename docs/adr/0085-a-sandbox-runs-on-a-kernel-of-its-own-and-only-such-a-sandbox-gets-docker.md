@@ -148,13 +148,14 @@ cluster that cannot give that boundary.
     listener, with the reason and the time of that trial), the size of its `/dev/shm` or the reason that it is not
     known, and the time of the read (RFC 3339). A write keeps the entries of the other nodes: it names the
     `resourceVersion` of its read, and when another command wrote the record between the read and the write, it reads
-    the record again and puts its entries on that one (five times at most, then a refusal that names the record). An
-    entry of another form names no node, and an entry with no uid or no kernel version, or whose uid or kernel version
-    is not the node's, is of another node or of the node before a change of its kernel: in each case the node is not
-    read. The entry is not bound to the node's boot: a restart on the same kernel keeps it. A node read of `jr2 up`
-    keeps the result of an earlier trial, with the time of that trial, only from the node's own entry (its uid and its
-    kernel version), until a new trial replaces it. jr2 finds the entry of a node only under a key of the record that is
-    the node's name. The install does not ask again for a node that the record names with no KVM.
+    the record again and puts its entries on that one (eight tries at most, each after a random wait, because converges
+    that run at once write at the same moment; then a refusal that names the record). An entry of another form names no
+    node, and an entry with no uid or no kernel version, or whose uid or kernel version is not the node's, is of another
+    node or of the node before a change of its kernel: in each case the node is not read. The entry is not bound to the
+    node's boot: a restart on the same kernel keeps it. A node read of `jr2 up` keeps the result of an earlier trial,
+    with the time of that trial, only from the node's own entry (its uid and its kernel version), until a new trial
+    replaces it. jr2 finds the entry of a node only under a key of the record that is the node's name. The install does
+    not ask again for a node that the record names with no KVM.
   - **`jr2 cluster init` reads each node of its list at each run that does not refuse or abort**, also when it has
     nothing to install. It asks nothing for the read: before a read that no question comes before, it prints one line
     that says what the read does on a node, the load of `vsock_diag` included. When its record names a node with no KVM,

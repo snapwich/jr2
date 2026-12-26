@@ -63,7 +63,7 @@ Then(
     }
     // Each listing came with the value of its own server's key: the check pod's Custodian chose it
     // by the Stand-in (ADR-0059). A listing with no key, or with a Stand-in, would be refused.
-    const listings = (this.mcp?.requests ?? []).filter((r) => r.rpc === "tools/list");
+    const listings = (this.mcp?.converged ?? []).filter((r) => r.rpc === "tools/list");
     assert.ok(listings.length >= 2, `the fake MCP server was listed twice or more: ${JSON.stringify(listings)}`);
     for (const r of listings) assert.equal(r.refused, undefined, `a listing was refused: ${JSON.stringify(r)}`);
     const keys = new Set(listings.map((r) => r.authorization));
@@ -153,7 +153,7 @@ Then(
   function (this: E2EWorld): void {
     assert.ok(this.mcp, "setupKind started the fake MCP server");
     const requests = this.mcp.requests;
-    const refused = requests.filter((r) => r.refused);
+    const refused = [...this.mcp.converged, ...requests].filter((r) => r.refused);
     assert.deepEqual(refused, [], "every request carried the value of a key, never a Stand-in or nothing");
     for (const [server, query] of [
       ["lookup-a", "alpha"],

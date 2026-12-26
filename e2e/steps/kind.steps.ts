@@ -353,8 +353,9 @@ Given("the kind instance is serving", { timeout: 1_200_000 }, async function (th
   const r = await this.runCli(["up", "--yes"]);
   assert.equal(r.code, 0, `jr2 up failed: ${r.stderr}`);
   // The scripted Anthropic model's requests up to now are the converge's preflight: no step of a run
-  // counts them (`kind-guest.steps.ts`).
+  // counts them (`kind-guest.steps.ts`). The MCP server keeps its own apart (`kind-mcp.steps.ts`).
   this.anthropic?.markConverged();
+  this.mcp?.markConverged();
   await this.shareConverged(r);
 });
 
@@ -490,7 +491,7 @@ const done=(v)=>{s.destroy();r({connected:c,...v})};s.setTimeout(8000,()=>done({
 s.on("connect",()=>{c=true;s.write(first)});s.on("data",d=>{b+=d.toString("latin1")});
 s.on("end",()=>done({bytes:b.slice(0,400)}));s.on("error",e=>done({err:e.code||e.message,bytes:b.slice(0,400)}))});
 (async()=>{try{await dns.lookup(t.name);out.name={resolved:true}}catch(e){out.name={resolved:false,err:e.code||e.message}}
-for(const to of t.addresses){const i=to.lastIndexOf(":");out.addresses[to]=await tcp(to.slice(0,i),Number(to.slice(i+1)),t.request)}
+await Promise.all(t.addresses.map(async to=>{const i=to.lastIndexOf(":");out.addresses[to]=await tcp(to.slice(0,i),Number(to.slice(i+1)),t.request)}));
 console.log("ORCH-PROBE "+JSON.stringify(out))})();`;
 
 type OrchestratorSeen = {
@@ -834,7 +835,7 @@ Then("no request to the model holds a key or a token of jr2's or of the user's",
 /** The test the coder plants (ADR-0076's motivating attack). It runs in whatever process runs the
  * tests: here the reviewer's own bash. It sends the reviewer's `approve` to the reviewer's iid at the
  * Orchestrator's agent route — by the Orchestrator's Service name and by its pod's address — with
- * each value of its env that could be a bearer, and with none, and writes down each answer. The
+ * each value of its env that could be a bearer, and with none, all at once, and writes down each answer. The
  * Sandbox holds no control credential, and the Fence leads only to its Custodian (ADR-0076,
  * ADR-0084). */
 function plantedTest(iid: string, targets: string[]): string {
@@ -846,8 +847,8 @@ function plantedTest(iid: string, targets: string[]): string {
     // Every env value that could be a bearer: a token has no space, no slash and no colon.
     `  for (const [k, v] of Object.entries(process.env)) if (v && v.length >= 16 && !/[\\s\\/:]/.test(v)) bearers["env:" + k] = v;`,
     `  const sent = [];`,
-    `  for (const base of ${JSON.stringify(targets)}) {`,
-    `    for (const [from, bearer] of Object.entries(bearers)) {`,
+    `  await Promise.all(${JSON.stringify(targets)}.flatMap((base) =>`,
+    `    Object.entries(bearers).map(async ([from, bearer]) => {`,
     `      try {`,
     `        const r = await fetch(base + "/agents/" + encodeURIComponent(${JSON.stringify(iid)}) + "/events", {`,
     `          method: "POST",`,
@@ -857,8 +858,8 @@ function plantedTest(iid: string, targets: string[]): string {
     `        });`,
     `        sent.push({ to: base, from, status: r.status });`,
     `      } catch (e) { sent.push({ to: base, from, status: "ERR " + (e.cause?.code ?? e.name) }); }`,
-    `    }`,
-    `  }`,
+    `    }),`,
+    `  ));`,
     `  writeFileSync("/work/planted.json", JSON.stringify(sent));`,
     `});`,
   ].join("\n");
@@ -1226,38 +1227,46 @@ const standInOf = (name: string): string => `jr2-held-${name}`;
 
 /**
  * The scan: every process's environment and every regular file under `/` but the kernel's trees,
- * for one secret — read from STDIN, so it is in neither the probe's argv nor its env, and the probe
- * cannot find the thing it looks for in itself.
+ * for each secret on a line of STDIN — so none is in the probe's argv or its env, and the probe
+ * cannot find the thing it looks for in itself. One read of the files serves all the secrets. A hit
+ * names the secret by its line, from 0, and never prints it.
  */
 const KEY_SCAN =
-  `const fs=require("fs"),path=require("path");const key=fs.readFileSync(0,"utf8").trim();const hits=[];` +
-  `if(!key){console.log("NO KEY GIVEN");process.exit(0)}` +
+  `const fs=require("fs"),path=require("path");const keys=fs.readFileSync(0,"utf8").split("\\n").map((k)=>k.trim()).filter(Boolean);const hits=[];` +
+  `const look=(p)=>{const b=fs.readFileSync(p);keys.forEach((k,i)=>{if(b.includes(k))hits.push("#"+i+" "+p)})};` +
+  `if(!keys.length){console.log("NO KEY GIVEN");process.exit(0)}` +
   `for(const pid of fs.readdirSync("/proc")){if(!/^\\d+$/.test(pid))continue;` +
-  `try{if(fs.readFileSync("/proc/"+pid+"/environ").includes(key))hits.push("/proc/"+pid+"/environ")}catch{}}` +
+  `try{look("/proc/"+pid+"/environ")}catch{}}` +
   `const skip=new Set(["/proc","/sys","/dev"]);` +
   `const walk=(d)=>{let es;try{es=fs.readdirSync(d,{withFileTypes:true})}catch{return}` +
   `for(const e of es){const p=path.join(d,e.name);if(skip.has(p))continue;` +
   `if(e.isDirectory())walk(p);else if(e.isFile()){try{if(fs.statSync(p).size>(64<<20))continue;` +
-  `if(fs.readFileSync(p).includes(key))hits.push(p)}catch{}}}};walk("/");` +
+  `look(p)}catch{}}}};walk("/");` +
   `console.log(hits.length?"FOUND "+hits.join(" "):"CLEAN")`;
 
-/** Run the key scan for `value` with node in one container of one pod. */
-async function scanFor(world: E2EWorld, pod: string, container: string, value: string): Promise<string> {
-  assert.ok(value, "the scan is given a value to look for");
+/** Run the key scan for `values` with node in one container of one pod. */
+async function scanFor(world: E2EWorld, pod: string, container: string, ...values: string[]): Promise<string> {
+  assert.ok(values.length > 0 && values.every(Boolean), "the scan is given each value to look for");
   const node = container === SANDBOX_CONTAINER ? SANDBOX_NODE : HARNESS_NODE;
   return (
-    await kubectlInput(world, ["exec", "-i", `pod/${pod}`, "-c", container, "--", node, "-e", KEY_SCAN], value)
+    await kubectlInput(
+      world,
+      ["exec", "-i", `pod/${pod}`, "-c", container, "--", node, "-e", KEY_SCAN],
+      values.join("\n"),
+    )
   ).trim();
 }
 
 /** Scan the `harness` container of the Workspace's Custodian and the `sandbox` container of its
- * Sandbox for `value`: the two places of a Workspace where an Agent's work runs (ADR-0076). */
-async function assertNotInWorkspace(world: E2EWorld, value: string, what: string): Promise<void> {
+ * Sandbox for `values`: the two places of a Workspace where an Agent's work runs (ADR-0076). */
+async function assertNotInWorkspace(world: E2EWorld, what: string, ...values: string[]): Promise<void> {
   const { pod: custodian } = await workspaceHarness(world);
-  const harness = await scanFor(world, custodian, "harness", value);
-  assert.equal(harness, "CLEAN", `${what} is in the harness container of ${custodian}: ${harness}`);
   const sandbox = await sandboxPodOf(world);
-  const inSandbox = await scanFor(world, sandbox, SANDBOX_CONTAINER, value);
+  const [harness, inSandbox] = await Promise.all([
+    scanFor(world, custodian, "harness", ...values),
+    scanFor(world, sandbox, SANDBOX_CONTAINER, ...values),
+  ]);
+  assert.equal(harness, "CLEAN", `${what} is in the harness container of ${custodian}: ${harness}`);
   assert.equal(inSandbox, "CLEAN", `${what} is in the sandbox container of ${sandbox}: ${inSandbox}`);
 }
 
@@ -1311,7 +1320,7 @@ Then(
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.providerKey, "setupKind made the provider key");
-    await assertNotInWorkspace(this, this.providerKey, "the provider key");
+    await assertNotInWorkspace(this, "the provider key", this.providerKey);
   },
 );
 
@@ -1319,11 +1328,12 @@ Then(
   "the keys of {string} and {string} are nowhere in the harness container of the Workspace's Custodian or in its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld, a: string, b: string): Promise<void> {
-    for (const name of [a, b]) {
+    const values = [a, b].map((name) => {
       const value = this.mcpKeys?.[name];
       assert.ok(value, `setupKind made the value of ${name}`);
-      await assertNotInWorkspace(this, value, `the value of ${name}`);
-    }
+      return value;
+    });
+    await assertNotInWorkspace(this, `a value of ${a} (#0) or ${b} (#1)`, ...values);
   },
 );
 
@@ -1477,7 +1487,7 @@ When(
     const ports = [HARNESS_TLS_PORT, 8444, 443];
     const fromSandbox =
       CONNECT_PROBE +
-      `(async()=>{const out={};for(const p of ${JSON.stringify(ports)})out[p]=await probe(${JSON.stringify(address)},p);` +
+      `(async()=>{const out={};await Promise.all(${JSON.stringify(ports)}.map(async(p)=>{out[p]=await probe(${JSON.stringify(address)},p)}));` +
       `console.log("OWN-HARNESS "+JSON.stringify(out))})()`;
     const sandboxSays = await sandboxExec(this, [SANDBOX_NODE, "-e", fromSandbox]);
     const noKey =
@@ -1486,9 +1496,9 @@ When(
       `s.on("connect",()=>{out.tcp=true});` +
       `s.on("secureConnect",()=>{out.secure=true;out.cert=!!s.getPeerCertificate().raw;s.write("GET /agents HTTP/1.1\\r\\nhost: harness\\r\\nconnection: close\\r\\n\\r\\n")});` +
       `s.on("data",(d)=>{out.got+=d.toString("latin1")});` +
-      `const done=(why)=>{if(!out.end){out.end=why;console.log("NO-KEY "+JSON.stringify(out));s.destroy()}};` +
+      `const done=(why)=>{clearTimeout(t);if(!out.end){out.end=why;console.log("NO-KEY "+JSON.stringify(out));s.destroy()}};` +
       `s.on("error",(e)=>done("ERR "+(e.code||e.message)));s.on("close",()=>done("closed"));` +
-      `setTimeout(()=>done("timeout"),10000);`;
+      `const t=setTimeout(()=>done("timeout"),10000);`;
     const orchestratorSays = await kubectl(this, ["exec", "deployment/jr2-orchestrator", "--", "node", "-e", noKey]);
     this.podSays = `${sandboxSays}\n${orchestratorSays}`;
   },
@@ -3070,31 +3080,28 @@ Then(
   },
 );
 
+/** What the last sweep of Repos said on stderr. */
+const sweepSaid = new WeakMap<E2EWorld, string>();
+
 When(
-  "I sweep Repos no run attached within {string}, once repo {string} is that old",
+  "I sweep Repos no run attached within {string}",
   { timeout: 300_000 },
-  async function (this: E2EWorld, ttl: string, url: string): Promise<void> {
-    for (let i = 0; i < 24; i++) {
-      // No `-n`: `jr2 gc` reads every instance namespace on the cluster (ADR-0039/0051).
-      const r = await this.runCli(["gc", "--repo-ttl", ttl], { namespaced: false });
-      assert.equal(r.code, 0, `jr2 gc failed: ${r.stderr}`);
-      if ((await cacheRepoOf(this, url)) === undefined) {
-        assert.match(
-          r.stderr,
-          new RegExp(`${this.namespace}: removed [^\\n]*\\d+ cached Repo\\(s\\)`),
-          `the sweep narrates what it took: ${r.stderr}`,
-        );
-        return;
-      }
-      await sleep(10_000);
-    }
-    throw new Error(`Repo ${url} was never swept under --repo-ttl ${ttl} (last gc said: ${this.last?.stderr})`);
+  async function (this: E2EWorld, ttl: string): Promise<void> {
+    // No `-n`: `jr2 gc` reads every instance namespace on the cluster (ADR-0039/0051).
+    const r = await this.runCli(["gc", "--repo-ttl", ttl], { namespaced: false });
+    assert.equal(r.code, 0, `jr2 gc failed: ${r.stderr}`);
+    sweepSaid.set(this, r.stderr);
   },
 );
 
 Then(
   "jr2 status no longer lists repo {string}, and the cache's volume holds no folder of it",
   async function (this: E2EWorld, url: string): Promise<void> {
+    assert.match(
+      sweepSaid.get(this) ?? "",
+      new RegExp(`${this.namespace}: removed [^\\n]*\\d+ cached Repo\\(s\\)`),
+      "the sweep narrates what it took",
+    );
     const repo = await cacheRepoOf(this, url);
     assert.equal(repo, undefined, `the cache still reports the Repo after the sweep: ${JSON.stringify(repo)}`);
     // `jr2 status` reads the cache's state files, so the bytes are read on the volume itself: no
@@ -3887,7 +3894,7 @@ Then(
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.echoToken, "setupKind made this scenario's echo token");
-    await assertNotInWorkspace(this, this.echoToken, "the echo token");
+    await assertNotInWorkspace(this, "the echo token", this.echoToken);
   },
 );
 
@@ -4247,17 +4254,12 @@ Then(
     const key = await effectorKeyOf(this, ws.custodianPod);
     effectorKeys.set(this, key);
     const pod = await runningCommandPod(this);
-    for (const [what, value] of [
-      ["the Effector's key", pemBody(key)],
-      ["the bearer, which the command does not name", this.echoBearer],
-    ] as const) {
-      const out = await kubectlInput(
-        this,
-        ["exec", "-i", `pod/${pod}`, "-c", "command", "--", SANDBOX_NODE, "-e", KEY_SCAN],
-        value,
-      );
-      assert.equal(out.trim(), "CLEAN", `the Command pod ${pod} holds ${what}: ${out.trim()}`);
-    }
+    const out = await scanFor(this, pod, "command", pemBody(key), this.echoBearer);
+    assert.equal(
+      out,
+      "CLEAN",
+      `the Command pod ${pod} holds the Effector's key (#0) or the bearer, which the command does not name (#1): ${out}`,
+    );
     const r = await this.runCli(["send", this.runId!, "--gate", cut, "--event", "go"]);
     assert.equal(r.code, 0, `jr2 send failed: ${r.stderr}`);
     const after = await gateOpen(this, "after");
@@ -4451,8 +4453,10 @@ When("the held Effect is released", async function (this: E2EWorld): Promise<voi
 
 /** The processes of the Command pod's `command` container whose argv is the `effected` workflow's
  * `sleep 7213`, or undefined when the pod is gone. The pattern is `721[3]`, so the grep that reads
- * `/proc` never matches itself. Only the errors of a pod that is gone or has ended count as gone. */
-async function lingering(world: E2EWorld, pod: string): Promise<string[] | undefined> {
+ * `/proc` never matches itself. Only the errors of a pod that is gone or has ended count as gone. An
+ * exec that ends with 137 was killed with the container, which ended while the exec ran: that is no
+ * answer, so the step asks again, and the next one says that the pod has ended. */
+async function lingering(world: E2EWorld, pod: string, tries = 20): Promise<string[] | undefined> {
   try {
     const out = await kubectl(world, [
       "exec",
@@ -4468,6 +4472,10 @@ async function lingering(world: E2EWorld, pod: string): Promise<string[] | undef
   } catch (err) {
     const text = String((err as { stderr?: string }).stderr ?? err);
     if (/NotFound|not found|completed pod|container not found|is not running/i.test(text)) return undefined;
+    if (tries > 1 && /exit code 137/.test(text)) {
+      await sleep(500);
+      return lingering(world, pod, tries - 1);
+    }
     throw err;
   }
 }

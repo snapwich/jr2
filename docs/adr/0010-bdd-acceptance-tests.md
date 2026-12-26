@@ -68,13 +68,18 @@ Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
   back to rest: its live runs are cancelled, its Workspaces go with their pods, the scripted servers forget their
   requests, and the namespace must hold the same objects as after the converge. An Instance that does not get there, or
   whose scenario failed, is thrown away, and the next scenario converges a new one: a fault of one scenario costs a
-  converge, and never the result of another scenario. A scenario that changes the Instance itself, or that asserts on
-  its converge, has the tag `@own-instance`. The `@docker`, `@model` and `@dist` scenarios each converge their own.
-  **The tier has a time budget: 20 minutes** on a developer's host, `@docker` included. `just e2e-kind` prints its time
-  against the budget and its slowest scenarios. It is a warning and not a failure, because a loaded host makes a run
-  slow too. **The host address behind the provider's name is discovered, not assumed.** The scripted provider runs
-  host-side. A Harness reaches it through the `proxy` of its Custodian, which dials it, and the dial guard permits its
-  private address because the Instance's config names the provider by that exact name or address
+  converge, and never the result of another scenario. A scenario deletes each object that it made in the namespace,
+  because an Instance that is thrown away costs a worker about two minutes; the report of `just e2e-kind` names each
+  one. A scenario that changes the Instance in a way that the next one cannot use, or that needs another converge than
+  the shared one, has the tag `@own-instance`. The `@docker` scenarios share an Instance of their own in the same way.
+  The `@model` and `@dist` scenarios each converge their own. **The tier has a time budget: 20 minutes** on a
+  developer's host, `@docker` included. `just e2e-kind` prints its time against the budget and its slowest scenarios. It
+  is a warning and not a failure, because a loaded host makes a run slow too. Most of the tier's time is waiting and not
+  work, so a step that proves that some dials get no answer makes them at once and waits out one bound, and the tier's
+  clusters set the kubelet's two periods of one minute to ten seconds (`e2e/clusters/kind.yaml`). **The host address
+  behind the provider's name is discovered, not assumed.** The scripted provider runs host-side. A Harness reaches it
+  through the `proxy` of its Custodian, which dials it, and the dial guard permits its private address because the
+  Instance's config names the provider by that exact name or address
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the tier needs the one address
   that routes from the cluster back to this process — and it is not the same on every machine. On Linux the daemon IS
   the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker Desktop) that gateway
@@ -97,10 +102,11 @@ Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
   was a second instance of the same defect). Parallelism does not create those windows, it only samples them more often
   — which is why any tier flake that vanishes at `--parallel 1` should be read as a routability-class defect first, not
   as an isolation bug. Measured: **degree 4 → 8 consecutive runs, 88/88 scenarios, 1m30–1m43s each** on a sealed tree
-  (serial: ~5m). **The wired default is now `--parallel 4`** (in the `kind` profile, so a direct
-  `npx cucumber-js --profile kind` gets it too); pass `--parallel 1` to bisect a suspected isolation bug. The `@docker`
-  scenarios converge a second Instance, so they are in the `kind-docker` profile, which `just e2e-kind` runs after the
-  `kind` profile ends: two Instances that converge at once take each other's images from the node
+  (serial: ~5m). **The wired default is `--parallel 5`** (in the `kind` profile; measured on a host of 16 cpus and 45
+  GB, 2026-12-25: with six workers no scenario was slower than with four, and more than half of the cpu was idle; a
+  direct `npx cucumber-js --profile kind` gets it too); pass `--parallel 1` to bisect a suspected isolation bug. The
+  `@docker` scenarios converge a second Instance, so they are in the `kind-docker` profile, which `just e2e-kind` runs
+  after the `kind` profile ends: two Instances that converge at once take each other's images from the node
   ([ADR-0039](0039-image-garbage-collects-by-reachability.md)). Three tier changes came out of the hunt and stay. A
   FAILED `@kind` scenario dumps its evidence (the provider's request count, `jr2 status`, the Harness's `?view=history`,
   every pod log with timestamps, events, EndpointSlices) to `e2e/.tmp/kind-failures/` before its namespace is deleted.

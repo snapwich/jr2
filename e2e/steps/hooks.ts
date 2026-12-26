@@ -30,8 +30,12 @@ Before({ tags: "@kind and @own-instance and not @docker" }, async function (this
 });
 
 // Docker access (ADR-0085) has an Instance of its own (World.setupDocker): the kind tier's setup, on
-// that folder.
-Before({ tags: "@kind and @docker" }, async function (this: E2EWorld): Promise<void> {
+// that folder. The scenarios of the `kind-docker` profile share it in the same way. No profile runs
+// scenarios that share this Instance beside ones that share the kind instance.
+Before({ tags: "@kind and @docker and not @own-instance" }, async function (this: E2EWorld): Promise<void> {
+  await this.setupSharedKind(() => this.setupDocker());
+});
+Before({ tags: "@kind and @docker and @own-instance" }, async function (this: E2EWorld): Promise<void> {
   await this.setupDocker();
 });
 

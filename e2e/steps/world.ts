@@ -54,6 +54,7 @@ import { startFakeAnthropic, type FakeAnthropic } from "../lib/fake-anthropic.ts
 import { LOOKUP_TOOL, startFakeMcp, type FakeMcp } from "../lib/fake-mcp.ts";
 import type { InstalledKit } from "../lib/dist-kit.ts";
 import { startCollector, type Collector } from "../lib/otlp-collector.ts";
+import { THROWN_AWAY } from "../lib/kind-budget.ts";
 import { objectsOf, rest } from "../lib/shared-kind.ts";
 
 /** The `jr2` bin (the `.js` shim that type-erases the kit's `.ts` sources), resolved from this
@@ -174,6 +175,12 @@ type SharedKind = {
 let sharedKind: SharedKind | undefined;
 
 export class E2EWorld {
+  /** Cucumber's `log`, which writes a text into the message file. Absent on a world that no scenario has. */
+  private readonly log?: (text: string) => void;
+  constructor(opts: { log?: (text: string) => void } = {}) {
+    this.log = opts.log;
+  }
+
   /** The temp instance folder (holds `jr2.config.ts`, `workflows/`, and the runtime `.jr2/`). */
   dir = "";
   /** The temp folder that this scenario made, the only folder that `cleanup` deletes. It is a field of
@@ -361,9 +368,9 @@ export class E2EWorld {
    * @kind: take over the Instance that this worker's last scenario left at rest, or set up a fresh
    * one, which this scenario then converges and leaves to the next (`lib/shared-kind.ts`).
    */
-  async setupSharedKind(): Promise<void> {
+  async setupSharedKind(setup = (): Promise<void> => this.setupKind()): Promise<void> {
     this.sharesKind = true;
-    if (sharedKind === undefined) return this.setupKind();
+    if (sharedKind === undefined) return setup();
     Object.assign(this, sharedKind.fields);
     this.extraEnv = { ...sharedKind.env };
     this.last = sharedKind.converge;
@@ -389,6 +396,17 @@ export class E2EWorld {
     };
   }
 
+  /**
+   * @kind: the scenario wrote these Secrets again through the product, and the Instance is whole with
+   * the new values: the shared Instance's objects have the versions that they have now.
+   */
+  async keepSecrets(...names: string[]): Promise<void> {
+    if (!this.tookOver) return;
+    const now = await objectsOf((args) => this.kubectlHere(args));
+    const of = (o: string): boolean => names.some((n) => o.startsWith(`Secret/${n}@`));
+    sharedKind!.made = [...sharedKind!.made.filter((o) => !of(o)), ...now.filter(of)];
+  }
+
   private async kubectlHere(args: string[]): Promise<string> {
     return execKubectl(["--namespace", this.namespace!, ...args]);
   }
@@ -407,7 +425,9 @@ export class E2EWorld {
       return rest((args) => this.kubectlHere(args), new JR2Client(url, undefined, token), shared.made);
     })().catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
     if (why !== undefined) {
-      console.error(`[kind] ${this.namespace}: the shared Instance is thrown away: ${why}`);
+      // On stderr for the reader of the run, and in the message file for the budget's report.
+      console.error(`[kind] ${this.namespace}: ${THROWN_AWAY}: ${why}`);
+      this.log?.(`${THROWN_AWAY}: ${why}`);
       return false;
     }
     for (const server of [this.provider, this.anthropic, this.mcp, this.traces]) server?.reset();

@@ -12,8 +12,9 @@
 //     next scenario converges a new one. So a fault of one scenario costs one converge, and never the
 //     result of another scenario.
 //
-// A scenario that changes the Instance itself, or that asserts on its converge, has the tag
-// `@own-instance` and converges its own.
+// A scenario that changes the Instance in a way that the next one cannot use, or that needs another
+// converge than the shared one, has the tag `@own-instance` and converges its own. One that writes a
+// Secret again through the product, and leaves the Instance whole, says so (`E2EWorld.keepSecrets`).
 
 import { setTimeout as sleep } from "node:timers/promises";
 import type { JR2Client } from "@jr2/cli";

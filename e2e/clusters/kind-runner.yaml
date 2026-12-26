@@ -8,7 +8,8 @@
 # necessary. A developer's cluster (e2e/clusters/kind.yaml) has one node: a host with more cpu needs no second.
 #
 # Each node has the settings of the node of e2e/clusters/kind.yaml, and the two files must agree: the host's
-# /dev/shm over the node's, and the cgroupfs driver of the kubelet and of runc (e2e/clusters/kind.yaml says why).
+# /dev/shm over the node's, the cgroupfs driver of the kubelet and of runc, and the two short periods of the kubelet
+# (e2e/clusters/kind.yaml says why).
 # The two nodes mount the one /dev/shm of the runner. Kata's QEMU makes the file of each VM's memory there with a unique
 # name, and removes its name at once, so the VMs of the two nodes do not share a file; the guest memory of each Sandbox
 # that runs at once is in that one tmpfs. No device of the host is mounted: each node is privileged and sees the host's
@@ -39,6 +40,8 @@ kubeadmConfigPatches:
   - |
     kind: KubeletConfiguration
     cgroupDriver: cgroupfs
+    syncFrequency: 10s
+    volumeStatsAggPeriod: 10s
 # The patches of e2e/clusters/kind.yaml (it says why): per-registry configuration of containerd, and runc's half of
 # the cgroupfs driver.
 containerdConfigPatches:

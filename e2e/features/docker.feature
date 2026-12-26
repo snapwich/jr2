@@ -80,6 +80,7 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
     had, and its admission policy `jr2-sandbox-privileged` refuses each pod there that does not meet `restricted`, but
     for the daemon's container of a Sandbox's pod on jr2's RuntimeClass. Two server-side dry runs prove both.
 
+    @own-instance
     Scenario: the converge sets the level privileged over baseline, and the policy is in force
       Given the scenario's namespace enforces the Pod Security level "baseline"
       When I converge the kind instance
@@ -90,6 +91,7 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
     A Docker daemon's privileged container on the node's kernel is root on the node, so in the node's-kernel case
     `jr2 up` refuses each Machine whose `workspace()` asks for Docker access, by name, and never gives it less.
 
+    @own-instance
     Scenario: the converge names the Workflow with Docker access and the Isolation case
       When I converge the kind instance
       Then the converge is refused for Docker access in the node's-kernel case

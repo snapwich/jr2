@@ -1,5 +1,6 @@
 // The time budget of the @kind tier (ADR-0010): `just e2e-kind` prints how long the whole tier took
-// against it, and the slowest scenarios. It is a warning and never a failure, because a loaded host
+// against it, the shared Instances that were thrown away (`shared-kind.ts`: each one costs the wait for its
+// rest and a converge, about 2 minutes of a worker), and the slowest scenarios. It is a warning and never a failure, because a loaded host
 // makes a run slow too. e2e/AGENTS.md says what a change to the tier does when the tier is over.
 //
 //   node lib/kind-budget.ts <message file>...   (cucumber's `message` format, one file per profile)
@@ -8,6 +9,8 @@ import { existsSync, readFileSync } from "node:fs";
 
 export const KIND_BUDGET_MINUTES = 20;
 const SLOWEST = 8;
+/** What the world logs in the message file when it throws a shared Instance away, before the reason. */
+export const THROWN_AWAY = "the shared Instance is thrown away";
 
 type Time = { seconds: number; nanos: number };
 type Message = {
@@ -15,6 +18,7 @@ type Message = {
   testCase?: { id: string; pickleId: string };
   testCaseStarted?: { id: string; testCaseId: string; timestamp: Time };
   testCaseFinished?: { testCaseStartedId: string; timestamp: Time };
+  attachment?: { testCaseStartedId?: string; body: string };
   testRunStarted?: { timestamp: Time };
   testRunFinished?: { timestamp: Time };
 };
@@ -25,6 +29,7 @@ const at = (t: Time): number => t.seconds + t.nanos / 1e9;
 export function budgetReport(runs: readonly string[], minutes = KIND_BUDGET_MINUTES): string[] {
   let seconds = 0;
   const scenarios: Array<{ name: string; seconds: number }> = [];
+  const thrown: string[] = [];
   for (const run of runs) {
     const pickles = new Map<string, string>();
     const cases = new Map<string, string>();
@@ -39,6 +44,11 @@ export function budgetReport(runs: readonly string[], minutes = KIND_BUDGET_MINU
       if (m.testRunFinished && begin !== undefined) seconds += at(m.testRunFinished.timestamp) - begin;
       const s = m.testCaseStarted;
       if (s) started.set(s.id, { name: cases.get(s.testCaseId) ?? "?", at: at(s.timestamp) });
+      const a = m.attachment;
+      if (a?.body.startsWith(THROWN_AWAY)) {
+        const name = started.get(a.testCaseStartedId ?? "")?.name ?? "?";
+        thrown.push(`  ${a.body} (after "${name}")`);
+      }
       const f = m.testCaseFinished;
       const start = f && started.get(f.testCaseStartedId);
       if (start) scenarios.push({ name: start.name, seconds: at(f.timestamp) - start.at });
@@ -50,6 +60,7 @@ export function budgetReport(runs: readonly string[], minutes = KIND_BUDGET_MINU
   return [
     `time budget: ${scenarios.length} scenarios in ${took} of ${minutes} minutes` +
       (over ? ` — OVER by ${((seconds - minutes * 60) / 60).toFixed(1)}: win it back (e2e/AGENTS.md)` : ""),
+    ...thrown,
     ...scenarios
       .sort((a, b) => b.seconds - a.seconds)
       .slice(0, SLOWEST)
