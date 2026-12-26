@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { budgetReport } from "./kind-budget.ts";
+import { budgetReport, THROWN_AWAY } from "./kind-budget.ts";
 
 const t = (seconds: number) => ({ seconds, nanos: 0 });
 /** The message file of a run that took `total` seconds, with scenarios one after another. */
@@ -30,6 +30,16 @@ test("the time of the tier is the sum of its profiles, and the slowest scenarios
 
 test("a tier over its budget says by how much", () => {
   assert.match(budgetReport([run(1_290, { a: 1 })], 20)[0]!, /in 21\.5 of 20 minutes — OVER by 1\.5/);
+});
+
+test("a shared Instance that was thrown away is in the report, with its scenario and the reason", () => {
+  const lines = run(60, { leaves: 30 }).trimEnd().split("\n");
+  const body = `${THROWN_AWAY}: Service/follow is new`;
+  lines.splice(-2, 0, JSON.stringify({ attachment: { testCaseStartedId: "s-leaves", body } }));
+  assert.equal(
+    budgetReport([lines.join("\n")])[1],
+    '  the shared Instance is thrown away: Service/follow is new (after "leaves")',
+  );
 });
 
 test("a run with no scenario has no report", () => {

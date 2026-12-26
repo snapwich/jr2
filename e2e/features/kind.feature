@@ -262,7 +262,6 @@ Feature: a workspace() run drives a real Sandbox on kind
     the Instance Effector, which holds its key as an Effect secret. The server records the
     Authorization header of every request, and refuses a request that has no value of a key.
 
-    @own-instance
     Scenario: the Agent calls a tool of each of two servers on one host, each with its own key, then picks
       Given the kind instance is serving
       Then the converge listed the tools of "lookup-a" and "lookup-b" from a check pod
@@ -966,7 +965,6 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the orchestrator starts again
       Then the run failed with reason "the Sandbox was lost"
 
-    @own-instance
     Scenario: a pod of the pair that the kubelet evicts makes the Workspace Lost with the kubelet's reason and words
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
@@ -974,6 +972,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the orchestrator stops
       And the Harness writes its /tmp past the size limit of its volume
       Then the run's Workspace object is Lost with the kubelet's eviction of the Custodian pod, in the kubelet's words
+      When the orchestrator starts again
+      Then the run failed with reason "the Sandbox was lost"
 
     Scenario: a Custodian pod that the kubelet evicts during a Turn makes the body get workspace.lost
       Given the kind instance is serving
@@ -1243,7 +1243,6 @@ Feature: a workspace() run drives a real Sandbox on kind
     `crictl rmi` exits 0 either way. So "the sweep removed it" is only checkable on a real node, by
     asking containerd itself what it still holds afterwards.
 
-    @own-instance
     Scenario: jr2 gc takes the unreachable image off every node and keeps what this instance runs
       Given the kind instance is serving
       # Labeled like an image `jr2 up` built and then replaced — the iteration garbage the sweep
@@ -1319,11 +1318,11 @@ Feature: a workspace() run drives a real Sandbox on kind
     ADR-0051. Eviction is reachability plus age: `jr2 gc --repo-ttl` tells the Instance's Repo
     cache to remove each Repo that no held Assembly binds and that no Custodian asked for within the
     TTL, and the cache removes its bare repository from its volume. A per-run Repo is the one on
-    that clock — a bound one (`app.git`, in every namespace) never is. The other seed repository is
+    that clock — a bound one (`app.git`, in every namespace) never is. So a sweep with a TTL of an hour
+    leaves it, and one with the TTL 0 takes it. The other seed repository is
     named so the per-run identity is one no Machine binds; the same url spelled differently would be
     the bound Repo.
 
-    @own-instance
     Scenario: a per-run Repo outlives its run until the sweep, and the sweep clears it from the cache
       Given the kind instance is serving
       When I start the "perrun" workflow with repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" detached
@@ -1333,7 +1332,9 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's body settled as "finished"
       And the run's Sandbox is destroyed
       And the Instance's Repo cache still holds repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
-      When I sweep Repos no run attached within "1m", once repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" is that old
+      When I sweep Repos no run attached within "1h"
+      Then the Instance's Repo cache still holds repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
+      When I sweep Repos no run attached within "0"
       Then jr2 status no longer lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git", and the cache's volume holds no folder of it
       And jr2 status still lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" as bound
 
@@ -1413,7 +1414,6 @@ Feature: a workspace() run drives a real Sandbox on kind
     it changes. So a rotation rolls no pod, and `jr2 caller rotate` returns only when the Orchestrator has read the new digest: from then the old value is refused and the new value works. The CLI on a kube context is the
     Caller token/instance, on behalf of the user that a SelfSubjectReview names.
 
-    @own-instance
     Scenario: the CLI is token/instance for the kube user, a named token is its own Caller, and a rotated value is refused
       Given the kind instance is serving
       When I ask who I am

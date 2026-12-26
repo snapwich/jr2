@@ -61,7 +61,12 @@ export type FakeMcp = {
   /** The names `tools/list` gives now. A step can take a tool away before the converge: the call
    * of a tool that is not listed answers with the JSON-RPC error -32602. */
   listed: Set<string>;
-  /** Forget every request (`shared-kind.ts`). */
+  /** The requests of the converge (`jr2 up`), which `reset` keeps: it lists the tools one time for all
+   * the scenarios that share its Instance. */
+  converged: FakeMcpRequest[];
+  /** Mark the end of the converge: each request up to now moves to `converged`. */
+  markConverged(): void;
+  /** Forget every request since the converge (`shared-kind.ts`). */
   reset(): void;
   close(): Promise<void>;
 };
@@ -76,6 +81,7 @@ export async function startFakeMcp(opts: {
   tokens?: readonly string[];
 }): Promise<FakeMcp> {
   const requests: FakeMcpRequest[] = [];
+  const converged: FakeMcpRequest[] = [];
   const listed = new Set(opts.tools.map((t) => t.name));
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
   let seq = 0;
@@ -190,7 +196,11 @@ export async function startFakeMcp(opts: {
     port,
     path: PATH,
     requests,
+    converged,
     listed,
+    markConverged: () => {
+      converged.push(...requests.splice(0));
+    },
     reset: () => {
       requests.length = 0;
     },

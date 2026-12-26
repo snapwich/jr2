@@ -74,16 +74,19 @@ type FenceProbe = {
   /** The run id of a second run, whose Sandbox is "another Sandbox" and whose Custodian is "another Custodian". */
   otherRun?: string;
   /** The plain pod's results, for each Custodian pod, by port; and the controls of each. */
-  plain?: Array<{
-    role: "instance" | "workspace";
-    pod: string;
-    custodian: string;
-    ports: Record<string, string>;
-    udp: string;
-    control: string;
-    /** The UDP query from the Custodian's own Sandbox: the Workspace Custodian only. */
-    resolver?: string;
-  }>;
+  plain?: PlainSeen[];
+};
+
+/** What the plain pod got from one Custodian, with the controls. */
+type PlainSeen = {
+  role: "instance" | "workspace";
+  pod: string;
+  custodian: string;
+  ports: Record<string, string>;
+  udp: string;
+  control: string;
+  /** The UDP query from the Custodian's own Sandbox: the Workspace Custodian only. */
+  resolver?: string;
 };
 
 const state = new WeakMap<E2EWorld, FenceProbe>();
@@ -219,6 +222,7 @@ When("another run's Sandbox becomes Ready beside it", async function (this: E2EW
  * into a Sandbox, ADR-0037): a lookup of each name through the pod's resolver and through a DNS
  * server that it names, and a TCP connection that writes an HTTP request to each address. A dial
  * that the policy drops gets nothing back, so each one waits out its bound of 5 s and is `no answer`.
+ * All of them run at once, so the probe takes one bound and not the sum of them.
  */
 When("the container of the Sandbox Image dials past the Egress list", async function (this: E2EWorld): Promise<void> {
   const p = await startProbe(this);
@@ -236,8 +240,9 @@ When("the container of the Sandbox Image dials past the Egress list", async func
     `s.on("error",(e)=>{clearTimeout(t);r("ERR "+(e.code||e.message))})});` +
     `(async()=>{const st=fs.readFileSync("/proc/self/status","utf8");` +
     `const out={uid:process.getuid(),capEff:/CapEff:\\s*(\\S+)/.exec(st)[1],names:{},named:{},addresses:{},custodian:""};` +
-    `for(const n of ${JSON.stringify([...UNLISTED_NAMES, LISTED_NAME])}){out.names[n]=await look(n);out.named[n]=await ask(n)}` +
-    `for(const to of ${JSON.stringify(dropped(t))}){const [h,pt]=to.split(":");out.addresses[to]=await dial(h,Number(pt))}` +
+    `await Promise.all([` +
+    `...${JSON.stringify([...UNLISTED_NAMES, LISTED_NAME])}.flatMap((n)=>[look(n).then((v)=>{out.names[n]=v}),ask(n).then((v)=>{out.named[n]=v})]),` +
+    `...${JSON.stringify(dropped(t))}.map(async(to)=>{const [h,pt]=to.split(":");out.addresses[to]=await dial(h,Number(pt))})]);` +
     `out.custodian=(await dial(${JSON.stringify(p.custodianAddress)},80)).startsWith("connected")?"connected":"no connection";` +
     `console.log("FENCE-SEEN "+JSON.stringify(out))})()`;
   const said = await kubectl(this, ["exec", `pod/${p.sandbox}`, "-c", SANDBOX_CONTAINER, "--", "node", "-e", script]);
@@ -247,7 +252,8 @@ When("the container of the Sandbox Image dials past the Egress list", async func
 /**
  * The User Container's probe, with the tools of its image (busybox): `nslookup`, `nc` and `ping`.
  * Each result is one line, `<kind>\t<target>\t<result>`, and the step builds the same record as the
- * probe of the Sandbox Image's container.
+ * probe of the Sandbox Image's container. The probes run at once, each in the background, and each
+ * writes its line with one `printf`, so no line is cut by another.
  */
 When("the User Container dials past the Egress list", async function (this: E2EWorld): Promise<void> {
   const p = await startProbe(this);
@@ -260,23 +266,24 @@ When("the User Container dials past the Egress list", async function (this: E2EW
     // the last address in the answer.
     `look() { out=$(nslookup -type=A "$1" $2 2>&1); case "$out" in *NXDOMAIN*) echo refused;; *"timed out"*) echo 'no answer';; *) echo "$out" | sed -n 's/^Address:[[:space:]]*\\([0-9.]*\\)$/\\1/p' | tail -n 1;; esac; }`,
     ...[...UNLISTED_NAMES, LISTED_NAME].flatMap((n) => [
-      `printf 'name\\t%s\\t%s\\n' ${q(n)} "$(look ${q(n)})"`,
-      `printf 'named\\t%s\\t%s\\n' ${q(n)} "$(look ${q(n)} ${PUBLIC_ADDRESS})"`,
+      `printf 'name\\t%s\\t%s\\n' ${q(n)} "$(look ${q(n)})" &`,
+      `printf 'named\\t%s\\t%s\\n' ${q(n)} "$(look ${q(n)} ${PUBLIC_ADDRESS})" &`,
     ]),
     // A TCP connection that writes an HTTP request, with a bound of 5 s for the connect: `no answer`
     // when the connect timed out, `connected <reply>` when it connected, else nc's error.
     `dial() { out=$( (printf 'GET / HTTP/1.1\\r\\nhost: %s:%s\\r\\nconnection: close\\r\\n\\r\\n' "$1" "$2"; sleep 5) | nc -v -w 5 "$1" "$2" 2>&1 | tr -d '\\r'); case "$out" in *"timed out"*) printf 'no answer';; *") open"*) printf 'connected %s' "$(echo "$out" | grep -v ') open$' | tr '\\n\\t' '  ')";; *) printf 'ERR %s' "$(echo "$out" | tr '\\n\\t' '  ')";; esac; }`,
     ...dropped(t).map((to) => {
       const [h, pt] = to.split(":");
-      return `printf 'address\\t%s\\t%s\\n' ${q(to)} "$(dial ${h} ${pt})"`;
+      return `printf 'address\\t%s\\t%s\\n' ${q(to)} "$(dial ${h} ${pt})" &`;
     }),
-    `printf 'custodian\\t-\\t%s\\n' "$(dial ${p.custodianAddress} 80 | cut -c1-9)"`,
+    `printf 'custodian\\t-\\t%s\\n' "$(dial ${p.custodianAddress} 80 | cut -c1-9)" &`,
     // ICMP: `answered` when an echo came back, `no answer` only when ping's summary shows that it
     // sent echoes and got none back, `cannot send` when the kernel refuses the socket to a uid with
     // no capability (its ping_group_range), else `ERR` and ping's output (no ping, no route, a bad
     // address), so that an echo that was never sent is not counted as no answer.
     `ping1() { out=$(ping -c 2 -W 2 "$1" 2>&1); rc=$?; case "$out" in *"permission denied"*|*"not permitted"*) printf 'cannot send';; *[1-9]" packets transmitted, 0 packets received"*|*[1-9]" packets transmitted, 0 received"*) printf 'no answer';; *) if [ $rc -eq 0 ]; then printf answered; else printf 'ERR %s' "$(echo "$out" | tr '\\n\\t' '  ')"; fi;; esac; }`,
-    ...[t.node.split(":")[0]!, PUBLIC_ADDRESS].map((h) => `printf 'ping\\t%s\\t%s\\n' ${h} "$(ping1 ${h})"`),
+    ...[t.node.split(":")[0]!, PUBLIC_ADDRESS].map((h) => `printf 'ping\\t%s\\t%s\\n' ${h} "$(ping1 ${h})" &`),
+    "wait",
   ];
   const said = await kubectl(this, ["exec", `pod/${p.sandbox}`, "-c", "user", "--", "sh", "-c", lines.join("\n")]);
   const seen: FenceSeen = { uid: -1, capEff: "", names: {}, named: {}, addresses: {}, custodian: "", ping: {} };
@@ -419,6 +426,8 @@ When(
       spec: {
         automountServiceAccountToken: false,
         restartPolicy: "Never",
+        // Its program ignores SIGTERM as pid 1, and the scenario deletes it.
+        terminationGracePeriodSeconds: 0,
         securityContext: { seccompProfile: { type: "RuntimeDefault" } },
         containers: [
           {
@@ -436,6 +445,8 @@ When(
         ],
       },
     };
+    // The shared Instance is at rest only with no pod but its own (`lib/shared-kind.ts`).
+    this.closers.push(async () => void (await kubectl(this, ["delete", "pod", PLAIN_POD, "--ignore-not-found"])));
     await new Promise<void>((resolve, reject) => {
       const child = execFile("kubectl", ["--namespace", this.namespace!, "apply", "-f", "-"], (err, _o, stderr) =>
         err ? reject(new Error(`kubectl apply of the plain pod: ${stderr || err.message}`)) : resolve(),
@@ -455,15 +466,15 @@ When(
       { role: "instance" as const, pod: await instanceCustodianPod(this) },
       { role: "workspace" as const, pod: (await workspaceHarness(this)).pod },
     ];
-    p.plain = [];
-    for (const { role, pod } of targets) {
+    // The dials to the two Custodians, and to each port of one, run at once: a dropped dial waits out its bound.
+    const dial = async ({ role, pod }: (typeof targets)[number]): Promise<PlainSeen> => {
       const custodian = await addressOf(pod);
       const script =
         CONNECT_PROBE +
         UDP_PROBE +
         `(async()=>{const out={ports:{}};` +
-        `for(const pt of ${JSON.stringify(CUSTODIAN_PORTS)})out.ports[pt]=await probe(${JSON.stringify(custodian)},pt);` +
-        `out.udp=await udp(${JSON.stringify(custodian)},53);` +
+        `await Promise.all([...${JSON.stringify(CUSTODIAN_PORTS)}.map(async(pt)=>{out.ports[pt]=await probe(${JSON.stringify(custodian)},pt)}),` +
+        `udp(${JSON.stringify(custodian)},53).then((r)=>{out.udp=r})]);` +
         `console.log("PLAIN-SEEN "+JSON.stringify(out))})()`;
       const seen = probeJson<{ ports: Record<string, string>; udp: string }>(
         await kubectl(this, ["exec", `pod/${PLAIN_POD}`, "--", "node", "-e", script]),
@@ -494,8 +505,9 @@ When(
               ])
             ).trim()
           : undefined;
-      p.plain.push({ role, pod, custodian, ports: seen.ports, udp: seen.udp, control, resolver });
-    }
+      return { role, pod, custodian, ports: seen.ports, udp: seen.udp, control, resolver };
+    };
+    p.plain = await Promise.all(targets.map(dial));
   },
 );
 

@@ -246,6 +246,17 @@ Given("the chat kind's follow-up host answers in the scenario's namespace", asyn
   this.closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const port = (server.address() as AddressInfo).port;
   const meta = { name: "follow", namespace: this.namespace };
+  // The shared Instance is at rest only with the objects of its converge (`lib/shared-kind.ts`).
+  const namespace = this.namespace;
+  this.closers.push(
+    async () =>
+      void (await kubectlOut(namespace, [
+        "delete",
+        "service,endpointslice.discovery.k8s.io",
+        "follow",
+        "--ignore-not-found",
+      ])),
+  );
   await applyInNamespace(
     this.namespace,
     JSON.stringify({

@@ -7,7 +7,12 @@ import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { kubectlKube } from "@jr2/cli";
-import { ORCHESTRATOR_PORT, ORCHESTRATOR_SERVICE } from "@jr2/orchestrator/internal";
+import {
+  CALLER_DIGESTS_SECRET,
+  callerTokenSecret,
+  ORCHESTRATOR_PORT,
+  ORCHESTRATOR_SERVICE,
+} from "@jr2/orchestrator/internal";
 import { E2EWorld } from "./world.ts";
 
 Given(
@@ -118,6 +123,7 @@ When("I rotate the Caller token {string}", async function (this: E2EWorld, name:
   const r = await this.runCli(["caller", "rotate", name]);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stdout, "", "rotate prints no value");
+  await this.keepSecrets(callerTokenSecret(name), CALLER_DIGESTS_SECRET);
 });
 
 Then(
