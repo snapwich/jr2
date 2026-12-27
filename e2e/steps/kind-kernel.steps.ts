@@ -417,6 +417,9 @@ Then(
 /** The port of the Agent's server in the `seated` Rule. */
 const SEATED_SERVER_PORT = 8799;
 
+/** By how much the guest's available memory, with the server up, must be below the User Container's limit. */
+const SEATED_MARGIN_KIB = 128 * 1024;
+
 When(
   "the Agent's bash starts a server that holds {int} MiB",
   { timeout: 120_000 },
@@ -425,7 +428,8 @@ When(
     assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
     // A process that outlives its call, as a dev server does. The bash tool gives it the mark 1000 (layer 3), so of the
     // processes in the guest it is the one that the kernel kills first when the guest has no memory left; its memory
-    // makes the guest run out before the User Container reaches its own limit (Size 1Gi; guest about 1.3 GiB).
+    // makes the guest run out before the User Container reaches its own limit (Size 1Gi; guest about 1.4 GiB). The
+    // next step asserts that the guest cannot give the User Container its limit, with a margin.
     await this.provider.release("bash", {
       command:
         `nohup ${IMAGE_NODE} -e 'const b=Buffer.alloc(${mib}<<20,1);` +
@@ -458,10 +462,12 @@ Then("the server runs with the mark of an Agent's process", { timeout: 360_000 }
       (await inContainer(this, pod, c, "cat /sys/fs/cgroup/memory.max")).trim(),
     ),
   );
-  const memTotal = (await inContainer(this, pod, SANDBOX_CONTAINER, "sed -n 's/^MemTotal: *//p' /proc/meminfo")).trim();
+  const meminfo = await inContainer(this, pod, SANDBOX_CONTAINER, "cat /proc/meminfo");
+  const memTotal = /^MemTotal: *(.+)$/m.exec(meminfo)?.[1] ?? "";
+  const availableKiB = Number(/^MemAvailable: *(\d+) kB$/m.exec(meminfo)?.[1]);
   console.log(
-    `seated: memory.max sandbox ${limits[0]}, user ${limits[1]}; guest MemTotal ${memTotal}; ` +
-      `oom/oom_kill sandbox ${sandbox.oom}/${sandbox.oomKill}, user ${user.oom}/${user.oomKill}`,
+    `seated: memory.max sandbox ${limits[0]}, user ${limits[1]}; guest MemTotal ${memTotal}, MemAvailable ` +
+      `${availableKiB} kB; oom/oom_kill sandbox ${sandbox.oom}/${sandbox.oomKill}, user ${user.oom}/${user.oomKill}`,
   );
   // A User Container with no split has the whole Size as its own limit in the guest, as the container of the Sandbox
   // Image has: so the two can use more than the guest has (ADR-0060).
@@ -470,6 +476,14 @@ Then("the server runs with the mark of an Agent's process", { timeout: 360_000 }
     limits[1],
     String(2 ** 30),
     "the User Container with no split has the whole Size as its limit in the guest",
+  );
+  // The condition of the Rule, with a margin: the guest cannot give the User Container its limit. With less than the
+  // margin, the guest's own use decides which kill comes first, and the scenario would pass on one host and not on
+  // the next.
+  assert.ok(
+    availableKiB < 2 ** 20 - SEATED_MARGIN_KIB,
+    `the guest has ${availableKiB} kB available with the server up, which is not ${SEATED_MARGIN_KIB} kB below the ` +
+      "User Container's limit of 1048576 kB: make the server hold more",
   );
   assert.equal(sandbox.oomKill, 0, "no kernel kill in the container of the Sandbox Image before the hog");
   this.oomBefore = sandbox;

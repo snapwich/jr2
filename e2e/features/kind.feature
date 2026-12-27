@@ -1256,8 +1256,9 @@ Feature: a workspace() run drives a real Sandbox on kind
     ADR-0061, ADR-0060, ADR-0005. In the guest a User Container with no split of the Size has the whole Size as its own
     limit, as the container of the Sandbox Image has, so the two can use more memory than the guest has. Then the
     guest's kernel kills for the guest's memory, not for a container's limit: the process with the highest mark, an
-    Agent's (layer 3). The Agent's server here holds 300 MiB, so the guest runs out before the User Container's hog
-    reaches its own limit, and the server is the process with the mark 1000. The `oom_kill` of the container of the
+    Agent's (layer 3). The Agent's server here holds 500 MiB, and the guest (about 1.4 GiB) cannot hold that and the
+    User Container's limit together, so the guest runs out before the User Container's hog reaches its own limit, and
+    the server is the process with the mark 1000. The `oom_kill` of the container of the
     Sandbox Image rises and its `oom` does not, so the Harness keeps the kill with the cause "the Sandbox ran out of
     memory", and the notice does not say that the Agent's processes were at their limit. For the record only: a second
     hog, with no process of the Agent's mark left, ends at the User Container's own limit; the guest agent cannot read
@@ -1267,7 +1268,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       Given the kind instance is serving
       When I start the "seated" workflow detached
       Then the run's Sandbox becomes Ready
-      When the Agent's bash starts a server that holds 300 MiB
+      When the Agent's bash starts a server that holds 500 MiB
       Then the server runs with the mark of an Agent's process
       When the User Container uses memory until the kernel kills
       Then the guest's kernel killed the Agent's server for the Sandbox's memory, and the guest agent lives

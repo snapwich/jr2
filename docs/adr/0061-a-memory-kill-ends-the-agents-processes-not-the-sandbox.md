@@ -119,10 +119,11 @@ one Turn fails the Submission as an infra fault ([ADR-0016](0016-agent-turn-mech
   (`sandbox`); a smaller rise, or an `oom` it cannot read, is a kill whose cause the guard cannot tell, and the report
   says no cause. The second cause is not rare: in the guest a User Container with no split of the Size has the whole
   Size as its own limit, as the container of the Sandbox Image has (ADR-0060), so the two together can use more than the
-  guest's memory, which no container's limit stops. Measured on jr2's RuntimeClass at a Size of 1Gi, a guest of 1388148
-  kB: an Agent's server held 300 MiB, a hog in the User Container used the rest, and the guest's kernel killed the
-  server (mark 1000). The `oom_kill` of the server's container went from 0 to 1 and its `oom` stayed 0, at about half of
-  its limit; the hog then reached its own limit, and the kernel killed it there.
+  guest's memory, which no container's limit stops. Measured on jr2's RuntimeClass with Cloud Hypervisor at a Size of
+  1Gi, a guest of 1454584 kB: an Agent's server held 500 MiB, which left the guest 804444 kB, a hog in the User
+  Container used the rest, and the guest's kernel killed the server (mark 1000). The `oom_kill` of the server's
+  container went from 0 to 1 and its `oom` stayed 0, at about half of its limit; the hog then reached its own limit, and
+  the kernel killed it there.
 - **The report.** A kernel kill is reported on the two paths of a kill of the guard (ADR-0062): an event on the stream
   of each conversation whose Submission runs, and an entry in the Harness's list for the Workspace, under one id. It has
   the count of processes, the container's limit, the cause where the guard could tell it, and no peak, because the guard
