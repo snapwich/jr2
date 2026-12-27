@@ -207,25 +207,50 @@ the text that it writes, such as a comment in a file. The other Agent's model de
 ## Docker access
 
 With [Docker access](../reference/glossary.md#docker-access), Workspace code can ask the Docker daemon of the Sandbox
-for a container. The daemon runs as root in the kernel of the Sandbox's VM. Code in a container that it starts can be
-root in that kernel, and reach each file and each process of the Sandbox pod: `/work`, and the Stand-in of each secret
-that the `workspace()` lists, which its code can read without Docker too.
+for a container. The daemon runs as root in the kernel of the Sandbox. Code in a container that it starts can be root in
+that kernel, and reach each file and each process of the Sandbox pod: `/work`, and the Stand-in of each secret that the
+`workspace()` lists, which its code can read without Docker too.
 
 This gives it nothing of jr2's: no Harness, no Effector, no key and no secret of jr2's is in the Sandbox pod. The token
 of an open Turn of a guest harness, which `proxy` takes only for the Turn's models, is in reach without Docker too.
 These hold with Docker access as without it: the value of each Held secret and of each Effect secret stays in the
 Custodian. Workspace code cannot act for an Agent, except for an Agent with a guest harness while its Turn is open, as
 without Docker. The Orchestrator checks each pick against the [Allowed picks](../reference/glossary.md#allowed-picks) of
-its Turn, and Workspace code cannot answer a Gate. The kernel of the VM keeps the node safe, and the Fence holds for
+its Turn, and Workspace code cannot answer a Gate. The Sandbox's own kernel keeps the node safe, and the Fence holds for
 each container.
 
 Two things change. Workspace code can reach the files and processes of the
 [User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
-forwarded ssh agent: `jr2 up` warns at each converge for a Workspace that has both. And on a runtime that does not
-isolate vsock, a container can open a vsock socket to the node, which the Fence does not see. By default,
-`sandbox.vsock` is `"isolated"`, so `jr2 up` refuses such a node unless you set `"no-listeners"` or `"warn"`. On a kind
-node, `jr2 up` does not refuse: it warns, because kind is a cluster for development.
+forwarded ssh agent: `jr2 up` warns at each converge for a Workspace that has both. And Workspace code can have each
+right in the kernel of the Sandbox. Thus jr2 tries the reach to the node with each right too, before such a Sandbox
+lands there. The admin of the cluster can accept a lower [Level](../reference/glossary.md#level) of that reach. A
+container can then connect to the vsock of the node, which the Fence does not see.
 [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) tells more.
+
+## What jr2 trusts in the cluster
+
+`jr2 up` proves on each node what a Sandbox needs of its cluster
+([Converge](converge.md#what-a-sandbox-needs-of-its-cluster)). A [Proof](../reference/glossary.md#proof) has limits:
+
+- **It is of the time of its [Trial](../reference/glossary.md#trial).** A new kernel version of the node makes it void.
+  A change of the CNI does not, so jr2 sees that change only at the next `jr2 up` or `jr2 cluster prove`.
+- **It shows that a kernel boundary is there, not how strong it is.** A VM and a kernel in user space both pass. The
+  admin of the cluster selects the runtime.
+- **It is of the ways that jr2 tried.** For the reach to the node, jr2 tries vsock. For the Fence, jr2 does not try a
+  forged source address.
+
+jr2 trusts these parties, because each of them can make a Proof false or lower what it must show:
+
+- Each person who can change a node, its Proofs, the CNI or the cluster's record. This is the right of a cluster's
+  admin.
+- The kubelet of each node, because it reports the result of each Trial there. The admission plugin `NodeRestriction`
+  stops a kubelet that writes a Proof on its own node. On a cluster without the plugin, a node can give itself a Proof.
+
+In the namespace of the Instance, jr2 also trusts each person who can make a pod, or change a NetworkPolicy or a label.
+Such a person cannot make a Proof false, because the Trials for the Proofs run in other namespaces. But the person can
+open the Fence of that Instance. A NetworkPolicy can permit more traffic, and a pod with the label of a pair reaches the
+Custodian of that pair. No Proof shows this. `jr2 up` tries the Fence in that namespace at each converge, so it sees
+only what is there at that time.
 
 ## Effect secrets
 
@@ -437,5 +462,6 @@ kept copy with `GET /runs/:runId/conversations`.
   [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md),
   [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md),
   [ADR-0079](../reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md),
-  [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md) and
+  [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md),
   [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)
+  and [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)

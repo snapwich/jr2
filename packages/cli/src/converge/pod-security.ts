@@ -3,7 +3,9 @@
 // privileged container only at the level `privileged`, and it cannot judge one container; so for an Instance with
 // Docker access, `jr2 up` sets `privileged`, and jr2's ValidatingAdmissionPolicy `jr2-sandbox-privileged`
 // (docker-guard.ts) refuses each pod there that does not meet `restricted`, but for one container: the daemon's
-// container of a Sandbox's pod that names the RuntimeClass `kata-jr2`.
+// container of a Sandbox's pod that names a RuntimeClass, and whose required node affinity asks for the Proof of a kernel
+// of its own on that RuntimeClass (ADR-0089). A policy cannot read a node, so the affinity holds the pod to the nodes that
+// have the Proof. The Proof is the authority: the policy is one fixed text, with no parameter and no name of a RuntimeClass.
 //
 // This module holds both forms of that judgment: the CEL of the policy, and `restrictedViolations`, the same checks in
 // TypeScript, for the unit tests that hold each pod of jr2's to `restricted` and for a reader. The checks are the ones
@@ -17,7 +19,7 @@
 
 import { DOCKERD_CONTAINER } from "@jr2/orchestrator/internal";
 import { LABEL_ROLE } from "./deploy.ts";
-import { KATA_RUNTIME_CLASS } from "./kata-install.ts";
+import { proofLabel, PROVEN_LEVELS } from "./proofs.ts";
 
 /** The label of Pod Security's enforced level on a namespace. */
 export const POD_SECURITY_ENFORCE = "pod-security.kubernetes.io/enforce";
@@ -60,22 +62,43 @@ const SELINUX_TYPES = ["", "container_t", "container_init_t", "container_kvm_t",
 const SECCOMP_TYPES = ["RuntimeDefault", "Localhost"] as const;
 const APPARMOR_ANNOTATION = "container.apparmor.security.beta.kubernetes.io/";
 
+/** The key of the Proof of a kernel of its own, before the name of the RuntimeClass, and its one value. */
+const KERNEL_PROOF = proofLabel("kernel", "");
+const [KERNEL_OWN] = PROVEN_LEVELS.kernel;
+
 const list = (values: readonly string[]): string => `[${values.map((v) => `'${v}'`).join(", ")}]`;
 
 /**
  * The CEL of `restricted`, as the variables and the validations of a ValidatingAdmissionPolicy on pods. The variable
- * `daemonPod` is a Sandbox's pod on jr2's RuntimeClass; its container `dockerd` alone is exempt from the checks of a
- * container. Each validation names the check that it holds.
+ * `daemonPod` is a Sandbox's pod that names a RuntimeClass and that is held to nodes with the Proof of a kernel of its own
+ * on that RuntimeClass; its container `dockerd` alone is exempt from the checks of a container. Each validation names the
+ * check that it holds.
  */
 export const RESTRICTED_CEL = (() => {
   const sc = "object.spec.?securityContext";
   // A container's field, or the pod's where the container states none.
   const variables: Array<{ name: string; expression: string }> = [
+    { name: "runtimeClass", expression: "object.spec.?runtimeClassName.orValue('')" },
+    {
+      name: "nodeTerms",
+      expression:
+        "object.spec.?affinity.?nodeAffinity.?requiredDuringSchedulingIgnoredDuringExecution" +
+        ".?nodeSelectorTerms.orValue([])",
+    },
+    {
+      // A node matches the affinity when it matches one term, so each term must ask for the Proof. `all` over no term is
+      // true, and a pod with no term can land on each node.
+      name: "onProof",
+      expression:
+        "variables.nodeTerms.size() > 0 && variables.nodeTerms.all(t, t.?matchExpressions.orValue([]).exists(e, " +
+        `e.key == '${KERNEL_PROOF}' + variables.runtimeClass && e.operator == 'In' && ` +
+        `e.?values.orValue([]) == ['${KERNEL_OWN}']))`,
+    },
     {
       name: "daemonPod",
       expression:
         `object.metadata.?labels.orValue({})[?'${LABEL_ROLE}'].orValue('') == '${ROLE_SANDBOX}' && ` +
-        `object.spec.?runtimeClassName.orValue('') == '${KATA_RUNTIME_CLASS}'`,
+        "variables.runtimeClass != '' && variables.onProof",
     },
     {
       name: "containers",
@@ -210,11 +233,15 @@ type Container = {
   startupProbe?: Handler;
   lifecycle?: { postStart?: Handler; preStop?: Handler };
 };
+type NodeTerm = { matchExpressions?: Array<{ key: string; operator: string; values?: string[] }> };
 /** A pod, or a pod template: what `restricted` reads of it. */
 export type PodLike = {
   metadata?: { name?: string; labels?: Record<string, string>; annotations?: Record<string, string> };
   spec: {
     runtimeClassName?: string;
+    affinity?: {
+      nodeAffinity?: { requiredDuringSchedulingIgnoredDuringExecution?: { nodeSelectorTerms?: NodeTerm[] } };
+    };
     hostNetwork?: boolean;
     hostPID?: boolean;
     hostIPC?: boolean;
@@ -228,14 +255,25 @@ export type PodLike = {
 
 /**
  * What `jr2-sandbox-privileged` refuses in this pod, one line for each check that fails: the CEL of
- * {@link RESTRICTED_CEL}, check by check. Empty: the pod meets `restricted`, but for the container `dockerd` of a
- * Sandbox's pod on jr2's RuntimeClass. An ephemeral container is judged as each other container, and is never the
- * exempt one.
+ * {@link RESTRICTED_CEL}, check by check. Empty: the pod meets `restricted`, but for the container `dockerd` of a Sandbox's
+ * pod that names a RuntimeClass and is held to the nodes with the Proof of a kernel of its own there. An ephemeral
+ * container is judged as each other container, and is never the exempt one.
  */
 export function restrictedViolations(pod: PodLike): string[] {
   const { spec } = pod;
   const psc = spec.securityContext ?? {};
-  const daemonPod = pod.metadata?.labels?.[LABEL_ROLE] === ROLE_SANDBOX && spec.runtimeClassName === KATA_RUNTIME_CLASS;
+  const runtimeClass = spec.runtimeClassName ?? "";
+  const terms = spec.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms ?? [];
+  const onProof = (t: NodeTerm) =>
+    (t.matchExpressions ?? []).some(
+      ({ key, operator, values }) =>
+        key === KERNEL_PROOF + runtimeClass && operator === "In" && values?.length === 1 && values[0] === KERNEL_OWN,
+    );
+  const daemonPod =
+    pod.metadata?.labels?.[LABEL_ROLE] === ROLE_SANDBOX &&
+    runtimeClass !== "" &&
+    terms.length > 0 &&
+    terms.every(onProof);
   const containers = [
     ...spec.containers.filter((c) => !(daemonPod && c.name === DOCKERD_CONTAINER)),
     ...(spec.initContainers ?? []),

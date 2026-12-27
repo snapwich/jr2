@@ -381,7 +381,7 @@ _Avoid_: connector, plugin, integration, extension, tools (unqualified)
 
 **Sandbox**:
 The isolated pod in which an Agent works, with a filesystem of its own, a network whose only exit is its Custodian, and
-a kernel of its own where the Instance's Isolation case gives one. Agents in different Sandboxes share no host
+a kernel of its own unless the admin of its cluster accepted a lower Level. Agents in different Sandboxes share no host
 resources: no ports, no filesystem, no process space. It is jr2's security boundary: the Agents in one Sandbox share its
 files and have free rein in it, jr2 trusts nothing that a Sandbox puts out, and jr2 keeps no Harness and no secret of
 its own in it. While a Turn of a guest harness is open, the Sandbox also holds that Turn's token, which is no key: like a
@@ -547,9 +547,8 @@ toolchain
 
 **Sandbox node**:
 A node that an Instance's Sandboxes may be placed on: every node where an ordinary pod lands, unless the Instance
-selects otherwise, for all its Sandboxes or for a Node class, and of those only the nodes that can give the Instance's
-Isolation case. A person labels no node for it, and the set moves as nodes come and go. In the VM case, a node is one
-only after jr2's trials put jr2's label of the Instance's `sandbox.vsock` on it.
+selects otherwise, for all its Sandboxes or for a Node class, and of those only the nodes that have the Proof of each Requirement and of each function that the Sandbox needs, and that `jr2 up` did not leave out for the Instance's Sizes. A Workspace with Docker access needs one more, so fewer nodes can serve it. A person
+labels no node for it, and the set moves as nodes come and go.
 _Avoid_: worker, candidate node, eligible node, data-plane node, schedulable node (the wider set that build platforms
 are read from)
 
@@ -560,18 +559,29 @@ names none uses the Instance's own selection. It says only where a Sandbox runs:
 _Avoid_: class (unqualified), node pool, placement, Size (how much, not where); not Karpenter's NodeClass, which is a
 template for the nodes that Karpenter starts
 
-**Isolation case**:
-Which kernel an Instance's Sandboxes run on: a fact of the Instance, which follows its Sandbox nodes, never a choice of
-one Sandbox. There are two, and an Instance has the VM case where its Sandbox nodes can give it. In the VM case each
-Sandbox has a kernel of its own, in a virtual machine. In the node's-kernel case each shares the node's kernel. `jr2 up` says so at each converge of an Instance
-that is not in the VM case.
-_Avoid_: runtime, tier, isolation mode, isolation level, sandbox mode, Kata case (Kata is one mechanism of the VM case),
-Kata mode
+**Requirement**:
+What a Sandbox needs of its cluster to be a security boundary, such as the Fence or a kernel of its own. jr2 states each
+one and proves it with a Trial, and the cluster gives it by the means that its admin chose. The ones that an Instance
+needs follow from what its Machines ask for: Docker access adds one.
+_Avoid_: property, guarantee, capability (a Linux capability), policy, mechanism (what a cluster uses to meet one)
+
+**Trial**:
+What jr2 does to try to break one Requirement, or one function that a Sandbox needs, on one node: short pods, or a question to the API server. A Trial judges what happens there, not how the node is configured. A node that fails one gets no Proof.
+_Avoid_: check (what a Check pod does), probe, test, scan, audit
+
+**Proof**:
+The record on a node that a Trial passed there.
+_Avoid_: label (its form), attestation, certificate, result
+
+**Level**:
+How much of a Requirement a cluster must prove. An Instance always asks for the full Level, and only the admin of a
+cluster can accept a lower one, in a record of that cluster.
+_Avoid_: Isolation case, mode, tier, isolation level, sandbox mode, waiver, policy
 
 **Docker access**:
 Whether a Workspace's Sandbox has a Docker daemon of its own, which runs as root in the Sandbox's kernel; the default is
-none. Only a Sandbox in the VM case can have it, and a Workspace that asks for it elsewhere is refused, never given
-less. It gives Workspace code nothing of jr2's, because jr2 keeps no Harness and no secret of its own in a Sandbox. The
+none. Only a Sandbox on a kernel of its own can have it, on a node with the Proofs of `privilege` and of `docker`, and a
+Workspace that asks for it elsewhere is refused, never given less. It gives Workspace code nothing of jr2's, because jr2 keeps no Harness and no secret of its own in a Sandbox. The
 token of an open Turn of a guest harness is in reach of Workspace code without Docker too. It
 is a fact of the Machine: a composer can change it.
 _Avoid_: Docker mode, mode (a child state of an Agent's state), Docker-in-Docker, DinD, privileged mode, Docker socket,

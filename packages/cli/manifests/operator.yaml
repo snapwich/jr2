@@ -880,6 +880,13 @@ spec:
                 required:
                 - name
                 type: object
+              unproven:
+                description: |-
+                  Unproven says why no Sandbox is made yet when the cause is the Proofs: for no RuntimeClass of the
+                  cluster's record does a node where the Sandbox can land have each Proof that it needs (ADR-0089).
+                  It names the Requirements, or the proven nodes that `jr2 up` left out, and what helps. Empty in each
+                  other case.
+                type: string
             type: object
         required:
         - spec
@@ -953,6 +960,7 @@ rules:
   - ""
   resources:
   - events
+  - nodes
   verbs:
   - list
 - apiGroups:

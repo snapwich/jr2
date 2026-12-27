@@ -144,6 +144,10 @@ export type KubeAdmin = {
    * there already (AlreadyExists). The atomic claim of a name (ADR-0084's range claim). THROWS on
    * any other failure. */
   create(opts: { manifest: string; context?: string }): Promise<"created" | "exists">;
+  /** `kubectl create -o json -f -` of one object: the object as the API server stored it, with its uid. A later read by
+   * name can compare that uid, so an object that another party put at the name is not taken for this one. THROWS on any
+   * failure, also when an object of that name is there already. */
+  createObject<T = KubeObject>(opts: { manifest: string; context?: string }): Promise<T>;
   /** `kubectl replace -f -` of one object that names the `metadata.resourceVersion` that was read:
    * `replaced`, or `changed` when the object changed or went since that version (Conflict,
    * NotFound). THROWS on any other failure. */
@@ -168,6 +172,19 @@ export type KubeAdmin = {
     labels: Record<string, string | null>;
     context?: string;
   }): Promise<void>;
+  /** One merge patch of an object's labels and annotations, on the condition that the object still has the
+   * `resourceVersion` that was read: both change or neither does, and no write of another is lost. Null takes a key
+   * away. `patched`, or `changed` when the object changed or went since that version (Conflict, NotFound). THROWS on
+   * any other failure. */
+  patchMeta(opts: {
+    kind: string;
+    name: string;
+    namespace?: string;
+    resourceVersion: string;
+    labels?: Record<string, string | null>;
+    annotations?: Record<string, string | null>;
+    context?: string;
+  }): Promise<"patched" | "changed">;
   /** `kubectl delete --ignore-not-found` of one object. */
   deleteObject(opts: {
     kind: string;
@@ -210,8 +227,9 @@ export type KubeAdmin = {
     context?: string;
   }): Promise<{ code: number; stdout: string; stderr: string }>;
   /** `kubectl create --dry-run=server -o json -f -`: the object as admission would store it,
-   * stored nowhere. THROWS on a refusal, with kubectl's reason. */
-  dryRunCreate(opts: { manifest: string; context?: string }): Promise<{ spec?: { resources?: unknown } }>;
+   * stored nowhere. `as` is the user that the request impersonates (`--as`). THROWS on a refusal, with kubectl's
+   * reason. */
+  dryRunCreate(opts: { manifest: string; as?: string; context?: string }): Promise<{ spec?: { resources?: unknown } }>;
   /** Wait until one pod has run to its end, and read its logs — the provider preflight's seam
    * (ADR-0019, ADR-0084). Its pod is on the Fence, which `kubectl run` cannot make, so `jr2 up`
    * applies it and waits here. Two bounds: `startSeconds` until the check container runs (the image
@@ -641,6 +659,12 @@ export const kubectlAdmin: KubeAdmin = {
     }
   },
 
+  async createObject({ manifest, context }) {
+    return JSON.parse(
+      await execStdinOut(["kubectl", ...ctxArgs(context), "create", "-o", "json", "-f", "-"], manifest),
+    );
+  },
+
   async replace({ manifest, context }) {
     try {
       await execStdin(["kubectl", ...ctxArgs(context), "replace", "-f", "-"], manifest);
@@ -670,6 +694,26 @@ export const kubectlAdmin: KubeAdmin = {
   async label({ kind, name, namespace, labels, context }) {
     const pairs = Object.entries(labels).map(([k, v]) => (v === null ? `${k}-` : `${k}=${v}`));
     await exec("kubectl", [...ctxArgs(context), ...nsArgs(namespace), "label", "--overwrite", kind, name, ...pairs]);
+  },
+
+  async patchMeta({ kind, name, namespace, resourceVersion, labels = {}, annotations = {}, context }) {
+    const patch = JSON.stringify({ metadata: { resourceVersion, labels, annotations } });
+    try {
+      await exec("kubectl", [
+        ...ctxArgs(context),
+        ...nsArgs(namespace),
+        "patch",
+        kind,
+        name,
+        "--type=merge",
+        "-p",
+        patch,
+      ]);
+      return "patched";
+    } catch (err) {
+      if (/\((Conflict|NotFound)\)/.test((err as Error).message)) return "changed";
+      throw err;
+    }
   },
 
   async deleteObject({ kind, name, namespace, context, wait }) {
@@ -740,9 +784,10 @@ export const kubectlAdmin: KubeAdmin = {
     }
   },
 
-  async dryRunCreate({ manifest, context }) {
+  async dryRunCreate({ manifest, as, context }) {
+    const asUser = as !== undefined ? [`--as=${as}`] : [];
     const out = await execStdinOut(
-      ["kubectl", ...ctxArgs(context), "create", "--dry-run=server", "-o", "json", "-f", "-"],
+      ["kubectl", ...ctxArgs(context), ...asUser, "create", "--dry-run=server", "-o", "json", "-f", "-"],
       manifest,
     );
     return JSON.parse(out) as { spec?: { resources?: unknown } };

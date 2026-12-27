@@ -3,7 +3,7 @@
 //
 // With NO run named, the verb answers about the INSTANCE instead (ADR-0009, ADR-0051, ADR-0069): every
 // Assembly a live run holds, the current one first, then what the cluster says with the kube
-// credentials of the person who runs it (`instance-report.ts`): the Isolation case, the operator, the
+// credentials of the person who runs it (`instance-report.ts`): the Requirements as the last converge reported them, the operator, the
 // Instance Custodian, and each Repo that the Instance's cache knows with its last fetch or git's own
 // error. So a Repo that will not clone — an unregistered deploy key (ADR-0047), a wrong url, a git host
 // outage — is discoverable by asking the thing that knows. The API has no route for the Repos: the

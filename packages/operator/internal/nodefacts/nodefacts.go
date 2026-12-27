@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 */
 
 // Package nodefacts is `/manager node-read`: the read of one node that `jr2 up` makes at each converge of an Instance
-// with a Sandbox (ADR-0085). It answers three facts, as one result line in the pod's termination message:
+// with a Sandbox (ADR-0085). It answers four facts, as one result line in the pod's termination message:
 //
 //   - KVM: whether the node has the KVM device. The pod sees the node's /dev, read-only, and stats `kvm` there: a
 //     character device with the numbers of KVM (10:232) is KVM. The pod cannot open it (it has no privilege), so the
@@ -18,9 +18,12 @@ SPDX-License-Identifier: MIT
 //     no vsock_diag, the request makes the kernel load the module vsock_diag, as `ss` does; it stays loaded.
 //   - /dev/shm: the size of the node's /dev/shm. jr2's Kata keeps the memory of each VM in a file there, so a node
 //     whose /dev/shm is smaller than a Sandbox's VM cannot start it.
+//   - the PID namespace: whether the node's is the first one of its kernel (the pod is in the node's PID namespace, by
+//     `hostPID`). A node that is a container on another machine's kernel, such as a kind node, is not the first, and its
+//     list of vsock listeners says nothing of the listeners of that machine.
 //
-// A fact that the read cannot get is `unknown`, with the cause, never `no` or none: `jr2 up` stops on an unknown KVM,
-// and prints an unknown vsock list as unknown.
+// A fact that the read cannot get is `unknown` or absent, with the cause, never `no` or none: `jr2 up` stops on an
+// unknown KVM, and an unknown vsock list or PID namespace proves no Level.
 package nodefacts
 
 import (
@@ -29,10 +32,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 // Prefix starts the result line. `jr2 up` matches it
-// (packages/cli/src/converge/kata-install.ts); the two change together.
+// (packages/cli/src/converge/node-read.ts), and packages/cli/testdata/trial-lines.cases.json holds the two sides equal.
 const Prefix = "jr2.node-read "
 
 // The numbers of the KVM device (the misc device KVM_MINOR, in linux/miscdevice.h).
@@ -40,6 +44,10 @@ const (
 	kvmMajor = 10
 	kvmMinor = 232
 )
+
+// firstPIDNamespace is the link of /proc/self/ns/pid in the first PID namespace of a kernel: the inode is fixed
+// (PROC_PID_INIT_INO, 0xEFFFFFFC, in linux/proc_ns.h).
+const firstPIDNamespace = "pid:[4026531836]"
 
 // Listener is one vsock listener: its address (CID, VMADDR_CID_ANY for any) and port, and its socket type.
 type Listener struct {
@@ -60,6 +68,22 @@ type Result struct {
 	// ShmBytes is the size of the node's /dev/shm, absent when the read failed (ShmWhy says why).
 	ShmBytes uint64 `json:"shmBytes,omitempty"`
 	ShmWhy   string `json:"shmWhy,omitempty"`
+	// FirstPIDNamespace is whether the node's PID namespace is the first one of its kernel, absent when the read failed
+	// (PIDNamespaceWhy says why).
+	FirstPIDNamespace *bool  `json:"firstPidNamespace,omitempty"`
+	PIDNamespaceWhy   string `json:"pidNamespaceWhy,omitempty"`
+}
+
+// classifyPIDNamespace judges what a read of the link /proc/self/ns/pid gave. A link of another form is not read.
+func classifyPIDNamespace(link string, err error) (*bool, string) {
+	if err != nil {
+		return nil, fmt.Sprintf("cannot read /proc/self/ns/pid: %v", err)
+	}
+	if !strings.HasPrefix(link, "pid:[") {
+		return nil, fmt.Sprintf("/proc/self/ns/pid is %q, not the link of a PID namespace", link)
+	}
+	first := link == firstPIDNamespace
+	return &first, ""
 }
 
 // classifyKVM judges what a stat of the node's `/dev/kvm` gave.
@@ -106,6 +130,7 @@ func Main(args []string) int {
 	} else {
 		r.ShmBytes = size
 	}
+	r.FirstPIDNamespace, r.PIDNamespaceWhy = classifyPIDNamespace(os.Readlink("/proc/self/ns/pid"))
 	return write(Line(r), *result, os.Stdout)
 }
 

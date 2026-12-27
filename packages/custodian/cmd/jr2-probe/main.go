@@ -15,10 +15,15 @@
 //	                                 agent on its abstract socket, and believes only pid 1 of the
 //	                                 container, with the probe's own uid (package guestprobe), so
 //	                                 Workspace code, which runs as the same uid, cannot answer for it.
-//	jr2-probe fence <targets>        the program of the Fence check of `jr2 up` (ADR-0084), not a probe:
-//	                                 it dials each target of the JSON list from its first instant and
-//	                                 again for some seconds, and writes one line of what each got to the
-//	                                 termination message and to stdout (fence.go). 0 when it wrote it.
+//	jr2-probe fence <targets>        the program of the Fence's Trial (ADR-0084), not a probe: it dials
+//	                                 each target of the JSON list from its first instant and again for
+//	                                 some seconds, and writes one line of what each got, with a verdict,
+//	                                 to the termination message and to stdout (fence.go). 0 when it wrote
+//	                                 it.
+//	jr2-probe fence-stand-in <ports> what stands for a Custodian in that Trial, not a probe: it serves
+//	                                 each port (`udp/53,tcp/443`) until it is stopped (standin.go).
+//	jr2-probe fence-stand-in-ready <ports>
+//	                                 the probe of that container: 0 when each port answers.
 //
 // Exit codes: 0 ready, 1 not ready (one line on stderr says why), 2 a wrong call.
 package main
@@ -41,7 +46,8 @@ import (
 // and a probe that outlives it counts as a failure there anyway.
 const timeout = time.Second
 
-const usage = "usage: jr2-probe http <url> | unix <socket> <path> | tcp <host:port> | guest | fence <targets>"
+const usage = "usage: jr2-probe http <url> | unix <socket> <path> | tcp <host:port> | guest | fence <targets> | " +
+	"fence-stand-in <ports> | fence-stand-in-ready <ports>"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stderr))
@@ -55,13 +61,18 @@ func run(args []string, stderr io.Writer) int {
 	if args[0] == "fence" && len(args) == 2 {
 		return runFence(args[1], os.Stdout, stderr, fenceTermination, defaultFenceTimes)
 	}
+	if args[0] == "fence-stand-in" && len(args) == 2 {
+		return runStandIn(args[1], os.Stdout, stderr)
+	}
 	var err error
 	switch {
+	case args[0] == "fence-stand-in-ready" && len(args) == 2:
+		err = standInReady(args[1])
 	case args[0] == "http" && len(args) == 2:
 		err = probeHTTP(args[1])
 	case args[0] == "unix" && len(args) == 3:
 		err = probeUnix(args[1], args[2])
-	case args[0] == "tcp" && len(args) == 2:
+	case args[0] == protoTCP && len(args) == 2:
 		err = probeTCP(args[1])
 	case args[0] == "guest" && len(args) == 1:
 		err = guestprobe.Ask(guestprobe.Name, guestprobe.GuestAgent(os.Getuid()), timeout)
@@ -139,7 +150,7 @@ func probeTCP(addr string) error {
 	if _, _, err := net.SplitHostPort(addr); err != nil {
 		return usageError{fmt.Sprintf("%q is not host:port", addr)}
 	}
-	c, err := net.DialTimeout("tcp", addr, timeout)
+	c, err := net.DialTimeout(protoTCP, addr, timeout)
 	if err != nil {
 		return err
 	}

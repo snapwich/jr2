@@ -2,7 +2,14 @@
 // teardown after — even on failure — so a crashed step never leaks a server process or temp folder.
 // One thing here is suite-scoped rather than per-scenario, and says so: @dist's published kit.
 
-import { Before, After, AfterAll, setDefaultTimeout, type ITestCaseHookParameter } from "@cucumber/cucumber";
+import {
+  Before,
+  After,
+  AfterAll,
+  setDefaultTimeout,
+  setParallelCanAssign,
+  type ITestCaseHookParameter,
+} from "@cucumber/cucumber";
 import { closeInstalledKit, installedKit } from "../lib/dist-kit.ts";
 import { E2EWorld } from "./world.ts";
 
@@ -12,6 +19,14 @@ import { E2EWorld } from "./world.ts";
 // settles, is 6 minutes), so a step that waits too long fails with its own pointed message, and
 // the timeout is only the backstop for a step that hangs outright.
 setDefaultTimeout(600_000);
+
+// `@alone`: a scenario that changes a fact of the whole cluster, such as the cluster's record or a policy in `jr2-system`
+// (ADR-0089), which each converge of another worker would read. Cucumber gives it to a worker only when no other scenario
+// runs, and gives none out while it runs. So these scenarios come last, one at a time. The `kind` profile leaves them
+// out, and the `kind-cluster` profile has them alone (`just e2e-kind-cluster`); the `kind-nokvm` profile runs them.
+type Tagged = { tags: ReadonlyArray<{ name: string }> };
+const alone = (p: Tagged): boolean => p.tags.some((t) => t.name === "@alone");
+setParallelCanAssign((next, running) => running.length === 0 || (!alone(next) && !running.some(alone)));
 
 // `evals/steps/hooks.ts` sets up a `@model` scenario.
 Before({ tags: "not @kind and not @dist and not @model" }, async function (this: E2EWorld): Promise<void> {

@@ -22,21 +22,31 @@ The [Sandbox Image](../reference/glossary.md#sandbox-image) needs the `docker` C
 
 <<< @/examples/guides/give-a-workspace-docker-access/workflows/docker-cli/Dockerfile{dockerfile}
 
-Docker access needs a Sandbox on a kernel of its own, in a virtual machine: the VM case of the
-[Isolation case](../reference/glossary.md#isolation-case). The [Sandbox nodes](../reference/glossary.md#sandbox-node)
-need KVM and jr2's Kata, which [`jr2 cluster init`](../reference/cli.md#cluster-init) installs. Then run `jr2 up`. It
-prints one line for each Workspace with Docker access. Before it applies the pods of the Instance, it prints one more
-line when its admission policy is in force (see [The cluster](#the-cluster)):
+Docker access needs a Sandbox on a kernel of its own. A [Sandbox node](../reference/glossary.md#sandbox-node) must have
+the [Proof](../reference/glossary.md#proof) of it. [`jr2 cluster init`](../reference/cli.md#cluster-init) installs Kata
+on each node with KVM, and then proves the node. Then run `jr2 up`. It prints one line for each Workspace with Docker
+access. Before it applies the pods of the Instance, it prints one more line when its admission policy is in force (see
+[The cluster](#the-cluster)). The report names each [Requirement](../reference/glossary.md#requirement) that Docker
+access adds. [Converge](../concepts/converge.md#what-a-sandbox-needs-of-its-cluster) explains the Requirements and the
+Proofs:
 
 ```sh
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 docker: workflow "integration": Docker access (ADR-0085)
 …
-docker: jr2-sandbox-privileged is in force: a server-side dry run of a Sandbox pod with the daemon's privileged container on kata-jr2 was admitted, and one of the same pod with no RuntimeClass was denied by it (ADR-0085)
+docker: jr2-sandbox-privileged is in force: a server-side dry run of a Sandbox pod with the daemon's privileged container on kata-jr2 was admitted, and it denied the same pod with no RuntimeClass and the same pod with no node affinity to the Proof of a kernel of its own (ADR-0085)
+…
+requirements: 1 Sandbox node, RuntimeClass kata-jr2
+…
+  privilege   proven       1 of 1 node (needed by workflow "integration")
+  work        proven       1 of 1 node
+  docker      proven       1 of 1 node (needed by workflow "integration")
 …
 ```
 
@@ -76,8 +86,8 @@ Docker to a Machine of a package.
 ## What the Sandbox gets
 
 - A container `dockerd` in the Sandbox pod, from the [Kit image](../reference/glossary.md#kit-image) `jr2-dockerd`, at a
-  version of Docker that jr2 pins. It is privileged in the virtual machine of the Sandbox, not on the node. Because it
-  is privileged, it has no seccomp profile. It holds no credential.
+  version of Docker that jr2 pins. It is privileged in the kernel of the Sandbox, not on the node. Because it is
+  privileged, it has no seccomp profile. It holds no credential.
 - The daemon listens on Docker's own socket, `/var/run/docker.sock`. The `sandbox` container mounts the folder of the
   socket, and the socket belongs to the work group of the pod. Thus `docker` and each tool find the daemon with no
   setting. jr2 sets no `DOCKER_HOST`, and the daemon has no TCP listener.
@@ -172,26 +182,31 @@ cluster that keeps pod-level resources. On a cluster that does not keep them, `j
 
 ## The cluster
 
-- **A kernel of its own.** Docker access needs a Sandbox in a virtual machine. In the node's-kernel case, `jr2 up`
-  refuses each Machine with Docker access. jr2 never gives such a Workspace less in silence.
+- **A kernel of its own.** Docker access needs a Sandbox node with the Proof of a kernel of its own, on a RuntimeClass
+  that the cluster's record names. It also needs the Proofs `privilege` and `docker` there. When no Sandbox node has
+  them, `jr2 up` refuses each Machine with Docker access, also where the cluster's admin accepted the kernel of the
+  node. jr2 never gives such a Workspace less in silence.
 - **Pod Security.** `jr2 up` sets the level `restricted` on the namespace of each Instance. The `dockerd` container is
   privileged, and Pod Security permits it only at the level `privileged`. Thus for an Instance with Docker access,
   `jr2 up` sets the level `privileged`, and jr2's admission policy holds the rest of `restricted`.
 - **An admission policy.** Each `jr2 up` of an Instance with Docker access applies the ValidatingAdmissionPolicy
   `jr2-sandbox-privileged` and its binding. In the namespace of each Instance, they refuse each pod that does not meet
-  `restricted`, but for the `dockerd` container of a Sandbox's pod on the RuntimeClass `kata-jr2`. They are cluster-wide
-  objects, so the first `jr2 up` lists them in its question:
+  `restricted`. The one exception is the `dockerd` container of a Sandbox's pod that is held to the nodes with the
+  kernel Proof. They are cluster-wide objects, so the first `jr2 up` lists them in its question:
+
+  <!-- output: not run -->
 
   ```text
   …
   Docker access (ADR-0085): jr2 applies these cluster-wide objects:
-    - the ValidatingAdmissionPolicy jr2-sandbox-privileged and its binding: in the namespace of each jr2 Instance, they refuse each pod that does not meet Pod Security `restricted`, but for the Docker daemon's container of a Sandbox's pod on the RuntimeClass kata-jr2, because a privileged container elsewhere would be privileged on the node
+    - the ValidatingAdmissionPolicy jr2-sandbox-privileged and its binding: in the namespace of each jr2 Instance, they refuse each pod that does not meet Pod Security `restricted`, but for the Docker daemon's container of a Sandbox's pod that is held to the nodes with the Proof of a kernel of its own on its RuntimeClass, because a privileged container elsewhere would be privileged on the node
     - a later converge of a newer Kit changes them with no question, and `jr2 down --all` removes them
   …
   ```
 
   The user of your kubectl context needs the right to create ValidatingAdmissionPolicies and their bindings.
-  `jr2 down --all` removes them.
+  `jr2 down --all` removes them. With `operator.manage: false`, `jr2 up` does not apply them: the cluster's admin runs
+  `jr2 cluster init`, which does.
 
 - **A disk.** Docker's data is one more disk of the virtual machine.
 
@@ -199,10 +214,10 @@ cluster that keeps pod-level resources. On a cluster that does not keep them, `j
 
 - A `command` that names an Effect secret runs in a [Command pod](../reference/glossary.md#command-pod), not in the
   Sandbox. A Command pod has no Docker access. Thus `docker` in such a command does not find a daemon.
-- On a runtime that does not isolate vsock, a container that Docker starts with `--privileged` or with no seccomp
-  profile can open a vsock socket, which the Fence does not see. `sandbox.vsock` defaults to `"isolated"` and refuses
-  unisolated nodes unless you set `"no-listeners"` or `"warn"` in `jr2.config.ts`. On a kind node, `jr2 up` warns and
-  does not refuse. Read the vsock line of `jr2 up` for each Sandbox node.
+- The admin of a cluster can accept a lower [Level](../reference/glossary.md#level) of `node-reach`. There, a container
+  that Docker starts with `--privileged` or with no seccomp profile can connect to a vsock listener of the node. The
+  Fence does not see vsock. See
+  [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#the-requirements-of-a-sandbox).
 
 ## Rules
 
@@ -218,25 +233,26 @@ In the next three refusals, `<where>` is `workspace()` or `customize()`.
   [Size a Workspace](size-a-workspace.md#rules).
 - `customize()` refuses `docker` for a Machine that has no `workspace()`:
   ``customize(): `docker` say what a SANDBOX is made of, how big it is, where it runs and which Repos it attaches, and machine "<id>" composes none — only a workspace() wrapper carries those seats, that Size, that Node class and those slots (ADR-0049, ADR-0037, ADR-0051, ADR-0052, ADR-0060).``
-- `jr2 up` refuses each Machine with Docker access in the node's-kernel case:
-  ``refusing: workflow "<workflow>" has a workspace() with Docker access, and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so its Docker daemon's privileged container would be root on the node (ADR-0085). Run the Instance on nodes with KVM, or set `docker: false` on that workspace() (or with customize() where it is registered).``
+- `jr2 up` refuses each Machine with Docker access when the cluster's record names no RuntimeClass:
+  ``refusing: workflow "<workflow>" has a workspace() with Docker access, and the cluster's record names no RuntimeClass. Docker access needs a RuntimeClass with the Proof of a kernel of its own, because the daemon's container is privileged there (ADR-0089, ADR-0085). The cluster's admin runs `jr2 cluster init`, which names one, or set `docker: false` on that workspace() (or with customize() where it is registered). Nothing was applied.``
   For a child Machine, `(on the Machine composed as "<slot>")` comes after the name of the Workflow.
+- `jr2 up` refuses when no Sandbox node has the Proofs that Docker access needs:
+  `refusing: no Sandbox node proves what the Docker access of workflow "<workflow>" requires of its cluster (ADR-0089):`.
+  One line for each node gives the cause. The last line is
+  ``Docker access has no lower Level: or set `docker: false` on that workspace() (or with customize() where it is registered)``.
+  [Fix a failed converge](fix-a-failed-converge.md#rules) gives the causes and the fixes.
 - When no Sandbox node is there, `jr2 up` warns and continues:
-  `warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)`.
-  When an earlier converge found the VM case, the Orchestrator keeps it, and the warning is
-  `warning: docker: no Sandbox node right now; the Orchestrator keeps the Kata case of an earlier converge, so a Sandbox with Docker access stays Pending until a Sandbox node with jr2's Kata is there (ADR-0085)`.
-  When an earlier converge found the node's-kernel case, the warning is
-  `warning: docker: no Sandbox node right now; the Orchestrator keeps the node's-kernel case of an earlier converge, so a Workspace with Docker access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)`.
+  `warning: no Sandbox node right now — a Sandbox stays Pending until one appears:`. When the cluster's record accepts
+  the Level `node` of the kernel, one more line says:
+  `a Workspace with Docker access is refused at its provision until then: the cluster's record accepts the Level node of the kernel, and Docker access needs the Proof of a kernel of its own.`
 - An image with no `docker` on its `PATH` stops the `preflight` step. Its log says:
   `jr2 preflight: this workspace() has Docker access, and there is no docker on the PATH of the Sandbox Image: install the docker CLI in it, because jr2 vendors none (ADR-0085)`.
 - `jr2 up` refuses when the namespace does not permit the pod of a Sandbox with Docker access:
-  ``error: docker: the namespace <namespace> refuses the pod of a Sandbox with Docker access, whose daemon's container is privileged, on the RuntimeClass kata-jr2 (a server-side dry run, which makes nothing: <reason>) (ADR-0085). jr2 up set the Pod Security level `privileged` on the namespace, the one level that permits a privileged container: something else refuses it, such as an admission policy of the cluster's owner or the API server's own Pod Security configuration. Ask the owner of the cluster; then run `jr2 up` again.``
+  ``error: docker: the namespace <namespace> refuses the pod of a Sandbox with Docker access, whose daemon's container is privileged (a server-side dry run, which makes nothing): <reason> (ADR-0085). jr2 up set the Pod Security level `privileged` on the namespace, the one level that permits a privileged container: something else refuses it, such as an admission policy of the cluster's owner or the API server's own Pod Security configuration. Ask the owner of the cluster; then run `jr2 up` again.``
 - `jr2 up` refuses when it cannot apply its admission policy:
-  ``error: docker: jr2 cannot apply its admission policy jr2-sandbox-privileged with its binding (<reason>). It keeps a privileged container of a Sandbox on the RuntimeClass kata-jr2, and no Sandbox with Docker access may exist without it (ADR-0085). Give the user of this context the right to create and update ValidatingAdmissionPolicies and ValidatingAdmissionPolicyBindings (cluster-wide), or ask the owner of the cluster to run `jr2 up` once; then run `jr2 up` again.``
-- `jr2 up` refuses when the policy is not in force after 30 seconds. The text starts with
-  `error: docker: the cluster admits a Sandbox pod with a privileged container and no RuntimeClass in the namespace <namespace>`,
-  or, when something other than the policy refused the dry run, with
-  `error: docker: jr2 cannot see its admission policy jr2-sandbox-privileged in force`.
+  ``error: docker: jr2 cannot apply its admission policy jr2-sandbox-privileged with its binding (<reason>). It keeps a privileged container of a Sandbox on a kernel of its own, and no Sandbox with Docker access may exist without it (ADR-0085). Give the user of this context the right to create and update ValidatingAdmissionPolicies and ValidatingAdmissionPolicyBindings (cluster-wide), or ask the owner of the cluster to run `jr2 up` once; then run `jr2 up` again.``
+- `jr2 up` refuses when the policy is not in force after 30 seconds:
+  ``error: docker: jr2 cannot see its admission policy jr2-sandbox-privileged in force in the namespace <namespace> (a server-side dry run, which makes nothing): <why> (ADR-0085). Look at `kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding jr2-sandbox-privileged`, and fix what the message names. Then run `jr2 up` again.``
 
 ## Read next
 
@@ -249,6 +265,8 @@ In the next three refusals, `<where>` is `workspace()` or `customize()`.
   [`customize`](../reference/authoring-surface/customize.md), [`jr2 up`](../reference/cli.md#up)
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
   a Sandbox runs on a kernel of its own, and only such a Sandbox gets Docker.
+- [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md): what a
+  Sandbox requires of its cluster, and how jr2 proves it.
 - [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md): an
   Agent's control credential lives only where no Workspace code runs, so Docker access gives nothing of jr2's that
   Workspace code cannot read without it.

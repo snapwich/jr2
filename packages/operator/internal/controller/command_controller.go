@@ -35,7 +35,8 @@ const MaxCommandPods = 8
 // ADR-0068), and writes the pod's state into the object's status (ADR-0063).
 type CommandReconciler struct {
 	client.Client
-	// APIReader reads past the cache: the converged ConfigMaps, the Workspace object, and a
+	// APIReader reads past the cache: the converged ConfigMaps, the cluster's record, the nodes, the
+	// Workspace object, and a
 	// recorded pod that the cache does not show, before the operator judges it gone.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
@@ -55,6 +56,7 @@ type CommandReconciler struct {
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
 // +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 
 func (r *CommandReconciler) now() metav1.Time {
 	if r.Now != nil {
@@ -170,8 +172,7 @@ func (r *CommandReconciler) compose(ctx context.Context, cmd *jr2v1alpha1.Comman
 		}
 		return r.make(ctx, cmd, name, save)
 	}
-	r.judge(cmd, name, pod)
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: r.judge(ctx, cmd, name, pod)}, nil
 }
 
 func (r *CommandReconciler) lose(cmd *jr2v1alpha1.Command, lost *jr2v1alpha1.LostState) {
@@ -180,8 +181,9 @@ func (r *CommandReconciler) lose(cmd *jr2v1alpha1.Command, lost *jr2v1alpha1.Los
 	cmd.Status.Message = ws.Bound(lost.Message)
 }
 
-// judge copies the recorded pod's state into the status, and its phase.
-func (r *CommandReconciler) judge(cmd *jr2v1alpha1.Command, name string, pod *corev1.Pod) {
+// judge copies the recorded pod's state into the status, and its phase. It gives the time to the next
+// pass, 0 when only a change of the pod needs one.
+func (r *CommandReconciler) judge(ctx context.Context, cmd *jr2v1alpha1.Command, name string, pod *corev1.Pod) time.Duration {
 	st := cmd.Status.Pod
 	if pod != nil && string(pod.UID) == st.UID && pod.DeletionTimestamp == nil {
 		cmd.Status.Pod = ws.CopyPod(pod)
@@ -189,7 +191,7 @@ func (r *CommandReconciler) judge(cmd *jr2v1alpha1.Command, name string, pod *co
 		case corev1.PodSucceeded:
 			cmd.Status.Phase = jr2v1alpha1.CommandSucceeded
 			cmd.Status.Message = ""
-			return
+			return 0
 		case corev1.PodFailed:
 			cmd.Status.Phase = jr2v1alpha1.CommandFailed
 			msg := pod.Status.Message
@@ -197,18 +199,20 @@ func (r *CommandReconciler) judge(cmd *jr2v1alpha1.Command, name string, pod *co
 				msg = pod.Status.Reason + ": " + msg
 			}
 			cmd.Status.Message = ws.Bound(msg)
-			return
+			return 0
 		case corev1.PodRunning:
 			cmd.Status.Phase = jr2v1alpha1.CommandRunning
 			cmd.Status.Message = ""
-			return
+			return 0
 		}
+		again := addUnprovenWords(ctx, r.APIReader, pod, cmd.Status.Pod)
 		cmdPending(cmd, "the Command pod %s is %s%s", name, pod.Status.Phase, schedulingWords(cmd.Status.Pod))
-		return
+		return again
 	}
 	if lost := ws.Judge(ws.RoleCommand, name, st.UID, pod, st, r.now()); lost != nil {
 		r.lose(cmd, lost)
 	}
+	return 0
 }
 
 // valueRefusal gives the reason to refuse a Command object's value, or "" when the value is
@@ -313,12 +317,8 @@ func (r *CommandReconciler) make(ctx context.Context, cmd *jr2v1alpha1.Command, 
 		return res, err
 	}
 
-	if why, err := isolationRefusal(ctx, r.APIReader, conv, &facts); err != nil {
-		cmdPending(cmd, "reading the RuntimeClass of the Isolation case: %v", err)
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-	} else if why != "" {
-		cmdRefuse(cmd, "%s", why)
-		return ctrl.Result{}, nil
+	if res, stop, err := r.nodes(ctx, cmd, &obj, &in); stop || err != nil {
+		return res, err
 	}
 	want, err := ws.CommandPod(in, cmd, &cf, *keys)
 	if err != nil {
@@ -348,6 +348,32 @@ func (r *CommandReconciler) make(ctx context.Context, cmd *jr2v1alpha1.Command, 
 	cmd.Status.Pod = ws.CopyPod(want)
 	cmdPending(cmd, "the Command pod %s is made", name)
 	return ctrl.Result{Requeue: true}, nil
+}
+
+// nodes sets in.Nodes: the RuntimeClass of the Workspace's live Sandbox pod, and the nodes that have
+// the Proofs for it (ADR-0068, ADR-0089). It reads the class from the pod that the status records, so
+// a record that names another class first after the Sandbox started does not part the two. stop: the
+// object is refused, or waits.
+func (r *CommandReconciler) nodes(ctx context.Context, cmd *jr2v1alpha1.Command, obj *jr2v1alpha1.Workspace, in *ws.Input) (res ctrl.Result, stop bool, err error) {
+	sb, err := getPod(ctx, r.Client, r.APIReader, obj.Namespace, obj.Name)
+	if err != nil {
+		return ctrl.Result{}, true, err
+	}
+	if st := obj.Status.Sandbox; sb == nil || st == nil || podUID(st) == "" || podUID(st) != string(sb.UID) || sb.DeletionTimestamp != nil {
+		cmdRefuse(cmd, "the Sandbox's pod of the Workspace object %s is not the recorded pod", obj.Name)
+		return ctrl.Result{}, true, nil
+	}
+	on, why, err := sandboxNodes(ctx, r.APIReader, in.F, ws.PodRuntimeClass(sb))
+	if err != nil {
+		cmdPending(cmd, "%v", err)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, true, nil
+	}
+	if why != "" {
+		cmdRefuse(cmd, "%s", why)
+		return ctrl.Result{}, true, nil
+	}
+	in.Nodes = on
+	return ctrl.Result{}, false, nil
 }
 
 // custodianKeys reads the Custodian's address from its Service, and the Effector's key and the

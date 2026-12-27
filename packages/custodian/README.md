@@ -7,13 +7,13 @@ A standalone Go module, `github.com/snapwich/jr2/packages/custodian`, with no `p
 ships in the Kit images. The operator, which composes the pods, is a Go module of its own
 ([`packages/operator/`](../operator)), and the two share no code.
 
-| Program           | What it is                                                                                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cmd/effector`    | The Effector, the `effector` container of a Custodian ([ADR-0068](../../docs/adr/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).           |
-| `cmd/jr2-proxy`   | `proxy`, the container of a Custodian that holds the Held secrets ([ADR-0059](../../docs/adr/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).        |
-| `cmd/jr2-guest`   | The guest agent, the first process of a Sandbox and of a Command pod ([ADR-0084](../../docs/adr/0084-a-sandboxs-only-network-leads-to-the-custodian.md)).                 |
-| `cmd/jr2-install` | The command of a Sandbox's init container, which fills `/opt/jr2` ([ADR-0037](../../docs/adr/0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). |
-| `cmd/jr2-probe`   | The exec probe of jr2's containers ([ADR-0063](../../docs/adr/0063-the-orchestrator-watches-the-cluster.md)).                                                             |
+| Program           | What it is                                                                                                                                                                                                                               |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cmd/effector`    | The Effector, the `effector` container of a Custodian ([ADR-0068](../../docs/adr/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).                                                                          |
+| `cmd/jr2-proxy`   | `proxy`, the container of a Custodian that holds the Held secrets ([ADR-0059](../../docs/adr/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).                                                                       |
+| `cmd/jr2-guest`   | The guest agent, the first process of a Sandbox and of a Command pod ([ADR-0084](../../docs/adr/0084-a-sandboxs-only-network-leads-to-the-custodian.md)).                                                                                |
+| `cmd/jr2-install` | The command of a Sandbox's init container, which fills `/opt/jr2` ([ADR-0037](../../docs/adr/0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)).                                                                |
+| `cmd/jr2-probe`   | The exec probe of jr2's containers ([ADR-0063](../../docs/adr/0063-the-orchestrator-watches-the-cluster.md)), and the programs of the Fence's Trial ([ADR-0084](../../docs/adr/0084-a-sandboxs-only-network-leads-to-the-custodian.md)). |
 
 Some contracts have a side in another package, and shared files hold the sides equal:
 

@@ -55,6 +55,9 @@ type Input struct {
 	F *WorkspaceFacts
 	// Operator is the operator's own pods, for the Custodian's policy.
 	Operator Peer
+	// Nodes is where the pods that run Workspace code land, from SelectNodes. A Sandbox and a
+	// Command pod need it; each other object of the pair does not read it.
+	Nodes *SandboxNodes
 }
 
 // Labels are the labels of each object of the pair with the given role.
@@ -760,28 +763,6 @@ func splitResources(sp *Split) corev1.ResourceRequirements {
 // pod's budget for what it does not state (ADR-0060).
 func whole(sp *Split) bool { return sp == nil || sp.CPU == nil || sp.Memory == nil }
 
-// CheckIsolation is the operator's own check of the Isolation case for one Workspace (ADR-0085):
-// the case is one that it knows, its RuntimeClass is the case's, and Docker access is only in the
-// VM case. The operator refuses a Workspace object that fails it, as `jr2 up` refuses its Machine;
-// it is a second guard, and the admission policy `jr2-sandbox-privileged` is a third.
-func CheckIsolation(c *Converged, f *WorkspaceFacts) error {
-	rc, err := RuntimeClassOf(c.Isolation.Case)
-	if err != nil {
-		return err
-	}
-	if c.Isolation.RuntimeClass != rc {
-		return fmt.Errorf("isolation.runtimeClass is %q; the case %s has the RuntimeClass %q (ADR-0085)", c.Isolation.RuntimeClass, c.Isolation.Case, rc)
-	}
-	if f.Docker != nil && c.Isolation.Case != CaseVM {
-		return errors.New("the Workspace has Docker access, and the Instance is in the node's-kernel case: only a Sandbox in the VM case " +
-			"can have Docker access, because the Docker daemon's privileged container would be root on the node's kernel (ADR-0085)")
-	}
-	if f.Docker != nil && c.Kit.Dockerd == nil {
-		return errors.New("the Workspace has Docker access, and kit.dockerd is absent")
-	}
-	return nil
-}
-
 // SandboxKeys is what the template of the Sandbox CR needs of the Custodian (ADR-0001).
 type SandboxKeys struct {
 	// Address is the Custodian Service's cluster IP.
@@ -928,8 +909,8 @@ const (
 
 // SandboxTemplate is the pod template of the Sandbox CR (ADR-0001, ADR-0005).
 func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
-	if err := CheckIsolation(in.C, in.F); err != nil {
-		return nil, err
+	if in.F.Docker != nil && in.C.Kit.Dockerd == nil {
+		return nil, errors.New("the Workspace has Docker access, and kit.dockerd is absent")
 	}
 	shareCPU, shareMem, err := SandboxShare(in.F)
 	if err != nil {
@@ -1066,7 +1047,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 // dockerdContainer is the Docker daemon's container (ADR-0005, ADR-0085): the Kit image
 // `jr2-dockerd`, privileged in the guest of the Sandbox's VM, with the daemon as root there. It is
 // the one container of jr2's that is not at the level `restricted`, and the operator composes it
-// only in the VM case (CheckIsolation). A privileged container gets no seccomp profile, so its
+// only where the nodes prove a kernel of its own and privilege there (SandboxNodes). A privileged container gets no seccomp profile, so its
 // profile is stated as what it is. It holds no credential: no env, no Secret, no `/opt/jr2`, no
 // trust file. It mounts `/work` at the same path, so a bind mount names the same files on both
 // sides; the folder of Docker's socket, which the `sandbox` container mounts too; and its own
@@ -1106,10 +1087,14 @@ func workGroupOf(f *WorkspaceFacts) int64 {
 }
 
 // behindFence sets what each pod that runs Workspace code has, a Sandbox's pod and a Command pod
-// alike (ADR-0052, ADR-0084, ADR-0085): the Workspace's placement, the RuntimeClass of the
-// Isolation case, the priority class, the pod's security context, the Custodian's Service as its
+// alike (ADR-0052, ADR-0084, ADR-0089): the Workspace's placement, the nodes with the Proofs that it
+// needs and the RuntimeClass that they name, the priority class, the pod's security context, the Custodian's Service as its
 // only DNS server, and a preference for its Custodian's node.
 func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) error {
+	if err := in.Nodes.check(in.F); err != nil {
+		return err
+	}
+	s.RuntimeClassName = in.Nodes.runtimeClassName()
 	s.PriorityClassName = in.C.PriorityClass
 	s.NodeSelector = in.F.Placement.NodeSelector
 	s.Tolerations = in.F.Placement.Tolerations
@@ -1122,8 +1107,9 @@ func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) e
 	s.DNSPolicy = corev1.DNSNone
 	s.DNSConfig = &corev1.PodDNSConfig{Nameservers: []string{address}, Searches: []string{},
 		Options: []corev1.PodDNSConfigOption{{Name: "use-vc"}}}
-	// The pod prefers its Custodian's node, and never needs it (ADR-0052).
-	s.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{
+	// The pod lands only on a proven node (ADR-0089). It prefers its Custodian's node, and never
+	// needs it (ADR-0052).
+	s.Affinity = &corev1.Affinity{NodeAffinity: in.Nodes.affinity(), PodAffinity: &corev1.PodAffinity{
 		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
 			Weight: 100,
 			PodAffinityTerm: corev1.PodAffinityTerm{
@@ -1132,15 +1118,6 @@ func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) e
 			},
 		}},
 	}}
-	// The RuntimeClass of the Isolation case, from the case itself. A case that the operator does
-	// not know is an error, never the node's kernel.
-	rc, err := RuntimeClassOf(in.C.Isolation.Case)
-	if err != nil {
-		return err
-	}
-	if rc != "" {
-		s.RuntimeClassName = ptr.To(rc)
-	}
 	return nil
 }
 

@@ -1,6 +1,6 @@
 // The @kind tier's instance for Docker access (ADR-0085). Its own Instance, not a Workflow of the
-// kind instance: `jr2 up` refuses a Machine with Docker access in the node's-kernel case, and the
-// no-KVM profile converges the kind instance there. The provider, its CA and the seed Repo are the
+// kind instance: `jr2 up` refuses a Machine with Docker access where the cluster's record names no
+// RuntimeClass (ADR-0089), and the no-KVM profile converges the kind instance on such a cluster. The provider, its CA and the seed Repo are the
 // kind instance's (`e2e/kind-instance/jr2.config.ts` says why each is so); the World starts the
 // scripted model per scenario and gives its name and key on env.
 //

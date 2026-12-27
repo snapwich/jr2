@@ -1,7 +1,7 @@
 // The Harness's output folder (`/run/jr2/harness/output`, a folder of the Harness folder, ADR-0076):
 // where pi's `bash` keeps the whole output of a long command, one file for each call, which the
 // model reads by the path in the result. Nothing of pi removes a file there, and the Harness folder
-// is an emptyDir on disk (in the Kata case, a block device of the guest, ADR-0085), so without a
+// is an emptyDir on disk (on Kata, a block device of the guest, ADR-0085), so without a
 // bound a long conversation of long commands fills it.
 //
 // The bound: after each `bash` call, the Harness removes the oldest files until the folder holds at

@@ -55,31 +55,34 @@ Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
   and the namespace's Fence ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and changes no node.
   The cluster's CNI is Cilium at a pinned version, which the tier's recipe installs: the kind config turns kind's own
   CNI off, because kindnet does not hold the Fence from a pod's first packet and `jr2 up` refuses it (ADR-0084). **The
-  tier runs in the VM case, so it needs KVM on the host**: each Sandbox of the tier runs on a kernel of its own, as on a
-  cluster whose nodes have KVM and Kata. The scenarios whose claim needs a kernel of its own are also tagged `@kvm`. The
-  node's-kernel case runs as its own profile, on a kind cluster of its own with no `jr2 cluster init` (`@nokvm`), so a
-  run in one case never stands in for a run in the other. The kind config that jr2 ships sets the cgroupfs driver on the
-  node, so the tier does not run Kata's path for the systemd cgroup driver; a cluster whose nodes use the systemd driver
-  runs that path, and no tier of this ADR does. Namespace-as-identity keeps the Instances of the workers apart, so
-  nothing is instance-bound to the cluster. **The scenarios of a worker share one Instance.** A converge into a fresh
-  namespace takes about 70 s of a scenario that needs about 25 s more (2026-12-21), so a worker converges one time and
-  each later scenario takes the Instance over (`e2e/lib/shared-kind.ts`). Inside it the isolation unit is the run: a
-  step finds its Sandboxes, its Commands and its logs by the run's id. After a scenario that passed, the Instance goes
-  back to rest: its live runs are cancelled, its Workspaces go with their pods, the scripted servers forget their
-  requests, and the namespace must hold the same objects as after the converge. An Instance that does not get there, or
-  whose scenario failed, is thrown away, and the next scenario converges a new one: a fault of one scenario costs a
-  converge, and never the result of another scenario. A scenario deletes each object that it made in the namespace,
-  because an Instance that is thrown away costs a worker about two minutes; the report of `just e2e-kind` names each
-  one. A scenario that changes the Instance in a way that the next one cannot use, or that needs another converge than
-  the shared one, has the tag `@own-instance`. The `@docker` scenarios share an Instance of their own in the same way.
-  The `@model` and `@dist` scenarios each converge their own. **The tier has a time budget: 20 minutes** on a
-  developer's host, `@docker` included. `just e2e-kind` prints its time against the budget and its slowest scenarios. It
-  is a warning and not a failure, because a loaded host makes a run slow too. Most of the tier's time is waiting and not
-  work, so a step that proves that some dials get no answer makes them at once and waits out one bound, and the tier's
-  clusters set the kubelet's two periods of one minute to ten seconds (`e2e/clusters/kind.yaml`). **The host address
-  behind the provider's name is discovered, not assumed.** The scripted provider runs host-side. A Harness reaches it
-  through the `proxy` of its Custodian, which dials it, and the dial guard permits its private address because the
-  Instance's config names the provider by that exact name or address
+  tier runs at the full Level of a kernel of its own, so it needs KVM on the host**
+  ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)): each Sandbox of the tier runs
+  on a kernel of its own, as on a cluster whose nodes have KVM and Kata. The scenarios whose claim needs a kernel of its
+  own are also tagged `@kvm`. The Level `node` runs as its own profile, on a kind cluster of its own with no
+  `jr2 cluster init`, whose record accepts that Level (`@nokvm`), so a run at one Level never stands in for a run at the
+  other. The kind config that jr2 ships sets the cgroupfs driver on the node, so the tier does not run Kata's path for
+  the systemd cgroup driver; a cluster whose nodes use the systemd driver runs that path, and no tier of this ADR does.
+  Namespace-as-identity keeps the Instances of the workers apart, so nothing is instance-bound to the cluster. **The
+  scenarios of a worker share one Instance.** A converge into a fresh namespace takes about 90 s of a scenario that
+  needs about 25 s more (2026-12-26), so a worker converges one time and each later scenario takes the Instance over
+  (`e2e/lib/shared-kind.ts`). Inside it the isolation unit is the run: a step finds its Sandboxes, its Commands and its
+  logs by the run's id. After a scenario that passed, the Instance goes back to rest: its live runs are cancelled, its
+  Workspaces go with their pods, the scripted servers forget their requests, and the namespace must hold the same
+  objects as after the converge. An Instance that does not get there, or whose scenario failed, is thrown away, and the
+  next scenario converges a new one: a fault of one scenario costs a converge, and never the result of another scenario.
+  A scenario deletes each object that it made in the namespace, because an Instance that is thrown away costs a worker
+  about two minutes; the report of `just e2e-kind` names each one. A scenario that changes the Instance in a way that
+  the next one cannot use, or that needs another converge than the shared one, has the tag `@own-instance`. The
+  `@docker` scenarios share an Instance of their own in the same way. The `@model` and `@dist` scenarios each converge
+  their own. **The tier has a time budget: 21 minutes** on a developer's host, `@docker` included (20.7 minutes on
+  2026-12-27; the Trials of ADR-0089 are about 55 s of each converge). The scenarios that change a fact of the whole
+  cluster are not in it: `just e2e-kind-cluster` runs them, one at a time. `just e2e-kind` prints its time against the
+  budget and its slowest scenarios. It is a warning and not a failure, because a loaded host makes a run slow too. Most
+  of the tier's time is waiting and not work, so a step that proves that some dials get no answer makes them at once and
+  waits out one bound, and the tier's clusters set the kubelet's two periods of one minute to ten seconds
+  (`e2e/clusters/kind.yaml`). **The host address behind the provider's name is discovered, not assumed.** The scripted
+  provider runs host-side. A Harness reaches it through the `proxy` of its Custodian, which dials it, and the dial guard
+  permits its private address because the Instance's config names the provider by that exact name or address
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the tier needs the one address
   that routes from the cluster back to this process — and it is not the same on every machine. On Linux the daemon IS
   the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker Desktop) that gateway

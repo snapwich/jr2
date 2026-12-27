@@ -28,7 +28,7 @@ const (
 // CommandPod is the pod of one Command object (ADR-0068): one container of the command's image,
 // whose first process is the guest agent, which an init container copies in as in a Sandbox. It
 // has its Workspace's Size, the Sandbox's Fence (the labels of the pair's Command policy and the
-// Custodian as its only DNS server), the Sandbox's trust files, placement and RuntimeClass, and
+// Custodian as its only DNS server), the Sandbox's trust files, placement, Proofs and RuntimeClass, and
 // no Docker access, no User Container and no restart. It holds the secrets that its command names,
 // and no other: no key of jr2's and no push credential. Its guest agent dials only the Effector,
 // with the Command object's value.
@@ -36,12 +36,9 @@ const (
 // in is the Input of the Command's Workspace object; k holds the Custodian's address, the
 // Effector's key and the Sandbox's CA, which the operator read from the Custodian pod.
 //
-// It refuses what CheckIsolation refuses for the Workspace: a Command pod runs as a Sandbox does,
-// in each case (ADR-0085).
+// in.Nodes is of its Sandbox's own RuntimeClass: a Command pod runs Workspace code, so it lands and
+// runs as its Sandbox does (ADR-0068, ADR-0089).
 func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxKeys) (*corev1.Pod, error) {
-	if err := CheckIsolation(in.C, in.F); err != nil {
-		return nil, err
-	}
 	size := corev1.ResourceList{corev1.ResourceCPU: in.F.Size.CPU.DeepCopy(), corev1.ResourceMemory: in.F.Size.Memory.DeepCopy()}
 	requests := size.DeepCopy()
 	requests[corev1.ResourceEphemeralStorage] = resource.MustParse(WorkEphemeralStorage)

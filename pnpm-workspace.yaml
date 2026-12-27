@@ -33,6 +33,8 @@ packages:
   # The @kind tier's instance for Docker access (ADR-0085): its own, because the no-KVM profile converges the
   # kind instance, and `jr2 up` refuses a Machine with Docker access there.
   - e2e/docker-instance
+  # The @kind tier's instance with an Instance Custodian and no Workspace (ADR-0084).
+  - e2e/menu-instance
   # The docs site's hand-written pages and its navigation (ADR-0072): a member so its tests run in
   # `pnpm -r test`. Its tutorial fixture (`tutorial/greet/`) is NOT a member — its one failing test
   # is the tutorial's task, and the guard test in this package runs it.

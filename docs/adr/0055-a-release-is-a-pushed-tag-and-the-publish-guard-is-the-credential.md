@@ -34,19 +34,20 @@ version, images, gate, trigger.
   (`scripts/publish.sh --stage --check`: the tree, the ref, the strict docs build, no output block not yet run). These
   take seconds, so a tag that cannot publish starts no tier. Then the full gate, as parallel jobs that each need that
   first one — unit, harness conformance, the default e2e profile and the docs site build in one job; `@kind` as seven
-  shards of its `kind` profile and one job of its `@docker` scenarios, each with one worker, on a kind cluster of two
-  nodes that its own runner creates (the operator's own e2e job already works this way); and `@dist` on one more — so
-  the installed path is proven on the tree that publishes, not on a maintainer's box the day before. The tiers are jobs
-  and not steps of one job because one runner ran them in series: v0.5.0's job spent 37 minutes in `@kind` alone, two
-  workers being the most a 4-vCPU runner held, and then failed at a refusal of the publish that takes a second. Only
-  when every tier job passes does the one job that holds the rights run: `scripts/kit-push.sh ghcr.io/snapwich`
-  (multi-arch, `GITHUB_TOKEN` with `packages: write`), and **only then** npm: each public package is packed with pnpm,
-  which rewrites `workspace:*` to the exact version, and **staged** with `npm stage publish`, the client that speaks
-  trusted publishing — in pnpm's topological order, dependencies first, skipping a version npm already holds live so a
-  re-run converges. The order is the contract: a package whose images are not at the home fails at pull on the user's
-  first `jr2 up` ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)); images with no
-  package are inert, and stay so while the packages sit staged. A second job, `pages`, follows the release job and
-  deploys the docs site of the same tree to GitHub Pages
+  shards of its `kind` profile, one job of its `@docker` scenarios and one job of the scenarios that change a fact of
+  the whole cluster, each with one worker, on a kind cluster of two nodes that its own runner creates (the operator's
+  own e2e job already works this way); and `@dist` on one more — so the installed path is proven on the tree that
+  publishes, not on a maintainer's box the day before. The tiers are jobs and not steps of one job because one runner
+  ran them in series: v0.5.0's job spent 37 minutes in `@kind` alone, two workers being the most a 4-vCPU runner held,
+  and then failed at a refusal of the publish that takes a second. Only when every tier job passes does the one job that
+  holds the rights run: `scripts/kit-push.sh ghcr.io/snapwich` (multi-arch, `GITHUB_TOKEN` with `packages: write`), and
+  **only then** npm: each public package is packed with pnpm, which rewrites `workspace:*` to the exact version, and
+  **staged** with `npm stage publish`, the client that speaks trusted publishing — in pnpm's topological order,
+  dependencies first, skipping a version npm already holds live so a re-run converges. The order is the contract: a
+  package whose images are not at the home fails at pull on the user's first `jr2 up`
+  ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)); images with no package are inert,
+  and stay so while the packages sit staged. A second job, `pages`, follows the release job and deploys the docs site of
+  the same tree to GitHub Pages
   ([ADR-0072](0072-the-docs-ship-inside-the-kit-and-an-instances-agents-md-indexes-them.md)). It does not wait for the
   npm approval, so the site can be ahead of the live packages until the maintainer approves them.
 - **Each job that pulls or builds asks a mirror of Docker Hub first.** The `kind`, `dist` and `release` jobs pull from
@@ -60,12 +61,13 @@ version, images, gate, trigger.
   their clusters from jr2's kind config files, which give a node the host's `/dev/shm` and the cgroupfs driver
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Their first step
   fails with one line when the runner has no `/dev/kvm`, and each `@kind` shard fails after its warm converge unless its
-  node has jr2's Kata (`just e2e-kind-require-kata`). The tier never runs the node's-kernel case in place of the Kata
-  case: a release that passed on the node's kernel would ship a Kata path that no tier ran. A probe on 2026-11-29
-  measured a hosted `ubuntu-latest` runner: `/dev/kvm` present, 4 cpus, 16 GB of memory, 7.9 GiB of `/dev/shm`, 107 GB
-  of free disk; kata-deploy installed in 153 s, and a pod on `kata-jr2` was Ready 2.5 s after its create, on a guest
-  kernel with seccomp mode 2. On Kata a scenario with one Workspace asks 1.8 cpu (the control pods' 900m, and the
-  Workspace's Custodian, its Size and the RuntimeClass's 250m overhead,
+  node has jr2's Kata (`just e2e-kind-require-kata`). The tier never runs at the Level `node`
+  ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)) in place of Kata: a release that
+  passed on the node's kernel would ship a Kata path that no tier ran. A probe on 2026-11-29 measured a hosted
+  `ubuntu-latest` runner: `/dev/kvm` present, 4 cpus, 16 GB of memory, 7.9 GiB of `/dev/shm`, 107 GB of free disk;
+  kata-deploy installed in 153 s, and a pod on `kata-jr2` was Ready 2.5 s after its create, on a guest kernel with
+  seccomp mode 2. On Kata a scenario with one Workspace asks 1.8 cpu (the control pods' 900m, and the Workspace's
+  Custodian, its Size and the RuntimeClass's 250m overhead,
   [ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), and two at once with the system pods' 1
   cpu ask more than the 4 cpu of the runner, so each shard runs one worker, and the shards are twice as many as two
   workers needed. One node of the runner does not place every scenario of one worker either: the tier's scenario of two
@@ -74,13 +76,13 @@ version, images, gate, trigger.
   runner's 4 cpu, so the two place 8 cpu of requests on 4 real ones. On a 16-cpu host, with each of two kind nodes
   allocating 4 cpu and both pinned to 4 host cpus, one worker ran the whole tier with each Sandbox on Kata, 128
   scenarios, in 201 minutes, and each passed (2026-12-10); on one such node, with a Custodian that asked 350m, the
-  scenario of four nested Workspaces and a Handoff scenario each failed on `Insufficient cpu`. A Sandbox of the tier's
-  Size keeps 1.4 GiB of guest memory in `/dev/shm`, and the largest Sandbox of the tier (2 GiB, 1 cpu) keeps about 2.4
-  GiB and asks 1.25 cpu with the overhead. The two nodes mount the runner's one `/dev/shm`, and QEMU gives the file of
-  each VM a name of its own and removes the name at once, so the VMs of the two nodes share no file. A scenario of the
-  tier's nested Workflows holds up to four Sandboxes of 1 GiB, which keep 5.6 GiB there. So the runner's 7.9 GiB holds
-  each scenario. The `@dist` tier has no scenario with a Sandbox, so its job proves the packed Kata manifest and not an
-  install of Kata ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
+  scenario of four nested Workspaces and a Handoff scenario each failed on `Insufficient cpu`. With QEMU, a Sandbox of
+  the tier's Size keeps 1.4 GiB of guest memory in `/dev/shm`, and the largest Sandbox of the tier (2 GiB, 1 cpu) keeps
+  about 2.4 GiB and asks 1.25 cpu with the overhead. The two nodes mount the runner's one `/dev/shm`, and QEMU gives the
+  file of each VM a name of its own and removes the name at once, so the VMs of the two nodes share no file. A scenario
+  of the tier's nested Workflows holds up to four Sandboxes of 1 GiB, which keep 5.6 GiB there. So the runner's 7.9 GiB
+  holds each scenario. The `@dist` tier has no scenario with a Sandbox, so its job proves the packed Kata manifest and
+  not an install of Kata ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
 - **The job stages; the maintainer approves.** Each trusted publisher is configured for `npm stage publish` only, so the
   tag produces one staged tarball per public package and one 2FA approval per package (`npm stage approve`, dependencies
   first) makes them live. This is the one human act a release keeps, and it is kept on purpose: the job's identity is

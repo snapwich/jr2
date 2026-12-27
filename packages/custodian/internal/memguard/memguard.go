@@ -18,10 +18,10 @@
 // missed and the guest agent lived through. It is reported as a kill of the guard is, with the
 // count of processes, its cause where the guard can tell it (`oom` in the same file), and no peak.
 //
-// Where the files are cgroup v1, the guard reads the usage and the limit there. A Sandbox in the
-// node's-kernel case (ADR-0085) shows them on a node whose kubelet runs on cgroup v1: jr2 does not
-// refuse such a node. A Kata guest of jr2's handler shows cgroup v2. On cgroup v1 the guard reads
-// `memory.stat` (rss + shmem) against `memory.limit_in_bytes`, and the kernel's count from
+// Where the files are cgroup v1, the guard reads the usage and the limit there. A Sandbox on
+// the kernel of its node (the Level `node`, ADR-0089) shows them on a node whose kubelet runs on
+// cgroup v1: jr2 does not refuse such a node. A Kata guest of jr2's handler shows cgroup v2. On
+// cgroup v1 the guard reads `memory.stat` (rss + shmem) against `memory.limit_in_bytes`, and the kernel's count from
 // `memory.oom_control`, which has no `oom` count, so a kernel kill there has no cause.
 //
 // The decision (Guard) takes its reads, its clock and its effects as seams. The process side

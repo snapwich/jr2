@@ -389,13 +389,13 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
     the `@kind` tier splits the line at spaces and cannot unquote a value.
   - **The operator's own log.** The operator logs through controller-runtime's logger, whose structured JSON also holds
     the lines of the library itself.
-  - **The result of a short pod that `jr2 up` reads**: `jr2.fence-check <JSON>` of the Fence check
+  - **The result of a short pod that `jr2 up` reads**: `jr2.fence-trial <JSON>` of the Fence's Trial
     ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and `jr2.node-read <JSON>` and
     `jr2.guest-read <JSON>` of the node read
     ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). `jr2 up` takes each
-    from the pod's termination message and parses it as one JSON document (the Fence check's is about 1,000 bytes). It
-    is the answer of a program to a program, not a line for a person. The failure text of these pods becomes a
-    termination message that `jr2 up` gives to a person.
+    from the pod's termination message and parses it as one JSON document (that of the Fence's Trial is about 1,000
+    bytes). It is the answer of a program to a program, not a line for a person. The failure text of these pods becomes
+    a termination message that `jr2 up` gives to a person.
   - **The failure text of the Sandbox's `preflight` step** (`jr2 preflight: …`). The step is a shell script that the
     operator writes into the pod spec, and a script has no function of the form.
   - **What a runtime prints when its process dies**: an uncaught error of Node.js, a panic of Go.

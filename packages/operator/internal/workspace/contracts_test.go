@@ -69,7 +69,7 @@ func inputOf(c *Converged, id string) Input {
 		},
 	}
 	return Input{WS: w, Pair: PairID("uid-" + WorkspaceLabel(id)), C: c, F: &f,
-		Operator: Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}}}
+		Operator: Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}}, Nodes: nodesOf(&f, onKata)}
 }
 
 // TestEachConvergedFileComposes: each testdata/converged*.json parses with unknown fields refused,
@@ -93,9 +93,6 @@ func TestEachConvergedFileComposes(t *testing.T) {
 			}
 			for id := range c.Workspaces {
 				in := inputOf(c, id)
-				if err := CheckIsolation(c, in.F); err != nil {
-					t.Fatalf("%s: %v", id, err)
-				}
 				_, _, _, _ = SandboxPolicy(in), CommandPolicy(in), CustodianPolicy(in), Service(in)
 				if _, err := ProxyConfig(in, contractPair); err != nil {
 					t.Fatalf("%s: the pair's ConfigMap: %v", id, err)

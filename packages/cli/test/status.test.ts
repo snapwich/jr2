@@ -633,13 +633,18 @@ const ready = (version?: string) => ({
   status: { readyReplicas: 1 },
 });
 
-test("bare `jr2 status` reports the Isolation case, the operator, the Instance Custodian and each Repo of the cache, by kubectl exec of instance-cache status", async () => {
+test("bare `jr2 status` reports the Requirements of the last converge, the operator, the Instance Custodian and each Repo of the cache, by kubectl exec of instance-cache status", async () => {
   const w = instanceWorld({
     found: {
       "deployment/inst/jr2-orchestrator": {
         metadata: {
           name: "jr2-orchestrator",
-          annotations: { "jr2.dev/isolation": JSON.stringify({ case: "kata", runtimeClass: "jr2-kata" }) },
+          annotations: {
+            "jr2.dev/requirements": JSON.stringify({
+              at: "2026-12-26T10:00:00.000Z",
+              lines: ["requirements: 1 Sandbox node, RuntimeClass kata-jr2", "  fence        proven\u001b[2J"],
+            }),
+          },
         },
       },
       "deployment/jr2-system/jr2-controller-manager": ready("0.9.1"),
@@ -671,7 +676,8 @@ test("bare `jr2 status` reports the Isolation case, the operator, the Instance C
   ]);
   const out = w.out();
   assert.match(out, /^assembly: bbbbbbbbbbbb \(kit v0\.9\.1, current\)/m);
-  assert.match(out, /^isolation: a kernel of its own, on RuntimeClass jr2-kata/m);
+  assert.match(out, /^requirements of the last converge, 2026-12-26T10:00:00\.000Z \(jr2 up tries them again\):$/m);
+  assert.match(out, /^requirements: 1 Sandbox node, RuntimeClass kata-jr2\n {2}fence {8}proven/m);
   assert.match(out, /^operator: ready, v0\.9\.1$/m);
   assert.match(out, /^Instance Custodian: not ready \(0\/1\)$/m);
   assert.match(out, /^repo cache: 3 Repos$/m);
@@ -695,7 +701,7 @@ test("bare `jr2 status` reports what is not there and what was not reached, and 
   assert.deepEqual(w.execs, [], "no cache, no exec");
   const out = w.out();
   assert.match(out, /^assembly: unknown — connect ECONNREFUSED$/m);
-  assert.match(out, /^isolation: unknown/m);
+  assert.match(out, /^requirements: unknown/m);
   assert.match(out, /^operator: not installed in jr2-system/m);
   assert.match(out, /^Instance Custodian: none/m);
   assert.match(out, /^repo cache: none/m);

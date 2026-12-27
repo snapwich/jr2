@@ -5,25 +5,37 @@
     "tags": "not @kind and not @console and not @dist"
   },
   "kind": {
-    "//": "Parallel by default: five workers (ADR-0010 has the measurements). Two bounds had to fall first \u2014 no Sandbox Image build shares a mutable image name any more (ADR-0040 made the retired wrap's `-base` intermediate per-converge scratch; ADR-0037 deleted the intermediate outright, so a build goes straight to its content tag), and ADR-0042 stopped a just-Ready Sandbox Service losing the run's first turn to one unretried admission. `parallel` lives HERE rather than in the package script so a human running `npx cucumber-js --profile kind` from `e2e/` gets it too; add `--parallel 1` to bisect a suspected isolation bug. The Kata case's own Rules are tagged `@kvm` and the node's-kernel case's `@nokvm` (ADR-0085): this profile leaves `@nokvm` out, and runs on the tier's cluster, whose node has KVM. It also leaves `@docker` out: those scenarios converge a second Instance (`e2e/docker-instance`), and each converge sweeps the node's images that no live root names, so a converge of one Instance takes the images that the other loaded and has not yet put in its image map (ADR-0039). The `kind-docker` profile runs them after this one ends: `just e2e-kind` runs both. The `@proto` scenarios are left out: the `proto` profile runs them.",
+    "//": "Parallel by default: five workers (ADR-0010 has the measurements). Two bounds had to fall first \u2014 no Sandbox Image build shares a mutable image name any more (ADR-0040 made the retired wrap's `-base` intermediate per-converge scratch; ADR-0037 deleted the intermediate outright, so a build goes straight to its content tag), and ADR-0042 stopped a just-Ready Sandbox Service losing the run's first turn to one unretried admission. `parallel` lives HERE rather than in the package script so a human running `npx cucumber-js --profile kind` from `e2e/` gets it too; add `--parallel 1` to bisect a suspected isolation bug. The Rules that need a kernel of its own are tagged `@kvm`, and those of the Level `node` are tagged `@nokvm` (ADR-0089): this profile leaves `@nokvm` out, and runs on the tier's cluster, whose node has KVM. It also leaves `@docker` out: those scenarios converge a second Instance (`e2e/docker-instance`), and each converge sweeps the node's images that no live root names, so a converge of one Instance takes the images that the other loaded and has not yet put in its image map (ADR-0039). The `kind-docker` profile runs them after this one ends: `just e2e-kind` runs both. The `@proto` scenarios are left out: the `proto` profile runs them. The `@alone` scenarios are left out too: each one changes a fact of the whole cluster, so it cannot run beside another scenario, and its whole time would be time of the tier. The `kind-cluster` profile runs them.",
     "paths": ["features/*.feature"],
     "import": ["steps/**/*.ts"],
-    "tags": "@kind and not @nokvm and not @docker and not @proto",
+    "tags": "@kind and not @nokvm and not @docker and not @proto and not @gvisor and not @alone",
     "parallel": 5
   },
   "kind-docker": {
     "//": "The `@docker` scenarios of the @kind tier (ADR-0085), which share the Instance with Docker access. `just e2e-kind` runs this profile after the `kind` profile ends, never at the same time, because the two Instances' converges sweep each other's images (ADR-0039). Four workers. The `@proto` scenarios are left out: the `proto` profile runs them.",
     "paths": ["features/*.feature"],
     "import": ["steps/**/*.ts"],
-    "tags": "@kind and @docker and not @nokvm and not @proto",
+    "tags": "@kind and @docker and not @nokvm and not @proto and not @gvisor",
     "parallel": 4
   },
-  "kind-nokvm": {
-    "//": "The @kind tier on the no-KVM cluster (`just e2e-kind-nokvm`, ADR-0085): each Sandbox shares the node's kernel, so the Kata case's `@kvm` Rules are left out and the `@nokvm` ones run. Four workers. The `@proto` scenarios are left out: the `proto` profile runs them.",
+  "kind-cluster": {
+    "//": "The `@alone` scenarios of the @kind tier (ADR-0089), on the tier's cluster: each one changes a fact of the whole cluster, such as the cluster's record, a policy in `jr2-system` or the list of nodes, and puts it back. `just e2e-kind-cluster` runs this profile, and the release job runs it as a shard of its own; `just e2e-kind` does not, so its time is not time of the tier's budget. Run it after a change to a Trial, to `jr2 cluster prove` or to where the Instance Custodian runs. SERIAL, with no `parallel` key: no such scenario runs beside another.",
     "paths": ["features/*.feature"],
     "import": ["steps/**/*.ts"],
-    "tags": "@kind and not @kvm and not @proto",
+    "tags": "@kind and @alone and not @nokvm and not @docker and not @proto and not @gvisor"
+  },
+  "kind-nokvm": {
+    "//": "The @kind tier on the no-KVM cluster (`just e2e-kind-nokvm`), whose record accepts the Level `node` (ADR-0089): each Sandbox shares the node's kernel, so the `@kvm` Rules are left out and the `@nokvm` ones run. Four workers. The `@proto` scenarios are left out: the `proto` profile runs them.",
+    "paths": ["features/*.feature"],
+    "import": ["steps/**/*.ts"],
+    "tags": "@kind and not @kvm and not @proto and not @gvisor",
     "parallel": 4
+  },
+  "kind-gvisor": {
+    "//": "The scenarios of a runtime that jr2 did not install (`e2e/features/foreign-runtime.feature`, ADR-0089), on the cluster of `just e2e-kind-gvisor-up`: two nodes, one with gVisor. No other profile runs them. SERIAL, with no `parallel` key: each one reads or writes the Proofs of the nodes, and they converge three Instances, whose converges sweep each other's images (ADR-0039).",
+    "paths": ["features/*.feature"],
+    "import": ["steps/**/*.ts"],
+    "tags": "@kind and @gvisor"
   },
   "proto": {
     "//": "The prototype of the v1 data plane (`e2e/features/proto.feature`, ADR-0001, ADR-0005, ADR-0068, ADR-0084, ADR-0085): six scenarios on the tier's cluster, `just e2e-proto`. SERIAL, with no `parallel` key: one scenario converges the Instance with Docker access (`@docker`), and two Instances that converge at once sweep each other's images (ADR-0039).",

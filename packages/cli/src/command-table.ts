@@ -29,6 +29,8 @@ export type Flag = {
   readonly short?: string;
   /** The value placeholder, without `<>`; absent for a boolean flag. */
   readonly value?: string;
+  /** The flag can be there more than one time, each with a value; the parse gives a list. */
+  readonly multiple?: true;
   /** Rendered without brackets in the synopsis. The verb itself refuses its absence. */
   readonly required?: boolean;
   readonly description: string;
@@ -147,6 +149,19 @@ const JSON_REPORT = {
   name: "json",
   description: "print the one report object on stdout instead of the table",
 } as const satisfies Flag;
+/** The nodes of a `jr2 cluster` command, as `kubectl` selects them. */
+const SELECTOR_FLAG = {
+  name: "selector",
+  short: "l",
+  value: "label selector",
+  description: "act only on the nodes that it selects, as `kubectl -l` does (default: each node)",
+} as const satisfies Flag;
+/** The images that a `jr2 cluster` command runs on a node. */
+const KIT_REGISTRY_FLAG = {
+  name: "kit-registry",
+  value: "registry",
+  description: "the registry of the kit images and of kata-deploy's images, as `kitRegistry` names it",
+} as const satisfies Flag;
 const RESULT = [{ kind: "result" }] as const;
 const ACTIVITY = [{ kind: "activity" }] as const;
 
@@ -228,7 +243,7 @@ const TABLE = [
       {
         name: "all",
         description:
-          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy; Kata stays. Refuses while another namespace of the cluster has an Instance, and names each one",
+          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy, and the namespace jr2-system. Before these, delete the cluster's record (its RuntimeClasses and the lower Levels that its admin accepted), then take each Proof off each node. Kata stays. Refuses while another namespace of the cluster has an Instance, and names each one",
       },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       NAMESPACE_FLAG,
@@ -268,33 +283,103 @@ const TABLE = [
     sub: "init",
     args: [],
     flags: [
-      { name: "yes", description: "do not ask for confirmation (for CI)" },
+      SELECTOR_FLAG,
       {
-        name: "kit-registry",
-        value: "registry",
-        description: "the registry of the kit images and of kata-deploy's images, as `kitRegistry` names it",
+        name: "runtime-class",
+        value: "name",
+        multiple: true,
+        description:
+          "use this RuntimeClass of the cluster for Sandboxes, and install no runtime; no_runtime_class is the cluster's default runtime; it can repeat, the preferred one first",
       },
+      {
+        name: "vmm",
+        value: "vmm",
+        description:
+          "the virtual machine monitor of the Kata that jr2 installs, qemu or cloud-hypervisor, on each node; the default is what the install has, else Cloud Hypervisor on amd64 and QEMU on each other architecture",
+      },
+      { name: "yes", description: "run the plan and do not ask (for CI); it accepts no lower Level" },
+      KIT_REGISTRY_FLAG,
       CONTEXT_FLAG,
     ],
     env: [],
-    summary:
-      "install Kata Containers with jr2's handler on each node with KVM, so that each Sandbox has a kernel of its own",
+    summary: "prepare a cluster for jr2: a runtime, jr2's cluster policies, the cluster's record and the Proofs",
     lines: [
-      "the one jr2 command that installs on a node: jr2 up changes no node, and writes only jr2's node labels",
-      "lists each part before it asks; containerd restarts on each node where it installs",
-      "with nothing to install, it says so, and only reads, tries and labels the nodes again",
-      "refuses when no node has KVM: jr2 up then finds the node's-kernel case",
-      "applies the admission policy jr2-operator-boundary that holds the operator's writes; jr2 up with operator.manage: false refuses one that is not this Kit's, so run it again after an upgrade",
-      "a cordoned or tainted node is left out, and named",
+      "prints its steps as a plan, and asks one time when it installs on a node; no other jr2 command installs on a node",
+      "installs Kata Containers with jr2's handler on each node with KVM, and restarts containerd there",
+      "--vmm cloud-hypervisor refuses a node that is not amd64: no released Kata has Cloud Hypervisor there; a later run with no --vmm keeps what --vmm qemu set",
+      "with --runtime-class it installs nothing: the Trials judge that runtime, also a Kata that jr2 did not install",
+      "refuses when no node has KVM and the cluster's record accepts no other way to run a Sandbox",
+      "applies jr2's admission policies: run it again after an upgrade when an Instance has operator.manage: false",
+      "then does what jr2 cluster prove does, and asks for each lower Level that would cover a failure",
+      "a cordoned node is left out, and named; a node that jr2 cannot read gets no install and no Proof, and is named",
+      "exits 1 when a node where a Trial ran can serve no Sandbox, when the operator's bound does not hold, or when no Trial ran",
+    ],
+    forms: [
+      {
+        flags: ["selector", "vmm", "yes", "kit-registry"],
+        summary: "prepare a cluster for jr2, with a Kata Containers that jr2 installs on each node with KVM",
+      },
+      {
+        flags: ["runtime-class", "selector", "yes", "kit-registry"],
+        required: ["runtime-class"],
+        summary: "prepare a cluster for jr2, with a RuntimeClass that the cluster has; installs no runtime",
+      },
     ],
     output: ACTIVITY,
-    adrs: ["0085", "0019", "0010", "0001"],
+    adrs: ["0089", "0085", "0019", "0010", "0001"],
+  },
+  {
+    verb: "cluster",
+    sub: "prove",
+    args: [],
+    flags: [SELECTOR_FLAG, KIT_REGISTRY_FLAG, CONTEXT_FLAG],
+    env: [],
+    summary: "try each Requirement of a Sandbox on each node, and write the Proofs",
+    lines: [
+      "one run for each RuntimeClass that the cluster's record names; it installs nothing and asks nothing",
+      "a Trial that fails, or that gives no result two times, takes the Proof of the node away",
+      "names each live Sandbox on a node that has no Proof that the Sandbox needs now",
+      "with operator.manage: false, jr2 up writes no Proof: the cluster's admin runs this command",
+      "exits 1 when a node where a Trial ran can serve no Sandbox, when the operator's bound does not hold, or when no Trial ran",
+    ],
+    output: ACTIVITY,
+    adrs: ["0089", "0085"],
+  },
+  {
+    verb: "cluster",
+    sub: "accept",
+    args: [
+      { name: "requirement", description: "`kernel` or `node-reach`: each other Requirement has the full Level only" },
+      {
+        name: "level",
+        description:
+          "a lower one, `node` for `kernel`, `no-listeners` or `open` for `node-reach`; or the full one, `own` for " +
+          "`kernel`, `isolated` for `node-reach`",
+      },
+    ],
+    flags: [{ name: "yes", description: "do not ask for confirmation (for CI)" }, CONTEXT_FLAG],
+    env: [],
+    summary: "accept a lower Level of a Requirement for the whole cluster, in the cluster's record",
+    lines: [
+      "states what a Sandbox can then do, asks, and writes the Level with the date of today",
+      "with the full Level, takes the lower one out of the record, and asks nothing",
+    ],
+    output: ACTIVITY,
+    adrs: ["0089"],
   },
   {
     verb: "cluster",
     sub: "remove",
     args: [],
     flags: [
+      SELECTOR_FLAG,
+      {
+        name: "runtime-class",
+        value: "name",
+        multiple: true,
+        description:
+          "take this RuntimeClass, or no_runtime_class, out of the cluster's record, and its Proofs off each node, in place of the removal of Kata; it can repeat",
+      },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       {
         name: "kit-registry",
@@ -304,12 +389,26 @@ const TABLE = [
       CONTEXT_FLAG,
     ],
     env: [],
-    summary: "remove the Kata Containers that jr2 cluster init installed",
+    summary: "remove the Kata Containers that jr2 cluster init installed, or a RuntimeClass from the cluster's record",
     lines: [
-      "kata-deploy's cleanup: containerd restarts once more on each such node, and the question lists what stays",
+      "runs kata-deploy's cleanup on each node that has jr2's Kata: containerd restarts once more there, and the question lists what stays",
+      "takes the Proofs of jr2's RuntimeClass off each node of the selection, also off a node that has no Kata now",
+      "the RuntimeClass, and its name in the cluster's record, stay while a node keeps Kata",
+      "with --runtime-class it removes no runtime: it takes the name out of the record, then the Proofs off each node",
+    ],
+    forms: [
+      {
+        flags: ["selector", "yes", "kit-registry"],
+        summary: "remove the Kata Containers that jr2 cluster init installed, with its Proofs",
+      },
+      {
+        flags: ["runtime-class", "yes"],
+        required: ["runtime-class"],
+        summary: "take a RuntimeClass out of the cluster's record, with its Proofs on each node; removes no runtime",
+      },
     ],
     output: ACTIVITY,
-    adrs: ["0085", "0019"],
+    adrs: ["0085", "0089", "0019"],
   },
   {
     verb: "kit",
@@ -414,7 +513,7 @@ const TABLE = [
     flags: [{ ...JSON_REPORT, description: `${JSON_REPORT.description} (without a runId)` }, ...TARGET_FLAGS],
     env: TARGET_ENV,
     summary:
-      "print a run's current status (read-through), or, when given none, the Instance: its held Assemblies, the Isolation case, the operator, the Instance Custodian and each Repo of its cache",
+      "print a run's current status (read-through), or, when given none, the Instance: its held Assemblies, the Requirements as the last converge reported them, the operator, the Instance Custodian and each Repo of its cache",
     lines: [
       "a failed run prints its reason beside the result: failed: <reason>",
       "a run prints on stderr one incident: line for each Incident on its record, an incidents dropped: line when the bound dropped some, and one workspace line for the figures of each Sandbox",
@@ -686,9 +785,12 @@ export type CommandName = NameOf<Entry>;
 type EntryNamed<C, N> = C extends unknown ? (NameOf<C> extends N ? C : never) : never;
 
 /** The values bag of entry `N`: its flags' names and no other key. Each is `string | boolean`
- * whatever its kind: under `strict: false` a string option given no value is `true`. */
+ * whatever its kind: under `strict: false` a string option given no value is `true`. A flag that can be there more than
+ * one time gives a list of those. */
 export type FlagValues<N extends CommandName> = {
-  [F in EntryNamed<Entry, N>["flags"][number] as F["name"]]?: string | boolean;
+  [F in EntryNamed<Entry, N>["flags"][number] as F["name"]]?: F extends { multiple: true }
+    ? Array<string | boolean>
+    : string | boolean;
 };
 
 // --- the closing sections ----------------------------------------------------------------------
@@ -750,7 +852,11 @@ export function optionsOf(command: Command): Record<string, ParseArgsOptionDescr
   return Object.fromEntries(
     command.flags.map((f) => [
       f.name,
-      { type: f.value === undefined ? "boolean" : "string", ...(f.short ? { short: f.short } : {}) },
+      {
+        type: f.value === undefined ? "boolean" : "string",
+        ...(f.short ? { short: f.short } : {}),
+        ...(f.multiple ? { multiple: true } : {}),
+      },
     ]),
   );
 }
@@ -813,7 +919,7 @@ function tokens(command: Command, opts: { all?: boolean; form?: Form; aliases?: 
     const fixed = form?.values?.[f.name];
     const spelled = fixed === undefined ? flagSpelling(f) : flagSpelling(f, fixed);
     const required = f.required || fixed !== undefined || form?.required?.includes(f.name);
-    return required ? spelled : `[${spelled}]`;
+    return (required ? spelled : `[${spelled}]`) + (f.multiple ? "..." : "");
   });
   return [head(command, aliases), ...args, ...flags];
 }

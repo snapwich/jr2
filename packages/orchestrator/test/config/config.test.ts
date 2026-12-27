@@ -299,20 +299,18 @@ test("loadConfig takes sandbox.nodeClasses, and refuses a class that holds more 
   await assert.rejects(load(`{ sandbox: { nodeClasses: ["big"] } }`), /at sandbox\.nodeClasses: expected a map/);
 });
 
-test("loadConfig validates sandbox.vsock (ADR-0085)", async () => {
+test("loadConfig refuses sandbox.vsock with each value, and names jr2 cluster accept (ADR-0089)", async () => {
   const load = async (body: string) => {
     const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
     await writeFile(join(d, "jr2.config.ts"), `export default ${body};\n`);
     return loadConfig(d);
   };
-  for (const vsock of ["isolated", "no-listeners", "warn"] as const) {
-    assert.deepEqual(await load(`{ sandbox: { vsock: "${vsock}" } }`), { sandbox: { vsock } });
+  for (const vsock of [`"isolated"`, `"no-listeners"`, `"warn"`, "true", "null"]) {
+    await assert.rejects(
+      load(`{ sandbox: { vsock: ${vsock} } }`),
+      /jr2\.config\.ts at sandbox\.vsock is not accepted: .*Remove the key.*`jr2 cluster accept node-reach no-listeners`/,
+    );
   }
-  await assert.rejects(
-    load(`{ sandbox: { vsock: "strict" } }`),
-    /at sandbox\.vsock: "strict" is not a vsock policy — expected "isolated", "no-listeners" or "warn"/,
-  );
-  await assert.rejects(load(`{ sandbox: { vsock: true } }`), /at sandbox\.vsock:/);
 });
 
 // `callers` and `cors` (ADR-0078): checked at load, as `git.credentials` is, so a bad entry names

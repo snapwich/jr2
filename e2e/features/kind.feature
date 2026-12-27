@@ -891,6 +891,16 @@ Feature: a workspace() run drives a real Sandbox on kind
       And an ICMP echo to the node and to a public address gave no answer
       And the Custodian of the Sandbox logged each refused name with the reason
 
+    Scenario: two pairs are kept apart
+      ADR-0084, ADR-0089. The second clause of the Fence, on two live pairs: each Sandbox dials each port that the policy
+      of a pair names, at the pod of its own Custodian and at the pod of the other one. The dial of its own is the control.
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When another run's Sandbox becomes Ready beside it
+      And the Sandbox of each run dials each port of a pair at its own Custodian and at the other run's
+      Then each Sandbox reached its own Custodian, and got no answer from the other run's
+
     Scenario: a plain pod on the cluster's network reaches no port of a Custodian
       ADR-0058, ADR-0084. The namespace's policies alone select the Instance Custodian, and the
       Workspace Custodian's own policy opens its ports of `proxy` and of the guest agent to its
@@ -1054,8 +1064,10 @@ Feature: a workspace() run drives a real Sandbox on kind
 
   @kvm
   Rule: a Sandbox runs on a kernel of its own
-    ADR-0085. Where a Sandbox node has KVM, `jr2 up` installs jr2's Kata and says so, and each
-    Sandbox's pod is one VM on jr2's RuntimeClass: each container on the guest's kernel, the pod's
+    ADR-0085, ADR-0089. The cluster's record names jr2's RuntimeClass, and `jr2 up` proves on each Sandbox
+    node that a pod there has a kernel of its own, and reports it. With Cloud Hypervisor (amd64) it proves "no
+    reach to the node" too. With QEMU (arm64) the record accepts the Level `open` of that Requirement, and the
+    report says so with the date. Each Sandbox's pod is one VM on that RuntimeClass: each container on the guest's kernel, the pod's
     seccomp profile held in the guest, each folder on disk a block device of the guest (not a
     virtio-fs share of the node), and no folder of the node mounted.
     `@kvm`: the tier's cluster from `e2e/clusters/kind.yaml` on a host with KVM. The `kind-nokvm` profile
@@ -1063,11 +1075,105 @@ Feature: a workspace() run drives a real Sandbox on kind
 
     Scenario: a Sandbox's pod is one VM on jr2's RuntimeClass, with block devices and guest seccomp
       Given the kind instance is serving
-      Then jr2 up printed the Isolation case "a kernel of its own"
+      Then jr2 up reports the Requirement "kernel" as proven
+      And jr2 up reports the Requirement "node reach" as proven, or as lowered to "open" where jr2's Kata has QEMU
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       And the run's Sandbox has repo "app" checked out on branch "feat-e2e"
       And the run's Sandbox runs on a kernel of its own
+
+  Rule: jr2 status shows the Requirements as the last converge reported them, and runs no Trial
+    ADR-0089. `jr2 up` prints one line for each Requirement that the Instance needs, and records the report with its
+    time. `jr2 status` prints that record: it makes no pod, so it proves nothing new and says so with the time.
+
+    Scenario: jr2 status shows the Requirements of the last converge, with its time
+      Given the kind instance is serving
+      When I ask jr2 status of the Instance while I watch the pods of its namespace
+      Then jr2 status shows the report that jr2 up printed, with the time of that converge
+      And jr2 status made no pod
+
+  Rule: a node that fails a Trial is left out and named, and each Sandbox lands on a node that has its Proofs
+    ADR-0089, ADR-0052. A node that proves nothing gets no Proof, so the operator places no Sandbox there, and `jr2 up`
+    goes on while another node can serve. The node here is a Node object with no machine: the step answers jr2's
+    node read for it, and each other pod that lands on it ends at once with a refusal, as a kubelet refuses a pod
+    that it cannot run. It has free cpu and memory and the labels that jr2's RuntimeClass selects, so only the
+    Proofs keep a Sandbox from it. A taint that only this scenario's Instance tolerates keeps it from each other
+    Instance.
+
+    @own-instance
+    Scenario: a node that cannot run a Trial is left out and named, and the Sandbox lands on a node that passed
+      Given the cluster has a node that only this Instance tolerates, and that answers the node read and runs no other pod
+      And the kind instance is serving
+      Then jr2 up left out that node with the cause, and proved each other Sandbox node
+      And that node has no Proof
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox is on a node that has its Proofs, and no other node can take it
+
+  Rule: jr2 up tries the Fence in the Instance's own namespace too, and refuses the converge where a policy there opens it
+    ADR-0089, ADR-0084. The policies of a namespace add up, so a NetworkPolicy of another owner can admit what jr2's do not.
+    The Proof of the Fence comes from `jr2-system` and says nothing of that. So `jr2 up` runs the Trial one time more in the
+    Instance's namespace, and its result gates that converge alone: it takes no Proof of a node away.
+
+    @own-instance
+    Scenario: the Fence's Trial fails when a policy opens the pair
+      Given a NetworkPolicy of another owner in the scenario's namespace lets each Sandbox reach each Custodian
+      When I converge the kind instance
+      Then the converge is refused, because a pod of the role sandbox reached the Custodian of another pair, and it names that policy
+      And the converge started no Orchestrator
+      And each node has the Proofs that it had before the converge
+
+  Rule: jr2 up keeps the Instance Custodian off a node where the Fence does not hold
+    ADR-0084, ADR-0089. The Instance Custodian is an ordinary pod with no RuntimeClass, so no Proof of a node speaks for it.
+    `jr2 up` runs the Trial of the Fence in the Instance's namespace on each node where such a pod can land, and puts the
+    nodes that fail into the pod's node affinity. The node that fails here is a Node object with no machine, as above, with
+    no taint that keeps an ordinary pod away, so the scenario runs alone. Its Trial gives no result. A node whose Fence is
+    open has the same path, which the unit tests of `jr2 up` cover, and no scenario.
+
+    @own-instance @alone
+    Scenario: an Instance with only an Instance Custodian converges, and its Custodian stays off the node that failed
+      Given an Instance with a Menu-only Agent and no Workspace
+      And the cluster has a node that takes ordinary pods, and that runs none
+      When I converge that Instance
+      Then jr2 up names that node as one where no Trial showed that the Fence holds, and it holds on each other node
+      And the Instance Custodian's pod must stay off that node, and runs on another one
+      And that node has no Proof
+
+  Rule: jr2 cluster prove tries each RuntimeClass of the cluster's record on each node, and names what fails
+    ADR-0089. A Proof is what a Trial saw on the node, not what a RuntimeClass or a CNI says of itself. These scenarios
+    change a fact of the whole cluster, the cluster's record or a policy in `jr2-system`, so each one runs alone, and puts it
+    back.
+
+    @kvm @own-instance @alone
+    Scenario: a RuntimeClass on the node's kernel proves no kernel of its own
+      Given the cluster's record also names a RuntimeClass whose handler is runc
+      When the cluster's admin runs jr2 cluster prove
+      Then jr2 cluster prove exits with 0, because each node still serves a Sandbox on kata-jr2
+      And that RuntimeClass has no Proof of a kernel of its own on any node, because its pod ran on the node's kernel
+      And that RuntimeClass has no Proof that a privileged container needs, and each other Trial passed on it
+
+    @own-instance @alone
+    Scenario: jr2 cluster prove names the Requirement that a node fails, and the Proof comes back when the node passes
+      Given a NetworkPolicy of another owner in jr2-system lets each pod of the role sandbox reach the API server
+      When the cluster's admin runs jr2 cluster prove
+      Then jr2 cluster prove exits with 1, and names the fence alone as what each node fails, with that policy
+      And no node has the Proof of the fence, and each node has each other Proof that it had
+      When that policy goes, and the cluster's admin runs jr2 cluster prove again
+      Then jr2 cluster prove exits with 0, and each node has the Proofs that it had
+
+  @kvm
+  Rule: a node refuses a pod that asks for a Proof that the node does not have, also when the pod names the node
+    ADR-0085. jr2's admission policy `jr2-sandbox-privileged` cannot read a node, so it admits the Docker daemon's
+    privileged container by the pod's node affinity to the Proof of a kernel of its own. A pod with a `nodeName` goes past
+    the scheduler, so the policy stands on the kubelet, which reads the affinity too. This is a fact of Kubernetes and not of
+    jr2's code. The two pods here differ only in the name of the RuntimeClass in the affinity. They have no privilege and no
+    RuntimeClass, and the scenario converges no Instance.
+
+    @own-instance
+    Scenario: the kubelet refuses a pod with a nodeName and an affinity to a Proof that no node has
+      When I make two pods with the nodeName of a Sandbox node, one with the affinity to a Proof of the node and one to a Proof that no node has
+      Then the pod with the affinity to a Proof of the node runs there
+      And the kubelet refused the pod with the affinity to a Proof that no node has, with the reason "NodeAffinity"
 
   @kvm
   Rule: in a Sandbox on a kernel of its own the memory guard ends the Agent's processes, and the guest agent lives
@@ -1175,14 +1281,17 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's status shows "done"
 
   @nokvm
-  Rule: with no KVM a Sandbox shares the node's kernel, and jr2 up says so at each converge
-    ADR-0085. On a cluster whose Sandbox nodes have no KVM (`just e2e-kind-nokvm-up`), `jr2 up`
-    installs no Kata and warns that each Sandbox has no kernel boundary; the Fence still holds.
+  Rule: where the cluster's record accepts the Level node, a Sandbox shares the node's kernel, and jr2 up reports it at each converge
+    ADR-0089, ADR-0085. On a cluster whose nodes have no KVM (`just e2e-kind-nokvm-up`) the record names no
+    RuntimeClass and accepts the Level `node` of a kernel of its own. `jr2 up` reports the lowered Requirement with its
+    date, and still proves the Fence and the pod's limits.
     `@nokvm`: the `kind-nokvm` profile alone runs it.
 
-    Scenario: a Sandbox's pod is regular containers on the node's kernel, after the warning
+    Scenario: a Sandbox's pod shares the node's kernel, as the cluster's record accepts
       Given the kind instance is serving
-      Then jr2 up printed the Isolation case "the node's kernel"
+      Then jr2 up reports the Requirement "kernel" as lowered to "node", with the date of the cluster's record
+      And jr2 up reports the Requirement "fence" as proven
+      And jr2 up reports the Requirement "limits" as proven
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       And the run's Sandbox shares the node's kernel

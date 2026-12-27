@@ -78,20 +78,24 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
     Pod Security permits a privileged container only at the level `privileged`, and it cannot judge one container. So
     `jr2 up` sets `privileged` on the namespace of an Instance with Docker access, also over a level that the namespace
     had, and its admission policy `jr2-sandbox-privileged` refuses each pod there that does not meet `restricted`, but
-    for the daemon's container of a Sandbox's pod on jr2's RuntimeClass. Two server-side dry runs prove both.
+    for the daemon's container of a Sandbox's pod that names a RuntimeClass and is held to the nodes with
+    the Proof of a kernel of its own there. Three server-side dry runs prove both, and the report says that the Requirement
+    `privilege` is proven (ADR-0089).
 
     @own-instance
     Scenario: the converge sets the level privileged over baseline, and the policy is in force
       Given the scenario's namespace enforces the Pod Security level "baseline"
       When I converge the kind instance
       Then the scenario's namespace enforces the Pod Security level "privileged", and the converge proved the policy
+      And jr2 up reports the Requirement "privilege" as proven, needed by the workflow "dockered"
 
   @nokvm
   Rule: with no KVM, jr2 up refuses a Machine with Docker access
-    A Docker daemon's privileged container on the node's kernel is root on the node, so in the node's-kernel case
+    A Docker daemon's privileged container on the node's kernel is root on the node, so Docker access has no
+    lower Level (ADR-0089). The record of the no-KVM cluster accepts the Level `node` and names no RuntimeClass, so
     `jr2 up` refuses each Machine whose `workspace()` asks for Docker access, by name, and never gives it less.
 
     @own-instance
-    Scenario: the converge names the Workflow with Docker access and the Isolation case
+    Scenario: the converge names the Workflow with Docker access and what the cluster's record lacks
       When I converge the kind instance
-      Then the converge is refused for Docker access in the node's-kernel case
+      Then the converge is refused for Docker access, because the cluster's record names no RuntimeClass

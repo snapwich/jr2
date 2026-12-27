@@ -134,12 +134,21 @@ jr2 status
 In this output, a run of the Workflow `rollout` from [Write a Workflow](write-a-workflow.md) waits at its Gate. It
 started before the last `jr2 up`:
 
+<!-- output: not run -->
+
 ```text
 …
 → context kind-jr2 / namespace my-instance
 assembly: 4ec0c2259c0b (kit v<version>, current), 0 live runs hold it
 assembly: 3d0f74c1c219 (kit v<version>), 1 live run holds it
-isolation: a kernel of its own, on RuntimeClass kata-jr2 (ADR-0085)
+requirements of the last converge, 2026-12-26T10:00:00.000Z (jr2 up tries them again):
+requirements: 1 Sandbox node, RuntimeClass kata-jr2
+  fence       proven       1 of 1 node
+  kernel      proven       1 of 1 node
+  node reach  proven       1 of 1 node
+  limits      proven       1 of 1 node
+  work        proven       1 of 1 node
+  operator    proven
 operator: ready, v<version>
 Instance Custodian: ready
 repo cache: 1 Repo
@@ -147,8 +156,8 @@ repo cache: 1 Repo
 ```
 
 The Orchestrator removes the old Assembly when the last run that holds it ends. After the Assembly lines, `jr2 status`
-gives what the cluster has: the [Isolation case](../reference/glossary.md#isolation-case), the operator, the
-[Instance Custodian](../reference/glossary.md#instance-custodian) and the Repo cache.
+gives what the last converge found of each [Requirement](../reference/glossary.md#requirement). Then it gives what the
+cluster has: the operator, the [Instance Custodian](../reference/glossary.md#instance-custodian) and the Repo cache.
 
 A live run cannot continue when the Orchestrator cannot read its Assembly: the volume lost it, or it is for a different
 Kit version. Then the Orchestrator keeps the run with the status `drifted`, and `jr2 status <run id>` gives the reason.

@@ -1,0 +1,464 @@
+// The Requirements of one Instance in `jr2 up` (ADR-0089, ADR-0052): which Trials it needs, on which nodes, which node
+// can serve which Workspace, the refusal when a selection has nodes and none can serve a Workspace, and the report.
+//
+// Two different things run here, at two points of the converge:
+//
+//   1. The Trials of the Proofs, before the converge builds its other images: those that `jr2 cluster prove` runs, by the
+//      same code and in the same places, on the nodes of each selection in use. jr2 writes their results on the nodes.
+//      With `operator.manage: false` none of them runs: the Proofs on the nodes are all that `jr2 up` reads.
+//   2. What is a fact of the Instance's own namespace, when its policies are there: the Fence on one proven node of each
+//      selection, and what the cluster's admission says of a privileged container there. It gates this converge alone, also
+//      with `operator.manage: false`. A pod of an Instance's namespace can be another party's, so its answer is no Proof.
+
+import { NO_RUNTIME_CLASS, runtimeClassesOf, type ClusterRecord } from "./cluster-record.ts";
+import { trialFence } from "./fence-trial.ts";
+import { nodePrivilegeFault } from "./guest-trial.ts";
+import { onMachine, type CheckedInstance } from "./instance-check.ts";
+import { liveUnproven } from "./live-sandboxes.ts";
+import type { NodeRead } from "./node-read.ts";
+import { excludedBecause, type NodeObject, type NodeSet, type SetMember } from "./nodes.ts";
+import { needsOf, unmetNeeds, type Need } from "./proofs.ts";
+import {
+  faultTexts,
+  landingOf,
+  lowerLevelOffers,
+  nodeStates,
+  reportLines,
+  type NodeState,
+  type TrialResult,
+  type Verdict,
+} from "./requirements.ts";
+import { ctxOf, pollOpts, saidClass, type Ctx, type PollOpts } from "./short-pods.ts";
+import { isUnread, provenStates, recordProofs, runTrials, triedFor, withRetry, type TrialImages } from "./trials.ts";
+import type { KubeAdmin } from "../kube.ts";
+
+/** Which set of Sandbox nodes a line is of (ADR-0052): nothing for the Instance's own. */
+export const ofClass = (nodeClass: string | undefined): string =>
+  nodeClass === undefined ? "" : ` of the Node class ${JSON.stringify(nodeClass)}`;
+
+/** The Workflows of some Workspaces, each once, quoted for a line. */
+export const workflowNames = (members: readonly SetMember[]): string =>
+  [...new Set(members.map((m) => m.workflow))].map((w) => JSON.stringify(w)).join(", ");
+
+/** The named RuntimeClasses of the record: the ones that a Sandbox with Docker access can use. */
+export const namedClasses = (record: ClusterRecord): string[] =>
+  runtimeClassesOf(record).filter((c) => c !== NO_RUNTIME_CLASS);
+
+/** The refusal of each Machine with Docker access where the cluster's record names no RuntimeClass (ADR-0089): the
+ * admission policy cannot tell one pod with no RuntimeClass from another. Empty when there is nothing to refuse. */
+export function unnamedClassRefusal(record: ClusterRecord, docker: CheckedInstance["docker"]): string[] {
+  if (namedClasses(record).length > 0) return [];
+  return docker.map(
+    (d) =>
+      `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access, and the cluster's ` +
+      "record names no RuntimeClass. Docker access needs a RuntimeClass with the Proof of a kernel of its own, because " +
+      "the daemon's container is privileged there (ADR-0089, ADR-0085). The cluster's admin runs `jr2 cluster init`, " +
+      "which names one, or set `docker: false` on that workspace() (or with customize() where it is registered). " +
+      "Nothing was applied.",
+  );
+}
+
+/** Where the Sandboxes of one set land: those with no Docker access, and those with it, which can use another
+ * RuntimeClass. */
+export type Landing = {
+  nodeClass?: string;
+  set: NodeSet;
+  plain: string[];
+  docker: string[];
+  runtimeClass?: string;
+  dockerClass?: string;
+};
+
+/** How many nodes of one selection the Fence's Trial in the Instance's namespace tries at most when none gives a result:
+ * after some, the cause is of the namespace or of the cluster, and each one more waits for the same cause. */
+const FENCE_THERE_NODES = 3;
+
+type Kube = Pick<
+  KubeAdmin,
+  "apply" | "create" | "createObject" | "getJson" | "listJson" | "deleteObject" | "logs" | "patchMeta" | "dryRunCreate"
+>;
+
+export type InstanceRequirementsOpts = {
+  record: ClusterRecord;
+  /** The node sets of the selections in use (ADR-0052), and the nodes of their union. */
+  sets: readonly NodeSet[];
+  nodes: readonly NodeObject[];
+  /** The Workspaces with Docker access. */
+  docker: CheckedInstance["docker"];
+  /** `operator.manage`. */
+  manage: boolean;
+  instance: string;
+  namespace: string;
+  context?: string;
+  log: (line: string) => void;
+} & PollOpts;
+
+/** The Requirements of the Instance's Sandboxes at one converge. Each method that can refuse gives the lines of the
+ * refusal, and no line when the converge goes on. */
+export class InstanceRequirements {
+  /** What holds on each node now: from the Trials, or with `operator.manage: false` from the Proofs alone. */
+  states: NodeState[] = [];
+  /** The time of the Trials (RFC 3339, in UTC). */
+  at: string;
+  private readonly kube: Kube;
+  private readonly opts: InstanceRequirementsOpts;
+  private readonly ctx: Ctx;
+  private readonly poll: PollOpts;
+  /** The needs of a Sandbox with no Docker access, and of one with it. */
+  private readonly needs: { plain: Need[]; docker: Need[] };
+  /** The nodes where a Trial of this converge showed that the Fence holds. */
+  private readonly held = new Set<string>();
+
+  constructor(kube: Kube, opts: InstanceRequirementsOpts) {
+    this.kube = kube;
+    this.opts = opts;
+    this.ctx = ctxOf(opts.context);
+    this.poll = pollOpts(opts);
+    this.needs = { plain: needsOf(opts.record, false), docker: needsOf(opts.record, true) };
+    this.at = new Date((opts.now ?? Date.now)()).toISOString();
+  }
+
+  /** `operator.manage: false`: read the Proofs on the nodes, and refuse when no node of a selection can serve a
+   * Workspace of it. It runs before the first write of the converge. */
+  async readProofs(): Promise<string[]> {
+    this.states = await provenStates(this.kube, { nodes: this.opts.nodes, record: this.opts.record, ...this.ctx });
+    return this.refusals(this.needs);
+  }
+
+  /** The first point: the Trials of the Proofs, and one write for each node. */
+  async runTrials(opts: { reads: ReadonlyMap<string, NodeRead>; images: TrialImages }): Promise<string[]> {
+    const { nodes, record, log } = this.opts;
+    this.at = new Date((this.opts.now ?? Date.now)()).toISOString();
+    const results: TrialResult[] = await runTrials(this.kube, {
+      ...this.ctx,
+      ...this.poll,
+      ...opts,
+      nodes,
+      record,
+      tried: triedFor(record, this.opts.docker.length > 0),
+      at: this.at,
+      log,
+    });
+    this.states = nodeStates(
+      await recordProofs(this.kube, { nodes, results, record, at: this.at, ...this.ctx }),
+      this.at,
+    );
+    for (const s of this.states) if (s.proofs.has("fence")) this.held.add(s.node);
+    return this.refusals(this.needs);
+  }
+
+  /** The nodes where a Trial of this converge showed that the Fence holds, on any RuntimeClass. A Proof that an earlier
+   * command wrote is not one: with `operator.manage: false` they are the nodes of {@link tryFenceThere} alone. */
+  fenceHeld(): ReadonlySet<string> {
+    return this.held;
+  }
+
+  /** Leave some nodes out for the Sandboxes of this Instance on some RuntimeClasses, each with why: a `/dev/shm` that holds
+   * no VM of a Size that can land there. It is a fact of the Sizes, so it takes no Proof away. */
+  leaveOut(runtimeClasses: readonly string[], gaps: ReadonlyArray<{ node: string; why: string }>): string[] {
+    const why = new Map(gaps.map((g) => [g.node, g.why]));
+    this.states = this.states.map((s) =>
+      runtimeClasses.includes(s.runtimeClass) && why.has(s.node) ? { ...s, left: why.get(s.node)! } : s,
+    );
+    return this.refusals(this.needs);
+  }
+
+  /** The nodes that {@link leaveOut} left out, by RuntimeClass, sorted. The operator reads no Size of a node's `/dev/shm`,
+   * so the converged ConfigMap names them, and no Sandbox of this Instance lands there. */
+  leftOutNodes(): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    for (const s of this.states) if (s.left !== undefined) (out[s.runtimeClass] ??= []).push(s.node);
+    for (const nodes of Object.values(out)) nodes.sort();
+    return out;
+  }
+
+  /** The second point, in the Instance's namespace, whose policies are there: the Fence on one node of each selection where
+   * a Sandbox lands, for each RuntimeClass that one uses there. The node has the Proof of the Fence, so a failure is of the
+   * namespace, and refuses the converge. A Trial with no result can be a fault of its node alone, so the next node is
+   * tried, up to {@link FENCE_THERE_NODES}. */
+  async tryFenceThere(image: string): Promise<string[]> {
+    const { nodes, namespace, instance, log } = this.opts;
+    let open = this.landings().flatMap(({ plain, docker, runtimeClass, dockerClass }) => {
+      const of = (name: string | undefined, on: readonly string[]) =>
+        name === undefined
+          ? []
+          : [{ runtimeClass: name, left: on.slice(0, FENCE_THERE_NODES), unread: [] as string[] }];
+      return [...of(runtimeClass, plain), ...(dockerClass === runtimeClass ? [] : of(dockerClass, docker))];
+    });
+    const verdicts = new Map<string, Verdict>();
+    const at = (runtimeClass: string, node: string) => `${node}, with ${saidClass(runtimeClass)}`;
+    const broken = new Set<string>();
+    const untold = new Set<string>();
+    while (open.length > 0) {
+      for (const runtimeClass of new Set(open.map((a) => a.runtimeClass))) {
+        const next = open.filter((a) => a.runtimeClass === runtimeClass).map((a) => a.left[0]!);
+        const names = [...new Set(next)].filter((node) => !verdicts.has(at(runtimeClass, node)));
+        if (names.length === 0) continue;
+        log(`fence: a Trial in the namespace ${namespace}, on ${names.join(", ")}, with ${saidClass(runtimeClass)}`);
+        const said = await fenceOn(this.kube, {
+          ...this.ctx,
+          ...this.poll,
+          nodes: nodes.filter((n) => names.includes(n.metadata.name)),
+          runtimeClass,
+          namespace,
+          instance,
+          image,
+          proven: true,
+        });
+        for (const node of names) {
+          verdicts.set(at(runtimeClass, node), said.get(node) ?? { cause: "unread", why: "the Trial gave no result" });
+        }
+      }
+      open = open.filter((a) => {
+        const node = a.left.shift()!;
+        const where = at(a.runtimeClass, node);
+        const v = verdicts.get(where)!;
+        if ("level" in v) {
+          this.held.add(node);
+          return false;
+        }
+        const line = `  ${where}: ${v.why}`;
+        if (v.cause !== "unread") {
+          broken.add(line);
+          return false;
+        }
+        a.unread.push(line);
+        if (a.left.length > 0) {
+          log(`fence: the Trial gave no result, so jr2 tries the next node:${line}`);
+          return true;
+        }
+        for (const l of a.unread) untold.add(l);
+        return false;
+      });
+    }
+    if (broken.size === 0 && untold.size === 0) return [];
+    return [
+      ...(broken.size > 0
+        ? [`refusing: the Fence does not hold in the namespace ${namespace} (ADR-0084, ADR-0089):`, ...broken]
+        : []),
+      ...(untold.size > 0
+        ? [
+            `refusing: the Fence's Trial gave no result in the namespace ${namespace}, so jr2 cannot tell whether the ` +
+              "Fence holds there (ADR-0084, ADR-0089):",
+            ...untold,
+          ]
+        : []),
+      "  Fix the cause, then run `jr2 up` again.",
+    ];
+  }
+
+  /** The second point for an Instance with no Docker access: the cluster must refuse a privileged pod on the node's kernel
+   * in its namespace. With Docker access, `checkDockerGuard` asks the same of the policy. */
+  async askPrivilegeThere(): Promise<string[]> {
+    const { namespace } = this.opts;
+    const fault = await nodePrivilegeFault(this.kube, { namespace, ...this.ctx, ...this.poll });
+    if (fault === undefined) return [];
+    return [`refusing: the limits of a pod do not hold in the namespace ${namespace} (ADR-0089): ${fault.why}`];
+  }
+
+  /** Where the Sandboxes of each set land, by what holds now. */
+  landings(): Landing[] {
+    return this.opts.sets.map((set) => {
+      const nodes = set.nodes.map((n) => n.metadata.name);
+      const of = (docker: boolean) =>
+        landingOf(this.states, {
+          record: this.opts.record,
+          needs: docker ? this.needs.docker : this.needs.plain,
+          docker,
+          nodes,
+        });
+      const plain = of(false);
+      // A set with no Workspace with Docker access has no Sandbox on that RuntimeClass.
+      const docker = set.members.some((m) => m.docker === true) ? of(true) : undefined;
+      return {
+        ...(set.nodeClass !== undefined ? { nodeClass: set.nodeClass } : {}),
+        set,
+        plain: plain?.nodes ?? [],
+        docker: docker?.nodes ?? [],
+        ...(plain !== undefined ? { runtimeClass: plain.runtimeClass } : {}),
+        ...(docker !== undefined ? { dockerClass: docker.runtimeClass } : {}),
+      };
+    });
+  }
+
+  /** The refusal of each selection that has nodes and none that can serve a Workspace of it (ADR-0089). A selection with
+   * no node refuses nothing (ADR-0052). */
+  private refusals(needs: { plain: Need[]; docker: Need[] }): string[] {
+    const lines: string[] = [];
+    for (const set of this.opts.sets) {
+      if (set.nodes.length === 0) continue;
+      const nodes = set.nodes.map((n) => n.metadata.name);
+      const serves = (docker: boolean) =>
+        landingOf(this.states, {
+          record: this.opts.record,
+          needs: docker ? needs.docker : needs.plain,
+          docker,
+          nodes,
+        }) !== undefined;
+      // What no node gives to a Sandbox with no Docker access, no node gives to one with it.
+      const plain = set.members.length > 0 && !serves(false);
+      const members = plain ? set.members : set.members.filter((m) => m.docker === true);
+      if (!plain && (members.length === 0 || serves(true))) continue;
+      lines.push(...this.refusal({ set, members, nodes, needs: plain ? needs.plain : needs.docker, docker: !plain }));
+    }
+    return lines;
+  }
+
+  private refusal(of: {
+    set: NodeSet;
+    members: readonly SetMember[];
+    nodes: readonly string[];
+    needs: readonly Need[];
+    docker: boolean;
+  }): string[] {
+    const mine = this.states.filter(
+      (s) => of.nodes.includes(s.node) && !(of.docker && s.runtimeClass === NO_RUNTIME_CLASS),
+    );
+    // The Machines, by their route, where Docker access is what no node gives.
+    const machines = this.opts.docker
+      .filter((d) => of.members.some((m) => m.workflow === d.workflow))
+      .map((d) => `"${d.workflow}"${onMachine(d.path)}`);
+    const who = of.docker
+      ? `the Docker access of workflow ${[...new Set(machines)].join(", ")}`
+      : `a Sandbox of workflow ${workflowNames(of.members)}`;
+    const failed = new Set(mine.flatMap((s) => unmetNeeds(of.needs, s.proofs).map((n) => n.requirement)));
+    const lines = [
+      `refusing: no Sandbox node${ofClass(of.set.nodeClass)} proves what ${who} requires of its cluster (ADR-0089):`,
+      ...mine.flatMap((s) =>
+        faultTexts(s, of.needs).map((text) => `  ${s.node}, with ${saidClass(s.runtimeClass)}: ${text}`),
+      ),
+    ];
+    if (!this.opts.manage) {
+      lines.push(
+        "  With operator.manage: false, jr2 up writes no Proof. The cluster's admin runs " +
+          "`jr2 cluster prove`, or `jr2 cluster init` where the cluster has no runtime for Sandboxes. Then run " +
+          "`jr2 up` again. Nothing was applied.",
+      );
+      if (of.docker) {
+        lines.push(
+          "  Or set `docker: false` on that workspace() (or with customize() where it is registered): Docker access has no " +
+            "lower Level",
+        );
+      }
+      return lines;
+    }
+    if (failed.has("kernel")) {
+      lines.push(
+        "  the cluster's admin gives each Sandbox a kernel of its own: `jr2 cluster init` installs jr2's Kata on nodes " +
+          "with KVM, and `jr2 cluster init --runtime-class <name>` names a RuntimeClass that the cluster has; then run " +
+          "`jr2 up` again",
+      );
+    }
+    if (of.docker) {
+      lines.push(
+        "  Docker access has no lower Level: or set `docker: false` on that workspace() (or with customize() where it " +
+          "is registered)",
+      );
+      return lines;
+    }
+    for (const o of lowerLevelOffers(mine, this.opts.record)) {
+      lines.push(
+        `  the cluster's admin can accept a lower Level for the whole cluster: \`jr2 cluster accept ${o.requirement} ` +
+          `${o.level}\`; then run \`jr2 up\` again`,
+      );
+    }
+    return lines;
+  }
+
+  /** The report. `also` are the lines of the Requirements that no node proves. */
+  report(also: ReadonlyArray<{ name: string; state: string; text?: string }>): string[] {
+    return [
+      ...(this.states.length === 0 ? ["requirements: no Sandbox node right now, so no Trial ran"] : []),
+      ...reportLines({
+        record: this.opts.record,
+        states: this.states,
+        what: "Sandbox node",
+        docker: [...new Set(this.opts.docker.map((d) => d.workflow))],
+        nodeClasses: (node) =>
+          this.opts.sets.flatMap((s) =>
+            s.nodeClass !== undefined && s.nodes.some((n) => n.metadata.name === node) ? [s.nodeClass] : [],
+          ),
+        also,
+      }),
+    ];
+  }
+
+  /** One line for each live Sandbox of the Instance whose node has no Proof that it needs now. */
+  async liveUnproven(allNodes: readonly NodeObject[]): Promise<string[]> {
+    return await liveUnproven(this.kube, {
+      record: this.opts.record,
+      nodes: allNodes,
+      states: this.states,
+      otherNodes: true,
+      namespace: this.opts.namespace,
+      ...this.ctx,
+    });
+  }
+}
+
+type FenceOn = {
+  nodes: readonly NodeObject[];
+  runtimeClass: string;
+  namespace: string;
+  instance: string;
+  image: string;
+  proven?: boolean;
+  context?: string;
+} & PollOpts;
+
+/** The Fence's Trial in the namespace of an Instance. It gives no Proof. */
+const fenceOn = (kube: Kube, opts: FenceOn): Promise<Map<string, Verdict>> =>
+  withRetry<Verdict>(
+    opts.nodes,
+    (of) => trialFence(kube, { ...opts, nodes: of }),
+    isUnread,
+    (why) => ({ cause: "unread", why }),
+  );
+
+/**
+ * The Fence of the Instance Custodian (ADR-0084), whose pod is an ordinary pod with no RuntimeClass. The Trial runs in the
+ * Instance's namespace, as that pod does, on each node where an ordinary pod lands, but those of `held`, where a Trial of
+ * this converge showed that the Fence holds. It gives no Proof. `off` are the nodes where the Fence did not hold, or where
+ * the Trial gave no result: `jr2 up` keeps the pod off them. `holds` are the others. When it holds on none, `refuse`.
+ */
+export async function tryCustodianFence(
+  kube: Kube,
+  opts: Omit<FenceOn, "runtimeClass" | "proven"> & { held: ReadonlySet<string> },
+): Promise<{ refuse: boolean; lines: string[]; off: string[]; holds: string[] }> {
+  const nodes = opts.nodes.filter((n) => excludedBecause(n, undefined) === undefined);
+  if (nodes.length === 0) {
+    return { refuse: false, lines: ["warning: fence: no node runs an ordinary pod right now"], off: [], holds: [] };
+  }
+  const open = nodes.filter((n) => !opts.held.has(n.metadata.name));
+  const verdicts =
+    open.length === 0
+      ? new Map<string, Verdict>()
+      : await fenceOn(kube, { ...opts, nodes: open, runtimeClass: NO_RUNTIME_CLASS });
+  const failed = open.flatMap(({ metadata: { name } }) => {
+    const v = verdicts.get(name) ?? { cause: "unread", why: "the Trial gave no result" };
+    return "level" in v ? [] : [{ node: name, line: `  ${name}: ${v.why}` }];
+  });
+  const off = failed.map((f) => f.node).sort();
+  if (off.length === nodes.length) {
+    return {
+      refuse: true,
+      lines: [
+        "refusing: the Fence holds on no node, and the Instance Custodian needs it (ADR-0084):",
+        ...failed.map((f) => f.line),
+        "  Fix the cause, then run `jr2 up` again.",
+      ],
+      off,
+      holds: [],
+    };
+  }
+  const holds = nodes.map((n) => n.metadata.name).filter((n) => !off.includes(n));
+  const lines = [`fence: holds for the Instance Custodian on ${holds.join(", ")}`];
+  if (off.length > 0) {
+    lines.push(
+      `warning: fence: jr2 keeps the Instance Custodian off ${off.join(", ")}, where no Trial showed that the Fence ` +
+        "holds (ADR-0084):",
+      ...failed.map((f) => f.line),
+    );
+  }
+  return { refuse: false, lines, off, holds };
+}

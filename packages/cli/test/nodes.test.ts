@@ -7,15 +7,14 @@ import {
   anyNodeHolds,
   buildNodes,
   excludedBecause,
-  KATA_NODE_LABEL,
+  lacksHandler,
   largestSizes,
   nodeSetsOf,
   placementAt,
   placementOf,
+  podOverhead,
   sandboxNodes,
   tolerates,
-  withKataSandbox,
-  vsockNodeLabel,
   type NodeObject,
 } from "../src/converge/nodes.ts";
 
@@ -133,7 +132,7 @@ test("anyNodeHolds: a node whose allocatable covers the whole Size holds it; no 
   assert.equal(anyNodeHolds([], size), undefined);
 });
 
-test("anyNodeHolds: in the Kata case a node must also hold the VM's overhead on top of the Size (ADR-0085, ADR-0064)", () => {
+test("anyNodeHolds: a node must also hold the overhead of the RuntimeClass on top of the Size (ADR-0085, ADR-0064)", () => {
   const size = resolveSize({ limits: { memory: "3Gi", cpu: "2" } }, undefined);
   const node: NodeObject = { metadata: { name: "a" }, status: { allocatable: { memory: "3Gi", cpu: "2" } } };
   assert.equal(anyNodeHolds([node], size), true, "with no overhead, the Size alone");
@@ -202,11 +201,20 @@ test("each node is judged by the largest Size that can land on it, not by the In
   assert.deepEqual(Object.fromEntries(largestSizes(sets)), { small: 4 * 2 ** 30, big: 64 * 2 ** 30 });
 });
 
-test("in the VM case each selection gets jr2's labels, a Node class too (ADR-0085)", () => {
-  const kata = { [KATA_NODE_LABEL]: "true", [vsockNodeLabel("isolated")]: "true" };
-  const out = withKataSandbox({ ...classed, vsock: "isolated" }, "isolated");
-  assert.equal(out.vsock, "isolated", "the rest of the block stays");
-  assert.deepEqual(placementOf(out).nodeSelector, { pool: "agents", ...kata });
-  assert.deepEqual(placementOf(out, "highmem"), { nodeSelector: { pool: "highmem", ...kata } });
-  assert.deepEqual(placementOf(out, "any-node"), { nodeSelector: kata });
+test("lacksHandler: a node whose status lists its handlers and not this one; a status with no list says nothing", () => {
+  const n = (...names: string[]) =>
+    ({ metadata: { name: "a" }, status: { runtimeHandlers: names.map((name) => ({ name })) } }) as NodeObject;
+  assert.equal(lacksHandler(n("", "runc", "acme"), "acme"), false);
+  assert.equal(lacksHandler(n("", "runc"), "acme"), true);
+  assert.equal(lacksHandler(n(), "acme"), false);
+  assert.equal(lacksHandler({ metadata: { name: "a" }, status: {} }, "acme"), false);
+});
+
+test("podOverhead: what the RuntimeClass says, and zero for one that says nothing (ADR-0060)", () => {
+  assert.deepEqual(podOverhead({ metadata: { name: "x" }, overhead: { podFixed: { memory: "640Mi", cpu: "250m" } } }), {
+    memoryBytes: 640 * 2 ** 20,
+    cpuMillis: 250,
+  });
+  assert.deepEqual(podOverhead({ metadata: { name: "acme-vm" } }), { memoryBytes: 0, cpuMillis: 0 });
+  assert.deepEqual(podOverhead(undefined), { memoryBytes: 0, cpuMillis: 0 });
 });

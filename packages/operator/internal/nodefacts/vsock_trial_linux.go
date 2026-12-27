@@ -131,8 +131,8 @@ func runVsockListen(ctx context.Context, token string, timeout time.Duration, on
 func runVsockDial(cid, port uint32, token string, timeout time.Duration) (outcome string, matched bool, why string) {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
-		if errno, ok := asErrno(err); ok && isNoVsockErrno(errno) {
-			return DialRefused, false, fmt.Sprintf("guest kernel has no AF_VSOCK (%v)", errno)
+		if errno, ok := asErrno(err); ok && socketOutcome(errno) == DialNoVsock {
+			return DialNoVsock, false, fmt.Sprintf("the kernel has no AF_VSOCK (%v)", errno)
 		}
 		return DialError, false, fmt.Sprintf("socket(AF_VSOCK) failed: %v", err)
 	}
@@ -162,8 +162,11 @@ func runVsockDial(cid, port uint32, token string, timeout time.Duration) (outcom
 	}
 	if err != nil {
 		if errno, ok := asErrno(err); ok {
-			if classifyDialErrno(errno) == DialRefused {
+			switch classifyDialErrno(errno) {
+			case DialRefused:
 				return DialRefused, false, fmt.Sprintf("connect to host vsock cid %d port %d refused (%v)", cid, port, errno)
+			case DialNoTransport:
+				return DialNoTransport, false, fmt.Sprintf("the kernel has no AF_VSOCK transport to cid %d (%v)", cid, errno)
 			}
 			return DialError, false, fmt.Sprintf("connect to host vsock cid %d port %d failed (%v)", cid, port, errno)
 		}
@@ -184,3 +187,6 @@ func runVsockDial(cid, port uint32, token string, timeout time.Duration) (outcom
 	}
 	return DialConnected, false, fmt.Sprintf("guest connected to host vsock cid %d port %d", cid, port)
 }
+
+// askForModule is finit_module(2) with no file: it can load nothing.
+func askForModule() error { return unix.FinitModule(-1, "", 0) }

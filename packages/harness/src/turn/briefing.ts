@@ -315,8 +315,8 @@ export function noticeText(notice: Notice, toolName: (name: string) => string = 
       // the text says so. It says nothing of a process that these kills did not end: jr2 counts
       // the Harness container alone, and another kill may be told in a notice of its own. The
       // cause is said only where the guard could tell it: at the limit of the Agents' processes,
-      // or the Sandbox out of memory while they were below it — then a process outside them, in
-      // the Kata case a User Container with no split of the Size (ADR-0060), may have used it.
+      // or the Sandbox out of memory while they were below it — then a process outside them, on
+      // Kata a User Container with no split of the Size (ADR-0060), may have used it.
       if (notice.processes !== undefined) {
         const one = notice.processes === 1;
         const killed = `Notice: the kernel killed ${one ? "one process" : `${notice.processes} processes`} on this machine`;

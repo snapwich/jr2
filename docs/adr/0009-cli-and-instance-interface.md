@@ -157,8 +157,18 @@ jr2 check                          # the typecheck and the Machine walk of `up`,
 jr2 up [--yes] [--force] [--skip-provider-preflight]
                                    # converge the current context to this instance (ADR-0019)
 jr2 down [--all] [--yes]           # remove the instance from the cluster (--all: operator too)
-jr2 cluster init [--yes]           # install the VM runtime on the nodes; reads no instance (ADR-0019)
+jr2 cluster init [--runtime-class <name>]... [--vmm <vmm>] [--yes]
+                                   # install jr2's Kata, or use a RuntimeClass that exists; name it in the
+                                   # cluster's record, then prove; like each `cluster` verb, reads no instance
+                                   # (ADR-0019, ADR-0085, ADR-0089)
+jr2 cluster prove                  # run each Trial on each node and write the Proofs; installs nothing (ADR-0089)
+jr2 cluster accept <requirement> <level>
+                                   # write a lower Level into the cluster's record, after it asks; the full
+                                   # Level takes it back (ADR-0089)
 jr2 cluster remove [--yes]         # remove what `cluster init` installed
+jr2 cluster remove --runtime-class <name>... [--yes]
+                                   # take a RuntimeClass out of the cluster's record, and its Proofs off each
+                                   # node; removes no runtime (ADR-0089)
 jr2 gc [--dry-run]                 # sweep unreachable labeled images — the same sweep up/down run (ADR-0039)
 
 # kit (instance-less)
@@ -172,7 +182,8 @@ jr2 run <workflow> [--input <json>] [--detach]
 jr2 run <workflow> [--drop-held]   # resume a paused standing Pool (ADR-0017)
 jr2 runs [--status <s>] [--workflow <w>] [--since <d>]   # live runs by default; `--status ended|all|<list>`
 jr2 workflows [--json]             # the Workflows a run can start, with their origins and Charts (ADR-0070)
-jr2 status [runId|abbrev]          # bare `status` = the instance's repos (ADR-0051)
+jr2 status [runId|abbrev]          # bare `status` = the instance's repos (ADR-0051) and the last
+                                   # record of its Requirements (ADR-0089)
 jr2 watch <runId|abbrev> [--json]  # the run's status feed, followed to its end
 jr2 logs <runId|abbrev> [agent] [-f]   # the run's conversations, printed as ADR-0023 prints them
 jr2 gates [--workflow <w>]         # the open Gates this Caller may answer, oldest first

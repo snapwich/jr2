@@ -37,7 +37,10 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
   75 MiB and 3% CPU for the watcher. No run has measured the delay that the operator's copy adds. Each fact of the
   status, and what the operator copies it from:
   - **Scheduled**, with the scheduler's words for a Pending pod (Placing): the `PodScheduled` condition of each pod of
-    the pair.
+    the pair. While no node has the Proofs that the Sandbox needs, no Sandbox is made (ADR-0089), and the status holds
+    the operator's own words in `unproven`: the Requirement that no node proves, or the proven node that `jr2 up` left
+    out, and what helps. For a pod that was made before the Proofs went away, the operator adds such words to the
+    scheduler's ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)).
   - **A quota's refusal** of a pod create: for the Sandbox pod, the `Ready=False` condition of agent-sandbox's CR,
     reason `ReconcilerError`, whose message holds the API server's words (`exceeded quota: …`), because no pod exists
     ([ADR-0064](0064-a-workspace-waits-for-capacity.md)); for the Custodian pod, the API server's answer to the
@@ -58,9 +61,9 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
   - **Each container's restarts and last end** (its reason, exit code and message), for each container of the two pods
     by its name ([ADR-0005](0005-sandbox-pod-composition.md)), and what each container waits on with the kubelet's
     reason and message: the pod's `containerStatuses` and `initContainerStatuses`.
-  - **A memory kill**: the last end `OOMKilled` of a container on the node's kernel. In the VM case the kubelet reports
-    a kill of a container's main process in the guest as `Error`, exit 137, and a kill of another process not at all;
-    the guard's read in the guest is the source there
+  - **A memory kill**: the last end `OOMKilled` of a container on the node's kernel. On Kata the kubelet reports a kill
+    of a container's main process in the guest as `Error`, exit 137, and a kill of another process not at all; the
+    guard's read in the guest is the source there
     ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)).
 
   The status of a Command object holds its pod's phase, its scheduling words and its last end, copied the same way.

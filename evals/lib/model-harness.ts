@@ -3,7 +3,7 @@
 // status, or the Instance Custodian, whose Harness serves the Menu-only Agents (ADR-0031). The tier
 // reads a Harness on its wire as the Orchestrator does: mutual TLS on the Harness's port, this side
 // proving the placement's key, derived from the instance's signing key, and the Harness's key the
-// only one accepted. A Custodian pod runs on the node's runtime in each Isolation case (ADR-0085), so
+// only one accepted. A Custodian pod runs on the node's runtime, whatever RuntimeClass a Sandbox has (ADR-0085), so
 // a port-forward reaches it.
 
 import { setTimeout as sleep } from "node:timers/promises";

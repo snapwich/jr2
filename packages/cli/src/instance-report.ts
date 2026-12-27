@@ -1,10 +1,10 @@
-// What bare `jr2 status` reports about the Instance (ADR-0009, ADR-0051, ADR-0069, ADR-0085), read with
+// What bare `jr2 status` reports about the Instance (ADR-0009, ADR-0051, ADR-0069, ADR-0089), read with
 // the kube credentials of the person who runs it: kube RBAC is the gate. The Orchestrator is asked one
 // thing only, the open `GET /assembly`, and a failed ask is one line; everything else comes from the
 // cluster, so the report works while the Orchestrator is down.
 //
-//   - the Isolation case that the last converge found, from the annotation of the Orchestrator's
-//     Deployment (`deployedIsolation`, ADR-0085);
+//   - the report of the Requirements that the last converge gave, with its time, from the annotation of the
+//     Orchestrator's Deployment (`deployedRequirements`, ADR-0089): it runs no Trial and reads no node;
 //   - the operator: its version label and whether it is ready, in `jr2-system`;
 //   - the Instance Custodian (ADR-0031): converged or not, and ready or not;
 //   - the Repo cache (ADR-0051): each Repo that it knows, with its last fetch or git's own error, from
@@ -15,7 +15,8 @@
 // input can name. Each line is read by its shape, each text is cut and has no control character, and a
 // line that is not one is left out.
 
-import { OPERATOR_DEPLOYMENT, OPERATOR_NAMESPACE, LABEL_VERSION, deployedIsolation } from "./converge/deploy.ts";
+import { OPERATOR_DEPLOYMENT, OPERATOR_NAMESPACE, LABEL_VERSION, deployedRequirements } from "./converge/deploy.ts";
+import type { RequirementsReport } from "./converge/deploy.ts";
 import { INSTANCE_CUSTODIAN } from "./converge/instance-custodian.ts";
 import { ORCHESTRATOR_SERVICE, type KubeAdmin } from "./kube.ts";
 import { REPO_CACHE } from "./converge/repo-cache.ts";
@@ -91,7 +92,8 @@ export type WorkloadState = { deployed: false } | { deployed: true; ready: numbe
 
 /** The cluster's half of the report. */
 export type ClusterReport = {
-  isolation: { case: "kata"; runtimeClass: string } | { case: "node" } | { case: "unknown" };
+  /** The report of the Requirements of the last converge, or null when no converge recorded one. */
+  requirements: RequirementsReport | null;
   operator: WorkloadState;
   instanceCustodian: WorkloadState;
   repoCache: { deployed: false } | { deployed: true; repos: CacheRepo[] } | { deployed: true; error: string };
@@ -131,7 +133,9 @@ export async function readClusterReport(
     kube.getJson<Workload>({ kind: "statefulset", name: INSTANCE_CUSTODIAN, ...ns }),
     kube.getJson<Workload>({ kind: "statefulset", name: REPO_CACHE, ...ns }),
   ]);
-  const isolation = deployedIsolation(orch) ?? { case: "unknown" as const };
+  const said = deployedRequirements(orch);
+  const requirements =
+    said === undefined ? null : { at: text(said.at, 64)!, lines: said.lines.map((l) => text(l, 4096)!) };
   let repoCache: ClusterReport["repoCache"] = { deployed: false };
   if (cache !== undefined) {
     try {
@@ -154,7 +158,7 @@ export async function readClusterReport(
     }
   }
   return {
-    isolation,
+    requirements,
     operator: workloadState(operator),
     instanceCustodian: workloadState(custodian),
     repoCache,
@@ -167,15 +171,14 @@ const workloadLine = (what: string, w: WorkloadState, absent: string): string =>
       `${w.version ? `, v${w.version}` : ""}\n`
     : `${what}: ${absent}\n`;
 
-/** The cluster's half as lines: the Isolation case, the operator, the Instance Custodian, then one
+/** The cluster's half as lines: the Requirements of the last converge, the operator, the Instance Custodian, then one
  * line per Repo of the cache, and the hint for the Repos that do not fetch. */
 export function renderClusterReport(r: ClusterReport): string {
   let out =
-    r.isolation.case === "kata"
-      ? `isolation: a kernel of its own, on RuntimeClass ${r.isolation.runtimeClass} (ADR-0085)\n`
-      : r.isolation.case === "node"
-        ? "isolation: the node's kernel, with no kernel boundary (ADR-0085)\n"
-        : "isolation: unknown — no converge recorded the case on the Orchestrator's Deployment\n";
+    r.requirements === null
+      ? "requirements: unknown — no converge recorded them on the Orchestrator's Deployment; jr2 up does (ADR-0089)\n"
+      : `requirements of the last converge, ${r.requirements.at} (jr2 up tries them again):\n` +
+        r.requirements.lines.map((l) => `${l}\n`).join("");
   out += workloadLine("operator", r.operator, `not installed in ${OPERATOR_NAMESPACE} — jr2 up installs it`);
   out += workloadLine(
     "Instance Custodian",

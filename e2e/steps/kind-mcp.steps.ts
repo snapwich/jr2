@@ -20,6 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isSettled } from "../lib/run-settled.ts";
 import { leakOf, waitForAttached } from "./kind.steps.ts";
 import { ensureSeed } from "../lib/seed.ts";
+import { requireTierRecord } from "../lib/cluster-record.ts";
 import { E2EWorld } from "./world.ts";
 
 /** The servers of the kind config's `mcp` block, and the secret each names. */
@@ -45,6 +46,7 @@ Given("the fake MCP server lists no tool {string}", function (this: E2EWorld, to
 // The converge that a scenario expects to be refused. The same command as "the kind instance is
 // serving", which asserts success.
 When("I converge the kind instance", { timeout: 600_000 }, async function (this: E2EWorld): Promise<void> {
+  await requireTierRecord();
   await ensureSeed();
   await this.modelService();
   await this.runCli(["up", "--yes"]);

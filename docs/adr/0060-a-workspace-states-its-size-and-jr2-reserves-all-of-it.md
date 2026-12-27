@@ -22,15 +22,15 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   recovered later by suspend (the scaling review's R15), not by overcommit.
 - **The VM of a Sandbox on a kernel of its own costs memory and CPU on top of the Size**
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). On the node, the VM's
-  own processes (QEMU, the shim and virtiofsd) run in the pod's cgroup. jr2's RuntimeClass states that cost, measured
+  own processes (the VMM, the shim and virtiofsd) run in the pod's cgroup. jr2's RuntimeClass states that cost, measured
   with a margin, as its `overhead.podFixed` (640 MiB and 250m), so the scheduler places the pod by its Size plus the
   overhead, a ResourceQuota counts both, and jr2 code adds nothing. In the guest, the guest's kernel and agent use
   memory of the VM: jr2's handler raises Kata's `overhead_memory` (448 MiB), so that the VM gets that memory on top of
   the Size and the `sandbox` container can reach its whole share. The guest's kernel keeps a part of the VM's memory
   that grows with the VM, so the fixed value holds up to a bound: measured at Sizes of 2, 8 and 12 GiB; a larger Size is
   not measured, and there the guest's OOM killer can end a process a little below its limit. The guest's memory is
-  memory of QEMU in the pod's cgroup on the node, whose limit is the Size plus `overhead.podFixed`, so
-  `overhead.podFixed` holds `overhead_memory` too, not only the VM's own processes; else the node kills QEMU, and the
+  memory of the VMM in the pod's cgroup on the node, whose limit is the Size plus `overhead.podFixed`, so
+  `overhead.podFixed` holds `overhead_memory` too, not only the VM's own processes; else the node kills the VMM, and the
   whole Sandbox, when the guest uses its memory. The Size stays what the Machine states; `jr2 up` prints the overhead
   beside it in its capacity lines. A Sandbox on the node's kernel has no overhead, and no Custodian has one: a Custodian
   runs on the node's own runtime
@@ -59,10 +59,10 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   Workspace that has such a container `jr2 up` dry-runs a pod that states them, and refuses that Workspace when they are
   gone. The refusal names each such Workspace and container, and the two fixes: state a split of memory and cpu, or a
   server that has the gate. A Sandbox of one container states no pod-level resources, so it runs on each server that jr2
-  takes ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). In the VM case a container with no
-  split has the whole Size as its own limit in the guest, as the `sandbox` container has (measured on jr2's
-  RuntimeClass: `memory.max` is the Size in both). So the two together can use more memory than the guest has, which no
-  container's limit stops, and the guest's kernel then kills the process with the highest mark, an Agent's
+  takes ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). On Kata a container with no split has
+  the whole Size as its own limit in the guest, as the `sandbox` container has (measured on jr2's RuntimeClass:
+  `memory.max` is the Size in both). So the two together can use more memory than the guest has, which no container's
+  limit stops, and the guest's kernel then kills the process with the highest mark, an Agent's
   ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)), while the `sandbox` container is below
   its limit. jr2 tells the Agent that kill with its cause (ADR-0061). A split keeps the other container's programs
   inside a limit of their own; an author need not give one.
@@ -78,7 +78,7 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   share (minimum 64Mi). It reserves nothing extra (shm is charged inside the container's limit), and a full shm is
   ENOSPC or SIGBUS — a tool error, never an OOM (lab). The guest agent clears it at start: shm files outlive a container
   restart and stay charged to the pod, which crash-looped the restarted container in the lab. There is no `shm` field; a
-  Machine that needs more raises its Size. In the VM case
+  Machine that needs more raises its Size. On jr2's Kata
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) the mount at
   `/dev/shm` is a tmpfs in the guest with no size of its own: Kata 4.3.1 does not apply the `sizeLimit`, so the tmpfs is
   full at about half the guest's memory, the default of a tmpfs. The `sizeLimit` does not hold there, and no container
@@ -216,10 +216,10 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
 - On a move to Substrate, a Workspace with a User Container split needs a microVM pool: Substrate accepts per-container
   limits on microVM runtimes only, and gVisor refuses them.
 - `jr2 up` warns — never refuses — when none of the current Sandbox nodes that a Workspace can land on could hold its
-  Size, with the RuntimeClass overhead in the VM case (the ADR-0052 stance: the node set moves).
+  Size, with the overhead of its RuntimeClass (the ADR-0052 stance: the node set moves).
 - The kit-sized pods of an Instance ask for 900m before any Sandbox (the Orchestrator, the Instance Custodian and the
-  cache), and the operator asks the cluster for 50m once. Each Sandbox adds its Size, its Custodian's 150m and, in the
-  VM case, the RuntimeClass's 250m overhead. So the `@kind` tier on a 4-vCPU hosted runner runs one worker, not the
+  cache), and the operator asks the cluster for 50m once. Each Sandbox adds its Size, its Custodian's 150m and, on jr2's
+  Kata, the RuntimeClass's 250m overhead. So the `@kind` tier on a 4-vCPU hosted runner runs one worker, not the
   profile's four (`just e2e-kind 1` in the release job, ADR-0055): a node of the runner allocates 4 cpu, its system pods
   ask about 1, and one scenario with one Workspace of the tier's Size asks 1.8 cpu (the 900m, and 900m for the
   Workspace). One worker on one node is still too little: the tier's scenario of two Pool workers' nested Workspaces

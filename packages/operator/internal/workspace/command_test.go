@@ -259,6 +259,9 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 		len(s.Tolerations) != 1 || *s.SecurityContext.FSGroup != 2000 || s.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Fatalf("the placement of a pod that runs Workspace code: %+v", s)
 	}
+	if na := s.Affinity.NodeAffinity; na == nil || nodeTerms(na) != nodeTerms(in.Nodes.affinity()) {
+		t.Fatalf("a Command pod lands where its Sandbox does (ADR-0089): %+v", na)
+	}
 	if s.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil ||
 		s.Affinity.PodAffinity.PreferredDuringSchedulingIgnoredDuringExecution[0].PodAffinityTerm.LabelSelector.MatchLabels[LabelRole] != RoleCustodian {
 		t.Fatal("it prefers its Custodian's node")
@@ -267,6 +270,7 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 	// A command with no secret mounts none, and an image with a user is run as it.
 	in2 := input(t)
 	in2.F = ptrTo(in2.C.Workspaces["review"])
+	in2.Nodes = nodesOf(in2.F, onKata)
 	lint := in2.F.Commands["lint"]
 	p2, err := CommandPod(in2, command("cmd-lint", "value-cmd-0123456789abcdef"), &lint, k)
 	if err != nil {

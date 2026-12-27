@@ -38,6 +38,40 @@ func TestClassifyKVM(t *testing.T) {
 	}
 }
 
+// Only a link of the first PID namespace says that the node is the top of its kernel. A link that cannot be read, or of
+// another form, is absent with the cause: it never reads as the first one (ADR-0085).
+func TestClassifyPIDNamespace(t *testing.T) {
+	for _, c := range []struct {
+		name, link string
+		err        error
+		want       string
+	}{
+		{"the first namespace", "pid:[4026531836]", nil, "yes"},
+		{"a kind node", "pid:[4026532221]", nil, "no"},
+		{"unreadable", "", syscall.EACCES, "unread"},
+		{"no link", "", nil, "unread"},
+		{"another namespace's link", "net:[4026531836]", nil, "unread"},
+	} {
+		first, why := classifyPIDNamespace(c.link, c.err)
+		got := "unread"
+		if first != nil {
+			got = map[bool]string{true: "yes", false: "no"}[*first]
+		}
+		if got != c.want {
+			t.Errorf("%s: %s (%s), want %s", c.name, got, why, c.want)
+		}
+		if (got == "unread") != (why != "") {
+			t.Errorf("%s: %s with the reason %q", c.name, got, why)
+		}
+	}
+	no, yes := false, true
+	for r, want := range map[*bool]string{&no: `"firstPidNamespace":false`, &yes: `"firstPidNamespace":true`} {
+		if line := Line(Result{FirstPIDNamespace: r}); !strings.Contains(line, want) {
+			t.Errorf("the line %s has no %s", line, want)
+		}
+	}
+}
+
 // message builds one netlink message of the answer.
 func message(typ uint16, data []byte) []byte {
 	n := nlmsgHdrLen + len(data)

@@ -18,8 +18,8 @@ Feature: an Agent whose guest harness is Claude Code works in a real Sandbox on 
   sets, claude 2.1.346).
 
   The run of this file is part of `just e2e-kind`, in the `kind` profile. It has no `@kvm` or
-  `@nokvm` tag, so the `kind-nokvm` profile runs it too: a guest harness works in each Isolation
-  case (ADR-0085).
+  `@nokvm` tag, so the `kind-nokvm` profile runs it too: a guest harness works at each Level of a
+  kernel of its own (ADR-0089).
 
   Rule: a Turn of Claude Code ends at its pick, and its Settlement has what proxy counted
     ADR-0086, ADR-0024, ADR-0059. The model's call of a Menu tool reaches the Machine, the

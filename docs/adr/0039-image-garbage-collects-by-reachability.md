@@ -107,10 +107,11 @@ parsing names.
   `kind-docker` profiles every scenario converges the same instance from the same checkout, so each worker's own
   `extraKeep` already holds the identical refs the others are building
   ([ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md)'s build skip narrows the window further — a
-  warm converge builds nothing). The `kind-nokvm` profile runs the one `@docker` scenario of the node's-kernel case
-  beside the kind instance's scenarios: its converge loads only the operator's Kit image, which both instances use, and
-  is refused before it builds or sweeps, so it takes no image. Recorded as a known limit; the fix — a claim the converge
-  publishes BEFORE it builds, making an in-flight ref a root like any other — is not taken here.
+  warm converge builds nothing). The `kind-nokvm` profile runs the one `@docker` scenario of a cluster at the Level
+  `node` ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)) beside the kind
+  instance's scenarios: its converge loads only the operator's Kit image, which both instances use, and is refused
+  before it builds or sweeps, so it takes no image. Recorded as a known limit; the fix — a claim the converge publishes
+  BEFORE it builds, making an in-flight ref a root like any other — is not taken here.
 - ADR-0038's `jr2 down` prune clause is **superseded by this ADR**; its `imagePullPolicy`/content-address reasoning
   stands untouched, and ADR-0038's seal is what finally makes it true of the Instance's own artifact, its Assembly since
   ADR-0069.

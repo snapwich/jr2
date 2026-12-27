@@ -63,7 +63,7 @@ func TestThePreflightInitContainer(t *testing.T) {
 		t.Fatal("the preflight mounts no /work")
 	}
 
-	vm := inputIn(t, "review", CaseVM)
+	vm := inputIn(t, "review", onKata)
 	if vm.F.Docker == nil {
 		t.Fatal("the Workspace review has Docker access in the example")
 	}

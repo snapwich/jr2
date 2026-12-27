@@ -1,0 +1,452 @@
+{
+  "about": "The cases of the cluster's record (ADR-0089): the ConfigMap `jr2-system/jr2-cluster`. The operator reads the record and refuses what it does not know, so it owns the format (packages/operator/internal/workspace/clusterrecord.go); packages/cli/src/converge/cluster-record.ts reads and writes it, and a test of each package reads this file. `configMap` is the `data` and the `binaryData` of the ConfigMap, or null when the cluster has none. A case has `record`, what the ConfigMap states (`runtimeClasses` is empty when it names none, which is the same as the one line `no_runtime_class`), or `refused`, the key that the refusal names.",
+  "cases": [
+    {
+      "name": "no record: no RuntimeClass named and no lower Level",
+      "configMap": null,
+      "record": {
+        "runtimeClasses": [],
+        "accepted": {}
+      }
+    },
+    {
+      "name": "only a version",
+      "configMap": {
+        "data": {
+          "version": "1"
+        }
+      },
+      "record": {
+        "runtimeClasses": [],
+        "accepted": {}
+      }
+    },
+    {
+      "name": "jr2's Kata",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "kata-jr2"
+        }
+      },
+      "record": {
+        "runtimeClasses": [
+          "kata-jr2"
+        ],
+        "accepted": {}
+      }
+    },
+    {
+      "name": "the last line can end with a newline",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "kata-jr2\n"
+        }
+      },
+      "record": {
+        "runtimeClasses": [
+          "kata-jr2"
+        ],
+        "accepted": {}
+      }
+    },
+    {
+      "name": "some RuntimeClasses, in the order of preference",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "acme-vm\nkata-jr2\nno_runtime_class\n"
+        }
+      },
+      "record": {
+        "runtimeClasses": [
+          "acme-vm",
+          "kata-jr2",
+          "no_runtime_class"
+        ],
+        "accepted": {}
+      }
+    },
+    {
+      "name": "no RuntimeClass, stated",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "no_runtime_class"
+        }
+      },
+      "record": {
+        "runtimeClasses": [
+          "no_runtime_class"
+        ],
+        "accepted": {}
+      }
+    },
+    {
+      "name": "a name of 63 characters",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "record": {
+        "runtimeClasses": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "accepted": {}
+      }
+    },
+    {
+      "name": "each lower Level",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "node 2026-12-20",
+          "accepted.node-reach": "open 2026-12-21"
+        }
+      },
+      "record": {
+        "runtimeClasses": [],
+        "accepted": {
+          "kernel": {
+            "level": "node",
+            "date": "2026-12-20"
+          },
+          "node-reach": {
+            "level": "open",
+            "date": "2026-12-21"
+          }
+        }
+      }
+    },
+    {
+      "name": "no-listeners",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "kata-jr2",
+          "accepted.node-reach": "no-listeners 2028-02-29"
+        }
+      },
+      "record": {
+        "runtimeClasses": [
+          "kata-jr2"
+        ],
+        "accepted": {
+          "node-reach": {
+            "level": "no-listeners",
+            "date": "2028-02-29"
+          }
+        }
+      }
+    },
+    {
+      "name": "no data",
+      "configMap": {
+        "data": {}
+      },
+      "refused": "version"
+    },
+    {
+      "name": "no version",
+      "configMap": {
+        "data": {
+          "runtimeClasses": "kata-jr2"
+        }
+      },
+      "refused": "version"
+    },
+    {
+      "name": "a later version",
+      "configMap": {
+        "data": {
+          "version": "2"
+        }
+      },
+      "refused": "version"
+    },
+    {
+      "name": "a version with a space",
+      "configMap": {
+        "data": {
+          "version": "1 "
+        }
+      },
+      "refused": "version"
+    },
+    {
+      "name": "an unknown key",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "mode": "open"
+        }
+      },
+      "refused": "mode"
+    },
+    {
+      "name": "a key in capitals",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "RuntimeClasses": "kata-jr2"
+        }
+      },
+      "refused": "RuntimeClasses"
+    },
+    {
+      "name": "a binary key",
+      "configMap": {
+        "data": {
+          "version": "1"
+        },
+        "binaryData": {
+          "runtimeClasses": "a2F0YS1qcjI="
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "an accepted Level of the Fence",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.fence": "open 2026-12-20"
+        }
+      },
+      "refused": "accepted.fence"
+    },
+    {
+      "name": "an accepted Level of the pod's limits",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.limits": "open 2026-12-20"
+        }
+      },
+      "refused": "accepted.limits"
+    },
+    {
+      "name": "an accepted Level of the privilege",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.privilege": "open 2026-12-20"
+        }
+      },
+      "refused": "accepted.privilege"
+    },
+    {
+      "name": "the full Level is not a lower one",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "own 2026-12-20"
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "the full Level of the node reach",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.node-reach": "isolated 2026-12-20"
+        }
+      },
+      "refused": "accepted.node-reach"
+    },
+    {
+      "name": "a Level of the other Requirement",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "open 2026-12-20"
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "a Level in capitals",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.node-reach": "Open 2026-12-20"
+        }
+      },
+      "refused": "accepted.node-reach"
+    },
+    {
+      "name": "a Level with no date",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "node"
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "two spaces",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "node  2026-12-20"
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "a newline after the date",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "node 2026-12-20\n"
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "a date with a time",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "node 2026-12-20T00:00:00Z"
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "a day that no month has",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "node 2026-02-30"
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "a month that no year has",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": "node 2026-13-01"
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "an empty accepted Level",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "accepted.kernel": ""
+        }
+      },
+      "refused": "accepted.kernel"
+    },
+    {
+      "name": "an empty list of RuntimeClasses",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": ""
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "a list of one newline",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "\n"
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "an empty line between two names",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "acme-vm\n\nkata-jr2"
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "a line with a space",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": " kata-jr2"
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "a carriage return",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "kata-jr2\r\n"
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "two names in one line",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "acme-vm kata-jr2"
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "a name two times",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "kata-jr2\nkata-jr2"
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "a name that no RuntimeClass can have",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "Kata_JR2"
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "a name with two dots",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "kata..jr2"
+        }
+      },
+      "refused": "runtimeClasses"
+    },
+    {
+      "name": "a name of 64 characters, which is no name of a label",
+      "configMap": {
+        "data": {
+          "version": "1",
+          "runtimeClasses": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "refused": "runtimeClasses"
+    }
+  ]
+}

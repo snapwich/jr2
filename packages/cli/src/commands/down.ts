@@ -11,8 +11,9 @@
 // of another owner stays. `--all` refuses while another namespace has the Instance label, and names each one: the
 // parts that it removes are what each Instance on the cluster needs.
 //
-// `jr2 down` changes no node, as `jr2 up` changes none (ADR-0019): what `jr2 cluster init` installed
-// stays until `jr2 cluster remove` (ADR-0085).
+// `jr2 down` installs and removes nothing on a node, as `jr2 up` does (ADR-0019): what `jr2 cluster init` installed
+// stays until `jr2 cluster remove` (ADR-0085). `--all` deletes the cluster's record, and then takes the Proofs off the
+// nodes: no Proof stays when its RuntimeClass leaves the record (ADR-0089).
 //
 // It also sweeps IMAGES — on the host daemon that built them and, on kind, on every node (ADR-0039).
 // Content addressing means ten Dockerfile iterations leave ten full images per store — invisible to
@@ -30,7 +31,17 @@ import { pnpmDockerBuild } from "../converge/build.ts";
 import { uninstallAgentSandbox } from "../converge/agent-sandbox-install.ts";
 import { removeDockerGuard } from "../converge/docker-guard.ts";
 import { OPERATOR_BOUNDARY, removeOperatorBoundary } from "../converge/operator-boundary.ts";
-import { KIT_VERSION, LABEL_INSTANCE, operatorManifest } from "../converge/deploy.ts";
+import { CLUSTER_RECORD, RECORD_OBJECT } from "../converge/cluster-record.ts";
+import {
+  INSTANCE_NAMESPACE_SELECTOR,
+  KIT_VERSION,
+  LABEL_INSTANCE,
+  OPERATOR_NAMESPACE,
+  operatorManifest,
+} from "../converge/deploy.ts";
+import type { NodeObject } from "../converge/nodes.ts";
+import { deleteTrialNamespaces } from "../converge/trial-namespace.ts";
+import { takeProofs } from "../converge/trials.ts";
 import { resolveRoot } from "../instance.ts";
 import { kubectlAdmin } from "../kube.ts";
 import { activity, confirmOrBail, type Io } from "../output.ts";
@@ -71,7 +82,8 @@ export async function down(args: string[], io: Io): Promise<number> {
       others = (
         await kube.listJson<{ metadata: { name: string; labels?: Record<string, string> } }>({
           kind: "namespace",
-          selector: LABEL_INSTANCE,
+          // A namespace that a stopped command left of a Trial is no Instance, and goes below (ADR-0089).
+          selector: INSTANCE_NAMESPACE_SELECTOR,
           ...ctx,
         })
       )
@@ -108,7 +120,9 @@ export async function down(args: string[], io: Io): Promise<number> {
       "installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, " +
       `with a warning; and the admission policy of the operator ${OPERATOR_BOUNDARY} with its binding. The Kata ` +
       "Containers that jr2 cluster init installed " +
-      "stay: jr2 cluster remove removes them"
+      "stay: jr2 cluster remove removes them. The namespace jr2-system goes with the operator. Before all of that, jr2 " +
+      "deletes the cluster's record (the names of its RuntimeClasses and each lower Level that its admin accepted), and " +
+      "then each Proof on each node, so each node needs its Trials again (ADR-0089)"
     : "";
   const ok =
     values.yes === true ||
@@ -121,17 +135,40 @@ export async function down(args: string[], io: Io): Promise<number> {
     return 1;
   }
 
+  // The record, then the Proofs, then the rest (ADR-0089). The admission policy `jr2-sandbox-privileged` reads the Proofs
+  // alone, so one that stays would admit a privileged container on a RuntimeClass that a later record does not name. A
+  // command that writes Proofs reads the record after its writes, so one that runs at the same time finds the record gone
+  // and takes its own Proofs off. Before the Instance too: `--all` runs only while the Instance is there, so after a
+  // refusal here, a later run can do it all.
+  if (values.all) {
+    activity(io, `deleting the cluster's record (${RECORD_OBJECT})`);
+    await kube.deleteObject({ kind: "configmap", name: CLUSTER_RECORD, namespace: OPERATOR_NAMESPACE, ...ctx });
+    activity(io, "taking each Proof off each node");
+    try {
+      await takeProofs(kube, { nodes: await kube.listJson<NodeObject>({ kind: "node", ...ctx }), kept: [], ...ctx });
+    } catch (err) {
+      throw new Error(
+        `${(err as Error).message}\nThe cluster's record is deleted, a node can still have a Proof, and nothing else was ` +
+          "removed. Fix the cause, then run jr2 down --all again (ADR-0089).",
+        { cause: err },
+      );
+    }
+  }
+
   activity(io, `deleting namespace "${namespace}" (runs, store, and Sandboxes go with it)`);
   await kube.deleteObject({ kind: "Namespace", name: namespace, ...ctx });
 
   // BEFORE the sweep, not after: while the operator Deployment stands, its pod is a live root and
   // the operator image would survive its own uninstall.
   if (values.all) {
-    // No Kata removal: `jr2 down` changes no node of Kata's, as `jr2 up` changes none. What `jr2 cluster init`
+    // No Kata removal: `jr2 down` removes no runtime from a node, as `jr2 up` installs none. What `jr2 cluster init`
     // installed stays until `jr2 cluster remove` (ADR-0019, ADR-0085).
     // The admission policy of Docker access (ADR-0085): no Instance is left for it to judge.
     await removeDockerGuard(kube, { ...ctx, log: (line) => activity(io, line) });
     await uninstallAgentSandbox(kube, { ...ctx, log: (line) => activity(io, line) });
+    for (const left of await deleteTrialNamespaces(kube, ctx)) {
+      activity(io, `deleting namespace "${left}", which a stopped command left of a Trial`);
+    }
     activity(io, "uninstalling the operator (jr2-system)");
     // The image ref doesn't matter for a delete-by-manifest; the object names do.
     await kube.deleteManifest({ manifest: await operatorManifest(`jr2-operator:${KIT_VERSION}`), ...ctx });

@@ -15,6 +15,8 @@ import { down } from "../src/commands/down.ts";
 import type { BuildPort, ObservedImage } from "../src/converge/build.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
+import type { NodeObject } from "../src/converge/nodes.ts";
+import { recordProofs } from "../src/converge/trials.ts";
 import { linkKit } from "./_kit.ts";
 
 /** The cluster's live roots, as the sweep reads them (ADR-0039) — this is what `down` is left
@@ -77,7 +79,12 @@ function mkKube(
       fake.deleted.push("(operator manifest)");
     },
     waitRollout: async () => {},
-    listJson: async <T>(o: { kind: string; fieldSelector?: string; namespace?: string }): Promise<T[]> => {
+    listJson: async <T>(o: {
+      kind: string;
+      selector?: string;
+      fieldSelector?: string;
+      namespace?: string;
+    }): Promise<T[]> => {
       // One object by name (the DaemonSets that `--all` removes), and the NetworkAttachmentDefinitions.
       if (o.kind === "daemonset" && o.fieldSelector?.startsWith("metadata.name=")) {
         const one = store.get(`${o.namespace ?? ""}/${o.kind.toLowerCase()}/${o.fieldSelector.slice(14)}`);
@@ -97,7 +104,11 @@ function mkKube(
           'Command failed: kubectl get sandboxes.agents.x-k8s.io\nerror: the server doesn\'t have a resource type "sandboxes"',
         );
       }
-      if (o.kind === "namespace") return (roots.namespaces ?? []).map((name) => ({ metadata: { name } })) as T[];
+      if (o.kind === "namespace") {
+        // The list of the Instances, wherever it is read, leaves out a Trial's namespace (ADR-0089).
+        assert.ok(["jr2.dev/instance,!jr2.dev/trial", "jr2.dev/trial"].includes(o.selector ?? ""), String(o.selector));
+        return (roots.namespaces ?? []).map((name) => ({ metadata: { name } })) as T[];
+      }
       if (o.kind === "configmap") {
         return Object.entries(roots.maps ?? {}).map(([namespace, map]) => ({
           metadata: { name: "jr2-images", namespace },
@@ -120,9 +131,11 @@ function mkKube(
     serverVersion: async () => assert.fail("down reads no version") as never,
     dryRunCreate: async () => assert.fail("down dry-runs nothing") as never,
     create: async () => assert.fail("down creates nothing") as never,
+    createObject: async () => assert.fail("down creates nothing") as never,
     replace: async () => assert.fail("down replaces nothing") as never,
     // No VLAN range of the Fence is claimed, so none is given back.
     deleteIf: async () => assert.fail("down gives back no claim") as never,
+    patchMeta: async () => assert.fail("down writes no Proof") as never,
   };
   return fake;
 }
@@ -227,6 +240,7 @@ test("down deletes the instance's namespace; --all takes the operator too, BEFOR
   const w2 = await mkWorld(kube2, true, sweep);
   assert.equal(await down(["--all"], w2.io), 0);
   assert.deepEqual(kube2.deleted, [
+    "jr2-system/configmap/jr2-cluster",
     "/Namespace/myinst",
     "/validatingadmissionpolicybinding/jr2-sandbox-privileged",
     "/validatingadmissionpolicy/jr2-sandbox-privileged",
@@ -477,6 +491,11 @@ test("--all removes no Kata: what jr2 cluster init installed stays until jr2 clu
     w.confirms.join(""),
     /The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them/,
   );
+  // The cluster's record goes too, so the question names what the admin loses (ADR-0089).
+  assert.match(
+    w.confirms.join(""),
+    /jr2-system goes .*jr2 deletes the cluster's record .*each lower Level that its admin accepted/,
+  );
   assert.doesNotMatch(w.confirms.join(""), /kata-deploy's cleanup/);
   assert.doesNotMatch(w.err.join(""), /kata/);
   assert.match(w.err.join(""), /\nremoved\n/);
@@ -513,7 +532,11 @@ test("--all refuses while another namespace has the Instance label, names each o
     assert.deepEqual(w.confirms, [], "it refuses before it asks");
   }
   assert.equal(kube.deleted.length, 0, "no namespace, no policy, no operator");
-  assert.deepEqual(selectors, ["jr2.dev/instance", "jr2.dev/instance"], "the Instance label, of each namespace");
+  assert.deepEqual(
+    selectors,
+    ["jr2.dev/instance,!jr2.dev/trial", "jr2.dev/instance,!jr2.dev/trial"],
+    "the Instance label, of each namespace that is not a Trial's",
+  );
   // A plain `jr2 down` removes this Instance alone, with the others there.
   const plain = await mkWorld(kube, true);
   assert.equal(await down([], plain.io), 0);
@@ -533,4 +556,125 @@ test("--all refuses while another namespace has the Instance label, names each o
     /refusing: jr2 down --all cannot list the namespaces of kind-test \(namespaces is forbidden: .*\), so it cannot know that no other jr2 Instance is there/,
   );
   assert.equal(blind.deleted.length, 0);
+});
+
+test("--all deletes each namespace that a stopped command left of a Trial (ADR-0089)", async () => {
+  const kube = mkKube(ownNs);
+  const list = kube.listJson.bind(kube);
+  kube.listJson = (async (o: Parameters<typeof list>[0]) => {
+    if (o.kind !== "namespace") return list(o);
+    return o.selector === "jr2.dev/trial" ? [{ metadata: { name: "jr2-trial-privilege-x" } }] : [];
+  }) as typeof kube.listJson;
+  const w = await mkWorld(kube, true);
+  assert.equal(await down(["--all"], w.io), 0);
+  assert.ok(
+    kube.deleted.some((d) => d.endsWith("/namespace/jr2-trial-privilege-x")),
+    kube.deleted.join(", "),
+  );
+});
+
+test("--all deletes the cluster's record, then takes each Proof off each node, and then does the rest; the question says so; with no --all no node changes (ADR-0089)", async () => {
+  const key = "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2";
+  /** `order` is what goes, in its order. */
+  const world = async (opts: { patchFails?: boolean } = {}) => {
+    const kube = mkKube(ownNs);
+    const node = (name: string, labels: Record<string, string>) => ({
+      metadata: { name, uid: `u-${name}`, resourceVersion: "1", labels, annotations: {} as Record<string, string> },
+      status: { nodeInfo: { kernelVersion: "6.6.87" } },
+    });
+    const nodes = [node("a", { [key]: "own" }), node("b", {}), node("c", { [key]: "own", pool: "b" })];
+    let record: object | undefined = {
+      metadata: { name: "jr2-cluster", resourceVersion: "1" },
+      data: { version: "1", runtimeClasses: "kata-jr2" },
+    };
+    const order: string[] = [];
+    const [list, remove] = [kube.listJson.bind(kube), kube.deleteObject.bind(kube)];
+    kube.listJson = (async (o: Parameters<typeof list>[0]) => {
+      if (o.kind === "configmap" && o.fieldSelector === "metadata.name=jr2-cluster") return record ? [record] : [];
+      if (o.kind !== "node") return list(o);
+      return structuredClone(
+        nodes.filter((n) => o.fieldSelector === undefined || o.fieldSelector === `metadata.name=${n.metadata.name}`),
+      );
+    }) as typeof kube.listJson;
+    kube.deleteObject = async (o) => {
+      order.push(`${o.kind}/${o.name}`);
+      await remove(o);
+      if (o.kind === "configmap" && o.name === "jr2-cluster" && o.namespace === "jr2-system") {
+        record = undefined;
+      }
+    };
+    kube.patchMeta = async (o) => {
+      if (opts.patchFails) throw new Error("nodes is forbidden");
+      order.push(`node/${o.name}`);
+      const { metadata } = nodes.find((n) => n.metadata.name === o.name)!;
+      for (const part of ["labels", "annotations"] as const) {
+        for (const [k, v] of Object.entries(o[part] ?? {})) {
+          if (v === null) delete metadata[part][k];
+          else metadata[part][k] = v;
+        }
+      }
+      return "patched";
+    };
+    const proofs = () => nodes.flatMap((n) => Object.keys(n.metadata.labels).filter((l) => l.includes(".proof.")));
+    return { kube, nodes, order, proofs, ...(await mkWorld(kube, true)) };
+  };
+  const plain = await world();
+  assert.equal(await down([], plain.io), 0);
+  assert.deepEqual(plain.order, ["Namespace/myinst"]);
+  const all = await world();
+  assert.equal(await down(["--all"], all.io), 0);
+  assert.deepEqual(all.order.slice(0, 4), ["configmap/jr2-cluster", "node/a", "node/c", "Namespace/myinst"]);
+  assert.deepEqual(all.proofs(), []);
+  assert.match(all.confirms.join(""), /jr2 deletes the cluster's record .* and then each Proof on each node/);
+
+  // Another command read the record before `down`, and writes its Proofs when `down` took them, or when `down` ended.
+  for (const when of ["down deletes the Instance", "down ended"]) {
+    const w = await world();
+    let hasRead!: () => void;
+    let mayWrite!: () => void;
+    const read = new Promise<void>((done) => (hasRead = done));
+    const write = new Promise<void>((done) => (mayWrite = done));
+    const list = w.kube.listJson.bind(w.kube);
+    w.kube.listJson = (async (o: Parameters<typeof list>[0]) => {
+      const got = await list(o);
+      if (o.kind === "configmap" && o.fieldSelector === "metadata.name=jr2-cluster") {
+        hasRead();
+        await write;
+      }
+      return got;
+    }) as typeof w.kube.listJson;
+    const other = recordProofs(w.kube, {
+      nodes: w.nodes as unknown as NodeObject[],
+      results: w.nodes.map((n) => ({
+        node: n.metadata.name,
+        runtimeClass: "kata-jr2",
+        requirement: "kernel",
+        level: "own",
+      })),
+      record: { runtimeClasses: ["kata-jr2"], accepted: {} },
+      at: "2026-12-27T10:00:00.000Z",
+    });
+    await read;
+    const remove = w.kube.deleteObject.bind(w.kube);
+    w.kube.deleteObject = async (o) => {
+      if (o.kind === "Namespace" && when === "down deletes the Instance") {
+        mayWrite();
+        await other;
+      }
+      await remove(o);
+    };
+    assert.equal(await down(["--all"], w.io), 0);
+    mayWrite();
+    await other;
+    assert.ok(w.order.filter((o) => o === "node/b").length >= 2, "the other command wrote b, and took its Proof off");
+    assert.deepEqual(w.proofs(), [], when);
+  }
+
+  // With no right on the nodes: the refusal says that the record went, and the Instance stays, so the next run can do it.
+  const refused = await world({ patchFails: true });
+  await assert.rejects(
+    down(["--all"], refused.io),
+    /cannot write the Proofs of the node a[^]*The cluster's record is deleted[^]*run jr2 down --all again/,
+  );
+  assert.deepEqual(refused.order, ["configmap/jr2-cluster"]);
 });

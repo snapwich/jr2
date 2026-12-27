@@ -83,48 +83,45 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
 4. It makes the Assembly from the folder, and calculates its hash. See [The Assembly](#the-assembly).
 5. It checks the Kubernetes version of the cluster.
 6. It checks that the namespace is this Instance's. It reads the nodes, for their platforms and for the
-   [Sandbox nodes](../reference/glossary.md#sandbox-node). When a Machine has a Sandbox, it reads from the API which
-   nodes have Kata Containers with jr2's handler, and it reads agent-sandbox and jr2's admission policy of it,
-   `jr2-sandbox-created-once`. `jr2 up` installs no Kata: [`jr2 cluster init`](../reference/cli.md#cluster-init)
-   installs it, after its own question. `jr2 up` refuses a Kata that jr2 did not install and that has no handler of
-   jr2's. It refuses an agent-sandbox of another owner that does not serve what jr2 writes on each Sandbox. See
-   [The lifecycle controller](#the-lifecycle-controller). When a Machine has a Workspace with
-   [Docker access](../reference/glossary.md#docker-access) and the cluster has no admission policy
-   `jr2-sandbox-privileged`, it lists that policy. Before it uses a namespace for the first time, or installs
-   agent-sandbox or the policy of Docker access, it asks you one question.
+   [Sandbox nodes](../reference/glossary.md#sandbox-node). When a Machine has a Sandbox, it reads
+   [the cluster's record](#levels-and-the-clusters-record). It also reads agent-sandbox and jr2's admission policy of
+   it, `jr2-sandbox-created-once`. It refuses a Machine with [Docker access](../reference/glossary.md#docker-access)
+   when the record names no RuntimeClass. It refuses an agent-sandbox of another owner that does not serve what jr2
+   writes on each Sandbox. See [The lifecycle controller](#the-lifecycle-controller). When a Machine has Docker access
+   and the cluster has no admission policy `jr2-sandbox-privileged`, it lists that policy. Before it uses a namespace
+   for the first time, or installs agent-sandbox or the policy of Docker access, it asks you one question.
 7. It applies the namespace, with the Pod Security level `restricted`. When a Workspace has a User Container or a Docker
    daemon with no split of the Size, it then checks that the cluster keeps pod-level resources. When a Machine has a
-   Workspace with Docker access, it applies the policy `jr2-sandbox-privileged`, which refuses a Sandbox pod with a
-   privileged container that does not run on jr2's Kata.
+   Workspace with Docker access, it applies the policy `jr2-sandbox-privileged`. The policy admits the privileged
+   container of the Docker daemon only in a pod that names a RuntimeClass. That pod must also be held to nodes with the
+   [Proof](../reference/glossary.md#proof) of a kernel of its own there.
 8. It finds the platforms of the nodes, and it decides the address of each image.
-9. When a Machine has a Sandbox, it finds the [Isolation case](../reference/glossary.md#isolation-case). A short pod
-   with no privilege reads each Sandbox node: whether it has KVM, the size of its `/dev/shm`, and the vsock listeners of
-   the node's network. Then a trial pod on jr2's RuntimeClass runs on each node with jr2's Kata. It installs no Kata: a
-   Sandbox node that has KVM and no Kata is left out, and its line names `jr2 cluster init`. It prints the Isolation
-   case at each converge: a Sandbox runs on a kernel of its own, or, as a warning, each Sandbox shares the kernel of its
-   node. When a Sandbox runs on a kernel of its own, it also names each live Sandbox that still uses the kernel of its
-   node, because it started before Kata was there. It names each node that it leaves out, and why. In the case of the
-   node's kernel, it refuses each Machine with Docker access. A node that has KVM where Kata cannot run stops the
-   converge, with the node, the cause and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one VM.
-   It also checks `sandbox.vsock` (default `"isolated"`), runs the vsock-isolation trial when needed, and prints the
-   vsock state of each Sandbox node. On a kind node, it does not hold `sandbox.vsock`: it warns, and does not refuse.
-   Then it prints the Sandbox nodes, and warns when no node has room for a Size. When a Machine names a
-   [Node class](../reference/glossary.md#node-class), these checks also include the nodes of that class, and the class
-   has a line of its own. `jr2 up` compares a Size only with the nodes where its Sandbox can run.
+9. When a Machine has a Sandbox, it proves on each Sandbox node what a Sandbox needs of the cluster. See
+   [What a Sandbox needs of its cluster](#what-a-sandbox-needs-of-its-cluster). A short pod reads each node. Then the
+   [Trials](../reference/glossary.md#trial) run, and `jr2 up` writes their Proofs on the nodes. When a Machine names a
+   [Node class](../reference/glossary.md#node-class), the Trials also include the nodes of that class. `jr2 up` leaves
+   out each node that fails, and names it with the cause. It refuses to converge only when a Workspace has Sandbox nodes
+   and none of them can serve it.
 10. It builds the Sandbox Images.
 11. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     It writes the converged facts of the Assembly: for each Workspace, its Size, its images, its Egress list and the
-    names of its secrets. The operator reads them when it composes a Workspace. For a Workspace with Docker access, two
-    server-side dry runs check that the namespace permits a privileged container on jr2's RuntimeClass, and that the
-    policy `jr2-sandbox-privileged` refuses one without it.
+    names of its secrets. The operator reads them when it composes a Workspace. For a Workspace with Docker access,
+    three server-side dry runs then test the namespace. It must permit the pod of the Docker daemon. The policy
+    `jr2-sandbox-privileged` must refuse the same pod with no RuntimeClass. It must also refuse one that is not held to
+    the proven nodes.
 12. It applies the NetworkPolicies of the namespace: the Fence denies all traffic of each Sandbox and each
     [Command pod](../reference/glossary.md#command-pod) before the first such pod, and the operator later writes the
-    policy of each pair. When a Machine has a Sandbox, it then checks the Fence. A short pod of the role of a Sandbox,
-    on jr2's RuntimeClass when the Sandboxes run on Kata, dials the metadata address, the API server, the DNS of the
-    cluster, and public IPv4 and IPv6 addresses over TCP and UDP. It dials from its first instant and for 5 seconds.
-    Each Node class that a Machine names has a check of its own, at the same time. Where there is no Sandbox node now,
-    `jr2 up` does not check, and gives a warning. When one target answers, `jr2 up` refuses to converge and names the
-    CNI as the likely cause. It installs no CNI.
+    policy of each pair. When a Machine has a Sandbox, it then tries the Fence in this namespace. It does so on one
+    proven node of the Instance, and on one of each Node class that a Machine names. A short pod of the role of a
+    Sandbox dials the metadata address and the API server. It also dials the DNS of the cluster and the kubelet of its
+    node. It dials public IPv4 and IPv6 addresses, and a pod in the place of the Custodian of another pair. It dials
+    from its first instant and for 5 seconds. When one of them answers, `jr2 up` refuses to converge. The pod must reach
+    the one of its own pair. When no Machine has Docker access, `jr2 up` also makes sure that the namespace refuses a
+    privileged pod on the kernel of the node. Then it prints the Sandbox nodes, and warns when no node has room for a
+    Size. When the Instance has an Instance Custodian, `jr2 up` keeps it off each node where no Trial showed that the
+    Fence holds. A shorter list of such nodes restarts the pod of the Instance Custodian, so `jr2 up` leaves a node in
+    the list until the list must change for another reason. Then a node goes from the list only when a Trial of that
+    converge shows that the Fence holds there.
 13. It checks each model that an Agent uses: a [check pod](../reference/glossary.md#check-pod), made as a
     [Custodian](../reference/glossary.md#custodian) is made, asks the provider for one tool call for each model, as a
     Turn calls it. Until each check passes, `jr2 up` writes nothing else that the Instance or the operator reads. The
@@ -134,9 +131,11 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
     gives, with the catalog of the Harness, and checks each one. The same pod asks each remote MCP server that an Agent
     names for its tools. `jr2 up` refuses an allowlisted tool that the server does not list, and a server that refuses
     the token. The flag skips this check too.
-14. It applies the operator. When a Machine has a Sandbox, it then installs agent-sandbox, or uses the agent-sandbox of
-    another owner, and applies `jr2-sandbox-created-once`. For a Repo with an ssh url, it asks where the deploy key
-    comes from.
+14. It applies the admission policy `jr2-operator-boundary`, and tries it: the operator must be able to write only in
+    the namespaces of the Instances. Then it applies the operator, and prints what proved each
+    [Requirement](../reference/glossary.md#requirement). When a Machine has a Sandbox, it then installs agent-sandbox,
+    or uses the agent-sandbox of another owner, and applies `jr2-sandbox-created-once`. For a Repo with an ssh url, it
+    asks where the deploy key comes from.
 15. It applies the Secrets, the converged facts and the Orchestrator, and waits for the rollout. When the Machines need
     them, it also applies the Repo cache and the [Instance Custodian](../reference/glossary.md#instance-custodian), and
     waits for them.
@@ -148,12 +147,92 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
 records that `jr2 up` writes help it to skip work. They do not prove that the cluster is correct. The pods do.
 
 The Machines decide some parts. When no registered Machine makes a Sandbox, `jr2 up` builds no Sandbox Image, runs no
-Repo cache and does not check the Fence. When no Agent has `workspace: "none"`, no Effect runs in the Instance Effector
-and no Hook needs it, there is no Instance Custodian. When the Machines stop using the Instance Custodian, `jr2 up`
-removes it from the namespace. When they stop using the Repo cache, `jr2 up` removes it after the last Sandbox is gone,
-because a run that still runs keeps its Sandbox. The Orchestrator keeps the Isolation case of an earlier converge when
-`jr2 up` does not find the case, so a Sandbox of a run that still runs never gets a lower case. The image sweep removes
-a Sandbox Image that nothing names.
+Repo cache and runs no Trial of a Sandbox. It still tries the Fence when the Instance has an Instance Custodian. When no
+Agent has `workspace: "none"`, no Effect runs in the Instance Effector and no Hook needs it, there is no Instance
+Custodian. When the Machines stop using the Instance Custodian, `jr2 up` removes it from the namespace. When they stop
+using the Repo cache, `jr2 up` removes it after the last Sandbox is gone, because a run that still runs keeps its
+Sandbox. The image sweep removes a Sandbox Image that nothing names.
+
+## What a Sandbox needs of its cluster
+
+A Sandbox is a boundary only when its cluster makes it one. For example, a CNI that ignores NetworkPolicies gives no
+Fence, and it shows no error. Thus jr2 states what a Sandbox needs of its cluster, and tries to break it on each node
+before a Sandbox lands there. The cluster's admin selects the means, such as the CNI and the runtime.
+
+### Requirements
+
+A Requirement is one thing that the cluster must give:
+
+| Requirement                     | What must be true                                                                                                               | What needs it                             |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| The Fence                       | A Sandbox reaches only its own Custodian, from the first instant of its pod.                                                    | Each Workspace, and an Instance Custodian |
+| A kernel of its own             | A Sandbox does not run on the kernel of its node.                                                                               | Each Workspace                            |
+| No reach to the node            | A Sandbox cannot connect to its node through vsock, a kind of socket between a VM and its host. The Fence does not see vsock.   | Each Workspace                            |
+| The limits of the pod hold      | The seccomp profile of the pod is in force, and the cluster refuses a privileged pod on the kernel of the node.                 | Each Workspace                            |
+| Privilege stays in the Sandbox  | The cluster admits the privileged container of the Docker daemon only in a Sandbox that is held to nodes with the kernel Proof. | Docker access                             |
+| The bound of the operator holds | The operator can write only in the namespaces of the Instances.                                                                 | Each Instance                             |
+
+Thus the Machines decide what an Instance needs. An Instance with no Workspace needs nothing of a Sandbox node.
+
+jr2 also tries two functions, which are not a part of the boundary. They are the file permissions that jr2 sets on
+`/work`, and, for Docker access, what a Docker daemon needs to work.
+
+### Trials and Proofs
+
+A Trial is what jr2 does to try to break one Requirement on one node. It uses short pods, or a question to the API
+server that makes nothing. A Trial judges what happens, and not how the node is configured. Thus jr2 does not need to
+know your CNI or your runtime. When a Trial cannot read a fact, that is a failure too.
+
+A Proof is the record on a node that a Trial passed there. It is for one RuntimeClass and for one version of the node's
+kernel. When that version changes, the Proof does not count. The bound of the operator is a fact of the cluster, so it
+has no Proof on a node.
+
+The operator places a Sandbox only on a node that has each Proof that its Workspace needs. The operator runs no Trial.
+[`jr2 up`](../reference/cli.md#up) runs the Trials at each converge, on the Sandbox nodes of the Instance.
+[`jr2 cluster prove`](../reference/cli.md#cluster-prove) runs them with no Instance, and
+[`jr2 cluster init`](../reference/cli.md#cluster-init) ends with them. This has three results:
+
+- A node that joins the cluster gets no Sandbox until one of these commands tries it.
+- A node that fails gets no Sandbox, and the other nodes serve. The report names the node and the cause.
+- A node that loses a Proof gets no new Sandbox. A Sandbox that runs there continues, and `jr2 up` names it.
+
+The Trials add about 50 seconds to a converge on kind. `jr2 up` prints the result as the `requirements` lines, and
+[`jr2 status`](../reference/cli.md#status) shows the last result with its time.
+
+### Levels and the cluster's record
+
+A [Level](../reference/glossary.md#level) is how much of a Requirement the cluster must prove. An Instance always asks
+for the full Level. Two Requirements have lower Levels, which only the cluster's admin can accept:
+
+| Requirement          | Lower Level    | What it gives up                                                                                                                    |
+| -------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| A kernel of its own  | `node`         | A Sandbox can share the kernel of its node. A bug in that kernel can then give the node to the code in the Sandbox.                 |
+| No reach to the node | `no-listeners` | A Sandbox can reach the vsock of its node. One read found no listener there, but it does not see the listeners of other containers. |
+| No reach to the node | `open`         | jr2 proves nothing of the reach to the node.                                                                                        |
+
+The admin accepts one with [`jr2 cluster accept`](../reference/cli.md#cluster-accept). It then holds for each Instance
+on the cluster. `jr2.config.ts` has no field for it, and `jr2 up` never lowers a Level itself. Docker access always
+needs a kernel of its own.
+
+The cluster's record is the ConfigMap `jr2-cluster` in the namespace `jr2-system`. It names the RuntimeClasses for
+Sandboxes, the preferred one first, and each lower Level that the admin accepted, with its date. With no record, a
+Sandbox uses the default runtime of the cluster, and each Level is full.
+
+The entry `no_runtime_class` in the record is the default runtime of the cluster, for a Sandbox whose pod names no
+RuntimeClass. A record that names a RuntimeClass uses the default runtime only when it has this entry too. To add it,
+give `--runtime-class no_runtime_class` to [`jr2 cluster init`](../reference/cli.md#cluster-init), after each
+RuntimeClass that you prefer. To take it out, give the same flag to
+[`jr2 cluster remove`](../reference/cli.md#cluster-remove). Docker access cannot use this entry.
+
+`jr2 cluster init` writes the names. It installs jr2's Kata Containers on each node that has KVM, or it uses a
+RuntimeClass that the cluster has. The Trials judge each runtime by its result alone, so jr2 does not require Kata
+Containers.
+
+With [`operator.manage: false`](../reference/config.md#operator), `jr2 up` writes no Proof and runs no Trial for one.
+The cluster's admin runs `jr2 cluster prove`, and `jr2 up` reads the Proofs. It still tries the Fence in the namespace
+of the Instance.
+
+[Secrets and trust](secrets-and-trust.md#what-jr2-trusts-in-the-cluster) tells what a Proof does not show.
 
 ## The images
 
@@ -282,9 +361,10 @@ held Assembly binds and that no Custodian asked for in the last 7 days, by defau
 `jr2 gc --dry-run` shows what it would remove, and removes nothing.
 
 `jr2 down` deletes the namespace of the Instance. The runs, the store of the runs and the Sandboxes go with it.
-`jr2 down --all` also removes the operator, jr2's admission policies, and the agent-sandbox that jr2 installed. It keeps
-that agent-sandbox while the cluster has a Sandbox of another owner. [Clean up](../guides/clean-up.md) tells what it
-keeps and why.
+`jr2 down --all` first deletes the cluster's record, and then takes each Proof off the nodes. It also removes the
+operator, jr2's admission policies, and the agent-sandbox that jr2 installed. It keeps that agent-sandbox while the
+cluster has a Sandbox of another owner. It does not remove Kata Containers: `jr2 cluster remove` does.
+[Clean up](../guides/clean-up.md) tells what it keeps and why.
 
 ## Rules
 
@@ -300,13 +380,13 @@ keeps and why.
   on a cluster that does not keep them.
 - `jr2 up` refuses a namespace that belongs to a different Instance. It asks you before it uses a namespace for the
   first time. `--yes` gives the answer for CI.
-- `jr2 up` writes NetworkPolicies in the namespace of the Instance, and installs no CNI. When a Machine has a Sandbox,
-  it refuses to converge while the CNI of the cluster does not enforce the Fence from the first packet of a pod.
-- `jr2 up` installs no Kata and changes no node for Kata. [`jr2 cluster init`](../reference/cli.md#cluster-init)
-  installs Kata on each node that has KVM, after it asks, and `jr2 cluster remove` removes it. `jr2 up` never changes a
-  Kata. It refuses a node of jr2's Kata where Kata cannot run, and a Kata of another owner that has no handler of jr2's.
-  A Sandbox node that has KVM and no Kata is left out, and the line names `jr2 cluster init`. A node with no KVM is not
-  a refusal: the Sandboxes then share the kernel of the node, and `jr2 up` prints a warning at each converge.
+- `jr2 up` writes NetworkPolicies in the namespace of the Instance, and installs no CNI. A node where the Fence does not
+  hold from the first packet of a pod gets no Sandbox.
+- `jr2 up` refuses to converge when a Workspace has Sandbox nodes and none of them has each Proof that the Workspace
+  needs. When there is no Sandbox node now, it gives a warning.
+- `jr2 up` never accepts a lower Level. Only the cluster's admin does, with `jr2 cluster accept`.
+- `jr2 up` installs no runtime, and it changes nothing on a node but the Proofs of its Node object. `jr2 cluster init`
+  installs Kata Containers, after it asks, and `jr2 cluster remove` removes it.
 - When a Machine has a Sandbox, `jr2 up` installs agent-sandbox and `jr2-sandbox-created-once` after the same question,
   or uses the agent-sandbox of another owner. It never changes an agent-sandbox that it did not install, and refuses one
   that does not serve what jr2 writes on each Sandbox.
@@ -361,5 +441,6 @@ keeps and why.
 - [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md): `jr2 up` writes the
   NetworkPolicies of the Fence, and checks the Fence
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
-  `jr2 cluster init` installs Kata Containers, `jr2 up` finds the Isolation case, and `jr2 up` applies the admission
-  policy of Docker access
+  a Sandbox runs on a kernel of its own, and only such a Sandbox gets Docker
+- [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md): jr2 states
+  what a Sandbox requires of its cluster, and proves it

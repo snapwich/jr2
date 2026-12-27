@@ -1,0 +1,156 @@
+// `jr2 cluster prove` (ADR-0089): run each Trial on each node, for each RuntimeClass of the cluster's record, and write
+// the Proofs. It installs nothing and asks nothing. With `operator.manage: false`, `jr2 up` writes no Proof, so the
+// cluster's admin runs this command. `jr2 cluster init` ends with the same step ({@link proveNodes}).
+//
+// The exit code is 1 when a node where a Trial ran can serve no Sandbox, when the operator's bound does not hold, or when no
+// Trial ran on any node. A bound whose policy is not on the cluster was not tried, and does not count. A node that is left
+// out before a Trial (it is cordoned, no RuntimeClass of the record selects it, or its read gave no result) does not count:
+// the report names it with the cause.
+
+import { clusterNodes } from "./cluster-images.ts";
+import { readClusterRecord, runtimeClassesOf, type ClusterRecord } from "./converge/cluster-record.ts";
+import { OPERATOR_NAMESPACE } from "./converge/deploy.ts";
+import { KATA_RECORD, recordNodes, type NodeRead } from "./converge/node-read.ts";
+import { liveUnproven } from "./converge/live-sandboxes.ts";
+import type { Excluded, NodeObject } from "./converge/nodes.ts";
+import { boundFails, operatorLine, trialOperatorBound } from "./converge/operator-trial.ts";
+import { needsOf } from "./converge/proofs.ts";
+import {
+  lowerLevelOffers,
+  nodeStates,
+  reportLines,
+  unservedNodes,
+  wasTried,
+  type NodeState,
+  type Offer,
+  type Verdict,
+} from "./converge/requirements.ts";
+import { ctxOf, pollOpts, saidClass, type PollOpts } from "./converge/short-pods.ts";
+import { EACH_TRIAL, recordProofs, runTrials, type TrialImages } from "./converge/trials.ts";
+import type { KubeAdmin } from "./kube.ts";
+
+export type ProveKube = Pick<
+  KubeAdmin,
+  | "apply"
+  | "create"
+  | "createObject"
+  | "replace"
+  | "getJson"
+  | "listJson"
+  | "deleteObject"
+  | "logs"
+  | "patchMeta"
+  | "label"
+  | "dryRunCreate"
+>;
+
+export type ClusterProveOpts = {
+  /** A label selector of nodes, as `kubectl` takes it. Absent: each node. */
+  selector?: string;
+  context?: string;
+  /** The images of the command's pods, for the nodes of the list. Called only before a pod that runs one. */
+  images: (nodes: readonly NodeObject[]) => Promise<TrialImages>;
+  log: (line: string) => void;
+} & PollOpts;
+
+/** What a node read does, said before each read that no question came before: the read asks nothing, and the one thing
+ * that it leaves on a node is the kernel module `vsock_diag` (ADR-0085). */
+export const nodeReadNotice = (command: string): string =>
+  `${command}: reads each node with a short pod in ${OPERATOR_NAMESPACE} (on the node's network, in its PID namespace, ` +
+  `with the node's /dev read-only), and records what it reads in ${OPERATOR_NAMESPACE}/${KATA_RECORD}. On a node whose ` +
+  "kernel has vsock, the read loads the kernel module vsock_diag where it is not loaded, as `ss -A vsock` does; the " +
+  "module stays until the node restarts. The read changes nothing else on a node (ADR-0085).";
+
+export const excludedLines = (excluded: readonly Excluded[]): string[] =>
+  excluded.map((e) => `  left out: ${e.name}: ${e.reason}`);
+
+/** What a run of the Trials showed: what holds on each node now, and the operator's bound. */
+export type Proved = { states: readonly NodeState[]; bound: Verdict };
+
+/** Run each Trial on `nodes`, write the Proofs, and print the report, with each live Sandbox on a node that lost a Proof
+ * that it needs. The operator's bound is of the cluster and no node's, so its line is in the report alone. */
+export async function proveNodes(
+  kube: ProveKube,
+  opts: {
+    nodes: readonly NodeObject[];
+    excluded: readonly Excluded[];
+    reads: ReadonlyMap<string, NodeRead>;
+    record: ClusterRecord;
+    images: TrialImages;
+    context?: string;
+    log: (line: string) => void;
+  } & PollOpts,
+): Promise<Proved> {
+  const ctx = ctxOf(opts.context);
+  const bound = await trialOperatorBound(kube, { ...ctx, ...pollOpts(opts) });
+  const at = new Date((opts.now ?? Date.now)()).toISOString();
+  const tried = await runTrials(kube, { ...opts, tried: EACH_TRIAL, at });
+  const results = await recordProofs(kube, { nodes: opts.nodes, results: tried, record: opts.record, at, ...ctx });
+  const states = nodeStates(results, at);
+  const report = { record: opts.record, states, what: "node", docker: "tried", also: [operatorLine(bound)] } as const;
+  for (const line of reportLines(report)) opts.log(line);
+  for (const line of excludedLines(opts.excluded)) opts.log(line);
+  const live = { record: opts.record, nodes: opts.nodes, states, otherNodes: false, ...ctx };
+  for (const line of await liveUnproven(kube, live)) opts.log(line);
+  return { states, bound };
+}
+
+/** The end of a run of the Trials: the exit code, and each lower Level that would cover a failure. */
+export function proveOutcome({ states, bound }: Proved, record: ClusterRecord): { code: 0 | 1; offers: Offer[] } {
+  const unserved = unservedNodes(states, needsOf(record, false));
+  return {
+    code: unserved.length > 0 || !states.some(wasTried) || boundFails(bound) ? 1 : 0,
+    offers: lowerLevelOffers(states, record),
+  };
+}
+
+/** The last lines of a command whose Trials ran. */
+export function outcomeLines(command: string, proved: Proved, record: ClusterRecord): string[] {
+  return [
+    ...nodeOutcome(command, proved.states, record),
+    ...(boundFails(proved.bound)
+      ? [`${command}: the operator's bound is not proven (ADR-0001, ADR-0089): the line "operator" above has the cause`]
+      : []),
+  ];
+}
+
+function nodeOutcome(command: string, states: readonly NodeState[], record: ClusterRecord): string[] {
+  if (!states.some(wasTried)) {
+    const classes = runtimeClassesOf(record).map(saidClass).join(" or ");
+    const unread = states.some((s) => [...s.faults.values()].some((f) => f.cause === "untried"));
+    return [
+      unread
+        ? `${command}: no Trial ran: jr2 could read no node that can run a pod with ${classes} (ADR-0085, ADR-0089)`
+        : `${command}: no Trial ran: no node can run a pod with ${classes}, which the cluster's record names (ADR-0089)`,
+    ];
+  }
+  const unserved = unservedNodes(states, needsOf(record, false));
+  if (unserved.length === 0) return [`${command}: each node where a Trial ran can serve a Sandbox`];
+  return [
+    `${command}: ${unserved.join(", ")} can serve no Sandbox (ADR-0089)`,
+    ...lowerLevelOffers(states, record).map(
+      (o) =>
+        `  to accept a lower Level for the whole cluster: jr2 cluster accept ${o.requirement} ${o.level}, then ` +
+        "jr2 cluster prove",
+    ),
+  ];
+}
+
+/** Run `jr2 cluster prove`. Returns the exit code. */
+export async function clusterProve(kube: ProveKube, opts: ClusterProveOpts): Promise<number> {
+  const ctx = ctxOf(opts.context);
+  const poll = pollOpts(opts);
+  const record = await readClusterRecord(kube, ctx);
+  const { nodes, excluded } = await clusterNodes(kube, opts);
+  if (nodes.length === 0) {
+    opts.log("cluster prove: each node is cordoned, so there is no node to try");
+    for (const line of excludedLines(excluded)) opts.log(line);
+    return 1;
+  }
+  const images = await opts.images(nodes);
+  opts.log(nodeReadNotice("cluster prove"));
+  const reads = await recordNodes(kube, { nodes, image: images.operator, ...ctx, ...poll });
+  const proved = await proveNodes(kube, { nodes, excluded, reads, record, images, log: opts.log, ...ctx, ...poll });
+  for (const line of outcomeLines("cluster prove", proved, record)) opts.log(line);
+  return proveOutcome(proved, record).code;
+}

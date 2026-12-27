@@ -59,7 +59,8 @@ func init() {
 }
 
 // subcommands are the first arguments that run another program of this binary instead of the manager.
-var subcommands = []string{"instance-cache", "node-read", "guest-read", "vsock-listen", "vsock-dial", "vsock-control"}
+var subcommands = []string{"instance-cache", "node-read", "guest-read", "kernel-read", "work-trial", "docker-read",
+	"vsock-listen", "vsock-dial", "vsock-control"}
 
 // nolint:gocyclo
 func main() {
@@ -68,22 +69,33 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "instance-cache" {
 		os.Exit(instancecache.Main(os.Args[2:], os.Stdout, os.Stderr))
 	}
-	// `jr2 up` reads each Sandbox node's KVM and vsock listeners with a short pod (ADR-0085).
+	// The CLI reads each node's KVM, vsock listeners and PID namespace with a short pod (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "node-read" {
 		os.Exit(nodefacts.Main(os.Args[2:]))
 	}
-	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp and emptyDir (ADR-0085).
+	// The Trial pod on the RuntimeClass of a Sandbox reads its own kernel, seccomp and emptyDir (ADR-0089).
 	if len(os.Args) > 1 && os.Args[1] == "guest-read" {
 		os.Exit(nodefacts.GuestMain(os.Args[2:]))
 	}
-	// The vsock-isolation trial's host listener and guest dialer (ADR-0085).
+	// The control of that Trial, a pod on the node's own runtime, reads the node's kernel at the same moment.
+	if len(os.Args) > 1 && os.Args[1] == "kernel-read" {
+		os.Exit(nodefacts.KernelMain(os.Args[2:]))
+	}
+	// The Trials of the functions `work` and `docker` (ADR-0089).
+	if len(os.Args) > 1 && os.Args[1] == "work-trial" {
+		os.Exit(nodefacts.WorkMain(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "docker-read" {
+		os.Exit(nodefacts.DockerMain(os.Args[2:]))
+	}
+	// The vsock Trial's listener on the node and its dialer in the guest (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "vsock-listen" {
 		os.Exit(nodefacts.VsockListenMain(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "vsock-dial" {
 		os.Exit(nodefacts.VsockDialMain(os.Args[2:]))
 	}
-	// The trial's control, on the node's network, after the guest's dial: the listener was alive (ADR-0085).
+	// The Trial's control, on the node's network, after the guest's dial: the listener was alive (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "vsock-control" {
 		os.Exit(nodefacts.VsockControlMain(os.Args[2:]))
 	}

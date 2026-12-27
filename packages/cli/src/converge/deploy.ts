@@ -86,8 +86,14 @@ export const LABEL_ROLE = "jr2.dev/role";
 /** The label whose value is the random id of a pair (ADR-0001): the operator writes it on each object of a
  * Workspace's pair, its Sandbox CR and its Custodian pod among them. */
 export const LABEL_PAIR = "jr2.dev/pair";
+/** The label of each object of a Trial that has the labels of a live one: a pod or a policy in the form of a pair, and a
+ * namespace that a command made for a Trial. Neither the operator nor a command of the CLI takes one for a live object. */
+export const LABEL_TRIAL = "jr2.dev/trial";
+/** The selector of each namespace of an Instance, whichever it is. A Trial's namespace can have the Instance's label too, so
+ * that jr2's admission policies judge its pods, and it is no Instance (ADR-0089). */
+export const INSTANCE_NAMESPACE_SELECTOR = `${LABEL_INSTANCE},!${LABEL_TRIAL}`;
 /** The selector of each Custodian pod of a pair: the Instance Custodian has the role and no pair. */
-export const CUSTODIAN_POD_SELECTOR = `${LABEL_ROLE}=custodian,${LABEL_PAIR}`;
+export const CUSTODIAN_POD_SELECTOR = `${LABEL_ROLE}=custodian,${LABEL_PAIR},!${LABEL_TRIAL}`;
 
 /** The NetworkPolicy that denies all traffic of each pod that runs Workspace code: a Sandbox or a Command pod
  * (ADR-0084). */
@@ -99,6 +105,22 @@ export const POLICY_DENY_CUSTODIAN = "jr2-deny-custodian-ingress";
 export const POLICY_ORCHESTRATOR = "jr2-orchestrator";
 /** The NetworkPolicy that admits the Orchestrator to the Harness and the Effector of each Custodian (ADR-0058). */
 export const POLICY_CUSTODIAN_FROM_ORCHESTRATOR = "jr2-custodian-from-orchestrator";
+
+/** The spec of {@link POLICY_DENY_WORKSPACE_CODE}. The Fence's Trial in `jr2-system` has a policy of the same form
+ * (fence-trial.ts). */
+export const DENY_WORKSPACE_CODE = {
+  podSelector: { matchExpressions: [{ key: LABEL_ROLE, operator: "In", values: ["sandbox", "command"] }] },
+  policyTypes: ["Ingress", "Egress"],
+  ingress: [],
+  egress: [],
+};
+
+/** The spec of {@link POLICY_DENY_CUSTODIAN}, which the Fence's Trial has too. */
+export const DENY_CUSTODIAN = {
+  podSelector: { matchLabels: { [LABEL_ROLE]: "custodian" } },
+  policyTypes: ["Ingress"],
+  ingress: [],
+};
 
 /** The ports where the Orchestrator dials a Custodian, with mutual TLS (ADR-0058): its Harness and its Effector. */
 export const CUSTODIAN_ORCHESTRATOR_PORTS = [8443, 8444] as const;
@@ -135,18 +157,13 @@ export function namespacePolicies(opts: { name: string; namespace: string }): st
       apiVersion: "networking.k8s.io/v1",
       kind: "NetworkPolicy",
       metadata: meta(POLICY_DENY_WORKSPACE_CODE),
-      spec: {
-        podSelector: { matchExpressions: [{ key: LABEL_ROLE, operator: "In", values: ["sandbox", "command"] }] },
-        policyTypes: ["Ingress", "Egress"],
-        ingress: [],
-        egress: [],
-      },
+      spec: DENY_WORKSPACE_CODE,
     },
     {
       apiVersion: "networking.k8s.io/v1",
       kind: "NetworkPolicy",
       metadata: meta(POLICY_DENY_CUSTODIAN),
-      spec: { podSelector: custodians, policyTypes: ["Ingress"], ingress: [] },
+      spec: DENY_CUSTODIAN,
     },
     {
       apiVersion: "networking.k8s.io/v1",
@@ -297,22 +314,35 @@ export function compareVersions(a: string, b: string): number {
 
 type Labeled = { metadata: { name: string; labels?: Record<string, string> } };
 
-/** The Isolation case as the Orchestrator gets it (ADR-0085): in the Kata case, with jr2's RuntimeClass. */
-export type InstanceIsolation = { case: "kata"; runtimeClass: string } | { case: "node" };
+/** The report of the Requirements (ADR-0089) as a converge printed it, with its time (RFC 3339). */
+export type RequirementsReport = { at: string; lines: string[] };
 
-/** The annotation on the Orchestrator Deployment's own metadata that holds the Isolation case (ADR-0085), as JSON
- * of {@link InstanceIsolation}. */
-export const ANNOTATION_ISOLATION = "jr2.dev/isolation";
+/** The annotation on the Orchestrator Deployment's own metadata that holds the {@link RequirementsReport} of the last
+ * converge that applied it, as JSON. `jr2 status` shows it. */
+export const ANNOTATION_REQUIREMENTS = "jr2.dev/requirements";
+/** The most characters of lines in the annotation: an object's annotations have 256 KiB in all, and the images are in
+ * another one. A cluster of many nodes that fail can have more, and the last line then says how many are missing. */
+const REQUIREMENTS_MAX = 64 * 1024;
 
-/**
- * The Isolation case that the Orchestrator Deployment `orch` holds from an earlier converge (`jr2.dev/isolation`), or
- * `undefined` when it holds none or a value that is not a case. A converge that does not find the case keeps this
- * one, so that a Sandbox of a held run (ADR-0069), or one that waits for a Sandbox node, never gets a lower case in
- * silence (ADR-0085).
- */
-export function deployedIsolation(orch?: Record<string, unknown>): InstanceIsolation | undefined {
+function requirementsJson(report: RequirementsReport): string {
+  const lines: string[] = [];
+  let size = 0;
+  for (const line of report.lines) {
+    size += JSON.stringify(line).length + 1;
+    if (size > REQUIREMENTS_MAX) {
+      lines.push(`  and ${report.lines.length - lines.length} more lines, which \`jr2 up\` printed`);
+      break;
+    }
+    lines.push(line);
+  }
+  return JSON.stringify({ at: report.at, lines });
+}
+
+/** The report that the Orchestrator Deployment `orch` holds, or `undefined` when it holds none or a value of another
+ * form. */
+export function deployedRequirements(orch?: Record<string, unknown>): RequirementsReport | undefined {
   const raw = (orch as { metadata?: { annotations?: Record<string, string> } } | undefined)?.metadata?.annotations?.[
-    ANNOTATION_ISOLATION
+    ANNOTATION_REQUIREMENTS
   ];
   if (raw === undefined) return undefined;
   let found: unknown;
@@ -321,12 +351,10 @@ export function deployedIsolation(orch?: Record<string, unknown>): InstanceIsola
   } catch {
     return undefined;
   }
-  const c = found as { case?: unknown; runtimeClass?: unknown } | null;
-  if (c?.case === "kata" && typeof c.runtimeClass === "string" && c.runtimeClass !== "") {
-    return { case: "kata", runtimeClass: c.runtimeClass };
-  }
-  if (c?.case === "node") return { case: "node" };
-  return undefined;
+  const r = found as { at?: unknown; lines?: unknown } | null;
+  if (typeof r?.at !== "string" || !Number.isFinite(Date.parse(r.at)) || !Array.isArray(r.lines)) return undefined;
+  if (!r.lines.every((l) => typeof l === "string")) return undefined;
+  return { at: r.at, lines: r.lines as string[] };
 }
 
 /**
@@ -362,9 +390,8 @@ export const KIT_POD_SIZES = {
   /** The Instance Effector (ADR-0068): one http call at a time per Effect, its text body bounded. */
   /** The provider preflight's check container (ADR-0019): one Node.js process, pi-ai, one call at a time. */
   checkContainer: { requests: { cpu: "100m", memory: "512Mi" }, limits: { memory: "512Mi" } },
-  /** The one-shot trial pod on jr2's RuntimeClass that tries Kata on a node (`kata-install.ts`): `uname` and a
-   * `sed`. Its VM adds the RuntimeClass's overhead. */
-  kataTrial: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "64Mi" } },
+  /** The short pod of a Trial that stands for a Sandbox: one small program. A RuntimeClass adds its own overhead. */
+  guestTrial: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "64Mi" } },
 } as const;
 
 /** A fresh copy, so no manifest shares an object with another (or with the constant). */
@@ -544,10 +571,8 @@ export function instanceObjects(opts: {
   /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the Repo cache spends. The
    * Orchestrator never holds it. */
   gitClone?: readonly GitCloneSecret[];
-  /** The Isolation case of the Instance (ADR-0085): the case that this converge found, or else the case that the
-   * Orchestrator has from an earlier converge (`deployedIsolation`). In the Kata case, the name of jr2's RuntimeClass,
-   * on which each Sandbox runs. */
-  isolation?: InstanceIsolation;
+  /** The report of the Requirements of this converge (ADR-0089). */
+  requirements?: RequirementsReport;
 }): string {
   const labels = { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" };
   const priority = priorityClassNames(opts.priorityClasses);
@@ -683,10 +708,9 @@ export function instanceObjects(opts: {
         // what makes a steady-state converge spend a directory walk and no docker at all.
         annotations: {
           [ANNOTATION_IMAGES]: imagesJson,
-          // The Isolation case that this converge found or kept (ADR-0085), on the Deployment's own
-          // metadata, so a change rolls no pod: the Orchestrator does not read it (the operator
-          // composes each Sandbox), and the next converge that finds no case keeps this one.
-          ...(opts.isolation ? { [ANNOTATION_ISOLATION]: JSON.stringify(opts.isolation) } : {}),
+          // The report of the Requirements (ADR-0089), on the Deployment's own metadata, so a change rolls no pod: the
+          // Orchestrator does not read it, and `jr2 status` shows it.
+          ...(opts.requirements ? { [ANNOTATION_REQUIREMENTS]: requirementsJson(opts.requirements) } : {}),
         },
       },
       spec: {

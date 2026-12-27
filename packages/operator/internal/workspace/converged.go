@@ -34,7 +34,7 @@ const ConvergedPrefix = "jr2-converged-"
 const ConvergedKey = "converged.json"
 
 // ConvergedVersion is the version of the content that this operator reads.
-const ConvergedVersion = 2
+const ConvergedVersion = 3
 
 // MaxConverged bounds the content that the operator parses. A ConfigMap holds at most 1 MiB.
 const MaxConverged = 1 << 20
@@ -51,7 +51,9 @@ func ConvergedName(assembly string) string { return ConvergedPrefix + assembly }
 // keeps it while the Assembly is current or a live run holds it (ADR-0069). The person who runs
 // `jr2 up` wrote each value of it, so the operator takes from it the names of images and Secrets,
 // which it never takes from a Workspace object. The JSON form is strict: an unknown field is an
-// error, so a writer and this reader cannot drift apart unseen. `testdata/converged.json` is a
+// error, so a writer and this reader cannot drift apart unseen. It states no RuntimeClass and no
+// Level: those are facts of the cluster, in its record and in the Proofs of its nodes (ADR-0089), so a
+// person who can only publish an Assembly lowers no Level. `testdata/converged.json` is a
 // complete example, and `testdata/converged.cli.json` is what `jr2 up`'s own code writes; a test
 // parses each `testdata/converged*.json` and composes each pod of it.
 //
@@ -69,8 +71,6 @@ type Converged struct {
 	// Orchestrator is where the Harness dials the Orchestrator, and how the Custodian's
 	// NetworkPolicy knows the Orchestrator's pods (ADR-0058, ADR-0084).
 	Orchestrator Orchestrator `json:"orchestrator"`
-	// Isolation is the Instance's Isolation case (ADR-0085).
-	Isolation Isolation `json:"isolation"`
 	// PriorityClass is the class of each pod of a pair: `jr2-sandbox`, or the Instance's own
 	// `priorityClasses.sandbox` (ADR-0060).
 	PriorityClass string `json:"priorityClass"`
@@ -186,42 +186,6 @@ type Orchestrator struct {
 	PodLabels map[string]string `json:"podLabels"`
 }
 
-// Isolation is the Instance's Isolation case (ADR-0085). It is a fact of the Instance, never of one
-// Workspace, so it is here once, and not in WorkspaceFacts.
-type Isolation struct {
-	// Case is `vm` or `node` (the node's-kernel case). Each other value, and an absent one, is
-	// refused: the operator never takes a case that it does not know for the node's kernel.
-	Case string `json:"case"`
-	// RuntimeClass is the RuntimeClass of the case, which each pod that runs Workspace code (a
-	// Sandbox's pod and a Command pod) names, and no other pod: `kata-jr2` in the VM case, and
-	// absent in the node's-kernel case (ADR-0085). Each other value is refused. The operator also
-	// refuses a Workspace object, or a Command object, while the cluster has no RuntimeClass of
-	// that name, or one whose handler is not jr2's Kata `kata-jr2`.
-	// +optional
-	RuntimeClass string `json:"runtimeClass,omitempty"`
-}
-
-// The Isolation cases, and the RuntimeClass and handler of the VM case (ADR-0085).
-const (
-	CaseVM         = "vm"
-	CaseNode       = "node"
-	RuntimeClassVM = "kata-jr2"
-	// HandlerVM is the handler of jr2's Kata: a custom runtime of kata-deploy (ADR-0085).
-	HandlerVM = "kata-jr2"
-)
-
-// RuntimeClassOf is the RuntimeClass of an Isolation case: "" for the node's-kernel case. An
-// unknown case is an error, never the node's kernel.
-func RuntimeClassOf(c string) (string, error) {
-	switch c {
-	case CaseVM:
-		return RuntimeClassVM, nil
-	case CaseNode:
-		return "", nil
-	}
-	return "", fmt.Errorf("isolation.case %q is not node or vm", c)
-}
-
 // Placement is where a Sandbox may land (ADR-0052), in the pod spec's own shapes.
 type Placement struct {
 	// NodeSelector is the `nodeSelector` of the Workspace's Node class, or `sandbox.nodeSelector`.
@@ -230,6 +194,32 @@ type Placement struct {
 	// Tolerations is the `tolerations` of the Workspace's Node class, or `sandbox.tolerations`.
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+	// LeftOut names, for each RuntimeClass, the nodes that `jr2 up` left out for this Instance though
+	// they have the Proofs: a `/dev/shm` that holds no VM of its largest Size (ADR-0085). No Proof says
+	// it, because it is a fact of the Instance's Sizes. A pod on that RuntimeClass stays off them.
+	// +optional
+	LeftOut map[string][]string `json:"leftOut,omitempty"`
+}
+
+// maxLeftOut bounds the nodes of one RuntimeClass in Placement.LeftOut: 5000 is the largest cluster
+// that Kubernetes supports.
+const maxLeftOut = 5000
+
+func (p *Placement) checkLeftOut() error {
+	for class, nodes := range p.LeftOut {
+		if err := checkClass(class); err != nil {
+			return fmt.Errorf("placement.leftOut: %w", err)
+		}
+		if len(nodes) > maxLeftOut {
+			return fmt.Errorf("placement.leftOut[%q] names %d nodes, above %d", class, len(nodes), maxLeftOut)
+		}
+		for _, n := range nodes {
+			if len(validation.IsDNS1123Subdomain(n)) > 0 {
+				return fmt.Errorf("placement.leftOut[%q]: %q is not the name of a node", class, Bound(n))
+			}
+		}
+	}
+	return nil
 }
 
 // GitCredential is one entry of `git.credentials`, as far as the operator needs it.
@@ -278,8 +268,8 @@ type WorkspaceFacts struct {
 	User *UserContainer `json:"user,omitempty"`
 	// Docker is the Workspace's Docker access, when its `workspace()` asks for it (ADR-0085):
 	// `docker: true` is `{}`, and `docker: { enabled: true, resources }` is `{ "split": ... }`.
-	// Absent, or `docker: false`: no Docker daemon. Only a Sandbox in the VM case can have it: the
-	// operator refuses such a Workspace object in each other case.
+	// Absent, or `docker: false`: no Docker daemon. Only a Sandbox on a kernel of its own can have it
+	// (SelectNodes).
 	// +optional
 	Docker *DockerAccess `json:"docker,omitempty"`
 	// Proxy is what `jr2 up` knows of `proxy`'s config for this Workspace: the Egress list, the
@@ -561,13 +551,6 @@ func (c *Converged) check(assembly string) error {
 	if err := checkLabels("orchestrator.podLabels", c.Orchestrator.PodLabels); err != nil {
 		return err
 	}
-	rc, err := RuntimeClassOf(c.Isolation.Case)
-	if err != nil {
-		return err
-	}
-	if c.Isolation.RuntimeClass != rc {
-		return fmt.Errorf("isolation.runtimeClass is %q; the case %s has the RuntimeClass %q (ADR-0085)", c.Isolation.RuntimeClass, c.Isolation.Case, rc)
-	}
 	if errs := validation.IsDNS1123Subdomain(c.PriorityClass); len(errs) > 0 {
 		return fmt.Errorf("priorityClass %q: %s", c.PriorityClass, strings.Join(errs, "; "))
 	}
@@ -598,8 +581,8 @@ func (c *Converged) check(assembly string) error {
 		if err := w.check(); err != nil {
 			return fmt.Errorf("workspaces[%q].%w", id, err)
 		}
-		// A Workspace with Docker access outside the VM case is not refused here, but at its
-		// Workspace object, which names it (ADR-0085). The image is a fact of the Assembly.
+		// Whether the cluster can give a Workspace Docker access is no fact of the Assembly: the
+		// operator judges it at the Workspace object (ADR-0089). The image is one.
 		if w.Docker != nil && c.Kit.Dockerd == nil {
 			return fmt.Errorf("workspaces[%q] has Docker access, and kit.dockerd is absent", id)
 		}
@@ -640,6 +623,9 @@ func (w *WorkspaceFacts) check() error {
 		return fmt.Errorf("size.memory %s is below the floor of the sandbox container, %s", w.Size.Memory.String(), MinSandboxMemory)
 	}
 	if err := checkLabels("placement.nodeSelector", w.Placement.NodeSelector); err != nil {
+		return err
+	}
+	if err := w.Placement.checkLeftOut(); err != nil {
 		return err
 	}
 	if w.WorkGroup != nil && (*w.WorkGroup < 1 || *w.WorkGroup > 2147483647) {

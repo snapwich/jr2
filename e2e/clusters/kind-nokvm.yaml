@@ -1,5 +1,5 @@
-# A kind cluster whose node has no KVM (`just e2e-kind-nokvm-up`), for the node's-kernel case of ADR-0085: each Sandbox
-# shares the kernel of its node, and `jr2 up` warns at each converge. The empty regular file tmp/jr2-nokvm-kvm of this
+# A kind cluster whose node has no KVM (`just e2e-kind-nokvm-up`), for the Level `node` of ADR-0089: each Sandbox
+# shares the kernel of its node, and the recipe accepts that Level in the cluster's record. The empty regular file tmp/jr2-nokvm-kvm of this
 # checkout (the recipe makes it; kind reads a relative hostPath from the folder where it runs) is mounted read-only over
 # the node's /dev/kvm. So the node has a /dev/kvm that is not the KVM device, jr2's read of the node finds no KVM, and
 # kata-deploy never runs there. It has the registry setting of e2e/clusters/kind.yaml and its CNI setting, and not

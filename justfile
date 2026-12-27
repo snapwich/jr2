@@ -106,10 +106,17 @@ orchestrator-image:
 # (ADR-0084). The CNI is Cilium at `cilium_version`, which this recipe installs (`_cilium`) before anything else runs
 # there: e2e/clusters/kind.yaml turns kindnet off, which does not hold the Fence. `jr2 up` installs no Kata
 # (ADR-0085): this recipe runs `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on
-# each node with KVM, so the tier runs in the VM case (ADR-0010). Its node read and its trial pod run the operator
-# image: from this checkout, `jr2 cluster init` builds that image and `kind load`s it as `jr2 up` does, and never pulls
-# the published tag of the checkout's version, which is not the checkout's code (ADR-0038). A second run finds Cilium
-# and the Kata and changes nothing.
+# each node with KVM, names its RuntimeClass in the cluster's record, and runs the Trials, so each Sandbox of the tier
+# runs on a kernel of its own (ADR-0010, ADR-0089). The pods of its node read and of its Trials run the operator image
+# and the Harness image: from this checkout, `jr2 cluster init` builds them and `kind load`s them as `jr2 up` does, and
+# never pulls the published tags of the checkout's version, which are not the checkout's code (ADR-0038).
+# On amd64 the tier accepts no lower Level: jr2's Kata has Cloud Hypervisor there, and its guest does not reach the vsock
+# listeners of its node (ADR-0085). On arm64 jr2's Kata has QEMU, whose guest connects to a vsock listener of the host's
+# kernel, which a kind node shares. So on arm64 this recipe accepts the Level `open` of `node-reach`, as the owner of the
+# cluster, and on amd64 it takes that Level off a cluster that has it: an accepted Level would hide a Trial that fails.
+# No step of a scenario accepts a Level: the steps read the record and name this recipe when the record is not the
+# tier's (e2e/lib/cluster-record.ts). A second run finds Cilium, the record and the Kata, installs nothing, and runs the
+# Trials again; on a cluster with a Kata of an older checkout it updates that Kata.
 # e2e/clusters/kind.yaml holds the two node settings that Kata needs on a kind node. `config` is the kind config
 # file: the release job gives e2e/clusters/kind-runner.yaml, two nodes with those settings, because one node of a
 # 4-vCPU runner cannot place the tier's largest scenario (that file has the arithmetic). An existing cluster of this
@@ -119,28 +126,114 @@ orchestrator-image:
 e2e-kind-up config="e2e/clusters/kind.yaml":
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config {{ config }} --name {{ cluster }}
     just _cilium {{ cluster }}
+    node packages/cli/bin/jr2.js cluster accept node-reach {{ if arch() == "x86_64" { "isolated" } else { "open" } }} --yes --context kind-{{ cluster }}
     node packages/cli/bin/jr2.js cluster init --yes --context kind-{{ cluster }}
     @echo "now: \`just e2e-kind\`"
 
-# A kind cluster whose node has no KVM (e2e/clusters/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: no
-# `jr2 cluster init` runs there, and each Sandbox shares the node's kernel. Its CNI is Cilium, as on the tier's cluster
-# (`_cilium`). Its own name and kubeconfig file, so it can stand beside the tier's cluster. The node's /dev/kvm is the empty regular file tmp/jr2-nokvm-kvm of this checkout,
-# mounted read-only: never a device of the host (e2e/clusters/kind-nokvm.yaml says why).
+# A kind cluster whose node has no KVM (e2e/clusters/kind-nokvm.yaml), for the Level `node` of ADR-0089: no
+# `jr2 cluster init` runs there, its record names no RuntimeClass, and each Sandbox shares the node's kernel. This recipe
+# accepts the two Levels that such a cluster needs, `kernel node` and `node-reach open`; no step of a scenario accepts
+# one. `jr2 up` runs the Trials and writes the Proofs. Its CNI is Cilium, as on the tier's cluster (`_cilium`). It has a
+# name and a kubeconfig file of its own, so it can stand beside the tier's cluster. The node's /dev/kvm is the empty
+# regular file tmp/jr2-nokvm-kvm of this checkout, mounted read-only: never a device of the host
+# (e2e/clusters/kind-nokvm.yaml says why).
 e2e-kind-nokvm-up:
     mkdir -p e2e/.tmp tmp
     test -f tmp/jr2-nokvm-kvm || touch tmp/jr2-nokvm-kvm
     kind get clusters | grep -qxF jr2-nokvm || kind create cluster --config e2e/clusters/kind-nokvm.yaml --name jr2-nokvm --kubeconfig e2e/.tmp/kubeconfig-jr2-nokvm
     just _cilium jr2-nokvm
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-jr2-nokvm node packages/cli/bin/jr2.js cluster accept kernel node --yes --context kind-jr2-nokvm
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-jr2-nokvm node packages/cli/bin/jr2.js cluster accept node-reach open --yes --context kind-jr2-nokvm
 
 # run the kind e2e tier on the no-KVM cluster (needs `just e2e-kind-nokvm-up`): each Sandbox shares the node's kernel,
-# and the last line names the case.
+# and the last lines print the cluster's record.
 e2e-kind-nokvm parallel="":
     kind export kubeconfig --name jr2-nokvm --kubeconfig e2e/.tmp/kubeconfig-jr2-nokvm
-    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-jr2-nokvm pnpm --filter @jr2/e2e test:e2e:kind-nokvm {{ if parallel != "" { "--parallel " + parallel } else { "" } }}; rc=$?; just _isolation jr2-nokvm; exit $rc
+    just _e2e-leftovers jr2-nokvm
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-jr2-nokvm pnpm --filter @jr2/e2e test:e2e:kind-nokvm {{ if parallel != "" { "--parallel " + parallel } else { "" } }}; rc=$?; just _requirements jr2-nokvm; exit $rc
 
 # delete the no-KVM kind cluster
 e2e-kind-nokvm-down:
     kind delete cluster --name jr2-nokvm --kubeconfig e2e/.tmp/kubeconfig-jr2-nokvm
+
+# The gVisor release of `e2e-kind-gvisor-up`, and the SHA-512 of its archive for each architecture.
+gvisor_version := "20261221.0"
+gvisor_sha512_x86_64 := "65c0f20ad32e048f78b9cd93f9802a2fb6d6ba22cc1e2cd9036efd5b091c2605775bcb8d666ec7157335969bd829e7e4b8509f51ab0cb53ef2265becf8f92f2c"
+gvisor_sha512_aarch64 := "f8c2cb8dfd305162577ea301d88d0b3d8f393eb19ea9e6f849b4bf6a43fd9c101e2ea6e47f5cbb857c9f6550c905fe5c11d815cd14ce7ce88a59327e2e8ea9a6"
+
+# A kind cluster of two nodes with a runtime that jr2 did not install (e2e/clusters/kind-gvisor.yaml, ADR-0089): gVisor on
+# the worker, put there by this recipe as an admin does it by hand, and none on the control-plane node. No code of jr2
+# knows the runtime. `jr2 cluster init --runtime-class` names it in the cluster's record and runs the Trials, and what
+# they show decides the result. It has a name and a kubeconfig file of its own, as the no-KVM cluster has.
+#
+# No file system of gVisor applies a default ACL to a new file (measured with this release), which the Trial of `work`
+# asks for (ADR-0005), and that need has no lower Level. So the worker can serve no Sandbox, and `jr2 cluster init` ends
+# with 1. This recipe accepts no Level, because none would change that. It ends with 0 when the Trials ran to their end:
+# the worker then has the Proof of a kernel of its own.
+#
+# make the kind cluster of two nodes with gVisor on one, and prove it
+e2e-kind-gvisor-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kc={{ justfile_directory() }}/e2e/.tmp/kubeconfig-jr2-gvisor
+    mkdir -p e2e/.tmp
+    kind get clusters | grep -qxF jr2-gvisor || kind create cluster --config e2e/clusters/kind-gvisor.yaml --name jr2-gvisor --kubeconfig "$kc"
+    just _cilium jr2-gvisor
+    just _gvisor-node jr2-gvisor-worker
+    printf '%s\n' 'apiVersion: node.k8s.io/v1' 'kind: RuntimeClass' 'metadata: { name: gvisor }' 'handler: runsc' | command kubectl --kubeconfig "$kc" apply -f -
+    command kubectl --kubeconfig "$kc" label node jr2-gvisor-worker kernel.proof.jr2.dev.node-restriction.kubernetes.io/gvisor-
+    rc=0
+    KUBECONFIG="$kc" node packages/cli/bin/jr2.js cluster init --runtime-class gvisor --yes --context kind-jr2-gvisor || rc=$?
+    proof=$(command kubectl --kubeconfig "$kc" get node jr2-gvisor-worker -o jsonpath='{.metadata.labels.kernel\.proof\.jr2\.dev\.node-restriction\.kubernetes\.io/gvisor}')
+    if [ "$rc" != 0 ] && [ "$proof" != own ]; then exit "$rc"; fi
+    echo "now: \`just e2e-kind-gvisor\`"
+
+# run the scenarios of a runtime that jr2 did not install (needs `just e2e-kind-gvisor-up`)
+e2e-kind-gvisor:
+    kind export kubeconfig --name jr2-gvisor --kubeconfig e2e/.tmp/kubeconfig-jr2-gvisor
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-jr2-gvisor pnpm --filter @jr2/e2e test:e2e:kind-gvisor
+
+# Put gVisor on one kind node: its archive at the pinned release, its handler in containerd, a restart of containerd, and
+# a wait until the node lists the handler. Each setting of the runtime keeps its default. A second run finds the release
+# and changes nothing.
+_gvisor-node node:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kc={{ justfile_directory() }}/e2e/.tmp/kubeconfig-jr2-gvisor
+    if ! docker exec {{ node }} runsc --version 2>/dev/null | grep -qF 'release-{{ gvisor_version }}'; then
+      case "$(docker exec {{ node }} uname -m)" in
+        x86_64) arch=x86_64 sum={{ gvisor_sha512_x86_64 }} ;;
+        aarch64) arch=aarch64 sum={{ gvisor_sha512_aarch64 }} ;;
+        *) echo "no gVisor release is pinned for the architecture of {{ node }}" >&2; exit 1 ;;
+      esac
+      tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' EXIT
+      curl -fsSL -o "$tmp/gvisor.tar.bz2" "https://storage.googleapis.com/gvisor/releases/release/{{ gvisor_version }}/$arch/gvisor.tar.bz2"
+      echo "$sum  $tmp/gvisor.tar.bz2" | sha512sum --check --quiet
+      mkdir "$tmp/out"
+      tar -xjf "$tmp/gvisor.tar.bz2" -C "$tmp/out"
+      docker exec {{ node }} mkdir -p /opt/gvisor
+      docker cp -q "$tmp/out/." {{ node }}:/opt/gvisor/
+      docker exec {{ node }} sh -c 'chown -R 0:0 /opt/gvisor && ln -sf /opt/gvisor/runsc /opt/gvisor/containerd-shim-runsc-v1 /usr/local/bin/'
+    fi
+    if ! docker exec {{ node }} grep -q runtimes.runsc /etc/containerd/config.toml; then
+      docker exec -i {{ node }} tee -a /etc/containerd/config.toml >/dev/null <<'TOML'
+
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+      runtime_type = "io.containerd.runsc.v1"
+    TOML
+      docker exec {{ node }} systemctl restart containerd
+    fi
+    for _ in $(seq 60); do
+      if command kubectl --kubeconfig "$kc" get node {{ node }} -o jsonpath='{.status.runtimeHandlers[*].name}' | grep -qw runsc; then exit 0; fi
+      sleep 2
+    done
+    echo "{{ node }} does not list the handler runsc after 2 minutes" >&2
+    exit 1
+
+# delete the gVisor kind cluster
+e2e-kind-gvisor-down:
+    kind delete cluster --name jr2-gvisor --kubeconfig e2e/.tmp/kubeconfig-jr2-gvisor
 
 # run the kind e2e tier (needs `just e2e-kind-up`). The tier addresses the kind cluster by its own
 # exported kubeconfig, never the shell's current context: `jr2 up` converges whatever `kubectl`
@@ -166,10 +259,14 @@ e2e-kind-nokvm-down:
 # on the runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
 #
 # `shard` takes a part of the tier for one runner of the release job: `<i>/<n>` (from 1) runs every n-th scenario of
-# the `kind` profile, starting at the i-th (cucumber's own `--shard`), and `docker` runs the `kind-docker` profile. The
-# n shards and `docker` together run every scenario once. The release job runs seven shards and `docker` on eight
-# runners, each with its own cluster and one worker, because two workers on one runner took 37 minutes (v0.5.0) and
-# Kata leaves room for only one worker on a runner.
+# the `kind` profile, starting at the i-th (cucumber's own `--shard`), `docker` runs the `kind-docker` profile, and
+# `cluster` runs the `kind-cluster` profile. The n shards, `docker` and `cluster` together run every scenario once. The
+# release job runs seven shards, `docker` and `cluster` on nine runners, each with its own cluster and one worker,
+# because two workers on one runner took 37 minutes (v0.5.0) and Kata leaves room for only one worker on a runner.
+#
+# The `kind-cluster` profile has the `@alone` scenarios (ADR-0089): each one changes a fact of the whole cluster, such
+# as the cluster's record or a policy in `jr2-system`, so it runs with no other scenario beside it, and its whole time
+# would be time of the tier's budget. So with no `shard` this recipe does not run them: `just e2e-kind-cluster` does.
 #
 # The tier converges two Instances: the kind instance, and the `@docker` scenarios' Instance with Docker access
 # (e2e/docker-instance). Each converge sweeps the node's images that no live root names, so two Instances that
@@ -181,7 +278,8 @@ e2e-kind parallel="" shard="":
     set -u
     kc={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }}
     mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig "$kc" || exit
-    rm -f e2e/.tmp/kind-run.ndjson e2e/.tmp/kind-docker-run.ndjson
+    just _e2e-leftovers {{ cluster }}
+    rm -f e2e/.tmp/kind-run.ndjson e2e/.tmp/kind-docker-run.ndjson e2e/.tmp/kind-cluster-run.ndjson
     rc=0
     run() { # <profile> <message file> <more flags>
       KUBECONFIG=$kc pnpm --filter @jr2/e2e "test:e2e:$1" --format "message:.tmp/$2" {{ if parallel != "" { "--parallel " + parallel } else { "" } }} "${@:3}" || rc=1
@@ -189,9 +287,10 @@ e2e-kind parallel="" shard="":
     case "{{ shard }}" in
       "") run kind kind-run.ndjson; run kind-docker kind-docker-run.ndjson ;;
       docker) run kind-docker kind-docker-run.ndjson ;;
+      cluster) run kind-cluster kind-cluster-run.ndjson ;;
       *) run kind kind-run.ndjson --shard "{{ shard }}" ;;
     esac
-    just _isolation {{ cluster }}
+    just _requirements {{ cluster }}
     [ -n "{{ shard }}" ] || node e2e/lib/kind-budget.ts e2e/.tmp/kind-run.ndjson e2e/.tmp/kind-docker-run.ndjson || true
     exit $rc
 
@@ -199,28 +298,47 @@ e2e-kind parallel="" shard="":
 # run the prototype of the v1 data plane (e2e/features/proto.feature; needs `just e2e-kind-up`)
 e2e-proto:
     mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:proto; rc=$?; just _isolation {{ cluster }}; exit $rc
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:proto; rc=$?; just _requirements {{ cluster }}; exit $rc
 
-# Print the Isolation case that the tier's converges found on the cluster (ADR-0085), so that a run on a host with no
-# KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata. With
-# `require=kata` it also fails in the node's-kernel case.
-_isolation name require="":
+# Take off the cluster what an `@alone` scenario of a killed run left there (e2e/steps/kind-requirements.steps.ts): the
+# policy in `jr2-system` that opens the Fence, with which each node fails its Trial, and the RuntimeClass of the fixture in
+# the cluster's record.
+_e2e-leftovers name:
+    #!/usr/bin/env bash
+    k() { command kubectl --kubeconfig {{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ name }} -n jr2-system "$@"; }
+    k delete networkpolicy e2e-opens-the-fence --ignore-not-found
+    if k get configmap jr2-cluster --ignore-not-found -o jsonpath='{.data.runtimeClasses}' | grep -qx e2e-runc; then
+      k patch configmap jr2-cluster --type=merge -p '{"data":{"runtimeClasses":"kata-jr2"}}'
+    fi
+
+# Print what the cluster gives a Sandbox of this run (ADR-0089): the cluster's record, with each lower Level that it
+# accepts, and the nodes that prove a kernel of its own on jr2's Kata. So a run at the Level `node` never reads as a run
+# on Kata. With `require=kata` it fails unless the record names kata-jr2 and no other class, does not accept the Level
+# `node`, and a node has that Proof.
+_requirements name require="":
     #!/usr/bin/env bash
     kc={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ name }}
-    nodes=$(command kubectl --kubeconfig "$kc" get nodes -l katacontainers.io/kata-runtime=true -o name 2>/dev/null | sed 's|node/||' | tr '\n' ' ')
-    if command kubectl --kubeconfig "$kc" get runtimeclass kata-jr2 >/dev/null 2>&1 && [ -n "$nodes" ]; then
-      echo "isolation of this run: a kernel of its own where a Sandbox node has jr2's Kata ($nodes)"
-    else
-      echo "isolation of this run: the node's kernel (no Sandbox node has jr2's Kata)"
-      if [ "{{ require }}" = kata ]; then
-        echo "this run must run each Sandbox on Kata, and no Sandbox node of {{ name }} has jr2's Kata (ADR-0085): read the first converge's output" >&2
+    record=$(command kubectl --kubeconfig "$kc" -n jr2-system get configmap jr2-cluster -o go-template={{ quote('{{range $k, $v := .data}}  {{$k}}: {{$v}}{{"\n"}}{{end}}') }} 2>/dev/null)
+    nodes=$(command kubectl --kubeconfig "$kc" get nodes -l kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2=own -o name 2>/dev/null | sed 's|node/||' | tr '\n' ' ')
+    echo "requirements of this run: the cluster's record of {{ name }}:"
+    echo "${record:-  none}"
+    echo "requirements of this run: the nodes that prove a kernel of its own on kata-jr2: ${nodes:-none}"
+    if [ "{{ require }}" = kata ]; then
+      if ! grep -qx '  runtimeClasses: kata-jr2' <<<"$record" || grep -q '^  accepted\.kernel:' <<<"$record" || [ -z "$nodes" ]; then
+        echo "this run must run each Sandbox on Kata, and {{ name }} does not hold each one there (ADR-0055, ADR-0089): read the first converge's output" >&2
         exit 1
       fi
     fi
 
+# run the `@alone` scenarios of the kind e2e tier (needs `just e2e-kind-up`): the ones that change a fact of the whole
+# cluster, one at a time. Run it after a change to a Trial, to `jr2 cluster prove` or to where the Instance Custodian
+# runs. `just e2e-kind` does not run them, and the release job does, as the shard `cluster`.
+e2e-kind-cluster:
+    just cluster={{ cluster }} e2e-kind "" cluster
+
 # fail unless the tier's cluster runs each Sandbox on jr2's Kata (the release job runs it after its warm converge)
 e2e-kind-require-kata:
-    just _isolation {{ cluster }} kata
+    just _requirements {{ cluster }} kata
 
 # Run only the scenarios whose name matches a regular expression, for a change to one area (AGENTS.md, "Which tests to
 # run, and when to ask"). `profile` is `kind-docker` for a `@docker` scenario. A name that matches nothing fails: a run
@@ -228,7 +346,8 @@ e2e-kind-require-kata:
 e2e-kind-only name profile="kind":
     mkdir -p e2e/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig e2e/.tmp/kubeconfig-{{ cluster }}
     cd e2e && npx cucumber-js --profile {{ profile }} --parallel 0 --dry-run --name {{ quote(name) }} | grep -qE '^[1-9][0-9]* scenario' || { echo "no scenario of the profile {{ profile }} matches" >&2; exit 1; }
-    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile {{ profile }} --name {{ quote(name) }}; rc=$?; just _isolation {{ cluster }}; exit $rc
+    just _e2e-leftovers {{ cluster }}
+    KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile {{ profile }} --name {{ quote(name) }}; rc=$?; just _requirements {{ cluster }}; exit $rc
 
 # A COLD host builds every image the tier deploys once for each worker (the profile's default is five), and
 # the first scenario of each converges its own namespace from nothing — Harness, operator,
@@ -266,13 +385,21 @@ operator-manifest:
     kubectl kustomize packages/operator/config/default > packages/cli/manifests/operator.yaml
 
 # render the kata-deploy manifest shipped inside the npm package (ADR-0085; needs helm, docker buildx, and python3
-# with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release;
-# packages/cli/manifests-src/kata/render.py splits the render by Helm hook, pins each image to its digest and adds jr2's
-# annotation. An image that the shipped manifest pins keeps its digest; `just kata-manifest refresh=1` reads each digest
-# from its registry again.
+# with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release, rendered one time for each VMM of
+# jr2's Kata; packages/cli/manifests-src/kata/render.py merges the renders, splits them by Helm hook, pins each image to its
+# digest and adds jr2's annotation. An image that the shipped manifest pins keeps its digest; `just kata-manifest refresh=1`
+# reads each digest again.
 kata-manifest refresh="":
-    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f packages/cli/manifests-src/kata/values.yaml | python3 -I packages/cli/manifests-src/kata/render.py packages/cli/manifests-src/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json {{ if refresh == "" { "" } else { "--refresh" } }} > packages/cli/manifests/kata/kata-deploy.json.new
-    mv packages/cli/manifests/kata/kata-deploy.json.new packages/cli/manifests/kata/kata-deploy.json
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src=packages/cli/manifests-src/kata out=packages/cli/manifests/kata/kata-deploy.json
+    renders=$(mktemp -d)
+    trap 'rm -rf "$renders" "$out.new"' EXIT
+    for vmm in cloud-hypervisor qemu; do
+      helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f "$src/values.yaml" -f "$src/values.$vmm.yaml" > "$renders/$vmm.yaml"
+    done
+    python3 -I "$src/render.py" "$renders" "$out" {{ if refresh == "" { "" } else { "--refresh" } }} > "$out.new"
+    mv "$out.new" "$out"
 
 # render the agent-sandbox manifest shipped inside the npm package from the core manifest of its pinned release (ADR-0001, ADR-0019; check in the result)
 agent-sandbox-manifest version="v1.0.12":

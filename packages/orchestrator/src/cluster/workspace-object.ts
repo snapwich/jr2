@@ -86,6 +86,8 @@ export type WorkspaceView = {
   };
   phase?: WorkspacePhase;
   message?: string;
+  /** Why the operator makes no Sandbox yet: no node has the Proofs that it needs (ADR-0089). */
+  unproven?: string;
   custodian: {
     pod?: PodView;
     /** The Service's cluster IP, when it is an IP address. */
@@ -254,6 +256,7 @@ export function workspaceView(obj: unknown): WorkspaceView | undefined {
   const status = isRecord(obj["status"]) ? obj["status"] : {};
   const phase = typeof status["phase"] === "string" && PHASES.has(status["phase"]) ? status["phase"] : undefined;
   const message = statusText(status["message"]);
+  const unproven = statusText(status["unproven"]);
   const c = isRecord(status["custodian"]) ? status["custodian"] : {};
   const keys = isRecord(c["keys"]) ? c["keys"] : {};
   const cpod = podView(c["pod"]);
@@ -286,6 +289,7 @@ export function workspaceView(obj: unknown): WorkspaceView | undefined {
     spec,
     ...(phase ? { phase: phase as WorkspacePhase } : {}),
     ...(message ? { message } : {}),
+    ...(unproven ? { unproven } : {}),
     custodian: {
       ...(cpod ? { pod: cpod } : {}),
       ...(address ? { address } : {}),

@@ -1,8 +1,10 @@
-// The cases of the rule of `jr2-sandbox-privileged` (ADR-0085): each pod, and what `restrictedViolations` refuses in
-// it. The CEL of the policy (RESTRICTED_CEL) holds the same checks: a test of docker-guard.test.ts writes the policy's CEL
-// and these cases to packages/cli/testdata/restricted-cel.cases.json, and a Go test of the operator
+// The cases of the rule of `jr2-sandbox-privileged` (ADR-0085): each pod, and what
+// `restrictedViolations` refuses in it. The CEL of the policy (RESTRICTED_CEL) holds the
+// same checks: a test of docker-guard.test.ts writes the policy's CEL and these cases to
+// packages/cli/testdata/restricted-cel.cases.json, and a Go test of the operator
 // (internal/workspace/restrictedcel_test.go) runs each case through that CEL with the API server's CEL library.
 
+import { readFileSync } from "node:fs";
 import type { PodLike } from "../../src/converge/pod-security.ts";
 
 type Sc = NonNullable<PodLike["spec"]["containers"][number]["securityContext"]>;
@@ -15,13 +17,30 @@ export const RESTRICTED_SC: Sc = {
   seccompProfile: { type: "RuntimeDefault" },
 };
 
-/** A Sandbox's pod with the Docker daemon, as the operator composes it
- * (packages/operator/internal/workspace compose.go). */
+type Expression = { key: string; operator: string; values?: string[] };
+/** The expression of a node affinity that asks for the Proof of a kernel of its own on `runtimeClass`. */
+const onProof = (runtimeClass: string, over: Partial<Expression> = {}): Expression => ({
+  key: `kernel.proof.jr2.dev.node-restriction.kubernetes.io/${runtimeClass}`,
+  operator: "In",
+  values: ["own"],
+  ...over,
+});
+/** A required node affinity with one term for each list of expressions. */
+const affinity = (...terms: Expression[][]): PodLike["spec"]["affinity"] => ({
+  nodeAffinity: {
+    requiredDuringSchedulingIgnoredDuringExecution: {
+      nodeSelectorTerms: terms.map((matchExpressions) => ({ matchExpressions })),
+    },
+  },
+});
+
+/** A Sandbox's pod with the Docker daemon, in the form that the operator composes: on a RuntimeClass, and held to the nodes
+ * with the Proof of a kernel of its own there. */
 export function daemonPod(runtimeClassName?: string, role = "sandbox"): PodLike {
   return {
     metadata: { name: "p", labels: { "jr2.dev/role": role, "jr2.dev/pair": "p" } },
     spec: {
-      ...(runtimeClassName ? { runtimeClassName } : {}),
+      ...(runtimeClassName ? { runtimeClassName, affinity: affinity([onProof(runtimeClassName)]) } : {}),
       securityContext: { runAsNonRoot: true, fsGroup: 2000, seccompProfile: { type: "RuntimeDefault" } } as never,
       volumes: [{ name: "work", emptyDir: {} }],
       initContainers: [{ name: "jr2-install", securityContext: { ...RESTRICTED_SC } }],
@@ -49,9 +68,124 @@ function onKata(change: (pod: PodLike) => void): PodLike {
 }
 const dockerd = (pod: PodLike) => pod.spec.containers.find((c) => c.name === "dockerd")!;
 
+/** What `restrictedViolations` says of the daemon's container when the pod is not the exempt one. */
+export const DAEMON_REFUSED = [
+  "container dockerd: privileged",
+  "container dockerd: allowPrivilegeEscalation",
+  "container dockerd: capabilities",
+  "container dockerd: runAsNonRoot",
+  "container dockerd: runAsUser",
+  "container dockerd: seccompProfile",
+];
+/** The pod that the operator composes for a Sandbox with Docker access: a test of the operator writes the file
+ * (packages/operator/internal/workspace/restrictedcel_test.go) and fails when it composes another one. */
+const COMPOSED = JSON.parse(
+  readFileSync(new URL("../../testdata/sandbox-docker.pod.json", import.meta.url), "utf8"),
+) as PodLike;
+/** The composed pod with another node affinity. */
+const composedWith = (over: PodLike["spec"]["affinity"]): PodLike => ({
+  ...COMPOSED,
+  spec: { ...COMPOSED.spec, affinity: over },
+});
+
+export type RestrictedCase = {
+  name: string;
+  pod: PodLike;
+  violations: string[];
+};
+
 /** Each case: a pod, and the lines of `restrictedViolations` for it. */
-export const RESTRICTED_CASES: Array<{ name: string; pod: PodLike; violations: string[] }> = [
+export const RESTRICTED_CASES: RestrictedCase[] = [
   { name: "the daemon's pod on kata-jr2", pod: daemonPod("kata-jr2"), violations: [] },
+  // The two conditions of the exempt daemon: a RuntimeClass, and the affinity to its Proof of the kernel.
+  { name: "the pod that the operator composes for a Sandbox with Docker access", pod: COMPOSED, violations: [] },
+  {
+    name: "the daemon's pod on another RuntimeClass, with the affinity to the Proof of that one",
+    pod: daemonPod("other.example"),
+    violations: [],
+  },
+  {
+    name: "the composed pod on another RuntimeClass than the one of its Proof",
+    pod: { ...COMPOSED, spec: { ...COMPOSED.spec, runtimeClassName: "other" } },
+    violations: DAEMON_REFUSED,
+  },
+  { name: "the daemon's pod with no RuntimeClass", pod: daemonPod(), violations: DAEMON_REFUSED },
+  {
+    name: "the daemon's pod with no RuntimeClass and the affinity to the Proof of one",
+    pod: { ...daemonPod(), spec: { ...daemonPod().spec, affinity: affinity([onProof("kata-jr2")]) } },
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "the daemon's pod with an empty RuntimeClass, and the affinity to a Proof with no name",
+    pod: { ...daemonPod(), spec: { ...daemonPod().spec, runtimeClassName: "", affinity: affinity([onProof("")]) } },
+    violations: DAEMON_REFUSED,
+  },
+  { name: "a pod of another role on kata-jr2", pod: daemonPod("kata-jr2", "custodian"), violations: DAEMON_REFUSED },
+  { name: "the composed pod with no affinity", pod: composedWith(undefined), violations: DAEMON_REFUSED },
+  { name: "a required node affinity with no term", pod: composedWith(affinity()), violations: DAEMON_REFUSED },
+  { name: "a term with no expression", pod: composedWith(affinity([])), violations: DAEMON_REFUSED },
+  {
+    name: "a second term with no Proof",
+    pod: composedWith(affinity([onProof("kata-jr2")], [{ key: "pool", operator: "In", values: ["a"] }])),
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "two terms, each with the Proof",
+    pod: composedWith(affinity([onProof("kata-jr2")], [{ key: "pool", operator: "Exists" }, onProof("kata-jr2")])),
+    violations: [],
+  },
+  {
+    name: "the Proof of another RuntimeClass",
+    pod: composedWith(affinity([onProof("other")])),
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "a second term with the Proof of another RuntimeClass",
+    pod: composedWith(affinity([onProof("kata-jr2")], [onProof("other")])),
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "a term with a field and no expression",
+    pod: composedWith({
+      nodeAffinity: {
+        requiredDuringSchedulingIgnoredDuringExecution: {
+          nodeSelectorTerms: [{ matchFields: [{ key: "metadata.name", operator: "In", values: ["a"] }] }],
+        },
+      },
+    } as never),
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "the Proof with the value of a lower Level",
+    pod: composedWith(affinity([onProof("kata-jr2", { values: ["node"] })])),
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "the Proof with the operator NotIn",
+    pod: composedWith(affinity([onProof("kata-jr2", { operator: "NotIn" })])),
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "the Proof with the operator Exists",
+    pod: composedWith(affinity([onProof("kata-jr2", { operator: "Exists", values: undefined })])),
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "the Proof with a second value",
+    pod: composedWith(affinity([onProof("kata-jr2", { values: ["own", "node"] })])),
+    violations: DAEMON_REFUSED,
+  },
+  {
+    name: "a preferred node affinity to the Proof",
+    pod: composedWith({
+      nodeAffinity: {
+        preferredDuringSchedulingIgnoredDuringExecution: [
+          { weight: 100, preference: { matchExpressions: [onProof("kata-jr2")] } },
+        ],
+      },
+    } as never),
+    violations: DAEMON_REFUSED,
+  },
   // What acts on the node, outside the VM, is judged for the daemon's container too.
   {
     name: "a hostPort of dockerd",

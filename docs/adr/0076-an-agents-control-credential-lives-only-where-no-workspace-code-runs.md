@@ -169,8 +169,8 @@ as another, whatever it writes.
   requirement of each kernel that runs Workspace code. And it did not hold with Docker access as root, where Workspace
   code read the Harness's files from a privileged container. With the Harness in another pod, the kernel boundary and
   the Fence are the only boundary, and a Sandbox has no path that jr2 must hide.
-- **The Harness in a second container of the Sandbox pod.** Rejected: in the VM case the pod is one guest, and root in
-  the guest reaches each container of it (ADR-0085).
+- **The Harness in a second container of the Sandbox pod.** Rejected: on Kata the pod is one guest, and root in the
+  guest reaches each container of it (ADR-0085).
 - **A Landlock domain for each Agent, around a guest harness and its programs**, so that one Agent's code cannot drive
   another Agent's engine. Rejected: it puts jr2's boundary back inside the Sandbox, it needs Landlock in the kernel
   there, and the Agents still share `/work`, so the code that a guest harness runs for its own Agent is code that

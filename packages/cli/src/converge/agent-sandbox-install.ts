@@ -23,7 +23,7 @@
 
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { LABEL_INSTANCE } from "./deploy.ts";
+import { INSTANCE_NAMESPACE_SELECTOR } from "./deploy.ts";
 import { isMissingResourceType, type KubeAdmin, type KubeObject } from "../kube.ts";
 import { describeSandboxPolicies, planSandboxPolicies, removeSandboxPolicies } from "./sandbox-policies.ts";
 
@@ -316,7 +316,7 @@ export async function uninstallAgentSandbox(
   let others: SandboxItem[];
   try {
     const instances = new Set(
-      (await kube.listJson<KubeObject>({ kind: "namespace", selector: LABEL_INSTANCE, ...ctx })).map(
+      (await kube.listJson<KubeObject>({ kind: "namespace", selector: INSTANCE_NAMESPACE_SELECTOR, ...ctx })).map(
         (ns) => ns.metadata.name,
       ),
     );

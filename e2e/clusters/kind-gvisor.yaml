@@ -1,0 +1,36 @@
+# A kind cluster of two nodes with a runtime that jr2 did not install (`just e2e-kind-gvisor-up`, ADR-0089): the recipe
+# puts gVisor on the worker by hand, and names its RuntimeClass to `jr2 cluster init --runtime-class`. The control-plane
+# node has no such runtime, so the cluster also shows a node that jr2 leaves out and names, and each path that needs two
+# nodes. No code of jr2 knows this runtime.
+#
+# Both nodes take pods. The settings are those of e2e/clusters/kind.yaml, and that file says why, without the /dev/shm of
+# the host, which only Kata's QEMU needs. With the cgroupfs driver, the runtime that the recipe installs needs no systemd
+# in the node to make a pod's cgroup.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jr2-gvisor
+# The CNI is Cilium, as on e2e/clusters/kind.yaml (ADR-0084): the recipe installs it.
+networking:
+  disableDefaultCNI: true
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          taints: []
+  - role: worker
+# The kubelet configuration is one for the cluster: each node that joins reads it.
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    cgroupDriver: cgroupfs
+    syncFrequency: 10s
+    volumeStatsAggPeriod: 10s
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+      SystemdCgroup = false

@@ -1,0 +1,54 @@
+// The report of the Requirements (ADR-0089), as `jr2 up` and `jr2 cluster prove` print it and `jr2 status` shows it
+// again, read from the text as a person reads it: the header of each RuntimeClass, one row for each Requirement, and each
+// node that is left out.
+
+/** The part of the report for one RuntimeClass. */
+export type ReportPart = {
+  /** What the header says of the RuntimeClass: `RuntimeClass kata-jr2`, or `no RuntimeClass`. */
+  runtimeClass: string;
+  /** The nodes where a Trial ran. */
+  nodes: number;
+  rows: Map<string, { state: "proven" | "lowered" | "not proven" | "applied"; text: string }>;
+  /** What each line `left out:` says: the node, then the cause. */
+  leftOut: Array<{ node: string; why: string }>;
+  /** The same of each line `left out for Docker access:`. */
+  leftOutForDocker: Array<{ node: string; why: string }>;
+};
+
+const HEADER = /^requirements: (\d+) (?:Sandbox )?nodes?, (RuntimeClass \S+|no RuntimeClass)$/;
+const ROW =
+  /^ {2}(fence|kernel|node reach|limits|privilege|work|docker|operator) +(proven|lowered|not proven|applied)(?: +(.*))?$/;
+const LEFT_OUT = /^ {2}left out( for Docker access)?: (\S+): (.*)$/;
+
+/** The lines of the report in what a command printed, each as it is, or none. */
+export function reportLinesIn(said: string): string[] {
+  const lines = said.split("\n");
+  const first = lines.findIndex((l) => HEADER.test(l));
+  if (first < 0) return [];
+  const end = lines.findIndex((l, i) => i > first && !HEADER.test(l) && !l.startsWith("  "));
+  return lines.slice(first, end < 0 ? undefined : end);
+}
+
+/** The report in what a command printed, one part for each RuntimeClass. */
+export function reportIn(said: string): ReportPart[] {
+  const parts: ReportPart[] = [];
+  for (const line of reportLinesIn(said)) {
+    const header = HEADER.exec(line);
+    if (header)
+      parts.push({
+        runtimeClass: header[2]!,
+        nodes: Number(header[1]),
+        rows: new Map(),
+        leftOut: [],
+        leftOutForDocker: [],
+      });
+    const row = ROW.exec(line);
+    if (row) parts.at(-1)!.rows.set(row[1]!, { state: row[2] as "proven", text: row[3] ?? "" });
+    const left = LEFT_OUT.exec(line);
+    if (left) {
+      const part = parts.at(-1)!;
+      (left[1] === undefined ? part.leftOut : part.leftOutForDocker).push({ node: left[2]!, why: left[3]! });
+    }
+  }
+  return parts;
+}

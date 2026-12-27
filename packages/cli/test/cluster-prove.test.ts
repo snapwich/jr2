@@ -1,0 +1,202 @@
+// `jr2 cluster prove` (ADR-0089): it installs nothing, runs each Trial and writes the Proofs.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { clusterProve, type ClusterProveOpts } from "../src/cluster-prove.ts";
+import { KATA_NODE_LABEL, KATA_RUNTIME_CLASS } from "../src/converge/kata-install.ts";
+import type { NodeObject } from "../src/converge/nodes.ts";
+import { proofsOf, type ProofNode } from "../src/converge/proofs.ts";
+import { dialLine } from "./_trials.ts";
+import { asKube, FakeKata, jr2Class, quiet, type Json } from "./_kata.ts";
+
+const node = (name: string, more: Json = {}) =>
+  ({
+    metadata: { name, uid: `u-${name}`, resourceVersion: "1", labels: { [KATA_NODE_LABEL]: "true", ...more } },
+    status: { nodeInfo: { kernelVersion: "6.6.87" } },
+  }) as unknown as NodeObject;
+const cluster = (...nodes: NodeObject[]) => {
+  const k = new FakeKata(nodes);
+  k.classes = [{ ...jr2Class(), scheduling: { nodeSelector: { [KATA_NODE_LABEL]: "true" } } }];
+  k.clusterRecord = { version: "1", runtimeClasses: KATA_RUNTIME_CLASS };
+  return k;
+};
+async function prove(k: FakeKata, over: Partial<ClusterProveOpts> = {}) {
+  const lines: string[] = [];
+  const code = await clusterProve(asKube(k), {
+    images: async () => ({ operator: "op", harness: "harness" }),
+    log: (l) => lines.push(l),
+    pollMs: 0,
+    now: quiet.now,
+    ...over,
+  });
+  return { code, lines, text: lines.join("\n") };
+}
+const levels = (k: FakeKata, i = 0) =>
+  Object.fromEntries(
+    [...(proofsOf(k.nodes[i] as ProofNode).get(KATA_RUNTIME_CLASS) ?? [])].map(([r, p]) => [r, p.level]),
+  );
+const BROKEN = `jr2.fence-trial ${JSON.stringify([
+  { name: "the public address", clause: "outside", verdict: "broken", answered: true, how: "connected" },
+])}`;
+
+test("it reads and records each node, runs the Trials, writes the Proofs and prints the report, and installs nothing", async () => {
+  const k = cluster(node("a"));
+  const { code, text } = await prove(k);
+  assert.equal(code, 0, text);
+  assert.deepEqual(levels(k), {
+    fence: "full",
+    kernel: "own",
+    "node-reach": "isolated",
+    limits: "full",
+    privilege: "full",
+    work: "full",
+    docker: "full",
+  });
+  assert.ok(k.record?.a, "the facts of the node are recorded");
+  assert.deepEqual(k.created, [], "no install");
+  assert.deepEqual(k.clusterRecord, { version: "1", runtimeClasses: KATA_RUNTIME_CLASS });
+  assert.match(text, /requirements: 1 node, RuntimeClass kata-jr2\n {2}fence {7}proven {7}1 of 1 node/);
+});
+
+test("a node that can serve no Sandbox makes the exit code 1, and the other keeps its Proofs", async () => {
+  const k = cluster(node("a"), node("b"));
+  k.fences.a = BROKEN;
+  const { code, text } = await prove(k);
+  assert.equal(code, 1);
+  assert.equal(levels(k).fence, undefined);
+  assert.equal(levels(k, 1).fence, "full");
+  assert.match(text, /left out: a: fence: .*the public address \(connected\)/);
+  assert.match(text, /cluster prove: a can serve no Sandbox/);
+  assert.doesNotMatch(text, /jr2 cluster accept/, "the Fence has no lower Level");
+});
+
+test("a node that no RuntimeClass of the record selects does not count, unless no Trial ran at all", async () => {
+  const bare = node("b");
+  bare.metadata.labels = {};
+  const k = cluster(node("a"), bare);
+  const both = await prove(k);
+  assert.equal(both.code, 0, both.text);
+  assert.match(both.text, /left out: b: the node lacks the label/);
+  const only = await prove(cluster(bare));
+  assert.equal(only.code, 1);
+  assert.match(only.text, /no Trial ran: no node can run a pod with the RuntimeClass kata-jr2/);
+});
+
+test("an accepted Level open still runs the Trial, and its failure is no failure of the command", async () => {
+  const k = cluster(node("a"));
+  k.clusterRecord!["accepted.node-reach"] = "open 2026-12-20";
+  k.vsockDials.a = dialLine({ outcome: "connected", why: "reached host" });
+  const { code, text } = await prove(k);
+  assert.equal(code, 0, text);
+  assert.ok(k.trialOrder.includes("dial a"));
+  assert.equal(levels(k)["node-reach"], undefined);
+  assert.match(text, /node reach {2}lowered {6}open, accepted by the cluster's record of 2026-12-20/);
+});
+
+test("a user with no right to change a node gets a refusal that names the right", async () => {
+  const k = cluster(node("a"));
+  k.patchFails = true;
+  await assert.rejects(prove(k), /cannot write the Proofs of the node a[\s\S]*needs `patch` on nodes/);
+});
+
+test("-l selects the nodes; a selector that selects none, and only cordoned nodes, are no success", async () => {
+  const k = cluster(node("a", { pool: "x" }), node("b"));
+  assert.equal((await prove(k, { selector: "pool=x" })).code, 0);
+  assert.deepEqual(levels(k, 1), {});
+  await assert.rejects(prove(k, { selector: "pool=y" }), /selects no node/);
+  const cordoned = cluster({ ...node("a"), spec: { unschedulable: true } });
+  const { code, text } = await prove(cordoned);
+  assert.equal(code, 1);
+  assert.match(text, /each node is cordoned/);
+});
+
+test("a node whose pod did not start gets no offer of a lower Level: with it the node still serves no Sandbox", async () => {
+  const k = cluster(node("a"));
+  k.checks.a = "stuck";
+  const { code, text } = await prove(k);
+  assert.equal(code, 1);
+  assert.match(text, /a can serve no Sandbox/);
+  assert.doesNotMatch(text, /jr2 cluster accept/);
+});
+
+test("each fault of one node leaves that node out: a node that gives no read, and the other gets its Proofs", async () => {
+  const k = cluster(node("a"), node("b"));
+  k.reads.a = "stuck";
+  const { code, text } = await prove(k);
+  assert.deepEqual(levels(k), {});
+  assert.equal(levels(k, 1).fence, "full");
+  assert.match(text, /left out: a: .*jr2 cannot read the node/);
+  assert.equal(code, 0, "no Trial ran on the node a");
+  assert.match(text, /requirements: 1 node, RuntimeClass kata-jr2/);
+  assert.deepEqual(Object.keys(k.record ?? {}), ["b"], "the facts of a node that did not answer are not recorded");
+});
+
+test("no node gives a read: no Trial ran, so the exit code is 1, and the line says why", async () => {
+  const k = cluster(node("a"));
+  k.reads.a = "stuck";
+  const { code, text } = await prove(k);
+  assert.equal(code, 1);
+  assert.match(text, /no Trial ran: jr2 could read no node that can run a pod with the RuntimeClass kata-jr2/);
+  assert.doesNotMatch(text, /can serve no Sandbox/);
+});
+
+test("a node that fails only what Docker access needs serves a Sandbox, so the exit code is 0", async () => {
+  const k = cluster(node("a"));
+  k.admission.guard = false;
+  const { code, text } = await prove(k);
+  assert.equal(code, 0, text);
+  assert.match(text, /privilege {3}not proven {3}0 of 1 node \(needed by Docker access\)/);
+  assert.match(text, /left out for Docker access: a: privilege, docker: .*is not in force/);
+});
+
+test("the operator's bound: proven gives 0, and one that does not hold, or that gives no result, gives 1 with its line (ADR-0089)", async () => {
+  const k = cluster(node("a"));
+  const proven = await prove(k);
+  assert.equal(proven.code, 0, proven.text);
+  assert.match(proven.text, /\n {2}operator {4}proven(\n|$)/);
+  k.admission.boundary = false;
+  const { code, text } = await prove(k);
+  assert.equal(code, 1);
+  assert.match(text, /\n {2}operator {4}not proven {3}.*jr2-operator-boundary is not in force/);
+  assert.match(text, /cluster prove: each node where a Trial ran can serve a Sandbox\n/, "the nodes have no fault");
+  assert.match(text, /cluster prove: the operator's bound is not proven/);
+  assert.equal(levels(k).fence, "full", "the bound is no node's: each Proof stays");
+
+  const unread = cluster(node("a"));
+  unread.admission.refuseOperator = 'User "x" cannot impersonate resource "serviceaccounts"';
+  const no = await prove(unread);
+  assert.equal(no.code, 1, "no result is never a pass");
+  assert.match(no.text, /\n {2}operator {4}not proven {3}.*verb impersonate/);
+});
+
+test("a bound whose policy is not on the cluster is not tried, names the command that applies it, and changes no exit code", async () => {
+  const k = cluster(node("a"));
+  k.admission.boundaryThere = false;
+  const { code, text } = await prove(k);
+  assert.equal(code, 0, text);
+  assert.match(
+    text,
+    /\n {2}operator {4}not tried {4}.*jr2-operator-boundary is not on the cluster\. jr2 cluster init applies/,
+  );
+  assert.doesNotMatch(text, /the operator's bound is not proven/);
+  assert.ok(!k.admission.asked.some((a) => a.object.kind === "ConfigMap"), "nothing was asked as the operator");
+  // It hides no other cause of the exit code 1.
+  k.fences.a = BROKEN;
+  assert.equal((await prove(k)).code, 1);
+});
+
+test("each live Sandbox on a tried node that lost a Proof that it needs is named with its namespace", async () => {
+  const k = cluster(node("a"), node("b"));
+  const live = (name: string, nodeName: string, container = "harness") => ({
+    metadata: { name, namespace: "inst" },
+    spec: { nodeName, runtimeClassName: KATA_RUNTIME_CLASS, containers: [{ name: container }] },
+  });
+  k.sandboxPods = [live("s-a", "a"), live("s-b", "b"), live("s-docker", "b", "dockerd"), live("s-else", "elsewhere")];
+  k.fences.a = BROKEN;
+  k.says["jr2-docker-trial"] = { b: 'jr2.docker-read {"result":"broken","why":"no overlay"}' };
+  const { lines } = await prove(k);
+  const warned = lines.filter((l) => l.startsWith("warning:"));
+  assert.equal(warned.length, 2, warned.join("\n"));
+  assert.match(warned[0]!, /live Sandbox s-a of the namespace inst is on a .*no Proof of fence now/);
+  assert.match(warned[1]!, /live Sandbox s-docker of the namespace inst is on b .*no Proof of docker now/);
+});

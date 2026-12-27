@@ -549,7 +549,7 @@ Then("the run has no Command object", { timeout: 180_000 }, async function (this
   throw new Error(`the run's Command objects are still there: ${JSON.stringify(last)}`);
 });
 
-// --- (f) Docker in the VM case ---------------------------------------------------------------------
+// --- (f) Docker in a Sandbox on a kernel of its own ---------------------------------------------------------
 
 When(
   "the Agent's bash runs a container with docker run",

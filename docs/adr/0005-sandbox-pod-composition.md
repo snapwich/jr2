@@ -44,7 +44,7 @@ model key
     code can reach the files and processes of each container of the pod, this one and its forwarded ssh agent among
     them.
 - **Docker daemon**: a container that jr2 composes, added only when the `workspace()` has Docker access, which only a
-  Sandbox in the VM case can have (ADR-0085). In the pod it is the container named `dockerd`, from the Kit image
+  Sandbox on a kernel of its own can have (ADR-0085). In the pod it is the container named `dockerd`, from the Kit image
   `jr2-dockerd`. It is privileged in the guest, and the daemon runs as root there and listens on Docker's own socket.
   The Agent executes nothing in it, but each container that Workspace code asks the daemon for runs in it. The Sandbox
   Image brings the `docker` CLI.
@@ -186,12 +186,12 @@ The seat is zero-contract, not zero-physics. What an image brought here must liv
 
 ## What a container edge of the Sandbox pod is, and is not, as a security boundary
 
-The **pod** is the isolation unit. Its containers share a kernel (the guest's in the VM case, ADR-0085), a network
-namespace, a node and the `/work` volume, and they are one trust domain in every isolation sense. jr2 puts nothing of
-its own behind a container edge there: what must stay out of the Agent's reach is in the Custodian pod, behind the Fence
-(ADR-0084). The one property that a container edge of the Sandbox pod gives is **credential visibility** for a person's
-session in the User Container: the Agent executes code in the `sandbox` container and none in the `user` container, so a
-secret that exists only in that container's mount namespace is out of its reach. The edges, stated plainly:
+The **pod** is the isolation unit. Its containers share a kernel (on Kata the guest's, ADR-0085), a network namespace, a
+node and the `/work` volume, and they are one trust domain in every isolation sense. jr2 puts nothing of its own behind
+a container edge there: what must stay out of the Agent's reach is in the Custodian pod, behind the Fence (ADR-0084).
+The one property that a container edge of the Sandbox pod gives is **credential visibility** for a person's session in
+the User Container: the Agent executes code in the `sandbox` container and none in the `user` container, so a secret
+that exists only in that container's mount namespace is out of its reach. The edges, stated plainly:
 
 - It does not hold in a Sandbox with Docker access: there Workspace code can be root in the guest with each capability,
   which reaches each container's files (ADR-0085). `jr2 up` warns for a Workspace that has both.
@@ -220,7 +220,7 @@ secret that exists only in that container's mount namespace is out of its reach.
 - **Root in the User Container**, for an sshd that binds port 22 and changes to its login user. Rejected: Pod Security
   judges a pod, not one container, so the namespace would leave the level `restricted` for each pod of the Instance. A
   Sandbox with Docker access is the one exception, and an admission policy of jr2's bounds it to the daemon's container
-  in the VM case (ADR-0085).
+  of a Sandbox on a kernel of its own (ADR-0085).
 - **umask discipline as the sharing mechanism** (fsGroup + `umask 002` in every writer). Rejected as what the promise
   rests on: the Agent's half is one line that jr2 controls, but the User Container's half is a line that every image
   must remember (`[ -d /work ] && umask 002` in a login shell), and to forget it costs nothing until the Agent cannot
@@ -241,12 +241,13 @@ secret that exists only in that container's mount namespace is out of its reach.
   Sandbox CR, from which agent-sandbox makes the pod and understands none of it. The Sandbox pod runs one container,
   plus `user` when the `workspace()` names one and `dockerd` when the `workspace()` has Docker access. Its one network
   is the Fence (ADR-0084): all that its containers send arrives at the Custodian, and the kubelet's probes of its
-  containers are exec probes ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). In the VM case the pod names
-  jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM, each of its emptyDirs on disk, `/work` among them, is an ext4
-  block device in the guest (a memory-backed volume is a tmpfs there), the `fsGroup` holds on it, and the
-  `RuntimeDefault` seccomp profile holds in the guest, in each container but `dockerd`, which is privileged and so gets
-  no profile.
-- A Sandbox has as few volumes on disk as it can, because in the VM case each one costs ext4 metadata on the node's disk
+  containers are exec probes ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The pod names the RuntimeClass
+  that the Proofs of its Sandbox nodes name
+  ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)). On jr2's, `kata-jr2`
+  (ADR-0085), it is one VM, each of its emptyDirs on disk, `/work` among them, is an ext4 block device in the guest (a
+  memory-backed volume is a tmpfs there), the `fsGroup` holds on it, and the `RuntimeDefault` seccomp profile holds in
+  the guest, in each container but `dockerd`, which is privileged and so gets no profile.
+- A Sandbox has as few volumes on disk as it can, because on jr2's Kata each one costs ext4 metadata on the node's disk
   (ADR-0085): `/work`, and one more for each of the fallback HOME and Docker's data. No container mounts a folder of a
   volume with `subPath`.
 - Each container of the Sandbox pod carries a limit from the Workspace's Size (ADR-0060): the User Container and the
@@ -266,7 +267,7 @@ secret that exists only in that container's mount namespace is out of its reach.
 - **Routable access is a follow-up, deliberately untaken**: a Sandbox has no Service, and its policy admits no ingress
   (ADR-0084), so a managed system that wants cluster-routed ssh to the User Container has no route to it. A person
   reaches the User Container through the kube API: `jr2 workspace shell --user` by exec, and `jr2 workspace forward` by
-  a relay through `kubectl exec`, which reaches any listener in the pod with no Service, in each Isolation case.
-  `forward --stdio` is an ssh `ProxyCommand`, so `ssh <sandbox>.jr2` with agent forwarding reaches the User Container's
-  sshd (ADR-0009).
+  a relay through `kubectl exec`, which reaches any listener in the pod with no Service, on the node's kernel and on a
+  kernel of its own. `forward --stdio` is an ssh `ProxyCommand`, so `ssh <sandbox>.jr2` with agent forwarding reaches
+  the User Container's sshd (ADR-0009).
 - **GLOSSARY.md**: **User Container** is a glossary term.

@@ -4,11 +4,10 @@
 // has the class's two keys in place of those, so an Instance has one set of nodes for each selection
 // that a registered Workspace uses (`nodeSetsOf`). A person puts no jr2 label on a
 // node — taints and cordons already say "not for ordinary work" for every workload, and jr2 reads
-// them instead of asking for a second, jr2-only opt-in. In the VM case jr2 itself labels each node
-// that passed its trials (`vsockNodeLabel`, ADR-0085). The predicate is pure and mirrors what the Sandbox pod and
-// each Command pod carry, so the set `jr2 up` reports is the set the scheduler will use —
-// at the moment of the read. The set moves (a pool autoscales, a node is cordoned), which is why an
-// empty set is reported and never refused.
+// them instead of asking for a second, jr2-only opt-in. A Sandbox lands only on the nodes of a set that
+// have the Proofs that it needs (ADR-0089, up-requirements.ts), and the operator adds those to its pod. The
+// predicate is pure and mirrors what the Sandbox pod and each Command pod carry, at the moment of the read. The set
+// moves (a pool autoscales, a node is cordoned), which is why an empty set is reported and never refused.
 
 import {
   cpuMillis,
@@ -16,15 +15,20 @@ import {
   type ResolvedSize,
   type SandboxConfig,
   type SandboxPlacement,
-  type SandboxVsock,
   type Toleration,
 } from "@jr2/orchestrator/internal";
+import type { KubeObject } from "../kube.ts";
 
 /** A cluster node, read for the facts that decide placement and platform (ADR-0045/0052). */
 export type NodeObject = {
   metadata: { name: string; labels?: Record<string, string> };
   spec?: { unschedulable?: boolean; taints?: readonly Taint[] };
-  status?: { nodeInfo?: { architecture?: string; kernelVersion?: string }; allocatable?: Record<string, string> };
+  status?: {
+    nodeInfo?: { architecture?: string; kernelVersion?: string };
+    allocatable?: Record<string, string>;
+    addresses?: ReadonlyArray<{ type: string; address: string }>;
+    daemonEndpoints?: { kubeletEndpoint?: { Port?: number } };
+  };
 };
 
 export type Taint = { key: string; value?: string; effect: string };
@@ -59,7 +63,7 @@ export function placementAt(nodeClass?: string): string {
 }
 
 /** One Workspace of a set: what it needs of a node. */
-export type SetMember = { workflow: string; size: ResolvedSize };
+export type SetMember = { workflow: string; size: ResolvedSize; docker?: true };
 
 /** One selection that a registered Workspace uses, with the nodes that it admits right now. */
 export type NodeSet = SandboxNodes & {
@@ -78,13 +82,13 @@ export type NodeSet = SandboxNodes & {
 export function nodeSetsOf(
   nodes: readonly NodeObject[],
   sandbox: SandboxConfig | undefined,
-  workspaces: ReadonlyArray<SetMember & { carried: { nodeClass?: string } }>,
+  workspaces: ReadonlyArray<SetMember & { carried: { nodeClass?: string; docker?: true } }>,
 ): NodeSet[] {
   const members = new Map<string | undefined, SetMember[]>();
   if (workspaces.some((w) => w.carried.nodeClass === undefined)) members.set(undefined, []);
   for (const { workflow, size, carried } of workspaces) {
     const of = members.get(carried.nodeClass) ?? [];
-    of.push({ workflow, size });
+    of.push({ workflow, size, ...(carried.docker ? { docker: true as const } : {}) });
     members.set(carried.nodeClass, of);
   }
   return [...members].map(([nodeClass, of]) => ({
@@ -112,7 +116,7 @@ export function allSandboxNodes(nodes: readonly NodeObject[], sets: readonly Nod
 }
 
 /** For each Sandbox node, the memory of the largest Size that can land on it (ADR-0085): what its
- * /dev/shm must hold in the VM case. A big Size of one class says nothing of another set's nodes. */
+ * /dev/shm must hold on jr2's Kata. A big Size of one class says nothing of another set's nodes. */
 export function largestSizes(sets: readonly NodeSet[]): Map<string, number> {
   const out = new Map<string, number>();
   for (const s of sets) {
@@ -151,48 +155,6 @@ export function buildNodes(nodes: readonly NodeObject[], sets: readonly NodeSet[
 /** The label that kata-deploy puts on each node where it installed Kata, and that jr2's RuntimeClass selects. */
 export const KATA_NODE_LABEL = "katacontainers.io/kata-runtime";
 
-/** The start of jr2's node label of each `sandbox.vsock` value (ADR-0085): `sandbox-vsock.jr2.dev/<value>`. */
-export const VSOCK_NODE_LABEL_PREFIX = "sandbox-vsock.jr2.dev/";
-
-/**
- * jr2's label of the nodes that meet `sandbox.vsock: <value>` (ADR-0085), with the value `true`. `jr2 up` (unless
- * `operator.manage: false`) and `jr2 cluster init` put it on each node of jr2's Kata that passed jr2's trial of the
- * runtime and what that value asks: `warn` asks nothing more, `no-listeners` asks the vsock-isolation trial or a read
- * with no vsock listener on a node that is not of kind, and `isolated` asks the vsock-isolation trial. They take it off
- * a node that no longer does. A Sandbox is placed only on a node with the label of its Instance's value, so a node
- * that no trial of jr2's tried (a node that joined later, with a Kata of another owner that labels it) gets no
- * Sandbox until a converge tries it.
- */
-export const vsockNodeLabel = (vsock: SandboxVsock): string => `${VSOCK_NODE_LABEL_PREFIX}${vsock}`;
-
-/**
- * A Sandbox placement of the Kata case (ADR-0085): the Instance's own predicate, the node label of jr2's Kata, so
- * that a pod that is not on jr2's RuntimeClass lands on the nodes that the RuntimeClass selects, and jr2's label of
- * the nodes that passed what the Instance's `sandbox.vsock` asks.
- */
-export function withKataNodes(placement: SandboxPlacement | undefined, vsock: SandboxVsock): SandboxPlacement {
-  return {
-    ...placement,
-    nodeSelector: { ...placement?.nodeSelector, [KATA_NODE_LABEL]: "true", [vsockNodeLabel(vsock)]: "true" },
-  };
-}
-
-/** {@link withKataNodes} on each selection of `sandbox`, the Instance's own and each Node class: jr2's
- * labels state what jr2 proved of a node, so no class goes without them. */
-export function withKataSandbox(sandbox: SandboxConfig | undefined, vsock: SandboxVsock): SandboxConfig {
-  return {
-    ...sandbox,
-    ...withKataNodes(placementOf(sandbox), vsock),
-    ...(sandbox?.nodeClasses !== undefined
-      ? {
-          nodeClasses: Object.fromEntries(
-            Object.entries(sandbox.nodeClasses).map(([name, placement]) => [name, withKataNodes(placement, vsock)]),
-          ),
-        }
-      : {}),
-  };
-}
-
 /** Why `node` is not a Sandbox node under `placement`, or undefined when it is. */
 export function excludedBecause(
   node: NodeObject,
@@ -225,11 +187,36 @@ export function tolerates(t: Toleration, taint: Taint): boolean {
   return (t.value ?? "") === (taint.value ?? "");
 }
 
+/** What jr2 reads of a RuntimeClass of the cluster. */
+export type RuntimeClassObject = KubeObject & {
+  metadata: { resourceVersion?: string };
+  handler?: string;
+  overhead?: { podFixed?: Record<string, string> };
+  scheduling?: { nodeSelector?: Record<string, string> };
+};
+
+/** Whether the node's status lists its runtime handlers and `handler` is not among them. A container runtime that lists
+ * none (one older than the field) gives false: jr2 then cannot see it, and a Trial on the node does. */
+export function lacksHandler(n: NodeObject, handler: string): boolean {
+  const hs = (n.status as { runtimeHandlers?: Array<{ name?: string }> } | undefined)?.runtimeHandlers;
+  return Array.isArray(hs) && hs.length > 0 && !hs.some((h) => h.name === handler);
+}
+
+/** The `overhead.podFixed` of a RuntimeClass: what each pod on it holds on its node on top of its Size, as the scheduler
+ * counts it. No RuntimeClass, or none on it, gives zero. */
+export function podOverhead(rc: RuntimeClassObject | undefined): { memoryBytes: number; cpuMillis: number } {
+  const { memory, cpu } = rc?.overhead?.podFixed ?? {};
+  return {
+    memoryBytes: memory !== undefined ? memoryBytes(memory) : 0,
+    cpuMillis: cpu !== undefined ? cpuMillis(cpu) : 0,
+  };
+}
+
 /**
  * Whether any of `nodes` could hold `size` (ADR-0060): its allocatable memory and cpu both at least
  * the whole Size and the pod's overhead — what the scheduler compares a Guaranteed pod against on an
- * empty node. The overhead is the `overhead.podFixed` of jr2's RuntimeClass in the Kata case, the VM's
- * cost on top of the Size (ADR-0085, ADR-0064), and none in the node's-kernel case. `undefined`
+ * empty node. The overhead is the `overhead.podFixed` of the RuntimeClass where the pod lands, such as the
+ * VM's cost on top of the Size on jr2's Kata (ADR-0085, ADR-0064). `undefined`
  * when no node reports allocatable, which is an unknown, never a no. A WARNING at `jr2 up`, never a
  * refusal: the node set moves (ADR-0052), and a pool may scale up a bigger node tomorrow.
  */

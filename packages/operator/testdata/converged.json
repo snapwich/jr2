@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "assembly": "0123456789ab",
   "kit": {
     "harness": {
@@ -28,7 +28,6 @@
     "address": "jr2-orchestrator.jr2-demo.svc.cluster.local:9443",
     "podLabels": { "app": "jr2-orchestrator", "jr2.dev/instance": "demo" }
   },
-  "isolation": { "case": "vm", "runtimeClass": "kata-jr2" },
   "priorityClass": "jr2-sandbox",
   "trust": "jr2-ca",
   "gitCredentials": [
