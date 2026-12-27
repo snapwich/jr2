@@ -17,25 +17,38 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-// The tests of the Isolation case and of Docker access (ADR-0085, ADR-0005, ADR-0060).
+// The tests of the RuntimeClass and the Proofs of a composed pod, and of Docker access (ADR-0089,
+// ADR-0085, ADR-0005, ADR-0060).
+
+// The two clusters of these tests: one whose record names jr2's Kata, and one whose admin accepted
+// the Level `node` with no RuntimeClass. Each accepted `open`.
+const (
+	onKata = "kata-jr2"
+	onNode = NoRuntimeClass
+)
+
+// nodesOf is the node selection of the Workspace f there, with one proven node.
+func nodesOf(f *WorkspaceFacts, class string) *SandboxNodes {
+	rec := &ClusterRecord{RuntimeClasses: []string{class}, Accepted: map[ProofKey]Accepted{RequirementNodeReach: {Level: LevelOpen}}}
+	if class == onNode {
+		rec.Accepted[RequirementKernel] = Accepted{Level: LevelNode}
+	}
+	return &SandboxNodes{RuntimeClass: class, Needs: rec.Needs(f.Docker != nil), Proven: 1}
+}
 
 func testKeys() SandboxKeys {
 	return SandboxKeys{Address: "10.96.0.12", Harness: base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		Effector: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32))), CA: "PEM"}
 }
 
-// inputIn is the example's Input for the Workspace id, in the given case.
-func inputIn(t *testing.T, id, isolationCase string) Input {
+// inputIn is the example's Input for the Workspace id, on the given RuntimeClass.
+func inputIn(t *testing.T, id, class string) Input {
 	t.Helper()
 	in := input(t)
 	f := in.C.Workspaces[id]
 	in.F = &f
 	in.WS.Spec.Workspace = id
-	rc, err := RuntimeClassOf(isolationCase)
-	if err != nil {
-		t.Fatal(err)
-	}
-	in.C.Isolation = Isolation{Case: isolationCase, RuntimeClass: rc}
+	in.Nodes = nodesOf(in.F, class)
 	return in
 }
 
@@ -84,12 +97,12 @@ func noPrivilege(t *testing.T, what string, s *corev1.PodSpec) { //nolint:gocycl
 	}
 }
 
-func TestEachIsolationCase(t *testing.T) { //nolint:gocyclo // one assertion for each field that ADR-0085 states
-	for _, tc := range []struct{ isolationCase, runtimeClass string }{
-		{CaseVM, "kata-jr2"}, {CaseNode, ""},
+func TestThePodsOnEachRuntimeClass(t *testing.T) { //nolint:gocyclo // one assertion for each field that ADR-0085 states
+	for _, tc := range []struct{ class, runtimeClass string }{
+		{onKata, "kata-jr2"}, {onNode, ""},
 	} {
-		t.Run(tc.isolationCase, func(t *testing.T) {
-			in := inputIn(t, "ticket/coder", tc.isolationCase)
+		t.Run(tc.class, func(t *testing.T) {
+			in := inputIn(t, "ticket/coder", tc.class)
 			tm, err := SandboxTemplate(in, testKeys())
 			if err != nil {
 				t.Fatal(err)
@@ -103,16 +116,19 @@ func TestEachIsolationCase(t *testing.T) { //nolint:gocyclo // one assertion for
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The RuntimeClass of the case on each pod that runs Workspace code, and on no other.
+			// The RuntimeClass on each pod that runs Workspace code, and on no other.
 			for what, s := range map[string]*corev1.PodSpec{"the Sandbox pod": &tm.Spec, "a Command pod": &cp.Spec} {
 				if tc.runtimeClass == "" && s.RuntimeClassName != nil || tc.runtimeClass != "" && (s.RuntimeClassName == nil || *s.RuntimeClassName != tc.runtimeClass) {
 					t.Fatalf("%s: RuntimeClass %v, want %q", what, s.RuntimeClassName, tc.runtimeClass)
+				}
+				if got := nodeTerms(s.Affinity.NodeAffinity); !strings.Contains(got, "fence.proof.jr2.dev.node-restriction.kubernetes.io/"+tc.class+" In [full]") {
+					t.Fatalf("%s: the nodes %s", what, got)
 				}
 				// No pod that runs Workspace code has a sysctl: only the Custodian has one.
 				if len(s.SecurityContext.Sysctls) != 0 {
 					t.Fatalf("%s: sysctls %v", what, s.SecurityContext.Sysctls)
 				}
-				// In each case, with no Docker access: no privilege of any kind.
+				// On each RuntimeClass, with no Docker access: no privilege of any kind.
 				noPrivilege(t, what, s)
 				// A Sandbox mounts no folder of its node, and its emptyDirs are as few as can be:
 				// /work, and the fallback HOME (ADR-0085). Each other volume is in memory or of the
@@ -127,7 +143,7 @@ func TestEachIsolationCase(t *testing.T) { //nolint:gocyclo // one assertion for
 					t.Fatalf("%s: the volumes on disk are %v", what, disk)
 				}
 			}
-			if cust.Spec.RuntimeClassName != nil {
+			if cust.Spec.RuntimeClassName != nil || cust.Spec.Affinity != nil && cust.Spec.Affinity.NodeAffinity != nil {
 				t.Fatal("a Custodian runs on the node's own runtime, never on the Sandboxes' RuntimeClass")
 			}
 			noPrivilegeButSysctl := cust.Spec.DeepCopy()
@@ -140,38 +156,41 @@ func TestEachIsolationCase(t *testing.T) { //nolint:gocyclo // one assertion for
 	}
 }
 
-func TestDockerAccessOnlyInTheVMCase(t *testing.T) {
-	in := inputIn(t, "review", CaseNode)
-	if _, err := SandboxTemplate(in, testKeys()); err == nil || !strings.Contains(err.Error(), "only a Sandbox in the VM case can have Docker access") {
-		t.Fatalf("the Sandbox of a Workspace with Docker access: %v", err)
+// The second guard: a pod that runs Workspace code is never composed with no node selection, and
+// never with Docker access where the selection does not need a kernel of its own (ADR-0085, ADR-0089).
+func TestNoPodWithNoNodeSelection(t *testing.T) {
+	both := func(in Input, slot string) (error, error) {
+		_, sandbox := SandboxTemplate(in, testKeys())
+		cf := in.F.Commands[slot]
+		_, cmd := CommandPod(in, command("cmd-x", "value-cmd-0123456789abcdef"), &cf, testKeys())
+		return sandbox, cmd
 	}
-	lint := in.F.Commands["lint"]
-	if _, err := CommandPod(in, command("cmd-lint", "value-cmd-0123456789abcdef"), &lint, testKeys()); err == nil {
-		t.Fatal("a Command pod of a Workspace that the operator refuses")
+	for name, on := range map[string]*SandboxNodes{
+		"no selection": nil, "an empty one": {}, "no RuntimeClass said": {Needs: (&ClusterRecord{}).Needs(false)},
+		"no Proof needed": {RuntimeClass: onKata},
+	} {
+		in := inputIn(t, "ticket/coder", onKata)
+		in.Nodes = on
+		if s, c := both(in, "deploy"); s == nil || c == nil {
+			t.Fatalf("%s: composed: %v, %v", name, s, c)
+		}
 	}
-	if err := CheckIsolation(in.C, in.F); err == nil || !strings.Contains(err.Error(), "the node's-kernel case") {
-		t.Fatalf("the refusal names the case: %v", err)
-	}
-	// The same Workspace with no Docker access is composed in that case.
-	in.F.Docker = nil
-	if _, err := SandboxTemplate(in, testKeys()); err != nil {
-		t.Fatal(err)
-	}
-	// A Converged that is not parsed, with a case that the operator does not know: no pod, never
-	// the node's kernel.
-	in = inputIn(t, "ticket/coder", CaseVM)
-	in.C.Isolation = Isolation{Case: "wasm"}
-	if _, err := SandboxTemplate(in, testKeys()); err == nil {
-		t.Fatal("an unknown case")
-	}
-	cf := in.F.Commands["deploy"]
-	if _, err := CommandPod(in, command("cmd-deploy", "value-cmd-0123456789abcdef"), &cf, testKeys()); err == nil {
-		t.Fatal("an unknown case")
-	}
-	// The VM case with no RuntimeClass, as a writer of the Go value could leave it.
-	in.C.Isolation = Isolation{Case: CaseVM}
-	if _, err := SandboxTemplate(in, testKeys()); err == nil {
-		t.Fatal("the VM case with no RuntimeClass")
+	in := inputIn(t, "review", onKata)
+	docker := in.F.Docker
+	for name, on := range map[string]*SandboxNodes{
+		"no RuntimeClass with a name":   {RuntimeClass: NoRuntimeClass, Needs: (&ClusterRecord{}).Needs(true)},
+		"nodes that prove no kernel":    nodesOf(&WorkspaceFacts{}, onNode),
+		"nodes that prove no privilege": {RuntimeClass: onKata, Needs: (&ClusterRecord{}).Needs(false)},
+	} {
+		in.F.Docker, in.Nodes = docker, on
+		if s, c := both(in, "lint"); s == nil || c == nil || !strings.Contains(s.Error(), "Docker access") {
+			t.Fatalf("%s: composed with Docker access: %v, %v", name, s, c)
+		}
+		// The same Workspace with no Docker access is composed there.
+		in.F.Docker = nil
+		if s, c := both(in, "lint"); s != nil || c != nil {
+			t.Fatalf("%s: %v, %v", name, s, c)
+		}
 	}
 }
 
@@ -195,7 +214,7 @@ func mountsOf(c corev1.Container) map[string]corev1.VolumeMount {
 }
 
 func TestTheDockerDaemon(t *testing.T) { //nolint:gocyclo // one assertion for each field that ADR-0085 and ADR-0005 state
-	in := inputIn(t, "review", CaseVM)
+	in := inputIn(t, "review", onKata)
 	tm, err := SandboxTemplate(in, testKeys())
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +325,7 @@ func TestTheDockerDaemon(t *testing.T) { //nolint:gocyclo // one assertion for e
 }
 
 func TestTheDockerDaemonsShare(t *testing.T) {
-	in := inputIn(t, "review", CaseVM)
+	in := inputIn(t, "review", onKata)
 	q := func(s string) *resource.Quantity { v := resource.MustParse(s); return &v }
 	// A whole share: the daemon's limit, the sandbox container gets the rest, no pod-level
 	// resources.
@@ -359,19 +378,11 @@ func TestTheDockerDaemonsShare(t *testing.T) {
 	}
 }
 
-func TestTheIsolationRefusalsOfTheConverged(t *testing.T) {
+func TestTheDockerRefusalsOfTheConverged(t *testing.T) {
 	cases := map[string]struct {
 		edit func(m map[string]any)
 		want string
 	}{
-		"no case":                 {func(m map[string]any) { m["isolation"] = map[string]any{} }, "not node or vm"},
-		"the VM case, no class":   {func(m map[string]any) { m["isolation"] = map[string]any{"case": "vm"} }, `the case vm has the RuntimeClass "kata-jr2"`},
-		"the VM case, runc":       {func(m map[string]any) { m["isolation"] = map[string]any{"case": "vm", "runtimeClass": "runc"} }, "kata-jr2"},
-		"a case that jr2 has not": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "gvisor", "runtimeClass": "gvisor"} }, "not node or vm"},
-		"the node case with a class": {func(m map[string]any) {
-			m["isolation"] = map[string]any{"case": "node", "runtimeClass": "kata-jr2"}
-		}, `the case node has the RuntimeClass ""`},
-		"a case in capitals": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "VM", "runtimeClass": "kata-jr2"} }, "not node or vm"},
 		"docker with no kit image": {func(m map[string]any) {
 			delete(m["kit"].(map[string]any), "dockerd")
 		}, "kit.dockerd is absent"},
@@ -402,7 +413,6 @@ func TestTheIsolationRefusalsOfTheConverged(t *testing.T) {
 			coder(m)["user"].(map[string]any)["securityContext"] = map[string]any{"privileged": true}
 		}, `unknown field "securityContext"`},
 		"a workspace hostNetwork":   {func(m map[string]any) { coder(m)["hostNetwork"] = true }, `unknown field "hostNetwork"`},
-		"an isolation hostUsers":    {func(m map[string]any) { m["isolation"].(map[string]any)["hostUsers"] = true }, `unknown field "hostUsers"`},
 		"a docker value not object": {func(m map[string]any) { review(m)["docker"] = true }, "cannot unmarshal"},
 		"an image with a quote": {func(m map[string]any) {
 			coder(m)["image"] = `x","securityContext":{"privileged":true},"y":"`
@@ -418,13 +428,6 @@ func TestTheIsolationRefusalsOfTheConverged(t *testing.T) {
 				t.Fatalf("want %q, got %v", tc.want, err)
 			}
 		})
-	}
-	// The example's own cases each parse; Docker access in the node's-kernel case parses too, and
-	// is refused at the Workspace object, which it names (ADR-0085).
-	for _, iso := range []map[string]any{{"case": "vm", "runtimeClass": "kata-jr2"}, {"case": "node"}} {
-		if _, err := ParseConverged(edit(t, func(m map[string]any) { m["isolation"] = iso }), "0123456789ab"); err != nil {
-			t.Fatalf("%v: %v", iso, err)
-		}
 	}
 	// No Workspace with Docker access: kit.dockerd may be absent.
 	if _, err := ParseConverged(edit(t, func(m map[string]any) {
@@ -459,7 +462,7 @@ func TestTheConvergedGainsNoPrivilege(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, iso := range []string{CaseVM, CaseNode} {
+	for _, iso := range []string{onKata, onNode} {
 		in := inputIn(t, "ticket/coder", iso)
 		in.C.Workspaces = c.Workspaces
 		f := c.Workspaces["ticket/coder"]
@@ -489,7 +492,7 @@ func TestTheConvergedGainsNoPrivilege(t *testing.T) {
 // The placement is each Workspace's own (ADR-0052): two Workspaces of one Assembly land on the nodes
 // of their own Node class, the Sandbox pod and the Command pod alike, and neither has the other's.
 func TestEachWorkspaceHasItsOwnPlacement(t *testing.T) {
-	coderIn, reviewIn := inputIn(t, "ticket/coder", CaseVM), inputIn(t, "review", CaseVM)
+	coderIn, reviewIn := inputIn(t, "ticket/coder", onKata), inputIn(t, "review", onKata)
 	for _, tc := range []struct {
 		in       Input
 		selector map[string]string
@@ -517,5 +520,15 @@ func TestEachWorkspaceHasItsOwnPlacement(t *testing.T) {
 		coder(m)["placement"] = map[string]any{"nodeSelector": map[string]any{"not a label": "x"}}
 	}), "0123456789ab"); err == nil || !strings.Contains(err.Error(), "placement.nodeSelector") {
 		t.Fatalf("a nodeSelector that is no label: %v", err)
+	}
+	for what, leftOut := range map[string]any{
+		"no RuntimeClass": map[string]any{"Not A Name": []any{"a"}},
+		"no node":         map[string]any{"kata-jr2": []any{"not a node"}},
+	} {
+		if _, err := ParseConverged(edit(t, func(m map[string]any) {
+			coder(m)["placement"] = map[string]any{"leftOut": leftOut}
+		}), "0123456789ab"); err == nil || !strings.Contains(err.Error(), "placement.leftOut") {
+			t.Fatalf("leftOut with %s: %v", what, err)
+		}
 	}
 }

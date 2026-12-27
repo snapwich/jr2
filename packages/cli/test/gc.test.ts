@@ -144,8 +144,10 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): Fake {
     serverVersion: async () => assert.fail("gc reads no version") as never,
     dryRunCreate: async () => assert.fail("gc dry-runs nothing") as never,
     create: async () => assert.fail("unused") as never,
+    createObject: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     // The delete with a precondition: a Command object (ADR-0068).
+    patchMeta: async () => assert.fail("unused") as never,
     deleteIf: async (o: { apiPath: string; uid: string; resourceVersion: string }) => {
       assert.match(o.apiPath, /^\/apis\/jr2\.dev\/v1alpha1\/namespaces\/[^/]+\/commands\/[^/]+$/);
       kube.deleted.push(`${o.apiPath.split("/")[5]}/command/${o.apiPath.split("/")[7]} ${o.uid} ${o.resourceVersion}`);
@@ -161,7 +163,10 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): Fake {
       if (o.kind.startsWith("sandboxes") && listing.noSandboxCrd) {
         throw new Error('error: the server doesn\'t have a resource type "sandboxes"');
       }
-      if (o.kind === "namespace") return (listing.namespaces ?? []).map((name) => ({ metadata: { name } })) as T[];
+      if (o.kind === "namespace") {
+        assert.equal(o.selector, "jr2.dev/instance,!jr2.dev/trial", "a Trial's namespace is no Instance (ADR-0089)");
+        return (listing.namespaces ?? []).map((name) => ({ metadata: { name } })) as T[];
+      }
       if (o.kind === "configmap" && o.selector === "jr2.dev/converged") {
         const nss = o.namespace !== undefined ? [o.namespace] : (listing.namespaces ?? []);
         // A deleted ConfigMap is gone from each later list, as on the API server.

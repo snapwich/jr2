@@ -1,8 +1,8 @@
-// The kernel boundary of a Sandbox (ADR-0085), as the tier sees it from outside the pod. In the Kata case (`@kvm`, a
+// The kernel boundary of a Sandbox (ADR-0085), as the tier sees it from outside the pod. On jr2's Kata (`@kvm`, a
 // cluster whose node has KVM) the Sandbox's pod is one VM on jr2's RuntimeClass: its containers run on the guest's
 // kernel, its folders on disk are block devices of the guest, the pod's seccomp profile holds there, and it mounts no
-// folder of its node. In the node's-kernel case (`@nokvm`, `just e2e-kind-nokvm`) the pod is
-// regular containers on the node's kernel, and `jr2 up` warns at each converge.
+// folder of its node. At the Level `node` (`@nokvm`, `just e2e-kind-nokvm`, ADR-0089) the pod is regular containers on the
+// node's kernel. What `jr2 up` reports of either is in kind-requirements.steps.ts.
 
 import { Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
@@ -47,31 +47,6 @@ function mountOf(mounts: string, path: string): { source: string; type: string; 
   }
   return found;
 }
-
-Then("jr2 up printed the Isolation case {string}", function (this: E2EWorld, which: string): void {
-  const said = `${this.last?.stdout ?? ""}${this.last?.stderr ?? ""}`;
-  if (which === "a kernel of its own") {
-    assert.match(
-      said,
-      /\nisolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node/,
-    );
-  } else if (which === "the node's kernel") {
-    // `jr2 up` installs no Kata, so the warning names what the Sandbox nodes lack (jr2's Kata) and the command that
-    // gives a kernel of its own on a node with KVM; the line under it names the node and what jr2's read of it found:
-    // the tier's node has a /dev/kvm that is not the KVM device (e2e/clusters/kind-nokvm.yaml).
-    const lines = said.split("\n");
-    const at = lines.findIndex((l) => l.startsWith("warning: isolation: the node's kernel"));
-    const shown = `the converge's lines of the case:\n${lines.slice(Math.max(at, 0), at + 4).join("\n")}`;
-    assert.match(
-      lines[at] ?? "",
-      /^warning: isolation: the node's kernel — no Sandbox node has Kata with jr2's handler, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds\. `jr2 cluster init` gives each Sandbox a kernel of its own on a node with KVM \(ADR-0085\):$/,
-      shown,
-    );
-    assert.match(lines[at + 1] ?? "", /^ {2}\S+: \/dev\/kvm on the node is not a character device$/, shown);
-  } else {
-    assert.fail(`no Isolation case "${which}"`);
-  }
-});
 
 Then("the run's Sandbox runs on a kernel of its own", { timeout: 120_000 }, async function (this: E2EWorld) {
   const { name, pod, nodeKernel } = await podOf(this);

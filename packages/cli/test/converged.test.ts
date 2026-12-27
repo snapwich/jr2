@@ -172,6 +172,7 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
       }),
     ],
     placements,
+    leftOut: { "kata-jr2": ["node-small-shm"] },
     heldManifest: manifest,
     heldValues: values,
     envFromKeys,
@@ -199,7 +200,6 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
       address: "jr2-orchestrator.jr2-demo.svc.cluster.local:9443",
       podLabels: { app: "jr2-orchestrator", "jr2.dev/instance": "demo" },
     },
-    isolation: { case: "vm", runtimeClass: "kata-jr2" },
     priorityClass: "jr2-sandbox",
     trust: "jr2-ca",
     pushSecrets: new Map([["github.com/acme/", "jr2-git-push-acme"]]),
@@ -246,9 +246,12 @@ test("each Workspace carries its own placement: its Node class's, or the Instanc
   assert.deepEqual(of("coder"), {
     nodeSelector: { "kubernetes.io/arch": "amd64" },
     tolerations: [{ key: "jr2.dev/sandbox", operator: "Exists", effect: "NoSchedule" }],
+    leftOut: { "kata-jr2": ["node-small-shm"] },
   });
-  assert.deepEqual(of("review"), { nodeSelector: { pool: "highmem" } });
+  assert.deepEqual(of("review"), { nodeSelector: { pool: "highmem" }, leftOut: { "kata-jr2": ["node-small-shm"] } });
   assert.doesNotMatch(JSON.stringify(converged), /nodeClass/);
+  // With no node left out, no Workspace's facts name one.
+  assert.doesNotMatch(JSON.stringify(convergedOf(fixtureInput({ leftOut: {} })).converged), /leftOut/);
 });
 
 // ADR-0086: when an Agent of the Instance has a guest harness, the `proxy` of each Sandbox's Custodian serves
@@ -611,8 +614,14 @@ test("the Egress list's refusals (ADR-0084): an address, a port of the Custodian
   );
 });
 
-test("Docker access in the node's-kernel case is refused, before anything is applied (ADR-0085)", () => {
-  assert.throws(() => convergedOf(fixtureInput({ isolation: { case: "node" } })), /Docker access.*node's kernel/);
+test("the converged ConfigMap states no RuntimeClass and no Level: they are facts of the cluster (ADR-0089)", () => {
+  const { converged } = convergedOf(fixtureInput());
+  assert.equal(converged.version, 3);
+  assert.doesNotMatch(JSON.stringify(converged), /isolation|runtimeClass|"level"/i);
+  assert.ok(
+    Object.values(converged.workspaces).some((w) => w.docker !== undefined),
+    "the fixture has Docker access",
+  );
 });
 
 test("a credentialed command that names a secret that the list does not hold is refused (ADR-0068)", () => {

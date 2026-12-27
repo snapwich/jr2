@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 
-export const KIND_BUDGET_MINUTES = 20;
+export const KIND_BUDGET_MINUTES = 21;
 const SLOWEST = 8;
 /** What the world logs in the message file when it throws a shared Instance away, before the reason. */
 export const THROWN_AWAY = "the shared Instance is thrown away";

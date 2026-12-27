@@ -59,8 +59,8 @@ definition can state.
   `/work`, the clone's config and objects, one uid and one Sandbox
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). Each one can write in each
   Worktree, make its own Worktrees and branches, and run its own programs and workflows. jr2 separates their identities
-  (the control credential, ADR-0076), not their files. It does so in each Isolation case, and with Docker access too:
-  the control credential is not in the Sandbox
+  (the control credential, ADR-0076), not their files. It does so on the node's kernel and on a kernel of its own, and
+  with Docker access too: the control credential is not in the Sandbox
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The `workspace`
   value, the review Worktree, the cut's rules (ADR-0075) and the rules for the project context
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)) keep an honest Agent on its path. They do not

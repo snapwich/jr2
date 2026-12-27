@@ -1,0 +1,263 @@
+{
+  "about": "The label keys of a pair and the form of its NetworkPolicies (ADR-0084, ADR-0089): what a controller of another owner can build on, and what the Trial of the Fence uses, so that the Trial and a live pair cannot drift apart. The operator owns the form: a test of packages/operator writes this file from the policies that it makes for a Workspace with an empty Egress list, no Held secret and no Repo, whose pair has the id `pair` (go test ./internal/workspace -run PairPolicy -args -update). A Workspace with more of these adds TCP ports to each rule that has port 443, and changes nothing else. `labels.trial` marks each object of the Trial, which the operator then does not read as a pair's; no object of a live pair has it. A test of packages/cli reads this file.",
+  "labels": {
+    "pair": "jr2.dev/pair",
+    "role": "jr2.dev/role",
+    "trial": "jr2.dev/trial"
+  },
+  "roles": {
+    "sandbox": "sandbox",
+    "command": "command",
+    "custodian": "custodian"
+  },
+  "pair": "abcdefghijkl",
+  "orchestrator": {
+    "app": "jr2-orchestrator",
+    "jr2.dev/instance": "demo"
+  },
+  "operator": {
+    "namespace": "jr2-system",
+    "labels": {
+      "control-plane": "controller-manager"
+    }
+  },
+  "policies": {
+    "sandbox": {
+      "podSelector": {
+        "matchLabels": {
+          "jr2.dev/pair": "abcdefghijkl",
+          "jr2.dev/role": "sandbox"
+        }
+      },
+      "egress": [
+        {
+          "ports": [
+            {
+              "protocol": "UDP",
+              "port": 53
+            },
+            {
+              "protocol": "TCP",
+              "port": 53
+            },
+            {
+              "protocol": "TCP",
+              "port": 80
+            },
+            {
+              "protocol": "TCP",
+              "port": 443
+            },
+            {
+              "protocol": "TCP",
+              "port": 7443
+            },
+            {
+              "protocol": "TCP",
+              "port": 7444
+            }
+          ],
+          "to": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "jr2.dev/pair": "abcdefghijkl",
+                  "jr2.dev/role": "custodian"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    },
+    "command": {
+      "podSelector": {
+        "matchLabels": {
+          "jr2.dev/pair": "abcdefghijkl",
+          "jr2.dev/role": "command"
+        }
+      },
+      "egress": [
+        {
+          "ports": [
+            {
+              "protocol": "UDP",
+              "port": 53
+            },
+            {
+              "protocol": "TCP",
+              "port": 53
+            },
+            {
+              "protocol": "TCP",
+              "port": 80
+            },
+            {
+              "protocol": "TCP",
+              "port": 443
+            },
+            {
+              "protocol": "TCP",
+              "port": 7444
+            }
+          ],
+          "to": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "jr2.dev/pair": "abcdefghijkl",
+                  "jr2.dev/role": "custodian"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    },
+    "custodian": {
+      "podSelector": {
+        "matchLabels": {
+          "jr2.dev/pair": "abcdefghijkl",
+          "jr2.dev/role": "custodian"
+        }
+      },
+      "ingress": [
+        {
+          "ports": [
+            {
+              "protocol": "UDP",
+              "port": 53
+            },
+            {
+              "protocol": "TCP",
+              "port": 53
+            },
+            {
+              "protocol": "TCP",
+              "port": 80
+            },
+            {
+              "protocol": "TCP",
+              "port": 443
+            },
+            {
+              "protocol": "TCP",
+              "port": 7443
+            },
+            {
+              "protocol": "TCP",
+              "port": 7444
+            }
+          ],
+          "from": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "jr2.dev/pair": "abcdefghijkl",
+                  "jr2.dev/role": "sandbox"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ports": [
+            {
+              "protocol": "UDP",
+              "port": 53
+            },
+            {
+              "protocol": "TCP",
+              "port": 53
+            },
+            {
+              "protocol": "TCP",
+              "port": 80
+            },
+            {
+              "protocol": "TCP",
+              "port": 443
+            },
+            {
+              "protocol": "TCP",
+              "port": 7444
+            }
+          ],
+          "from": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "jr2.dev/pair": "abcdefghijkl",
+                  "jr2.dev/role": "command"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ports": [
+            {
+              "protocol": "TCP",
+              "port": 8443
+            },
+            {
+              "protocol": "TCP",
+              "port": 8444
+            }
+          ],
+          "from": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "app": "jr2-orchestrator",
+                  "jr2.dev/instance": "demo"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ports": [
+            {
+              "protocol": "TCP",
+              "port": 8080
+            },
+            {
+              "protocol": "TCP",
+              "port": 8081
+            },
+            {
+              "protocol": "TCP",
+              "port": 8082
+            }
+          ],
+          "from": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "control-plane": "controller-manager"
+                }
+              },
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "jr2-system"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "policyTypes": [
+        "Ingress"
+      ]
+    }
+  }
+}

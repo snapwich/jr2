@@ -710,6 +710,23 @@ test("a status of wrong types is data: each such field is absent, nothing throws
   }
 });
 
+test("placing hears why no Sandbox is made while no node has the Proofs, also before the pair has a pod (ADR-0089)", async () => {
+  const { api, port } = cluster();
+  try {
+    const waits: PlacingWait[] = [];
+    const p = port.place(req(), { onWait: (w) => waits.push(w) });
+    await until(() => api.object("workspaces", NAME) !== undefined);
+    const unproven = "no node has the Proof of kernel for the RuntimeClass kata-jr2";
+    api.setStatus("workspaces", NAME, { phase: "Pending", message: unproven, unproven });
+    await until(() => waits.length === 1);
+    assert.deepEqual(waits, [{ on: "node", message: unproven }]);
+    api.setStatus("workspaces", NAME, { phase: "Refused", message: "no" });
+    await assert.rejects(p);
+  } finally {
+    port.stop();
+  }
+});
+
 test("huge strings and control characters in the status are cut to the bound and made safe to print (ADR-0063)", async () => {
   const huge = `\u001b]52;c;cGF5bG9hZA==\u0007${"x".repeat(10 * 1024 * 1024)}`;
   const view = workspaceView({
@@ -718,6 +735,7 @@ test("huge strings and control characters in the status are cut to the bound and
     status: {
       phase: "Lost",
       message: huge,
+      unproven: huge,
       custodian: {
         refusal: huge,
         pod: {
@@ -733,6 +751,7 @@ test("huge strings and control characters in the status are cut to the bound and
   assert.doesNotMatch(view.message!, /[\u0000-\u0008\u000b-\u001f\u007f]/);
   assert.ok(view.message!.startsWith("�]52;c;"), "the escape is no escape");
   assert.ok(view.custodian.refusal!.length <= MAX_STATUS_TEXT);
+  assert.ok(view.unproven!.length <= MAX_STATUS_TEXT);
   assert.equal(view.custodian.pod!.containers.length, 16, "the containers are cut to the CRD's bound");
   assert.ok(view.custodian.pod!.containers.every((c) => (c.waiting?.message?.length ?? 0) <= MAX_STATUS_TEXT));
   assert.ok(view.custodian.pod!.name!.length <= 253);

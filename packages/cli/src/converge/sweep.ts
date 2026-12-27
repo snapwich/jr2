@@ -34,7 +34,7 @@
 import { IMAGES_CONFIGMAP, IMAGES_KEY } from "@jr2/orchestrator/internal";
 import { CONVERGED_KEY, CONVERGED_PREFIX, LABEL_CONVERGED } from "./converged.ts";
 import { formatBytes, mergeSweeps, sweepHost, sweepNodes, type BuildPort, type SweepResult } from "./build.ts";
-import { LABEL_INSTANCE, OPERATOR_NAMESPACE } from "./deploy.ts";
+import { INSTANCE_NAMESPACE_SELECTOR, LABEL_TRIAL, OPERATOR_NAMESPACE } from "./deploy.ts";
 import { isMissingResourceType, type KubeAdmin } from "../kube.ts";
 import { activity, type Io } from "../output.ts";
 
@@ -55,7 +55,7 @@ export function kindCluster(context: string): string | undefined {
  * the scope every other root was narrowed to, worth reporting in a dry run. */
 export type Roots = { keep: Set<string>; namespaces: string[] };
 
-type NamespacedObject = { metadata: { name: string; namespace?: string } };
+type NamespacedObject = { metadata: { name: string; namespace?: string; labels?: Record<string, string> } };
 type ConfigMapObject = NamespacedObject & { data?: Record<string, string> };
 type SandboxObject = NamespacedObject & {
   spec?: {
@@ -89,8 +89,8 @@ export async function readRoots(
   ctx: { context?: string } = {},
   removed: ReadonlySet<string> = new Set(),
 ): Promise<Roots> {
-  // A bare-key selector: every namespace that belongs to SOME instance, whichever they are.
-  const namespaces = (await kube.listJson({ kind: "namespace", selector: LABEL_INSTANCE, ...ctx })).map(
+  // Every namespace that belongs to SOME instance, whichever they are.
+  const namespaces = (await kube.listJson({ kind: "namespace", selector: INSTANCE_NAMESPACE_SELECTOR, ...ctx })).map(
     (n) => n.metadata.name,
   );
   const instanceNs = new Set(namespaces);
@@ -136,11 +136,13 @@ export async function readRoots(
     for (const ref of volumeRefs(pod?.volumes)) keep.add(ref);
   }
 
-  // 3. what is running right now — plus the operator, which lives in the shared `jr2-system`.
+  // 3. what is running right now — plus the operator, which lives in the shared `jr2-system`, and the pods of a Trial
+  // that another command runs in a namespace of its own (ADR-0089).
   const pods = await kube.listJson<PodObject>({ kind: "pod", allNamespaces: true, ...ctx });
   for (const pod of pods) {
     const ns = pod.metadata.namespace ?? "";
-    if (!instanceNs.has(ns) && ns !== OPERATOR_NAMESPACE) continue;
+    const trial = pod.metadata.labels?.[LABEL_TRIAL] !== undefined;
+    if (!instanceNs.has(ns) && ns !== OPERATOR_NAMESPACE && !trial) continue;
     const spec = pod.spec ?? {};
     for (const c of [...(spec.containers ?? []), ...(spec.initContainers ?? []), ...(spec.ephemeralContainers ?? [])]) {
       if (c.image) keep.add(c.image);

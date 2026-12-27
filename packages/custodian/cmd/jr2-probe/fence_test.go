@@ -225,7 +225,9 @@ func TestFenceWritesItsLineToTheTerminationMessageAndStdout(t *testing.T) {
 
 func TestFenceRefusesTargetsItCannotRead(t *testing.T) {
 	for _, raw := range []string{"", "{}", "[]", `[{"name":"x","proto":"sctp","host":"1.1.1.1","port":1}]`,
-		`[{"name":"x","proto":"tcp","host":"1.1.1.1","port":0}]`, `[{"proto":"tcp","host":"1.1.1.1","port":1}]`} {
+		`[{"name":"x","proto":"tcp","host":"1.1.1.1","port":0}]`,
+		`[{"name":"x","clause":"others","proto":"tcp","host":"1.1.1.1","port":1}]`,
+		`[{"name":"x","claus":"other","proto":"tcp","host":"1.1.1.1","port":1}]`, `[{"proto":"tcp","host":"1.1.1.1","port":1}]`} {
 		if code, _ := call([]string{"fence", raw}, nil); code != 2 {
 			t.Errorf("%q: exit %d, want 2", raw, code)
 		}
@@ -256,7 +258,7 @@ func TestAUDPCheckReadsTheDNSAnswerWhenTheQUICWriteIsTooLarge(t *testing.T) {
 	old := quicVersionProbe
 	quicVersionProbe = make([]byte, 70000)
 	t.Cleanup(func() { quicVersionProbe = old })
-	r := dialUDP(pc.LocalAddr().String(), 2*time.Second, time.Now())
+	r := dialUDP(pc.LocalAddr().String(), 2*time.Second, time.Now(), false)
 	if !r.answered || r.how != "a datagram came back" {
 		t.Fatalf("got %+v, want the DNS answer", r)
 	}

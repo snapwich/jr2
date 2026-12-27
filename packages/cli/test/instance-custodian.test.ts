@@ -7,7 +7,9 @@ import { createPrivateKey, sign, verify, createPublicKey } from "node:crypto";
 import {
   instanceCustodianObjects,
   instanceProxyFile,
+  liveOffNodes,
   newCustodianKey,
+  offNodesOf,
   rawPublicKeyOf,
   type InstanceCustodianInput,
 } from "../src/converge/instance-custodian.ts";
@@ -42,6 +44,7 @@ const input = (): InstanceCustodianInput => ({
   clusterCidrs: ["10.244.0.0/16", "10.96.0.0/16"],
   trust: false,
   priorityClass: "jr2-control",
+  offNodes: [],
   digest: "d1",
 });
 
@@ -161,4 +164,79 @@ test("the Instance Custodian's proxy file carries a Held secret's stated scheme,
   const file = instanceProxyFile({ ...base, proxy: { ...base.proxy, held } });
   assert.equal(file.secrets[0]?.scheme, "Splunk");
   assert.equal("scheme" in file.secrets[1]!, false, "absent: the token schemes and the bare Stand-in");
+});
+
+test("the list of nodes that the pod stays off loses a node only where the Fence holds now or the node left the cluster, and only when the list must change (ADR-0084)", async () => {
+  const nodes = ["a", "b", "x", "y", "z"];
+  for (const [live, off, holds, want, why] of [
+    [["x"], [], ["a"], ["x"], "x is cordoned"],
+    [["x"], [], ["a", "x"], ["x"], "x holds again: a shorter list would restart the pod"],
+    [["gone"], [], ["a"], ["gone"], "the node left the cluster: a shorter list would restart the pod"],
+    [["y", "x"], ["x"], ["a"], ["y", "x"], "the live order stays"],
+    [["x"], ["y"], ["a", "x"], ["y"], "a new node: the pod restarts, and x goes, which holds now"],
+    [["x"], ["z"], ["y"], ["x", "z"], "a new node, and x had no Trial now"],
+    [["x", "gone"], ["z"], ["y"], ["x", "z"], "a new node, and one that left the cluster"],
+    [["x", "z"], ["z", "y"], ["a"], ["x", "z", "y"], "a new node, and one that fails again"],
+    [["x"], [], ["x"], [], "the one node that holds now is in the live list"],
+    [["a", "b"], [], ["b"], ["a"], "the one node that holds now is in the live list, and a is cordoned"],
+    [["x"], [], [], ["x"], "no node runs an ordinary pod now"],
+    [[], ["x"], ["a"], ["x"], "no live list"],
+    [[], [], ["a"], [], "none"],
+  ] as const) {
+    assert.deepEqual(offNodesOf({ live, off, holds, nodes }), want, why);
+  }
+  // The read gives what the template states, and a read that fails is no absent list.
+  const { items } = JSON.parse(instanceCustodianObjects({ ...input(), offNodes: ["b", "a"] })) as { items: Item[] };
+  const asked: unknown[] = [];
+  const kube = (found: unknown[]) => ({ listJson: async <T>(o: unknown) => (asked.push(o), found as T[]) });
+  const at = { namespace: "myinst" };
+  assert.deepEqual(await liveOffNodes(kube(items.filter((i) => i.kind === "StatefulSet")), at), ["b", "a"]);
+  assert.deepEqual(asked, [
+    { kind: "statefulset", fieldSelector: "metadata.name=jr2-instance-custodian", namespace: "myinst" },
+  ]);
+  assert.deepEqual(await liveOffNodes(kube([]), at), []);
+  // Another writer changed the template: only the names that a required term keeps the pod off count.
+  const named = (...values: string[]) => ({ key: "metadata.name", operator: "NotIn", values });
+  const required = (...nodeSelectorTerms: object[]) => ({
+    nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms } },
+  });
+  const expression = { key: "pool", operator: "NotIn", values: ["x"] };
+  for (const [affinity, want] of [
+    [{ podAntiAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ topologyKey: "zone" }] } }, []],
+    [
+      {
+        nodeAffinity: {
+          preferredDuringSchedulingIgnoredDuringExecution: [{ weight: 1, preference: { matchFields: [named("a")] } }],
+        },
+      },
+      [],
+    ],
+    [required({ matchExpressions: [expression] }), []],
+    [required({ matchFields: [{ ...named("a"), operator: "In" }, named("b")] }), ["b"]],
+    [required({ matchFields: [named("a", "b")] }, { matchFields: [named("a")] }), ["a", "b"]],
+    [{ nodeAffinity: {} }, []],
+    [undefined, []],
+  ] as const) {
+    const changed = { spec: { template: { spec: { affinity } } } };
+    assert.deepEqual(await liveOffNodes(kube([changed]), at), want, JSON.stringify(affinity));
+  }
+  await assert.rejects(liveOffNodes({ listJson: () => Promise.reject(new Error("no answer")) }, at), /no answer/);
+});
+
+test("the pod stays off the nodes where the Fence does not hold: one name in each expression of one term (ADR-0084)", () => {
+  const podOf = (offNodes: string[]) =>
+    (JSON.parse(instanceCustodianObjects({ ...input(), offNodes })) as { items: Item[] }).items.find(
+      (i) => i.kind === "StatefulSet",
+    )!.spec.template.spec;
+  assert.equal(podOf([]).affinity, undefined);
+  assert.deepEqual(podOf(["a", "b"]).affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution, {
+    nodeSelectorTerms: [
+      {
+        matchFields: [
+          { key: "metadata.name", operator: "NotIn", values: ["a"] },
+          { key: "metadata.name", operator: "NotIn", values: ["b"] },
+        ],
+      },
+    ],
+  });
 });

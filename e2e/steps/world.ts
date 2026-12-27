@@ -85,9 +85,11 @@ const TMP_BASE = fileURLToPath(new URL("../.tmp/", import.meta.url));
  */
 const KIND_DIR = fileURLToPath(new URL("../kind-instance/", import.meta.url));
 /** @kind @docker: the Instance with Docker access (ADR-0085), shared like KIND_DIR. Its own, because
- * `jr2 up` refuses a Machine with Docker access in the node's-kernel case, which the no-KVM profile
- * converges the kind instance in. */
+ * `jr2 up` refuses a Machine with Docker access where the cluster's record names no RuntimeClass (ADR-0089), and
+ * the no-KVM profile converges the kind instance on such a cluster. */
 const DOCKER_DIR = fileURLToPath(new URL("../docker-instance/", import.meta.url));
+/** The @kind tier's Instance with an Instance Custodian and no Workspace. */
+const MENU_DIR = fileURLToPath(new URL("../menu-instance/", import.meta.url));
 /** How long one status read (`readRun`) may take. */
 const READ_RUN_MS = 30_000;
 /** How much of a run's feed `recordFeed` keeps: the last bytes, where an Effect's output settles. */
@@ -562,6 +564,11 @@ export class E2EWorld {
   async setupDocker(): Promise<void> {
     await this.setupKind();
     this.dir = DOCKER_DIR;
+  }
+
+  /** @kind: this scenario converges the Instance with no Workspace, in the namespace that `setupKind` made for it. */
+  useMenuInstance(): void {
+    this.dir = MENU_DIR;
   }
 
   /**

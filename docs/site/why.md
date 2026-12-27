@@ -141,9 +141,10 @@ the two lines from the Custodian go through. The Sandbox can send to its [Custod
 and to nothing else. All traffic of its programs goes to `proxy`, which carries a connection only to a name that the
 [Egress list](reference/glossary.md#egress-list) of the Workspace permits. It refuses all else, with a reason. The
 Sandbox cannot reach another Sandbox, a node or the cluster.
-[Workspaces](concepts/workspaces.md#the-network-of-a-sandbox) shows each way out of a Sandbox. Where a node has KVM and
-jr2's Kata, each Sandbox also runs on a kernel of its own, in a Kata Containers VM. Thus code in a Sandbox that finds a
-bug in a kernel gets that VM, not the node.
+[Workspaces](concepts/workspaces.md#the-network-of-a-sandbox) shows each way out of a Sandbox. Each Sandbox also runs on
+a kernel of its own, unless the admin of the cluster accepted less. Thus code in a Sandbox that finds a bug in a kernel
+gets that kernel, not the node. jr2 [proves this on each node](concepts/converge.md#what-a-sandbox-needs-of-its-cluster)
+before a Sandbox lands there.
 
 jr2 keeps each credential out of the Sandbox, where the code of the Agents runs. The one exception is the token of a
 Turn of a guest harness (below).

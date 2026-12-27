@@ -5,10 +5,10 @@
 //
 // The option is `docker?: boolean | { enabled: true, resources? }`. With no value, or `false`, the
 // Sandbox has no Docker daemon. With `true`, or the object form, the Sandbox's pod has a container
-// `dockerd`, from the Kit image `jr2-dockerd`, privileged in the guest of its VM, whose daemon runs as
-// root there: so only a Sandbox on a kernel of its own can have it, and a Workspace that asks for it
-// outside the VM case is refused, never given less in silence. The object form holds the daemon's
-// share of the Size. A customization can change the value, as it can change the Size: Docker access
+// `dockerd`, from the Kit image `jr2-dockerd`, privileged in the Sandbox's kernel, whose daemon runs as
+// root there: so only a Sandbox on a kernel of its own can have it, and a Workspace that asks for it is
+// refused where no node has that Proof (ADR-0089), never given less in silence. The object form holds
+// the daemon's share of the Size. A customization can change the value, as it can change the Size: Docker access
 // gives Workspace code nothing of jr2's.
 
 import { assertSize, type Size } from "./size.ts";

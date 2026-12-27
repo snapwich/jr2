@@ -23,10 +23,9 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
 - The control of a run is in the Orchestrator. An Agent cannot change its own Machine. It can only pick from its
   [Menu](../reference/glossary.md#menu), and the Orchestrator decides what each pick does.
 - Each Workspace has its own Sandbox: a pod with its own filesystem, network and processes. Agents in two Workspaces
-  share no files and no ports. Where a node has KVM and jr2's Kata, the pod of each Sandbox runs in a Kata Containers
-  VM, with a kernel of its own. Thus a bug in a kernel does not give the node to the code in the Sandbox. The
-  [Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which. [Workspaces](workspaces.md)
-  tells more.
+  share no files and no ports. Each Sandbox also runs on a kernel of its own, unless the admin of the cluster accepted
+  less. Thus a bug in a kernel does not give the node to the code in the Sandbox.
+  [Workspaces](workspaces.md#the-kernel-of-a-sandbox) tells more.
 - jr2 keeps no program and no secret of its own in a Sandbox, other than the
   [guest agent](../reference/glossary.md#guest-agent). The guest agent holds no secret, and it decides nothing. Thus
   [Workspace code](../reference/glossary.md#workspace-code) can be root in the Sandbox and get no key of jr2's. While a
@@ -203,7 +202,8 @@ The Instance Custodian is the Custodian that serves no Sandbox. It is one Statef
   when a Machine puts an Effect there or a Hook needs it.
 
 The Instance Custodian runs no Workspace code, so it is behind no Fence. The NetworkPolicies of the namespace admit only
-the Orchestrator to it.
+the Orchestrator to it. `jr2 up` keeps it off each node where no [Trial](../reference/glossary.md#trial) showed that the
+Fence holds.
 
 ### The Effector
 
@@ -235,7 +235,7 @@ The Orchestrator and each Effector speak with mutual TLS, as the Orchestrator an
 The Fence is a NetworkPolicy, outside the pod. The operator writes it before it makes the pods: the Sandbox can send
 only to the pod of its own Custodian, on the ports of `proxy` and the two ports where its guest agent connects. Thus the
 Sandbox cannot reach another Sandbox, another Custodian, a node, the API server or a public address. The CNI of the
-cluster enforces the Fence, and `jr2 up` refuses to converge while it does not hold.
+cluster enforces the Fence. A node where it does not hold gets no Sandbox.
 [Workspaces](workspaces.md#the-network-of-a-sandbox) tells more.
 
 ## The Sandbox
@@ -248,18 +248,22 @@ agent, in the `sandbox` container. Thus the Working tools reach the tools of the
 that it runs are children of the guest agent too. One Sandbox serves all the Agents of its Workspace.
 
 No program in the Sandbox is confined by jr2. A Sandbox behaves like an ordinary Linux host. Enforcement is outside it:
-in the Fence, in the Custodian, and in the kernel boundary of its Isolation case.
+in the Fence, in the Custodian, and in the kernel of the Sandbox.
 
 ## The operator
 
 The operator is jr2's Kubernetes operator. One copy serves the whole cluster: it runs in the namespace `jr2-system`, and
 each Instance on the cluster shares it. By default, `jr2 up` converges it. With `operator.manage: false`, you run it
 yourself. In both cases, the admission policy `jr2-operator-boundary` keeps the writes of the operator in the namespaces
-of the Instances. With `operator.manage: false`, `jr2 up` does not apply the policy:
-[`jr2 cluster init`](../reference/cli.md#cluster-init) applies it, and `jr2 up` refuses to converge while the policy or
-its binding is not on the cluster, or is not the one that the Kit of the Instance applies. The refusal tells the
-cluster's admin to run `jr2 cluster init` of that Kit version. After an upgrade of the Kit, the admin runs it again. The
-operator's manifest also needs the PriorityClass `jr2-control`, which `jr2 up` makes.
+of the Instances. With `operator.manage: false`, `jr2 up` applies neither this policy nor the policy of Docker access,
+`jr2-sandbox-privileged`: [`jr2 cluster init`](../reference/cli.md#cluster-init) applies both. `jr2 up` refuses to
+converge while a policy that the Instance needs is absent, or is not the one that the Kit of the Instance applies. The
+refusal tells the cluster's admin to run `jr2 cluster init` of that Kit version. After an upgrade of the Kit, the admin
+runs it again. `jr2 up` also writes no Proof then: the admin runs `jr2 cluster prove`. The operator's manifest also
+needs the PriorityClass `jr2-control`, which `jr2 up` makes.
+
+The operator places a Sandbox only on a node with each [Proof](../reference/glossary.md#proof) that its Workspace needs.
+It reads the Proofs, and it writes none ([Converge](converge.md#trials-and-proofs)).
 
 From each Workspace object, the operator makes these objects, in this order: the NetworkPolicies of the pair and the
 Service of the Custodian; the ConfigMap of `proxy`; the Custodian pod; and, after the Custodian is Ready, the Sandbox
@@ -349,7 +353,8 @@ An upload from the Sandbox gets 403. A `push` uploads its large files with the p
   which `proxy` takes only for the Turn's models. The guest agent holds no secret.
 - A Sandbox reaches only its own Custodian. It reaches no other Sandbox, no other Custodian, no node and no Service of
   the cluster.
-- `jr2 up` refuses to converge while the CNI of the cluster does not enforce the Fence.
+- A node where the CNI of the cluster does not enforce the Fence gets no Sandbox. `jr2 up` refuses to converge when that
+  is each Sandbox node of a Workspace.
 - agent-sandbox makes the pod of each Sandbox and changes nothing in its spec.
 - A Sandbox has one pod for its life. A lost pod is never made again: `jr2-sandbox-created-once` refuses a second pod.
 
@@ -377,5 +382,6 @@ An upload from the Sandbox gets 403. A `push` uploads its large files with the p
   [ADR-0063](../reference/decisions/0063-the-orchestrator-watches-the-cluster.md),
   [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md),
   [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md),
-  [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md) and
+  [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md),
   [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)
+  and [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)

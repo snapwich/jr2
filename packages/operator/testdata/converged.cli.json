@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "assembly": "0123456789ab",
   "kit": {
     "harness": {
@@ -51,10 +51,6 @@
       "app": "jr2-orchestrator",
       "jr2.dev/instance": "demo"
     }
-  },
-  "isolation": {
-    "case": "vm",
-    "runtimeClass": "kata-jr2"
   },
   "priorityClass": "jr2-sandbox",
   "trust": "jr2-ca",
@@ -171,7 +167,12 @@
             "operator": "Exists",
             "effect": "NoSchedule"
           }
-        ]
+        ],
+        "leftOut": {
+          "kata-jr2": [
+            "node-small-shm"
+          ]
+        }
       },
       "workGroup": 2000,
       "fallbackUser": true,
@@ -337,6 +338,11 @@
       "placement": {
         "nodeSelector": {
           "pool": "highmem"
+        },
+        "leftOut": {
+          "kata-jr2": [
+            "node-small-shm"
+          ]
         }
       },
       "fallbackUser": true,

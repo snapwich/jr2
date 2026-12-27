@@ -10,9 +10,9 @@
 # Each node has the settings of the node of e2e/clusters/kind.yaml, and the two files must agree: the host's
 # /dev/shm over the node's, the cgroupfs driver of the kubelet and of runc, and the two short periods of the kubelet
 # (e2e/clusters/kind.yaml says why).
-# The two nodes mount the one /dev/shm of the runner. Kata's QEMU makes the file of each VM's memory there with a unique
-# name, and removes its name at once, so the VMs of the two nodes do not share a file; the guest memory of each Sandbox
-# that runs at once is in that one tmpfs. No device of the host is mounted: each node is privileged and sees the host's
+# The two nodes mount the one /dev/shm of the runner, which QEMU needs and Cloud Hypervisor (amd64) does not. QEMU makes
+# the file of each VM's memory there with a unique name, and removes its name at once, so the VMs of the two nodes do not
+# share a file; the guest memory of each Sandbox that runs at once is then in that one tmpfs. No device of the host is mounted: each node is privileged and sees the host's
 # /dev/kvm by itself (e2e/clusters/kind-nokvm.yaml says why a mount is not safe).
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4

@@ -599,8 +599,9 @@ export type Toleration = {
 /** One set of nodes that a Sandbox may run on. In `sandbox` itself, it is the set of each Workspace
  * that names no Node class; in `sandbox.nodeClasses`, it is the set of that class. With neither key,
  * a Sandbox runs wherever an ordinary pod runs: on a node that is not cordoned and has no taint. A
- * person puts no jr2 label on a node; in the VM case `jr2 up` adds jr2's own label of the nodes
- * that passed its trials (ADR-0085). `jr2 up` reports each set and warns when it is empty. */
+ * person puts no jr2 label on a node. Of these nodes, a Sandbox lands only on one that has the Proof
+ * of each Requirement that its Workspace needs (ADR-0089). `jr2 up` reports each set and warns when
+ * it is empty. */
 export type SandboxPlacement = {
   /** The pod's `nodeSelector`: a Sandbox node must have every one of these labels. Default: none. */
   nodeSelector?: Readonly<Record<string, string>>;
@@ -610,21 +611,13 @@ export type SandboxPlacement = {
   tolerations?: readonly Toleration[];
 };
 
-/** How `jr2 up` judges host `AF_VSOCK` reachability from a Sandbox in the VM case (ADR-0085). */
-export type SandboxVsock = "isolated" | "no-listeners" | "warn";
-
-/** `sandbox.vsock` when the config sets none (ADR-0085). */
-export const SANDBOX_VSOCK_DEFAULT: SandboxVsock = "isolated";
-
-/** Every accepted value of `sandbox.vsock` (ADR-0085). */
-export const SANDBOX_VSOCK_VALUES: readonly SandboxVsock[] = ["isolated", "no-listeners", "warn"];
-
-// The Instance's Sandbox defaults (ADR-0052, ADR-0060, ADR-0085).
+// The Instance's Sandbox defaults (ADR-0052, ADR-0060).
 /** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), the Node
- * classes that its Machines name, the Size of a Workspace that states none, the env of its `sandbox`
- * container, and how `jr2 up` judges host `AF_VSOCK` reachability in the VM case. The config load
- * refuses a `sandbox` that is not an object:
- * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, nodeClasses?, resources?, env?, envFrom?, vsock? }`.
+ * classes that its Machines name, the Size of a Workspace that states none, and the env of its
+ * `sandbox` container. No key names a RuntimeClass or lowers a Requirement: each is a fact of the
+ * cluster, and its admin writes it with `jr2 cluster init` and `jr2 cluster accept` (ADR-0089). The
+ * config load refuses a `sandbox` that is not an object:
+ * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, nodeClasses?, resources?, env?, envFrom? }`.
  * A key that this type does not have fails the typecheck that `jr2 up` runs. */
 export type SandboxConfig = SandboxPlacement & {
   // Complete, never a patch of the two keys above (ADR-0052): a class is an alternative to them, as a
@@ -669,25 +662,6 @@ export type SandboxConfig = SandboxPlacement & {
    * `<file> at sandbox.resources.requests is not accepted`.
    */
   resources?: Size;
-  // Host AF_VSOCK reachability policy in the VM case (ADR-0085).
-  /** How `jr2 up` judges host `AF_VSOCK` reachability from a Sandbox in the VM case (ADR-0085).
-   *
-   * - `"isolated"` (default): every Sandbox node must pass the vsock-isolation trial, proving that a
-   *   guest on `kata-jr2` with no seccomp filter cannot connect to a host `AF_VSOCK` listener
-   *   (Cloud Hypervisor, Firecracker, or Linux 7.0+ with `net.vsock.child_ns_mode = local`).
-   * - `"no-listeners"`: admits a Sandbox node if it passed the vsock-isolation trial or if it is not
-   *   a kind node and the node read's root-network-namespace scan succeeded with no vsock listener.
-   * - `"warn"`: prints the vsock line for each Sandbox node and never refuses. Without Docker access,
-   *   guest seccomp blocks `socket(AF_VSOCK)` (on x86-64 a 32-bit `socketcall` bypasses it); with
-   *   Docker access, a privileged or unconfined container bypasses guest seccomp completely.
-   *
-   * jr2 does not hold this value on a kind node: kind is a cluster for development, and a kind
-   * node is a container on the host's kernel, so no value can be proven there. On a kind node that
-   * does not meet the value, `jr2 up` prints a warning and goes on. On each other node, it refuses.
-   *
-   * Applies in the VM case only. The config load refuses any other value:
-   * `<file> at sandbox.vsock: <value> is not a vsock policy — expected "isolated", "no-listeners" or "warn" (ADR-0085)`. */
-  vsock?: SandboxVsock;
 };
 
 // The PriorityClasses jr2's pods run under (ADR-0060). Absent, `jr2 up` creates two,
@@ -1261,14 +1235,18 @@ export type JR2Config = {
      * `jr2 up` refuses and names the ConfigMap. With `true`, `jr2 up` makes the Secret when it is
      * absent, and at each converge it applies the ConfigMap from the Secret's public key.
      *
-     * With `false`, `jr2 up` makes no pod and writes no object in `jr2-system`. It reads only the
-     * ConfigMap `jr2-capability-key` and the ConfigMap `jr2-kata-nodes` there. The second is the
-     * record of the facts of each node (KVM, vsock and the size of `/dev/shm`) that
-     * `jr2 cluster init` writes, so the cluster's admin runs `jr2 cluster init` first, and again
-     * after a node joins. `jr2 up` names each Sandbox node that the record does not have, and it
-     * refuses when the record has no Sandbox node. With `true`, `jr2 up` reads each Sandbox node
-     * with a short pod in `jr2-system` at each converge, and writes the record. In both cases the
-     * trial pod of jr2's Kata runs in the Instance's namespace. One more read names `jr2-system`:
+     * With `false`, `jr2 up` makes no pod and writes no object in `jr2-system`, and it runs no Trial
+     * of a Proof (ADR-0089). Only the Trial of the Fence in the Instance's namespace runs: it gates that
+     * converge and gives no Proof. `jr2 up` reads three ConfigMaps in `jr2-system`: `jr2-capability-key`; the
+     * cluster's record `jr2-cluster`, which names the RuntimeClasses for Sandboxes and each lower
+     * Level that the admin accepted; and `jr2-kata-nodes`, with the facts of each node (KVM, vsock
+     * and the size of `/dev/shm`). It reads the Proofs on the nodes, writes none, and refuses when no
+     * Sandbox node has the Proofs that a Workspace needs. So the cluster's admin runs
+     * `jr2 cluster init` first, and `jr2 cluster prove` again after a change of the nodes. With
+     * `true`, at each converge `jr2 up` reads each Sandbox node with a short pod in `jr2-system`,
+     * runs the Trials there and in namespaces that it makes for a Trial and deletes, and writes the Proofs on the nodes, so
+     * its user needs `patch` on nodes, and `impersonate` on the ServiceAccount
+     * `jr2-controller-manager` of `jr2-system`. One more read names `jr2-system`:
      * after each converge, the sweep of images lists the pods of each namespace, so it needs
      * `list` on pods in all namespaces, and it keeps each image that a pod of `jr2-system` runs.
      * With no such right, the sweep is skipped with a warning, and the converge stands.
@@ -1743,24 +1721,24 @@ function checkRates(rates: unknown, at: string): void {
   }
 }
 
-/** `sandbox.nodeClasses` (ADR-0052), `sandbox.resources` (ADR-0060) and `sandbox.vsock` (ADR-0085) SHAPE, checked at
- * load by field. */
+/** `sandbox.nodeClasses` (ADR-0052) and `sandbox.resources` (ADR-0060) SHAPE, checked at load by field. A config that
+ * still has `sandbox.vsock` is refused: a Level is a fact of the cluster, and only its admin lowers one (ADR-0089). */
 function checkSandbox(sandbox: unknown, where: string): void {
   if (typeof sandbox !== "object" || sandbox === null || Array.isArray(sandbox)) {
     throw new Error(
       `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, nodeClasses?, resources?, env?, ` +
-        "envFrom?, vsock? }",
+        "envFrom? }",
     );
   }
   const { nodeClasses, resources, vsock } = sandbox as { nodeClasses?: unknown; resources?: unknown; vsock?: unknown };
   if (nodeClasses !== undefined) checkNodeClasses(nodeClasses, `${where} at sandbox.nodeClasses`);
   if (resources !== undefined) assertSize(`${where} at sandbox.resources`, resources);
-  if (
-    vsock !== undefined &&
-    (typeof vsock !== "string" || !(SANDBOX_VSOCK_VALUES as readonly string[]).includes(vsock))
-  ) {
+  if (vsock !== undefined) {
     throw new Error(
-      `${where} at sandbox.vsock: ${JSON.stringify(vsock)} is not a vsock policy — expected "isolated", "no-listeners" or "warn" (ADR-0085)`,
+      `${where} at sandbox.vsock is not accepted: no key of an Instance lowers what a Sandbox requires of its cluster ` +
+        "(ADR-0089). Remove the key. Each Sandbox needs the full Level of `node-reach`. When the cluster cannot prove " +
+        "it, the cluster's admin accepts a lower Level for the whole cluster: `jr2 cluster accept node-reach " +
+        "no-listeners`, or `jr2 cluster accept node-reach open`",
     );
   }
 }

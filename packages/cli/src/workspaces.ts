@@ -326,7 +326,7 @@ export const kubectlWorkspaces: WorkspaceKube = {
 
   // Not `kubectl port-forward`: it enters the pod's network namespace on the node, and a Sandbox
   // on a kernel of its own has that namespace in its guest (ADR-0085). An exec reaches the
-  // container in each Isolation case.
+  // container on each RuntimeClass.
   relay({ namespace, pod, port, context }) {
     const child = spawn(
       "kubectl",

@@ -331,15 +331,19 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   operator, and the ConfigMap with `public` for `jr2 up`, before `jr2 up` converges an Instance whose Machines compose a
   Sandbox. Nothing checks that the two agree: with a ConfigMap of another key, the cache refuses each capability. The
   cluster's admin also runs `jr2 cluster init` first, which applies the admission policy that holds the operator's
-  writes
-  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)), and
-  reads each node and writes the record `jr2-kata-nodes` of the operator's namespace
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Then `jr2 up` makes
-  no pod and writes no object in the operator's namespace: there it reads only the ConfigMaps `jr2-capability-key` and
-  `jr2-kata-nodes`, so its user needs `list` on ConfigMaps there, and no right to make a pod there, which could mount
-  its Secrets. Its Kata trial runs in the Instance's namespace (ADR-0085). The image sweep after each converge lists the
-  pods of all namespaces, the operator's among them ([ADR-0039](0039-image-garbage-collects-by-reachability.md)); when
-  the cluster refuses that read, the sweep is skipped with a warning, and the converge stands.
+  writes ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md))
+  and the one of Docker access
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and runs each Trial
+  and writes the Proofs on the nodes
+  ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)). The admin runs
+  `jr2 cluster prove` again after a change of the nodes. Then `jr2 up` makes no pod and writes no object in the
+  operator's namespace: there it reads only the ConfigMaps `jr2-capability-key`, `jr2-kata-nodes` and the cluster's
+  record, so its user needs `list` on ConfigMaps there, and no right to make a pod there, which could mount its Secrets.
+  It writes no Proof and runs no Trial for one: it reads the Proofs of the nodes, and when no node has the Proofs that a
+  Workspace needs, it refuses and names `jr2 cluster prove`. In the Instance's namespace it runs what gates its own
+  converge there, the Fence's Trial and the server-side dry runs (ADR-0089). The image sweep after each converge lists
+  the pods of all namespaces, the operator's among them ([ADR-0039](0039-image-garbage-collects-by-reachability.md));
+  when the cluster refuses that read, the sweep is skipped with a warning, and the converge stands.
 - The operator has no git: there is no `Repo` kind and no cache agent. A Sandbox pod carries no git semantics and mounts
   no Repo; the clone is the attach's step after the Sandbox is Ready, and a Worktree is a Machine's cut (ADR-0004).
 - `workspace()`'s `repos` names at least one slot, or is `open` whole — in which case the `customize` that names the map

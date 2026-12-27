@@ -60,6 +60,7 @@ import {
   verifyOnPushRemote,
 } from "../lib/seed.ts";
 import { isSettled } from "../lib/run-settled.ts";
+import { requireTierRecord } from "../lib/cluster-record.ts";
 import { targetAnswered } from "../lib/fence-bytes.ts";
 import { E2EWorld } from "./world.ts";
 import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
@@ -169,7 +170,7 @@ async function instanceHarness(world: E2EWorld): Promise<HarnessAt> {
  * A GET on a Harness's wire, as the Orchestrator makes it (ADR-0058): mutual TLS on the Harness's
  * port, this side proving the placement's key, derived from the instance's signing key as the
  * Orchestrator derives it, and the Harness's key the only one accepted. The Custodian pod is reached
- * by a port-forward: it runs on the node's runtime, in each Isolation case (ADR-0085).
+ * by a port-forward: it runs on the node's runtime, whatever RuntimeClass a Sandbox has (ADR-0085).
  */
 export async function harnessGet(
   world: E2EWorld,
@@ -329,8 +330,7 @@ export async function waitSettled(world: E2EWorld, ms = 360_000): Promise<WsStat
 
 // --- given ---------------------------------------------------------------------------------------
 
-// 20 min: the FIRST converge of a session builds the Kit images (docker) and installs Kata on the
-// node (ADR-0085), and every converge stages and publishes the Assembly (pnpm deploy, then
+// 20 min: the FIRST converge of a session builds the Kit images (docker), and every converge stages and publishes the Assembly (pnpm deploy, then
 // `PUT /assembly`, ADR-0069); later scenarios hit the content-hash skip and the docker cache for the
 // images, and each fresh namespace takes its own publish. Measured on hosted 4-cpu runners
 // (2026-12-02): the warm scenario, which is this converge and one short run, took 6 to 9 minutes on
@@ -339,6 +339,8 @@ export async function waitSettled(world: E2EWorld, ms = 360_000): Promise<WsStat
 Given("the kind instance is serving", { timeout: 1_200_000 }, async function (this: E2EWorld): Promise<void> {
   // The worker's shared Instance is at rest, and this scenario took it over (`lib/shared-kind.ts`).
   if (this.tookOver) return;
+  // The cluster's record has the Levels that the recipe accepted (ADR-0089): the tier accepts none.
+  await requireTierRecord();
   // Any later scenario of the worker can push, so a shared Instance trusts the keys from the start.
   if (this.sharesKind) await trustPushKeys(this, ["ssh", "gpg"]);
   // The Repo the workflows bind must be reachable from the cluster before the Orchestrator boots

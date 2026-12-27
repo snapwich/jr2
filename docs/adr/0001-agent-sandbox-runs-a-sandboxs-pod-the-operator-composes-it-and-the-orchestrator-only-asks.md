@@ -82,7 +82,8 @@ The template of the Sandbox CR holds:
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md));
 - the pod's place behind the Fence: the labels that the Sandbox's NetworkPolicy selects, and the address of the
   Custodian's Service as its only DNS server (`dnsPolicy: None`) (ADR-0084);
-- in the VM case, the RuntimeClass of that case (ADR-0085);
+- the RuntimeClass that the Proofs of its Sandbox nodes name, when they name one
+  ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md));
 - the Size as resources and the priority class `jr2-sandbox`
   ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), the placement of the Workspace, and a
   soft affinity that keeps the Sandbox and its Custodian on one node
@@ -117,22 +118,27 @@ Custodian's address and public keys, the Sandbox pod's name and UID, each contai
 exit code and message), and the conditions of scheduling (ADR-0063).
 
 **The operator's rights.** Its ClusterRole holds the two kinds of `jr2.dev` and their status, agent-sandbox's `Sandbox`,
-and pods, Services and NetworkPolicies in each Instance's namespace, and it reads the converged ConfigMaps. It holds
-`list` on Events, and no `get` and no `watch` of them: it reads the kubelet's `Evicted` Event of a pod of a pair, an
-Event that names the pod by kind, name and UID and that the kubelet wrote
-([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). It holds no `get` and no `list` on a Secret: a
-pod names a Secret, and the kubelet reads it. It takes the name of each Secret from a converged ConfigMap, which the
-person who runs `jr2 up` wrote, and never from a Workspace object or a Command object. The one Secret that it holds is
-its own signing key of the Repo cache's capabilities, which its Deployment mounts
-([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)).
+and pods, Services and NetworkPolicies in each Instance's namespace, and it reads the converged ConfigMaps and the
+cluster's record. It holds `list` on nodes and no right to change one: when it places a Sandbox, it reads the Proof of
+each node and leaves out a node whose Proof is of another node or of an older kernel
+([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)). It holds `list` on Events, and no
+`get` and no `watch` of them: it reads the kubelet's `Evicted` Event of a pod of a pair, an Event that names the pod by
+kind, name and UID and that the kubelet wrote ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)).
+It holds no `get` and no `list` on a Secret: a pod names a Secret, and the kubelet reads it. It takes the name of each
+Secret from a converged ConfigMap, which the person who runs `jr2 up` wrote, and never from a Workspace object or a
+Command object. The one Secret that it holds is its own signing key of the Repo cache's capabilities, which its
+Deployment mounts ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)).
 
 **A policy holds the operator's writes to the namespaces of the Instances.** RBAC cannot name those namespaces, which
 come and go, so the ClusterRole lets the operator write in each namespace. The ValidatingAdmissionPolicy
 `jr2-operator-boundary`, with its binding, `failurePolicy: Fail` and the action `Deny`, refuses a create, an update or a
 delete by the operator's ServiceAccount of a namespaced object of a kind that its ClusterRole can write, or of a
 subresource of one, in a namespace that does not have the label `jr2.dev/instance` with a value that is not empty: a
-label with an empty value names no Instance. Its own namespace has no such label, so the operator writes no pod there
-either. A cluster-scoped request is not matched, and neither is its leader election (Leases and Events in its own
+label with an empty value names no Instance. The Trial of this bound asks the API server as the operator's
+ServiceAccount, with server-side dry runs. So the user of `jr2 up`, of `jr2 cluster init` and of `jr2 cluster prove`
+needs `impersonate` on the ServiceAccount `jr2-controller-manager` of `jr2-system`, but with `operator.manage: false`,
+where `jr2 up` only reads the policy (ADR-0019). Its own namespace has no such label, so the operator writes no pod
+there either. A cluster-scoped request is not matched, and neither is its leader election (Leases and Events in its own
 namespace), so a policy that fails to load cannot stop the election. The operator's Role in its own namespace gives
 Leases and Events alone, and no right on its ConfigMaps: jr2's record of the nodes and the public half of the capability
 key are there. When `jr2 up` converges the operator, it applies the policy first, and it stops when the cluster refuses

@@ -82,20 +82,22 @@ the line. One report tells the kill. When a guest harness ends (a kill of the gu
 Harness resumes its session once in the same Turn, with the text that the machine restarted (layer 5). A second end in
 one Turn fails the Submission as an infra fault ([ADR-0016](0016-agent-turn-mechanics-are-internal.md)).
 
-**Which kernel kills, and what it ends, follows the Isolation case**
+**Which kernel kills, and what it ends, follows the kernel that the Sandbox runs on**
 ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)):
 
-- **The VM case.** The container's cgroup, its `memory.max` and the kernel that kills are the guest's. Kata's agent sets
-  no `memory.oom.group` (it is 0 in the guest), so a kernel kill in the guest ends one process, not the whole container:
-  layer 3's mark picks an Agent's process, the guest agent lives, and each other process and file stays. Layer 5 does
-  not act. The guard's read of the kernel's count reports the kill (below). The guest's own kernel and agent use memory
-  of the VM, so the VM gets that memory on top of the Size (ADR-0060), else the guest kills before the container reaches
-  its limit, which the guard never sees.
-- **The node's-kernel case.** The kubelet sets `memory.oom.group`, so a kernel kill ends the whole container, and layer
-  5 tells it. On a node whose owner set the kubelet's `singleProcessOOMKill: true`, the kernel ends one process there
-  too, and the guard's read of the count reports it. On a node whose kubelet runs on cgroup v1, the guard reads the
-  usage and the limit from the files of cgroup v1, and the kernel's count from `memory.oom_control`, which gives no
-  cause. No run has measured a kernel kill on such a node.
+- **A kernel of its own, on Kata.** The container's cgroup, its `memory.max` and the kernel that kills are the guest's.
+  Kata's agent sets no `memory.oom.group` (it is 0 in the guest), so a kernel kill in the guest ends one process, not
+  the whole container: layer 3's mark picks an Agent's process, the guest agent lives, and each other process and file
+  stays. Layer 5 does not act. The guard's read of the kernel's count reports the kill (below). The guest's own kernel
+  and agent use memory of the VM, so the VM gets that memory on top of the Size (ADR-0060), else the guest kills before
+  the container reaches its limit, which the guard never sees.
+- **The node's kernel**, where the cluster's admin accepted the Level `node`
+  ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)). The kubelet sets
+  `memory.oom.group`, so a kernel kill ends the whole container, and layer 5 tells it. On a node whose owner set the
+  kubelet's `singleProcessOOMKill: true`, the kernel ends one process there too, and the guard's read of the count
+  reports it. On a node whose kubelet runs on cgroup v1, the guard reads the usage and the limit from the files of
+  cgroup v1, and the kernel's count from `memory.oom_control`, which gives no cause. No run has measured a kernel kill
+  on such a node.
 
 **The guard's read of the kernel's count**, where the kernel ends one process:
 
@@ -215,9 +217,9 @@ cgroup replaces layer 4's polling.
 - The kill set includes a human's exec session open at that moment; the group kill would end it too.
 - The Instance Custodian has no Sandbox, so it has no guard and no notice
   ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)).
-- **Outside the VM case, a fast spike costs the Sandbox all but its volumes.** The guard catches growth over some polls.
-  The notice says what was lost, and the Agent installs a package again. This is one cost of the node's-kernel case
-  (ADR-0085).
+- **On the node's kernel, a fast spike costs the Sandbox all but its volumes.** The guard catches growth over some
+  polls. The notice says what was lost, and the Agent installs a package again. This is one cost of the Level `node`
+  (ADR-0089).
 - A kernel kill of the container (layer 5) is read from the container's last end, which the status keeps until the
   container ends again. So two such kills before the next step boundary or admission are told as one, and a kernel kill
   that a later end of another kind replaces is told with no cause.

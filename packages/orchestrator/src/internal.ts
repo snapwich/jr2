@@ -40,8 +40,6 @@ export type { CallerRecord, RunStarter } from "./config/callers.ts";
 export {
   CUSTOM_PROVIDER_APIS,
   KIT_VERSION,
-  SANDBOX_VSOCK_DEFAULT,
-  SANDBOX_VSOCK_VALUES,
   STATE_VOLUME_DEFAULT,
   gitCredentialSecrets,
   gitTokenSecretName,
@@ -57,7 +55,6 @@ export type {
   PriorityClasses,
   SandboxConfig,
   SandboxPlacement,
-  SandboxVsock,
   Scopes,
   Toleration,
 } from "./config/config.ts";

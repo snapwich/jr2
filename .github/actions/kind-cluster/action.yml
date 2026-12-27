@@ -23,8 +23,8 @@ runs:
   using: composite
   steps:
     # The runner's facts first, so a failure later is read off the log. A hosted ubuntu-latest
-    # runner had /dev/kvm (root:kvm), 4 cpus, 16 GB, and 7.9 GiB of /dev/shm, which holds the memory
-    # of each guest (the probe of 2026-11-29, ADR-0055).
+    # runner had /dev/kvm (root:kvm), 4 cpus, 16 GB, and 7.9 GiB of /dev/shm (the probe of
+    # 2026-11-29, ADR-0055), which holds the memory of a guest only with QEMU (ADR-0085).
     - name: KVM on the runner
       shell: bash
       run: |

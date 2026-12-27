@@ -383,6 +383,55 @@ Then(
   },
 );
 
+// --- two live pairs ------------------------------------------------------------------------------
+
+/** The ports that the policy of a pair admits from its Sandbox (`packages/operator/testdata/pair-policy.json`). */
+const PAIR_TCP_PORTS = [53, 80, 443, 7443, 7444];
+
+/** What the Sandbox of one run got from the Custodian of its own pair, and from the other run's: by port, with the
+ * resolver's UDP 53 as `udp`. */
+type PairSeen = { run: string; own: Record<string, string>; other: Record<string, string> };
+const pairsSeen = new WeakMap<E2EWorld, PairSeen[]>();
+
+When(
+  "the Sandbox of each run dials each port of a pair at its own Custodian and at the other run's",
+  async function (this: E2EWorld): Promise<void> {
+    const { otherRun } = probeOf(this);
+    assert.ok(this.runId && otherRun, "two runs have a Sandbox");
+    const pairs = await Promise.all(
+      [this.runId, otherRun].map(async (run) => {
+        const ws = await readyWorkspaceOfRun(this, run);
+        return { run, sandbox: ws.sandbox.pod!.name!, custodian: await podAddress(this, ws.custodian.pod!.name!) };
+      }),
+    );
+    const seen = pairs.map(async ({ run, sandbox, custodian }, i): Promise<PairSeen> => {
+      const at = { own: custodian, other: pairs[1 - i]!.custodian };
+      const script =
+        `${CONNECT_PROBE}${UDP_PROBE}(async()=>{const out={own:{},other:{}};` +
+        `await Promise.all(Object.entries(${JSON.stringify(at)}).flatMap(([k,h])=>[` +
+        `...${JSON.stringify(PAIR_TCP_PORTS)}.map(async(p)=>{out[k][p]=await probe(h,p)}),` +
+        `udp(h,53).then((r)=>{out[k].udp=r})]));console.log("PAIR-SEEN "+JSON.stringify(out))})()`;
+      const said = await kubectl(this, ["exec", `pod/${sandbox}`, "-c", SANDBOX_CONTAINER, "--", "node", "-e", script]);
+      return { run, ...probeJson<Omit<PairSeen, "run">>(said, "PAIR-SEEN ") };
+    });
+    pairsSeen.set(this, await Promise.all(seen));
+  },
+);
+
+Then("each Sandbox reached its own Custodian, and got no answer from the other run's", function (this: E2EWorld): void {
+  const seen = pairsSeen.get(this)!;
+  assert.equal(seen.length, 2);
+  const each = (tcp: string, udp: string) => ({
+    ...Object.fromEntries(PAIR_TCP_PORTS.map((p) => [String(p), tcp])),
+    udp,
+  });
+  for (const { run, own, other } of seen) {
+    // A dropped packet gets no answer: a refused connection would be an answer of the other pod.
+    assert.deepEqual(other, each("timeout", "no answer"), `the Sandbox of ${run} at the Custodian of the other run`);
+    assert.deepEqual(own, each("connected", "answered"), `the Sandbox of ${run} at its own Custodian`);
+  }
+});
+
 // --- a plain pod on the cluster's network --------------------------------------------------------
 
 /** The plain pod: the Orchestrator's image, as an image that is on each node, with no label of jr2's,

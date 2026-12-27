@@ -24,6 +24,10 @@ const (
 	// LabelRole is `sandbox` or `custodian`. `jr2 up`'s NetworkPolicy that denies all traffic of
 	// each pod with the role of a Sandbox selects by it (ADR-0084).
 	LabelRole = "jr2.dev/role"
+	// LabelTrial marks an object of a Trial of the Fence, which has the label keys of a pair and is
+	// none (ADR-0084). The operator writes it on nothing and reads no object that has it. Its value is
+	// the name of the Trial.
+	LabelTrial = "jr2.dev/trial"
 	// LabelRun is the run's id, which the `jr2 workspace` verbs select by (ADR-0009).
 	LabelRun = "jr2.dev/run"
 	// LabelWorkspace is the selector form of the Workspace's path (ADR-0012).

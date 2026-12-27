@@ -189,7 +189,10 @@ your hash is different. The new Orchestrator does not load the Assembly of the o
 - **The operator.** All the Instances on the cluster share one operator. `jr2 up` upgrades an older operator, so the
   upgrade of one Instance upgrades the operator for each Instance on the cluster. `jr2 up` never downgrades the
   operator. When a different Instance upgraded the operator to a later version, `jr2 up` keeps it:
-  `operator: leaving v<deployed version> (newer than this kit's v<version> — never downgraded)`.
+  `operator: leaving v<deployed version> (newer than this kit's v<version> — never downgraded)`. With
+  [`operator.manage: false`](../reference/config.md#operator-manage), `jr2 up` does not apply the admission policies of
+  the new version. The cluster's admin runs [`jr2 cluster init`](../reference/cli.md#cluster-init) of that version
+  first.
 - **agent-sandbox.** When a Machine has a Sandbox, `jr2 up` does the same with the agent-sandbox that jr2 installed, at
   the version that the new Kit pins, and with jr2's admission policy of it, `jr2-sandbox-created-once`. It does not ask.
   It never changes an agent-sandbox of another owner. When a different Instance installed a later version, `jr2 up`

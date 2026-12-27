@@ -1,0 +1,316 @@
+// The Proofs of a node (ADR-0089): the record on the node that a Trial passed there, for one RuntimeClass. `jr2 up` and
+// `jr2 cluster prove` write them, and the operator places each Sandbox by them.
+//
+// A Proof is two things on the node's API object. The label
+// `<requirement>.proof.jr2.dev.node-restriction.kubernetes.io/<RuntimeClass>`, whose value is the Level that the Trial
+// proved, is what the scheduler selects. The NodeRestriction admission plugin refuses a kubelet that writes a label under
+// that domain on its own node. The annotation `jr2.dev/proofs` says of which node (its
+// uid) and of which kernel version the Proofs are. A label with no entry that agrees is no Proof, and an annotation of
+// another uid or another kernel version holds none.
+//
+// The operator reads them and counts none that it does not know, so it owns the format
+// (`packages/operator/internal/workspace/proofs.go`). `packages/operator/testdata/proofs.cases.json` holds the cases of
+// the format, and a test of each package reads that file.
+
+import {
+  isDay,
+  REQUIREMENTS,
+  runtimeClassFault,
+  WRITE_ROUNDS,
+  writeBackoff,
+  type ClusterRecord,
+  type LowerLevel,
+} from "./cluster-record.ts";
+import type { KubeAdmin } from "../kube.ts";
+
+/** The annotation that holds each Proof of the node, as JSON. */
+export const PROOFS_ANNOTATION = "jr2.dev/proofs";
+/** The version of the annotation. */
+export const PROOFS_VERSION = 1;
+const LABEL_DOMAIN = ".proof.jr2.dev.node-restriction.kubernetes.io/";
+
+/** The functions that a Sandbox needs and that are no Requirement (ADR-0089): a default ACL works on /work, and with
+ * Docker access the kernel's overlay works on the folder of Docker's data and a privileged container starts. */
+export const FUNCTIONS = ["work", "docker"] as const;
+/** What a Proof is of: a Requirement or a function, in the order of a report. */
+export const PROOF_KEYS = [...REQUIREMENTS, ...FUNCTIONS] as const;
+export type ProofKey = (typeof PROOF_KEYS)[number];
+
+/** The Levels that a Trial can prove, by what the Proof is of, the full one first. `full` is the one Level of a
+ * Requirement that has no lower one. */
+export const PROVEN_LEVELS = {
+  fence: ["full"],
+  kernel: ["own"],
+  "node-reach": ["isolated", "no-listeners"],
+  limits: ["full"],
+  privilege: ["full"],
+  work: ["full"],
+  docker: ["full"],
+} as const satisfies Record<ProofKey, readonly string[]>;
+export type ProvenLevel<R extends ProofKey = ProofKey> = (typeof PROVEN_LEVELS)[R][number];
+/** Each Level: what a Trial proves, and what the cluster's admin can accept. */
+export type Level = ProvenLevel | LowerLevel;
+
+/** The label key of a Proof. `runtimeClass` is the name of a RuntimeClass, or `no_runtime_class`. */
+export const proofLabel = (requirement: ProofKey, runtimeClass: string): string =>
+  `${requirement}${LABEL_DOMAIN}${runtimeClass}`;
+
+/** One Proof: the Level, and the time of its Trial (RFC 3339, in UTC). */
+export type Proof = { level: ProvenLevel; at: string };
+/** The Proofs of a node: by RuntimeClass, then by what each one is of. */
+export type NodeProofs = Map<string, Map<ProofKey, Proof>>;
+
+/** What a read of the Proofs needs of a node. */
+export type ProofNode = {
+  metadata: {
+    name: string;
+    uid?: string;
+    resourceVersion?: string;
+    labels?: Record<string, string>;
+    annotations?: Record<string, string>;
+  };
+  status?: { nodeInfo?: { kernelVersion?: string } };
+};
+
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+/** Whether `v` is an object with exactly these keys. */
+const hasKeys = (v: unknown, keys: readonly string[]): v is Json =>
+  isObject(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+const isProofKey = (v: string): v is ProofKey => (PROOF_KEYS as readonly string[]).includes(v);
+
+const UTC_TIME = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?Z$/;
+const isTime = (v: unknown): v is string => typeof v === "string" && isDay(UTC_TIME.exec(v)?.[1] ?? "");
+
+const isProven = (requirement: ProofKey, level: unknown): level is ProvenLevel =>
+  (PROVEN_LEVELS[requirement] as readonly unknown[]).includes(level);
+
+/** The entries of the annotation, or undefined when one part of it is not of the format. */
+function parseProofs(text: string | undefined): { uid: string; kernel: string; proofs: NodeProofs } | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(text ?? "");
+  } catch {
+    return undefined;
+  }
+  if (!hasKeys(v, ["version", "uid", "kernel", "proofs"]) || v.version !== PROOFS_VERSION) return undefined;
+  if (typeof v.uid !== "string" || typeof v.kernel !== "string" || !isObject(v.proofs)) return undefined;
+  const proofs: NodeProofs = new Map();
+  for (const [runtimeClass, entries] of Object.entries(v.proofs)) {
+    if (runtimeClassFault(runtimeClass) !== undefined || !isObject(entries)) return undefined;
+    const of = new Map<ProofKey, Proof>();
+    for (const [requirement, e] of Object.entries(entries)) {
+      if (!isProofKey(requirement) || !hasKeys(e, ["level", "at"])) return undefined;
+      if (!isProven(requirement, e.level) || !isTime(e.at)) return undefined;
+      of.set(requirement, { level: e.level, at: e.at });
+    }
+    proofs.set(runtimeClass, of);
+  }
+  return { uid: v.uid, kernel: v.kernel, proofs };
+}
+
+/** The Proofs of a node that count: the label and the annotation agree, and the annotation has the node's own uid and
+ * kernel version. A RuntimeClass with no Proof is not in the map. */
+export function proofsOf(node: ProofNode): NodeProofs {
+  const out: NodeProofs = new Map();
+  const { uid, labels = {}, annotations = {} } = node.metadata;
+  const kernel = node.status?.nodeInfo?.kernelVersion;
+  const found = parseProofs(annotations[PROOFS_ANNOTATION]);
+  if (found === undefined || !uid || found.uid !== uid || !kernel || found.kernel !== kernel) return out;
+  for (const [runtimeClass, entries] of found.proofs) {
+    const counts = [...entries].filter(([requirement, p]) => labels[proofLabel(requirement, runtimeClass)] === p.level);
+    if (counts.length > 0) out.set(runtimeClass, new Map(counts));
+  }
+  return out;
+}
+
+/** One Proof that a Sandbox needs, with the Levels that meet it. */
+export type Need = { requirement: ProofKey; levels: readonly ProvenLevel[] };
+
+/**
+ * The Proofs that a Sandbox needs on a cluster with this record (ADR-0089): the full Level of each Requirement, but where
+ * the admin accepted a lower one. `node` and `open` state that nothing is proven, so they need no Proof. Docker access
+ * needs a kernel of its own whatever the admin accepted, because its daemon is root there; it also needs a RuntimeClass
+ * with a name (`no_runtime_class` is none). Each Sandbox needs the function `work`, and one with Docker access also needs
+ * `docker`.
+ */
+export function needsOf(record: ClusterRecord, docker: boolean): Need[] {
+  const needs: Need[] = [{ requirement: "fence", levels: ["full"] }];
+  if (docker || record.accepted.kernel?.level !== "node") needs.push({ requirement: "kernel", levels: ["own"] });
+  const reach = record.accepted["node-reach"]?.level;
+  if (reach !== "open") {
+    const levels: ProvenLevel[] = reach === "no-listeners" ? ["isolated", "no-listeners"] : ["isolated"];
+    needs.push({ requirement: "node-reach", levels });
+  }
+  needs.push({ requirement: "limits", levels: ["full"] });
+  if (docker) needs.push({ requirement: "privilege", levels: ["full"] });
+  needs.push({ requirement: "work", levels: ["full"] });
+  if (docker) needs.push({ requirement: "docker", levels: ["full"] });
+  return needs;
+}
+
+/** The needs that `proofs` (of one node and one RuntimeClass) do not meet. */
+export const unmetNeeds = (needs: readonly Need[], proofs: ReadonlyMap<ProofKey, Proof> | undefined): Need[] =>
+  needs.filter((n) => {
+    const level = proofs?.get(n.requirement)?.level;
+    return level === undefined || !n.levels.includes(level);
+  });
+
+/** What the Trials of one node showed, for {@link writeProofs}. */
+export type ProofChange = {
+  node: string;
+  /** The node's uid and kernel version when the Trials ran: the Proofs are of that node and that kernel. */
+  uid: string;
+  kernel: string;
+  /** Each Trial that passed. */
+  proven: ReadonlyArray<{ runtimeClass: string; requirement: ProofKey; level: ProvenLevel; at: string }>;
+  /** Each Proof to take away: its Trial did not pass, or its RuntimeClass left the cluster. */
+  taken: ReadonlyArray<{ runtimeClass: string; requirement: ProofKey }>;
+};
+
+/**
+ * Write the Proofs of one node, and keep each other Proof that counts. The write names the `resourceVersion` that it
+ * read, so a Proof that another command wrote between the read and the write is never lost, and one that it took away
+ * does not come back. It takes away each Proof label that no entry backs.
+ *
+ * `written`, or why nothing was written: `gone` (no such node now), or `changed` (the node has another uid or another
+ * kernel version than the Trials saw, so they proved nothing of it; the old Proofs do not count there).
+ */
+export async function writeProofs(
+  kube: Pick<KubeAdmin, "listJson" | "patchMeta">,
+  change: ProofChange,
+  ctx: { context?: string },
+): Promise<"written" | "gone" | "changed"> {
+  return await patchProofs(kube, change.node, ctx, ({ metadata: { uid }, status }) => {
+    const kernel = status?.nodeInfo?.kernelVersion;
+    return !uid || uid !== change.uid || !kernel || kernel !== change.kernel ? "changed" : change;
+  });
+}
+
+/** The RuntimeClasses that some label of a Proof on the node names, also one that does not count: the admission policy
+ * `jr2-sandbox-privileged` and the kubelet read the label alone. */
+export const labelledClasses = (node: ProofNode): string[] => [
+  ...new Set(
+    Object.keys(node.metadata.labels ?? {}).flatMap((key) =>
+      key.includes(LABEL_DOMAIN) ? [key.slice(key.indexOf(LABEL_DOMAIN) + LABEL_DOMAIN.length)] : [],
+    ),
+  ),
+];
+
+/**
+ * Take off one node each Proof of a RuntimeClass that `kept` does not name, and with it each Proof label that no entry
+ * backs. It is a removal, so it does not ask which kernel the node has. The write is on the version of its read, as
+ * {@link writeProofs} is. `gone`: no such node now.
+ */
+export async function dropProofs(
+  kube: Pick<KubeAdmin, "listJson" | "patchMeta">,
+  opts: { node: string; kept: readonly string[]; context?: string },
+): Promise<"written" | "gone"> {
+  const ctx = opts.context !== undefined ? { context: opts.context } : {};
+  const done = await patchProofs(kube, opts.node, ctx, (node) => ({
+    node: opts.node,
+    uid: node.metadata.uid ?? "",
+    kernel: node.status?.nodeInfo?.kernelVersion ?? "",
+    proven: [],
+    taken: [...proofsOf(node).keys()]
+      .filter((c) => !opts.kept.includes(c))
+      .flatMap((runtimeClass) => PROOF_KEYS.map((requirement) => ({ runtimeClass, requirement }))),
+  }));
+  return done === "gone" ? "gone" : "written";
+}
+
+/** Read the node, and write what `changeOf` gives for it on the condition of the version that was read, again when another
+ * command changed the node between the two. */
+async function patchProofs(
+  kube: Pick<KubeAdmin, "listJson" | "patchMeta">,
+  name: string,
+  ctx: { context?: string },
+  changeOf: (node: ProofNode) => ProofChange | "changed",
+): Promise<"written" | "gone" | "changed"> {
+  for (let round = 0; round < WRITE_ROUNDS; round++) {
+    await writeBackoff(round);
+    const node = (
+      await kube.listJson<ProofNode>({ kind: "node", fieldSelector: `metadata.name=${name}`, ...ctx })
+    ).find((n) => n.metadata.name === name);
+    if (node === undefined) return "gone";
+    const change = changeOf(node);
+    if (change === "changed") return "changed";
+    const { resourceVersion } = node.metadata;
+    if (!resourceVersion) throw new Error(`the node ${name} has no resourceVersion — a jr2 defect`);
+    const meta = proofMeta(node, change);
+    if (Object.keys(meta.labels).length === 0 && Object.keys(meta.annotations).length === 0) return "written";
+    let done: "patched" | "changed";
+    try {
+      done = await kube.patchMeta({ kind: "node", name, resourceVersion, ...meta, ...ctx });
+    } catch (err) {
+      throw new Error(
+        `jr2 cannot write the Proofs of the node ${name}: ${(err as Error).message}. The user of this command ` +
+          "needs `patch` on nodes. With `operator.manage: false`, `jr2 up` writes none, and the cluster's admin runs " +
+          "`jr2 cluster prove` (ADR-0089).",
+        { cause: err },
+      );
+    }
+    if (done === "patched") return "written";
+  }
+  throw new Error(
+    `the node ${name} changed ${WRITE_ROUNDS} times between jr2's read of it and its write, so jr2 did not ` +
+      "write its Proofs. Run this command again (ADR-0089).",
+  );
+}
+
+/** The labels and the annotations that `change` changes on the node; null takes one away. */
+function proofMeta(
+  node: ProofNode,
+  change: ProofChange,
+): { labels: Record<string, string | null>; annotations: Record<string, string | null> } {
+  const proofs = proofsOf(node);
+  // Where no privileged container ran, the Trial of the reach dialed with no privilege, and it took the Proof of privilege
+  // away (vsock-trial.ts). A Proof of privilege that comes back with no new Trial of the reach would join that `isolated`,
+  // which says nothing of a privileged container. So the two are together only when one Trial of the reach had each right.
+  for (const { runtimeClass, requirement } of change.proven) {
+    const has = proofs.get(runtimeClass);
+    if (requirement !== "privilege" || has === undefined || has.has("privilege")) continue;
+    if (has.get("node-reach")?.level === "isolated") has.delete("node-reach");
+  }
+  // Each Trial runs in the kernel that a pod has there. So where no Proof of a kernel of its own counted, each other Proof
+  // is of another kernel than the one that this change proves: the reach was dialed from the node's kernel, and the
+  // seccomp profile of the limits was in force in that one. The kernel's Proof is written before the other Trials end
+  // (trials.ts), and with an older Proof it could place a Sandbox that nothing proved. So the older ones go, and each
+  // Trial of this run gives its own again.
+  for (const { runtimeClass, requirement } of change.proven) {
+    const has = proofs.get(runtimeClass);
+    if (requirement === "kernel" && has !== undefined && !has.has("kernel")) has.clear();
+  }
+  // The other way too: where this change takes a Proof of the kernel that counted, the older one of the reach is of that
+  // kernel. Each run tries the Fence, the limits and `work`, so those are of this run.
+  for (const { runtimeClass, requirement } of change.taken) {
+    const has = proofs.get(runtimeClass);
+    if (requirement === "kernel" && has?.has("kernel")) has.delete("node-reach");
+  }
+  for (const t of change.taken) proofs.get(t.runtimeClass)?.delete(t.requirement);
+  for (const p of change.proven) {
+    const fault = runtimeClassFault(p.runtimeClass);
+    if (fault !== undefined || !isProven(p.requirement, p.level) || !isTime(p.at)) {
+      throw new Error(`no Proof of ${p.requirement} has this form (${fault ?? `${p.level}, ${p.at}`}) — a jr2 defect`);
+    }
+    const of = proofs.get(p.runtimeClass) ?? new Map<ProofKey, Proof>();
+    proofs.set(p.runtimeClass, of.set(p.requirement, { level: p.level, at: p.at }));
+  }
+  const want = new Map<string, string>();
+  const entries: Record<string, Record<string, Proof>> = {};
+  for (const [runtimeClass, of] of proofs) {
+    if (of.size === 0) continue;
+    entries[runtimeClass] = Object.fromEntries(of);
+    for (const [requirement, p] of of) want.set(proofLabel(requirement, runtimeClass), p.level);
+  }
+  const has = node.metadata.labels ?? {};
+  const labels: Record<string, string | null> = {};
+  for (const key of Object.keys(has)) if (key.includes(LABEL_DOMAIN) && !want.has(key)) labels[key] = null;
+  for (const [key, level] of want) if (has[key] !== level) labels[key] = level;
+  const text =
+    want.size === 0
+      ? null
+      : JSON.stringify({ version: PROOFS_VERSION, uid: change.uid, kernel: change.kernel, proofs: entries });
+  const was = node.metadata.annotations?.[PROOFS_ANNOTATION] ?? null;
+  return { labels, annotations: text === was ? {} : { [PROOFS_ANNOTATION]: text } };
+}

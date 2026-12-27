@@ -22,6 +22,7 @@ import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import type { EffectorPlan, ContainerEnvEntry } from "@jr2/orchestrator/internal";
 import { INSTANCE_CUSTODIAN_HARNESS_SECRET } from "@jr2/orchestrator/internal";
 import type { HeldFact, ProxyTarget } from "./converged.ts";
+import type { KubeAdmin } from "../kube.ts";
 
 export const INSTANCE_CUSTODIAN = "jr2-instance-custodian";
 /** The Secret of the Harness's key (the Orchestrator's name, which its rules know as the kit's), and the
@@ -96,6 +97,9 @@ export type InstanceCustodianInput = {
   /** The trust ConfigMap `jr2-ca` is there (ADR-0020). */
   trust: boolean;
   priorityClass: string;
+  /** The nodes that the pod must stay off, by name ({@link offNodesOf}): no Trial of this converge, or of an earlier one,
+   * showed that the Fence holds there (ADR-0084). */
+  offNodes: readonly string[];
   /** A digest of each input that the pod reads once at its start: a change rolls the pod. */
   digest: string;
 };
@@ -116,6 +120,77 @@ const probes = (argv: readonly string[]) => ({
 });
 const tcp = (name: string, containerPort: number) => ({ name, containerPort, protocol: "TCP" });
 const memoryDir = (name: string, sizeLimit: string) => ({ name, emptyDir: { medium: "Memory", sizeLimit } });
+
+/** The node affinity that keeps the pod off some nodes, or none. The API takes one name in each expression of
+ * `matchFields`, and a node must meet each one. */
+const offNodesAffinity = (nodes: readonly string[]) =>
+  nodes.length === 0
+    ? {}
+    : {
+        affinity: {
+          nodeAffinity: {
+            requiredDuringSchedulingIgnoredDuringExecution: {
+              nodeSelectorTerms: [
+                { matchFields: nodes.map((n) => ({ key: "metadata.name", operator: "NotIn", values: [n] })) },
+              ],
+            },
+          },
+        },
+      };
+
+/** What {@link liveOffNodes} reads. Another writer can have changed the template, so each part can be absent. */
+type StatefulSetObject = {
+  spec?: { template?: { spec?: { affinity?: { nodeAffinity?: NodeAffinity } } } };
+};
+type NodeAffinity = {
+  requiredDuringSchedulingIgnoredDuringExecution?: {
+    nodeSelectorTerms?: ReadonlyArray<{
+      matchFields?: ReadonlyArray<{ key?: string; operator?: string; values?: readonly string[] }>;
+    }>;
+  };
+};
+
+/** The nodes that the live StatefulSet's template keeps the pod off, in its order, or none where there is no StatefulSet.
+ * They are the names of `NotIn` in the required terms; each other form of an affinity names none. A read that fails
+ * throws: taken for an absent list, it would restart the pod. */
+export async function liveOffNodes(
+  kube: Pick<KubeAdmin, "listJson">,
+  opts: { namespace: string; context?: string },
+): Promise<string[]> {
+  const [live] = await kube.listJson<StatefulSetObject>({
+    kind: "statefulset",
+    fieldSelector: `metadata.name=${INSTANCE_CUSTODIAN}`,
+    ...opts,
+  });
+  const required = live?.spec?.template?.spec?.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution;
+  const names = (required?.nodeSelectorTerms ?? [])
+    .flatMap((t) => t.matchFields ?? [])
+    .flatMap((f) => (f.key === "metadata.name" && f.operator === "NotIn" ? (f.values ?? []) : []));
+  return [...new Set(names)];
+}
+
+/**
+ * The list of nodes for the pod template (ADR-0084). A change of the list restarts the pod, and that loses the live
+ * conversations and the Effects in flight (ADR-0060), so a list never gets shorter for that reason alone. The live list
+ * stays while it has each node of `off`, where this converge did not see the Fence hold. The list changes in two cases: a
+ * node of `off` is not in it, so a later start of the pod could land there; or it has each node of `holds`, where the
+ * Fence holds now, so a later start would find no node.
+ *
+ * The new list has the nodes of `off`, and each live name but two: a node of `holds`, and one that the cluster (`nodes`)
+ * does not have. A node that had no Trial now, such as a cordoned one, stays: nothing showed that the Fence holds there.
+ */
+export function offNodesOf(opts: {
+  live: readonly string[];
+  off: readonly string[];
+  holds: readonly string[];
+  nodes: readonly string[];
+}): readonly string[] {
+  const { live, off, holds, nodes } = opts;
+  const noNode = holds.length > 0 && holds.every((n) => live.includes(n));
+  if (off.every((n) => live.includes(n)) && !noNode) return live;
+  const kept = live.filter((n) => nodes.includes(n) && !holds.includes(n));
+  return [...kept, ...off.filter((n) => !kept.includes(n))];
+}
 
 /** `proxy`'s config file, role `instance` (packages/custodian/internal/proxy config.go). */
 export function instanceProxyFile(input: Pick<InstanceCustodianInput, "proxy" | "clusterCidrs" | "trust">) {
@@ -374,6 +449,7 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
           },
           spec: {
             ...(input.graceSeconds !== undefined ? { terminationGracePeriodSeconds: input.graceSeconds } : {}),
+            ...offNodesAffinity(input.offNodes),
             containers: [harness, proxy, effector],
             volumes,
             automountServiceAccountToken: false,

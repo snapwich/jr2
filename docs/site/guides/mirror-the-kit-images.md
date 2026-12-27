@@ -143,15 +143,18 @@ converged — `jr2 run <workflow>` when ready
 The `images:` line names the Kit images that this converge deploys. With
 [Docker access](../reference/glossary.md#docker-access), it also names `dockerd`.
 
-`jr2 cluster init` reads no `jr2.config.ts`. On a cluster that pulls from the mirror, give it the registry on the
-command line:
+The [`jr2 cluster`](../reference/cli.md#cluster-init) commands read no `jr2.config.ts`. On a cluster that pulls from the
+mirror, give each of these the registry on the command line:
 
 ```sh
 jr2 cluster init --kit-registry <registry>
+jr2 cluster prove --kit-registry <registry>
+jr2 cluster remove --kit-registry <registry>
 ```
 
-It then pulls `<registry>/jr2-operator:<version>`, which it runs for a short time to read each node, and the images of
-kata-deploy from `<registry>`.
+`jr2 cluster init` and `jr2 cluster prove` run short pods to read and to try each node. The nodes pull their images
+`<registry>/jr2-operator:<version>` and `<registry>/jr2-harness:<version>`. `jr2 cluster init` and `jr2 cluster remove`
+also run the images of kata-deploy from `<registry>`, to install and to remove Kata.
 
 ## Mirror each new Kit version
 

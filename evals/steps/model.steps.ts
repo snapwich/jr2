@@ -48,6 +48,8 @@ import { readMcpThenPick } from "../lib/model-mcp.ts";
 import { FINISHED, preemptedTrial } from "../lib/model-finished.ts";
 import { judge, parseLedger, pText, windowCells } from "../lib/model-window.ts";
 import { isSettled } from "../../e2e/lib/run-settled.ts";
+import { requireTierRecord } from "../../e2e/lib/cluster-record.ts";
+import { reportIn } from "../../e2e/lib/requirements-report.ts";
 import {
   bodyIn,
   ended,
@@ -771,8 +773,8 @@ const serverSpike = (port: number): string =>
  * kill of the guard, then answers the Gate. The second Turn continues the same conversation, and its prompt
  * carries the notice of the kernel's kill: a count, and "jr2 cannot say which process it was".
  *
- * It needs the Kata case: the scenario skips with the reason on a run whose Sandboxes share the
- * node's kernel, and a trial whose pod is not on jr2's RuntimeClass throws.
+ * It needs each Sandbox on jr2's Kata: the scenario skips with the reason on a cluster that does not prove
+ * that, and a trial whose pod is not on jr2's RuntimeClass throws.
  *
  * Voids, each a setup that did not happen, so the trial measured nothing:
  * - The first Turn did not pick `started` in FIRST_TURN_MS (as `noticed`).
@@ -1948,6 +1950,8 @@ async function recordUsage(key: string, cell: string, usage: CellUsage, at: stri
 // --- given ------------------------------------------------------------------------------------------------
 
 Given("the model instance is serving", { timeout: 900_000 }, async function (this: ModelWorld): Promise<void> {
+  // The cluster's record has the Levels that `just e2e-kind-up` accepted (ADR-0089): no step accepts one.
+  await requireTierRecord();
   await ensureSeed();
   // The fake MCP server's name (ADR-0084): the converge's check pod lists its tools by it.
   await this.modelService();
@@ -1955,17 +1959,21 @@ Given("the model instance is serving", { timeout: 900_000 }, async function (thi
   assert.equal(r.code, 0, `jr2 up failed: ${r.stderr}`);
 });
 
-// A claim of the Kata case (ADR-0085) measures nothing where each Sandbox shares the node's kernel:
-// it prints why and skips, and a skip is never a pass. The case is what `jr2 up` printed.
+// A claim about a guest of jr2's Kata (ADR-0085) measures nothing where a Sandbox can share the node's kernel or runs on
+// another runtime: it prints why and skips, and a skip is never a pass. What holds is the report that `jr2 up` printed
+// (ADR-0089).
 Given("the model instance's Sandboxes run on a kernel of their own", function (this: ModelWorld):
   | "skipped"
   | undefined {
   const said = `${this.last?.stdout ?? ""}${this.last?.stderr ?? ""}`;
-  if (/\nisolation: a kernel of its own — /.test(said)) return undefined;
-  assert.match(said, /\nwarning: isolation: the node's kernel — /, "jr2 up printed its Isolation case");
+  const parts = reportIn(said);
+  assert.ok(parts.length > 0, `jr2 up printed the report of the Requirements:\n${said.slice(-3000)}`);
+  const kata = (p: (typeof parts)[number]): boolean =>
+    p.runtimeClass === `RuntimeClass ${KATA_RUNTIME_CLASS}` && p.rows.get("kernel")?.state === "proven";
+  if (parts.every(kata)) return undefined;
   console.log(
-    "skipped: no Sandbox node has jr2's Kata, so each Sandbox shares the node's kernel and no kernel kill of one " +
-      "process happens (ADR-0085) — this claim did not run",
+    "skipped: the cluster does not hold each Sandbox on a kernel of its own on jr2's Kata, so a kernel kill of one " +
+      "process is not certain (ADR-0085, ADR-0089) — this claim did not run",
   );
   return "skipped";
 });

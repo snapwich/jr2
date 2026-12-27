@@ -32,11 +32,36 @@ agent-sandbox's `Sandbox` CR. It makes each pod one
 time, judges `Lost` by UID (ADR-0021), and copies the pods' facts into the status (ADR-0063). The composition itself is
 pure code in `internal/workspace/compose.go`.
 
+## Where a Sandbox lands (ADR-0089)
+
+A Sandbox and a Command pod land only on a node that has each Proof that the Workspace needs, on the RuntimeClass that
+those Proofs name: the Requirements, the function `work`, and with Docker access the function `docker`. Before it makes anything of a pair, the operator reads two things past its cache:
+
+- **The cluster's record**, the ConfigMap `jr2-system/jr2-cluster` (`internal/workspace/clusterrecord.go`): the
+  RuntimeClasses that a Sandbox may use, and each lower Level that the cluster's admin accepted. A cluster with no
+  record has the default runtime and each full Level.
+- **The Proofs of the nodes** (`internal/workspace/proofs.go`): the labels
+  `<requirement>.proof.jr2.dev.node-restriction.kubernetes.io/<RuntimeClass>`, which a kubelet cannot write on its own
+  node, and the annotation `jr2.dev/proofs`, which holds the node's uid and kernel version at the Trials.
+
+The pod selects the labels, and names each node whose labels are not backed by the annotation to stay off it. The
+RuntimeClass is the first one of the record that has a proven node. While none has one, the operator makes no Sandbox:
+`status.unproven` names the Proof that no node has, or the proven node that `jr2 up` left out, and what helps. The operator selects again each 30 s. A
+Command pod has the RuntimeClass of its Sandbox, so it is made, and waits. A record or a node list that the operator
+cannot read is a wait, with the cause in the object's status. The operator runs no Trial, and its one right on nodes is
+`list`.
+
 ## The contracts (files)
 
 - `testdata/converged.json` is one complete converged ConfigMap. `testdata/converged.cli.json` is the one that
   `jr2 up`'s own code writes. A Go test parses each `testdata/converged*.json`, with unknown fields refused, and
   composes each pod of it; a test of `packages/cli` compares the writer's output to `converged.cli.json`.
+- `testdata/cluster-record.cases.json` and `testdata/proofs.cases.json` hold the cases of the cluster's record and of
+  the Proofs of a node, the refused ones too, and the Proofs that a Sandbox needs for each accepted Level. A Go test and
+  a test of `packages/cli` read both files.
+- `testdata/pair-policy.json` holds the label keys of a pair and the form of its NetworkPolicies: a contract for a
+  controller of another owner (ADR-0089), and what the Trial of the Fence uses. A Go test writes it from the operator's
+  own policies, and a test of `packages/cli` reads it.
 - `packages/custodian/testdata/pair-config.composed.json` holds the files that the operator writes into the pair's
   ConfigMap (`proxy.json`, `repos.json` and `effector.json`) for each Workspace of `converged.json`. `proxy` and the
   Effector define these files, and a test of the `custodian` module parses each one with their own readers.

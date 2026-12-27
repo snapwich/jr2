@@ -13,7 +13,9 @@
     "test:e2e": "cucumber-js",
     "test:e2e:kind": "cucumber-js --profile kind",
     "test:e2e:kind-docker": "cucumber-js --profile kind-docker",
+    "test:e2e:kind-cluster": "cucumber-js --profile kind-cluster",
     "test:e2e:kind-nokvm": "cucumber-js --profile kind-nokvm",
+    "test:e2e:kind-gvisor": "cucumber-js --profile kind-gvisor",
     "test:e2e:proto": "cucumber-js --profile proto",
     "test:e2e:dist": "cucumber-js --profile dist",
     "test:e2e-console": "cucumber-js --profile console"

@@ -571,9 +571,9 @@ export type CarriedSize = {
   /** True when the `workspace()` has a User Container (ADR-0005): with Docker access, `jr2 up` warns
    * of it, because a person's session there can hold that person's credentials. */
   userContainer?: true;
-  /** True when it has Docker access (ADR-0085): what `jr2 up` refuses outside the VM case, warns of
-   * with a User Container, and what makes it apply the admission policy and deliver the daemon's Kit
-   * image. */
+  /** True when it has Docker access (ADR-0085): what `jr2 up` refuses when no Sandbox node has the
+   * Proofs that it needs (ADR-0089), what it warns of with a User Container, and what makes it apply
+   * the admission policy and deliver the daemon's Kit image. */
   docker?: true;
   /** The Docker daemon's split of the Size, as stated; absent when it states none (ADR-0085). */
   dockerResources?: Size;

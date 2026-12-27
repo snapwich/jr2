@@ -163,7 +163,7 @@ dispatch row plus its tests, no design change.
   ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)). Of Kata
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) the tier proves the
   packed manifest: the installed `@jr2/cli` holds `manifests/kata/kata-deploy.json`, the same file as the tree that
-  ships. It does not prove that an installed Kit installs Kata, finds the Isolation case, or runs a Sandbox on it,
+  ships. It does not prove that an installed Kit installs Kata, proves a Requirement on it, or runs a Sandbox on it,
   because no scenario of the tier has a Sandbox. The walk of the output blocks before a release
   ([ADR-0055](0055-a-release-is-a-pushed-tag-and-the-publish-guard-is-the-credential.md)) runs the installed Kit's
   tutorial, whose Agent works in a Sandbox, on a kind cluster made from the same file and the same patch

@@ -65,7 +65,7 @@ Feature: the jr2 workspace verbs and the kept conversation, against real Sandbox
 
     Each connection to the local port, and the one connection of --stdio, is one `kubectl exec -i` into
     the `sandbox` container, where the guest agent's own program (`jr2-guest relay`) connects to the
-    port on the pod's loopback. So it reaches the pod in each Isolation case (ADR-0009, ADR-0085).
+    port on the pod's loopback. So it reaches the pod on each RuntimeClass, and with none (ADR-0009, ADR-0089).
 
     Scenario: a server in the pod answers through the forward, three connections at once, and through --stdio by the ssh handle; a signal ends each kubectl exec
       Given the kind instance is serving

@@ -1,341 +1,402 @@
-// `jr2 cluster init` (ADR-0085, ADR-0019): the one command of jr2 that changes a node. It installs Kata Containers with
-// jr2's handler on each node that has KVM and no Kata of jr2's, after it asks, and it creates jr2's RuntimeClass
-// `kata-jr2` with it. Each run that does not refuse or abort reads each node of its list with a short pod in
-// `jr2-system`, which changes no node, and records the facts of each node (KVM, vsock, the size of /dev/shm) in the
-// ConfigMap `jr2-system/jr2-kata-nodes`: `jr2 up` with `operator.manage: false` reads them from there alone. When the
-// record names a node with no KVM, the run reads each node first and plans from that read, so a refusal and a node
-// that is left out come from a fresh read, never from the record of an earlier one alone. `jr2 up`
-// changes no node: it uses what the cluster has, and finds the Isolation case at each converge. `jr2 cluster remove`
-// removes what this command installed. Each run that does not abort also applies the admission policy
-// `jr2-operator-boundary` with its binding (ADR-0001), which `jr2 up` with `operator.manage: false` reads.
+// `jr2 cluster init` (ADR-0089, ADR-0085, ADR-0019): prepare a cluster for jr2. It is the one command of jr2 that
+// installs on a node. It prints its steps as a plan, asks one time when it installs, and then runs them:
+//
+//   1. the nodes        each node of its label selector that is not cordoned, whatever its taints, and what each has
+//   2. the runtime      Kata Containers with jr2's handler on each node with KVM that has none (kata-install.ts), or the
+//                       Kata that is there. With `--runtime-class`, nothing: each RuntimeClass that the admin names must be
+//                       on the cluster, and the Trials judge it, also one of a Kata of another owner
+//   3. the policies     the admission policies of the operator's bound (ADR-0001) and of the rule for privilege (ADR-0085)
+//   4. the record       each RuntimeClass of step 2, named in the cluster's record: the ones of the admin first, in their
+//                       order, which is the order of preference
+//   5. the Trials       what `jr2 cluster prove` does
+//   6. the lower Levels a question for each Requirement that failed and that has one. With no person at the keyboard it
+//                       accepts nothing, and names `jr2 cluster accept`
 //
 // The command has no Instance: it reads no `jr2.config.ts`, so it cannot know which nodes an Instance's
-// `sandbox.tolerations` let in (ADR-0052). Its nodes are each node that is not cordoned, with or without a taint, so
-// that a tainted pool of Sandbox nodes gets Kata too. Its short pods (the node read, the trial) and kata-deploy's Jobs
-// tolerate each taint. A cordoned node is named and left out. The cases, by the facts of the nodes:
+// `sandbox.tolerations` let in (ADR-0052). So a tainted pool of Sandbox nodes gets Kata too. A second run with nothing to
+// install asks nothing, and does each other step again.
 //
-//   the VM case     a node has KVM: Kata goes on each node with KVM and no Kata of jr2's, and a trial pod on
-//                   `kata-jr2` checks each node that has it. A second run with nothing to install asks nothing,
-//                   reads each node again into the record, tries jr2's runtime on each node of jr2's Kata, puts
-//                   jr2's labels of sandbox.vsock on the nodes that pass (`trialAndLabelKataNodes`), and says so;
-//                   it installs nothing on a node.
-//   no KVM          no node has KVM: a refusal that names each node and why, and says what `jr2 up` finds there:
-//                   the node's-kernel case, where a Sandbox shares the node's kernel (ADR-0085).
-//   unknown KVM     a node whose KVM jr2 cannot read: a refusal, because a fact that jr2 cannot read is never
-//                   taken for "no KVM".
-//   another owner   a Kata of another owner with jr2's RuntimeClass: jr2 never changes it, and uses it as it is;
-//                   with no RuntimeClass `kata-jr2` it is a refusal that names the values its owner adds.
-//
-// The plan is pure (`clusterInitPlan`, `clusterInitOutcome`), so a test gives it the facts of the nodes with no
-// cluster. The run reads the cluster through the same steps that `jr2 up` reads it with (`planKata`,
-// `convergeKata` with `install`).
+// When the node record names a node with no KVM, the run reads each node first and plans from that read: KVM can have come
+// to the node after the entry (ADR-0085). A node whose read did not answer is left out of the install and named, never taken
+// for a node with no KVM; the Trials then name it too, and it gets no Proof.
 
+import { acceptLevel, acceptQuestion } from "./cluster-accept.ts";
+import { clusterNodes } from "./cluster-images.ts";
 import {
-  choosePlatforms,
-  detectKitCheckout,
-  imageDelivery,
-  kitImageRefs,
-  publishedKitRefs,
-  type BuildPort,
-} from "./converge/build.ts";
+  excludedLines,
+  nodeReadNotice,
+  outcomeLines,
+  proveNodes,
+  proveOutcome,
+  type ClusterProveOpts,
+  type ProveKube,
+} from "./cluster-prove.ts";
+import {
+  NO_RUNTIME_CLASS,
+  readClusterRecord,
+  RECORD_OBJECT,
+  updateClusterRecord,
+  type ClusterRecord,
+} from "./converge/cluster-record.ts";
 import { OPERATOR_NAMESPACE } from "./converge/deploy.ts";
+import { applyDockerGuard } from "./converge/docker-guard.ts";
 import {
-  convergeKata,
-  trialAndLabelKataNodes,
+  convergeKataInstall,
   describeKataInstall,
-  KATA_RECORD,
+  KATA_NODE_LABEL,
   KATA_RUNTIME_CLASS,
   kataManifest,
+  notInstalledLines,
   planKata,
-  recordNodes,
-  recordVsockIsolation,
-  trialVsockIsolation,
-  vsockLines,
-  type IsolationCase,
   type KataManifest,
   type KataPlan,
-  type NodeRead,
 } from "./converge/kata-install.ts";
-import { ensureNamespace, type KubeAdmin } from "./kube.ts";
+import type { Vmm } from "./converge/kata-vmm.ts";
+import { recordNodes, type NodeRead } from "./converge/node-read.ts";
+import type { Excluded, NodeObject, RuntimeClassObject } from "./converge/nodes.ts";
 import { applyOperatorBoundary } from "./converge/operator-boundary.ts";
-import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./converge/nodes.ts";
-import { kindCluster } from "./converge/sweep.ts";
+import type { Offer } from "./converge/requirements.ts";
+import { ctxOf, pollOpts } from "./converge/short-pods.ts";
+import type { KubeAdmin } from "./kube.ts";
 
-/** What the command does before it reads a node, from the API's facts alone. */
+/** What step 2 does. `named`: the admin named the RuntimeClasses. `none`: no node has KVM, and the cluster's record states
+ * how a Sandbox runs without jr2's Kata. */
+export type RuntimeStep = "named" | "install" | "keep" | "foreign" | "none";
+
+/** What the command does, from the API's facts: its plan, or a refusal. */
 export type ClusterInitPlan =
-  /** Nothing to install: the read of each node into the record, then one line, exit 0. */
-  | { kind: "done"; lines: string[] }
-  /** A refusal: its lines, exit 1, and nothing applied. */
-  | { kind: "refuse"; lines: string[] }
-  /** The question, and then the install: the lines that the question lists. */
-  | { kind: "ask"; lines: string[] };
+  | { kind: "run"; runtime: RuntimeStep; lines: string[] }
+  /** Its lines, exit 1. The policies are applied, and nothing else. */
+  | { kind: "refuse"; lines: string[] };
 
 /** The facts that the plan reads. */
 export type ClusterInitFacts = {
-  /** What the cluster has of Kata, over the nodes that are not cordoned (`planKata` with `install`). */
-  kata: Pick<KataPlan, "owner" | "current" | "kataNodes" | "noHandler" | "unread" | "noKvm" | "asks">;
+  nodes: readonly string[];
+  /** The RuntimeClasses that the admin named, each on the cluster; or what the cluster has of Kata, over those nodes
+   * (`planKata`). */
+  runtime:
+    | { named: readonly string[] }
+    | { kata: Pick<KataPlan, "owner" | "current" | "kataNodes" | "noHandler" | "unread" | "noKvm" | "asks"> };
+  record: ClusterRecord;
+  /** The nodes of jr2's Kata that the label selector leaves out. */
+  otherKata: readonly string[];
   /** The nodes that the command leaves out, each with why: cordoned. */
   excluded: readonly Excluded[];
-  /** The question's list of the install (`describeKataInstall`), when the plan asks. */
+  /** The list of the install (`describeKataInstall`), when the plan asks. */
   install?: readonly string[];
+  /** Whether a person can answer a question about a lower Level. */
+  person: boolean;
 };
 
-function excludedLines(excluded: readonly Excluded[]): string[] {
-  return excluded.map((e) => `  left out: ${e.name} (${e.reason})`);
+/** Whether the record gives a Sandbox a place with no Kata of jr2's: another RuntimeClass, or the node's kernel. */
+const servesWithoutKata = (record: ClusterRecord): boolean =>
+  record.accepted.kernel?.level === "node" || record.runtimeClasses.some((c) => c !== KATA_RUNTIME_CLASS);
+
+/** The names of the record after step 4: those of the admin first, in their order, and then the others that it had. */
+const recordNames = (record: ClusterRecord, named: readonly string[]): string[] => [
+  ...named,
+  ...record.runtimeClasses.filter((c) => !named.includes(c)),
+];
+
+/** The refusal of a name that is no RuntimeClass of the cluster. jr2 installs no runtime for such a name. The entry
+ * {@link NO_RUNTIME_CLASS} is the cluster's default runtime, so it has no RuntimeClass to look for. */
+async function checkNamed(kube: ProveKube, named: readonly string[], ctx: { context?: string }): Promise<void> {
+  const have = (await kube.listJson<RuntimeClassObject>({ kind: "runtimeclass", ...ctx })).map((c) => c.metadata.name);
+  const absent = named.filter((n) => n !== NO_RUNTIME_CLASS && !have.includes(n));
+  if (absent.length === 0) return;
+  throw new Error(
+    `cluster init: the cluster has no RuntimeClass ${absent.join(", ")}. It has ${have.join(", ") || "none"}. With ` +
+      "--runtime-class, jr2 installs no runtime: install it on the nodes and make its RuntimeClass first. With no " +
+      "--runtime-class, jr2 cluster init installs jr2's Kata (ADR-0089). Nothing was applied.",
+  );
+}
+
+/** The runtimes that the admin named, as the plan says them. */
+function saidRuntimes(named: readonly string[]): string {
+  const classes = named.filter((n) => n !== NO_RUNTIME_CLASS);
+  return [
+    ...(classes.length > 0
+      ? [`the RuntimeClass${classes.length === 1 ? "" : "es"} ${classes.join(", ")} of the cluster`]
+      : []),
+    ...(classes.length < named.length ? [`the cluster's default runtime (${NO_RUNTIME_CLASS})`] : []),
+  ].join(" and ");
 }
 
 /** The refusal of a cluster where no node has KVM (ADR-0085). */
 export function noKvmLines(nodes: ReadonlyArray<{ node: string; why: string }>): string[] {
   return [
-    `cluster init: no node has KVM, so jr2 cannot give a Sandbox a kernel of its own in a VM, and it installs nothing ` +
+    "cluster init: no node has KVM, so jr2 cannot give a Sandbox a kernel of its own in a VM, and it installs nothing " +
       "(ADR-0085):",
     ...nodes.map((n) => `  ${n.node}: ${n.why}`),
-    "jr2 up finds the node's-kernel case, where each Sandbox shares the kernel of its node, with no kernel boundary.",
-    "For the VM case, give a node KVM (a /dev/kvm that is the KVM device, 10:232), then run jr2 cluster init again.",
+    "For a kernel of its own, give a node KVM (a /dev/kvm that is the KVM device, 10:232), then run jr2 cluster init " +
+      "again.",
+    "To run each Sandbox on the kernel of its node, with no kernel boundary and no Docker access, the cluster's admin " +
+      "runs jr2 cluster accept kernel node and jr2 cluster accept node-reach open, then jr2 cluster prove (ADR-0089).",
   ];
 }
 
-/** The nodes of the command: each node that is not cordoned, whatever its taints. An Instance can tolerate any taint
- * (`sandbox.tolerations`, ADR-0052), and this command reads no Instance, so it tolerates each taint, as its pods do.
- * The reason of a left-out node names no setting of an Instance. */
-export function clusterNodes(all: readonly NodeObject[]): SandboxNodes {
-  return sandboxNodes(all, { tolerations: [{ operator: "Exists" }] });
-}
-
-/** What the command does before it reads a node. */
+/** The plan of the command: what it does, or a refusal. */
 export function clusterInitPlan(facts: ClusterInitFacts): ClusterInitPlan {
-  const { kata } = facts;
+  const out = excludedLines(facts.excluded);
+  if (facts.nodes.length === 0) {
+    return { kind: "refuse", lines: ["cluster init: each node is cordoned, so there is no node to read", ...out] };
+  }
+  if ("named" in facts.runtime) {
+    const { named } = facts.runtime;
+    const said = `runtime: installs nothing. Uses ${saidRuntimes(named)} as it is, and the Trials judge it`;
+    const same = recordNames(facts.record, named).join() === facts.record.runtimeClasses.join();
+    return runPlan(facts, "named", [said], same ? undefined : recordNames(facts.record, named));
+  }
+  const { kata } = facts.runtime;
+  if (kata.owner === "jr2" && !kata.current && kata.asks && facts.otherKata.length > 0) {
+    return {
+      kind: "refuse",
+      lines: [
+        "cluster init: jr2's Kata on the cluster is of another version or VMM than this run, and its RuntimeClass is one for " +
+          `the whole cluster, so an update is for each node of jr2's Kata at once. The label selector leaves out ` +
+          `${facts.otherKata.join(", ")}. Run jr2 cluster init with no label selector (ADR-0085).`,
+      ],
+    };
+  }
+  const noKvm = kata.noKvm.map((n) => `     left out: ${n.node}: ${n.why}`);
+  let runtime: RuntimeStep;
+  let said: string[];
   if (kata.owner === "foreign") {
-    return {
-      kind: "done",
-      lines: [
-        `cluster init: nothing to change — the cluster has a Kata Containers of another owner with the RuntimeClass ` +
-          `${KATA_RUNTIME_CLASS}; jr2 never changes it, and jr2 up uses it as it is (ADR-0085)`,
-        ...excludedLines(facts.excluded),
-      ],
-    };
+    runtime = "foreign";
+    said = [
+      `runtime: installs nothing. The cluster has a Kata Containers of another owner with the RuntimeClass ` +
+        `${KATA_RUNTIME_CLASS}; jr2 never changes it, and tries it as it is`,
+    ];
+  } else if (kata.asks) {
+    runtime = "install";
+    said = ["runtime:", ...(facts.install ?? []).map((l) => `     ${l}`), ...noKvm];
+  } else if (kata.kataNodes.length > 0) {
+    runtime = "keep";
+    said = [`runtime: installs nothing. jr2's Kata is on ${kata.kataNodes.join(", ")}`, ...noKvm];
+  } else if (servesWithoutKata(facts.record)) {
+    runtime = "none";
+    said = ["runtime: installs nothing. No node has KVM, and the cluster's record names what a Sandbox uses", ...noKvm];
+  } else {
+    return { kind: "refuse", lines: [...noKvmLines(kata.noKvm), ...out] };
   }
-  if (kata.asks) {
-    return {
-      kind: "ask",
-      lines: [...(facts.install ?? []), ...excludedLines(facts.excluded)],
-    };
-  }
-  if (kata.kataNodes.length > 0) {
-    return {
-      kind: "done",
-      lines: [
-        `cluster init: nothing to change — jr2's Kata is on ${kata.kataNodes.join(", ")}, with the RuntimeClass ` +
-          `${KATA_RUNTIME_CLASS}`,
-        ...kata.noKvm.map((n) => `  left out: ${n.node} (${n.why})`),
-        ...excludedLines(facts.excluded),
-      ],
-    };
-  }
-  // No node with Kata, and no node to read: each node is one that this run's read found with no KVM.
-  if (kata.noKvm.length > 0) {
-    return { kind: "refuse", lines: [...noKvmLines(kata.noKvm), ...excludedLines(facts.excluded)] };
-  }
-  return {
-    kind: "refuse",
-    lines: [
-      "cluster init: each node of the cluster is cordoned, so there is no node to read or to change",
-      ...excludedLines(facts.excluded),
-    ],
-  };
-}
-
-/** The end of the command, from the case that the install and the trial found: exit 0 for the VM case, 1 when no
- * node has KVM. */
-export function clusterInitOutcome(found: IsolationCase): { code: 0 | 1; lines: string[] } {
-  if (found.case === "kata") {
-    return {
-      code: 0,
-      lines: [
-        `cluster init: the VM case — jr2's Kata, with the RuntimeClass ${KATA_RUNTIME_CLASS}, on ` +
-          `${found.nodes.join(", ")}. jr2 up finds it at the next converge; jr2 cluster remove removes it`,
-      ],
-    };
-  }
-  return { code: 1, lines: noKvmLines(found.nodes) };
-}
-
-/** The seams of the run. */
-export type ClusterInitOpts = {
-  context?: string;
-  /** The registry of kata-deploy's images (ADR-0044). */
-  kitRegistry?: string;
-  /** The operator image of the node read and of the trial pods, for the nodes of the list
-   * ({@link operatorImageSource}). Called only before a pod that runs it. */
-  operatorImage: (nodes: readonly NodeObject[]) => Promise<string>;
-  /** Ask the question; true is yes. */
-  confirm: (question: string, lines: readonly string[]) => Promise<boolean>;
-  log: (line: string) => void;
-  manifest?: KataManifest;
-  pollMs?: number;
-  now?: () => number;
-};
-
-/** What a node read does, said before each read that no question came before: the read asks nothing, and the one thing
- * that it leaves on a node is the kernel module `vsock_diag` (ADR-0085). */
-export const NODE_READ_NOTICE =
-  `cluster init: reads each node with a short pod in ${OPERATOR_NAMESPACE} (on the node's network, with the node's ` +
-  `/dev read-only), and records what it reads in ${OPERATOR_NAMESPACE}/${KATA_RECORD}. On a node whose kernel has ` +
-  "vsock, the read loads the kernel module vsock_diag where it is not loaded, as `ss -A vsock` does; the module " +
-  "stays until the node restarts. The read changes nothing else on a node (ADR-0085).";
-
-/**
- * Where the operator image of the command's short pods comes from: the node read and the trial pods run it (ADR-0085).
- * It is the rule of `jr2 up` (ADR-0038). Installed from npm, it is the published tag of the Kit version, re-homed by
- * `kitRegistry` (ADR-0044). In a kit checkout, that tag is not published until its release, and a published tag of the
- * same version is not the checkout's code. So the image is built from the checkout, at the address of its sources and
- * of the nodes' platform, and delivered by the path that `jr2 up` delivers it by ({@link imageDelivery}). The command
- * reads no `jr2.config.ts`, so it has no `registry`: in a checkout it delivers to a kind cluster only, and refuses
- * another context before it changes anything. The build happens once, at the first pod that runs the image.
- */
-export async function operatorImageSource(opts: {
-  build: BuildPort;
-  /** Where the checkout detection starts (`Io.kitDir`). */
-  kitDir?: string;
-  /** The name of the kube context. */
-  context: string;
-  kitRegistry?: string;
-  log: (line: string) => void;
-}): Promise<(nodes: readonly NodeObject[]) => Promise<string>> {
-  const kitRoot = await detectKitCheckout(opts.kitDir);
-  if (!kitRoot) {
-    const ref = publishedKitRefs(opts.kitRegistry).operator;
-    return async () => ref;
-  }
-  const cluster = kindCluster(opts.context);
-  if (!cluster) throw checkoutNotKind(opts.context);
-  let built: Promise<string> | undefined;
-  return (nodes) =>
-    (built ??= (async () => {
-      const { platforms } = choosePlatforms({
-        nodeArches: nodes.map((n) => n.status?.nodeInfo?.architecture ?? "").filter(Boolean),
-      });
-      const ref = (await kitImageRefs(kitRoot, { platforms })).operator;
-      opts.log(`images: kit checkout at ${kitRoot} — building the Kit image operator from source`);
-      const delivery = imageDelivery(opts.build, {
-        platforms,
-        cluster,
-        undeliverable: () => checkoutNotKind(opts.context),
-        log: opts.log,
-      });
-      await delivery.kitImage(kitRoot, "operator", ref);
-      return ref;
-    })());
-}
-
-/** The refusal of `jr2 cluster init` in a kit checkout against a context that is not a kind cluster. */
-function checkoutNotKind(context: string): Error {
-  return new Error(
-    `context ${context} is not a kind cluster — in a kit checkout, jr2 cluster init builds the operator image of its ` +
-      "node read and its trial pods, and delivers it by kind load only: it reads no jr2.config.ts, so it has no " +
-      "`registry` to push to. Run it against a kind cluster, or run the jr2 CLI installed from npm, which uses the " +
-      "published image (ADR-0038)",
+  const named = facts.record.runtimeClasses.includes(KATA_RUNTIME_CLASS);
+  return runPlan(
+    facts,
+    runtime,
+    said,
+    runtime === "none" || named ? undefined : [...facts.record.runtimeClasses, KATA_RUNTIME_CLASS],
   );
 }
 
+/** The six steps, with the lines of step 2 and the names that step 4 gives the record, when it changes it. */
+function runPlan(
+  facts: ClusterInitFacts,
+  runtime: RuntimeStep,
+  said: string[],
+  names: readonly string[] | undefined,
+): ClusterInitPlan {
+  const steps: string[][] = [
+    [`nodes: ${facts.nodes.join(", ")}`, ...excludedLines(facts.excluded).map((l) => `   ${l}`)],
+    said,
+    [
+      "policies: applies the admission policies of the operator's bound (ADR-0001) and of the rule for privilege (ADR-0085)",
+    ],
+    [
+      names === undefined
+        ? `record: ${RECORD_OBJECT} needs no new RuntimeClass`
+        : `record: names the RuntimeClass${names.length === 1 ? "" : "es"} ${names.join(", ")} in ${RECORD_OBJECT}` +
+          (names.length === 1 ? "" : ", the preferred one first"),
+    ],
+    ["Trials: runs each Trial on each node, and writes the Proofs on it, as jr2 cluster prove does"],
+    [
+      facts.person
+        ? "lower Levels: asks for each Requirement that failed and has one"
+        : "lower Levels: accepts none, and names the command for each Requirement that failed and has one",
+    ],
+  ];
+  return {
+    kind: "run",
+    runtime,
+    lines: ["cluster init: the plan:", ...steps.flatMap(([first, ...more], i) => [`  ${i + 1}. ${first}`, ...more])],
+  };
+}
+
+/** The seams of the run. */
+export type ClusterInitOpts = ClusterProveOpts & {
+  /** The RuntimeClasses that the admin named, the preferred one first. Absent: jr2's Kata. */
+  runtimeClasses?: readonly string[];
+  /** The VMM of `--vmm` for jr2's Kata. Absent: the one that the install has, or the one of each node's architecture. */
+  vmm?: Vmm;
+  /** The registry of kata-deploy's images (ADR-0044). */
+  kitRegistry?: string;
+  /** Ask the question of the install; true is yes. */
+  confirm: (question: string) => Promise<boolean>;
+  /** Ask a person whether a lower Level is accepted. Absent: there is no person, and the command accepts nothing. */
+  accept?: (question: string, offer: Offer) => Promise<boolean>;
+  manifest?: KataManifest;
+};
+
 /** Run `jr2 cluster init`. Returns the exit code. */
 export async function clusterInit(
-  kube: Pick<
-    KubeAdmin,
-    "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs" | "label"
-  >,
+  kube: ProveKube & Pick<KubeAdmin, "deleteIf">,
   opts: ClusterInitOpts,
 ): Promise<number> {
-  const ctx = opts.context ? { context: opts.context } : {};
-  const all = await kube.listJson<NodeObject>({ kind: "node", ...ctx });
-  const { nodes, excluded } = clusterNodes(all);
+  const ctx = ctxOf(opts.context);
+  const poll = pollOpts(opts);
+  const { nodes, excluded } = await clusterNodes(kube, opts);
+  let record = await readClusterRecord(kube, ctx);
+  const vmm = opts.vmm !== undefined ? { vmm: opts.vmm } : {};
   const manifest = opts.manifest ?? (await kataManifest());
-  const poll = {
-    ...(opts.pollMs !== undefined ? { pollMs: opts.pollMs } : {}),
-    ...(opts.now !== undefined ? { now: opts.now } : {}),
+  const named = opts.runtimeClasses;
+  if (named !== undefined) await checkNamed(kube, named, ctx);
+  const policies = async () => {
+    // They change no node, so a refusal applies them too: `jr2 up` with operator.manage: false reads them (ADR-0001).
+    await applyOperatorBoundary(kube, { ...ctx, log: opts.log });
+    await applyDockerGuard(kube, { ...ctx, log: opts.log });
   };
+  const read = async (): Promise<Map<string, NodeRead>> =>
+    await recordNodes(kube, { nodes, image: (await opts.images(nodes)).operator, ...ctx, ...poll });
+
   // A Kata of another owner with no RuntimeClass kata-jr2 throws its refusal here, before anything is applied.
-  let kata = await planKata(kube, { nodes, manifest, install: true, ...ctx });
-  // A node that the record names with no KVM is not asked for, and with no node of Kata it makes the refusal. The
-  // record can be of an earlier read (KVM came to the node after it), and with operator.manage: false only this command
-  // reads a node again (ADR-0085). So the run first reads each node again, which changes no node and asks nothing,
-  // and plans from that read.
-  let recorded: Map<string, NodeRead & { at?: string }> | undefined;
-  let imageCache: string | undefined;
-  const getImage = async (): Promise<string> => (imageCache ??= await opts.operatorImage(nodes));
-  if (kata.owner !== "foreign" && kata.noKvm.length > 0) {
-    const image = await getImage();
-    opts.log(NODE_READ_NOTICE);
-    recorded = await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
-    kata = await planKata(kube, { nodes, manifest, install: true, ...ctx });
-  }
-  const install = describeKataInstall(kata, manifest);
-  const plan = clusterInitPlan({ kata, excluded, ...(install ? { install } : {}) });
-  // The admission policy that holds the operator's writes to the namespaces of the Instances, with its binding
-  // (ADR-0001): `jr2 up` with operator.manage: false reads it and does not converge without the one of its Kit, and
-  // the cluster's admin, who runs the operator in that mode, runs this command, again after each upgrade of the Kit. It
-  // changes no node, so only the install asks first.
-  const boundary = () => applyOperatorBoundary(kube, { ...ctx, log: opts.log });
-  if (plan.kind === "refuse") {
-    await boundary();
-    for (const line of plan.lines) opts.log(line);
-    return 1;
-  }
-  if (plan.kind === "done") {
-    // Nothing to install, and still a read of each node (and the trials on Kata nodes, and jr2's labels), which install
-    // nothing on a node, so it asks nothing: a label is the API's metadata of a node, which the next run corrects; the
-    // record of each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone
-    // (ADR-0085).
-    const image = await getImage();
-    if (!recorded) {
-      opts.log(NODE_READ_NOTICE);
-      recorded = await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
+  // With RuntimeClasses of the admin, jr2 reads nothing of Kata and installs none.
+  let kata = named !== undefined ? undefined : await planKata(kube, { nodes, manifest, ...vmm, ...ctx });
+  let reads: Map<string, NodeRead> | undefined;
+  /** The nodes whose read answered. Each other one is named here, and gets no install. */
+  const answered = (): NodeObject[] => {
+    const unknown = nodes.filter((n) => reads!.get(n.metadata.name)?.kvm === "unknown");
+    for (const { metadata } of unknown) {
+      opts.log(`cluster init: installs nothing on ${metadata.name}: ${reads!.get(metadata.name)?.kvmWhy ?? "no read"}`);
     }
-    const kataNodes = nodes.filter((n) => kata.kataNodes.includes(n.metadata.name));
-    if (kataNodes.length > 0) {
-      const results = await trialVsockIsolation(kube, { nodes: kataNodes, image, ...ctx, ...poll });
-      await recordVsockIsolation(kube, kata, recorded, nodes, results, { ...ctx, ...poll });
-      for (const line of vsockLines(kataNodes, recorded)) opts.log(line);
-    }
-    // The boundary before the trial of the runtime, whose failure is a refusal: the run applies it also then.
-    await boundary();
-    // jr2's labels of the nodes that pass its trials: a Sandbox is placed only on such a node (ADR-0085).
-    await trialAndLabelKataNodes(kube, { nodes, kataNodes, reads: recorded, image, ...ctx, ...poll, log: opts.log });
-    for (const line of plan.lines) opts.log(line);
-    return 0;
-  }
-  const question =
-    `install Kata Containers ${manifest.version} with jr2's handler on each node with KVM in the list above, ` +
-    "and restart containerd there?";
-  if (!(await opts.confirm(question, plan.lines))) {
+    return nodes.filter((n) => !unknown.includes(n));
+  };
+  const noRead = () => {
     opts.log(
-      recorded
-        ? "cluster init: aborted — no node was changed; the record of the nodes was written"
-        : "cluster init: aborted — nothing was changed",
+      `cluster init: no node answered jr2's read, a short pod in ${OPERATOR_NAMESPACE} on the node's network, with the ` +
+        "node's /dev read-only. A policy of the cluster can refuse such a pod. Then run the command again (ADR-0085)",
     );
+  };
+  if (kata !== undefined && kata.owner !== "foreign" && kata.noKvm.length > 0) {
+    opts.log(nodeReadNotice("cluster init"));
+    reads = await read();
+    // A node that has jr2's Kata stays in the plan: the plan installs nothing new there.
+    const of = answered();
+    const known = nodes.filter((n) => of.includes(n) || n.metadata.labels?.[KATA_NODE_LABEL] === "true");
+    if (of.length === 0) {
+      noRead();
+      await policies();
+      return 1;
+    }
+    kata = await planKata(kube, { nodes: known, manifest, ...vmm, ...ctx });
+  }
+  const otherKata =
+    opts.selector === undefined || kata === undefined
+      ? []
+      : (await kube.listJson<NodeObject>({ kind: "node", selector: `${KATA_NODE_LABEL}=true`, ...ctx }))
+          .map((n) => n.metadata.name)
+          .filter((n) => !nodes.some((s) => s.metadata.name === n));
+  const install = kata && describeKataInstall(kata, manifest);
+  const plan = clusterInitPlan({
+    nodes: nodes.map((n) => n.metadata.name),
+    runtime: kata !== undefined ? { kata } : { named: named! },
+    record,
+    otherKata,
+    excluded,
+    ...(install ? { install } : {}),
+    person: opts.accept !== undefined,
+  });
+  for (const line of plan.lines) opts.log(line);
+  if (plan.kind === "refuse") {
+    await policies();
     return 1;
   }
-  await boundary();
-  const image = await getImage();
-  // The trial pods are short pods in jr2's namespace; the node read makes it too (`readNodes`).
-  await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
-  const found = await convergeKata(kube, kata, {
-    manifest,
-    nodes,
-    others: excluded.flatMap((e) => {
-      const node = all.find((n) => n.metadata.name === e.name);
-      return node ? [{ node, why: e.reason }] : [];
-    }),
-    image,
-    // The command has no Instance: its trial pods are in jr2-system, beside its node read.
-    trialNamespace: OPERATOR_NAMESPACE,
-    install: true,
-    ...(opts.kitRegistry ? { kitRegistry: opts.kitRegistry } : {}),
-    ...ctx,
+  if (plan.runtime === "install") {
+    const question =
+      `run this plan? It installs Kata Containers ${manifest.version} with jr2's handler on each node with KVM that ` +
+      "step 2 names, and restarts containerd there";
+    if (!(await opts.confirm(question))) {
+      opts.log(
+        reads
+          ? "cluster init: aborted — no node was changed; the record of the nodes was written"
+          : "cluster init: aborted — nothing was changed",
+      );
+      return 1;
+    }
+  }
+  await policies();
+  if (!reads) {
+    if (plan.runtime !== "install") opts.log(nodeReadNotice("cluster init"));
+    reads = await read();
+    if (answered().length === 0) {
+      noRead();
+      return 1;
+    }
+  }
+  let now: readonly NodeObject[] = nodes;
+  if (kata !== undefined && (plan.runtime === "install" || plan.runtime === "keep")) {
+    const { nodes: after, missing } = await convergeKataInstall(kube, kata, {
+      manifest,
+      nodes,
+      reads,
+      ...(opts.kitRegistry ? { kitRegistry: opts.kitRegistry } : {}),
+      ...ctx,
+      ...poll,
+      log: opts.log,
+    });
+    now = after;
+    // One node with no Kata does not stop the others: the Trials leave it out too, because no pod of jr2's Kata runs there.
+    if (missing.length > 0) {
+      for (const line of notInstalledLines(missing)) opts.log(line);
+      opts.log(`cluster init: leaves out ${missing.map((g) => g.node).join(", ")}, and goes on with the other nodes`);
+    }
+    if (!now.some((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true") && !servesWithoutKata(record)) {
+      // The plan asked for nodes that no read of jr2's had seen, and the read found no KVM on any.
+      const why = (n: NodeObject) => reads!.get(n.metadata.name)?.kvmWhy ?? "no KVM";
+      for (const line of noKvmLines(nodes.map((n) => ({ node: n.metadata.name, why: why(n) })))) opts.log(line);
+      return 1;
+    }
+  }
+  const onKata = plan.runtime === "foreign" || now.some((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true");
+  const names = (r: ClusterRecord): string[] =>
+    named !== undefined
+      ? recordNames(r, named)
+      : r.runtimeClasses.includes(KATA_RUNTIME_CLASS)
+        ? r.runtimeClasses
+        : [...r.runtimeClasses, KATA_RUNTIME_CLASS];
+  if (named !== undefined || onKata) {
+    const next = names(record);
+    const alone = record.runtimeClasses.length === 0 && !next.includes(NO_RUNTIME_CLASS);
+    if (alone && record.accepted.kernel?.level === "node") {
+      opts.log(
+        `cluster init: the cluster's record named no RuntimeClass, so a Sandbox used the cluster's default runtime. The ` +
+          `record names ${next.join(", ")} alone now, so a node that cannot run it gets no new Sandbox. To keep ` +
+          "the default runtime too, run jr2 cluster init " +
+          `${[...next, NO_RUNTIME_CLASS].map((n) => `--runtime-class ${n}`).join(" ")} (ADR-0089)`,
+      );
+    }
+    record = await updateClusterRecord(kube, (r) => ({ ...r, runtimeClasses: names(r) }), ctx);
+  }
+  const images = await opts.images(nodes);
+  const proved = await proveNodes(kube, {
+    nodes: now,
+    excluded,
+    reads,
+    record,
+    images,
     log: opts.log,
+    ...ctx,
     ...poll,
   });
-  const outcome = clusterInitOutcome(found);
-  for (const line of outcome.lines) opts.log(line);
-  return outcome.code;
+  if (opts.accept !== undefined) {
+    for (const offer of proveOutcome(proved, record).offers) {
+      for (const why of offer.whys) opts.log(`  ${why}`);
+      if (!(await opts.accept(acceptQuestion(offer.requirement, offer.level), offer))) continue;
+      record = await acceptLevel(kube, offer.requirement, offer.level, {
+        ...ctx,
+        ...(opts.now ? { now: opts.now } : {}),
+      });
+      opts.log(`cluster init: the cluster's record accepts the Level ${offer.level} of ${offer.requirement}`);
+    }
+  }
+  for (const line of outcomeLines("cluster init", proved, record)) opts.log(line);
+  return proveOutcome(proved, record).code;
 }

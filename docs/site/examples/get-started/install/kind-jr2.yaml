@@ -7,7 +7,7 @@ networking:
   disableDefaultCNI: true
 nodes:
   - role: control-plane
-    # The VM of each Sandbox keeps its memory in /dev/shm. The node's own /dev/shm is too small.
+    # On arm64, the VM of each Sandbox keeps its memory in /dev/shm. The node's own /dev/shm is too small.
     extraMounts:
       - hostPath: /dev/shm
         containerPath: /dev/shm

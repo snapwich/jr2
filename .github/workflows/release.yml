@@ -131,8 +131,9 @@ jobs:
       # should name every failing scenario, not the first runner's.
       fail-fast: false
       matrix:
-        # Seven shards of the `kind` profile, and the `@docker` scenarios (the recipe `e2e-kind` says why).
-        shard: ["1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7", "docker"]
+        # Seven shards of the `kind` profile, the `@docker` scenarios, and the `@alone` scenarios, which change a
+        # fact of the whole cluster (the recipe `e2e-kind` says why).
+        shard: ["1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7", "docker", "cluster"]
     steps:
       - name: Clone the code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -169,8 +170,9 @@ jobs:
       - name: Warm the images
         run: just e2e-kind-warm ${{ matrix.shard == 'docker' && 'docker' || 'kind' }}
 
-      # The warm converge found the Isolation case. The tier runs on Kata here, never on the node's
-      # kernel in its place, so a node that did not get jr2's Kata stops the shard with that line.
+      # The warm converge wrote the Proofs. The tier runs on Kata here, never at the Level `node` in its
+      # place (ADR-0089), so a cluster with no node that proves a kernel of its own on jr2's Kata stops the
+      # shard with that line.
       - name: Each Sandbox runs on Kata
         run: just e2e-kind-require-kata
 
@@ -180,10 +182,10 @@ jobs:
       # Workspaces 3.3 cpu. The two nodes place 8 cpu, of which the system pods ask about 1, so two
       # scenarios at once could ask more than is left, and the runner has 4 real cpu (v0.4.0's run
       # on the node's kernel: four workers, 16 of 47 failed on `Insufficient cpu`). The recipe has
-      # the arithmetic. Guest memory is in the runner's /dev/shm (7.9 GiB), which the two nodes
-      # share: a Sandbox of the tier's Size holds 1.4 GiB there, the tier's largest (2 GiB, 1 cpu)
+      # the arithmetic. Guest memory is a memfd of Cloud Hypervisor in the memory of the runner (16 GB),
+      # which the two nodes share: a Sandbox of the tier's Size holds 1.4 GiB, the tier's largest (2 GiB, 1 cpu)
       # about 2.4 GiB, and the four 1-GiB Sandboxes of the nested Workflows 5.6 GiB. A shard is
-      # cucumber's: every seventh scenario of the `kind` profile. The seven shards and `docker` run each
+      # cucumber's: every seventh scenario of the `kind` profile. The seven shards, `docker` and `cluster` run each
       # scenario of the tier once.
       - name: "@kind tier"
         run: just e2e-kind 1 ${{ matrix.shard }}

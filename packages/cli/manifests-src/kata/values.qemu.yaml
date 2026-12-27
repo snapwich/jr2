@@ -1,0 +1,69 @@
+# jr2's Kata with QEMU (ADR-0085): on arm64, where no released Kata has Cloud Hypervisor, and on each node after
+# `jr2 cluster init --vmm qemu`. The other values are in values.yaml.
+shims:
+  # The Rust runtime with QEMU.
+  qemu-runtime-rs:
+    enabled: true
+# jr2's handler (ADR-0085). The owner of a Kata of another owner adds this block to the values of their release, so
+# `jr2 cluster init` prints it when it refuses such a Kata: keep it the last key of this file.
+customRuntimes:
+  enabled: true
+  runtimes:
+    jr2:
+      baseConfig: qemu-runtime-rs
+      # - `overhead_memory`: the guest's own kernel and agent, which Kata adds to the VM's memory on top of the pod's
+      #   limit, so that a container can reach its own limit (ADR-0060, ADR-0085). Measured on kind x86-64: with
+      #   448 MiB a container reaches its whole limit at a Size of 2, 8 and 12 GiB; at 160 MiB the guest killed a
+      #   container of 2 GiB at 2000 MiB, and at 288 MiB one of 8 GiB at 8080 MiB.
+      # - `block_device_cache_direct = true`: the VMM writes the file of each emptyDir's disk with O_DIRECT. With `false`,
+      #   the base's value, the writes go through the page cache of the node, which counts in the pod's cgroup there. A
+      #   large write in the Sandbox then fills the pod's bound with pages that the node cannot free at once, and the
+      #   node kills the VMM. Measured on kind x86-64 with a write of 3 GB at a Size of 2 GiB:
+      #   with `false` the pod's cgroup reached its bound of 2688 MiB in each write; with `true` it held at most 2385 MiB,
+      #   with no page cache, and the write took two thirds of the time. The file system of
+      #   the kubelet's folder must have O_DIRECT, as ext4, xfs and btrfs have.
+      # - `disable_guest_seccomp = false`: the pod's seccomp profile holds in the guest. Under [runtime] only: in another
+      #   section Kata ignores the key and says nothing.
+      # - `emptydir_mode = "block-plain"`: each emptyDir on disk is a block device of the guest, not virtio-fs.
+      # - `reconnect_timeout_ms`: how long the runtime dials the agent of a new guest before it fails the pod's start.
+      #   The runtime takes at least 10 s. Measured on kind x86-64, ten pods at a time on a busy node: at 10 s, 8 of
+      #   729 starts failed there; at 30 s, none of 543, and 9 guests answered after more than 10 s (at most 14 s).
+      # - `kernel_params`: the two parameters of the base configuration, and `systemd.mask=chrony.service`. The value
+      #   of a drop-in replaces the value of the base, so the two parameters are here too: read the base's line again
+      #   at each new version of Kata. The guest image of Kata 4.3.1 (Ubuntu) starts chrony with Ubuntu's NTP pools. In
+      #   a Sandbox each DNS query of chrony gets the resolver's refusal, and `proxy` counts it as a refusal of the
+      #   Sandbox (ADR-0087). Measured on kind x86-64: 10 DNS refusals at the start of a Sandbox whose Agent asked for
+      #   no name, and 140 after 8 hours; with the mask, none. The guest's clock is kvm-clock, which follows the node's.
+      dropIn: |
+        [hypervisor.qemu]
+        overhead_memory = 448
+        block_device_cache_direct = true
+        kernel_params = "cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1 systemd.mask=chrony.service"
+
+        [runtime]
+        disable_guest_seccomp = false
+        emptydir_mode = "block-plain"
+
+        [agent.kata]
+        reconnect_timeout_ms = 30000
+      # `overhead.podFixed` holds the guest's added memory (`overhead_memory`) and the VM's own processes on the node
+      # (QEMU, the shim, virtiofsd): the guest's memory is memory of QEMU in the pod's cgroup on the node. Measured:
+      # in a heavy Turn of jr2's Sandbox pod at the kit Size the guest touched all its memory, and the pod's cgroup on
+      # the node held 489 MiB above the Size, without the page cache of its disks; 640 MiB is that and 20 %, rounded up,
+      # so that the node never kills QEMU. The scheduling
+      # `nodeSelector` keeps a pod of this class off a node where kata-deploy did not install.
+      runtimeClass: |
+        kind: RuntimeClass
+        apiVersion: node.k8s.io/v1
+        metadata:
+          name: kata-jr2
+          labels:
+            app.kubernetes.io/managed-by: kata-deploy
+        handler: kata-jr2
+        overhead:
+          podFixed:
+            memory: "640Mi"
+            cpu: "250m"
+        scheduling:
+          nodeSelector:
+            katacontainers.io/kata-runtime: "true"

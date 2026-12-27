@@ -1,17 +1,17 @@
-// `jr2 up [--yes] [--force] [--skip-provider-preflight] [-n <ns>] [--context <ctx>]` (ADR-0019): idempotently converge the target
-// namespace to this instance — every layer, loudly narrated, safe to re-run, and with no change to a node: all that it
-// writes is an object of the Kubernetes API. Layers in order: the AGENTS.md block (ADR-0072: a file in the Instance
-// folder, not the cluster) → typecheck → the Machine walk → staging the Assembly (ADR-0069) → the Kubernetes floor
-// (ADR-0037) → ownership → the state volume → the nodes, and what the cluster has of Kata (read only, ADR-0085) →
-// with `operator.manage: false`, the operator's admission policy (read only, ADR-0001) → first contact → the namespace
-// → the admission policy of Docker access → the PriorityClasses → image resolution → the operator image → the
-// Isolation case (a node read in jr2-system, or with `operator.manage: false` jr2's record of
-// the nodes alone, and a trial pod on each Sandbox node in the Instance's namespace; found and printed, never
-// installed: `jr2 cluster init` installs Kata, ADR-0085) → the other Kit images → Sandbox Images → Secrets (+
-// preflight of referenced Secrets) → the namespace's NetworkPolicies of the Fence and its check (ADR-0084) → the
-// provider preflight, from a check pod made as a Custodian is made (ADR-0019) → the operator with its two CRDs → agent-sandbox and its policy → git ssh keys → apply → rollout →
-// [the Repo cache and the Instance Custodian: seams] → the Instance Effector → publishing the Assembly to the running
-// Orchestrator (ADR-0069) → a report of live workspaces still on an older image.
+// `jr2 up [--yes] [--force] [--skip-provider-preflight] [-n <ns>] [--context <ctx>]` (ADR-0019): idempotently converge
+// the target namespace to this instance — every layer, loudly narrated, safe to re-run, and with no change to a node:
+// all that it writes is an object of the Kubernetes API. Layers in order: the AGENTS.md block (ADR-0072: a file in the
+// Instance folder, not the cluster) → typecheck → the Machine walk → staging the Assembly (ADR-0069) → the Kubernetes
+// floor (ADR-0037) → ownership → the state volume → the nodes, and the cluster's record of its Requirements (read only,
+// ADR-0089; with `operator.manage: false` also the Proofs on the nodes, which is then all) → with `operator.manage:
+// false`, the operator's admission policy (read only, ADR-0001) → first contact → the namespace → the admission policy
+// of Docker access → the PriorityClasses → image resolution → the operator image → the node read and the Trials of the
+// runtime on each Sandbox node (ADR-0089; `jr2 up` installs no runtime, `jr2 cluster init` does) → the other Kit images
+// → Sandbox Images → Secrets (+ preflight of referenced Secrets) → the namespace's NetworkPolicies of the Fence, its
+// Trial (ADR-0084) and the Proofs → the provider preflight, from a check pod made as a Custodian is made (ADR-0019) →
+// the operator with its two CRDs → agent-sandbox and its policy → git ssh keys → apply → rollout → [the Repo cache and
+// the Instance Custodian: seams] → the Instance Effector → publishing the Assembly to the running Orchestrator
+// (ADR-0069) → a report of live workspaces still on an older image.
 //
 // The Assembly is staged EARLY and published LAST (ADR-0069). Early, so its refusals (a second copy
 // of a Kit package, a Kit version mismatch, a tree that names its staging path) come before any
@@ -36,17 +36,16 @@
 // a content address of (its own inputs × the platform set it was built for) — `<hash>-<arch>`, with
 // `--platform` passed explicitly on every build. The cluster's schedulable nodes choose that set
 // (`platforms` in the config overrides absolutely), so the daemon default and
-// `DOCKER_DEFAULT_PLATFORM` steer nothing any more. In a kit CHECKOUT the built set includes the
-// Harness, the operator and the Orchestrator (ADR-0069); installed from npm those sources do not resolve and the published
-// `<kitversion>` refs are used with no docker at all (they are multi-arch manifest lists, so they
-// take no suffix and never had this hole). There is no `images` config block and no env escape
-// hatch — nobody gets to point a real cluster at a hand-picked Harness (ADR-0027's no-eject-hatch,
-// enforced rather than stated). An installed Instance with no `workspace()` therefore needs no
-// docker at all: it builds nothing, and its Workflows ride the Assembly (ADR-0069).
-// The converged name→ref map is stamped on the Orchestrator Deployment and diffed on the next run,
-// so a steady-state converge spends directory walks and no docker. When that record is silent (a
-// fresh namespace), the host daemon's labeled listing answers the BUILD question instead
-// (ADR-0041): a tag is a content address, so a host-held ref skips its build — never its delivery.
+// `DOCKER_DEFAULT_PLATFORM` steer nothing any more. In a kit CHECKOUT the built set includes the Harness, the operator
+// and the Orchestrator (ADR-0069); installed from npm those sources do not resolve and the published `<kitversion>`
+// refs are used with no docker at all (they are multi-arch manifest lists, so they take no suffix and never had this
+// hole). There is no `images` config block and no env escape hatch — nobody gets to point a real cluster at a
+// hand-picked Harness (ADR-0027's no-eject-hatch, enforced rather than stated). An installed Instance with no
+// `workspace()` therefore needs no docker at all: it builds nothing, and its Workflows ride the Assembly (ADR-0069).
+// The converged name→ref map is stamped on the Orchestrator Deployment and diffed on the next run, so a steady-state
+// converge spends directory walks and no docker. When that record is silent (a fresh namespace), the host daemon's
+// labeled listing answers the BUILD question instead (ADR-0041): a tag is a content address, so a host-held ref skips
+// its build — never its delivery.
 //
 // Content addressing also MAKES garbage — iterating on a Dockerfile while up leaves one full image
 // per iteration — so a converge that fully succeeded ends by sweeping every labeled image no live
@@ -61,7 +60,7 @@
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { open, readdir, readFile } from "node:fs/promises";
-import { constants as osConstants, homedir } from "node:os";
+import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
 import {
   callerTokenDigest,
@@ -119,10 +118,8 @@ import {
   namedExtraModels,
   type GuestHarnessSpec,
   serviceMonitorLabels,
-  SANDBOX_VSOCK_DEFAULT,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../converge/assembly.ts";
-import { checkFence, fenceRefusal, onClass } from "../converge/fence-check.ts";
 import {
   CHECK_CONTAINER,
   CHECK_PROXY_CONTAINER,
@@ -142,7 +139,9 @@ import {
   INSTANCE_CUSTODIAN_HARNESS_SECRET,
   instanceCustodianHost,
   instanceCustodianObjects,
+  liveOffNodes,
   newCustodianKey,
+  offNodesOf,
   rawPublicKeyOf,
 } from "../converge/instance-custodian.ts";
 import {
@@ -193,7 +192,7 @@ import {
 import {
   ANNOTATION_IMAGES,
   compareVersions,
-  deployedIsolation,
+  type RequirementsReport,
   effectorDigest,
   storedValueDigest,
   effectorGraceSeconds,
@@ -234,7 +233,13 @@ import {
 import { applySandboxPolicies } from "../converge/sandbox-policies.ts";
 import { userContainerWarnings } from "../converge/docker-access.ts";
 import { guestHarnessNotice } from "../converge/guest-harness.ts";
-import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../converge/docker-guard.ts";
+import {
+  applyDockerGuard,
+  checkDockerGuard,
+  describeDockerGuard,
+  planDockerGuard,
+  readDockerGuard,
+} from "../converge/docker-guard.ts";
 import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../converge/pod-security.ts";
 import { applyOperatorBoundary, readOperatorBoundary } from "../converge/operator-boundary.ts";
 import {
@@ -245,20 +250,25 @@ import {
   removeOrchestratorMonitor,
   serviceMonitorObjects,
 } from "../converge/service-monitor.ts";
+import { isJr2Kata, kataManifest, qemuNodesOf, SHM_FIX, shmGaps } from "../converge/kata-install.ts";
+import { noClusterRecord, readClusterRecord } from "../converge/cluster-record.ts";
+import { isOwnEntry, KATA_RECORD, readRecord, recordNodes, type NodeRead } from "../converge/node-read.ts";
+import { OPERATOR_BOUNDARY } from "../converge/operator-boundary.ts";
+import { operatorLine, trialOperatorBound } from "../converge/operator-trial.ts";
+import { reportLines } from "../converge/requirements.ts";
 import {
-  convergeKata,
-  KATA_RUNTIME_CLASS,
-  kataManifest,
-  kataPodOverhead,
-  KATA_RECORD,
-  notReadRefusal,
-  planKata,
-  sandboxesOffKata,
-  type IsolationCase,
-} from "../converge/kata-install.ts";
+  InstanceRequirements,
+  namedClasses,
+  tryCustodianFence,
+  ofClass,
+  unnamedClassRefusal,
+  workflowNames,
+} from "../converge/up-requirements.ts";
+import { nodeReadNotice } from "../cluster-prove.ts";
 import { syncAgentsMd } from "../converge/agents-md.ts";
 import { planCallerTokens } from "../converge/caller-tokens.ts";
 import { resolveRoot } from "../instance.ts";
+import { removeOnSignals } from "../signals.ts";
 import { resolvePackage } from "../kit-version.ts";
 import {
   kubeFloorRefusal,
@@ -278,12 +288,12 @@ import {
 import {
   allSandboxNodes,
   anyNodeHolds,
+  podOverhead,
+  type RuntimeClassObject,
   buildNodes,
   largestSizes,
   nodeSetsOf,
   placementAt,
-  placementOf,
-  withKataSandbox,
   type NodeObject,
   type SetMember,
 } from "../converge/nodes.ts";
@@ -514,8 +524,8 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
 
   // --- the nodes (ADR-0045, ADR-0052, ADR-0085): one read for the platforms and the Sandbox nodes --------
-  // `jr2 up` changes no node (ADR-0019): it reads the nodes, and later finds the Isolation case on the Sandbox nodes
-  // with a short pod and a trial pod, each of which only reads.
+  // `jr2 up` changes no node (ADR-0019): it reads the nodes, and later runs the Trials on the Sandbox nodes and writes
+  // their Proofs on the API objects of the nodes (ADR-0089).
   const allNodes =
     config.platforms === undefined || carried.composesSandbox
       ? await kube.listJson<NodeObject>({ kind: "node", ...ctx })
@@ -525,22 +535,83 @@ export async function up(args: string[], io: Io): Promise<number> {
   const nodeSets = nodeSetsOf(allNodes, config.sandbox, sizes);
   const sandboxRead = allSandboxNodes(allNodes, nodeSets);
   const sandboxNodeList = sandboxRead.nodes;
-  // The kernel boundary (ADR-0085), when a Machine has a Sandbox: what the cluster has of Kata, read from the API
-  // only. A Kata of another owner with no handler of jr2's refuses here. `jr2 up` installs no Kata: the plan of `jr2 up`
-  // asks nothing (`jr2 cluster init` installs it). With no Sandbox node right now there is nothing to read: the warning
-  // below names why, and the case is found at the converge that has one.
-  const kata = carried.composesSandbox && sandboxNodeList.length > 0 ? await kataManifest() : undefined;
-  const kataPlan =
-    kata !== undefined ? await planKata(kube, { nodes: sandboxNodeList, manifest: kata, ...ctx }) : undefined;
-  // With operator.manage: false the facts of each Sandbox node come from jr2's record alone, which `jr2 cluster init`
-  // writes (ADR-0085): with no Sandbox node read, the Isolation case cannot be found, and nothing is applied.
-  const kataFromRecord = config.operator?.manage === false;
-  if (kataPlan !== undefined && kataFromRecord) {
-    const refused = notReadRefusal(
-      kataPlan,
-      sandboxNodeList.map((n) => n.metadata.name),
+  // What the Sandboxes of this Instance require of the cluster (ADR-0089), when a Machine has a Workspace: the
+  // cluster's record names the RuntimeClasses and the lower Levels that its admin accepted. A record that jr2 cannot
+  // read, or that is not valid, stops the converge here. No key of the Instance lowers a Requirement.
+  const manage = config.operator?.manage !== false;
+  const record = carried.composesSandbox ? await readClusterRecord(kube, ctx) : noClusterRecord();
+  const unnamed = unnamedClassRefusal(record, docker);
+  if (unnamed.length > 0) {
+    for (const line of unnamed) activity(io, line);
+    return 1;
+  }
+  const requirements = carried.composesSandbox
+    ? new InstanceRequirements(kube, {
+        record,
+        sets: nodeSets,
+        nodes: sandboxNodeList,
+        docker,
+        manage,
+        instance: name,
+        namespace,
+        ...ctx,
+        log: (line) => activity(io, line),
+      })
+    : undefined;
+  /** The report and the refusal, when `lines` is one, and each live Sandbox on a node that has no Proof now. */
+  const refused = async (lines: readonly string[]): Promise<boolean> => {
+    if (lines.length === 0) return false;
+    for (const line of lines) activity(io, line);
+    if (ns && owner) for (const line of await requirements!.liveUnproven(allNodes)) activity(io, line);
+    return true;
+  };
+  /** The RuntimeClasses of the cluster that the record names. */
+  const runtimeClasses = carried.composesSandbox
+    ? (await kube.listJson<RuntimeClassObject>({ kind: "runtimeclass", ...ctx })).filter((c) =>
+        record.runtimeClasses.includes(c.metadata.name),
+      )
+    : [];
+  /** The nodes where the Kata that jr2 installed runs QEMU, and whose /dev/shm cannot hold one VM of the largest Size that
+   * can land there, or whose /dev/shm the read could not measure (ADR-0085). Each is left out for the Sandboxes of this
+   * Instance, and named. */
+  const leaveOutShm = async (reads: ReadonlyMap<string, NodeRead>): Promise<string[]> => {
+    const kata = runtimeClasses.find(isJr2Kata);
+    if (kata === undefined) return [];
+    const manifest = await kataManifest();
+    const onQemu = new Set(qemuNodesOf(kata, sandboxNodeList, manifest.version).map((n) => n.metadata.name));
+    if (onQemu.size === 0) return [];
+    const sizesThere = new Map([...largestSizes(nodeSets)].filter(([node]) => onQemu.has(node)));
+    const gaps = shmGaps(manifest, reads, sizesThere);
+    if (gaps.length === 0) return [];
+    activity(
+      io,
+      `warning: kata: ${gaps.map((g) => g.node).join(", ")}: /dev/shm is not known to hold the memory of one Sandbox's ` +
+        `VM, which QEMU of jr2's Kata keeps in a file there (ADR-0085). ${SHM_FIX}`,
     );
-    if (refused) throw refused;
+    return requirements!.leaveOut([kata.metadata.name], gaps);
+  };
+  // With operator.manage: false there is no Trial of a Proof and no pod in jr2-system: the facts of each Sandbox node come
+  // from the node record alone (ADR-0085), and the Proofs from the nodes. So what refuses, refuses before the first write.
+  if (requirements !== undefined && !manage && sandboxNodeList.length > 0) {
+    const entries = await readRecord(kube, ctx);
+    const reads = new Map<string, NodeRead>(
+      sandboxNodeList.flatMap((n) => {
+        const node = n.metadata.name;
+        const entry = Object.hasOwn(entries, node) ? entries[node] : undefined;
+        return entry !== undefined && isOwnEntry(entry, n) ? [[node, entry] as const] : [];
+      }),
+    );
+    const notRead = sandboxNodeList.map((n) => n.metadata.name).filter((n) => !reads.has(n));
+    if (notRead.length > 0) {
+      activity(
+        io,
+        `nodes: not read: jr2's record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of ${notRead.join(", ")}. ` +
+          "With operator.manage: false, jr2 up makes no pod in jr2-system. The cluster's admin runs `jr2 cluster " +
+          "prove`, which reads each node (ADR-0085)",
+      );
+    }
+    if (await refused(await requirements.readProofs())) return 1;
+    if (await refused(await leaveOutShm(reads))) return 1;
   }
   // The lifecycle controller (ADR-0001, ADR-0019), when a Machine has a Sandbox: what the cluster has of agent-sandbox
   // and of jr2's policies of it, read from the API only. An agent-sandbox of another owner that does not serve what
@@ -551,17 +622,21 @@ export async function up(args: string[], io: Io): Promise<number> {
   const sandboxList = sandboxPlan !== undefined ? describeAgentSandbox(sandboxPlan) : undefined;
   // The admission policy of Docker access (ADR-0085), when a Machine has a Workspace with it: cluster-wide objects,
   // so the first converge that applies them asks in the same question; a converge that finds them asks nothing.
+  // With operator.manage: false, jr2 up applies neither, and reads them below.
   const dockerList =
-    docker.length > 0 && (await planDockerGuard(kube, ctx)) === "install" ? describeDockerGuard() : undefined;
+    manage && docker.length > 0 && (await planDockerGuard(kube, ctx)) === "install" ? describeDockerGuard() : undefined;
   // --- the operator's boundary (ADR-0001), with operator.manage: false: before the first write -------------------
   // The admin's operator runs with no policy of jr2's unless the admin applied it (`jr2 cluster init` does): with no
   // boundary its ServiceAccount writes pods and ConfigMaps in each namespace, jr2-system and kube-system too. So jr2 up
   // reads the policy and its binding here, after the reads above and before the question and the namespace, and
-  // refuses while one is not the one that this Kit applies: a converge that is refused writes nothing.
-  if (config.operator?.manage === false) {
+  // refuses while one is not the one that this Kit applies: a converge that is refused writes nothing. The same is true of
+  // the policy of Docker access, when a Machine has a Workspace with it (ADR-0085).
+  if (!manage) {
     let boundaryGap: string | undefined;
+    let guardGap: string | undefined;
     try {
       boundaryGap = await readOperatorBoundary(kube, ctx);
+      if (docker.length > 0) guardGap = await readDockerGuard(kube, ctx);
     } catch (err) {
       activity(io, `refusing: ${err instanceof Error ? err.message : String(err)} Nothing was applied.`);
       return 1;
@@ -570,10 +645,16 @@ export async function up(args: string[], io: Io): Promise<number> {
       activity(io, `refusing: ${boundaryGap} ${operatorPriorityLine(config.priorityClasses)} Nothing was applied.`);
       return 1;
     }
+    if (guardGap !== undefined) {
+      activity(io, `refusing: ${guardGap} Nothing was applied.`);
+      return 1;
+    }
   }
 
   if (!ns || !owner || sandboxList !== undefined || dockerList !== undefined) {
     for (const line of [...(sandboxList ?? []), ...(dockerList ?? [])]) activity(io, line);
+    // The first converge that reads the nodes says what the read does there (ADR-0085).
+    if ((!ns || !owner) && manage && sandboxNodeList.length > 0) activity(io, nodeReadNotice("jr2 up"));
     const what = [
       ...(!ns ? [`create namespace "${namespace}"`] : !owner ? [`adopt existing namespace "${namespace}"`] : []),
       ...(sandboxList !== undefined && sandboxPlan !== undefined ? [agentSandboxQuestion(sandboxPlan)] : []),
@@ -632,8 +713,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
 
   // The admission policy of Docker access (ADR-0085), before the first pod of the Instance: a privileged container of
-  // a Sandbox runs only on jr2's RuntimeClass. One that the cluster refuses stops here.
-  if (docker.length > 0) await applyDockerGuard(kube, { ...ctx, log: (line) => activity(io, line) });
+  // a Sandbox runs only on the nodes with the Proof of a kernel of its own on its RuntimeClass. One that the cluster
+  // refuses stops here.
+  if (manage && docker.length > 0) await applyDockerGuard(kube, { ...ctx, log: (line) => activity(io, line) });
 
   // --- priority (per-cluster, shared, ADR-0060) --------------------------------------------------
   // The two PriorityClasses, beside the CRDs and before anything that names them: a pod whose class
@@ -708,15 +790,15 @@ export async function up(args: string[], io: Io): Promise<number> {
     ? await kitImageRefs(kitRoot, { platforms, registry })
     : publishedKitRefs(config.kitRegistry);
   // Which Kit images this converge deploys (ADR-0038): each one that a pod of this Instance runs. The Orchestrator,
-  // always. The operator, unless `operator.manage: false` and no Machine has a Workspace (its image also runs the
-  // trial pod of the Isolation case, and, unless `operator.manage: false`, the read of each Sandbox node, ADR-0085). The three containers of a Custodian, for an
+  // always. The operator, unless `operator.manage: false` (its image also runs the node read and the Trials of the
+  // runtime, which `jr2 up` then does not make, ADR-0089). The three containers of a Custodian, for an
   // Instance with a Custodian: a Workspace's Custodian, or the Instance Custodian. The guest agent, the stock
   // Sandbox Image and the Repo cache, for an Instance with a Workspace. The Docker daemon, for a Machine with Docker
   // access.
   const harnessPod = carried.composesSandbox || carried.instanceHarness !== undefined;
   const kitDeployed: KitImageName[] = [
     "orchestrator",
-    ...(config.operator?.manage !== false || carried.composesSandbox ? (["operator"] as const) : []),
+    ...(manage ? (["operator"] as const) : []),
     ...(harnessPod ? (["harness", "proxy", "effector"] as const) : []),
     ...(carried.composesSandbox ? (["guest", "sandbox", "repo-cache"] as const) : []),
     ...(docker.length > 0 ? (["dockerd"] as const) : []),
@@ -774,134 +856,43 @@ export async function up(args: string[], io: Io): Promise<number> {
   };
 
   // --- operator (per-cluster, shared) ------------------------------------------------------------
-  // The operator IMAGE is resolved whenever anything this converge deploys runs it: the operator layer itself, or the
-  // short pods that try jr2's RuntimeClass on each Sandbox node and (unless `operator.manage: false`, where the facts
-  // of each node come from jr2's record) read each Sandbox node (ADR-0085). Applied after the provider
+  // The operator IMAGE is resolved here, because the node read and the Trials run it before the operator
+  // layer does (ADR-0089). The operator is applied after the provider
   // preflight (below): the operator is the cluster's, and a converge whose provider check fails must not have changed
   // it.
   const operatorImage = kitDeployed.includes("operator") ? await ensureKitImage("operator") : undefined;
   if (operatorImage !== undefined) converged.operator = operatorImage;
 
-  // --- the kernel boundary (ADR-0085): the Isolation case, found and never installed ---------------------------------
-  // A short pod reads each Sandbox node (KVM, /dev/shm and the vsock listeners), and a trial pod on jr2's RuntimeClass
-  // checks Kata on each node that has it. `jr2 up` installs no Kata: a node with KVM and no Kata is left out of the case,
-  // and the line names `jr2 cluster init`. The case is printed at each converge.
-  let isolation: IsolationCase | undefined;
-  if (kataPlan !== undefined) {
-    isolation = await convergeKata(kube, kataPlan, {
-      manifest: kata!,
-      nodes: sandboxNodeList,
-      others: sandboxRead.excluded.flatMap((e) => {
-        const node = allNodes.find((n) => n.metadata.name === e.name);
-        return node ? [{ node, why: e.reason }] : [];
-      }),
-      image: operatorImage!,
-      // The trial pods are pods of the Instance's namespace (Pod Security `restricted`, set above), so the user of
-      // `jr2 up` needs no right to make a pod in jr2-system for them (ADR-0085, ADR-0051).
-      trialNamespace: namespace,
-      ...(kataFromRecord ? { fromRecord: true } : {}),
-      ...(config.sandbox?.vsock !== undefined ? { vsock: config.sandbox.vsock } : {}),
-      sandboxMemoryBytes: largestSizes(nodeSets),
-      ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
-      ...ctx,
-      log: (line) => activity(io, line),
-    });
-    if (isolation.case === "kata" && ns && owner) {
-      const off = await sandboxesOffKata(kube, { namespace, ...ctx });
-      if (off.length > 0) {
-        activity(
-          io,
-          `warning: isolation: ${off.length} live Sandbox${off.length === 1 ? "" : "es"} of this Instance ` +
-            `run${off.length === 1 ? "s" : ""} on the node's kernel, with no kernel boundary, until ` +
-            `${off.length === 1 ? "it ends" : "they end"}: ${off.join(", ")}`,
-        );
-      }
-    }
-  }
-  // A converge that does not find the case (no Machine has a Workspace, or no Sandbox node is there now) keeps the case
-  // that the Orchestrator has from an earlier converge (ADR-0085): a Sandbox of a held run (ADR-0069), or one that waits
-  // for a Sandbox node, never gets a lower case in silence. A case that this converge finds replaces it.
-  // `getJson` gives undefined also for a read that failed, and a case that jr2 cannot read is never taken for no
-  // case: with no Deployment from that read, the case is read again as a list, which throws when it fails.
-  const deployed =
-    isolation !== undefined || orch !== undefined
-      ? orch
-      : (
-          await kube.listJson<Record<string, unknown> & { metadata: { name: string } }>({
-            kind: "deployment",
-            fieldSelector: `metadata.name=${ORCHESTRATOR_SERVICE}`,
-            namespace,
-            ...ctx,
-          })
-        ).find((d) => d.metadata.name === ORCHESTRATOR_SERVICE);
-  const keptIsolation = isolation === undefined ? deployedIsolation(deployed) : undefined;
-  if (carried.composesSandbox && keptIsolation !== undefined) {
-    activity(
-      io,
-      "isolation: no Sandbox node right now, so this converge does not find the Isolation case; the Orchestrator keeps " +
-        "the case of an earlier converge: " +
-        (keptIsolation.case === "kata"
-          ? `a kernel of its own, on jr2's RuntimeClass ${keptIsolation.runtimeClass}`
-          : "the node's kernel") +
-        " (ADR-0085)",
-    );
-  }
-  // In the Kata case the Sandbox nodes are the nodes where jr2's Kata runs (ADR-0085): the pods that stand for a
-  // Sandbox's placement select them as jr2's RuntimeClass does, by kata-deploy's node label, and only those that
-  // passed jr2's trials and meet the Instance's sandbox.vsock, by jr2's label. The Kata case that the Orchestrator
-  // keeps from an earlier converge selects them too.
-  const sandboxConfig =
-    (isolation ?? keptIsolation)?.case === "kata"
-      ? withKataSandbox(config.sandbox, config.sandbox?.vsock ?? SANDBOX_VSOCK_DEFAULT)
-      : config.sandbox;
-  // Each set with the nodes where its Sandboxes land right now: in the Kata case, only those of the case.
-  const landings = nodeSets.map((set) => ({
-    ...set,
-    landing:
-      isolation?.case === "kata" ? set.nodes.filter((n) => isolation.nodes.includes(n.metadata.name)) : set.nodes,
-  }));
-  // Docker access needs a Sandbox on a kernel of its own (ADR-0085): its daemon's container is privileged, which on
-  // the node's kernel is root on the node. Each such Machine is refused by name, never given less in silence.
-  if (docker.length > 0 && isolation?.case === "node") {
-    for (const d of docker) {
-      activity(
-        io,
-        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access, ` +
-          "and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so its Docker " +
-          "daemon's privileged container would be root on the node (ADR-0085). Run the Instance on nodes with KVM, " +
-          "or set `docker: false` on that workspace() (or with customize() where it is registered).",
-      );
-    }
-    return 1;
-  }
-  if (docker.length > 0 && isolation === undefined) {
-    activity(
-      io,
-      keptIsolation?.case === "kata"
-        ? "warning: docker: no Sandbox node right now; the Orchestrator keeps the Kata case of an earlier converge, so " +
-            `a Sandbox with Docker access stays Pending until a Sandbox node with jr2's Kata is there (ADR-0085)`
-        : keptIsolation?.case === "node"
-          ? "warning: docker: no Sandbox node right now; the Orchestrator keeps the node's-kernel case of an earlier " +
-            "converge, so a Workspace with Docker access is refused at its provision until a converge finds a " +
-            "Sandbox node with jr2's Kata (ADR-0085)"
-          : "warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker " +
-            "access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)",
-    );
+  // --- the Requirements (ADR-0089), first point: the Trials of the Proofs --------------------------------------------
+  // A short pod reads each Sandbox node (KVM and /dev/shm, and the vsock listeners). Then the Trials run as `jr2 cluster
+  // prove` runs them, in `jr2-system` and in namespaces that jr2 makes for them, and jr2 writes each Proof on its node, or
+  // takes it away. The Fence's Trial runs a program of the Harness image. All before the converge spends a build of another
+  // image. A node that fails is left out. `jr2 up` installs no runtime: the refusal names the command.
+  const early = new Set<KitImageName>(["operator"]);
+  if (requirements !== undefined && manage && sandboxNodeList.length > 0) {
+    early.add("harness");
+    const images = { operator: operatorImage!, harness: await ensureKitImage("harness") };
+    const reads = await recordNodes(kube, { nodes: sandboxNodeList, image: images.operator, ...ctx });
+    if (await refused(await requirements.runTrials({ reads, images }))) return 1;
+    if (await refused(await leaveOutShm(reads))) return 1;
   }
 
-  // The Sandbox nodes (ADR-0052), when a Machine will need one and the nodes were read: the set
-  // the scheduler will use, at this moment. Empty WARNS and the converge goes on — a pool that
-  // autoscales from zero, a node cordoned mid-converge, a GPU box joining tomorrow are all the
-  // ordinary case, and a refusal would make `jr2 up` a point-in-time check of a moving set. The
-  // truth while a run waits is the Pod watch's: a Pending Sandbox carries the scheduler's own
-  // words in its Ready condition, and `jr2 status` shows them. In the Kata case only the Sandbox
-  // nodes with jr2's Kata count (ADR-0085), so the line and the check come after the case is known. Each set has its
-  // own line: a class with no node of the case waits, and never gets a lower case than the Instance's.
-  if (carried.composesSandbox && config.platforms === undefined) {
-    for (const { nodeClass, nodes: admitted, excluded, landing, members } of landings) {
-      if (landing.length > 0) {
+  // The Sandbox nodes (ADR-0052, ADR-0089): the nodes of each selection that have the Proofs that a Sandbox needs, at
+  // this moment. A selection with no node WARNS and the converge goes on — a pool that autoscales from zero, a node
+  // cordoned mid-converge, a GPU box joining tomorrow are all the ordinary case, and a refusal would make `jr2 up` a
+  // point-in-time check of a moving set. The truth while a run waits is the Pod watch's: a Pending Sandbox carries the
+  // scheduler's own words in its Ready condition, and `jr2 status` shows them. A selection with nodes and none that can
+  // serve a Workspace was refused before.
+  const sayLandings = async (): Promise<void> => {
+    if (requirements === undefined || config.platforms !== undefined) return;
+    const landings = requirements.landings();
+    for (const { nodeClass, set, plain, docker: withDocker } of landings) {
+      if (set.nodes.length > 0) {
         const of = nodeClass === undefined ? "" : ` (Node class ${JSON.stringify(nodeClass)})`;
-        activity(io, `sandbox nodes${of}: ${landing.map((n) => n.metadata.name).join(", ")}`);
+        activity(io, `sandbox nodes${of}: ${plain.join(", ")}`);
+        if (set.members.some((m) => m.docker === true) && withDocker.length < plain.length) {
+          activity(io, `sandbox nodes${of} for Docker access: ${withDocker.join(", ")}`);
+        }
         continue;
       }
       activity(
@@ -909,14 +900,20 @@ export async function up(args: string[], io: Io): Promise<number> {
         nodeClass === undefined
           ? "warning: no Sandbox node right now — a Sandbox stays Pending until one appears:"
           : `warning: no Sandbox node of the Node class ${JSON.stringify(nodeClass)} right now — a Sandbox of ` +
-              `workflow ${workflowNames(members)} stays Pending until one appears:`,
+              `workflow ${workflowNames(set.members)} stays Pending until one appears:`,
       );
-      for (const { name, reason } of excluded) activity(io, `  ${name}: ${reason}`);
-      // A node that the selection admits and the Isolation case does not have (ADR-0085).
-      const left = isolation?.case === "kata" ? isolation.left : [];
-      for (const n of admitted) {
-        const why = left.find((l) => l.node === n.metadata.name)?.why ?? "not a node of the Isolation case";
-        activity(io, `  ${n.metadata.name}: ${why}`);
+      for (const { name, reason } of set.excluded) activity(io, `  ${name}: ${reason}`);
+      activity(
+        io,
+        "  no Trial ran there: a node that joins later gets no Sandbox until the next `jr2 up` or `jr2 cluster prove` " +
+          "tries it (ADR-0089).",
+      );
+      if (set.members.some((m) => m.docker === true) && record.accepted.kernel?.level === "node") {
+        activity(
+          io,
+          "  a Workspace with Docker access is refused at its provision until then: the cluster's record accepts the " +
+            "Level node of the kernel, and Docker access needs the Proof of a kernel of its own.",
+        );
       }
       activity(
         io,
@@ -930,42 +927,41 @@ export async function up(args: string[], io: Io): Promise<number> {
     // A Size no Sandbox node could hold today WARNS (ADR-0060, the ADR-0052 stance): the node set
     // moves, and an autoscaler may bring a bigger node for the Pending pod. A node that reports no
     // allocatable is an unknown, never a no. One line per distinct Size, naming its workflows.
-    // In the Kata case each Sandbox pod also holds its VM's overhead on the node (ADR-0085, ADR-0064).
-    const fixed = isolation?.case === "kata" ? await kataPodOverhead(kube, ctx) : {};
-    const overhead = {
-      memoryBytes: fixed.memory !== undefined ? memoryBytes(fixed.memory) : 0,
-      cpuMillis: fixed.cpu !== undefined ? cpuMillis(fixed.cpu) : 0,
-    };
-    const withVm =
-      overhead.memoryBytes + overhead.cpuMillis > 0
-        ? `, and the VM's memory ${formatMemory(overhead.memoryBytes)} and cpu ${formatCpu(overhead.cpuMillis)} on top`
-        : "";
-    for (const { nodeClass, landing, members } of landings) {
+    // A Sandbox pod also holds the overhead of its RuntimeClass on the node, such as the cost of a VM (ADR-0085, ADR-0064).
+    for (const { nodeClass, set, plain, docker: withDocker, runtimeClass, dockerClass } of landings) {
       const unheld = new Map<string, SetMember[]>();
-      for (const member of members) {
+      for (const member of set.members) {
         const { size } = member;
+        const lands = member.docker === true ? dockerClass : runtimeClass;
+        const overhead = podOverhead(runtimeClasses.find((c) => c.metadata.name === lands));
+        const withVm =
+          overhead.memoryBytes + overhead.cpuMillis > 0
+            ? `, and the overhead of the RuntimeClass ${lands} (memory ${formatMemory(overhead.memoryBytes)}, cpu ` +
+              `${formatCpu(overhead.cpuMillis)}) on top`
+            : "";
+        const names = member.docker === true ? withDocker : plain;
+        const landing = set.nodes.filter((n) => names.includes(n.metadata.name));
         if (landing.length === 0 || anyNodeHolds(landing, size, overhead) !== false) continue;
         const key = `memory ${formatMemory(size.memory.bytes)}, cpu ${formatCpu(size.cpu.millis)}${withVm}`;
         unheld.set(key, [...(unheld.get(key) ?? []), member]);
       }
-      const of = nodeClass === undefined ? "" : ` of the Node class ${JSON.stringify(nodeClass)}`;
       for (const [key, those] of unheld) {
         activity(
           io,
-          `warning: no Sandbox node${of} right now has the allocatable for a Size of ${key} ` +
+          `warning: no Sandbox node${ofClass(nodeClass)} right now has the allocatable for a Size of ${key} ` +
             `(workflow ${workflowNames(those)}) — its Sandbox stays Pending until one does`,
         );
       }
     }
-  }
+  };
 
   // --- the kit's own runtime images (ADR-0038) ---------------------------------------------------
-  // Each Kit image of the list above but the operator, which is resolved before the trial pods that run it. The
+  // Each Kit image of the list above but those that the Trials ran, which are there. The
   // Orchestrator is a Kit image too (ADR-0069): the engine and its closure, nothing of this Instance. A Machine edit
   // moves the Assembly, never this ref, so it never rolls the pod. The Docker daemon's ref rides the map, and a
   // provision of such a Workspace mounts nothing else for its daemon (ADR-0085).
   for (const which of kitDeployed) {
-    if (which === "operator") continue;
+    if (early.has(which)) continue;
     const ref = await ensureKitImage(which);
     if (which === "dockerd") converged.dockerd = ref;
   }
@@ -1194,16 +1190,19 @@ export async function up(args: string[], io: Io): Promise<number> {
     caBundle: caPem,
   });
 
-  // The admission policy of Docker access (ADR-0085), in the Kata case (found now, or kept from an earlier converge
-  // while no Sandbox node is there: a Sandbox with Docker access then waits for a node, and its pod must be admitted),
-  // before any pod of a pair. The namespace goes to `privileged` only here, after the policy is applied and the checks
-  // above passed; then the namespace must admit a privileged container on jr2's RuntimeClass, and jr2's policy must
-  // deny one without it. When the proof fails, or throws, the namespace is `restricted` again before the error goes
-  // on. One line when it passes, as each layer says what it proved (ADR-0019).
-  if (docker.length > 0 && (isolation ?? keptIsolation)?.case === "kata") {
+  // The admission policy of Docker access (ADR-0085), before any pod of a pair, also while no Sandbox node is there: a
+  // Sandbox with Docker access then waits for a node, and its pod must be admitted. The namespace goes to `privileged`
+  // only here, after the policy is applied and the checks above passed; then the namespace must admit a privileged
+  // container on a RuntimeClass that the cluster's record names, and jr2's policy must deny one with no RuntimeClass and
+  // one with no affinity to the Proof of a kernel of its own.
+  // The answers are of this namespace alone, so they are no Proof of privilege (ADR-0089). When the check fails, or
+  // throws, the namespace is `restricted` again before the error goes on. One line when it passes, as each layer says what
+  // it proved (ADR-0019).
+  if (docker.length > 0) {
     await setPodSecurity(podSecurityLevel(true));
+    let admitted: string[];
     try {
-      await checkDockerGuard(kube, { namespace, ...ctx });
+      admitted = await checkDockerGuard(kube, { namespace, runtimeClasses: namedClasses(record), ...ctx });
     } catch (err) {
       await setPodSecurity(podSecurityLevel(false)).catch((back: unknown) =>
         activity(
@@ -1218,21 +1217,23 @@ export async function up(args: string[], io: Io): Promise<number> {
     activity(
       io,
       `docker: ${SANDBOX_PRIVILEGED_POLICY} is in force: a server-side dry run of a Sandbox pod with the daemon's ` +
-        `privileged container on ${KATA_RUNTIME_CLASS} was admitted, and one of the same pod with no RuntimeClass was ` +
-        "denied by it (ADR-0085)",
+        `privileged container on ${admitted.join(", ")} was admitted, and it denied the same pod with no RuntimeClass and ` +
+        "the same pod with no node affinity to the Proof of a kernel of its own (ADR-0085)",
     );
   }
   // --- the converged facts (ADR-0001, ADR-0059, ADR-0068, ADR-0084): computed here, applied with the Instance -------
   // The facts of each Workspace in the operator's format, and the Secret of each container that holds a value. The
   // refusals that read no cluster (an Egress entry, a command's secret) ran in the Instance check, before anything was
-  // built or applied; the one that needs the Isolation case (Docker access outside the VM case) is here, after the
-  // trial pod, before anything of the Instance is written. The push Secrets are known after their resolution below,
-  // and the ConfigMap is computed again then with them; nothing else in it changes.
+  // built or applied. They state no RuntimeClass and no Level: the operator takes those from the cluster (ADR-0089).
+  // The push Secrets are known after their resolution below, and the ConfigMap is computed again then with them;
+  // nothing else in it changes.
   let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
   let convergedClusterCidrs: string[] = [];
-  // The cluster's ranges (ADR-0084): the dial guard of each Custodian's `proxy` and of the Repo cache refuses them.
-  // The Instance Custodian is needed for a Menu-only Agent's Harness, and for an Effect placed in the Instance Effector or
-  // a Hook that needs it: the Instance Effector is a container of that pod, never a pod of its own (ADR-0031, ADR-0068).
+  let clusterNodeList: readonly NodeObject[] = [];
+  // The cluster's ranges (ADR-0084): the dial guard of each Custodian's `proxy` and of the Repo cache refuses them. The
+  // Instance Custodian is needed for a Menu-only Agent's Harness, and for an Effect placed in the Instance Effector or
+  // a Hook that needs it: the Instance Effector is a container of that pod, never a pod of its own (ADR-0031,
+  // ADR-0068).
   const instanceCustodian = carried.instanceHarness !== undefined || placements.instance !== undefined;
   if (carried.composesSandbox || instanceCustodian) {
     if (belowServiceCidr) {
@@ -1241,8 +1242,8 @@ export async function up(args: string[], io: Io): Promise<number> {
     }
     try {
       const serviceCidrs = await kube.listJson<{ spec?: { cidrs?: unknown } }>({ kind: "servicecidrs", ...ctx });
-      const nodes = allNodes.length > 0 ? allNodes : await kube.listJson<NodeObject>({ kind: "node", ...ctx });
-      convergedClusterCidrs = clusterCidrsOf(nodes as never, serviceCidrs);
+      clusterNodeList = allNodes.length > 0 ? allNodes : await kube.listJson<NodeObject>({ kind: "node", ...ctx });
+      convergedClusterCidrs = clusterCidrsOf(clusterNodeList as never, serviceCidrs);
     } catch (err) {
       if (!(err instanceof ConvergedRefusal)) throw err;
       activity(io, `refusing: ${err.message}`);
@@ -1268,13 +1269,13 @@ export async function up(args: string[], io: Io): Promise<number> {
     const effectValues = Object.fromEntries(
       (config.secrets ?? []).flatMap((e) => (e.value !== undefined ? [[e.name, e.value] as const] : [])),
     );
-    const caseOf = isolation ?? keptIsolation;
     convergedInputOf = (pushSecrets) => ({
       assembly: assembly.hash,
-      config: { ...config, sandbox: sandboxConfig },
+      config,
       walk: placementWalk,
       sizes,
       placements,
+      leftOut: requirements!.leftOutNodes(),
       heldManifest: held.manifest,
       heldValues: held.values,
       envFromKeys,
@@ -1292,7 +1293,6 @@ export async function up(args: string[], io: Io): Promise<number> {
         address: `${ORCHESTRATOR_SERVICE}.${namespace}.svc:${HARNESS_LISTENER_PORT}`,
         podLabels: { app: ORCHESTRATOR_SERVICE, [LABEL_INSTANCE]: name },
       },
-      isolation: caseOf?.case === "kata" ? { case: "vm", runtimeClass: caseOf.runtimeClass } : { case: "node" },
       priorityClass: priorityClassNames(config.priorityClasses).sandbox,
       ...(caPem !== undefined ? { trust: CA_CONFIGMAP } : {}),
       pushSecrets,
@@ -1329,59 +1329,48 @@ export async function up(args: string[], io: Io): Promise<number> {
       `${POLICY_CUSTODIAN_FROM_ORCHESTRATOR} and ${POLICY_ORCHESTRATOR}`,
   );
   await kube.apply({ manifest: namespacePolicies({ name, namespace }), ...ctx });
-  // The check of the Fence (ADR-0084): a short pod of the role `sandbox`, where a Sandbox runs, dials each target that
-  // the ADR lists, and one answer refuses the converge, naming the CNI. After the trial pod of the Isolation case
-  // (ADR-0085), so the pod runs on jr2's RuntimeClass in the VM case. Its program is `jr2-probe fence`, of the Harness
-  // image. It has no Custodian beside it yet (fence-check.ts says what that leaves unchecked).
-  // One check for each set of Sandbox nodes that has a node now (ADR-0052), at once: a pool can run another CNI, or
-  // none. A set with no node has nowhere to run a check, and an empty set warns and never refuses.
-  if (carried.composesSandbox) {
-    const caseNow = isolation ?? keptIsolation;
-    for (const { nodeClass } of landings.filter((s) => s.landing.length === 0)) {
+  // --- the Requirements, second point: what holds in this namespace ------------------------------------------
+  // Under the policies above, the Fence's Trial runs in the namespace on one proven node of each selection: a policy of
+  // another owner can open a pair here and nowhere else. The answer gates this converge and is no Proof (ADR-0089). It also
+  // runs with operator.manage: false. The Instance Custodian is an ordinary pod, so its Fence is also tried on each node
+  // where such a pod lands and where no Trial above showed that it holds, and its pod stays off the nodes that fail.
+  if (requirements !== undefined) {
+    if (docker.length === 0 && (await refused(await requirements.askPrivilegeThere()))) return 1;
+    if (sandboxNodeList.length > 0 && (await refused(await requirements.tryFenceThere(refs.harness)))) return 1;
+    await sayLandings();
+  }
+  let custodianOffNodes: readonly string[] = [];
+  if (instanceCustodian) {
+    const fence = await tryCustodianFence(kube, {
+      nodes: clusterNodeList,
+      held: requirements?.fenceHeld() ?? new Set(),
+      namespace,
+      instance: name,
+      image: refs.harness,
+      ...ctx,
+    });
+    for (const line of fence.lines) activity(io, line);
+    if (fence.refuse) return 1;
+    const live = await liveOffNodes(kube, { namespace, ...ctx });
+    custodianOffNodes = offNodesOf({
+      live,
+      off: fence.off,
+      holds: fence.holds,
+      nodes: clusterNodeList.map((n) => n.metadata.name),
+    });
+    const kept = custodianOffNodes.filter((n) => !fence.off.includes(n));
+    if (kept.length > 0) {
       activity(
         io,
-        `warning: fence: not checked${onClass(nodeClass)}: no Sandbox node there right now. A converge after one ` +
-          "appears checks it (ADR-0084).",
+        `fence: the Instance Custodian also stays off ${kept.join(", ")}, as an earlier converge stated: a node ` +
+          "leaves the list only when the list must change, because a change restarts the pod and loses its live " +
+          "conversations, and only when a Trial then shows that the Fence holds there (ADR-0084, ADR-0060)",
       );
     }
-    const checks = await Promise.all(
-      landings
-        .filter((s) => s.landing.length > 0)
-        .map(async ({ nodeClass }) => ({
-          nodeClass,
-          fence: await checkFence(kube, {
-            namespace,
-            instance: name,
-            image: refs.harness,
-            ...(caseNow?.case === "kata" ? { runtimeClass: caseNow.runtimeClass } : {}),
-            placement: placementOf(sandboxConfig, nodeClass),
-            ...ctx,
-          }),
-        })),
-    );
-    for (const { nodeClass, fence } of checks) {
-      if (fence.holds === true) {
-        activity(
-          io,
-          `fence: holds${onClass(nodeClass)} — a pod of the role sandbox reached none of ${fence.seen.length} targets ` +
-            "(the metadata address, the API server, the cluster DNS, public IPv4 and IPv6 on TCP and UDP), from its " +
-            "first instant and for 5 s (ADR-0084)",
-        );
-      } else if (fence.holds === false) {
-        activity(io, fenceRefusal({ ...fence, ...(nodeClass !== undefined ? { nodeClass } : {}) }));
-      } else {
-        activity(
-          io,
-          `refusing: the check of the Fence${onClass(nodeClass)} did not run to its end: ${fence.why}. jr2 does not ` +
-            "converge a Sandbox while the Fence is not shown to hold (ADR-0084).",
-        );
-      }
-    }
-    if (checks.some(({ fence }) => fence.holds !== true)) return 1;
   }
 
   // --- provider preflight (ADR-0019, ADR-0059, ADR-0079): from a check pod made as a Custodian is made ---------------
-  // After the check of the Fence and BEFORE anything else that the Instance or the cluster reads is written: the
+  // After the Trial of the Fence and BEFORE anything else that the Instance or the cluster reads is written: the
   // operator, a deploy key, the trust, the held objects, the converged ConfigMap, the instance List. The check pod has
   // its own copies of what it reads, from the values on this host, so a check that fails leaves the Orchestrator, the
   // Instance's pods, its Assembly and the operator as they were.
@@ -1438,14 +1427,20 @@ export async function up(args: string[], io: Io): Promise<number> {
   // signs each pair's capability with the private half, which only its Deployment mounts. With operator.manage: false,
   // jr2 up reads the public half from its ConfigMap alone, so its user needs no right on the Secrets of jr2-system.
   let capabilityKey: string | undefined;
+  // The operator's bound in the report. With operator.manage: false jr2 up compared the policy with its own, and ran no
+  // Trial of it.
+  let boundLine: ReturnType<typeof operatorLine> = {
+    name: "operator",
+    state: "applied",
+    text: `the admission policy ${OPERATOR_BOUNDARY}`,
+  };
   if (config.operator?.manage === false) {
     activity(
       io,
       "operator: skipped (operator.manage: false — run the controller loop yourself)" +
-        (operatorImage !== undefined
-          ? `; its image ${operatorImage} still runs the trial pods of jr2's Kata, in this Instance's namespace, and ` +
-            `the facts of each Sandbox node come from jr2's record ${OPERATOR_NAMESPACE}/${KATA_RECORD}, which ` +
-            "`jr2 cluster init` writes (ADR-0085)"
+        (carried.composesSandbox
+          ? "; jr2 up wrote no Proof: the cluster's admin runs `jr2 cluster prove` after a change of " +
+            "the nodes (ADR-0089)"
           : ""),
     );
     // The operator's boundary was read before the first write of this converge (above).
@@ -1474,7 +1469,18 @@ export async function up(args: string[], io: Io): Promise<number> {
   } else {
     // The policy that holds the operator's writes to the namespaces of the Instances (ADR-0001), before the operator:
     // so no operator of this converge runs without it. One that the cluster refuses stops here.
+    // The Trial of the bound asks the cluster whether the policy is in force (ADR-0089).
     await applyOperatorBoundary(kube, { ...ctx, log: (line) => activity(io, line) });
+    const verdict = await trialOperatorBound(kube, ctx);
+    if (!("level" in verdict)) {
+      activity(
+        io,
+        `refusing: jr2 cannot show that the operator writes only in the namespaces of Instances (ADR-0001, ADR-0089): ` +
+          `${verdict.why}. The operator was not applied.`,
+      );
+      return 1;
+    }
+    boundLine = operatorLine(verdict);
     const image = operatorImage!;
     const existing = await kube.getJson({
       kind: "deployment",
@@ -1519,6 +1525,21 @@ export async function up(args: string[], io: Io): Promise<number> {
         ...ctx,
       });
     }
+  }
+
+  // --- the report of the Requirements (ADR-0089) --------------------------------------------------------
+  // After the policy of the operator's bound, the one Requirement that is no node's. `jr2 status` shows it again.
+  const bound = [boundLine];
+  const report: RequirementsReport = {
+    at: requirements?.at ?? new Date().toISOString(),
+    lines: requirements?.report(bound) ?? [
+      "requirements: no Machine has a Workspace, so the Instance needs nothing of a Sandbox",
+      ...reportLines({ record, states: [], what: "Sandbox node", also: bound }),
+    ],
+  };
+  for (const line of report.lines) activity(io, line);
+  if (requirements !== undefined && ns && owner) {
+    for (const line of await requirements.liveUnproven(allNodes)) activity(io, line);
   }
 
   // --- the lifecycle controller (ADR-0001, ADR-0019): after the provider preflight, with the operator -------------
@@ -1615,16 +1636,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
     gitPush,
     gitClone,
-    ...(isolation !== undefined
-      ? {
-          isolation:
-            isolation.case === "kata"
-              ? { case: "kata" as const, runtimeClass: isolation.runtimeClass }
-              : { case: "node" as const },
-        }
-      : keptIsolation !== undefined
-        ? { isolation: keptIsolation }
-        : {}),
+    requirements: report,
   });
   activity(io, `orchestrator: applying (image ${refs.orchestrator})`);
   await kube.apply({ manifest: instanceList, warn: (line) => activity(io, line), ...ctx });
@@ -1859,10 +1871,11 @@ export async function up(args: string[], io: Io): Promise<number> {
   };
 
   // --- the Instance Custodian (ADR-0031, ADR-0058, ADR-0059, ADR-0068) ----------------------------------------------
-  // A Menu-only Agent's Turn runs on the Instance Custodian's Harness, which is converged here when a carried definition
-  // declares `workspace: "none"`, or a Chart wrapper's Open body allows it (ADR-0070). Its `proxy` holds the model and
-  // MCP keys of those Agents alone. Its `effector` container is the Instance Effector: an `http` Effect with no Worktree
-  // file, an `mcp` Effect, a `mac` Hook's check and a Hook kind's follow-up run there, with the secrets they name.
+  // A Menu-only Agent's Turn runs on the Instance Custodian's Harness, which is converged here when a carried
+  // definition declares `workspace: "none"`, or a Chart wrapper's Open body allows it (ADR-0070). Its `proxy` holds the
+  // model and MCP keys of those Agents alone. Its `effector` container is the Instance Effector: an `http` Effect with
+  // no Worktree file, an `mcp` Effect, a `mac` Hook's check and a Hook kind's follow-up run there, with the secrets
+  // they name.
   const convergeInstanceCustodian = async (): Promise<void> => {
     if (custodianKeys === undefined) {
       activity(io, "Instance Effector: none (no Effect is placed there, and no Hook needs it)");
@@ -1943,6 +1956,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       clusterCidrs: convergedClusterCidrs,
       trust: caPem !== undefined,
       priorityClass: priorityClassNames(config.priorityClasses).control,
+      offNodes: custodianOffNodes,
     };
     // The pod reads each input once at its start: a digest of them, keyed, so that a value changed rolls it and the
     // annotation tells nothing of a value.
@@ -1987,9 +2001,9 @@ export async function up(args: string[], io: Io): Promise<number> {
     await kube.waitRollout({ kind: "statefulset", name: INSTANCE_CUSTODIAN, namespace, timeoutSeconds: 300, ...ctx });
   };
 
-  // Side by side, because neither reads the other and each is mostly the wait for one pod. Not beside the Orchestrator's
-  // rollout above: when that one fails, no newer Custodian or cache stands beside the Orchestrator of before. Both end
-  // before a fault of either goes on, so no write of this converge is in flight after it.
+  // Side by side, because neither reads the other and each is mostly the wait for one pod. Not beside the
+  // Orchestrator's rollout above: when that one fails, no newer Custodian or cache stands beside the Orchestrator of
+  // before. Both end before a fault of either goes on, so no write of this converge is in flight after it.
   const layers = await Promise.allSettled([convergeRepoCache(), convergeInstanceCustodian()]);
   for (const layer of layers) if (layer.status === "rejected") throw layer.reason;
 
@@ -2074,10 +2088,6 @@ type ConvergedImages = ImageRefs & {
 /** The map the LAST converge recorded, off the Orchestrator Deployment's annotation. Anything
  * unreadable (absent, hand-edited, a foreign shape) reads as "no record", which costs a rebuild —
  * the safe direction, since the alternative is skipping a build the cluster needs. */
-/** The Workflows of some Workspaces, each once, quoted for a line. */
-const workflowNames = (members: readonly SetMember[]): string =>
-  [...new Set(members.map((m) => m.workflow))].map((w) => `"${w}"`).join(", ");
-
 /**
  * Each Workspace whose User Container or Docker daemon shares the Size (ADR-0060), as the refusal of pod-level
  * resources names it: `workflow "<name>"<route>: <containers>`. A container shares it unless its split states both
@@ -3566,28 +3576,6 @@ async function preflightProviders(
     }
   }
   if (faults.length) throw new Error(faults.join("\n"));
-}
-
-/** The signals that stop `jr2 up` while a check pod lives: Ctrl-C and a supervisor's SIGTERM. */
-const STOPPING_SIGNALS = ["SIGINT", "SIGTERM"] as const;
-
-/**
- * On each of `STOPPING_SIGNALS`, `remove` runs, then this process exits as that signal would have ended it (128 + its
- * number). A second signal while `remove` runs takes its default action. Returns the unhook.
- */
-function removeOnSignals(remove: () => Promise<void>): () => void {
-  const handlers = STOPPING_SIGNALS.map((signal) => {
-    const handler = () => {
-      unhook();
-      void remove().finally(() => process.exit(128 + osConstants.signals[signal]));
-    };
-    process.once(signal, handler);
-    return [signal, handler] as const;
-  });
-  const unhook = () => {
-    for (const [signal, handler] of handlers) process.removeListener(signal, handler);
-  };
-  return unhook;
 }
 
 /** Where a check runs, for a human: a Harness calls out from an ordinary pod of the Instance's namespace through a

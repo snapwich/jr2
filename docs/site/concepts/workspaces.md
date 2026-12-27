@@ -364,20 +364,16 @@ its own, behind the Fence of the Sandbox (see [Effects](effects.md#where-an-effe
 
 ### The kernel of a Sandbox
 
-Where a [Sandbox node](../reference/glossary.md#sandbox-node) has KVM and jr2's Kata, each Sandbox pod is one Kata
-Containers VM, with a kernel of its own. Its containers run in that VM. A bug in a kernel then gives code in the Sandbox
-the VM, not the node. Elsewhere, each Sandbox is a pod of regular containers that share the kernel of the node. The
-[Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which: the VM case or the node's-kernel
-case. It is a fact of the Instance, not of one Sandbox, and the Instance has the VM case where its Sandbox nodes can
-give it. `jr2 up` prints it at each converge. When the Sandboxes use the kernel of the node, that line is a warning.
+Each Sandbox runs on a kernel of its own, and not on the kernel of its node. A bug in a kernel then gives code in the
+Sandbox that kernel, not the node. The cluster gives the kernel through a runtime. jr2's Kata Containers is one such
+runtime: each Sandbox pod is then one VM, and its containers run in that VM. `/work` is a disk of the VM, so a checkout
+in it is about as fast as in a regular container. The VM costs memory on the node on top of the Size (see
+[Size](#size)).
 
-In a VM, `/work` is a disk of the VM, so a checkout in it is about as fast as in a regular container. The VM costs
-memory on the node on top of the Size (see [Size](#size)). On a runtime that does not isolate vsock, a program in the VM
-can connect to a vsock listener on the node, which the Fence does not see. `sandbox.vsock` defaults to `"isolated"` so
-`jr2 up` proves vsock isolation by trial and refuses unisolated nodes unless you set `"no-listeners"` or `"warn"`. On a
-kind node, jr2 does not hold `sandbox.vsock`: `jr2 up` warns and does not refuse, because kind is a cluster for
-development. For an unisolated node, `jr2 up` prints the listeners on the network of the node and says that listeners in
-other pods and containers are unknown.
+A Sandbox shares the kernel of its node only where the admin of the cluster accepted that. An example is a kind cluster
+on a computer with no KVM. jr2 also proves that a Sandbox cannot connect to its node past the Fence.
+[Converge](converge.md#what-a-sandbox-needs-of-its-cluster) tells what jr2 proves on each node, and what an admin can
+accept.
 
 ### The Sandbox Image
 
@@ -421,10 +417,12 @@ containers, for example a database for the tests. The `docker` option of `worksp
 - `true`: the Sandbox has a Docker daemon, which runs as root in the kernel of the Sandbox.
 - `{ enabled: true, resources }`: the same, and the daemon gets a part of the Size.
 
-The daemon runs in the container `dockerd`, which is privileged in the VM of the Sandbox. Thus only a Sandbox on a
-kernel of its own can have Docker access. In the node's-kernel case, `jr2 up` refuses each Machine that asks for it. jr2
-never gives such a Workspace less in silence, because the Workspace would then fail later for a reason that it cannot
-see.
+The daemon runs in the container `dockerd`, which is privileged in the kernel of the Sandbox. Thus only a Sandbox on a
+kernel of its own can have Docker access. This is also true where the admin of the cluster accepted less for other
+Sandboxes. Such a Sandbox lands only on a node where jr2 proved that the privilege stays in the Sandbox, and that a
+Docker daemon can work. When no [Sandbox node](../reference/glossary.md#sandbox-node) has these
+[Proofs](../reference/glossary.md#proof), `jr2 up` refuses each Machine that asks for Docker access. jr2 never gives
+such a Workspace less in silence, because the Workspace would then fail later for a reason that it cannot see.
 
 Code in a container that the daemon starts can be root in the kernel of the Sandbox, and reach each file and process of
 the Sandbox pod. This gives it nothing of jr2's, because jr2 keeps no Harness and no secret of its own in the Sandbox.
@@ -471,15 +469,16 @@ the Workspace's [Placing](../reference/glossary.md#placing) state. jr2 sets no t
 
 The wait shows in the [Console](../reference/glossary.md#console) and in the CLI. [`jr2 runs`](../reference/cli.md#runs)
 marks a run that has a Workspace in `placing`. `jr2 status <run id>` gives the reason, in the words of the scheduler or
-the quota. `<run id>` is the id that `jr2 run` printed, or a prefix of it. The body gets no event.
+the quota, or of the operator when no node has the Proofs. `<run id>` is the id that `jr2 run` printed, or a prefix of
+it. The body gets no event.
 
 A Sandbox lands where an ordinary pod lands. These nodes are the Sandbox nodes of the Instance. You label no node for
-them, and the set changes when nodes join or leave the cluster. When a Sandbox runs on a kernel of its own, it lands
-only on such a node that has Kata, which [`jr2 cluster init`](../reference/cli.md#cluster-init) installs on each node
-that has KVM. `jr2 up` installs no Kata. A node that joins the cluster after the last `jr2 cluster init` gets no Sandbox
-until `jr2 cluster init` runs again and installs Kata there. Of those nodes, a Sandbox lands only on a node that passed
-jr2's trials of host vsock, which carries jr2's label of the Instance's `sandbox.vsock`. jr2 puts that label; you do
-not. To limit the nodes, set [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
+them, and the set changes when nodes join or leave the cluster. Of these nodes, a Sandbox lands only on one with the
+Proof of each thing that its Workspace needs. `jr2 up` and [`jr2 cluster prove`](../reference/cli.md#cluster-prove) try
+each node and write the Proofs. Thus a node that joins the cluster gets no Sandbox until one of them runs again
+([Converge](converge.md#trials-and-proofs)). While no node has the Proofs, the operator makes no Sandbox, and the
+Workspace waits in Placing. To limit the nodes, set
+[`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`.
 
 A Machine that needs a different kind of node names a [Node class](../reference/glossary.md#node-class):
@@ -588,8 +587,9 @@ a container does not lose the Workspace: the pods and `/work` stay.
   this run made.
 - Under a Workspace with more than one Repo Slot, a `push` names its `slot`.
 - Docker access is `true`, `false`, or `{ enabled: true, resources }`.
-- `jr2 up` refuses a Machine with Docker access when no Sandbox node has a kernel of its own, and the provision refuses
-  its Workspace too.
+- A Sandbox lands only on a node that has each Proof that its Workspace needs.
+- `jr2 up` refuses a Machine with Docker access when it has Sandbox nodes and none of them has each Proof that Docker
+  access needs.
 
 The guides and the Reference give the refusal text of each rule.
 
@@ -625,7 +625,9 @@ The guides and the Reference give the refusal text of each rule.
 - [ADR-0021](../reference/decisions/0021-workspace-continuity-is-a-lease-that-answers-back.md): Workspace Continuity is
   watched, and the Lease asserts
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
-  a Sandbox runs on a kernel of its own where its node has KVM, and only such a Sandbox gets Docker
+  a Sandbox runs on a kernel of its own, and only such a Sandbox gets Docker
+- [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md): jr2 states
+  what a Sandbox requires of its cluster, and proves it
 - [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md) and
   [ADR-0037](../reference/decisions/0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md): the pod,
   and the Sandbox Image

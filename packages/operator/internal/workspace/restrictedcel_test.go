@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/google/cel-go/cel"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apiserver/pkg/cel/environment"
 )
@@ -108,5 +109,41 @@ func TestTheRestrictedCELRefusesWhatTheTypeScriptRefuses(t *testing.T) {
 		if !slices.Equal(refused, want) {
 			t.Errorf("%s: the CEL refuses %v, the TypeScript refuses %v", c.Name, refused, want)
 		}
+	}
+}
+
+// TestTheDockerPodFile: packages/cli/testdata/sandbox-docker.pod.json is the pod that this operator
+// composes for a Sandbox with Docker access. A test of packages/cli puts it into the cases of
+// jr2-sandbox-privileged, so the CEL of the policy (above) admits what the operator composes: the
+// node affinity to the Proof of a kernel of its own, in the form that the policy asks for (ADR-0085).
+// `go test ./internal/workspace -run DockerPodFile -args -update` writes the file again.
+func TestTheDockerPodFile(t *testing.T) {
+	in := input(t)
+	in.F.Docker = &DockerAccess{}
+	in.Nodes = nodesOf(in.F, onKata)
+	in.Nodes.Stale, in.Nodes.LeftOut = []string{"stale-node"}, []string{"left-out-node"}
+	tm, err := SandboxTemplate(in, testKeys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := corev1.Pod{ObjectMeta: tm.ObjectMeta, Spec: tm.Spec}
+	pod.Name = in.WS.Name
+	b, err := json.MarshalIndent(pod, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("..", "..", "..", "cli", "testdata", "sandbox-docker.pod.json")
+	if *update {
+		if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	have, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v (write it with -args -update)", err)
+	}
+	if !sameJSON(t, b, have) {
+		t.Fatalf("the pod of a Sandbox with Docker access is not the one of %s, which jr2-sandbox-privileged is tested with; write it with -args -update, "+
+			"then write the policy's cases again with JR2_UPDATE_GOLDEN=1 in packages/cli:\n%s", path, b)
 	}
 }

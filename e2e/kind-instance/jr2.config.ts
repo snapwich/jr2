@@ -161,6 +161,12 @@ export default defineConfig({
       ...(process.env.JR2_E2E_SANDBOX_ENV ? [{ name: "E2E_SANDBOX_ENV", value: process.env.JR2_E2E_SANDBOX_ENV }] : []),
     ],
     envFrom: [{ secretRef: { name: "e2e-sandbox-env" } }],
+    // For the one scenario that adds a node which only its own Instance tolerates (ADR-0052, ADR-0089): the
+    // tolerations as JSON. Every other scenario converges with none. In-cluster this reads undefined, which is safe:
+    // the operator places a Sandbox by what `jr2 up` resolved.
+    ...(process.env.JR2_E2E_SANDBOX_TOLERATIONS
+      ? { tolerations: JSON.parse(process.env.JR2_E2E_SANDBOX_TOLERATIONS) as [] }
+      : {}),
   },
   // What a Sandbox may reach with no secret (ADR-0084). A host that a secret is bound to (the model,
   // the MCP server) and each SSH Repo that a workflow binds need no entry. Each entry here is a

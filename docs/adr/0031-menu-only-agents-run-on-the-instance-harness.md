@@ -200,7 +200,8 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
   Turn whose state is busy is re-admitted with a prompt that says it was cut.
 - **An instance with no `"none"` definitions deploys nothing new.** The feature is invisible until the first
   `agent({ ..., workspace: "none" })` a Machine carries, which is its entire user-facing surface.
-- **An instance with no Workspace has nothing behind a Fence**, and `jr2 up` checks the Fence all the same (ADR-0084):
-  the Instance Custodian's own policy, which admits the Orchestrator alone, needs a network that enforces a policy.
+- **An instance with no Workspace has nothing behind a Fence**, and `jr2 up` runs the Fence's Trial all the same when
+  there is an Instance Custodian (ADR-0084): the Instance Custodian's own policy, which admits the Orchestrator alone,
+  needs a network that enforces a policy.
 - **The harness conformance suite (ADR-0027) holds the Menu-only shape**: a Turn whose definition withholds every
   Working tool, settled by pick alone — no infra, same scripted provider.

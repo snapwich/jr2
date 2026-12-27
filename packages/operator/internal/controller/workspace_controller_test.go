@@ -225,6 +225,14 @@ var _ = Describe("Workspace Controller", func() {
 			}}},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "sandbox", Image: "img"}}},
 		}
+		if class, ok, _ := unstructured.NestedString(cr.Object, "spec", "podTemplate", "spec", "runtimeClassName"); ok {
+			p.Spec.RuntimeClassName = &class
+		}
+		// As agent-sandbox does: the pod has the affinity of the template.
+		if affinity, ok, _ := unstructured.NestedMap(cr.Object, "spec", "podTemplate", "spec", "affinity"); ok {
+			p.Spec.Affinity = &corev1.Affinity{}
+			Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(affinity, p.Spec.Affinity)).To(Succeed())
+		}
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
 		return p
 	}
@@ -251,11 +259,7 @@ var _ = Describe("Workspace Controller", func() {
 		if err := k8sClient.Create(ctx, pc); err != nil && !apierrors.IsAlreadyExists(err) {
 			Expect(err).NotTo(HaveOccurred())
 		}
-		// `jr2 up` installs the RuntimeClass of the Isolation case, with jr2's handler (ADR-0085).
-		rc := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassVM}, Handler: ws.HandlerVM}
-		if err := k8sClient.Create(ctx, rc); err != nil && !apierrors.IsAlreadyExists(err) {
-			Expect(err).NotTo(HaveOccurred())
-		}
+		setCluster()
 		clock = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 		keys = &fakeKeys{pub: ws.CustodianPublished{Harness: harnessKey, Effector: effectorKey, CA: testCA}}
 		r = &WorkspaceReconciler{
@@ -770,7 +774,7 @@ var _ = Describe("Workspace Controller", func() {
 
 	It("refuses a converged ConfigMap that it cannot read", func() {
 		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns}})).To(Succeed())
-		converged(func(s string) string { return strings.Replace(s, `"version": 2`, `"version": 2, "extra": 1`, 1) })
+		converged(func(s string) string { return strings.Replace(s, `"version": 3`, `"version": 3, "extra": 1`, 1) })
 		const name = "ws-bad-converged"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 		w := settle(name)
@@ -1184,13 +1188,6 @@ var _ = Describe("Workspace Controller", func() {
 			Should(Equal(jr2v1alpha1.PhaseReady), "the Sandbox pod's change woke the object")
 	})
 
-	// isolation writes the converged ConfigMap again, in the given Isolation case.
-	isolation := func(iso string) {
-		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns}})).To(Succeed())
-		converged(func(s string) string {
-			return strings.Replace(s, `"isolation": { "case": "vm", "runtimeClass": "kata-jr2" }`, `"isolation": `+iso, 1)
-		})
-	}
 	review := func(w *jr2v1alpha1.Workspace) { w.Spec.Workspace, w.Spec.Path = "review", "review" }
 	template := func(name string) *corev1.PodTemplateSpec {
 		cr := sandboxCR(name)
@@ -1208,7 +1205,7 @@ var _ = Describe("Workspace Controller", func() {
 		settle(name)
 	}
 
-	It("gives a Workspace with Docker access in the VM case the dockerd container, on jr2's RuntimeClass", func() {
+	It("gives a Workspace with Docker access the dockerd container, on the RuntimeClass of the Proofs", func() {
 		const name = "ws-docker"
 		toCR(name, review)
 		t := template(name)
@@ -1226,30 +1223,221 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(pod(custodianName(name)).Spec.RuntimeClassName).To(BeNil(), "a Custodian runs on the node's own runtime")
 	})
 
-	It("refuses a Workspace with Docker access in the node's-kernel case, and makes nothing for it", func() {
-		isolation(`{ "case": "node" }`)
+	accepted := map[string]string{"version": "1", "accepted.kernel": "node 2026-12-20", "accepted.node-reach": "open 2026-12-20"}
+	terms := func(t *corev1.PodTemplateSpec) corev1.NodeSelectorTerm {
+		all := t.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+		Expect(all).To(HaveLen(1))
+		return all[0]
+	}
+	in := func(r ws.ProofKey, level string) corev1.NodeSelectorRequirement {
+		return corev1.NodeSelectorRequirement{Key: ws.ProofLabel(r, ws.NoRuntimeClass), Operator: corev1.NodeSelectorOpIn, Values: []string{level}}
+	}
+
+	It("refuses a Workspace with Docker access where the admin accepted the Level node, and makes nothing for it", func() {
+		setRecord(accepted)
+		setNode("node-1", ws.NoRuntimeClass, map[ws.ProofKey]ws.Level{ws.RequirementFence: ws.LevelFull, ws.RequirementLimits: ws.LevelFull, ws.FunctionWork: ws.LevelFull})
 		const name = "ws-docker-refused"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, review))).To(Succeed())
 		w := settle(name)
 		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
-		Expect(w.Status.Message).To(ContainSubstring("only a Sandbox in the VM case can have Docker access"))
+		Expect(w.Status.Message).To(ContainSubstring("the Workspace has Docker access"))
 		Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
 		var pols networkingv1.NetworkPolicyList
 		Expect(k8sClient.List(ctx, &pols, client.InNamespace(ns))).To(Succeed())
 		Expect(pols.Items).To(BeEmpty())
 
-		By("the same Workspace's coder, with no Docker access, is composed in that case")
+		By("the same Assembly's coder, with no Docker access, is composed there, on the nodes that prove the rest")
 		toCR("ws-no-docker", nil)
 		t := template("ws-no-docker")
-		Expect(t.Spec.RuntimeClassName).To(BeNil(), "the node's-kernel case names no RuntimeClass")
+		Expect(t.Spec.RuntimeClassName).To(BeNil(), "the record names no RuntimeClass")
+		Expect(terms(t).MatchExpressions).To(ConsistOf(
+			in(ws.RequirementFence, "full"), in(ws.RequirementLimits, "full"), in(ws.FunctionWork, "full")))
 		for _, c := range t.Spec.Containers {
 			Expect(c.SecurityContext.Privileged).To(BeNil(), c.Name)
 			Expect(c.SecurityContext.Capabilities.Add).To(BeEmpty(), c.Name)
 		}
 	})
 
-	It("refuses a Workspace while the cluster has no RuntimeClass of its case, and never falls back to the node's kernel", func() {
-		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassVM}})).To(Succeed())
+	It("places a Sandbox on the default runtime with each full Level, in a cluster with no record", func() {
+		setRecord(nil)
+		setNode("node-1", ws.NoRuntimeClass, allProofs())
+		toCR("ws-no-record", nil)
+		t := template("ws-no-record")
+		Expect(t.Spec.RuntimeClassName).To(BeNil())
+		Expect(terms(t).MatchExpressions).To(ConsistOf(
+			in(ws.RequirementFence, "full"), in(ws.RequirementKernel, "own"),
+			in(ws.RequirementNodeReach, "isolated"), in(ws.RequirementLimits, "full"), in(ws.FunctionWork, "full")))
+	})
+
+	It("keeps a Sandbox off each node whose Proofs are not of the node as it is now", func() {
+		setNode("node-new", kataClass, allProofs())
+		stale := setNode("node-stale", kataClass, allProofs())
+		stale.Status.NodeInfo.KernelVersion = "6.13.0"
+		Expect(k8sClient.Status().Update(ctx, stale)).To(Succeed())
+		bare := setNode("node-label-only", kataClass, allProofs())
+		bare.Annotations = nil
+		Expect(k8sClient.Update(ctx, bare)).To(Succeed())
+		toCR("ws-stale", nil)
+		t := template("ws-stale")
+		Expect(*t.Spec.RuntimeClassName).To(Equal(kataClass))
+		Expect(terms(t).MatchFields).To(Equal([]corev1.NodeSelectorRequirement{
+			{Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"node-label-only"}},
+			{Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"node-stale"}},
+		}))
+
+		By("the API server admits a pod with these terms")
+		Expect(k8sClient.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ws-stale", Namespace: ns}, Spec: t.Spec}, client.DryRunAll)).To(Succeed())
+	})
+
+	Describe("while no node has the Proofs that a Workspace needs (ADR-0089)", func() {
+		pass := func(name string) reconcile.Result {
+			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		}
+		// noKernel are the Proofs of a node that failed its last Trial of the kernel.
+		noKernel := func() map[ws.ProofKey]ws.Level {
+			some := allProofs()
+			delete(some, ws.RequirementKernel)
+			return some
+		}
+		BeforeEach(func() {
+			acmeVM := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "acme-vm"}, Handler: "acme"}
+			Expect(k8sClient.Create(ctx, acmeVM)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, acmeVM)).To(Succeed()) })
+			setRecord(map[string]string{"version": "1", "runtimeClasses": kataClass + "\nacme-vm"})
+			setNode("node-1", kataClass, noKernel())
+		})
+
+		It("makes no object, tells which Proof no node has, and takes the first RuntimeClass that gets a node", func() {
+			const name = "ws-no-proof"
+			Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+			Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
+			Expect(w.Status.Unproven).To(Equal(w.Status.Message))
+			Expect(w.Status.Unproven).To(ContainSubstring("the Proof of kernel for the RuntimeClass kata-jr2"))
+			Expect(w.Status.Unproven).To(ContainSubstring("for the RuntimeClass acme-vm"))
+			Expect(w.Status.Unproven).To(ContainSubstring("`jr2 cluster prove`"))
+			Expect(pass(name).RequeueAfter).To(Equal(UnprovenRecheck), "a new Proof is a change of a node, which the operator does not watch")
+
+			By("the next Trials prove a node of the second RuntimeClass only")
+			setNode("node-2", "acme-vm", allProofs())
+			Expect(settle(name).Status.Unproven).To(BeEmpty())
+			setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
+			settle(name)
+			t := template(name)
+			Expect(*t.Spec.RuntimeClassName).To(Equal("acme-vm"))
+			for _, e := range terms(t).MatchExpressions {
+				Expect(e.Key).To(HaveSuffix("/acme-vm"))
+			}
+
+			By("a Sandbox that is made keeps its RuntimeClass")
+			setNode("node-1", kataClass, allProofs())
+			settle(name)
+			Expect(*template(name).Spec.RuntimeClassName).To(Equal("acme-vm"))
+		})
+
+		It("makes no Sandbox when the Proofs go after the Custodian pod is made, and still judges that pod", func() {
+			setNode("node-1", kataClass, allProofs())
+			const name = "ws-proof-goes"
+			Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+			settle(name)
+			custodian := custodianName(name)
+			setNode("node-1", kataClass, noKernel())
+			setStatus(pod(custodian), true, "10.244.0.7", nil)
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+			Expect(w.Status.Unproven).To(ContainSubstring("the Proof of kernel for the RuntimeClass kata-jr2"))
+			Expect(w.Status.Sandbox).To(BeNil())
+			Expect(sandboxCR(name)).To(BeNil())
+			Expect(pass(name).RequeueAfter).To(Equal(UnprovenRecheck))
+
+			By("the Custodian pod goes")
+			Expect(k8sClient.Delete(ctx, pod(custodian), client.GracePeriodSeconds(0))).To(Succeed())
+			Expect(settle(name).Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		})
+	})
+
+	It("reads the nodes one time for a pod that waits for another cause than the Proofs", func() {
+		const name = "ws-no-cpu"
+		toCR(name, nil)
+		p := agentSandbox(name)
+		p.Status.Phase = corev1.PodPending
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/1 nodes are available: 1 Insufficient cpu."}}
+		Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		Expect(settle(name).Status.Sandbox.Pod.Scheduled.Message).To(Equal("0/1 nodes are available: 1 Insufficient cpu."))
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically(">", UnprovenRecheck), "only the Lease wakes it: a change of the pod is an event")
+	})
+
+	It("tells which Proof no node has, and the command, while a Sandbox waits for it (ADR-0052)", func() {
+		const name = "ws-unproven"
+		toCR(name, nil)
+		// kernel is taken away after the Sandbox is made: the node failed its last Trial.
+		some := allProofs()
+		delete(some, ws.RequirementKernel)
+		setNode("node-1", kataClass, some)
+		p := agentSandbox(name)
+		const scheduler = "0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector."
+		p.Status.Phase = corev1.PodPending
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: scheduler}}
+		Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+		for _, text := range []string{w.Status.Sandbox.Pod.Scheduled.Message, w.Status.Message} {
+			Expect(text).To(ContainSubstring("the Proof of kernel for the RuntimeClass kata-jr2"))
+			Expect(text).To(ContainSubstring("`jr2 cluster prove`"))
+			Expect(text).To(ContainSubstring(scheduler))
+		}
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(Equal(UnprovenRecheck), "a new Proof is a change of a node, which the operator does not watch")
+
+		By("a node gets the Proof, and the scheduler's words alone stay")
+		setNode("node-1", kataClass, allProofs())
+		Expect(settle(name).Status.Sandbox.Pod.Scheduled.Message).To(Equal(scheduler))
+	})
+
+	It("waits while the cluster's record is not valid, and goes on when the admin corrects it", func() {
+		setRecord(map[string]string{"version": "1", "accepted.kernel": "nodes 2026-12-20"})
+		const name = "ws-bad-record"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+		Expect(w.Status.Message).To(ContainSubstring("jr2-system/jr2-cluster"))
+		Expect(w.Status.Message).To(ContainSubstring("accepted.kernel"))
+		Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
+
+		setCluster()
+		Expect(settle(name).Status.Pair).NotTo(BeEmpty())
+	})
+
+	DescribeTable("waits while a read of the cluster fails, and never takes it for no record or for no Proof needed",
+		func(name string, edit func(*jr2v1alpha1.Workspace), fail interceptor.Funcs, want string) {
+			setRecord(map[string]string{"version": "1", "runtimeClasses": kataClass, "accepted.kernel": "node 2026-12-20", "accepted.node-reach": "open 2026-12-20"})
+			c, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			r.APIReader = interceptor.NewClient(c, fail)
+			Expect(k8sClient.Create(ctx, newWorkspace(name, edit))).To(Succeed())
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending), w.Status.Message)
+			Expect(w.Status.Message).To(ContainSubstring(want))
+			Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
+		},
+		Entry("the record", "ws-read-record", nil, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			if key.Name == ws.ClusterRecordName {
+				return errors.New("the API server is away")
+			}
+			return c.Get(ctx, key, o, opts...)
+		}}, "reading the cluster's record"),
+		Entry("the nodes, with a role that has no right on them", "ws-read-nodes", nil, noNodes, "the operator needs `list` of nodes"),
+		Entry("the nodes, for a Workspace with Docker access", "ws-read-docker", review, noNodes, "the operator needs `list` of nodes"),
+	)
+
+	It("refuses a Workspace while the cluster has no RuntimeClass of the record's name, and never takes another runtime", func() {
+		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: kataClass}})).To(Succeed())
 		const name = "ws-no-class"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 		w := settle(name)
@@ -1280,6 +1468,14 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(err.Error()).NotTo(ContainSubstring(`"sandbox"`), "only dockerd fails the level")
 	})
 })
+
+// noNodes is a reader whose user cannot list nodes.
+var noNodes = interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := l.(*corev1.NodeList); ok {
+		return apierrors.NewForbidden(corev1.Resource("nodes"), "", errors.New("the user cannot list nodes"))
+	}
+	return c.List(ctx, l, opts...)
+}}
 
 // testCapabilityKey is the operator's signing key of the cache's capabilities, in the tests.
 func testCapabilityKey() (ed25519.PrivateKey, error) {

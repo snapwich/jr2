@@ -34,23 +34,26 @@ nodes of that class (see
 [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#send-a-workspace-to-other-nodes)). For
 example, a kind node with 16 cpus cannot hold a Size of memory `8Gi` and cpu `32`:
 
+<!-- output: not run -->
+
 ```text
 …
 sandbox nodes: jr2-control-plane
-warning: no Sandbox node right now has the allocatable for a Size of memory 8Gi, cpu 32, and the VM's memory 640Mi and cpu 250m on top (workflow "e2e") — its Sandbox stays Pending until one does
+warning: no Sandbox node right now has the allocatable for a Size of memory 8Gi, cpu 32, and the overhead of the RuntimeClass kata-jr2 (memory 640Mi, cpu 250m) on top (workflow "e2e") — its Sandbox stays Pending until one does
 …
 ```
 
-`jr2 up` does stop in one case. When a Sandbox runs on a kernel of its own, its VM keeps its memory in `/dev/shm` of the
-node. `jr2 up` stops when the `/dev/shm` of a Sandbox node cannot hold the memory of one Sandbox of the largest Size
-that can run on that node. See [Fix a failed converge](fix-a-failed-converge.md).
+A Size can also take a node out of the Sandbox nodes. Where jr2's Kata has QEMU, which is the default on arm64, the VM
+of a Sandbox keeps its memory in `/dev/shm` of the node. `jr2 up` leaves out such a node when its `/dev/shm` cannot hold
+the memory of one Sandbox of the largest Size that can run there. When no node is left, `jr2 up` stops. See
+[Fix a failed converge](fix-a-failed-converge.md#rules).
 
 When a Sandbox runs on a kernel of its own, its VM costs memory and cpu on the node on top of the Size. jr2 states this
-cost as the overhead of its RuntimeClass: 640 MiB of memory and 250m of cpu. Thus the scheduler and a quota of the
-cluster count it with the Size. The `sandbox` container still gets its whole part of the Size: jr2 measured this up to a
-Size of 12 GiB. With a larger Size, the kernel of the VM can keep more memory for itself than jr2 adds. Then a process
-can be killed a little below its limit. `jr2 up` adds the overhead when it checks that a node can hold a Size, and
-prints it. When the Sandboxes share the kernel of the node, there is no overhead.
+cost as the overhead of the RuntimeClass `kata-jr2`: 640 MiB of memory and 250m of cpu. Thus the scheduler and a quota
+of the cluster count it with the Size. The `sandbox` container still gets its whole part of the Size: jr2 measured this
+up to a Size of 12 GiB. With a larger Size, the kernel of the VM can keep more memory for itself than jr2 adds. Then a
+process can be killed a little below its limit. `jr2 up` adds the overhead when it checks that a node can hold a Size,
+and prints it. When the Sandboxes share the kernel of the node, there is no overhead.
 
 ## Where the Size comes from
 
@@ -148,8 +151,7 @@ text. jr2 tells the next Agent that works in the Workspace: the next Turn, or an
 The [Harness](../reference/glossary.md#harness) is in the Custodian, not in the Sandbox. Thus no memory kill in a
 Sandbox ends a conversation.
 
-The guest agent can miss a fast increase. Then what the kernel stops depends on the
-[Isolation case](../reference/glossary.md#isolation-case).
+The guest agent can miss a fast increase. Then what the kernel stops depends on the kernel that the Sandbox runs on.
 
 When the Sandbox runs on the kernel of its node, the kernel stops the whole `sandbox` container, and Kubernetes starts
 it again. The Turn goes on. Each call that ran fails, and the Agent gets this notice:

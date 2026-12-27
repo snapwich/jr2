@@ -60,9 +60,10 @@ func kitCertsHoldsTwoBundles(t *testing.T, spec corev1.PodSpec) {
 // (ADR-0059): the `sandbox` container mounts the folder that the preflight wrote from the image's
 // own store, and the `user` and `dockerd` containers mount jr2's bundle, which jr2-install wrote.
 func TestEachContainerOfASandboxHasTheSystemStore(t *testing.T) {
-	in := inputIn(t, "ticket/coder", CaseVM)
+	in := inputIn(t, "ticket/coder", onKata)
 	in.F.User = &UserContainer{Image: "registry.local/u@sha256:" + strings.Repeat("5", 64)}
 	in.F.Docker = &DockerAccess{}
+	in.Nodes = nodesOf(in.F, onKata)
 	tm, err := SandboxTemplate(in, trustKeys())
 	if err != nil {
 		t.Fatal(err)

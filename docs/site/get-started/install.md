@@ -26,8 +26,8 @@ A Sandbox runs on a kernel of its own when the kind node has KVM. The kind node 
 computer on Linux, or on macOS and Windows, the virtual machine of Docker. On a Linux computer, KVM is the file
 `/dev/kvm`. Run `ls -l /dev/kvm` to check for it.
 
-Without KVM, jr2 still runs. Each Sandbox then uses the kernel of the kind node, with no kernel boundary. `jr2 up`
-prints a warning about it at each converge of an Instance with a Sandbox.
+Without KVM, a Sandbox can use only the kernel of the kind node, with no kernel boundary. `jr2 up` refuses that until
+you accept it for the cluster. [Install Kata Containers](#install-kata-containers) gives the commands.
 
 ## Check Node.js
 
@@ -83,10 +83,11 @@ NetworkPolicy. `jr2 up` refuses a cluster with kindnet:
 
 <<< @/examples/get-started/install/kind-jr2.yaml
 
-With this file, the virtual machine of each Sandbox keeps its memory in `/dev/shm` of your computer. Thus `/dev/shm`
-must be large enough for the memory of each Sandbox that runs at one time. Run `df -h /dev/shm` to see its size.
-`jr2 up` stops when `/dev/shm` cannot hold the memory of one Sandbox of the largest Size. It cannot see whether
-`/dev/shm` holds all the Sandboxes that run at one time.
+On an arm64 computer, the virtual machine of each Sandbox keeps its memory in `/dev/shm`. This file gives the node the
+`/dev/shm` of Docker's host. Thus `/dev/shm` must be large enough for the memory of each Sandbox that runs at one time.
+Run `df -h /dev/shm` there to see its size. `jr2 up` stops when `/dev/shm` cannot hold the memory of one Sandbox of the
+largest Size. It cannot see whether `/dev/shm` holds all the Sandboxes that run at one time. On an amd64 computer, a
+Sandbox keeps nothing in `/dev/shm`.
 
 Run:
 
@@ -163,23 +164,61 @@ Run:
 jr2 cluster init
 ```
 
-`jr2 cluster init` reads each node of the cluster with a short pod. On each node that has KVM, it installs Kata
-Containers with the runtime of jr2, so that each Sandbox runs in a virtual machine with a kernel of its own. Before it
-installs, it lists each part that it puts in the cluster and on the node. It also tells you that the install restarts
+`jr2 cluster init` prepares the cluster for jr2. It prints its steps as a plan, and asks you before it installs. On each
+node that has KVM, it installs Kata Containers with the runtime of jr2. Each Sandbox then runs in a virtual machine with
+a kernel of its own. The plan lists each part that the install puts in the cluster and on the node. The install restarts
 the container runtime of the node one time. Type `y`:
+
+<!-- output: not run -->
 
 ```text
 jr2 cluster init — context kind-jr2
+cluster init: the plan:
+  1. nodes: jr2-control-plane
+  2. runtime:
 …
-install Kata Containers 4.3.1-87ada508a648 with jr2's handler on each node with KVM in the list above, and restart containerd there? (context kind-jr2) [y/N] y
+  3. policies: applies the admission policies of the operator's bound (ADR-0001) and of the rule for privilege (ADR-0085)
+  4. record: names the RuntimeClass kata-jr2 in jr2-system/jr2-cluster
+  5. Trials: runs each Trial on each node, and writes the Proofs on it, as jr2 cluster prove does
+  6. lower Levels: asks for each Requirement that failed and has one
+run this plan? It installs Kata Containers 4.3.1-2965e57b18bd with jr2's handler on each node with KVM that step 2 names, and restarts containerd there (context kind-jr2) [y/N] y
 …
-cluster init: the VM case — jr2's Kata, with the RuntimeClass kata-jr2, on jr2-control-plane. jr2 up finds it at the next converge; jr2 cluster remove removes it
+requirements: 1 node, RuntimeClass kata-jr2
+  fence       proven       1 of 1 node
+  kernel      proven       1 of 1 node
+  node reach  proven       1 of 1 node
+  limits      proven       1 of 1 node
+  privilege   proven       1 of 1 node (needed by Docker access)
+  work        proven       1 of 1 node
+  docker      proven       1 of 1 node (needed by Docker access)
+  operator    proven
+cluster init: each node where a Trial ran can serve a Sandbox
 ```
 
-When the node has no KVM, the command installs nothing. It prints the line
+Each line under `requirements:` is a [Requirement](../reference/glossary.md#requirement), or a function that a Sandbox
+needs. `jr2 cluster init` tries each one on the node with a [Trial](../reference/glossary.md#trial). `proven` tells that
+the Trial passed, and that the node has the [Proof](../reference/glossary.md#proof). `operator` is of the cluster and
+not of a node, so it has no Proof.
+
+On an arm64 computer, `node reach` can be `not proven`: a Sandbox there can connect to the vsock listeners of the node.
+The command then asks if you accept the [Level](../reference/glossary.md#level) `open` for this cluster. Type `y` to
+continue the tutorial. Do this only on a cluster for development.
+
+When the node has no KVM, the command installs nothing. At the first run, it asks the question before it reads the node.
+Type `y`. The command then prints the line
 `cluster init: no node has KVM, so jr2 cannot give a Sandbox a kernel of its own in a VM, and it installs nothing (ADR-0085):`,
-with the reason for each node, and exits with the code 1. The tutorial continues. Each Sandbox then uses the kernel of
-the node.
+with the reason for each node, and exits with the code 1. To continue the tutorial, accept the lower Levels for this
+cluster. Each Sandbox then uses the kernel of the node. The first two commands each tell you what you give up, and ask
+you. Type `y`:
+
+```sh
+jr2 cluster accept kernel node
+jr2 cluster accept node-reach open
+jr2 cluster prove
+```
+
+`jr2 cluster prove` tries the node again. Its last line is
+`cluster prove: each node where a Trial ran can serve a Sandbox`.
 
 ## What happened
 
@@ -190,8 +229,8 @@ version that runs is the version that the Instance pins. The glossary calls this
 
 You also made a kind cluster with Cilium as its network, and with Kata Containers on the node when the node has KVM. It
 runs Kubernetes 1.33 or later, which jr2 needs. `jr2 cluster init` installs Kata on a node, and `jr2 cluster remove`
-removes it. `jr2 up` changes no node: all that it writes is an object of the Kubernetes API. On a node with Kata, it
-puts jr2's label of the vsock trial, `sandbox-vsock.jr2.dev/<value>`.
+removes it. `jr2 up` installs nothing on a node. It runs the Trials that an Instance needs again at each converge, and
+writes the Proofs on the Kubernetes object of the node.
 
 `jr2 up` puts in the cluster the parts that an Instance needs, such as the
 [Orchestrator](../reference/glossary.md#orchestrator) and the [Custodian](../reference/glossary.md#custodian). It also

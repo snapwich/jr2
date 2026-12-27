@@ -49,7 +49,7 @@ func TestTheExampleParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := c.Workspaces["ticket/coder"]
-	if f.Size.Memory.String() != "3Gi" || f.User == nil || len(f.Proxy.Held) != 3 || c.Isolation.RuntimeClass != "kata-jr2" {
+	if f.Size.Memory.String() != "3Gi" || f.User == nil || len(f.Proxy.Held) != 3 {
 		t.Fatalf("parsed %+v", c)
 	}
 	// Two Held secrets share one Secret: proxy mounts each Secret one time.
@@ -118,10 +118,14 @@ func TestTheConvergedRefusals(t *testing.T) {
 		"an effector target with no port": {func(m map[string]any) {
 			coder(m)["effector"].(map[string]any)["targets"].([]any)[0].(map[string]any)["port"] = 0
 		}, "is not { scheme"},
-		"no orchestrator labels":    {func(m map[string]any) { m["orchestrator"].(map[string]any)["podLabels"] = map[string]any{} }, "podLabels is empty"},
-		"a relative probe":          {func(m map[string]any) { m["kit"].(map[string]any)["proxy"].(map[string]any)["probe"] = []any{"probe"} }, "absolute path"},
-		"an unknown isolation case": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "wasm"} }, "not node or vm"},
-		"a size below the floor":    {func(m map[string]any) { coder(m)["size"] = map[string]any{"cpu": "1", "memory": "100Mi"} }, "below the floor"},
+		"no orchestrator labels": {func(m map[string]any) { m["orchestrator"].(map[string]any)["podLabels"] = map[string]any{} }, "podLabels is empty"},
+		"a relative probe":       {func(m map[string]any) { m["kit"].(map[string]any)["proxy"].(map[string]any)["probe"] = []any{"probe"} }, "absolute path"},
+		// The converged ConfigMap states no RuntimeClass and no Level: they are facts of the cluster (ADR-0089).
+		"an isolation case":       {func(m map[string]any) { m["isolation"] = map[string]any{"case": "node"} }, `unknown field "isolation"`},
+		"a RuntimeClass":          {func(m map[string]any) { m["runtimeClass"] = "runc" }, `unknown field "runtimeClass"`},
+		"a Level of a Workspace":  {func(m map[string]any) { coder(m)["accepted"] = map[string]any{"kernel": "node"} }, `unknown field "accepted"`},
+		"the version with a case": {func(m map[string]any) { m["version"] = 2 }, "this operator reads version 3"},
+		"a size below the floor":  {func(m map[string]any) { coder(m)["size"] = map[string]any{"cpu": "1", "memory": "100Mi"} }, "below the floor"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -200,7 +204,7 @@ func input(t *testing.T) Input {
 			PublicKey:    base64.StdEncoding.EncodeToString(make([]byte, 32)), Value: "value-0123456789abcdef",
 		},
 	}
-	return Input{WS: w, Pair: "abcdefghijkl", C: c, F: &f, Operator: Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}}}
+	return Input{WS: w, Pair: "abcdefghijkl", C: c, F: &f, Operator: Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}}, Nodes: nodesOf(&f, onKata)}
 }
 
 func env(c corev1.Container) map[string]string {
@@ -386,6 +390,9 @@ func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion fo
 		s.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault || *s.RuntimeClassName != "kata-jr2" ||
 		s.PriorityClassName != "jr2-sandbox" || s.NodeSelector["kubernetes.io/arch"] != "amd64" || len(s.Tolerations) != 1 {
 		t.Fatalf("pod spec: %+v", s)
+	}
+	if na := s.Affinity.NodeAffinity; na == nil || !strings.Contains(nodeTerms(na), "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2 In [own]") {
+		t.Fatalf("the Sandbox lands only on a node with its Proofs (ADR-0089): %+v", na)
 	}
 	term := s.Affinity.PodAffinity.PreferredDuringSchedulingIgnoredDuringExecution[0].PodAffinityTerm
 	if term.TopologyKey != "kubernetes.io/hostname" || term.LabelSelector.MatchLabels[LabelPair] != in.Pair || term.LabelSelector.MatchLabels[LabelRole] != RoleCustodian {

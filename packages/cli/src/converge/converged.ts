@@ -11,9 +11,10 @@
 // and composes each pod of it. So the writer and the reader cannot drift apart unseen.
 //
 // What is in the ConfigMap: names, bindings, hosts and refs. Never a value, a key or a Stand-in's
-// value. The values go into the Secrets of `secretsOf`, one Secret for each container that holds
-// a value (ADR-0059, ADR-0068): `jr2-held-secrets-<key>` for `proxy`, `jr2-effector-<key>` for the
-// `effector` container. The Harness gets no Secret (ADR-0005).
+// value, and no RuntimeClass and no Level for a Sandbox: those are facts of the cluster (ADR-0089). The one fact of a node
+// here is `placement.leftOut`, the nodes that `jr2 up` left out for the Sizes of this Instance on one RuntimeClass
+// (ADR-0085). The values go into the Secrets of `secretsOf`, one Secret for each container that holds a value
+// (ADR-0059, ADR-0068): `jr2-held-secrets-<key>` for `proxy`, `jr2-effector-<key>` for the `effector` container. The Harness gets no Secret (ADR-0005).
 //
 // Pure, so that each fact and each refusal is tested with no cluster.
 
@@ -55,7 +56,7 @@ export const CONVERGED_PREFIX = "jr2-converged-";
 /** The one key of a converged ConfigMap. */
 export const CONVERGED_KEY = "converged.json";
 /** The version of the content that this writer writes, and the operator reads. */
-export const CONVERGED_VERSION = 2;
+export const CONVERGED_VERSION = 3;
 /** The label of a converged ConfigMap: its Assembly's hash, so `jr2 up` finds the ones that it keeps. */
 export const LABEL_CONVERGED = "jr2.dev/converged";
 /** The bound of the content: a ConfigMap holds at most 1 MiB (`MaxConverged` of the operator). */
@@ -112,7 +113,12 @@ export type WorkspaceFacts = {
   size: { cpu: string; memory: string };
   /** Where the Sandbox and the Command pods run (ADR-0052): the Node class's selection, resolved, or the
    * Instance's own. The class's name stays here: the operator reads labels and taints only. */
-  placement: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
+  placement: {
+    nodeSelector?: Record<string, string>;
+    tolerations?: unknown[];
+    /** By RuntimeClass, the nodes that `jr2 up` left out for this Instance: the operator keeps each Sandbox off them. */
+    leftOut?: Record<string, string[]>;
+  };
   workGroup?: number;
   fallbackUser?: boolean;
   env?: EnvVar[];
@@ -143,7 +149,6 @@ export type Converged = {
     dockerd?: KitImage;
   };
   orchestrator: { address: string; podLabels: Record<string, string> };
-  isolation: { case: "vm" | "node"; runtimeClass?: string };
   priorityClass: string;
   trust?: string;
   gitCredentials?: Array<{ match: string; push?: string; secrets?: string[] }>;
@@ -222,6 +227,8 @@ export type ConvergedInput = {
   sizes: readonly WalkedSize[];
   /** Where each secret goes (`secretPlacementsOf`): each Custodian's names, and each Effector's plan. */
   placements: Pick<SecretPlacements, "sandbox" | "held">;
+  /** By RuntimeClass, the nodes that `jr2 up` left out for this Instance (`InstanceRequirements.leftOutNodes`). */
+  leftOut?: Readonly<Record<string, readonly string[]>>;
   /** The Held secrets, normalized (`heldSecretsOf`): each one's binding, and the literal values by name. */
   heldManifest: HeldManifest;
   heldValues: Readonly<Record<string, string>>;
@@ -246,7 +253,6 @@ export type ConvergedInput = {
   /** The Sandbox Image that a `workspace()`'s `image` (absent: none named) resolves to. */
   image: (image: string | undefined) => ResolvedImageRef;
   orchestrator: { address: string; podLabels: Record<string, string> };
-  isolation: { case: "vm" | "node"; runtimeClass?: string };
   priorityClass: string;
   /** The trust ConfigMap `jr2-ca`, when one is written (ADR-0020). */
   trust?: string;
@@ -584,6 +590,7 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     return entry !== undefined ? input.pushSecrets.get(entry.match) : undefined;
   };
 
+  const leftOut = Object.fromEntries(Object.entries(input.leftOut ?? {}).map(([c, nodes]) => [c, [...nodes]]));
   for (const ws of input.walk.workspaces) {
     const id = assemblyWorkspaceId({ workflow: ws.workflow, route: ws.pod.route });
     const where = `workflow "${ws.workflow}"`;
@@ -598,14 +605,6 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     );
     if (walked === undefined) throw new Error(`${where}: the walk has no Size for the Workspace ${id} — a jr2 defect`);
     const { carried, size } = walked;
-
-    // The Docker access (ADR-0085): only a Sandbox on a kernel of its own.
-    if (carried.docker !== undefined && input.isolation.case !== "vm") {
-      throw new ConvergedRefusal(
-        `${where} has a workspace() with Docker access, and this Instance's Isolation case is the node's kernel: ` +
-          'only a Sandbox in the VM case gets a Docker daemon (ADR-0085). Set `docker: "none"` on that workspace()',
-      );
-    }
 
     const {
       held,
@@ -686,6 +685,7 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
       placement: {
         ...(nodeSelector ? { nodeSelector: { ...nodeSelector } } : {}),
         ...(tolerations?.length ? { tolerations: [...tolerations] } : {}),
+        ...(Object.keys(leftOut).length > 0 ? { leftOut } : {}),
       },
       ...(carried.workGroup !== undefined ? { workGroup: carried.workGroup } : {}),
       ...(image.fallbackUser ? { fallbackUser: true } : {}),
@@ -749,10 +749,6 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
       ...(docker ? { dockerd: { image: input.kit.dockerd!, probe: [...input.commands.dockerd.probe] } } : {}),
     },
     orchestrator: { address: input.orchestrator.address, podLabels: { ...input.orchestrator.podLabels } },
-    isolation: {
-      case: input.isolation.case,
-      ...(input.isolation.runtimeClass ? { runtimeClass: input.isolation.runtimeClass } : {}),
-    },
     priorityClass: input.priorityClass,
     ...(input.trust !== undefined ? { trust: input.trust } : {}),
     ...(credentials.length

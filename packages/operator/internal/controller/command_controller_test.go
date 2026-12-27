@@ -63,11 +63,7 @@ var _ = Describe("Command Controller", func() {
 		if err := k8sClient.Create(ctx, pc); err != nil && !apierrors.IsAlreadyExists(err) {
 			Expect(err).NotTo(HaveOccurred())
 		}
-		// `jr2 up` installs the RuntimeClass of the Isolation case, with jr2's handler (ADR-0085).
-		rc := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassVM}, Handler: ws.HandlerVM}
-		if err := k8sClient.Create(ctx, rc); err != nil && !apierrors.IsAlreadyExists(err) {
-			Expect(err).NotTo(HaveOccurred())
-		}
+		setCluster()
 		clock = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 		keys = &fakeKeys{pub: ws.CustodianPublished{Harness: harnessKey, Effector: effectorKey, CA: testCA}}
 		wr = &WorkspaceReconciler{
@@ -192,6 +188,9 @@ var _ = Describe("Command Controller", func() {
 			}}},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "sandbox", Image: "img"}}},
 		}
+		if class, ok, _ := unstructured.NestedString(cr.Object, "spec", "podTemplate", "spec", "runtimeClassName"); ok {
+			sp.Spec.RuntimeClassName = &class
+		}
 		Expect(k8sClient.Create(ctx, sp)).To(Succeed())
 		setStatus(sp, corev1.PodRunning, true, "10.244.0.8", nil)
 		w := settleWS(name)
@@ -232,21 +231,76 @@ var _ = Describe("Command Controller", func() {
 		Expect(commandPods()).To(HaveLen(1), "the API server admitted the Command pod")
 	})
 
-	It("refuses a Command while the RuntimeClass of the VM case is gone, and runs no pod on the node's kernel in its place", func() {
+	It("refuses a Command while the RuntimeClass of its Sandbox is gone, and runs no pod on another runtime in its place", func() {
 		readyWS("ws-cmd-class")
 		Expect(k8sClient.Create(ctx, newCommand("cmd-class", "ws-cmd-class", "deploy"))).To(Succeed())
 		settle("cmd-class")
 		pods := commandPods()
 		Expect(pods).To(HaveLen(1))
-		Expect(*pods[0].Spec.RuntimeClassName).To(Equal(ws.RuntimeClassVM))
+		Expect(*pods[0].Spec.RuntimeClassName).To(Equal(kataClass))
 
-		By("the RuntimeClass is gone: the next Command is refused, and no pod runs on the node's kernel in its place")
-		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassVM}})).To(Succeed())
+		By("the RuntimeClass is gone: the next Command is refused, and no pod runs on another runtime in its place")
+		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: kataClass}})).To(Succeed())
 		Expect(k8sClient.Create(ctx, newCommand("cmd-class-2", "ws-cmd-class", "deploy"))).To(Succeed())
 		c := settle("cmd-class-2")
 		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandRefused))
 		Expect(c.Status.Message).To(ContainSubstring("the cluster has no RuntimeClass kata-jr2"))
 		Expect(commandPods()).To(HaveLen(1))
+	})
+
+	It("gives a Command pod the RuntimeClass of its live Sandbox, and the nodes with the Proofs for it, whatever the record prefers now", func() {
+		readyWS("ws-cmd-same")
+		acmeVM := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "acme-vm"}, Handler: "acme"}
+		Expect(k8sClient.Create(ctx, acmeVM)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, acmeVM)).To(Succeed()) })
+		setNode("node-acme-vm", "acme-vm", allProofs())
+		setRecord(map[string]string{"version": "1", "runtimeClasses": "acme-vm\nkata-jr2"})
+		Expect(k8sClient.Create(ctx, newCommand("cmd-same", "ws-cmd-same", "deploy"))).To(Succeed())
+		settle("cmd-same")
+		pods := commandPods()
+		Expect(pods).To(HaveLen(1))
+		Expect(*pods[0].Spec.RuntimeClassName).To(Equal(kataClass))
+		terms := pods[0].Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+		Expect(terms).To(HaveLen(1))
+		Expect(terms[0].MatchExpressions).To(HaveLen(5))
+		for _, e := range terms[0].MatchExpressions {
+			Expect(e.Key).To(HaveSuffix("/" + kataClass))
+		}
+
+		By("a record that no longer names the Sandbox's RuntimeClass gives no Command pod")
+		setRecord(map[string]string{"version": "1", "runtimeClasses": "acme-vm"})
+		Expect(k8sClient.Create(ctx, newCommand("cmd-same-2", "ws-cmd-same", "deploy"))).To(Succeed())
+		c := settle("cmd-same-2")
+		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandRefused))
+		Expect(c.Status.Message).To(ContainSubstring("does not name it"))
+
+		By("a record that is not valid is a wait")
+		setRecord(map[string]string{"version": "2"})
+		Expect(k8sClient.Create(ctx, newCommand("cmd-same-3", "ws-cmd-same", "deploy"))).To(Succeed())
+		c = settle("cmd-same-3")
+		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandPending))
+		Expect(c.Status.Message).To(ContainSubstring("version"))
+		Expect(commandPods()).To(HaveLen(1))
+	})
+
+	It("tells which Proof no node has while a Command pod waits for it (ADR-0052)", func() {
+		readyWS("ws-cmd-unproven")
+		Expect(k8sClient.Create(ctx, newCommand("cmd-unproven", "ws-cmd-unproven", "deploy"))).To(Succeed())
+		settle("cmd-unproven")
+		pods := commandPods()
+		Expect(pods).To(HaveLen(1))
+		Expect(k8sClient.DeleteAllOf(ctx, &corev1.Node{})).To(Succeed())
+		some := allProofs()
+		delete(some, ws.RequirementFence)
+		setNode("node-1", kataClass, some)
+		pods[0].Status.Phase = corev1.PodPending
+		pods[0].Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/1 nodes are available"}}
+		Expect(k8sClient.Status().Update(ctx, &pods[0])).To(Succeed())
+		c := settle("cmd-unproven")
+		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandPending))
+		Expect(c.Status.Message).To(ContainSubstring("the Proof of fence for the RuntimeClass kata-jr2"))
+		Expect(c.Status.Message).To(ContainSubstring("`jr2 cluster prove`"))
+		Expect(c.Status.Message).To(ContainSubstring("0/1 nodes are available"))
 	})
 
 	It("makes one Command pod from the converged ConfigMap, behind the Fence of its Workspace, and copies its state", func() {

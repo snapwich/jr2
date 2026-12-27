@@ -939,8 +939,8 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
    * list: list each name of the registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io`
    * and `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
    *
-   * Docker access needs a Sandbox on a kernel of its own: outside the VM case, `jr2 up` refuses the
-   * Machine. Without a part of the Size, the daemon's containers use the Size of the Sandbox;
+   * Docker access needs a Sandbox on a kernel of its own: when no Sandbox node has the Proof of one,
+   * `jr2 up` refuses the Machine. Without a part of the Size, the daemon's containers use the Size of the Sandbox;
    * `docker run --memory` limits them. The Instance that registers the Machine can change the value
    * with `customize(machine, { docker })`.
    */

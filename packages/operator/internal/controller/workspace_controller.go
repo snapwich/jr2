@@ -63,8 +63,8 @@ const Finalizer = "jr2.dev/pair"
 // each pod of a pair one time (ADR-0021).
 type WorkspaceReconciler struct {
 	client.Client
-	// APIReader reads past the cache: the converged ConfigMaps, which the cache does not hold,
-	// and a recorded object that the cache does not show, before the operator judges it gone.
+	// APIReader reads past the cache: the converged ConfigMaps, the cluster's record and the nodes,
+	// which the cache does not hold, and a recorded object that the cache does not show, before the operator judges it gone.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	// Keys reads what the Custodian pod publishes. A seam: the tests give their own.
@@ -93,8 +93,13 @@ type WorkspaceReconciler struct {
 // each ConfigMap of the cluster: the converged ConfigMaps, and the pair's own config of `proxy`.
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create
-// The RuntimeClass of the Isolation case is read by name past the cache (ADR-0085).
+// The RuntimeClass of a Sandbox is read by name past the cache (ADR-0089).
 // +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get
+// The nodes are listed past the cache, for their Proofs (ADR-0089). A label selector of the pod cannot
+// say "this node's kernel is still the one of its Proof", so the operator compares each Proof with its
+// node, and the pod names the nodes to stay off. It is the operator's one right on nodes: it has no
+// watch, and no write.
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 
 func (r *WorkspaceReconciler) now() metav1.Time {
 	if r.Now != nil {
@@ -105,13 +110,18 @@ func (r *WorkspaceReconciler) now() metav1.Time {
 
 // PairSelector selects each object that the operator made for a pair: the cache of pods, Services,
 // NetworkPolicies and Sandbox CRs holds only these (ADR-0001, "The operator caches
-// only jr2's pods").
+// only jr2's pods"). The objects of a Trial of the Fence have the label keys of a pair, and a mark that
+// keeps them out (ADR-0084).
 func PairSelector() labels.Selector {
-	req, err := labels.NewRequirement(ws.LabelPair, selection.Exists, nil)
-	if err != nil {
-		panic(err)
+	sel := labels.NewSelector()
+	for key, op := range map[string]selection.Operator{ws.LabelPair: selection.Exists, ws.LabelTrial: selection.DoesNotExist} {
+		req, err := labels.NewRequirement(key, op, nil)
+		if err != nil {
+			panic(err)
+		}
+		sel = sel.Add(*req)
 	}
-	return labels.NewSelector().Add(*req)
+	return sel
 }
 
 // SandboxObject is an empty Sandbox CR of agent-sandbox, as an unstructured object.
@@ -298,7 +308,8 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		refuse(obj, "the Assembly %s has no Workspace %q", obj.Spec.Assembly, obj.Spec.Workspace)
 		return ctrl.Result{}, nil
 	}
-	if res, stop := r.isolation(ctx, obj, conv, &facts); stop {
+	on, res, stop := r.nodes(ctx, obj, &facts)
+	if stop {
 		return res, nil
 	}
 	repos, why := runRepos(obj, conv)
@@ -319,7 +330,7 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		refuse(obj, "status.pair %q is not the pair id of this Workspace object", obj.Status.Pair)
 		return ctrl.Result{}, nil
 	}
-	in := ws.Input{WS: obj, Pair: obj.Status.Pair, C: conv, F: &facts, Operator: r.Operator}
+	in := ws.Input{WS: obj, Pair: obj.Status.Pair, C: conv, F: &facts, Operator: r.Operator, Nodes: on}
 
 	// Step 1: the pair's NetworkPolicies and the Custodian's Service, so that no pod of the pair
 	// is on the network before its policy (ADR-0001, ADR-0084).
@@ -357,6 +368,9 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	// the key that the CR holds.
 	var pub *ws.CustodianPublished
 	if obj.Status.Sandbox == nil {
+		if obj.Status.Unproven != "" {
+			return waitForProofs(obj), nil
+		}
 		if !ws.PodReady(pod) {
 			pending(obj, "waiting for the Custodian pod %s to be Ready%s", pod.Name, schedulingWords(cs.Pod))
 			return ctrl.Result{}, nil
@@ -494,23 +508,38 @@ func runRepos(obj *jr2v1alpha1.Workspace, conv *ws.Converged) ([]ws.RepoEntry, s
 	return repos, ""
 }
 
-// isolation checks the Isolation case before the operator makes anything, and while no Sandbox CR
-// is made: a Sandbox keeps the kernel that it started on (ADR-0085). stop: the object is refused,
-// or waits for a read of its RuntimeClass.
-func (r *WorkspaceReconciler) isolation(ctx context.Context, obj *jr2v1alpha1.Workspace, conv *ws.Converged, facts *ws.WorkspaceFacts) (ctrl.Result, bool) {
+// nodes finds the nodes and the RuntimeClass of the Sandbox before the operator makes anything, and
+// while no Sandbox CR is made: a Sandbox keeps the kernel that it started on. The pass that makes the
+// CR reads the record and the nodes again, so the CR never holds an older answer. It writes
+// status.unproven, with which no CR is made (ADR-0089). stop: the object is refused, or waits for a read,
+// or for the Proofs with no Custodian pod to judge.
+func (r *WorkspaceReconciler) nodes(ctx context.Context, obj *jr2v1alpha1.Workspace, facts *ws.WorkspaceFacts) (on *ws.SandboxNodes, res ctrl.Result, stop bool) {
 	if obj.Status.Sandbox != nil {
-		return ctrl.Result{}, false
+		return nil, ctrl.Result{}, false
 	}
-	why, err := isolationRefusal(ctx, r.APIReader, conv, facts)
+	obj.Status.Unproven = ""
+	on, why, err := sandboxNodes(ctx, r.APIReader, facts, "")
 	if err != nil {
-		pending(obj, "reading the RuntimeClass of the Isolation case: %v", err)
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, true
+		pending(obj, "%v", err)
+		return nil, ctrl.Result{RequeueAfter: 10 * time.Second}, true
 	}
 	if why != "" {
 		refuse(obj, "%s", why)
-		return ctrl.Result{}, true
+		return nil, ctrl.Result{}, true
 	}
-	return ctrl.Result{}, false
+	obj.Status.Unproven = ws.Bound(on.Unproven)
+	if obj.Status.Unproven != "" && (obj.Status.Custodian == nil || obj.Status.Custodian.Pod == nil) {
+		// The wait can be long, so no Custodian pod is made for it.
+		return nil, waitForProofs(obj), true
+	}
+	return on, ctrl.Result{}, false
+}
+
+// waitForProofs is the wait of a Workspace whose Sandbox is not made, because no node has the Proofs that
+// it needs: the operator selects again at UnprovenRecheck.
+func waitForProofs(obj *jr2v1alpha1.Workspace) ctrl.Result {
+	pending(obj, "%s", obj.Status.Unproven)
+	return ctrl.Result{RequeueAfter: UnprovenRecheck}
 }
 
 // fence makes the policies of the pair and the Custodian's Service, step 1 of ADR-0001. The policy
@@ -976,8 +1005,9 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 	ss.Pod = ws.CopyPod(pod)
+	again := addUnprovenWords(ctx, r.APIReader, pod, ss.Pod)
 	pairPhase(obj)
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: again}, nil
 }
 
 // pairPhase is Ready when both recorded pods are Ready (ADR-0063), else Pending with what waits.

@@ -521,7 +521,7 @@ export const MAX_KILLED_PROCESSES = 999;
  * Why the kernel killed for memory, as the guard tells it from the Harness container's
  * `memory.events` (ADR-0061): `limit`, the container was at its memory limit (its `oom` count rose
  * with its `oom_kill`); `sandbox`, the Sandbox ran out of memory while the container was below its
- * limit (its `oom_kill` rose and its `oom` did not) — in the Kata case a User Container with no
+ * limit (its `oom_kill` rose and its `oom` did not) — on Kata a User Container with no
  * split of the Size can use that memory (ADR-0060). A kill with no cause is one the guard could not
  * tell: the notice then says only what is known.
  */

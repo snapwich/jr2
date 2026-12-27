@@ -95,6 +95,8 @@ Make the file `workflows/task.ts`. Replace `<you>` and `<version>` in it:
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 seats: workflow "task" — who may send what, per state (ADR-0015)
@@ -105,16 +107,22 @@ agent-sandbox: this converge installs the lifecycle controller of each Sandbox (
 …
 setup on context kind-jr2: install agent-sandbox and its admission policies in the list above? [y/N] y
 …
-isolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node jr2-control-plane
-vsock: jr2-control-plane: unknown — a kind node is a container on the host's kernel. In the node's network namespace: none. The listeners of the host and of each other container and pod are unknown. A Sandbox there can connect to each vsock listener of the host's kernel, and the Fence does not see vsock (ADR-0085)
-warning: vsock: sandbox.vsock is "isolated", and jr2 does not hold it on the kind node jr2-control-plane: kind is a cluster for development, and a kind node is a container on the host's kernel, so a Sandbox there can connect to each vsock listener of the host's kernel. On each other cluster, jr2 up refuses a Sandbox node that does not meet the value (ADR-0085)
+trials: on jr2-control-plane, with the RuntimeClass kata-jr2
 …
 sandbox image "default": building jr2-sandbox-my-instance-default:bcc0ec9eb975-amd64
   no USER declared — the pod's uid-1000 fallback applies
 …
 fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-deny-custodian-ingress, jr2-custodian-from-orchestrator and jr2-orchestrator
-fence: holds — a pod of the role sandbox reached none of 9 targets (the metadata address, the API server, the cluster DNS, public IPv4 and IPv6 on TCP and UDP), from its first instant and for 5 s (ADR-0084)
+fence: a Trial in the namespace my-instance, on jr2-control-plane, with the RuntimeClass kata-jr2
+sandbox nodes: jr2-control-plane
 …
+requirements: 1 Sandbox node, RuntimeClass kata-jr2
+  fence       proven       1 of 1 node
+  kernel      proven       1 of 1 node
+  node reach  proven       1 of 1 node
+  limits      proven       1 of 1 node
+  work        proven       1 of 1 node
+  operator    proven
 agent-sandbox: applying v1.0.12 (registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103)
 …
 repo cache: applying jr2-repo-cache (image ghcr.io/snapwich/jr2-repo-cache:<version>)
@@ -130,20 +138,18 @@ cluster. If you did not bind an Open part, `jr2 up` stops and prints the `custom
 
 This `jr2 up` does these things too:
 
-- It prints the [Isolation case](../reference/glossary.md#isolation-case) of the Instance. `jr2 cluster init` installed
-  Kata Containers on the kind node in [Install](install.md), when the node has KVM, so each Sandbox runs on a kernel of
-  its own. When the node has no KVM, each Sandbox uses the kernel of the node, and the line is a warning.
-- On a kernel of its own, it prints a `vsock:` line for the node, and a warning that it does not hold `sandbox.vsock` on
-  a kind node. `jr2 init` wrote `vsock: "isolated"` in `jr2.config.ts`, which asks that a Sandbox cannot reach the vsock
-  listeners of your computer. A kind node is a container on the kernel of your computer, so jr2 cannot prove that. kind
-  is a cluster for development, so `jr2 up` warns and continues. On a shared cluster, the value takes effect
-  ([Move from kind to a shared cluster](../guides/move-from-kind-to-a-shared-cluster.md)).
+- It tries what a Sandbox [requires](../reference/glossary.md#requirement) of the cluster, with a
+  [Trial](../reference/glossary.md#trial) of each Requirement on the node. The lines after `requirements:` give the
+  result. `kernel` tells that each Sandbox runs on a kernel of its own, in the Kata Containers of [Install](install.md).
+  The Trials add about one minute to the converge.
+- When you accepted a lower [Level](../reference/glossary.md#level) in [Install](install.md), the line of that
+  Requirement says `lowered`, with the Level and the date.
 - It installs agent-sandbox, the controller of the life of each Sandbox, with an admission policy of jr2 that refuses a
   second pod for a Sandbox. These are parts of the cluster, so `jr2 up` lists each part and asks you first. Type `y` to
   install.
-- It checks the [Fence](../reference/glossary.md#fence). A short pod, made as a Sandbox is made, tries to reach the
-  network. The line `fence: holds` tells that the pod reached nothing. When the pod reaches a target, `jr2 up` refuses
-  to converge and names the network of the cluster.
+- It tries the [Fence](../reference/glossary.md#fence) two times: on the node, and in the namespace of the Instance. A
+  short pod, made as a Sandbox is made, tries to reach the network. The line `fence`, `proven`, tells that the Fence
+  holds. When it does not hold, `jr2 up` refuses to converge and gives the cause.
 - It applies the Repo cache of the Instance, one pod that clones your fork and answers each fetch of a Sandbox. The line
   `reaches` tells that the cache can read your fork.
 

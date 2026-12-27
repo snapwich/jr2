@@ -26,7 +26,7 @@
 
 import { commandView, repoIdentity } from "@jr2/orchestrator/internal";
 import { CONVERGED_KEY, CONVERGED_PREFIX, LABEL_CONVERGED } from "./converge/converged.ts";
-import { LABEL_INSTANCE } from "./converge/deploy.ts";
+import { INSTANCE_NAMESPACE_SELECTOR } from "./converge/deploy.ts";
 import { cacheStatusLines, REPO_CACHE_CONTAINER, REPO_CACHE_POD, type CacheRepo } from "./instance-report.ts";
 import {
   isMissingResourceType,
@@ -332,7 +332,7 @@ export async function sweepInstances(opts: {
   const { io, kube, ctx, dryRun } = opts;
   const converged: string[] = [];
   const ttlMs = parseRepoTtl(opts.ttl);
-  const namespaces = (await kube.listJson({ kind: "namespace", selector: LABEL_INSTANCE, ...ctx })).map(
+  const namespaces = (await kube.listJson({ kind: "namespace", selector: INSTANCE_NAMESPACE_SELECTOR, ...ctx })).map(
     (n) => n.metadata.name,
   );
   const verb = dryRun ? "would remove" : "removed";

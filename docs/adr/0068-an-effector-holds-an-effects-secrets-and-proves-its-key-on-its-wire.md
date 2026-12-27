@@ -113,10 +113,11 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
     [ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)), or the Workspace's Sandbox
     Image. An image that a Workspace states for them needs what a Sandbox Image needs, `git` on the `PATH` first: the
     guest agent clones the Repo and takes the commit with the image's git. The pod's first process is the guest agent,
-    which an init container copies in, as in a Sandbox. The pod runs on the RuntimeClass of the Instance's Sandboxes
-    ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), with its
-    Workspace's Size ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), with no Docker
-    access, no User Container and no restart.
+    which an init container copies in, as in a Sandbox. The pod runs on the RuntimeClass of its Workspace's Sandbox, on
+    a node with the same Proofs ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)),
+    with its Workspace's Size ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), with no
+    Docker access, no User Container and no restart. When the cluster's record no longer names that RuntimeClass, the
+    operator refuses the Command object.
   - **It is behind the Fence of its Workspace's Sandbox** (ADR-0084): it reaches that Sandbox's Custodian and nothing
     else, on the ports of `proxy` and the Effector's port for a guest agent, with the same Egress list. It cannot reach
     the Sandbox, and the Sandbox cannot reach it.

@@ -1,0 +1,24 @@
+{
+  "name": "jr2-e2e-menu-instance",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The @kind tier's instance with an Instance Custodian and no Workspace (ADR-0084): one Menu-only Agent. Its own Instance, because each Workflow of the kind instance is converged with it, and the Workspaces of those bring Sandbox nodes.",
+  "files": [
+    "package.json",
+    "jr2.config.ts",
+    "workflows"
+  ],
+  "dependencies": {
+    "@jr2/orchestrator": "workspace:*",
+    "xstate": "^5.18.0",
+    "zod": "^4.4.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.1",
+    "typescript": "^5.6.0"
+  }
+}

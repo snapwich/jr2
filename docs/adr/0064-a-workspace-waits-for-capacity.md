@@ -12,12 +12,14 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
 
 - **A Sandbox with no node waits, and jr2 sets no deadline on the wait.** jr2 cannot tell "full now" from "never fits":
   the cluster autoscaler, a finished neighbour or a drain can each make room, and the node set moves (ADR-0052).
-  `jr2 up` already warns when no node could hold a Size (ADR-0060). In the VM case the capacity that a Sandbox needs is
+  `jr2 up` already warns when no node could hold a Size (ADR-0060). On jr2's Kata the capacity that a Sandbox needs is
   its Size plus the RuntimeClass overhead of its VM, and the scheduler, a quota and `jr2 up`'s warning count both
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A Sandbox also waits
-  here while no Sandbox node has jr2's Kata, for example when its node joined after the last `jr2 up`. A Machine that
-  wants a bound puts `after` on the state that holds the Workspace; stopping it is the body's policy, as for
-  `workspace.lost` (ADR-0021).
+  here while no node has the Proofs that it needs
+  ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)), for example when its node
+  joined after the last `jr2 up`, and the reason then names the Requirement and `jr2 cluster prove` (ADR-0052). A
+  Machine that wants a bound puts `after` on the state that holds the Workspace; stopping it is the body's policy, as
+  for `workspace.lost` (ADR-0021).
 - **A quota refusal is the same wait.** A ResourceQuota (or Kueue) is the cluster owner's tool; jr2 neither writes one
   nor replaces it. For the Sandbox pod, agent-sandbox keeps trying the pod create with its own back-off, and the Sandbox
   CR's `Ready` condition carries the refusal, with the reason `ReconcilerError` and the API server's words: no pod
@@ -31,7 +33,8 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
 - **The wait is visible; its reason is behind the token.**
   - The state is structure, so the Console lights `placing` and `observe()` carries it with no new field.
   - The authenticated `RunStatus` gains `waiting: [{ child, on: "node" | "quota", message, since }]`. `message` is the
-    scheduler's or the quota's own words, which can name nodes and taints. `jr2 status <run>` prints it.
+    scheduler's or the quota's own words, which can name nodes and taints, or the operator's for a Proof that no node
+    has. `jr2 status <run>` prints it.
   - The feed has two lines per wait: when it starts, with the reason, and when it ends ("placed after 3m12s"). The
     duration of a wait this Orchestrator process opened is read on the monotonic clock, so it is never negative. A wait
     opened before an Orchestrator restart has only its stored wall-clock start, so its duration is two wall-clock reads,

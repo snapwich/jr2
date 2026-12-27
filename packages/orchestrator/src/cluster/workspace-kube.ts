@@ -257,9 +257,11 @@ function crashLoop(name: string, which: string, c: ContainerView): string {
   return `Workspace "${name}": the ${which} pod's container "${c.name}" restarted ${c.restarts} times before the pair was Ready (${how}) (ADR-0063)`;
 }
 
-/** Why the pair waits for a node (ADR-0064), or undefined. A quota's refusal of a pod create, or the
- * scheduler's words for a pod with no node. */
+/** Why the pair waits for a node (ADR-0064), or undefined. The operator's words while no node has the
+ * Proofs, before it makes the Sandbox (ADR-0089), a quota's refusal of a pod create, or the scheduler's
+ * words for a pod with no node. */
 export function placingWaitIn(view: WorkspaceView): PlacingWait | undefined {
+  if (view.unproven !== undefined) return { on: "node", message: view.unproven };
   if (view.custodian.refusal !== undefined) return { on: "quota", message: view.custodian.refusal };
   const ready = view.sandbox.ready;
   if (ready?.status === "False" && ready.reason === "ReconcilerError" && /exceeded quota/i.test(ready.message ?? "")) {

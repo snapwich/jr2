@@ -133,8 +133,10 @@ function mkKube(opts: {
     serverVersion: async () => assert.fail("a diagnosis reads no version") as never,
     dryRunCreate: async () => assert.fail("a diagnosis dry-runs nothing") as never,
     create: async () => assert.fail("unused") as never,
+    createObject: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     deleteIf: async () => assert.fail("unused") as never,
+    patchMeta: async () => assert.fail("unused") as never,
     getJson: async <T>(o: { kind: string; name: string }): Promise<T | undefined> => {
       assert.equal(o.kind, "node");
       const architecture = opts.arch?.[o.name];
@@ -813,7 +815,7 @@ async function recordedKubectl(
   try {
     await writeFile(
       join(dir, "kubectl"),
-      `#!/bin/sh\n{ printf 'ARGV'; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'; cat; printf '\\nEND\\n'; } >> '${log}'\n` +
+      `#!/bin/sh\n{ printf 'ARGV'; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'; case "$*" in *'-f -'*) cat;; esac; printf '\\nEND\\n'; } >> '${log}'\n` +
         (failVerb
           ? `for a in "$@"; do [ "$a" = '${failVerb}' ] && { echo 'forbidden: cannot patch' >&2; exit 1; }; done\nexit 0\n`
           : ""),
@@ -943,4 +945,38 @@ test("a namespace with no ServiceAccount default after the bound is a refusal th
     awaitDefaultServiceAccount(kube, "jr2-system", { timeoutMs: 5_000, pollMs: 0, now: () => (t += 1_000) }),
     /the namespace jr2-system has no ServiceAccount default after 5s, and the API refuses each pod there/,
   );
+});
+
+test("kubectlAdmin.createObject: one create that prints the stored object, and a name that is taken throws", async () => {
+  const manifest = '{"kind":"Pod"}';
+  let calls = await recordedKubectl(
+    // The shim prints no object.
+    () => assert.rejects(kubectlAdmin.createObject({ manifest, context: "kind-x" }), /JSON/),
+  );
+  assert.deepEqual(calls[0]!.argv, ["--context", "kind-x", "create", "-o", "json", "-f", "-"]);
+  assert.equal(calls[0]!.stdin.trim(), manifest);
+  calls = await recordedKubectl(() => assert.rejects(kubectlAdmin.createObject({ manifest }), /forbidden/), "create");
+});
+
+test("kubectlAdmin.patchMeta: one merge patch, on the condition of the version that was read", async () => {
+  const patch = {
+    kind: "node",
+    name: "n1",
+    resourceVersion: "7",
+    labels: { "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full", gone: null },
+    annotations: { "jr2.dev/proofs": "{}" },
+    context: "kind-x",
+  };
+  let got: unknown;
+  const calls = await recordedKubectl(async () => {
+    got = await kubectlAdmin.patchMeta(patch);
+  });
+  assert.equal(got, "patched");
+  assert.equal(calls.length, 1);
+  const { argv } = calls[0]!;
+  assert.deepEqual(argv.slice(0, 7), ["--context", "kind-x", "patch", "node", "n1", "--type=merge", "-p"]);
+  assert.deepEqual(JSON.parse(argv[7]!), {
+    metadata: { resourceVersion: "7", labels: patch.labels, annotations: patch.annotations },
+  });
+  await recordedKubectl(() => assert.rejects(kubectlAdmin.patchMeta(patch), /forbidden: cannot patch/), "patch");
 });

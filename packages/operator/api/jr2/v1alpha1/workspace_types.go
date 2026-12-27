@@ -296,6 +296,12 @@ type WorkspaceStatus struct {
 	// Message says what the pair waits on, or why the object is refused.
 	// +optional
 	Message string `json:"message,omitempty"`
+	// Unproven says why no Sandbox is made yet when the cause is the Proofs: for no RuntimeClass of the
+	// cluster's record does a node where the Sandbox can land have each Proof that it needs (ADR-0089).
+	// It names the Requirements, or the proven nodes that `jr2 up` left out, and what helps. Empty in each
+	// other case.
+	// +optional
+	Unproven string `json:"unproven,omitempty"`
 	// Pair is the random id of the pair: the value of the label `jr2.dev/pair` that the
 	// NetworkPolicies and the Service select by (ADR-0084).
 	// +optional

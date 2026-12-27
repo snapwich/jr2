@@ -473,20 +473,23 @@ Then(
     );
     assert.match(
       out,
-      /docker: jr2-sandbox-privileged is in force: a server-side dry run of a Sandbox pod with the daemon's privileged container on kata-jr2 was admitted, and one of the same pod with no RuntimeClass was denied by it/,
+      /docker: jr2-sandbox-privileged is in force: a server-side dry run of a Sandbox pod with the daemon's privileged container on kata-jr2 was admitted, and it denied the same pod with no RuntimeClass and the same pod with no node affinity to the Proof of a kernel of its own/,
       `the converge proved the policy:\n${out.slice(-6000)}`,
     );
   },
 );
 
-Then("the converge is refused for Docker access in the node's-kernel case", function (this: E2EWorld): void {
-  const r = this.last;
-  assert.ok(r, "the converge ran");
-  const out = `${r.stdout}\n${r.stderr}`;
-  assert.notEqual(r.code, 0, `jr2 up refuses a Machine with Docker access with no Kata:\n${out}`);
-  assert.match(
-    out,
-    /refusing: workflow "dockered" has a workspace\(\) with Docker access, and this Instance's Isolation case is the node's kernel/,
-    `the refusal names the Workflow and the case:\n${out}`,
-  );
-});
+Then(
+  "the converge is refused for Docker access, because the cluster's record names no RuntimeClass",
+  function (this: E2EWorld): void {
+    const r = this.last;
+    assert.ok(r, "the converge ran");
+    const out = `${r.stdout}\n${r.stderr}`;
+    assert.notEqual(r.code, 0, `jr2 up refuses a Machine with Docker access there:\n${out}`);
+    assert.match(
+      out,
+      /refusing: workflow "dockered" has a workspace\(\) with Docker access, and the cluster's record names no RuntimeClass/,
+      `the refusal names the Workflow and what the record lacks:\n${out}`,
+    );
+  },
+);

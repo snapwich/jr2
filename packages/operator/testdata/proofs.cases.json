@@ -1,0 +1,1564 @@
+{
+  "about": "The cases of the Proofs on a node (ADR-0089). The operator reads them and counts none that it does not know, so it owns the format (packages/operator/internal/workspace/proofs.go); packages/cli/src/converge/proofs.ts writes and reads it, and a test of each package reads this file. `keys` holds the label key of each Proof. `requirement` is a Requirement, or `work` or `docker`: a function that a Sandbox needs and that is no Requirement. In `nodes`, `annotation` is the value of the annotation `jr2.dev/proofs` as an object (`annotationText`: as text; neither: no annotation), and `proofs` the Proofs that count: one counts only when its label and the annotation agree, and the annotation has the node's own uid and kernel version. In `needs`, `accepted` is the lower Levels of the cluster's record, and `needs` the Proofs that a Sandbox needs, each with the Levels that meet it.",
+  "annotation": "jr2.dev/proofs",
+  "keys": [
+    {
+      "requirement": "fence",
+      "runtimeClass": "kata-jr2",
+      "key": "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2"
+    },
+    {
+      "requirement": "kernel",
+      "runtimeClass": "kata-jr2",
+      "key": "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2"
+    },
+    {
+      "requirement": "node-reach",
+      "runtimeClass": "kata-jr2",
+      "key": "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2"
+    },
+    {
+      "requirement": "limits",
+      "runtimeClass": "acme-vm",
+      "key": "limits.proof.jr2.dev.node-restriction.kubernetes.io/acme-vm"
+    },
+    {
+      "requirement": "privilege",
+      "runtimeClass": "kata-jr2",
+      "key": "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2"
+    },
+    {
+      "requirement": "fence",
+      "runtimeClass": "no_runtime_class",
+      "key": "fence.proof.jr2.dev.node-restriction.kubernetes.io/no_runtime_class"
+    },
+    {
+      "requirement": "work",
+      "runtimeClass": "kata-jr2",
+      "key": "work.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2"
+    },
+    {
+      "requirement": "docker",
+      "runtimeClass": "kata-jr2",
+      "key": "docker.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2"
+    }
+  ],
+  "nodes": [
+    {
+      "name": "a node that no Trial tried",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64"
+      },
+      "proofs": {}
+    },
+    {
+      "name": "each Proof on one RuntimeClass",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "work.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "docker.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "work": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "docker": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {
+        "kata-jr2": {
+          "fence": "full",
+          "kernel": "own",
+          "node-reach": "isolated",
+          "limits": "full",
+          "privilege": "full",
+          "work": "full",
+          "docker": "full"
+        }
+      }
+    },
+    {
+      "name": "a Level that is not the full one",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "no-listeners"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "node-reach": {
+              "level": "no-listeners",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {
+        "kata-jr2": {
+          "node-reach": "no-listeners"
+        }
+      }
+    },
+    {
+      "name": "two RuntimeClasses, one of them none",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/no_runtime_class": "full",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/no_runtime_class": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          },
+          "no_runtime_class": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {
+        "kata-jr2": {
+          "fence": "full"
+        },
+        "no_runtime_class": {
+          "fence": "full",
+          "limits": "full"
+        }
+      }
+    },
+    {
+      "name": "labels with no annotation",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "proofs": {}
+    },
+    {
+      "name": "an annotation with no label",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a label with the old prefix, which a kubelet can write",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev/kata-jr2": "full",
+        "kernel.proof.jr2.dev/kata-jr2": "own",
+        "node-reach.proof.jr2.dev/kata-jr2": "isolated",
+        "limits.proof.jr2.dev/kata-jr2": "full",
+        "privilege.proof.jr2.dev/kata-jr2": "full",
+        "work.proof.jr2.dev/kata-jr2": "full",
+        "docker.proof.jr2.dev/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "work": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "docker": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a Level of `work` that is no Level of it",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "work.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "docker.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "work": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "docker": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "one label is taken away",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {
+        "kata-jr2": {
+          "fence": "full",
+          "node-reach": "isolated",
+          "limits": "full",
+          "privilege": "full"
+        }
+      }
+    },
+    {
+      "name": "a label that the annotation does not have",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {
+        "kata-jr2": {
+          "fence": "full"
+        }
+      }
+    },
+    {
+      "name": "a label of another RuntimeClass than the annotation's",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/acme-vm": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/acme-vm": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/acme-vm": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/acme-vm": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/acme-vm": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a label whose Level is not the annotation's",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "node-reach": {
+              "level": "no-listeners",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "another uid: the node was made again",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "ffffffff-0000-0000-0000-000000000000",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "another kernel version: the node's kernel changed",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.6.0-old",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a node that states no kernel version",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "an annotation with no uid",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a later version of the annotation",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 2,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a version that is text",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": "1",
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "an unknown field",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        },
+        "cluster": "x"
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a field in capitals",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "UID": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "an unknown Requirement",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "speed": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "the Level `node` is no Level that a Trial proves",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "node",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "node",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "the Level `open` is no Level that a Trial proves",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "open"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "node-reach": {
+              "level": "open",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a Proof with no time",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a time that is no time",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-02-30T10:15:30Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a time with an offset",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30+01:00"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a Proof with an unknown field",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z",
+              "by": "x"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a RuntimeClass name that no RuntimeClass can have",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "kernel": {
+              "level": "own",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "node-reach": {
+              "level": "isolated",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "limits": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            },
+            "privilege": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          },
+          "Kata_JR2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "no JSON",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotationText": "proven",
+      "proofs": {}
+    },
+    {
+      "name": "an empty annotation",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotationText": "",
+      "proofs": {}
+    },
+    {
+      "name": "null",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotationText": "null",
+      "proofs": {}
+    },
+    {
+      "name": "a list",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotationText": "[]",
+      "proofs": {}
+    },
+    {
+      "name": "text after the value",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "own",
+        "node-reach.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "isolated",
+        "limits.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "privilege.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotationText": "{\"version\": 1, \"uid\": \"0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11\", \"kernel\": \"6.12.0-jr2\", \"proofs\": {\"kata-jr2\": {\"fence\": {\"level\": \"full\", \"at\": \"2026-12-26T10:15:30.123Z\"}, \"kernel\": {\"level\": \"own\", \"at\": \"2026-12-26T10:15:30.123Z\"}, \"node-reach\": {\"level\": \"isolated\", \"at\": \"2026-12-26T10:15:30.123Z\"}, \"limits\": {\"level\": \"full\", \"at\": \"2026-12-26T10:15:30.123Z\"}, \"privilege\": {\"level\": \"full\", \"at\": \"2026-12-26T10:15:30.123Z\"}}}} {}",
+      "proofs": {}
+    }
+  ],
+  "needs": [
+    {
+      "name": "each full Level",
+      "accepted": {},
+      "docker": false,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "node-reach",
+          "levels": [
+            "isolated"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Docker access adds the privilege and the function of Docker",
+      "accepted": {},
+      "docker": true,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "node-reach",
+          "levels": [
+            "isolated"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "privilege",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "docker",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "no-listeners is met by isolated too",
+      "accepted": {
+        "node-reach": "no-listeners"
+      },
+      "docker": false,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "node-reach",
+          "levels": [
+            "isolated",
+            "no-listeners"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "open needs no Proof",
+      "accepted": {
+        "node-reach": "open"
+      },
+      "docker": false,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "node needs no Proof of the kernel",
+      "accepted": {
+        "kernel": "node"
+      },
+      "docker": false,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "node-reach",
+          "levels": [
+            "isolated"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "both lower Levels",
+      "accepted": {
+        "kernel": "node",
+        "node-reach": "open"
+      },
+      "docker": false,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Docker access needs a kernel of its own, whatever the admin accepted",
+      "accepted": {
+        "kernel": "node",
+        "node-reach": "open"
+      },
+      "docker": true,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "privilege",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "docker",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Docker access on no-listeners",
+      "accepted": {
+        "node-reach": "no-listeners"
+      },
+      "docker": true,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "node-reach",
+          "levels": [
+            "isolated",
+            "no-listeners"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "privilege",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "docker",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    }
+  ]
+}

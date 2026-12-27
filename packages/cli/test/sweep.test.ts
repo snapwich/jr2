@@ -54,8 +54,10 @@ function mkKube(listing: Listing): KubeAdmin & { queries: string[] } {
     serverVersion: async () => assert.fail("the sweep reads no version") as never,
     dryRunCreate: async () => assert.fail("the sweep dry-runs nothing") as never,
     create: async () => assert.fail("unused") as never,
+    createObject: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     deleteIf: async () => assert.fail("unused") as never,
+    patchMeta: async () => assert.fail("unused") as never,
     listJson: async <T>(o: { kind: string; selector?: string; fieldSelector?: string; allNamespaces?: boolean }) => {
       kube.queries.push(`${o.kind}${o.selector ? ` -l ${o.selector}` : ""}${o.allNamespaces ? " -A" : ""}`);
       const which = o.kind.startsWith("sandboxes") ? "sandboxes" : o.kind;
@@ -139,12 +141,22 @@ test("the keep set is the union of the three roots, across every instance on the
     "one ref, however many roots name it",
   );
   assert.deepEqual(kube.queries, [
-    "namespace -l jr2.dev/instance",
+    "namespace -l jr2.dev/instance,!jr2.dev/trial",
     "configmap -A",
     "configmap -l jr2.dev/converged -A",
     "sandboxes.agents.x-k8s.io -A",
     "pod -A",
   ]);
+});
+
+test("the image of a Trial's pod is held while the pod is there, in whichever namespace (ADR-0089)", async () => {
+  const pod = (labels: Record<string, string>, image: string) => ({
+    metadata: { name: image, namespace: "jr2-trial-privilege-x", labels },
+    spec: { containers: [{ image }] },
+  });
+  const kube = mkKube({ namespaces: [], pods: [pod({ "jr2.dev/trial": "x" }, "jr2-dockerd:1"), pod({}, "other:1")] });
+  const { keep, namespaces } = await readRoots(kube);
+  assert.deepEqual([[...keep], namespaces], [["jr2-dockerd:1"], []]);
 });
 
 test("objects outside an instance namespace are not roots — labels decide, not proximity", async () => {
