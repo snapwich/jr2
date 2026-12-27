@@ -454,7 +454,15 @@ Then("the server runs with the mark of an Agent's process", { timeout: 360_000 }
   const said = await toolResultWith(this, "SERVER-UP ");
   assert.match(said, /SERVER-UP adj=1000/, `the server has the mark 1000 (ADR-0061, layer 3): ${said}`);
   const pod = await sandboxPodOf(this);
-  assert.ok(await serverAnswers(this, pod), "the server answers");
+  // The server fills its memory before it listens, and on a slow host that takes more than the 2 s of its bash call
+  // (the release runner, with a VM in a VM). So wait for the answer: then all of its memory is in use.
+  const deadline = Date.now() + 90_000;
+  let up = await serverAnswers(this, pod);
+  while (!up && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1_000));
+    up = await serverAnswers(this, pod);
+  }
+  assert.ok(up, "the server answers");
   const sandbox = await oomFacts(this, pod);
   const user = await oomFacts(this, pod, "user");
   const limits = await Promise.all(
