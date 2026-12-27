@@ -57,6 +57,11 @@ version, images, gate, trigger.
   the runner's Docker daemon and in buildx's default configuration (`.github/actions/docker-hub-mirror`). Each asks the
   mirror first and Docker Hub when the mirror has no answer, so the mirror adds no failure. A login was rejected: it
   needs a token, and the workflow holds none.
+- **A manual start of `release.yml` proves a change on the runners before a tag, and publishes nothing.** No other way
+  runs a `@kind` shard on a hosted runner, and a tag that fails there stays in the repository with no release. A manual
+  start (`workflow_dispatch`) runs the tiers on the ref that it names; with its input `shard` it runs that one `@kind`
+  shard alone. The job that holds the rights and the job of the docs site run only for a pushed `v*` tag, and the
+  refusals of the first job, which are of a tag, do not run.
 - **The heavy tiers run each Sandbox on Kata, and a runner with no KVM fails the job.** The `kind` and `dist` jobs make
   their clusters from jr2's kind config files, which give a node the host's `/dev/shm` and the cgroupfs driver
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Their first step

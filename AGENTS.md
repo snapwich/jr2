@@ -104,7 +104,10 @@ When the user asks for a release, do these steps in this order. The releases v0.
    [docs/site/README.md](./docs/site/README.md) tells, and commit the walk as one `docs(site):` commit.
 2. **Make the release** with `just release patch|minor|major` on a clean tree (stash or use a sibling worktree for
    unrelated edits). It bumps, runs the unit gate, commits `release: <ver>` and tags `v<ver>`.
-3. **Push** `main` and the tag only when the user says so. The tag push is the release.
+3. **Push** `main` and the tag only when the user says so. The tag push is the release. A change that can behave
+   differently on the 4-vCPU runner (a new `@kind` scenario, the VMM, a timing or a memory bound) is proven there first,
+   with no tag: `gh workflow run release.yml --ref main -f shard=2/7` runs one `@kind` shard, and with no `shard` it
+   runs each tier. It publishes nothing.
 4. **Watch the job** (`gh run list --workflow release.yml --limit 1`). After the tiers and the image push, it stages the
    packages on npm. Only the user can approve them (2FA, dependencies first). Tell the user when the stage is ready.
 

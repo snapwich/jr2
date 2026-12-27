@@ -41,11 +41,21 @@
 # repository's settings: Pages > Source is "GitHub Actions", and Environments > github-pages >
 # Deployment branches and tags has the tag rule `v*` (by default the environment deploys from the
 # default branch only, and refuses a tag).
+#
+# A manual start (`workflow_dispatch`) is the proof of a change on these runners before a tag: it runs the tiers on the
+# ref that it names and publishes nothing. `release` and `pages` run only for a pushed tag, and the steps of `check`,
+# which are of a tag, do not run. With `shard` it runs that one `@kind` shard and no other tier.
 name: kit / Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      shard:
+        description: "One @kind shard to run alone, such as 2/7, docker or cluster. Empty: each tier."
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -65,17 +75,21 @@ jobs:
       # Before a single dependency installs: a tag that names a version the tree does not carry
       # is a mistake to stop on, not to build past.
       - name: The tag agrees with the manifests
+        if: github.event_name == 'push'
         run: scripts/release.sh --check "${GITHUB_REF_NAME#v}"
 
       - uses: ./.github/actions/setup
+        if: github.event_name == 'push'
 
       # The same refusals `release` meets before its first push, asked now: v0.5.0 met the docs
       # refusal an hour in, after every tier had passed.
       - name: Every refusal of the publish passes
+        if: github.event_name == 'push'
         run: scripts/publish.sh --stage --check
 
   gate:
     needs: check
+    if: ${{ !inputs.shard }}
     permissions:
       contents: read
     name: Gate
@@ -133,7 +147,9 @@ jobs:
       matrix:
         # Seven shards of the `kind` profile, the `@docker` scenarios, and the `@alone` scenarios, which change a
         # fact of the whole cluster (the recipe `e2e-kind` says why).
-        shard: ["1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7", "docker", "cluster"]
+        shard:
+          ${{ fromJSON(inputs.shard && format('["{0}"]', inputs.shard) || '["1/7", "2/7", "3/7", "4/7", "5/7", "6/7",
+          "7/7", "docker", "cluster"]') }}
     steps:
       - name: Clone the code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -187,8 +203,11 @@ jobs:
       # about 2.4 GiB, and the four 1-GiB Sandboxes of the nested Workflows 5.6 GiB. A shard is
       # cucumber's: every seventh scenario of the `kind` profile. The seven shards, `docker` and `cluster` run each
       # scenario of the tier once.
+      # The shard can come from the input of a manual start, so the shell reads it as a variable and not as script text.
       - name: "@kind tier"
-        run: just e2e-kind 1 ${{ matrix.shard }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: just e2e-kind 1 "$SHARD"
 
       # A failed @kind scenario dumps its evidence — pod logs, the Harness's own history view with
       # the failure message verbatim, the Sandbox CRs — into this folder before its namespace goes
@@ -208,6 +227,7 @@ jobs:
   # itself. Its suite fixture builds and pushes the Kit images it needs, so it needs no warm step.
   dist:
     needs: check
+    if: ${{ !inputs.shard }}
     permissions:
       contents: read
     name: "@dist tier"
@@ -238,6 +258,8 @@ jobs:
   # --- everything in this job is irreversible, so it needs every tier ---
   release:
     needs: [gate, kind, dist]
+    # Only a pushed tag publishes: a manual start has no tag, and it must never hold these rights.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
       packages: write # GHCR push
@@ -299,6 +321,7 @@ jobs:
   # token never sits beside the npm and GHCR identities above.
   pages:
     needs: release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read # the checkout
       pages: write # deploy
