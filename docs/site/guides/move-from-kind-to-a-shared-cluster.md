@@ -102,8 +102,6 @@ It dials these targets from its first instant and for 5 seconds, and each one mu
 The pod must reach the stand-in of its own Custodian. Then `jr2 up` does the same in the namespace of the Instance, on
 one node of each selection. When the Fence holds, the report of the converge says:
 
-<!-- output: not run -->
-
 ```text
 requirements: 1 Sandbox node, RuntimeClass kata-jr2
   fence       proven       1 of 1 node
@@ -394,8 +392,6 @@ sandbox nodes: jr2-control-plane
 When it finds none, it gives a warning and continues. It names each node and the reason that the node is not a Sandbox
 node:
 
-<!-- output: not run -->
-
 ```text
 warning: no Sandbox node right now — a Sandbox stays Pending until one appears:
   jr2-control-plane: lacks the label pool that sandbox.nodeSelector requires
@@ -406,8 +402,6 @@ warning: no Sandbox node right now — a Sandbox stays Pending until one appears
 When no Sandbox node can hold the Size of a Workspace now, `jr2 up` also gives a warning and continues. In this output,
 the Workflow `hold` asks for a Size of 16Gi of memory and 64 cpus. The RuntimeClass of the Sandbox states an overhead,
 which is the cost of its VM, and the line adds it. With no overhead, the line ends after the Size:
-
-<!-- output: not run -->
 
 ```text
 warning: no Sandbox node right now has the allocatable for a Size of memory 16Gi, cpu 64, and the overhead of the RuntimeClass kata-jr2 (memory 640Mi, cpu 250m) on top (workflow "hold") — its Sandbox stays Pending until one does
@@ -501,21 +495,18 @@ it continues. In CI, add `--yes`.
 jr2 up --context <context>
 ```
 
-<!-- output: not run -->
-
 ```text
-→ .env: JR2_REGISTRY, …
+→ .env: JR2_REGISTRY
 jr2 up — instance "my-instance" → context <context> / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 …
 kubernetes: v1.36.1 (floor 1.30, ADR-0037)
+jr2 up: reads each node with a short pod in jr2-system (on the node's network, in its PID namespace, with the node's /dev read-only), and records what it reads in jr2-system/jr2-kata-nodes. On a node whose kernel has vsock, the read loads the kernel module vsock_diag where it is not loaded, as `ss -A vsock` does; the module stays until the node restarts. The read changes nothing else on a node (ADR-0085).
 first contact: deploy instance "my-instance" to context <context> (create namespace "my-instance")? [y/N] y
 priority: the Instance's own — control "platform-critical", sandbox "batch-low"
 platforms: linux/amd64 (from 1 schedulable node(s))
 images: installed kit — the published v<version> Kit images orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, pulled from ghcr.io/snapwich
-…
 trials: on jr2-control-plane, with the RuntimeClass kata-jr2
-…
 sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:bcc0ec9eb975-amd64
   no USER declared — the pod's uid-1000 fallback applies
   push → <registry>
@@ -532,8 +523,8 @@ requirements: 1 Sandbox node, RuntimeClass kata-jr2
   operator    proven
 agent-sandbox: v1.0.12 in place
 …
-assembly: publishing 22e0fe23c04f (no current Assembly)
-assembly: 22e0fe23c04f is current — workflows: hold, ping
+assembly: publishing aee76d871dde (no current Assembly)
+assembly: aee76d871dde is current — workflows: hold, ping
 …
 converged — `jr2 run <workflow>` when ready
 ```
@@ -541,10 +532,12 @@ converged — `jr2 run <workflow>` when ready
 In this output, the cluster runs Kubernetes v1.36.1 and has one node, `jr2-control-plane`, with the label
 `pool: agents`. `jr2 cluster init` prepared it, and it has [agent-sandbox](#agent-sandbox) with its policy already. On a
 cluster that lacks agent-sandbox, the question also says what `jr2 up` will install, and lines that start with
-`agent-sandbox:` show the install. The Workflows are `ping` and `hold`, a Workflow with a Workspace. `<version>` is the
-[Kit version](../reference/glossary.md#kit-version) of the Instance. `bcc0ec9eb975` changes when the inputs of the image
-change. `22e0fe23c04f` is the hash of the [Assembly](../reference/glossary.md#assembly) of the Instance. Your version of
-Kubernetes, your nodes and your hashes are different.
+`agent-sandbox:` show the install. Before the question of a first converge of an Instance with a Workspace, the line
+`jr2 up: reads each node` tells what the read of the nodes does. The Workflows are `ping` and `hold`, a Workflow with a
+Workspace. `<version>` is the [Kit version](../reference/glossary.md#kit-version) of the Instance. `bcc0ec9eb975`
+changes when the inputs of the image change. `aee76d871dde` is the hash of the
+[Assembly](../reference/glossary.md#assembly) of the Instance. Your version of Kubernetes, your nodes and your hashes
+are different.
 
 The other commands take the same `--context`, such as `jr2 run ping --context <context>`.
 

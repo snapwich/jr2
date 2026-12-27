@@ -34,8 +34,6 @@ nodes of that class (see
 [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#send-a-workspace-to-other-nodes)). For
 example, a kind node with 16 cpus cannot hold a Size of memory `8Gi` and cpu `32`:
 
-<!-- output: not run -->
-
 ```text
 …
 sandbox nodes: jr2-control-plane

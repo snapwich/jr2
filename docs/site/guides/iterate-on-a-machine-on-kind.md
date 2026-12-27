@@ -134,14 +134,12 @@ jr2 status
 In this output, a run of the Workflow `rollout` from [Write a Workflow](write-a-workflow.md) waits at its Gate. It
 started before the last `jr2 up`:
 
-<!-- output: not run -->
-
 ```text
 …
 → context kind-jr2 / namespace my-instance
-assembly: 4ec0c2259c0b (kit v<version>, current), 0 live runs hold it
-assembly: 3d0f74c1c219 (kit v<version>), 1 live run holds it
-requirements of the last converge, 2026-12-26T10:00:00.000Z (jr2 up tries them again):
+assembly: bd68ac327013 (kit v<version>, current), 0 live runs hold it
+assembly: 3bea8660e2df (kit v<version>), 1 live run holds it
+requirements of the last converge, 2026-12-27T20:39:04.880Z (jr2 up tries them again):
 requirements: 1 Sandbox node, RuntimeClass kata-jr2
   fence       proven       1 of 1 node
   kernel      proven       1 of 1 node

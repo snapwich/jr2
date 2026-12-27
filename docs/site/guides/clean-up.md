@@ -136,8 +136,6 @@ run `jr2 down --all` in place of `jr2 down`:
 jr2 down --all
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator with its CRDs workspaces.jr2.dev and commands.jr2.dev, which deletes each Workspace and Command object of the cluster; the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policy jr2-sandbox-created-once with its binding, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and the admission policy of the operator jr2-operator-boundary with its binding. The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them. The namespace jr2-system goes with the operator. Before all of that, jr2 deletes the cluster's record (the names of its RuntimeClasses and each lower Level that its admin accepted), and then each Proof on each node, so each node needs its Trials again (ADR-0089))? [y/N] y
@@ -149,7 +147,7 @@ uninstalling the admission policies jr2-sandbox-created-once and their bindings
 uninstalling agent-sandbox (agent-sandbox-system, the ClusterRole and ClusterRoleBinding agent-sandbox-controller, the CRD sandboxes.agents.x-k8s.io), which jr2 installed
 uninstalling the operator (jr2-system)
 uninstalling the admission policy of the operator jr2-operator-boundary and its binding
-swept 7 image(s) (258.4 MB)
+swept 7 image(s) (967.5 MB)
 removed
 ```
 

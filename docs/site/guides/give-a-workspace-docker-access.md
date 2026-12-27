@@ -34,8 +34,6 @@ Proofs:
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 docker: workflow "integration": Docker access (ADR-0085)
@@ -192,9 +190,8 @@ cluster that keeps pod-level resources. On a cluster that does not keep them, `j
 - **An admission policy.** Each `jr2 up` of an Instance with Docker access applies the ValidatingAdmissionPolicy
   `jr2-sandbox-privileged` and its binding. In the namespace of each Instance, they refuse each pod that does not meet
   `restricted`. The one exception is the `dockerd` container of a Sandbox's pod that is held to the nodes with the
-  kernel Proof. They are cluster-wide objects, so the first `jr2 up` lists them in its question:
-
-  <!-- output: not run -->
+  kernel Proof. They are cluster-wide objects, and `jr2 cluster init` applies them too. On a cluster that does not have
+  them, `jr2 up` lists them in its question:
 
   ```text
   …

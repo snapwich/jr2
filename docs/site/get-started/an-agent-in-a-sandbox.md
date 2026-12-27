@@ -95,8 +95,6 @@ Make the file `workflows/task.ts`. Replace `<you>` and `<version>` in it:
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 seats: workflow "task" — who may send what, per state (ADR-0015)
@@ -108,7 +106,6 @@ agent-sandbox: this converge installs the lifecycle controller of each Sandbox (
 setup on context kind-jr2: install agent-sandbox and its admission policies in the list above? [y/N] y
 …
 trials: on jr2-control-plane, with the RuntimeClass kata-jr2
-…
 sandbox image "default": building jr2-sandbox-my-instance-default:bcc0ec9eb975-amd64
   no USER declared — the pod's uid-1000 fallback applies
 …
