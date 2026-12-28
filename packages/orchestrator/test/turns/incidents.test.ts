@@ -251,6 +251,10 @@ test("the line of each kind", () => {
       `jr2.incident level=warn kind=sandbox-lost run=run-1 trace_id=${TRACE} workflow=ticket at=${at} workspace=main reason=gone-at-restore msg="pod not found"`,
     ],
     [
+      { kind: "sandbox-replaced", at, workspace: "main", message: "its first pod did not start" },
+      `jr2.incident level=warn kind=sandbox-replaced run=run-1 trace_id=${TRACE} workflow=ticket at=${at} workspace=main msg="its first pod did not start"`,
+    ],
+    [
       { kind: "harness-restart", at, workspace: "main", reason: "OOMKilled", exitCode: 137 },
       `jr2.incident level=warn kind=harness-restart run=run-1 trace_id=${TRACE} workflow=ticket at=${at} workspace=main reason=OOMKilled exit=137`,
     ],

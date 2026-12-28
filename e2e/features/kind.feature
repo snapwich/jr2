@@ -946,6 +946,12 @@ Feature: a workspace() run drives a real Sandbox on kind
     when the pod is lost during a Turn: the Harness settles the Turn as its pod ends, before the verdict, so the Turn's
     fault waits up to 20 seconds for the verdict (ADR-0021).
 
+    One pod is made again: the pod of a Sandbox that the container runtime never started, one time for each Workspace
+    object, after 60 seconds. It never had a `/work`, so nothing is lost. The check gives the first Sandbox pod of the
+    run a RuntimeClass whose handler the node does not have, with an admission policy of its own namespace, so each try
+    of the kubelet fails in the container runtime. The policy goes before the operator makes the Sandbox again, so the
+    pod that runs is a Sandbox's pod as each other.
+
     Scenario: the run's Sandbox is agent-sandbox's, and a deleted pod is Lost with no second pod
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
@@ -999,6 +1005,15 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run waits for quota in the API server's words
       When the ResourceQuota goes
       Then the run's Sandbox becomes Ready once the operator tries again
+
+    @kvm
+    Scenario: a Sandbox whose pod the container runtime never started is made again one time, and the run goes on
+      Given the kind instance is serving
+      When the container runtime cannot start the next Sandbox pod of the namespace
+      And I start the "sandboxed" workflow detached
+      Then jr2 status says that the operator makes the run's Sandbox again, and names the pod and its node
+      And the run's Sandbox is another one with another pod, the Custodian pod is the same, and the run attaches
+      And the run has one sandbox-replaced Incident, of that first pod, and `jr2 status` prints it
 
   Rule: an Agent's turn ends when the state that asked for it stops waiting
     ADR-0024. Leaving an Agent invoke means "I am no longer interested in this answer", so the

@@ -28,13 +28,17 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
   `exceeded quota` in either place as this wait ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
 - **The Workspace Machine has a state for the wait: `placing`**, before `provisioning`. `placing` writes the CR and
   waits for the pod to be scheduled, with no deadline. `provisioning` waits for `Ready` under the 120-second budget,
-  which now measures only what jr2 controls: the image pull, the Harness start and the Repos. A restart re-enters
-  `placing`: the apply is idempotent and the watch's first list answers at once (ADR-0063).
+  which now measures only what jr2 controls: the image pull, the Harness start and the Repos. A Sandbox that the
+  operator makes again has the same budget, so a new pod that finds no node in it fails the provision. A restart
+  re-enters `placing`: the apply is idempotent and the watch's first list answers at once (ADR-0063).
 - **The wait is visible; its reason is behind the token.**
   - The state is structure, so the Console lights `placing` and `observe()` carries it with no new field.
-  - The authenticated `RunStatus` gains `waiting: [{ child, on: "node" | "quota", message, since }]`. `message` is the
-    scheduler's or the quota's own words, which can name nodes and taints, or the operator's for a Proof that no node
-    has. `jr2 status <run>` prints it.
+  - The authenticated `RunStatus` has `waiting: [{ child, on: "node" | "quota" | "replacement", message, since }]`.
+    `message` is the scheduler's or the quota's own words, which can name nodes and taints, or the operator's for a
+    Proof that no node has. `jr2 status <run>` prints it. `replacement` is not a wait for capacity, and the metric of
+    the Workspaces that wait does not count it: the Workspace is in `provisioning`, and the operator makes its Sandbox
+    again, because its pod never started ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). It has
+    one line of its own in the feed, `replacing`.
   - The feed has two lines per wait: when it starts, with the reason, and when it ends ("placed after 3m12s"). The
     duration of a wait this Orchestrator process opened is read on the monotonic clock, so it is never negative. A wait
     opened before an Orchestrator restart has only its stored wall-clock start, so its duration is two wall-clock reads,

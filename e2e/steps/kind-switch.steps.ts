@@ -391,3 +391,227 @@ Then(
     assert.fail("the run's Sandbox did not become Ready in 270 s after the quota went");
   },
 );
+
+/** What the check of a pod that never starts keeps: the objects that it made, and the first pair. */
+const stuckStart = new WeakMap<
+  E2EWorld,
+  { name: string; first?: { cr?: string; pod?: string; custodian?: string } | undefined }
+>();
+
+/** The RuntimeClass and the policy of the check are of the cluster, so their name has the namespace. */
+const dropStuckStart = async (world: E2EWorld): Promise<void> => {
+  const { name } = stuckStart.get(world)!;
+  await kubectl(world, [
+    "delete",
+    `mutatingadmissionpolicybindings/${name}`,
+    `mutatingadmissionpolicies/${name}`,
+    "--ignore-not-found",
+  ]);
+};
+
+/**
+ * A container runtime that cannot start one pod, with no change of the node: the pod gets a RuntimeClass whose handler
+ * containerd does not have, so each try of the kubelet for that pod fails at `RunPodSandbox`, as with the attach fault
+ * of Cloud Hypervisor (ADR-0085). A policy of the scenario writes the class on the Sandbox pods of this namespace alone.
+ * The class has the overhead and the nodes of jr2's, because the API server checks the overhead of a pod against its
+ * class.
+ */
+When(
+  "the container runtime cannot start the next Sandbox pod of the namespace",
+  { timeout: 90_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const name = `e2e-no-start-${this.namespace}`.slice(0, 63).replace(/-+$/, "");
+    stuckStart.set(this, { name });
+    const kata = JSON.parse(await kubectl(this, ["get", "runtimeclass", "kata-jr2", "-o", "json"])) as {
+      overhead?: unknown;
+      scheduling?: unknown;
+    };
+    const sandboxPod = { matchLabels: { "jr2.dev/role": "sandbox" } };
+    const items = [
+      {
+        apiVersion: "node.k8s.io/v1",
+        kind: "RuntimeClass",
+        metadata: { name },
+        handler: "e2e-no-such-handler",
+        ...(kata.overhead ? { overhead: kata.overhead } : {}),
+        ...(kata.scheduling ? { scheduling: kata.scheduling } : {}),
+      },
+      {
+        apiVersion: "admissionregistration.k8s.io/v1",
+        kind: "MutatingAdmissionPolicy",
+        metadata: { name },
+        spec: {
+          failurePolicy: "Fail",
+          reinvocationPolicy: "Never",
+          matchConstraints: {
+            resourceRules: [{ apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE"], resources: ["pods"] }],
+            objectSelector: sandboxPod,
+          },
+          mutations: [
+            {
+              patchType: "ApplyConfiguration",
+              applyConfiguration: { expression: `Object{spec: Object.spec{runtimeClassName: "${name}"}}` },
+            },
+          ],
+        },
+      },
+      {
+        apiVersion: "admissionregistration.k8s.io/v1",
+        kind: "MutatingAdmissionPolicyBinding",
+        metadata: { name },
+        spec: {
+          policyName: name,
+          matchResources: {
+            namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": this.namespace } },
+          },
+        },
+      },
+    ];
+    this.closers.push(async () => {
+      await dropStuckStart(this);
+      await kubectl(this, ["delete", "runtimeclass", name, "--ignore-not-found"]);
+    });
+    const made = await run(this, ["create", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "List", items }));
+    assert.ok(made.ok, made.said);
+    // The API server applies a new policy a moment after its create: a dry run tells when.
+    const probe = {
+      apiVersion: "v1",
+      kind: "Pod",
+      metadata: { name: "e2e-no-start-probe", namespace: this.namespace, labels: sandboxPod.matchLabels },
+      spec: {
+        runtimeClassName: "kata-jr2",
+        securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: "RuntimeDefault" } },
+        containers: [
+          {
+            name: "c",
+            image: "pause",
+            securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
+          },
+        ],
+      },
+    };
+    let said = "";
+    for (let i = 0; i < 60; i++) {
+      const r = await run(
+        this,
+        ["create", "--dry-run=server", "-f", "-", "-o", "jsonpath={.spec.runtimeClassName}"],
+        JSON.stringify(probe),
+      );
+      if (r.said === name) return;
+      said = r.said;
+      await sleep(1000);
+    }
+    assert.fail(`the policy did not change a Sandbox pod in 60 s: ${said}`);
+  },
+);
+
+Then(
+  "jr2 status says that the operator makes the run's Sandbox again, and names the pod and its node",
+  { timeout: 240_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const kept = stuckStart.get(this)!;
+    const deadline = Date.now() + 210_000;
+    let last = "";
+    for (; Date.now() < deadline; await sleep(1000)) {
+      if (kept.first === undefined) {
+        const out = JSON.parse(
+          await kubectl(this, ["get", WORKSPACES, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]),
+        ) as {
+          items: Array<{
+            status?: { sandbox?: { uid?: string; pod?: { uid?: string } }; custodian?: { pod?: { uid?: string } } };
+          }>;
+        };
+        const st = out.items[0]?.status;
+        if (st?.sandbox?.pod?.uid === undefined) continue;
+        kept.first = { cr: st.sandbox.uid, pod: st.sandbox.pod.uid, custodian: st.custodian?.pod?.uid };
+        const cls = await kubectl(this, [
+          "get",
+          "pods",
+          "-l",
+          `jr2.dev/role=sandbox,jr2.dev/run=${this.runId}`,
+          "-o",
+          "jsonpath={.items[*].spec.runtimeClassName}",
+        ]);
+        assert.equal(cls.trim(), kept.name, "the first pod has the RuntimeClass that no node can start");
+        // The next pod is a Sandbox's pod as each other.
+        await dropStuckStart(this);
+      }
+      const r = await this.runCli(["status", this.runId!]);
+      last = r.stdout;
+      const status = JSON.parse(r.stdout || "{}") as {
+        value?: unknown;
+        waiting?: Array<{ on: string; message: string }>;
+      };
+      const wait = status.waiting?.find((w) => w.on === "replacement");
+      if (wait === undefined) continue;
+      assert.equal(status.value, "provisioning");
+      assert.match(
+        wait.message,
+        /the operator makes the Sandbox again one time, because its first pod \S+ \(UID \S+\) did not start on the node \S+ in 60 s: the kubelet reports no sandbox for it/,
+      );
+      assert.ok(wait.message.includes(kept.first.pod!), `the words name the first pod: ${wait.message}`);
+      return;
+    }
+    assert.fail(`jr2 status never said it (last: ${last.slice(0, 2000)})`);
+  },
+);
+
+Then(
+  "the run's Sandbox is another one with another pod, the Custodian pod is the same, and the run attaches",
+  { timeout: 260_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const { first } = stuckStart.get(this)!;
+    const attached = await waitForAttached(this);
+    const ws = JSON.parse(
+      await kubectl(this, ["get", WORKSPACES, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]),
+    ) as {
+      items: Array<{
+        status: {
+          phase: string;
+          sandbox: { uid: string; pod: { uid: string } };
+          custodian: { pod: { uid: string } };
+          replaced: { sandboxUid: string; uid: string };
+        };
+      }>;
+    };
+    const st = ws.items[0]!.status;
+    assert.equal(st.phase, "Ready");
+    assert.notEqual(st.sandbox.uid, first!.cr);
+    assert.notEqual(st.sandbox.pod.uid, first!.pod);
+    assert.equal(st.custodian.pod.uid, first!.custodian);
+    assert.equal(st.replaced.sandboxUid, first!.cr);
+    assert.equal(st.replaced.uid, first!.pod);
+    assert.equal((attached as { waiting?: unknown[] }).waiting?.length ?? 0, 0, "the wait is over");
+  },
+);
+
+Then(
+  "the run has one sandbox-replaced Incident, of that first pod, and `jr2 status` prints it",
+  { timeout: 60_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const { first } = stuckStart.get(this)!;
+    const r = await this.runCli(["status", this.runId!]);
+    assert.equal(r.code, 0, r.stderr);
+    const { incidents } = JSON.parse(r.stdout) as {
+      incidents?: Array<{ kind: string; workspace?: string; message?: string }>;
+    };
+    assert.deepEqual(
+      incidents?.map((i) => i.kind),
+      ["sandbox-replaced"],
+      JSON.stringify(incidents),
+    );
+    const { workspace, message } = incidents![0]!;
+    assert.ok(message?.includes(first!.pod!), `the Incident names the first pod: ${message}`);
+    const shown = r.stderr.split("\n").filter((l) => l.startsWith("incident: "));
+    assert.equal(shown.length, 1, r.stderr);
+    assert.ok(
+      shown[0]!.startsWith(`incident: sandbox-replaced in ${workspace}: the operator makes the Sandbox again`),
+      `jr2 status: ${shown[0]}`,
+    );
+    const log = await kubectl(this, ["logs", "--tail=-1", "deployment/jr2-orchestrator"]);
+    const mine = log
+      .split("\n")
+      .filter((l) => l.startsWith(`jr2.incident level=warn kind=sandbox-replaced run=${this.runId} `));
+    assert.equal(mine.length, 1, "one jr2.incident line");
+  },
+);

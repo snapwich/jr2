@@ -612,7 +612,7 @@ test("deployed, the listener for Harnesses serves with the keys of the Workspace
         address: "10.96.0.12",
         keys: { harness: harness.publicKey },
       },
-      sandbox: { name, pod: { name, uid: "uid-s", ready: true, containers: [] } },
+      sandbox: { name, started: true, pod: { name, uid: "uid-s", ready: true, containers: [] } },
     },
   });
   const inst = await boot(dir, { JR2_NAMESPACE: "ws" }, { kube });

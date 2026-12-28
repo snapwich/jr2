@@ -158,6 +158,7 @@ func setNode(name, class string, proofs map[ws.ProofKey]ws.Level) *corev1.Node {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"kubernetes.io/arch": "amd64", "pool": "highmem"}}}
 	Expect(k8sClient.Create(ctx, n)).To(Succeed())
 	n.Status.NodeInfo.KernelVersion = "6.12.0"
+	n.Status.NodeInfo.KubeletVersion = "v1.36.1"
 	Expect(k8sClient.Status().Update(ctx, n)).To(Succeed())
 	entries := map[ws.ProofKey]map[string]string{}
 	for r, l := range proofs {

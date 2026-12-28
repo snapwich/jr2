@@ -99,7 +99,17 @@ export type WorkspaceView = {
     /** The API server's refusal of the Custodian pod: a quota's words (ADR-0064). */
     refusal?: string;
   };
-  sandbox: { name?: string; ready?: ConditionView; pod?: PodView };
+  sandbox: {
+    name?: string;
+    /** The container runtime made the pod's sandbox: the operator never replaces this pod, so its UID
+     * is the pair's (ADR-0021). */
+    started: boolean;
+    ready?: ConditionView;
+    pod?: PodView;
+  };
+  /** The operator makes the Sandbox again one time, because its first pod never started (ADR-0021):
+   * that pod's UID, when the operator judged it, and its words for that fault. */
+  replaced?: { uid?: string; at?: string; message: string };
   lost?: { pod?: string; name?: string; reason: string; message?: string };
 };
 
@@ -268,6 +278,14 @@ export function workspaceView(obj: unknown): WorkspaceView | undefined {
   const sname = nameText(s["name"]);
   const sready = conditionView(s["ready"]);
   const spod = podView(s["pod"]);
+  const r = isRecord(status["replaced"]) ? status["replaced"] : undefined;
+  const replacedUid = r && nameText(r["uid"]);
+  const replacedAt = r && nameText(r["at"]);
+  const replaced: WorkspaceView["replaced"] = r && {
+    ...(replacedUid ? { uid: replacedUid } : {}),
+    ...(replacedAt && Number.isFinite(Date.parse(replacedAt)) ? { at: replacedAt } : {}),
+    message: statusText(r["message"]) || "the operator makes the Sandbox again, with no words why",
+  };
   let lost: WorkspaceView["lost"];
   if (isRecord(status["lost"])) {
     const l = status["lost"];
@@ -299,9 +317,11 @@ export function workspaceView(obj: unknown): WorkspaceView | undefined {
     },
     sandbox: {
       ...(sname ? { name: sname } : {}),
+      started: s["started"] === true,
       ...(sready ? { ready: sready } : {}),
       ...(spod ? { pod: spod } : {}),
     },
+    ...(replaced ? { replaced } : {}),
     ...(lost ? { lost } : {}),
   };
 }

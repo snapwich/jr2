@@ -977,16 +977,25 @@ export type TurnMarker =
 export type PlacingWait = { on: "node" | "quota"; message: string };
 
 /**
+ * Why a Sandbox that has its node still waits (ADR-0021): its first pod never started, and the operator
+ * makes the Sandbox again one time. `message` is the operator's words, which name the pod and its node,
+ * so it rides where a {@link PlacingWait}'s does.
+ */
+export type ReplacementWait = { on: "replacement"; message: string };
+
+/**
  * ADR-0064's two feed lines per wait for capacity: a Workspace's Sandbox has no node — `placing`,
  * with the reason (`on`) and the scheduler's or the quota's own words — and then it has one —
  * `placed`, `after` milliseconds since `since`. A changed reason adds no line: `RunStatus.waiting`
  * carries the latest. `child` is the Workspace's actor path below the run root, its ids joined by
  * `/` (`""` for a run whose root IS the Workspace). Instance-token class like the Turn markers: the
- * message can name nodes and taints, so these ride the per-run feed alone.
+ * message can name nodes and taints, so these ride the per-run feed alone. `replacing` is the one line
+ * of a {@link ReplacementWait}.
  */
 export type PlacingMarker =
   | { kind: "placing"; child: string; on: "node" | "quota"; message: string; since: string }
-  | { kind: "placed"; child: string; since: string; after: number };
+  | { kind: "placed"; child: string; since: string; after: number }
+  | { kind: "replacing"; child: string; message: string; since: string };
 
 /**
  * A child below an Agent's state failed while a pick of that Agent was outstanding (ADR-0024): the

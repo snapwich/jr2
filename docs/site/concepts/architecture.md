@@ -269,7 +269,9 @@ From each Workspace object, the operator makes these objects, in this order: the
 Service of the Custodian; the ConfigMap of `proxy`; the Custodian pod; and, after the Custodian is Ready, the Sandbox
 resource of agent-sandbox. It reads the image, the Size, the secrets and the Egress list of the Workspace from the
 converged facts of the Assembly, which `jr2 up` writes, and never from the object. From each Command object, it makes
-one Command pod. It makes each pod one time: a pod that is gone stays gone.
+one Command pod. It makes each pod one time: a pod that is gone stays gone. The one exception is a Sandbox whose pod did
+not start in 60 seconds, because the container runtime failed or a volume of the pod was not ready: the operator makes
+that Sandbox again one time. It does so only on a node whose kubelet is 1.36 or later.
 
 The operator watches the pods of each pair and writes their state into the status of the Workspace object: the phase,
 the scheduler's words for a pod that waits, each container's restarts and last end, and whether a pod is lost. The
@@ -290,7 +292,8 @@ agent-sandbox knows nothing about Agents, Turns or Worktrees. The Harness does t
 
 When the first pod of a Sandbox is gone or has ended, the operator marks the Workspace `Lost`. An admission policy of
 jr2, `jr2-sandbox-created-once`, refuses a second pod for a Sandbox. A new pod would start with an empty `/work`, so it
-could continue nothing.
+could continue nothing. A pod that never started had no `/work`: the operator deletes its Sandbox resource, waits until
+the pod is gone, and writes a new resource, one time.
 
 Each renewal of the [Lease](../reference/glossary.md#lease) moves the time at which agent-sandbox deletes the Sandbox
 resource to 30 minutes after the renewal. The pod goes with the resource, and the operator then deletes the Custodian.
@@ -357,6 +360,7 @@ An upload from the Sandbox gets 403. A `push` uploads its large files with the p
   is each Sandbox node of a Workspace.
 - agent-sandbox makes the pod of each Sandbox and changes nothing in its spec.
 - A Sandbox has one pod for its life. A lost pod is never made again: `jr2-sandbox-created-once` refuses a second pod.
+  Only a Sandbox whose pod never started is made again, one time.
 
 ## Read next
 

@@ -62,7 +62,8 @@ export type RunStatus = {
   context: unknown;
   /** The live child machines beneath the root, context-free — where most of a run is. */
   children?: RunChild[];
-  /** Every Workspace waiting for capacity, and why (ADR-0064). Optional: an orchestrator older
+  /** Every Workspace waiting for capacity (ADR-0064), or for a Sandbox that is made again (ADR-0021),
+   * and why. Optional: an orchestrator older
    * than ADR-0064 does not send it. */
   waiting?: RunWaiting[];
   /** Why the host set this status, for statuses the Machine did not choose — `drifted` names the
@@ -440,8 +441,9 @@ export class JR2Client {
           const status = JSON.parse(frame.data) as RunStatus;
           settled = status.status !== "active";
           yield { kind: "status", status };
-        } else if (frame.event === "placing" || frame.event === "placed") {
-          // A wait for capacity starting and ending (ADR-0064) — activity, never a status.
+        } else if (frame.event === "placing" || frame.event === "placed" || frame.event === "replacing") {
+          // A wait for capacity starting and ending (ADR-0064), and a Sandbox that is made again
+          // (ADR-0021) — activity, never a status.
           yield { ...(JSON.parse(frame.data) as object), kind: frame.event } as PlacingMarker;
         } else if (frame.event === "child-error") {
           // A child's error below an Agent's state, which the Agent's answer does not carry (ADR-0024).

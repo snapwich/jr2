@@ -26,10 +26,11 @@ import {
   type PlaceRequest,
   type ProvisionedRepo,
   type SandboxLoss,
+  type ReplacementListener,
   type SandboxPort,
   type Workspaced,
 } from "../../src/authoring/workspace.ts";
-import type { PlacingWait } from "../../src/turns/registration.ts";
+import type { PlacingWait, ReplacementWait } from "../../src/turns/registration.ts";
 import { observe, RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { createTap, type TapEvent } from "../../src/turns/tap.ts";
 import { fingerprintOf } from "../../src/runs/fingerprint.ts";
@@ -157,8 +158,29 @@ class FakeSandbox implements SandboxPort {
       });
     });
   }
-  async provision(name: string): Promise<{ endpoint: string }> {
+  /** Hold each `provision()` until {@link start}: the operator makes the Sandbox again (ADR-0021). */
+  holdStart = false;
+  private starting = new Set<Partial<ReplacementListener> & { resolve: () => void }>();
+  /** The operator replaces the Sandbox of each held `provision()`. */
+  replace(replacement: { uid?: string; at?: string; message: string }): void {
+    for (const p of this.starting) p.onReplaced?.(replacement);
+  }
+  /** Say the operator's words, or that no replacement goes on, to each held `provision()`; false when
+   * none is held. */
+  waitForStart(wait: ReplacementWait | undefined): boolean {
+    for (const p of this.starting) p.onWait?.(wait);
+    return this.starting.size > 0;
+  }
+  start(): void {
+    this.holdStart = false;
+    for (const p of this.starting) p.resolve();
+    this.starting.clear();
+  }
+  async provision(name: string, opts?: ReplacementListener): Promise<{ endpoint: string }> {
     this.calls.push(`provision:${name}`);
+    if (this.holdStart) {
+      await new Promise<void>((resolve) => this.starting.add({ ...opts, resolve }));
+    }
     return { endpoint: "http://sandbox.test" };
   }
   async attach(
@@ -1498,7 +1520,7 @@ test("workspace() refuses requests, and any key beside limits.memory/limits.cpu,
 function placingLines(host: RunHost, runId: string): Array<Record<string, unknown>> {
   const lines: Array<Record<string, unknown>> = [];
   host.subscribe(runId, (ev) => {
-    if (ev.kind === "placing" || ev.kind === "placed") lines.push(ev);
+    if (ev.kind === "placing" || ev.kind === "placed" || ev.kind === "replacing") lines.push(ev);
   });
   return lines;
 }
@@ -1546,6 +1568,68 @@ test("placing: the wait has no deadline, its reason rides RunStatus.waiting, and
   assert.equal(lines[1]!.since, first!.since);
   assert.ok(typeof lines[1]!.after === "number" && (lines[1]!.after as number) >= 0);
   assert.deepEqual(lifecycle(sandbox), ["place", "provision", "attach"]);
+});
+
+test("provisioning: a Sandbox that the operator makes again rides RunStatus.waiting, one feed line says it, and a restart says no second (ADR-0021)", async () => {
+  const store = await mkStore();
+  const sandbox = new FakeSandbox();
+  sandbox.holdStart = true;
+  const first = new RunHost({ store, sandbox });
+  first.register(wsDef());
+  const { runId } = await first.start("ws");
+  const lines = placingLines(first, runId);
+  await waitFor(() => first.status(runId)?.value === "provisioning");
+  assert.deepEqual(first.status(runId)?.waiting, []);
+  const WORDS = { on: "replacement" as const, message: "the first pod did not start on the node node-1" };
+  await waitFor(() => sandbox.waitForStart(WORDS));
+  await waitFor(() => first.status(runId)!.waiting.length === 1);
+  const { since } = first.status(runId)!.waiting[0]!;
+  assert.deepEqual(first.status(runId)!.waiting, [{ child: "", ...WORDS, since }]);
+  assert.doesNotMatch(JSON.stringify(observe(first.status(runId)!)), /node-1/, "behind the token");
+  const NEXT = { ...WORDS, message: "making the Sandbox CR" };
+  sandbox.waitForStart(NEXT);
+  await waitFor(() => first.status(runId)!.waiting[0]?.message === NEXT.message);
+  assert.deepEqual(lines, [{ kind: "replacing", child: "", message: WORDS.message, since }]);
+  await first.stop(runId);
+
+  const second = new RunHost({ store, sandbox });
+  second.register(wsDef());
+  await second.restore();
+  const after = placingLines(second, runId);
+  assert.deepEqual(second.status(runId)?.waiting, [{ child: "", ...NEXT, since }]);
+  await waitFor(() => sandbox.calls.filter((c) => c.startsWith("provision:")).length === 2);
+  await waitFor(() => sandbox.waitForStart(WORDS));
+  sandbox.start();
+  await waitFor(() => second.gates(runId).length === 1);
+  assert.deepEqual(second.status(runId)!.waiting, []);
+  assert.deepEqual(after, []);
+});
+
+test("provisioning: a replacement is one `sandbox-replaced` Incident, by the pod's UID, and a replacement that the operator took back is no wait (ADR-0021, ADR-0087)", async () => {
+  const sandbox = new FakeSandbox();
+  sandbox.holdStart = true;
+  const host = new RunHost({ store: await mkStore(), sandbox });
+  host.register(wsDef());
+  const { runId } = await host.start("ws");
+  const lines = placingLines(host, runId);
+  const at = "2026-12-27T10:00:00Z";
+  const message = "the first pod did not start on the node node-1";
+  await waitFor(() => sandbox.waitForStart({ on: "replacement", message }));
+  sandbox.replace({ uid: "uid-0", at, message });
+  sandbox.replace({ uid: "uid-0", at, message });
+  await waitFor(() => host.status(runId)!.waiting.length === 1);
+  const { incidents } = host.status(runId)!;
+  assert.equal(incidents?.length, 1, "a second witness adds nothing");
+  const { workspace, ...facts } = incidents![0]!;
+  assert.ok(workspace, "the Incident names the Sandbox");
+  assert.deepEqual(facts, { kind: "sandbox-replaced", at, message });
+
+  sandbox.waitForStart(undefined);
+  await waitFor(() => host.status(runId)!.waiting.length === 0);
+  assert.equal(host.status(runId)!.value, "provisioning");
+  sandbox.start();
+  await waitFor(() => host.gates(runId).length === 1);
+  assert.equal(lines.length, 1);
 });
 
 test("placing: a restart re-enters placing — same CR, same `since`, no second opening line", async () => {

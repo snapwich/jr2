@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/version"
 
 	jr2v1alpha1 "github.com/snapwich/jr2/packages/operator/api/jr2/v1alpha1"
 )
@@ -70,6 +71,54 @@ func copyCondition(c *corev1.PodCondition) *jr2v1alpha1.PodCondition {
 func PodReady(pod *corev1.Pod) bool {
 	c := condition(pod, corev1.PodReady)
 	return c != nil && c.Status == corev1.ConditionTrue
+}
+
+// HadSandbox says whether the container runtime made the pod's sandbox at any time, as far as the
+// pod's status tells it. The condition PodReadyToStartContainers alone does not: it is False again
+// after a sandbox ended. So an address, or a container that ran, counts too (ADR-0021).
+func HadSandbox(pod *corev1.Pod) bool {
+	if c := condition(pod, corev1.PodReadyToStartContainers); c != nil && c.Status == corev1.ConditionTrue {
+		return true
+	}
+	if pod.Status.PodIP != "" || (pod.Status.Phase != "" && pod.Status.Phase != corev1.PodPending) {
+		return true
+	}
+	for _, list := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for _, cs := range list {
+			if cs.ContainerID != "" || cs.RestartCount > 0 || cs.State.Running != nil || cs.State.Terminated != nil ||
+				cs.LastTerminationState.Terminated != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// WaitsForSandbox is the time since which a pod with a node waits for its sandbox: the time of its
+// schedule. ok is true only when the kubelet itself says that there is no sandbox (the condition
+// PodReadyToStartContainers is there and False) and no sign of an earlier one is there. A pod whose
+// kubelet says nothing is not such a pod: its node can be away, and a sandbox can run there. The
+// condition is that word only from a kubelet of which TellsSandbox is true.
+func WaitsForSandbox(pod *corev1.Pod) (since metav1.Time, ok bool) {
+	start, placed := condition(pod, corev1.PodReadyToStartContainers), condition(pod, corev1.PodScheduled)
+	if pod.Spec.NodeName == "" || placed == nil || placed.Status != corev1.ConditionTrue || placed.LastTransitionTime.IsZero() ||
+		start == nil || start.Status != corev1.ConditionFalse || HadSandbox(pod) {
+		return metav1.Time{}, false
+	}
+	return placed.LastTransitionTime, true
+}
+
+// sandboxToldAt is the first Kubernetes version whose kubelet sets PodReadyToStartContainers when the
+// pod's sandbox is there (kubernetes PR 134660). An older kubelet sets it only at the end of its pass
+// over the pod, after the pull of the first image.
+var sandboxToldAt = version.MustParseSemantic("1.36.0-beta.0")
+
+// TellsSandbox says whether a kubelet of this version (`status.nodeInfo.kubeletVersion` of a node, such
+// as `v1.36.2+k3s1`) sets PodReadyToStartContainers as soon as the pod's sandbox is there. Only then a
+// condition that stays False means that there is no sandbox. A version that is not readable is false.
+func TellsSandbox(kubelet string) bool {
+	v, err := version.ParseSemantic(kubelet)
+	return err == nil && v.AtLeast(sandboxToldAt)
 }
 
 // CopyPod is the copy of one pod's facts (ADR-0063).

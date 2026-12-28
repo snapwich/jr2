@@ -83,6 +83,7 @@ import {
   type FinalRead,
   type RunBinding,
   type PlacingWait,
+  type ReplacementWait,
 } from "../turns/registration.ts";
 import { containerEndIncident, incidentKey, restartIncidents } from "../turns/incidents.ts";
 import type { PlacingOutcome, WorkspaceStartOutcome } from "../turns/tap.ts";
@@ -339,6 +340,19 @@ export type PlaceRequest = {
  * fence keys on. */
 export type ProvisionedRepo = { slot: string; url: string; ref?: string; perRun: boolean };
 
+/** A Sandbox that the operator makes again one time, because its first pod never started (ADR-0021):
+ * that pod's UID, when the operator judged it (an ISO time), and the operator's words. */
+export type SandboxReplacement = { uid?: string; at?: string; message: string };
+
+/** What a provision tells of a Sandbox that is made again (ADR-0021). */
+export type ReplacementListener = {
+  /** The wait, each time that its words change. `undefined`: no replacement goes on, also after one that
+   * the operator took back because the first pod started after all. */
+  onWait: (wait: ReplacementWait | undefined) => void;
+  /** The replacement itself, at most once in one provision. */
+  onReplaced: (replacement: SandboxReplacement) => void;
+};
+
 /**
  * The Sandbox backend a host supplies (`RunHostOptions.sandbox`) — the seam between the
  * workspace Machine and the cluster. Every operation MUST be idempotent: the invoking
@@ -366,9 +380,10 @@ export interface SandboxPort {
    * Wait for the placed Sandbox's `phase: Ready` under the port's budget, which starts NOW — the
    * pod is scheduled, so it measures only what jr2 controls: the image pull, the Harness start, the
    * Repos (ADR-0064). Resolves with the Harness endpoint the orchestrator can reach. Lost, or gone,
-   * rejects naming why.
+   * rejects naming why. `opts` hears that the operator makes the Sandbox again, because its first
+   * pod never started (ADR-0021).
    */
-  provision(name: string): Promise<{ endpoint: string }>;
+  provision(name: string, opts?: ReplacementListener): Promise<{ endpoint: string }>;
   /** Post-Ready attach (ADR-0004): per slot, a clone of the Repo through `proxy` and the
    * Instance's cache (the `default/` checkout, ADR-0053). A Machine cuts each Worktree (ADR-0075).
    * Resolves with the folder of each slot; `stale` names the slots whose clone the cache served
@@ -613,11 +628,12 @@ type MechanismHandles = AmbientHandles;
 export type ResolvedBinding = { url: string; ref?: string; perRun: boolean };
 
 /**
- * A Workspace's wait for capacity as its context holds it (ADR-0064): the reason as the port last
- * heard it, and when the wait began. `since` survives a changed reason and a restart — it is how
- * long the Workspace has waited, which is what the feed's closing line reports.
+ * A Workspace's wait as its context holds it, for capacity (ADR-0064) or for a Sandbox that the
+ * operator makes again (ADR-0021): the reason as the port last heard it, and when the wait began.
+ * `since` survives a changed reason and a restart — it is how long the Workspace has waited, which is
+ * what the feed's closing line reports.
  */
-export type WorkspaceWait = PlacingWait & { since: string };
+export type WorkspaceWait = (PlacingWait | ReplacementWait) & { since: string };
 
 /** The context key the wait rides under — what `RunStatus.waiting` reads off a Workspace's
  * snapshot, live or persisted. */
@@ -634,8 +650,9 @@ type WsContext = {
   /** Every slot's resolved Binding, by slot, in declaration order — assigned at provision. */
   bindings?: Record<string, ResolvedBinding>;
   endpoint?: string;
-  /** Why the Sandbox waits for a node, while `placing` (ADR-0064) — persisted, so a restart keeps
-   * when the wait began and `RunStatus.waiting` reads it off the snapshot. Cleared once placed. */
+  /** Why the Sandbox waits for a node, while `placing` (ADR-0064), or why the operator makes it again,
+   * while `provisioning` (ADR-0021) — persisted, so a restart keeps when the wait began and
+   * `RunStatus.waiting` reads it off the snapshot. Cleared at the end of each of the two states. */
   wait?: WorkspaceWait;
   /** Persisted in context so the registrar can re-publish them on restore. */
   handles?: MechanismHandles;
@@ -1638,7 +1655,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         const from = since ?? ctx?.wait?.since;
         const on = heard?.on ?? ctx?.wait?.on;
         const placementStartedAt = ctx?.placementStartedAt;
-        if (from === undefined || on === undefined || placementStartedAt === undefined) return;
+        if (from === undefined || on === undefined || on === "replacement" || placementStartedAt === undefined) return;
         if (binding.hostStopping) return;
         const startedAt = Date.parse(from);
         if (!Number.isFinite(startedAt)) return;
@@ -1728,9 +1745,36 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
   });
 
   /** `provisioning`: the placed pod's Ready, under the port's budget, which starts here (ADR-0064). */
-  const provision = startStep<{ endpoint: string }, WsKey>(async ({ input, system }) =>
-    sandboxOf(system).provision(input.sandbox),
-  );
+  const provision = startStep<{ endpoint: string }, WsKey>(async ({ input, self, system, signal }) => {
+    const wrapper = self._parent;
+    const binding = runBindingOf(system);
+    const onWait = (wait: ReplacementWait | undefined) => {
+      if (wrapper === undefined || signal.aborted) return;
+      // Open already: a changed reason, or a restart of the Orchestrator during the wait.
+      let since = (wrapper.getSnapshot() as { context?: WsContext }).context?.wait?.since;
+      if (wait === undefined) {
+        // The operator kept the first pod after all: nothing waits for a replacement now.
+        if (since !== undefined) wrapper.send({ type: "workspace.waiting", wait });
+        return;
+      }
+      if (since === undefined) {
+        since = new Date().toISOString();
+        const child = actorPath(wrapper).join("/");
+        binding.marker?.({ kind: "replacing", child, message: wait.message, since });
+      }
+      wrapper.send({ type: "workspace.waiting", wait: { ...wait, since } });
+    };
+    const onReplaced = ({ uid, at, message }: SandboxReplacement) => {
+      if (signal.aborted) return;
+      binding.incident?.(incidentKey.sandboxReplaced(uid ?? input.sandbox), {
+        kind: "sandbox-replaced",
+        at: at ?? new Date().toISOString(),
+        workspace: input.sandbox,
+        message,
+      });
+    };
+    return sandboxOf(system).provision(input.sandbox, { onWait, onReplaced });
+  });
 
   const attach = startStep<
     { repos: Record<string, string>; bases?: Record<string, string>; stale?: Record<string, string> },
@@ -2003,11 +2047,18 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
               target: "attaching",
               actions: assign({
                 endpoint: ({ event }) => (event as unknown as { output: { endpoint: string } }).output.endpoint,
+                wait: undefined,
               }),
             },
           },
           leaseInvoke(false),
         ],
+        // The operator's words while it makes the Sandbox again, as `placing` holds its wait (ADR-0021).
+        on: {
+          "workspace.waiting": {
+            actions: assign({ wait: ({ event }) => (event as unknown as { wait?: WorkspaceWait }).wait }),
+          },
+        },
       },
       attaching: {
         invoke: [

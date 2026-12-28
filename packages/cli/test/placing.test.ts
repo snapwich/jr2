@@ -18,6 +18,7 @@ import {
   type SandboxPort,
 } from "@jr2/orchestrator/internal";
 import { main } from "../src/cli.ts";
+import { placingActivity } from "../src/commands/run.ts";
 import type { RunStatus, RunSummary } from "../src/client.ts";
 import type { Io } from "../src/output.ts";
 
@@ -148,6 +149,13 @@ test("placingOf names a run whose root IS the Workspace with the empty path", ()
   ];
   assert.deepEqual(placingOf("fanning", children), ["G/F-2"]);
   assert.deepEqual(placingOf("working", []), []);
+});
+
+test("a Sandbox that the operator makes again is one activity line with the operator's words (ADR-0021)", () => {
+  const since = "2026-12-27T10:00:00Z";
+  const message = "its first pod did not start on the node node-1";
+  assert.equal(placingActivity({ kind: "replacing", child: "F-1", message, since }), `replacing F-1 — ${message}`);
+  assert.equal(placingActivity({ kind: "replacing", child: "", message, since }), `replacing — ${message}`);
 });
 
 test("run streams the wait as activity: `placing` with the reason, then `placed`", async () => {

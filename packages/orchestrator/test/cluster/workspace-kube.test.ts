@@ -90,7 +90,7 @@ const readyStatus = (over: { harness?: string; effector?: string; address?: stri
     address: over.address ?? "10.96.0.12",
     keys: { harness: over.harness ?? HARNESS.publicKey, effector: over.effector ?? EFFECTOR.publicKey },
   },
-  sandbox: { name: NAME, uid: "uid-cr", pod: pod(NAME, "uid-s", [ready("sandbox")]) },
+  sandbox: { name: NAME, uid: "uid-cr", started: true, pod: pod(NAME, "uid-s", [ready("sandbox")]) },
 });
 
 /** Place, and answer the wait with a scheduled Sandbox pod. */
@@ -345,12 +345,24 @@ test("provision: a Ready status with no key, no address or one UID only is no se
     const status = readyStatus();
     delete (status.custodian.keys as { harness?: string }).harness;
     api.setStatus("workspaces", NAME, status);
-    await assert.rejects(port.provision(NAME), /holds no whole identity/);
+    await assert.rejects(port.provision(NAME), /holds no whole identity: it lacks the Harness's key \(ADR-0063\)/);
     assert.equal(await port.harnessKeys(NAME), undefined);
     const noUid = readyStatus();
     delete (noUid.sandbox.pod as { uid?: string }).uid;
     api.setStatus("workspaces", NAME, noUid);
-    await assert.rejects(port.provision(NAME), /holds no whole identity/);
+    await assert.rejects(port.provision(NAME), /holds no whole identity: it lacks the Sandbox pod's UID \(ADR-0063\)/);
+    const oldOperator = readyStatus();
+    delete (oldOperator.sandbox as { started?: boolean }).started;
+    api.setStatus("workspaces", NAME, oldOperator);
+    const lacks = new RegExp(
+      `lacks the operator's record that the Sandbox pod ${NAME} started .*an operator older than the Orchestrator does not write`,
+    );
+    await assert.rejects(port.provision(NAME), lacks);
+    await assert.rejects(
+      port.attach({ name: NAME, repos: [] } as unknown as Parameters<typeof port.attach>[0]),
+      lacks,
+      "the attach says the same, and not that the Sandbox is gone",
+    );
   } finally {
     port.stop();
   }
@@ -658,6 +670,127 @@ test("a key, an address or a pod UID that changes after Ready is not trusted: no
     } finally {
       port.stop();
     }
+  }
+});
+
+/** The status while the operator makes the Sandbox again (ADR-0021): its first pod `uid` never started. */
+const REPLACED = {
+  sandboxUid: "uid-cr-0",
+  uid: "uid-s-0",
+  message: `the operator makes the Sandbox again one time, because its first pod ${NAME} did not start on the node node-1 in 60 s`,
+  at: "2026-12-27T10:00:00Z",
+};
+
+test("provision: a Sandbox that the operator makes again is a wait with the operator's words, and the pair of the next pod is trusted (ADR-0021)", async () => {
+  const { api, port } = cluster();
+  try {
+    const { custodian } = readyStatus();
+    const first = { name: NAME, uid: "uid-cr-0", pod: { ...pod(NAME, "uid-s-0", []), ready: false } };
+    await placed(api, port, { phase: "Pending", custodian, sandbox: first });
+    // A wire that asks for the key now must not pin the UID of a pod that the operator can replace.
+    assert.equal(await port.harnessKeys(NAME), undefined, "the pod did not start: the pair has no whole identity");
+
+    const waits: unknown[] = [];
+    const replaced: unknown[] = [];
+    const p = port.provision(NAME, { onWait: (w) => waits.push(w), onReplaced: (r) => replaced.push(r) });
+    await until(() => waits.length === 1);
+    assert.deepEqual(waits.splice(0), [undefined], "no replacement goes on");
+    api.setStatus("workspaces", NAME, {
+      phase: "Pending",
+      message: `waiting until the pod is gone; ${REPLACED.message}`,
+      custodian,
+      sandbox: first,
+      replaced: REPLACED,
+    });
+    await until(() => waits.length === 1);
+    api.setStatus("workspaces", NAME, {
+      phase: "Pending",
+      message: `making the Sandbox CR; ${REPLACED.message}`,
+      custodian,
+      replaced: REPLACED,
+    });
+    await until(() => waits.length === 2);
+    assert.deepEqual(waits, [
+      { on: "replacement", message: `waiting until the pod is gone; ${REPLACED.message}` },
+      { on: "replacement", message: `making the Sandbox CR; ${REPLACED.message}` },
+    ]);
+    api.setStatus("workspaces", NAME, { ...readyStatus(), replaced: REPLACED });
+    assert.deepEqual(await p, { endpoint: "https://10.96.0.12:8443" });
+    assert.deepEqual(replaced, [{ uid: "uid-s-0", at: REPLACED.at, message: REPLACED.message }], "told one time");
+    assert.equal(await port.harnessKeys(NAME), HARNESS.publicKey);
+    const seen: Continuity[] = [];
+    const off = port.continuity(NAME, (c) => seen.push(c));
+    await until(() => seen.length === 1);
+    assert.deepEqual(seen[0], { present: true, uid: "uid-s" }, "the replacement is no loss");
+    off();
+  } finally {
+    port.stop();
+  }
+});
+
+test("provision: a replacement that the operator took back is no wait (ADR-0021)", async () => {
+  const { api, port } = cluster();
+  try {
+    const { custodian, sandbox } = readyStatus();
+    const first = { ...sandbox, started: false, pod: { ...sandbox.pod, ready: false } };
+    await placed(api, port, { phase: "Pending", custodian, sandbox: first, message: "going", replaced: REPLACED });
+    const waits: unknown[] = [];
+    const p = port.provision(NAME, { onWait: (w) => waits.push(w), onReplaced: () => {} });
+    await until(() => waits.length === 1);
+    api.setStatus("workspaces", NAME, {
+      phase: "Pending",
+      custodian,
+      sandbox: { ...first, started: true },
+      message: "started",
+    });
+    await until(() => waits.length === 2);
+    assert.deepEqual(waits, [{ on: "replacement", message: "going" }, undefined]);
+    api.setStatus("workspaces", NAME, readyStatus());
+    await p;
+  } finally {
+    port.stop();
+  }
+});
+
+test("provision: a later fault of a pair whose Sandbox was made again names the first fault too (ADR-0021)", async () => {
+  const { api, port } = cluster({ readyTimeoutMs: 300 });
+  try {
+    const { custodian } = readyStatus();
+    const sandbox = { name: NAME, uid: "uid-cr", pod: { ...pod(NAME, "uid-s", []), ready: false } };
+    await placed(api, port, { phase: "Pending", custodian, sandbox });
+    api.setStatus("workspaces", NAME, {
+      phase: "Pending",
+      message: `the Sandbox's pod is not Ready; ${REPLACED.message}`,
+      custodian,
+      sandbox,
+      replaced: REPLACED,
+    });
+    await assert.rejects(
+      port.provision(NAME),
+      /was not Ready within .*the Sandbox's pod is not Ready; .*did not start on the node node-1/,
+    );
+    api.setStatus("workspaces", NAME, {
+      phase: "Lost",
+      custodian,
+      sandbox,
+      replaced: REPLACED,
+      lost: { pod: "sandbox", name: NAME, reason: "PodDeleted", message: "gone" },
+    });
+    const told: unknown[] = [];
+    const lost = port.provision(NAME, { onWait: () => {}, onReplaced: (r) => told.push(r) });
+    await assert.rejects(lost, /is Lost .*PodDeleted.*; before it, .*did not start on the node node-1/);
+    assert.equal(told.length, 1, "the replacement is told also when the same status ends the provision");
+    api.setStatus("workspaces", NAME, { phase: "Refused", message: "no RuntimeClass", custodian, replaced: REPLACED });
+    let refused = false;
+    const off = port.continuity(NAME, (c) => (refused ||= c.present && c.lost?.reason === "Refused"));
+    await until(() => refused);
+    off();
+    await assert.rejects(
+      port.provision(NAME),
+      /refused .*no RuntimeClass.*; before it, .*did not start on the node node-1/,
+    );
+  } finally {
+    port.stop();
   }
 });
 

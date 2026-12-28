@@ -36,10 +36,11 @@ what Docker access is on such a kernel.
   node, `jr2 cluster remove` and then `jr2 cluster init` do. What the install has is read from that RuntimeClass and
   never from the cluster's record. Cloud Hypervisor v54.0, which Kata 4.3.1 has, can fail to attach a disk when the
   guest moves the address range of the disk before it at the same moment (`Cannot register ioevent: File exists`, issue
-  9618 of cloud-hypervisor). Each retry fails too, so that pod never starts, and a new pod does. It occurred in 1 of 520
-  pod starts on a node with too much load, and in none of 600 with no such load. Cloud Hypervisor v55.0 has the
-  correction, and no release of Kata has that version (Kata 4.5.0 has v54.1). A measurement in this record that names no
-  VMM is of QEMU.
+  9618 of cloud-hypervisor). Each retry fails too, so that pod never starts, and a new pod does. Each try fails fast, so
+  the operator's replacement of the Sandbox, one time, is for this fault
+  ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). It occurred in 1 of 520 pod starts on a node
+  with too much load, and in none of 600 with no such load. Cloud Hypervisor v55.0 has the correction, and no release of
+  Kata has that version (Kata 4.5.0 has v54.1). A measurement in this record that names no VMM is of QEMU.
 - **jr2's handler is a custom runtime of kata-deploy, named `kata-jr2`.** Its base is the configuration of the node's
   VMM, and its drop-in sets `emptydir_mode = "block-plain"`, `block_device_cache_direct = true`,
   `disable_guest_seccomp = false`, a measured `overhead_memory` and a measured `reconnect_timeout_ms` (below), and the
@@ -522,12 +523,16 @@ what Docker access is on such a kernel.
   kubelet's second try fails too, about 45 s after the first. A second kind of failure stays: in 2 of about 3,700 starts
   on Kata, Kata 4.3.1's runtime stopped in its setup of the pod's network, before the guest started, with no bound of
   its own. The kubelet ended the call after 4 minutes and made the pod again, and a later try started it. A Sandbox's
-  provision has its own bound of 2 minutes, so its run fails there: the operator reports the pod's
-  `PodReadyToStartContainers` condition (ADR-0063), and a provision whose pod the kubelet has no sandbox for says so,
-  names both causes that the condition covers (a wait on a volume of the pod, or a runtime that failed to make the
-  sandbox), names the pod whose events tell which, and does not blame the image. The cause of that stop in Kata's
-  runtime is not known. A third kind, a race in Kata's runtime that fails at once with `prepare vm: File exists`, came
-  in 2 of those starts; the kubelet's next try started each.
+  provision has its own bound of 2 minutes. The operator's replacement of a Sandbox whose pod did not start in 60 s
+  (ADR-0021) does not help this second kind: the kubelet does not end a call to the runtime because the pod is deleted,
+  so the old pod stays until the 4 minutes end, and the run fails at the provision's bound before a new pod is made. For
+  a guest that never starts, the kubelet's second try ends about 75 s after the schedule, so the new pod has about 45 s.
+  For a run that fails there, the operator reports the pod's `PodReadyToStartContainers` condition (ADR-0063), and a
+  provision whose pod the kubelet has no sandbox for says so, names the causes that the condition covers (a wait on a
+  volume of the pod, a runtime that failed to make the sandbox, or, on a kubelet before 1.36, an image that is still
+  pulled), names the pod whose events tell which, and does not blame the image. The cause of that stop in Kata's runtime
+  is not known. A third kind, a race in Kata's runtime that fails at once with `prepare vm: File exists`, came in 2 of
+  those starts; the kubelet's next try started each.
 - **A Sandbox starts slower.** For a minimal pod with a cached image, the VM adds about 1 to 2 s on kind: Ready in about
   1.7 to 2.7 s, against 0.6 to 0.7 s for a regular container. Each exec probe through the guest's agent costs about 58
   ms of CPU, and an idle Sandbox about 2 % of one CPU. The start of a Sandbox also waits for its Custodian

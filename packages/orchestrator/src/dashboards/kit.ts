@@ -77,6 +77,7 @@ export const INCIDENT_COLORS: Readonly<Record<string, string>> = {
   "memory-kill": "red",
   "kernel-kill": "dark-red",
   "sandbox-lost": "orange",
+  "sandbox-replaced": "dark-yellow",
   "harness-restart": "yellow",
   runaway: "purple",
   "provider-error": "blue",

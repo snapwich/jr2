@@ -260,6 +260,9 @@ function incidentFacts(i: Incident): string[] {
     case "sandbox-lost":
       facts.push(`reason ${shownText(i.reason)}`, ...message(i.message));
       break;
+    case "sandbox-replaced":
+      facts.push(...message(i.message));
+      break;
     case "harness-restart":
       if (i.harness === "instance") facts.push("the Instance Harness");
       if (i.reason !== undefined) facts.push(`reason ${shownText(i.reason)}`);

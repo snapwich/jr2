@@ -432,12 +432,14 @@ function runChildren(snapshot: unknown): RunChild[] {
  * and `""` when the run's root IS the Workspace. `on` is what it waits for: a node from the
  * scheduler, or room under the cluster owner's quota; `message` is the scheduler's or the API
  * server's own words; `since` (ISO) is when the wait began, kept across a changed reason and a
- * restart.
+ * restart. `on: "replacement"` is the one wait of a Sandbox that has its node: its pod never started, the
+ * operator makes it again one time, and `message` is the operator's words (ADR-0021).
  */
-export type RunWaiting = { child: string; on: "node" | "quota"; message: string; since: string };
+export type RunWaiting = { child: string; on: "node" | "quota" | "replacement"; message: string; since: string };
 
 /**
- * Every Workspace in `placing` with a reason, at any depth, read off the snapshot tree in the two
+ * Every Workspace in `placing` with a reason, and in `provisioning` while its Sandbox is made again
+ * (ADR-0021), at any depth, read off the snapshot tree in the two
  * shapes {@link runChildren} walks — the wait rides each Workspace's own persisted context, so a
  * restored run reports it before its watch has said a word. A live child is held to being a
  * `workspace()` by its logic; a persisted one has none, and the state key and the context's shape
@@ -452,7 +454,10 @@ export function runWaiting(snapshot: unknown, logic?: unknown, path: string[] = 
   if (snap?.status !== undefined && snap.status !== "active") return out;
   const wait = snap?.context?.[WORKSPACE_WAIT_KEY] as WorkspaceWait | undefined;
   const isWorkspace = logic == null || composesSandbox(logic as AnyStateMachine);
-  if (isWorkspace && snap?.value === "placing" && (wait?.on === "node" || wait?.on === "quota")) {
+  const waits =
+    (snap?.value === "placing" && (wait?.on === "node" || wait?.on === "quota")) ||
+    (snap?.value === "provisioning" && wait?.on === "replacement");
+  if (isWorkspace && waits) {
     out.push({ child: path.join("/"), on: wait.on, message: String(wait.message), since: String(wait.since) });
   }
   const children = (snapshot as { children?: Record<string, unknown> } | undefined)?.children ?? {};
@@ -1172,8 +1177,10 @@ export function gateLabel(reg: Registration): string {
 const isMachine = (logic: unknown): logic is AnyStateMachine =>
   typeof logic === "object" && logic !== null && "root" in logic && "implementations" in logic;
 
-/** The Workspaces of a live run that wait for capacity, and those that are live (ADR-0087): one
- * walk that counts what `runWaiting` and `runSandboxes` name.
+/** The Workspaces of a live run that wait for capacity, and those that are live (ADR-0087), in one
+ * walk. A Workspace is one or the other. One whose Sandbox the operator makes again (ADR-0021) is
+ * live: it has its node, and the cluster has room for it. `runWaiting` names it too, for a person,
+ * with `on: "replacement"`; the count of `waiting` tells an operator that capacity is short.
  *
  * @internal */
 export function workspaceCounts(

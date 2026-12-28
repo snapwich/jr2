@@ -250,12 +250,12 @@ test("the zeros of a Workflow: each counter whose labels are workflow and at mos
   // jr2_effects_ended has two labels of fixed words: 5 kinds x 15 outcomes = 75 series a Workflow.
   const effects = table.find((d) => d.name === "jr2_effects_ended")!;
   assert.ok(!ZEROED_FOR_WORKFLOW.includes("jr2_effects_ended") && effects.labels.length === 3);
-  // The series of one Workflow: 1 + 6 statuses + 1 + 7 Incident kinds + 3 refusal reasons = 18.
+  // The series of one Workflow: 1 + 6 statuses + 1 + 8 Incident kinds + 3 refusal reasons = 19.
   const metrics = createMetrics({ version: "v" });
   metrics.workflows(() => ["ticket"]);
   const text = metrics.text();
   const zeros = ZEROED_FOR_WORKFLOW.flatMap((name) => samples(text, name));
-  assert.equal(zeros.length, 18);
+  assert.equal(zeros.length, 19);
   assert.ok(zeros.every((l) => l.includes('workflow="ticket"') && l.endsWith(" 0.0")));
 });
 
