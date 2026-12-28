@@ -81,6 +81,8 @@ export type { Size, UserContainer } from "./config/size.ts";
 export type { DockerDaemon } from "./config/docker.ts";
 export { carry, pool, reread, skip, source } from "./authoring/pool.ts";
 export type { PoolNextInput, SourceReply, SourceVerdict } from "./authoring/pool.ts";
+export { schedule } from "./authoring/schedule.ts";
+export type { ScheduleSpec, Tick } from "./authoring/schedule.ts";
 
 // Charts: the Open body a Chart wrapper places in `actors`, and the Chart field that a door field
 // or a planner's pick declares: a string, the Chart's TOML text, whose description is the Chart

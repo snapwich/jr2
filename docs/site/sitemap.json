@@ -352,6 +352,11 @@
               "source": "page"
             },
             {
+              "slug": "guides/run-a-workflow-on-a-schedule",
+              "title": "Run a Workflow on a schedule",
+              "source": "page"
+            },
+            {
               "slug": "guides/write-a-hook-kind",
               "title": "Write a Hook kind",
               "source": "page"

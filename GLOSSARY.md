@@ -627,6 +627,11 @@ The work items that a Work Source can give out now: the items that nothing block
 during a run, so it is not a fixed queue.
 _Avoid_: queue, backlog (all the items; the Ready-set is the unblocked part)
 
+**Schedule**:
+The Source adapter for time. It gives one item, a tick, for each due time of a cron expression. A Pool gets only the
+latest due tick, and only while that tick is not too late to start.
+_Avoid_: cron (the syntax of its expression), timer, trigger
+
 **Workspace**:
 A long-lived Sandbox bound to one unit of work, modeled as a child Machine that wraps the author's body Machine. A coder
 Agent and a reviewer Agent of that unit of work share one Workspace, so a Workspace is per unit of work and not per

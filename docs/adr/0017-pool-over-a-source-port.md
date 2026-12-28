@@ -96,6 +96,28 @@ dependency edge. The Ready-set mutates during execution — items can be reopene
 static FIFO queue. An adapter can give both halves of a Source: its read and its Hook's handlers, so the mapping from
 the service's data to an item is written once.
 
+**A Schedule is the adapter for time.** `schedule({ id, cron, timeZone, maxLate })` gives a pull Source. Its `next`
+reads the clock and gives the latest due time of the cron expression as one item, a **tick** `{ id, at }`: `at` is the
+due time in UTC, and `id` is the Schedule's `id`, `@`, and `at`. The latest due time is a level that `next` can read
+again, so the rule of a read holds for it: a restart, a hand-over and a resume each ask again and lose nothing, and a
+Pool that was down for ten ticks gets one item. With `cap: 1`, a tick that comes while the last run is live waits for
+the end of that run.
+
+- **A Schedule keeps no state.** The record that a tick ran is the row of its run under the tick's key (below), which
+  lives for `runs.retain`. `maxLate` says how late a tick can start, and the load walk refuses a `maxLate` that is not
+  shorter than `runs.retain`. So each tick is too late before the sweep can remove its row, and no tick starts two runs.
+  The Schedule's `next` knows the tick that a worker has by the tick's `id`, so `pool()` refuses an `itemId` that does
+  not give it.
+- **`maxLate` has no default.** A Schedule cannot tell a tick that the Orchestrator missed from a tick that came before
+  the first publish. A short `maxLate` drops both, and a long one starts both, so the author chooses, as with `cap`.
+- **A tick has one run.** A run that fails keeps its tick's key, so jr2 does not start that tick again. A person starts
+  the Workflow with `jr2 run`.
+- **The resolution is one minute.** A parked Pool asks each 60 seconds (`pollEvery`). So the expression has 5 fields and
+  no seconds, and a `maxLate` is at least 2 minutes: two polls.
+- **The time zone is required**, and the rule at a change to daylight saving time is that of the parser (`croner`): a
+  local time that does not exist is due one time, at the first time after it that exists, and a local time that occurs
+  two times is due one time, at the first.
+
 ## A pushed item is held until the Pool claims it
 
 - **The Pool holds each carried item in its run's blob**, in the order of arrival, until it claims it. An item that
@@ -207,6 +229,10 @@ run is still live (`status: "live"`) is sent again under its key, so the wait fo
 - A Pool of runs whose `dispatch` slot has no `wait: true`, or has a `target`: a foreign worker is not designed.
 - A Pool of runs with no `cap`. The author must choose it; a Pool of child Machines keeps its default of 1.
 - A push Source on a Pool that ends when it drains, which would end `drained` at once. The types refuse it too.
+- A Schedule on a Pool that ends when it drains, which would end before the first tick, and an `itemId` over a Schedule
+  that does not give the tick's `id`.
+- A Schedule whose `maxLate` is not shorter than `runs.retain`. This one needs the config, so `jr2 up` and the door
+  refuse it, and `pool()` cannot.
 - A worker that is a bare Workflow name.
 
 **What `jr2 up` prints and warns.** For each standing Pool, it prints the chain from each Hook that reaches it to the
@@ -261,6 +287,8 @@ The default e2e tier (`e2e/features/standing-pool.feature`) and `pool-sources.te
 a push Source, the held items and `hold`, `cap`, `reread`, the latch and merged reads, a restart and a hand-over with no
 item lost or started twice, a hand-over across a changed callee door, and the key per Workflow. They read with a
 promise, because the default tier has no Instance Effector. The `@kind` tier proves a read through an `http` Effect.
+`schedule.test.ts` proves the Schedule against a clock that the test holds: the latest tick, `maxLate`, both changes to
+daylight saving time, each refusal, and a standing Pool over it across a hand-over.
 
 ## Considered options
 
@@ -282,5 +310,10 @@ promise, because the default tier has no Instance Effector. The `@kind` tier pro
 - **Two factories over one Source port**: `pool()` for children and batches, and a second factory for standing Pools of
   runs. Rejected: the split removes three rows from the table of differences, and costs a GLOSSARY term for the second
   factory, which is the Intake again.
+- **A cron feature with state of its own**: a `cron` field in `jr2.config.ts` that starts a run, or a fourth form of
+  Source whose Pool keeps a cursor of the last tick. Rejected: the config field is the direct door again, and overlap,
+  missed ticks and pause are each state over time. The cursor buys one thing that the key and `maxLate` do not: no run
+  of a past tick at the first publish. It costs durable state that each hand-over must carry. It adds later without a
+  break.
 - **A batch Pool of runs now.** Rejected for now, as above: no scenario needs it, and its key makes a second batch
   within `runs.retain` do nothing. It adds later without a break.

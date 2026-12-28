@@ -24,6 +24,7 @@ import {
   guestHarnessRefusals,
   guestHarnessSpecOf,
   type GuestHarnessSpec,
+  scheduleRefusals,
   standingPoolLines,
   standingPoolRefusals,
   loadCharts,
@@ -143,6 +144,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // with the same line.
   // A standing Pool that is not the top Machine of its Workflow (ADR-0017) is in the listing too.
   // A `workspace()` whose Node class the config does not map (ADR-0052) is in the listing too.
+  // A Schedule whose `maxLate` is not shorter than `runs.retain` (ADR-0017) is in the listing too.
   // An Agent's `mcp` list against the config's `mcp` block (ADR-0079) is in the same listing: a
   // server name the block does not declare is refused as an Open part is, with its customize() line,
   // and the door refuses the same lines. The urls are the host's alone (`.env`).
@@ -155,6 +157,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
     ...standingPoolRefusals(workflows),
     ...openPartRefusals(workflows),
     ...nodeClassRefusals(workflows, config),
+    ...scheduleRefusals(workflows, config),
     ...mcpRefusals(workflows, config),
     ...mcpUrlRefusals(config),
     ...guestHarnessRefusals(workflows, config),
