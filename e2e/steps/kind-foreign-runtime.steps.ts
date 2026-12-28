@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { FOREIGN_CLASS } from "../lib/cluster-record.ts";
 import { reportIn, type ReportPart } from "../lib/requirements-report.ts";
 import { proofLevels, saidBy } from "./kind-requirements.steps.ts";
-import { kubectl } from "./kind.steps.ts";
+import { httpOutput, kubectl } from "./kind.steps.ts";
 import type { E2EWorld } from "./world.ts";
 
 const exec = promisify(execFile);
@@ -46,6 +46,7 @@ function part(world: E2EWorld): ReportPart {
 const whysOf = (of: ReportPart["leftOut"], node: string): string[] =>
   of.filter((l) => l.node === node).map((l) => l.why);
 const NO_ACL = /^work: .* the file system of an emptyDir takes no default ACL/;
+const GROUP_ALONE = "a Workspace with no Repo Slot";
 const NO_FILTER =
   /^docker: .* the kernel answers for no packet filter that Docker's network can use, so the daemon cannot start/;
 
@@ -64,14 +65,34 @@ Then(
   },
 );
 
+/** The report has one line for the node with that runtime that says what it is only for, with the cause. */
+async function onlyForTheGroup(world: E2EWorld): Promise<void> {
+  const { has } = await nodes();
+  const { leftOut, onlyFor, rows } = part(world);
+  assert.deepEqual(rows.get("work"), { state: "proven", text: "1 of 1 node (group on 1)" }, shown(world));
+  assert.deepEqual(whysOf(leftOut, has.metadata.name), [], shown(world));
+  assert.deepEqual(
+    onlyFor.map((l) => [l.what, l.node]),
+    [[GROUP_ALONE, has.metadata.name]],
+    shown(world),
+  );
+  assert.match(onlyFor[0]!.why, NO_ACL);
+}
+
 Then(
-  "it is left out for a Sandbox because no default ACL works there, and for Docker access because the kernel answers for no packet filter",
+  "its Proof of {string} is {string}, and the report says that it is only for a Workspace with no Repo Slot, because no default ACL works there",
+  async function (this: E2EWorld, of: string, level: string): Promise<void> {
+    const { has } = await nodes();
+    assert.equal((await proofLevels())[has.metadata.name]![`${of}/${FOREIGN_CLASS}`], level);
+    await onlyForTheGroup(this);
+  },
+);
+
+Then(
+  "it is left out for Docker access because the kernel answers for no packet filter",
   async function (this: E2EWorld): Promise<void> {
     const { has } = await nodes();
-    const { leftOut, leftOutForDocker } = part(this);
-    const [sandbox, docker] = [whysOf(leftOut, has.metadata.name), whysOf(leftOutForDocker, has.metadata.name)];
-    assert.equal(sandbox.length, 1, shown(this));
-    assert.match(sandbox[0]!, NO_ACL);
+    const docker = whysOf(part(this).leftOutForDocker, has.metadata.name);
     assert.equal(docker.length, 1, shown(this));
     assert.match(docker[0]!, NO_FILTER);
   },
@@ -90,13 +111,19 @@ Then(
   },
 );
 
-Then("jr2 cluster prove exits with 1, and offers no lower Level", async function (this: E2EWorld): Promise<void> {
-  const { has } = await nodes();
-  const said = saidBy(this);
-  assert.equal(this.last?.code, 1, shown(this));
-  assert.ok(said.includes(`cluster prove: ${has.metadata.name} can serve no Sandbox (ADR-0089)`), shown(this));
-  assert.ok(!said.includes("jr2 cluster accept"), shown(this));
-});
+Then(
+  "jr2 cluster prove exits with 0, names what that node can serve, and offers no lower Level",
+  async function (this: E2EWorld): Promise<void> {
+    const { has } = await nodes();
+    const said = saidBy(this);
+    assert.equal(this.last?.code, 0, shown(this));
+    const last =
+      "cluster prove: each node where a Trial ran can serve a Sandbox, " +
+      `${has.metadata.name} only one of ${GROUP_ALONE} (ADR-0005, ADR-0089)`;
+    assert.ok(said.includes(last), shown(this));
+    assert.ok(!said.includes("jr2 cluster accept"), shown(this));
+  },
+);
 
 // ---- -l ------------------------------------------------------------------------------------------------------------
 
@@ -178,14 +205,77 @@ Then(
 );
 
 Then(
-  "the converge is refused, because no Sandbox node proves {string}, and it names both nodes",
-  async function (this: E2EWorld, name: string): Promise<void> {
+  "the converge says that the node with that runtime is only for such a Workspace",
+  async function (this: E2EWorld): Promise<void> {
+    await onlyForTheGroup(this);
+  },
+);
+
+Then(
+  "the run's Sandbox is on the node with that runtime, and its pod asks for the Proof of {string} at {string} or {string}",
+  async function (this: E2EWorld, of: string, full: string, group: string): Promise<void> {
+    const { has } = await nodes();
+    const pod = JSON.parse(await kubectl(this, ["get", "pod", this.sandboxBefore!, "-o", "json"])) as {
+      spec: {
+        nodeName: string;
+        runtimeClassName?: string;
+        affinity: {
+          nodeAffinity: {
+            requiredDuringSchedulingIgnoredDuringExecution: {
+              nodeSelectorTerms: Array<{ matchExpressions: Array<{ key: string; values: string[] }> }>;
+            };
+          };
+        };
+      };
+    };
+    assert.deepEqual([pod.spec.nodeName, pod.spec.runtimeClassName], [has.metadata.name, FOREIGN_CLASS]);
+    const terms = pod.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms;
+    const asked = terms.flatMap((t) => t.matchExpressions).filter((e) => e.key.startsWith(`${of}.proof.`));
+    assert.deepEqual(
+      asked.map((e) => e.values),
+      [[full, group]],
+    );
+  },
+);
+
+Then(
+  "the run ends done, and its last command read the command's line and the Agent's",
+  async function (this: E2EWorld): Promise<void> {
+    type Exit = { outcome?: string; code?: number; tail?: string };
+    const output = (await httpOutput(this)) as { prepared?: Exit; collected?: Exit };
+    assert.deepEqual([output.prepared?.code, output.prepared?.tail], [0, "/work\n"], JSON.stringify(output));
+    assert.deepEqual(
+      [output.collected?.code, output.collected?.tail],
+      [0, "from the command\nwritten by the coder\n"],
+      JSON.stringify(output),
+    );
+  },
+);
+
+/** The first line of the refusal of the Sandboxes, and each line after it. */
+function refusalOf(world: E2EWorld): string {
+  const said = saidBy(world);
+  const at = said.indexOf("refusing: no Sandbox node proves what a Sandbox of workflow ");
+  assert.ok(at >= 0, shown(world));
+  return said.slice(at);
+}
+
+Then(
+  "the refusal names the workflow {string}, which has a Repo Slot, and not the workflow {string}, which has none",
+  function (this: E2EWorld, has: string, lacks: string): void {
+    const [first] = refusalOf(this).split("\n");
+    assert.ok(first!.includes(`"${has}"`), first!);
+    assert.ok(!first!.includes(`"${lacks}"`), first!);
+  },
+);
+
+Then(
+  "the converge is refused, because no Sandbox node proves {string} at {string}, and it names both nodes",
+  async function (this: E2EWorld, name: string, level: string): Promise<void> {
     const { has, lacks, handler } = await nodes();
-    const said = saidBy(this);
     assert.notEqual(this.last?.code, 0, `jr2 up refuses:\n${shown(this)}`);
-    const at = said.indexOf("refusing: no Sandbox node proves what a Sandbox of workflow ");
-    assert.ok(at >= 0, shown(this));
-    const lines = said.slice(at).split("\n");
+    const refusal = refusalOf(this);
+    const lines = refusal.split("\n");
     const on = (node: NodeObject) => {
       const start = `  ${node.metadata.name}, with the RuntimeClass ${FOREIGN_CLASS}: `;
       return lines.filter((l) => l.startsWith(start)).map((l) => l.slice(start.length));
@@ -195,6 +285,12 @@ Then(
     assert.equal(causes.length, 1, `each other Requirement of a Sandbox is met there:\n${shown(this)}`);
     assert.ok(causes[0]!.startsWith(`${name}: `), shown(this));
     assert.match(causes[0]!, NO_ACL);
-    assert.ok(!said.slice(at).includes("jr2 cluster accept"), `no lower Level covers it:\n${shown(this)}`);
+    // The node has the Proof, and its value is the one that such a Workspace cannot use.
+    assert.equal(level, "full");
+    assert.equal((await proofLevels())[has.metadata.name]![`${name}/${FOREIGN_CLASS}`], "group");
+    assert.ok(refusal.includes(`on ${has.metadata.name} no lower Level helps`), refusal);
+    // The other node was not tried, so nothing says that the cluster lacks a runtime with a kernel of its own.
+    assert.ok(!refusal.includes("gives each Sandbox a kernel of its own"), refusal);
+    assert.ok(!refusal.includes("jr2 cluster accept"), `no lower Level covers it:\n${shown(this)}`);
   },
 );

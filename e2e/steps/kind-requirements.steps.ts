@@ -252,6 +252,10 @@ Given("an Instance with a Menu-only Agent and no Workspace", function (this: E2E
   this.useMenuInstance();
 });
 
+Given("an Instance whose Workspaces have no Repo Slot", function (this: E2EWorld): void {
+  this.useScratchInstance();
+});
+
 Given(
   "the cluster has a node that takes ordinary pods, and that runs none",
   { timeout: 120_000 },

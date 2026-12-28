@@ -1553,7 +1553,7 @@ var _ = Describe("Workspace Controller", func() {
 
 	It("refuses a Workspace with Docker access where the admin accepted the Level node, and makes nothing for it", func() {
 		setRecord(accepted)
-		setNode("node-1", ws.NoRuntimeClass, map[ws.ProofKey]ws.Level{ws.RequirementFence: ws.LevelFull, ws.RequirementLimits: ws.LevelFull, ws.FunctionWork: ws.LevelFull})
+		setNode("node-1", ws.NoRuntimeClass, map[ws.ProofKey]ws.Level{ws.RequirementFence: ws.LevelFull, ws.RequirementLimits: ws.LevelFull, ws.FunctionWork: ws.ValueFull})
 		const name = "ws-docker-refused"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, review))).To(Succeed())
 		w := settle(name)

@@ -167,11 +167,11 @@ what Docker access is on such a kernel.
   RuntimeClass, jr2's or another, a Sandbox node whose container runtime lists its handlers and not the one of that
   RuntimeClass is left out and named with that cause, because a Sandbox cannot start there.
 - **jr2's handler makes each folder of a Sandbox on disk a block device in the guest.** jr2 does not ask a runtime for a
-  block device. It asks for what the folders must do: a default ACL works on `/work`, which the sharing of `/work` needs
-  (ADR-0005), and the kernel's overlay works on Docker's data (ADR-0089). On virtio-fs, Kata's default, both fail
-  (measured), and a checkout is 15 to 20 times slower. So with `emptydir_mode = "block-plain"`, each emptyDir of a
-  Sandbox on disk, `/work` among them, is an ext4 file system on a block device of the guest, not a virtio-fs share of
-  the node. An emptyDir with `medium: Memory` is a tmpfs in the guest
+  block device. It asks for what the folders must do: a default ACL works on `/work`, which the sharing of a Repo Slot's
+  folder needs (ADR-0005), and the kernel's overlay works on Docker's data (ADR-0089). On virtio-fs, Kata's default,
+  both fail (measured), and a checkout is 15 to 20 times slower. So with `emptydir_mode = "block-plain"`, each emptyDir
+  of a Sandbox on disk, `/work` among them, is an ext4 file system on a block device of the guest, not a virtio-fs share
+  of the node. An emptyDir with `medium: Memory` is a tmpfs in the guest
   ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)). The pod's `fsGroup` gives the work group
   to the block device's files, as it does for a regular container. No container of a pod on jr2's RuntimeClass mounts an
   emptyDir with `subPath`; a container that needs a part of a volume mounts the volume and uses a folder in it. The

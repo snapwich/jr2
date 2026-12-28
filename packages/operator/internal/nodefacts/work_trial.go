@@ -26,6 +26,10 @@ const WorkPrefix = "jr2.work-trial "
 const (
 	// Works: the function works there.
 	Works = "works"
+	// WorksForGroup is a result of the Trial of `work` alone: the volume is shared by the pod's fsGroup, and a default
+	// ACL does not work there, with the cause in Why. A Workspace with no Repo Slot
+	// needs no ACL (ADR-0005).
+	WorksForGroup = "group"
 	// Broken: it does not.
 	Broken = "broken"
 	// Unread: the Trial could not find out, with its cause in Why. It proves nothing.
@@ -51,12 +55,18 @@ func unread(format string, args ...any) FunctionResult {
 // which is the primary group of none. `acl` and `read` have one uid and one primary group, and `file` has
 // others, as the seats of a Workspace do. So a file is of the shared group only when the runtime gives the
 // fsGroup to the volume, with the setgid bit that each new folder and file takes the group from.
+//
+// The Trial asks two things, and gives a result for each: the group shares the volume, and a default ACL
+// works there. The second uid makes one file for each. The one at the root of the volume, with the umask
+// that the guest agent gives each program, asks for the group alone. The one in the folder with the ACL
+// asks for the ACL.
 const (
 	// workStepACL makes a folder with the default ACL of /work (ADR-0005).
 	workStepACL = "acl"
-	// workStepFile makes a file in it as the second uid, with the umask that gives the group nothing.
+	// workStepFile makes the two files as the second uid: the one in the folder with the umask that gives
+	// the group nothing.
 	workStepFile = "file"
-	// workStepRead writes to that file as the first uid, whose one right to it is the group's, and
+	// workStepRead writes to each file as the first uid, whose one right to it is the group's, and
 	// writes the result line.
 	workStepRead = "read"
 )
@@ -70,12 +80,13 @@ var workACL = []byte{
 	0x20, 0, 5, 0, 0xff, 0xff, 0xff, 0xff,
 }
 
-// The names in the emptyDir: the folder with the ACL, the file of the second uid in it, and what each
-// step left for the last one.
+// The names in the emptyDir: the folder with the ACL, the file of the second uid in it, its file at the root,
+// and what each step left for the last one.
 const (
-	workFolder = "jr2-work-trial"
-	workFile   = "file"
-	workNote   = ".jr2-work-trial-"
+	workFolder    = "jr2-work-trial"
+	workFile      = "file"
+	workGroupFile = "jr2-work-trial-group"
+	workNote      = ".jr2-work-trial-"
 )
 
 // workNoteOf is what a step leaves for the last one: nothing went wrong, or its result.
@@ -115,29 +126,42 @@ func workACLStep(dir string, setACL func(string, []byte) error, getACL func(stri
 	return nil
 }
 
-// workFileStep makes the file. The mode and the umask of the process give the group nothing by
-// themselves, so only the default ACL can give it a right.
+// workFileStep makes the two files. In the folder, the mode and the umask of the process give the group
+// nothing by themselves, so only the default ACL can give it a right. At the root, the umask is the one of
+// each program of a Sandbox (ADR-0037), which gives the group its right with no ACL.
 func workFileStep(dir string) *FunctionResult {
 	was := syscall.Umask(0o077)
 	defer syscall.Umask(was)
-	f, err := os.OpenFile(filepath.Join(dir, workFolder, workFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
-	if err == nil {
-		_, err = f.WriteString("one\n")
-		err = errors.Join(err, f.Close())
-	}
-	if err != nil {
-		r := unread("the second uid made no file in the folder: %v", err)
+	fail := func(where string, err error) *FunctionResult {
+		r := unread("the second uid made no file %s: %v", where, err)
 		return &r
+	}
+	if err := makeWorkFile(filepath.Join(dir, workFolder, workFile)); err != nil {
+		return fail("in the folder", err)
+	}
+	syscall.Umask(0o002)
+	if err := makeWorkFile(filepath.Join(dir, workGroupFile)); err != nil {
+		return fail("at the root of the volume", err)
 	}
 	return nil
 }
 
+func makeWorkFile(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("one\n")
+	return errors.Join(err, f.Close())
+}
+
 // workReadStep judges the Trial. uid is the uid of this process, groups its groups, and group the fsGroup of
-// the pod.
+// the pod. The group comes first: where it does not share the volume, no result of the ACL counts.
 func workReadStep(dir string, uid int, groups []int, group int) FunctionResult {
 	if uid == 0 {
 		return unread("the step `read` runs as root, which each file lets in, so it says nothing of the group's rights")
 	}
+	var noACL *FunctionResult
 	for _, step := range []string{workStepACL, workStepFile} {
 		b, err := os.ReadFile(filepath.Join(dir, workNote+step))
 		if err != nil {
@@ -147,43 +171,79 @@ func workReadStep(dir string, uid int, groups []int, group int) FunctionResult {
 		if err := json.Unmarshal(b, &n); err != nil {
 			return unread("the result of the step `%s` is not of the format: %v", step, err)
 		}
-		if n.Fault != nil {
+		if step == workStepACL && n.Fault != nil && n.Fault.Result == Broken {
+			noACL = n.Fault
+		} else if n.Fault != nil {
 			return *n.Fault
 		}
 	}
-	path := filepath.Join(dir, workFolder, workFile)
+	inFolder, atRoot := filepath.Join(dir, workFolder, workFile), filepath.Join(dir, workGroupFile)
+	for _, path := range []string{atRoot, inFolder} {
+		if fault := workFileGroup(path, uid, groups, group); fault != nil {
+			return *fault
+		}
+	}
+	if fault := workGroupWrites(atRoot, "a file that a second uid made for its group on the volume"); fault != nil {
+		return *fault
+	}
+	if noACL == nil {
+		noACL = workGroupWrites(inFolder, "a file that a second uid made in a folder with a default ACL")
+	}
+	switch {
+	case noACL == nil:
+		return FunctionResult{Result: Works}
+	case noACL.Result == Broken:
+		return FunctionResult{Result: WorksForGroup, Why: noACL.Why}
+	default:
+		return *noACL
+	}
+}
+
+// workFileGroup says why the file of the second uid is not one that the pod's fsGroup shares.
+func workFileGroup(path string, uid int, groups []int, group int) *FunctionResult {
+	fail := func(r FunctionResult) *FunctionResult { return &r }
 	info, err := os.Lstat(path)
 	if err != nil {
-		return unread("the file of the second uid was not read: %v", err)
+		return fail(unread("the file of the second uid was not read: %v", err))
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.Mode().IsRegular() {
-		return unread("the file of the second uid has no owner that this process can read")
+		return fail(unread("the file of the second uid has no owner that this process can read"))
 	}
 	if int(st.Uid) == uid {
-		return unread("the file is of the uid %d, which is also the one of the step `read`, so it says nothing of the group's rights", uid)
+		return fail(unread("the file is of the uid %d, which is also the one of the step `read`, so it says nothing of the group's rights", uid))
 	}
 	if !slices.Contains(groups, group) {
-		return broken("a container of the pod is not in the group %d, the pod's fsGroup", group)
+		return fail(broken("a container of the pod is not in the group %d, the pod's fsGroup", group))
 	}
 	if int(st.Gid) != group {
-		return broken("a file that a second uid made on the volume is of the group %d, not of the pod's fsGroup %d", st.Gid, group)
+		return fail(broken("a file that a second uid made on the volume is of the group %d, not of the pod's fsGroup %d", st.Gid, group))
+	}
+	return nil
+}
+
+// workGroupWrites says why the group cannot write the file, which what names.
+func workGroupWrites(path, what string) *FunctionResult {
+	fail := func(r FunctionResult) *FunctionResult { return &r }
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fail(unread("the file of the second uid was not read: %v", err))
 	}
 	if info.Mode().Perm()&0o060 != 0o060 {
-		return broken("a file that a second uid made in a folder with a default ACL has the mode %v: its group cannot write it", info.Mode().Perm())
+		return fail(broken("%s has the mode %v: its group cannot write it", what, info.Mode().Perm()))
 	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
 	if err != nil {
 		if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
-			return broken("the group cannot write a file that a second uid made in a folder with a default ACL: %v", err)
+			return fail(broken("the group cannot write %s: %v", what, err))
 		}
-		return unread("the file of the second uid was not opened: %v", err)
+		return fail(unread("the file of the second uid was not opened: %v", err))
 	}
 	_, err = f.WriteString("two\n")
 	if err = errors.Join(err, f.Close()); err != nil {
-		return unread("the file of the second uid was not written: %v", err)
+		return fail(unread("the file of the second uid was not written: %v", err))
 	}
-	return FunctionResult{Result: Works}
+	return nil
 }
 
 // WorkLine is the result line of the Trial of `work`.
@@ -193,8 +253,8 @@ func WorkLine(r FunctionResult) string {
 }
 
 // WorkMain runs `/manager work-trial --dir <folder> --step acl|file|read [--group <fsGroup>] [--result <file>]`:
-// /work on the RuntimeClass of a Sandbox takes a default ACL, and each seat's file is of the work group and
-// writable to it, whatever the seat's own group and umask are (ADR-0005). Each step ends with 0 whatever it
+// on the RuntimeClass of a Sandbox, each seat's file on /work is of the work group whatever the seat's own group
+// is, and with a default ACL it is writable to the group whatever the seat's umask is (ADR-0005). Each step ends with 0 whatever it
 // found: a step before the last one that ended with another code would hold the last one back, and the Trial
 // would have no cause.
 func WorkMain(args []string) int {

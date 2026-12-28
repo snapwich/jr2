@@ -56,14 +56,17 @@ const (
 	RequirementPrivilege ProofKey = "privilege"
 )
 
-// The functions that a node proves: a default ACL works on /work, and with Docker access the kernel's
-// overlay works on the folder of Docker's data and a privileged container starts.
+// The functions that a node proves: /work is shared by the pod's fsGroup, and with ValueFull a default ACL
+// works on it too; and with Docker access the kernel's overlay works on the folder of Docker's data and a
+// privileged container starts.
 const (
 	FunctionWork   ProofKey = "work"
 	FunctionDocker ProofKey = "docker"
 )
 
-// Level is how much of a Requirement is proven (ADR-0089).
+// Level is how much of a Requirement is proven (ADR-0089). The value of a function's Proof has this type
+// too, because the annotation of a node holds the two in one field, but it is no Level: its names start
+// with Value.
 type Level string
 
 // The Levels. LevelFull is the Level of each Requirement that has one Level only.
@@ -75,6 +78,15 @@ const (
 	// LevelNode and LevelOpen are accepted by an admin, and never proven by a Trial.
 	LevelNode Level = "node"
 	LevelOpen Level = "open"
+)
+
+// The values of the Proof of a function (FunctionWork, FunctionDocker). No admin accepts one.
+const (
+	// ValueFull: the function works.
+	ValueFull Level = "full"
+	// ValueGroup is of FunctionWork alone: /work is shared by the group, and takes no default ACL. NeedsACL
+	// says which Workspace it serves.
+	ValueGroup Level = "group"
 )
 
 // lowerLevels are the Levels that the cluster's admin can accept.

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { clusterProve, type ClusterProveOpts } from "../src/cluster-prove.ts";
 import { KATA_NODE_LABEL, KATA_RUNTIME_CLASS } from "../src/converge/kata-install.ts";
 import type { NodeObject } from "../src/converge/nodes.ts";
-import { proofsOf, type ProofNode } from "../src/converge/proofs.ts";
+import { proofLabel, proofsOf, type ProofNode } from "../src/converge/proofs.ts";
 import { dialLine } from "./_trials.ts";
 import { asKube, FakeKata, jr2Class, quiet, type Json } from "./_kata.ts";
 
@@ -199,4 +199,63 @@ test("each live Sandbox on a tried node that lost a Proof that it needs is named
   assert.equal(warned.length, 2, warned.join("\n"));
   assert.match(warned[0]!, /live Sandbox s-a of the namespace inst is on a .*no Proof of fence now/);
   assert.match(warned[1]!, /live Sandbox s-docker of the namespace inst is on b .*no Proof of docker now/);
+});
+
+test("a node with `work` at `group` serves a Workspace with no Repo Slot: the exit code is 0, and the last line says so (ADR-0005)", async () => {
+  const k = cluster(node("a"), node("b"));
+  k.says["jr2-work-trial"] = { a: 'jr2.work-trial {"result":"group","why":"no default ACL"}' };
+  const { code, text, lines } = await prove(k);
+  assert.equal(code, 0, text);
+  assert.deepEqual([levels(k).work, levels(k, 1).work], ["group", "full"]);
+  assert.match(text, /^ {2}work {8}proven {7}2 of 2 nodes \(group on 1\)$/m);
+  assert.match(text, /^ {2}only for a Workspace with no Repo Slot: a: work: an emptyDir that .*: no default ACL$/m);
+  assert.doesNotMatch(text, /left out: a|jr2 cluster accept/);
+  assert.equal(
+    lines.at(-1),
+    "cluster prove: each node where a Trial ran can serve a Sandbox, a only one of a Workspace with no Repo Slot (ADR-0005, ADR-0089)",
+  );
+});
+
+test("a live Sandbox on a node whose `work` is now `group` is named when its pod asks for `full` alone", async () => {
+  const k = cluster(node("a"));
+  k.says["jr2-work-trial"] = { a: 'jr2.work-trial {"result":"group","why":"no default ACL"}' };
+  const key = proofLabel("work", KATA_RUNTIME_CLASS);
+  const live = (name: string, values: string[]) => ({
+    metadata: { name, namespace: "inst" },
+    spec: {
+      nodeName: "a",
+      runtimeClassName: KATA_RUNTIME_CLASS,
+      containers: [{ name: "sandbox" }],
+      affinity: {
+        nodeAffinity: {
+          requiredDuringSchedulingIgnoredDuringExecution: {
+            nodeSelectorTerms: [{ matchExpressions: [{ key, operator: "In", values }] }],
+          },
+        },
+      },
+    },
+  });
+  k.sandboxPods = [live("s-acl", ["full"]), live("s-group", ["full", "group"])];
+  const warned = (await prove(k)).lines.filter((l) => l.startsWith("warning:"));
+  assert.equal(warned.length, 1, warned.join("\n"));
+  assert.match(
+    warned[0]!,
+    /live Sandbox s-acl .*which has the Proof of work at `group` now, where the Sandbox needs `full`/,
+  );
+  assert.match(warned[0]!, /no default ACL/, "the cause");
+  assert.doesNotMatch(warned[0]!, /no Proof of work/);
+});
+
+test("an offer of a lower Level for a node with `work` at `group` says what the node serves after the accept", async () => {
+  const k = cluster(node("a"));
+  k.says["jr2-work-trial"] = { a: 'jr2.work-trial {"result":"group","why":"no default ACL"}' };
+  k.vsockDials.a = dialLine({ outcome: "connected", why: "reached host" });
+  const { code, text } = await prove(k);
+  assert.equal(code, 1);
+  assert.match(text, /^ {2}left out: a: node reach: /m);
+  assert.match(text, /^ {2}only for a Workspace with no Repo Slot: a: work: .*: no default ACL$/m);
+  assert.match(
+    text,
+    /jr2 cluster accept node-reach open, then jr2 cluster prove\. After it, a serves only a Workspace with no Repo Slot/,
+  );
 });

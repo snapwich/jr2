@@ -55,7 +55,7 @@ import type { Vmm } from "./converge/kata-vmm.ts";
 import { recordNodes, type NodeRead } from "./converge/node-read.ts";
 import type { Excluded, NodeObject, RuntimeClassObject } from "./converge/nodes.ts";
 import { applyOperatorBoundary } from "./converge/operator-boundary.ts";
-import type { Offer } from "./converge/requirements.ts";
+import { afterAccept, type Offer } from "./converge/requirements.ts";
 import { ctxOf, pollOpts } from "./converge/short-pods.ts";
 import type { KubeAdmin } from "./kube.ts";
 
@@ -389,7 +389,7 @@ export async function clusterInit(
   if (opts.accept !== undefined) {
     for (const offer of proveOutcome(proved, record).offers) {
       for (const why of offer.whys) opts.log(`  ${why}`);
-      if (!(await opts.accept(acceptQuestion(offer.requirement, offer.level), offer))) continue;
+      if (!(await opts.accept(acceptQuestion(offer.requirement, offer.level) + afterAccept(offer), offer))) continue;
       record = await acceptLevel(kube, offer.requirement, offer.level, {
         ...ctx,
         ...(opts.now ? { now: opts.now } : {}),

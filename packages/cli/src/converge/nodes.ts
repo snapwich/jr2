@@ -17,6 +17,7 @@ import {
   type SandboxPlacement,
   type Toleration,
 } from "@jr2/orchestrator/internal";
+import { workspaceKindOf } from "./proofs.ts";
 import type { KubeObject } from "../kube.ts";
 
 /** A cluster node, read for the facts that decide placement and platform (ADR-0045/0052). */
@@ -63,7 +64,7 @@ export function placementAt(nodeClass?: string): string {
 }
 
 /** One Workspace of a set: what it needs of a node. */
-export type SetMember = { workflow: string; size: ResolvedSize; docker?: true };
+export type SetMember = { workflow: string; size: ResolvedSize; docker?: true; noAcl?: true };
 
 /** One selection that a registered Workspace uses, with the nodes that it admits right now. */
 export type NodeSet = SandboxNodes & {
@@ -82,13 +83,13 @@ export type NodeSet = SandboxNodes & {
 export function nodeSetsOf(
   nodes: readonly NodeObject[],
   sandbox: SandboxConfig | undefined,
-  workspaces: ReadonlyArray<SetMember & { carried: { nodeClass?: string; docker?: true } }>,
+  workspaces: ReadonlyArray<SetMember & { carried: { nodeClass?: string; docker?: true; noSlot?: true } }>,
 ): NodeSet[] {
   const members = new Map<string | undefined, SetMember[]>();
   if (workspaces.some((w) => w.carried.nodeClass === undefined)) members.set(undefined, []);
   for (const { workflow, size, carried } of workspaces) {
     const of = members.get(carried.nodeClass) ?? [];
-    of.push({ workflow, size, ...(carried.docker ? { docker: true as const } : {}) });
+    of.push({ workflow, size, ...workspaceKindOf(carried) });
     members.set(carried.nodeClass, of);
   }
   return [...members].map(([nodeClass, of]) => ({

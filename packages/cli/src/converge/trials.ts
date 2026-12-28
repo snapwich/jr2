@@ -45,7 +45,7 @@ export type TrialImages = { operator: string; harness: string };
 
 /** The Trials that a command runs: each one, or those that some needs of an Instance ask for. */
 export const triedFor = (record: ClusterRecord, docker: boolean): ReadonlySet<ProofKey> =>
-  new Set(needsOf(record, docker).map((n) => n.requirement));
+  new Set(needsOf(record, { docker }).map((n) => n.requirement));
 export const EACH_TRIAL: ReadonlySet<ProofKey> = new Set(PROOF_KEYS);
 /** What needs a kernel of its own on the node. The kernel's Trial runs in each run. So where it proves none, a run takes
  * these Proofs away also when no need asked for them: the policy `jr2-sandbox-privileged` admits by the kernel's. */

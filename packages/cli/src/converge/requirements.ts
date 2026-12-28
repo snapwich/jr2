@@ -11,7 +11,16 @@ import {
   type LowerableRequirement,
   type LowerLevel,
 } from "./cluster-record.ts";
-import { needsOf, PROOF_KEYS, unmetNeeds, type Need, type Proof, type ProofKey, type ProvenLevel } from "./proofs.ts";
+import {
+  needsOf,
+  PROOF_KEYS,
+  unmetNeeds,
+  type Need,
+  type Proof,
+  type ProofKey,
+  type ProofValue,
+  type WorkspaceKind,
+} from "./proofs.ts";
 
 /**
  * Why a Trial did not pass. `broken`: the property is false there. `unread`: the Trial gave no result, or it could not
@@ -19,8 +28,8 @@ import { needsOf, PROOF_KEYS, unmetNeeds, type Need, type Proof, type ProofKey, 
  * `untried`: no Trial ran, because the node read gave no result, so jr2 knows nothing of the node.
  */
 export type Fault = { cause: "broken" | "unread" | "absent" | "untried"; why: string };
-/** What a Trial showed: the Level that it proved, or why it proved none. */
-export type Verdict<L extends ProvenLevel = ProvenLevel> = { level: L } | Fault;
+/** What a Trial showed: what it proved, or why it proved nothing. `less` is why it proved no more than that. */
+export type Verdict<L extends ProofValue = ProofValue> = { level: L; less?: string } | Fault;
 export type TrialResult = { node: string; runtimeClass: string; requirement: ProofKey } & Verdict;
 
 /** The name in the report of each Requirement, and of each function that has a Proof. */
@@ -41,6 +50,8 @@ export type NodeState = {
   runtimeClass: string;
   proofs: ReadonlyMap<ProofKey, Proof>;
   faults: ReadonlyMap<ProofKey, Fault>;
+  /** Why a Trial proved no more than what the Proof holds, where it said why. */
+  less?: ReadonlyMap<ProofKey, string>;
   /** Why no Sandbox of this Instance lands there, whatever the Proofs say: a fact of the Instance's Sizes, and no fault of
    * a Requirement. */
   left?: string;
@@ -48,7 +59,11 @@ export type NodeState = {
 
 /** The states that the results of the Trials give, in the order of the results. `at` is the time of the Trials. */
 export function nodeStates(results: readonly TrialResult[], at: string): NodeState[] {
-  type Open = NodeState & { proofs: Map<ProofKey, Proof>; faults: Map<ProofKey, Fault> };
+  type Open = NodeState & {
+    proofs: Map<ProofKey, Proof>;
+    faults: Map<ProofKey, Fault>;
+    less?: Map<ProofKey, string>;
+  };
   const states = new Map<string, Open>();
   for (const r of results) {
     const key = `${r.runtimeClass}/${r.node}`;
@@ -59,8 +74,10 @@ export function nodeStates(results: readonly TrialResult[], at: string): NodeSta
       faults: new Map(),
     };
     states.set(key, of);
-    if ("level" in r) of.proofs.set(r.requirement, { level: r.level, at });
-    else of.faults.set(r.requirement, { cause: r.cause, why: r.why });
+    if ("level" in r) {
+      of.proofs.set(r.requirement, { level: r.level, at });
+      if (r.less !== undefined) (of.less ??= new Map()).set(r.requirement, r.less);
+    } else of.faults.set(r.requirement, { cause: r.cause, why: r.why });
   }
   return [...states.values()];
 }
@@ -122,12 +139,34 @@ export function faultTexts(s: NodeState, needs: readonly Need[]): string[] {
 }
 
 /** Why a state does not meet one need, in the words of its Trial. */
-function whyUnmet(s: NodeState, need: Need): string {
+export function whyUnmet(s: Pick<NodeState, "proofs" | "faults" | "less">, need: Need): string {
   const fault = s.faults.get(need.requirement);
   if (fault !== undefined) return fault.why;
   const proof = s.proofs.get(need.requirement);
   if (proof === undefined) return "no Proof on the node";
+  if (need.requirement === "work") return whyGroup(s);
   return `the Trial proved the Level ${proof.level}, and the cluster's record does not accept it`;
+}
+
+/** Why `work` is `group` in this state. With no Trial of this command, the Proof alone says it. */
+const whyGroup = (s: Pick<NodeState, "less">): string =>
+  s.less?.get("work") ?? "the Proof on the node is `group`: `/work` takes no default ACL there";
+
+/** What a node takes where `work` is `group` (ADR-0005). */
+export const NO_ACL_WORKSPACE = "a Workspace with no Repo Slot";
+/** What needs `work` at `full`. */
+export const ACL_WORKSPACE = "a Workspace with a Repo Slot";
+
+/** The nodes that serve only a Workspace that needs no default ACL: on some RuntimeClass their Proofs meet the needs of
+ * one, and on none those of the others. */
+export function groupOnlyNodes(
+  states: readonly NodeState[],
+  record: ClusterRecord,
+  kind: WorkspaceKind = {},
+): string[] {
+  const out = new Set(unservedNodes(states, needsOf(record, kind)));
+  for (const node of unservedNodes(states, needsOf(record, { ...kind, noAcl: true }))) out.delete(node);
+  return [...out];
 }
 
 /** The Proofs that each Sandbox can need, with Docker access or with none. */
@@ -148,6 +187,9 @@ export function reportLines(opts: {
   /** The Workflows with Docker access, which has needs of its own. Empty or absent: none has it. `tried`: the Trials of
    * them ran with no Instance that needs them. */
   docker?: readonly string[] | "tried";
+  /** Some Workspace needs no default ACL, so `work` at `group` leaves no node out. A line says what such a node takes, also
+   * when another fault leaves it out: an admin can accept a lower Level for that fault. */
+  noAcl?: boolean;
   /** The Node classes whose selection has the node (ADR-0052); the Instance's own selection has no name. */
   nodeClasses?: (node: string) => readonly string[];
   also?: ReadonlyArray<{ name: string; state: string; text?: string }>;
@@ -160,7 +202,8 @@ export function reportLines(opts: {
   const row = (name: string, state: string, text = "") =>
     `  ${name.padEnd(12)}${text ? `${state.padEnd(12)} ${text}` : state}`;
   const lines: string[] = [];
-  const needs = needsOf(opts.record, false);
+  const noAcl = opts.noAcl === true;
+  const needs = needsOf(opts.record, { noAcl });
   const workflows = opts.docker === undefined || opts.docker === "tried" ? [] : opts.docker;
   const docker = opts.docker === "tried" || workflows.length > 0;
   const neededBy =
@@ -169,7 +212,9 @@ export function reportLines(opts: {
       : `(needed by workflow ${workflows.map((w) => JSON.stringify(w)).join(", ")})`;
   // What Docker access needs and a Sandbox with none does not. A kernel of its own is one where the admin accepted `node`,
   // and it has its line above.
-  const dockerNeeds = docker ? needsOf(opts.record, true).filter((n) => !DOCKER_SHARED.has(n.requirement)) : [];
+  const dockerNeeds = docker
+    ? needsOf(opts.record, { docker, noAcl }).filter((n) => !DOCKER_SHARED.has(n.requirement))
+    : [];
   for (const runtimeClass of new Set(opts.states.map((s) => s.runtimeClass))) {
     const all = opts.states.filter((s) => s.runtimeClass === runtimeClass);
     const tried = all.filter(wasTried);
@@ -197,18 +242,26 @@ export function reportLines(opts: {
       const full = met.filter((s) => s.proofs.get(requirement)?.level === need.levels[0]);
       const of = `${met.length} of ${tried.length} node${tried.length === 1 ? "" : "s"}`;
       if (met.length === 0) lines.push(row(REQUIREMENT_NAMES[requirement], "not proven", of));
+      else if (requirement === "work" && full.length < met.length)
+        // The second value of a function, which no record accepts.
+        lines.push(row(REQUIREMENT_NAMES[requirement], "proven", `${of} (group on ${met.length - full.length})`));
       else if (full.length === met.length) lines.push(row(REQUIREMENT_NAMES[requirement], "proven", of));
       else lines.push(row(REQUIREMENT_NAMES[requirement], "lowered", `${covers}, ${of}`));
     }
     for (const s of all) {
       const texts = faultTexts(s, needs);
       for (const text of texts) lines.push(`  left out: ${nodeOf(s.node)}: ${text}`);
+      if (noAcl && wasTried(s) && s.proofs.get("work")?.level === "group") {
+        lines.push(`  only for ${NO_ACL_WORKSPACE}: ${nodeOf(s.node)}: ${REQUIREMENT_NAMES.work}: ${whyGroup(s)}`);
+      }
       if (!docker || !wasTried(s) || s.left !== undefined) continue;
       // A node that fails only what Docker access needs still serves each other Sandbox. One that is left out already has
       // each cause that is of Docker access alone here, so that no Requirement is `not proven` with no cause.
       const told = new Set(unmetNeeds(needs, s.proofs).map((n) => whyUnmet(s, n)));
       const more =
-        texts.length === 0 ? needsOf(opts.record, true) : dockerNeeds.filter((n) => !told.has(whyUnmet(s, n)));
+        texts.length === 0
+          ? needsOf(opts.record, { docker, noAcl })
+          : dockerNeeds.filter((n) => !told.has(whyUnmet(s, n)));
       for (const text of faultTexts(s, more)) {
         lines.push(`  left out for Docker access: ${nodeOf(s.node)}: ${text}`);
       }
@@ -235,20 +288,39 @@ export const LOWER_LEVEL_RISKS: { [R in LowerableRequirement]: Record<(typeof LO
   },
 };
 
-/** One lower Level that would cover a failure. */
-export type Offer = { requirement: LowerableRequirement; level: LowerLevel; nodes: string[]; whys: string[] };
+/** One lower Level that would cover a failure. `groupOnly` are the nodes of it that then serve only a Workspace with no Repo
+ * Slot, because `work` is `group` there. */
+export type Offer = {
+  requirement: LowerableRequirement;
+  level: LowerLevel;
+  nodes: string[];
+  whys: string[];
+  groupOnly: string[];
+};
+
+/** The end of each text that offers a lower Level: what the nodes do not serve after the accept either. */
+export const afterAccept = ({ groupOnly }: Offer): string =>
+  groupOnly.length === 0
+    ? ""
+    : `. After it, ${groupOnly.join(", ")} serves only ${NO_ACL_WORKSPACE}, because \`work\` is \`group\` there (ADR-0005)`;
 
 /**
  * The lower Levels that would cover what failed (ADR-0089), for each node that serves no Sandbox now. A node gives an offer
  * only when the Levels together make it serve a Sandbox on one RuntimeClass: a lower Level lowers each Instance of the
  * cluster, so jr2 never offers one that gains no node. The Fence and the limits have no lower Level, so a node that fails
  * one of them, and a node whose pod did not start, give no offer. For each Requirement it is the highest Level that covers
- * each of those nodes.
+ * each of those nodes. `kind` is the Workspace that the nodes do not serve: `work` has no lower Level, so a node with
+ * `group` gives an offer only for one that needs no default ACL. Docker access needs a kernel of its own whatever the
+ * admin accepts, so no Level of the kernel helps it.
  */
-export function lowerLevelOffers(states: readonly NodeState[], record: ClusterRecord): Offer[] {
-  const needs = needsOf(record, false);
+export function lowerLevelOffers(
+  states: readonly NodeState[],
+  record: ClusterRecord,
+  kind: WorkspaceKind = {},
+): Offer[] {
+  const needs = needsOf(record, kind);
   const lowerable = (n: Need): n is Need & { requirement: LowerableRequirement } =>
-    Object.hasOwn(LOWER_LEVELS, n.requirement);
+    Object.hasOwn(LOWER_LEVELS, n.requirement) && !(kind.docker && n.requirement === "kernel");
   const covered = unservedNodes(states, needs).flatMap((node) => {
     // The first RuntimeClass, in the order of the record, that lower Levels alone can cover.
     for (const state of states.filter((s) => s.node === node && wasTried(s) && s.left === undefined)) {
@@ -257,7 +329,7 @@ export function lowerLevelOffers(states: readonly NodeState[], record: ClusterRe
     }
     return [];
   });
-  return (Object.keys(LOWER_LEVELS) as LowerableRequirement[]).flatMap((requirement): Offer[] => {
+  const offers = (Object.keys(LOWER_LEVELS) as LowerableRequirement[]).flatMap((requirement): Offer[] => {
     const of = covered.filter((c) => c.need.requirement === requirement);
     if (of.length === 0) return [];
     const noListeners = of.every(({ state }) => state.proofs.get("node-reach")?.level === "no-listeners");
@@ -267,7 +339,13 @@ export function lowerLevelOffers(states: readonly NodeState[], record: ClusterRe
         level: requirement === "kernel" ? "node" : noListeners ? "no-listeners" : "open",
         nodes: of.map(({ state }) => state.node),
         whys: of.map(({ state, need }) => `${state.node}: ${whyUnmet(state, need)}`),
+        groupOnly: [],
       },
     ];
   });
+  // What the nodes serve when the admin accepts each of them.
+  const accepted = { ...record.accepted };
+  for (const { requirement, level } of offers) Object.assign(accepted, { [requirement]: { level, date: "" } });
+  const group = groupOnlyNodes(states, { ...record, accepted }, { docker: kind.docker === true });
+  return offers.map((o) => ({ ...o, groupOnly: o.nodes.filter((n) => group.includes(n)) }));
 }

@@ -33,7 +33,7 @@ func nodesOf(f *WorkspaceFacts, class string) *SandboxNodes {
 	if class == onNode {
 		rec.Accepted[RequirementKernel] = Accepted{Level: LevelNode}
 	}
-	return &SandboxNodes{RuntimeClass: class, Needs: rec.Needs(f.Docker != nil), Proven: 1}
+	return &SandboxNodes{RuntimeClass: class, Needs: rec.Needs(f.Docker != nil, NeedsACL(f, nil)), Proven: 1}
 }
 
 func testKeys() SandboxKeys {
@@ -166,7 +166,7 @@ func TestNoPodWithNoNodeSelection(t *testing.T) {
 		return sandbox, cmd
 	}
 	for name, on := range map[string]*SandboxNodes{
-		"no selection": nil, "an empty one": {}, "no RuntimeClass said": {Needs: (&ClusterRecord{}).Needs(false)},
+		"no selection": nil, "an empty one": {}, "no RuntimeClass said": {Needs: (&ClusterRecord{}).Needs(false, true)},
 		"no Proof needed": {RuntimeClass: onKata},
 	} {
 		in := inputIn(t, "ticket/coder", onKata)
@@ -178,9 +178,9 @@ func TestNoPodWithNoNodeSelection(t *testing.T) {
 	in := inputIn(t, "review", onKata)
 	docker := in.F.Docker
 	for name, on := range map[string]*SandboxNodes{
-		"no RuntimeClass with a name":   {RuntimeClass: NoRuntimeClass, Needs: (&ClusterRecord{}).Needs(true)},
+		"no RuntimeClass with a name":   {RuntimeClass: NoRuntimeClass, Needs: (&ClusterRecord{}).Needs(true, true)},
 		"nodes that prove no kernel":    nodesOf(&WorkspaceFacts{}, onNode),
-		"nodes that prove no privilege": {RuntimeClass: onKata, Needs: (&ClusterRecord{}).Needs(false)},
+		"nodes that prove no privilege": {RuntimeClass: onKata, Needs: (&ClusterRecord{}).Needs(false, true)},
 	} {
 		in.F.Docker, in.Nodes = docker, on
 		if s, c := both(in, "lint"); s == nil || c == nil || !strings.Contains(s.Error(), "Docker access") {

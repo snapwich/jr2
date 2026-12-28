@@ -137,7 +137,7 @@ const kataClass = "kata-jr2"
 func allProofs() map[ws.ProofKey]ws.Level {
 	return map[ws.ProofKey]ws.Level{ws.RequirementFence: ws.LevelFull, ws.RequirementKernel: ws.LevelOwn,
 		ws.RequirementNodeReach: ws.LevelIsolated, ws.RequirementLimits: ws.LevelFull, ws.RequirementPrivilege: ws.LevelFull,
-		ws.FunctionWork: ws.LevelFull, ws.FunctionDocker: ws.LevelFull}
+		ws.FunctionWork: ws.ValueFull, ws.FunctionDocker: ws.ValueFull}
 }
 
 // setRecord makes the cluster's record of these data the one of the cluster; nil: no record.

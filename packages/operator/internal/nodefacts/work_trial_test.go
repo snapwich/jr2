@@ -30,14 +30,18 @@ func workDir(t *testing.T, acl *FunctionResult, prepare func(dir string)) string
 	return dir
 }
 
-func fileOf(t *testing.T, dir string, mode os.FileMode) {
+// fileOf makes the file in the folder with the mode, and the one at the root with the group's rights.
+func fileOf(t *testing.T, dir string, mode os.FileMode) { filesOf(t, dir, mode, 0o664) }
+
+func filesOf(t *testing.T, dir string, inFolder, atRoot os.FileMode) {
 	t.Helper()
-	path := filepath.Join(dir, workFolder, workFile)
-	if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
+	for path, mode := range map[string]os.FileMode{filepath.Join(dir, workFolder, workFile): inFolder, filepath.Join(dir, workGroupFile): atRoot} {
+		if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
 	}
 	leaveWorkNote(dir, workStepFile, nil)
 }
@@ -45,7 +49,7 @@ func fileOf(t *testing.T, dir string, mode os.FileMode) {
 func TestWorkReadStep(t *testing.T) {
 	other, gid := os.Getuid()+1, os.Getgid()
 	groups := []int{gid}
-	fault := broken("the file system takes no default ACL")
+	fault, unset := broken("the file system takes no default ACL"), unread("the default ACL was not set")
 	for _, tc := range []struct {
 		name   string
 		dir    string
@@ -56,9 +60,14 @@ func TestWorkReadStep(t *testing.T) {
 		why    string
 	}{
 		{"the group can write the file", workDir(t, nil, func(d string) { fileOf(t, d, 0o664) }), other, groups, gid, Works, ""},
-		{"the ACL was not applied", workDir(t, nil, func(d string) { fileOf(t, d, 0o600) }), other, groups, gid, Broken, "its group cannot write"},
-		{"the group can only read", workDir(t, nil, func(d string) { fileOf(t, d, 0o644) }), other, groups, gid, Broken, "its group cannot write"},
-		{"a step found the fault", workDir(t, &fault, func(d string) { fileOf(t, d, 0o664) }), other, groups, gid, Broken, "takes no default ACL"},
+		{"the ACL was not applied", workDir(t, nil, func(d string) { fileOf(t, d, 0o600) }), other, groups, gid, WorksForGroup, "in a folder with a default ACL has the mode"},
+		{"the group can only read", workDir(t, nil, func(d string) { fileOf(t, d, 0o644) }), other, groups, gid, WorksForGroup, "its group cannot write"},
+		{"the file system takes no ACL", workDir(t, &fault, func(d string) { fileOf(t, d, 0o600) }), other, groups, gid, WorksForGroup, "takes no default ACL"},
+		{"the ACL was not tried", workDir(t, &unset, func(d string) { fileOf(t, d, 0o600) }), other, groups, gid, Unread, "was not set"},
+		{"no ACL, and the group cannot write a file that was made for it", workDir(t, &fault, func(d string) { filesOf(t, d, 0o600, 0o644) }), other, groups, gid, Broken, "for its group on the volume has the mode"},
+		{"the ACL works, and the group cannot write a file that was made for it", workDir(t, nil, func(d string) { filesOf(t, d, 0o664, 0o644) }), other, groups, gid, Broken, "for its group on the volume has the mode"},
+		{"no ACL, and the volume is not of the group", workDir(t, &fault, func(d string) { fileOf(t, d, 0o600) }), other, append(groups, gid+1), gid + 1, Broken, "not of the pod's fsGroup"},
+		{"no ACL, and the process is not in the group", workDir(t, &fault, func(d string) { fileOf(t, d, 0o600) }), other, []int{gid + 1}, gid, Broken, "is not in the group"},
 		{"the second uid is the first", workDir(t, nil, func(d string) { fileOf(t, d, 0o664) }), os.Getuid(), groups, gid, Unread, "also the one of the step"},
 		{"root", workDir(t, nil, func(d string) { fileOf(t, d, 0o664) }), 0, groups, gid, Unread, "runs as root"},
 		{"the runtime did not give the fsGroup to the volume", workDir(t, nil, func(d string) { fileOf(t, d, 0o664) }), other, []int{gid, gid + 1}, gid + 1, Broken, "not of the pod's fsGroup"},
@@ -121,8 +130,8 @@ func TestTheStepsOfWorkOnARealFolder(t *testing.T) {
 	// The same steps with no ACL: the umask of the second uid takes the group's rights.
 	bare := workDir(t, nil, nil)
 	leaveWorkNote(bare, workStepFile, workFileStep(bare))
-	if got := workReadStep(bare, os.Getuid()+1, []int{os.Getgid()}, os.Getgid()); got.Result != Broken {
-		t.Fatalf("with no ACL: got %+v, want %s", got, Broken)
+	if got := workReadStep(bare, os.Getuid()+1, []int{os.Getgid()}, os.Getgid()); got.Result != WorksForGroup {
+		t.Fatalf("with no ACL: got %+v, want %s", got, WorksForGroup)
 	}
 }
 

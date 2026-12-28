@@ -3764,7 +3764,7 @@ When(
 
 /** The run's final output — the http Effect's — waited for long enough to outlast a slow call and
  * a restart or a rollout under it. */
-async function httpOutput(world: E2EWorld): Promise<Record<string, unknown>> {
+export async function httpOutput(world: E2EWorld): Promise<Record<string, unknown>> {
   let last: WsStatus | undefined;
   for (const deadline = Date.now() + 360_000; Date.now() < deadline; await sleep(500)) {
     last = await wsStatus(world);

@@ -549,7 +549,7 @@ test("a push is its Repo Slot and the entry its url matches; no credential rides
     perRun.report.at(-1)!,
     /pushes Repo Slot "app" with the git\.credentials entry its url matches at provision/,
   );
-  // A credentialed command marks the plan, so the Effector fails closed on a node with no Landlock.
+  // A credentialed command sets `commands` in the plan of its Workspace: it runs in a Command pod (ADR-0068).
   const cmd = secretPlacementsOf(
     { secrets: [{ name: "aws", value: VALUE }] },
     placedIn([credentialed("deploy", ["aws"])]),

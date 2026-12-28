@@ -535,7 +535,7 @@ func (r *WorkspaceReconciler) nodes(ctx context.Context, obj *jr2v1alpha1.Worksp
 		return nil, ctrl.Result{}, false
 	}
 	obj.Status.Unproven = ""
-	on, why, err := sandboxNodes(ctx, r.APIReader, facts, "")
+	on, why, err := sandboxNodes(ctx, r.APIReader, facts, obj.Spec.Repos, "")
 	if err != nil {
 		pending(obj, "%v", err)
 		return nil, ctrl.Result{RequeueAfter: 10 * time.Second}, true

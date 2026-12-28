@@ -363,7 +363,7 @@ func (r *CommandReconciler) nodes(ctx context.Context, cmd *jr2v1alpha1.Command,
 		cmdRefuse(cmd, "the Sandbox's pod of the Workspace object %s is not the recorded pod", obj.Name)
 		return ctrl.Result{}, true, nil
 	}
-	on, why, err := sandboxNodes(ctx, r.APIReader, in.F, ws.PodRuntimeClass(sb))
+	on, why, err := sandboxNodes(ctx, r.APIReader, in.F, obj.Spec.Repos, ws.PodRuntimeClass(sb))
 	if err != nil {
 		cmdPending(cmd, "%v", err)
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, true, nil

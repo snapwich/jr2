@@ -283,6 +283,30 @@ var _ = Describe("Command Controller", func() {
 		Expect(commandPods()).To(HaveLen(1))
 	})
 
+	It("reads the per-run Repos of the Workspace object: a Command pod of one with a Repo Slot lands where /work takes a default ACL (ADR-0005)", func() {
+		// The facts bind no Repo, so only the per-run ones say that the Workspace has a Repo Slot.
+		asked := func(name string, repos []jr2v1alpha1.RepoSlot) []string {
+			readyWS(name)
+			live := getWS(name)
+			live.Spec.Repos = repos
+			in := &ws.Input{WS: live, F: &ws.WorkspaceFacts{}}
+			_, stop, err := r.nodes(ctx, newCommand("cmd-"+name, name, "deploy"), live, in)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeFalse())
+			var values []string
+			for _, n := range in.Nodes.Needs {
+				if n.Requirement == ws.FunctionWork {
+					for _, l := range n.Levels {
+						values = append(values, string(l))
+					}
+				}
+			}
+			return values
+		}
+		Expect(asked("ws-cmd-slot", []jr2v1alpha1.RepoSlot{{Slot: "app"}})).To(Equal([]string{"full"}))
+		Expect(asked("ws-cmd-bare", nil)).To(Equal([]string{"full", "group"}))
+	})
+
 	It("tells which Proof no node has while a Command pod waits for it (ADR-0052)", func() {
 		readyWS("ws-cmd-unproven")
 		Expect(k8sClient.Create(ctx, newCommand("cmd-unproven", "ws-cmd-unproven", "deploy"))).To(Succeed())

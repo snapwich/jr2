@@ -146,7 +146,9 @@ group automatically: both inherit the container's supplemental groups, where Kub
 each program that it starts `umask 002` (ADR-0037), so what the Agent's programs write is group-writable even there;
 what a User Container session writes outside a repo tree is its own business. A Workspace with no Repo Slot (ADR-0051)
 has no repo tree: its steps share `/work` itself, every Agent and `command` of it at the one uid in the one container,
-so they need no ACL; a User Container's writes there have this paragraph's limit, until a user of that seat needs more.
+so they need no ACL, and a node where the group alone works can hold it (ADR-0089). A User Container's writes there have
+this paragraph's limit, on each node, until a user of that seat needs more. When the attach gives that seat an ACL on
+`/work`, the need of a node with default ACLs comes with it: the Workspace then needs `work` at `full` (ADR-0089).
 
 One git wall stays the User Container's image's own: git's dubious-ownership guard fires there whenever its uid differs
 from the uid of the `sandbox` container (the attach created the trees), and `safe.directory` is honored only from system

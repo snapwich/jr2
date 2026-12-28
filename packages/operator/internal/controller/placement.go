@@ -71,17 +71,17 @@ func addUnprovenWords(ctx context.Context, reader client.Reader, pod *corev1.Pod
 	return UnprovenRecheck
 }
 
-// sandboxNodes finds where a pod that runs the code of the Workspace f lands, and on which
+// sandboxNodes finds where a pod lands that runs the code of the Workspace f with its per-run Repos, and on which
 // RuntimeClass (ADR-0089): from the cluster's record and the Proofs of the nodes, both read past the
 // cache. A class that is not empty fixes the RuntimeClass. why is the reason to refuse the Workspace.
 // A read that fails is an error, on which the caller waits: it is never "no record", never "no Proof
 // needed" and never "no RuntimeClass". The operator runs no Trial and writes nothing on a node.
-func sandboxNodes(ctx context.Context, reader client.Reader, f *ws.WorkspaceFacts, class string) (*ws.SandboxNodes, string, error) {
+func sandboxNodes(ctx context.Context, reader client.Reader, f *ws.WorkspaceFacts, repos []jr2v1alpha1.RepoSlot, class string) (*ws.SandboxNodes, string, error) {
 	rec, err := clusterRecord(ctx, reader)
 	if err != nil {
 		return nil, "", err
 	}
-	on, why, err := ws.SelectNodes(rec, f, class, func(sel labels.Selector) ([]corev1.Node, error) {
+	on, why, err := ws.SelectNodes(rec, f, repos, class, func(sel labels.Selector) ([]corev1.Node, error) {
 		var nodes corev1.NodeList
 		if err := reader.List(ctx, &nodes, client.MatchingLabelsSelector{Selector: sel}); err != nil {
 			return nil, fmt.Errorf("reading the Proofs of the nodes (the operator needs `list` of nodes): %w", err)

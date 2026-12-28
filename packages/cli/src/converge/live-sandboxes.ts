@@ -6,13 +6,30 @@ import { DOCKERD_CONTAINER } from "@jr2/orchestrator/internal";
 import { NO_RUNTIME_CLASS, runtimeClassesOf, type ClusterRecord } from "./cluster-record.ts";
 import { LABEL_TRIAL } from "./deploy.ts";
 import type { NodeObject } from "./nodes.ts";
-import { needsOf, proofsOf, unmetNeeds, type Proof, type ProofKey, type ProofNode } from "./proofs.ts";
-import { REQUIREMENT_NAMES, type NodeState } from "./requirements.ts";
+import { needsOf, proofLabel, proofsOf, unmetNeeds, type Proof, type ProofKey, type ProofNode } from "./proofs.ts";
+import { REQUIREMENT_NAMES, whyUnmet, type NodeState } from "./requirements.ts";
 import { ctxOf, saidClass } from "./short-pods.ts";
 import type { KubeAdmin } from "../kube.ts";
 
 /** The selector of each Sandbox's pod: the role `sandbox` of a pair, and no pod of a Trial. */
 export const SANDBOX_POD_SELECTOR = `jr2.dev/role=sandbox,jr2.dev/pair,!${LABEL_TRIAL}`;
+
+type NodeSelector = {
+  nodeSelectorTerms?: Array<{ matchExpressions?: Array<{ key: string; operator: string; values?: string[] }> }>;
+};
+
+/** Whether the Sandbox needs no default ACL on `/work`: the operator gave its pod an affinity to `work` that takes `group`
+ * too (packages/operator/internal/workspace/proofs.go). */
+function takesGroup(
+  affinity: { requiredDuringSchedulingIgnoredDuringExecution?: NodeSelector } | undefined,
+  runtimeClass: string,
+): boolean {
+  const terms = affinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms ?? [];
+  const key = proofLabel("work", runtimeClass);
+  return terms.some((t) =>
+    t.matchExpressions?.some((e) => e.key === key && e.operator === "In" && e.values?.includes("group") === true),
+  );
+}
 
 /**
  * One line for each live Sandbox on `nodes` whose node does not have, for the RuntimeClass of its pod, a Proof that it
@@ -34,7 +51,12 @@ export async function liveUnproven(
 ): Promise<string[]> {
   type Pod = {
     metadata: { name: string; namespace?: string; deletionTimestamp?: string };
-    spec?: { nodeName?: string; runtimeClassName?: string; containers?: Array<{ name: string }> };
+    spec?: {
+      nodeName?: string;
+      runtimeClassName?: string;
+      containers?: Array<{ name: string }>;
+      affinity?: { nodeAffinity?: { requiredDuringSchedulingIgnoredDuringExecution?: NodeSelector } };
+    };
   };
   const pods = await kube.listJson<Pod>({
     kind: "pod",
@@ -57,14 +79,27 @@ export async function liveUnproven(
     for (const [r, proof] of state?.proofs ?? []) proofs.set(r, proof);
     for (const r of state?.faults.keys() ?? []) proofs.delete(r);
     const docker = containers?.some((c) => c.name === DOCKERD_CONTAINER) === true;
-    const unmet = unmetNeeds(needsOf(opts.record, docker), proofs);
+    const noAcl = takesGroup(p.spec?.affinity?.nodeAffinity, runtimeClass);
+    const unmet = unmetNeeds(needsOf(opts.record, { docker, noAcl }), proofs);
     if (unmet.length === 0) return [];
+    const lacks = unmet.filter((n) => !proofs.has(n.requirement));
+    const none = lacks.map((n) => REQUIREMENT_NAMES[n.requirement]).join(", ");
+    // A Proof that is there and does not meet the need, such as `work` at `group`.
+    const less = unmet.flatMap((n) => {
+      const value = proofs.get(n.requirement)?.level;
+      if (value === undefined) return [];
+      const why = whyUnmet({ proofs, faults: new Map(), ...(state?.less ? { less: state.less } : {}) }, n);
+      const needed = n.levels.map((l) => `\`${l}\``).join(" or ");
+      return [
+        `the Proof of ${REQUIREMENT_NAMES[n.requirement]} at \`${value}\` now, where the Sandbox needs ${needed}: ${why}`,
+      ];
+    });
+    const has = [...(none ? [`no Proof of ${none} now`] : []), ...less].join(", and ");
     const where = opts.namespace === undefined ? ` of the namespace ${p.metadata.namespace}` : "";
     return [
       `warning: requirements: the live Sandbox ${p.metadata.name}${where} is on ${nodeName} with ` +
-        `${saidClass(runtimeClass)}, which has no Proof of ` +
-        `${unmet.map((n) => REQUIREMENT_NAMES[n.requirement]).join(", ")} now. It continues until it ends, and the node ` +
-        "gets no new Sandbox that needs that Proof (ADR-0089)",
+        `${saidClass(runtimeClass)}, which has ${has}. It continues until it ends, and the node ` +
+        "gets no new Sandbox that needs what it does not prove (ADR-0089)",
     ];
   });
 }

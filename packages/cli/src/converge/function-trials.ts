@@ -1,9 +1,10 @@
 // The Trials of what a Sandbox needs to function, which are no Requirement (ADR-0089): each gives a Proof as a Requirement
 // does, so a node where one fails is left out for the Sandboxes that need it.
 //
-//   work     a default ACL works on an emptyDir, as on `/work` (ADR-0005): one user sets it on a folder, another user makes a
-//            file there, and the first one has the rights of the group on that file. The group is the pod's `fsGroup`, as the
-//            work group is, and the two users have it in common alone. Three containers of one pod, one after the other, on
+//   work     two users share an emptyDir, as on `/work` (ADR-0005). The group is the pod's `fsGroup`, as the work group is,
+//            and the two users have it in common alone. The Proof is `group` when the first user writes a file that the second
+//            one made for that group. It is `full` when also a default ACL works: the first user sets one on a folder, the
+//            second one makes a file there for itself alone, and the first one has the rights of the group on it. Three containers of one pod, one after the other, on
 //            the RuntimeClass (`/manager work-trial`), in `jr2-system`.
 //   docker   the kernel's overlay works on the folder of Docker's data, and its packet filter answers, without which the
 //            daemon does not start, in a privileged container, which must also start (`/manager docker-read`, daemon-pod.ts),
@@ -13,6 +14,7 @@
 
 import { daemonTrialPod } from "./daemon-pod.ts";
 import { KIT_POD_SIZES, OPERATOR_NAMESPACE } from "./deploy.ts";
+import type { FunctionValue } from "./proofs.ts";
 import type { Verdict } from "./requirements.ts";
 import {
   noResult,
@@ -90,17 +92,18 @@ export function workTrialPod(opts: { name: string; node: string; image: string; 
 
 type FunctionRead = { result?: string; why?: string };
 
-/** Judge the pod of one node by its line. Each text but `works` is a failure. */
+/** Judge the pod of one node by its line. Each text but `works`, and `group` of `work`, is a failure. */
 export function judgeFunction(
   ended: EndedPod | undefined,
   of: { prefix: string; what: string; runtimeClass: string },
-): Verdict<"full"> {
+): Verdict<FunctionValue> {
   const on = `${of.what} on ${saidClass(of.runtimeClass)}`;
   const r =
     ended?.stuck === undefined ? resultLineOf<FunctionRead>(of.prefix, terminatedOf(ended?.pod)?.message) : undefined;
   if (r === undefined) return { cause: "unread", why: `${on} gave no result: ${noResult(ended)}` };
   if (r.result === "works") return { level: "full" };
   const why = `${on}: ${r.why ?? "it gave no cause"}`;
+  if (r.result === "group" && of.prefix === WORK_TRIAL_PREFIX) return { level: "group", less: why };
   return { cause: r.result === "broken" ? "broken" : "unread", why };
 }
 
@@ -111,21 +114,21 @@ const judged = (ended: ReadonlyMap<string, EndedPod>, opts: TrialOpts, of: { pre
   new Map(opts.nodes.map((n) => [n, judgeFunction(ended.get(n), { ...of, runtimeClass: opts.runtimeClass })]));
 
 /** Run the Trial of `work` on each node. */
-export async function trialWork(kube: Kube, opts: TrialOpts): Promise<Map<string, Verdict<"full">>> {
+export async function trialWork(kube: Kube, opts: TrialOpts): Promise<Map<string, Verdict<FunctionValue>>> {
   const ended = await runShortPods(kube, {
     ...opts,
     prefix: WORK_TRIAL_APP,
     namespace: OPERATOR_NAMESPACE,
     pod: (name, node) => workTrialPod({ name, node, image: opts.image, runtimeClass: opts.runtimeClass }),
   });
-  return judged(ended, opts, { prefix: WORK_TRIAL_PREFIX, what: "a default ACL on an emptyDir of a pod" });
+  return judged(ended, opts, { prefix: WORK_TRIAL_PREFIX, what: "an emptyDir that two users of a pod share" });
 }
 
 /** Run the Trial of `docker` on each node, in `namespace`, which the command made. */
 export async function trialDocker(
   kube: Kube,
   opts: TrialOpts & { namespace: string },
-): Promise<Map<string, Verdict<"full">>> {
+): Promise<Map<string, Verdict<FunctionValue>>> {
   const ended = await runShortPods(kube, {
     ...opts,
     prefix: DOCKER_TRIAL_APP,

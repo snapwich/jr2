@@ -1,0 +1,25 @@
+{
+  "name": "jr2-e2e-scratch-instance",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The @kind tier's instance whose Workspaces have no Repo Slot (ADR-0051, ADR-0089). Its own Instance, because `jr2 up` refuses the kind instance, whose Workspaces have Repo Slots, on a cluster where no node applies a default ACL.",
+  "files": [
+    "package.json",
+    "images",
+    "jr2.config.ts",
+    "workflows"
+  ],
+  "dependencies": {
+    "@jr2/orchestrator": "workspace:*",
+    "xstate": "^5.18.0",
+    "zod": "^4.4.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.1",
+    "typescript": "^5.6.0"
+  }
+}

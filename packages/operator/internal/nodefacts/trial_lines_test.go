@@ -81,10 +81,11 @@ func TestTheTrialLines(t *testing.T) {
 			Vsock: []Listener{{CID: 1<<32 - 1, Port: 1024, Type: "stream"}}, VsockOK: true, ShmBytes: 1 << 30, FirstPIDNamespace: &no}),
 		"node-read: no fact was read": Line(Result{KVM: "unknown", KVMWhy: "cannot stat", VsockWhy: "no sock_diag", ShmWhy: "no shm",
 			PIDNamespaceWhy: "no link"}),
+		"work-trial: the group alone":               WorkLine(FunctionResult{Result: WorksForGroup, Why: "the volume takes no default ACL"}),
 		"node-read: the PID namespace was not read": Line(Result{KVM: "yes", VsockOK: true, ShmBytes: 1 << 30, PIDNamespaceWhy: "no link"}),
 	}
 	for _, of := range []map[string]string{
-		function(WorkLine, "work-trial", "the volume takes no default ACL", "the step `acl` left no result"),
+		function(WorkLine, "work-trial", "the volume is not of the pod's fsGroup", "the step `acl` left no result"),
 		function(DockerLine, "docker-read", "the overlay was not mounted", "the container is not privileged"),
 	} {
 		maps.Copy(printed, of)

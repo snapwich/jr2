@@ -218,3 +218,20 @@ test("podOverhead: what the RuntimeClass says, and zero for one that says nothin
   assert.deepEqual(podOverhead({ metadata: { name: "acme-vm" } }), { memoryBytes: 0, cpuMillis: 0 });
   assert.deepEqual(podOverhead(undefined), { memoryBytes: 0, cpuMillis: 0 });
 });
+
+test("a Workspace needs no default ACL when it has no Repo Slot, with a User Container too (ADR-0005, ADR-0089)", () => {
+  const of = (workflow: string, carried: { noSlot?: true; userContainer?: true }) => ({ ...ws(workflow), carried });
+  const [set] = nodeSetsOf([worker], undefined, [
+    of("bare", { noSlot: true }),
+    of("slot", {}),
+    of("user", { noSlot: true, userContainer: true }),
+  ]);
+  assert.deepEqual(
+    set!.members.map((m) => [m.workflow, m.noAcl === true]),
+    [
+      ["bare", true],
+      ["slot", false],
+      ["user", true],
+    ],
+  );
+});

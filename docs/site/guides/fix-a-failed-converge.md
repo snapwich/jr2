@@ -348,6 +348,10 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
     text then names that policy first:
     `The likely cause is a NetworkPolicy of another owner in the Trial's namespace: <policies>. …`. Remove what admits
     the traffic. Then run the command again.
+  - `… the file system of an emptyDir takes no default ACL: …`: the runtime, such as gVisor, cannot hold the file
+    permissions that jr2 sets on the folder of each [Repo Slot](../reference/glossary.md#repo-slot). No lower Level
+    changes this. Give the [Workspace](../reference/glossary.md#workspace) a node with a different runtime, such as
+    jr2's Kata, or take the Repo Slots out of the `workspace()`. The node can hold a Workspace that has no Repo Slot.
   - `jr2 cannot read the node: <why>`: the short pod that reads the node did not answer. A Pod Security level or a
     policy that refuses that pod in `jr2-system` can cause this. A node that cannot pull the image of the operator can
     cause it too.

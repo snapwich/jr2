@@ -62,8 +62,14 @@
     {
       "program": "work-trial",
       "name": "broken",
-      "line": "jr2.work-trial {\"result\":\"broken\",\"why\":\"the volume takes no default ACL\"}",
-      "read": { "verdict": "broken", "why": "the volume takes no default ACL" }
+      "line": "jr2.work-trial {\"result\":\"broken\",\"why\":\"the volume is not of the pod's fsGroup\"}",
+      "read": { "verdict": "broken", "why": "the volume is not of the pod's fsGroup" }
+    },
+    {
+      "program": "work-trial",
+      "name": "the group alone",
+      "line": "jr2.work-trial {\"result\":\"group\",\"why\":\"the volume takes no default ACL\"}",
+      "read": { "verdict": "group", "why": "the volume takes no default ACL" }
     },
     {
       "program": "work-trial",
