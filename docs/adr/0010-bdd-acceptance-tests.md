@@ -105,8 +105,9 @@ Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
   was a second instance of the same defect). Parallelism does not create those windows, it only samples them more often
   — which is why any tier flake that vanishes at `--parallel 1` should be read as a routability-class defect first, not
   as an isolation bug. Measured: **degree 4 → 8 consecutive runs, 88/88 scenarios, 1m30–1m43s each** on a sealed tree
-  (serial: ~5m). **The wired default is `--parallel 5`** (in the `kind` profile; measured on a host of 16 cpus and 45
-  GB, 2026-12-25: with six workers no scenario was slower than with four, and more than half of the cpu was idle; a
+  (serial: ~5m). **The wired default is `--parallel 6`** (in the `kind` profile; measured on a host of 16 cpus and 45
+  GB: with six workers no scenario was slower than with four, and more than half of the cpu was idle, 2026-12-25; the
+  137 scenarios of the profile passed in 15.0 minutes with six workers and in 16.7 minutes with five, 2026-12-27; a
   direct `npx cucumber-js --profile kind` gets it too); pass `--parallel 1` to bisect a suspected isolation bug. The
   `@docker` scenarios converge a second Instance, so they are in the `kind-docker` profile, which `just e2e-kind` runs
   after the `kind` profile ends: two Instances that converge at once take each other's images from the node
