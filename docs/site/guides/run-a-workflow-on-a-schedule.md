@@ -54,13 +54,11 @@ its run, for example on a laptop that sleeps at night.
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 standing: deps-weekly → deps
 …
-standing deps-weekly → deps: live, run 5b0c2a6e-8f1d-4c3a-9e7b-2d4f6a8c0e12, 0 held items
+standing deps-weekly → deps: live, run 62c7b70d-0aa4-4b15-9d59-ce8b234f00ff, 0 held items
 …
 ```
 
