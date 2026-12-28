@@ -56,8 +56,14 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
   - **Whether the kubelet has the Sandbox pod's sandbox** from the container runtime: the pod's
     `PodReadyToStartContainers` condition, restated as `ReadyToStartContainers`. It is `False` while the kubelet waits
     on a volume of the pod and while the runtime fails to make the sandbox (on jr2's Kata, a guest that did not start,
-    ADR-0085). The pod's status does not tell these two apart; only the pod's events (`FailedMount`,
-    `FailedCreatePodSandBox`) do, and the operator reads no event.
+    ADR-0085). On a kubelet before 1.36 it is also `False` until the pull of the first image ends, so there it does not
+    mean that no sandbox exists, and the operator never replaces a Sandbox (ADR-0021). The pod's status does not tell
+    these apart; only the pod's events (`FailedMount`, `FailedCreatePodSandBox`) do, and the operator does not read
+    these events. `started` stays true from the first time that the operator saw a sandbox of the pod: from then the
+    pod's UID is the pair's.
+  - **A replacement of the Sandbox** (`replaced`): the operator made the Sandbox again one time, because its first pod
+    never started, with that pod's UID, the time, and the operator's words for the fault, which name the pod and its
+    node (ADR-0021).
   - **Each container's restarts and last end** (its reason, exit code and message), for each container of the two pods
     by its name ([ADR-0005](0005-sandbox-pod-composition.md)), and what each container waits on with the kubelet's
     reason and message: the pod's `containerStatuses` and `initContainerStatuses`.
@@ -74,11 +80,12 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
 - **The watch drives everything that polled.**
   - Placing and provisioning wait on watch events: an Unschedulable pod or a quota refusal is a wait with its reason
     (ADR-0064), and a Sandbox pod that the kubelet has no sandbox for when the provision's bound runs out is named as
-    that, with both causes and the pod whose events name which, never as an image that failed its check. A container of
-    a Custodian that crash-loops is seen as it happens, and named: its termination message falls back to its last log
-    lines (`terminationMessagePolicy: FallbackToLogsOnError`), so the fault that ends the provision carries the
-    program's own last words, and each program says them plainly at startup. No reason is invented for what a log line
-    already says.
+    that, with the possible causes and the pod whose events name which, never as an image that failed its check. While
+    the operator makes such a Sandbox again (ADR-0021), the provision waits on, in the same bound, and tells the
+    operator's words. A container of a Custodian that crash-loops is seen as it happens, and named: its termination
+    message falls back to its last log lines (`terminationMessagePolicy: FallbackToLogsOnError`), so the fault that ends
+    the provision carries the program's own last words, and each program says them plainly at startup. No reason is
+    invented for what a log line already says.
   - **Readiness proves the program, not a port.** Each container of a Custodian has an exec probe that asks the program
     itself from inside the container, so the probe needs no rule of the Custodian's policy
     ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)): the Effector's `/healthz`, the health listener

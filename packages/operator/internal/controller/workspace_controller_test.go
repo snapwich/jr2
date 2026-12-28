@@ -669,6 +669,324 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(w.Status.Lost.Message).To(Equal("the sandbox pod " + name + " ended Succeeded with no reason of its own, and no Evicted Event of it came in 10s"))
 	})
 
+	Describe("a Sandbox whose pod the container runtime never started (ADR-0021)", func() {
+		// place gives the Sandbox's pod a node at the clock's time, with the kubelet's word that it has no
+		// sandbox for it.
+		place := func(p *corev1.Pod) *corev1.Pod {
+			Expect(k8sClient.SubResource("binding").Create(ctx, p, &corev1.Binding{
+				ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: ns}, Target: corev1.ObjectReference{Kind: "Node", Name: "node-1"},
+			})).To(Succeed())
+			p = pod(p.Name)
+			at := metav1.NewTime(clock)
+			p.Status.Phase = corev1.PodPending
+			p.Status.Conditions = []corev1.PodCondition{
+				{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: at},
+				{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse, LastTransitionTime: at},
+				{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: at},
+			}
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "sandbox", State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}}}
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+			return p
+		}
+		// stuck brings a Workspace to a Sandbox's pod that has a node and no sandbox.
+		stuck := func(name string) *corev1.Pod {
+			Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+			settle(name)
+			setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
+			settle(name)
+			p := place(agentSandbox(name))
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+			Expect(w.Status.Message).To(ContainSubstring("the kubelet reports no sandbox for it"))
+			return p
+		}
+		// setKubelet gives node-1 a kubelet of this version.
+		setKubelet := func(v string) {
+			var n corev1.Node
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "node-1"}, &n)).To(Succeed())
+			n.Status.NodeInfo.KubeletVersion = v
+			Expect(k8sClient.Status().Update(ctx, &n)).To(Succeed())
+		}
+		// kubeletRemoves ends the graceful delete of a pod, as its kubelet does.
+		kubeletRemoves := func(p *corev1.Pod) {
+			now := pod(p.Name)
+			Expect(now).NotTo(BeNil())
+			Expect(now.UID).To(Equal(p.UID))
+			Expect(now.DeletionTimestamp).NotTo(BeNil(), "the operator deleted the pod")
+			Expect(k8sClient.Delete(ctx, now, client.GracePeriodSeconds(0))).To(Succeed())
+		}
+		pass := func(rr *WorkspaceReconciler, name string) (ctrl.Result, error) {
+			return rr.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		}
+
+		// restart is a new operator on the client c, which holds nothing of the one before it.
+		restart := func(c client.Client) *WorkspaceReconciler {
+			return &WorkspaceReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys,
+				Operator: r.Operator, Now: r.Now, CapabilityKey: r.CapabilityKey}
+		}
+
+		It("replaces it one time after the bound, when the old pod is gone, and comes to Ready", func() {
+			const name = "ws-start"
+			old := stuck(name)
+			oldCR := sandboxCR(name).GetUID()
+			custodian := get(name).Status.Custodian.Pod.UID
+
+			By("no replacement before the bound, and a pass at the bound")
+			clock = clock.Add(SandboxStartBound - time.Second)
+			settle(name)
+			res, err := pass(r, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.RequeueAfter).To(Equal(time.Second))
+			Expect(sandboxCR(name).GetUID()).To(Equal(oldCR))
+			Expect(pod(name).DeletionTimestamp).To(BeNil())
+			Expect(get(name).Status.Replaced).To(BeNil())
+
+			By("after the bound: the old pod is on its way out, and no next CR is there")
+			clock = clock.Add(time.Second)
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending), w.Status.Message)
+			Expect(w.Status.Lost).To(BeNil())
+			Expect(sandboxCR(name)).To(BeNil(), "no CR beside the old pod")
+			Expect(pod(name).DeletionTimestamp).NotTo(BeNil())
+			Expect(w.Status.Replaced.SandboxUID).To(Equal(string(oldCR)))
+			Expect(w.Status.Replaced.UID).To(Equal(string(old.UID)))
+			Expect(w.Status.Replaced.At.Time).To(BeTemporally("==", clock))
+			Expect(w.Status.Message).To(HavePrefix("waiting until the pod " + name))
+			Expect(w.Status.Message).To(ContainSubstring("the operator makes the Sandbox again one time, because its first pod " + name))
+			Expect(w.Status.Message).To(ContainSubstring("did not start on the node node-1 in 60 s"))
+
+			By("the old pod gone: a next CR as the first, with no pod recorded")
+			kubeletRemoves(old)
+			w = settle(name)
+			cr := sandboxCR(name)
+			Expect(cr).NotTo(BeNil())
+			Expect(cr.GetUID()).NotTo(Equal(oldCR))
+			Expect(cr.GetAnnotations()).NotTo(HaveKey(ws.AnnotationPodUID))
+			Expect(w.Status.Sandbox.UID).To(Equal(string(cr.GetUID())))
+			Expect(w.Status.Sandbox.Pod).To(BeNil())
+			Expect(w.Status.Message).To(ContainSubstring("its first pod"), "the words name the first fault")
+			Expect(w.Status.Custodian.Pod.UID).To(Equal(custodian), "the Custodian pod is made one time")
+
+			By("the next pod is the pair's pod, by its UID")
+			next := agentSandbox(name)
+			settle(name)
+			Expect(sandboxCR(name).GetAnnotations()).To(HaveKeyWithValue(ws.AnnotationPodUID, string(next.UID)))
+			setStatus(pod(name), true, "10.244.0.8", nil)
+			w = settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
+			Expect(w.Status.Message).To(BeEmpty())
+			Expect(w.Status.Sandbox.Started).To(BeTrue())
+			Expect(w.Status.Sandbox.Pod.UID).To(Equal(string(next.UID)))
+		})
+
+		It("replaces no second time, and names the first fault while the next pod waits", func() {
+			const name = "ws-start-two"
+			old := stuck(name)
+			clock = clock.Add(SandboxStartBound)
+			settle(name)
+			kubeletRemoves(old)
+			settle(name)
+			next := place(agentSandbox(name))
+			clock = clock.Add(10 * SandboxStartBound)
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+			Expect(pod(name).UID).To(Equal(next.UID))
+			Expect(pod(name).DeletionTimestamp).To(BeNil())
+			Expect(w.Status.Replaced.UID).To(Equal(string(old.UID)))
+			Expect(w.Status.Message).To(ContainSubstring(string(old.UID)))
+
+			By("the next pod gone is Lost")
+			Expect(k8sClient.Delete(ctx, pod(name), client.GracePeriodSeconds(0))).To(Succeed())
+			w = settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+			Expect(w.Status.Lost.Reason).To(Equal("PodDeleted"))
+			Expect(w.Status.Lost.UID).To(Equal(string(next.UID)))
+		})
+
+		DescribeTable("never replaces a pod with a sign of a sandbox, or of which the kubelet says nothing",
+			func(name string, edit func(*corev1.PodStatus)) {
+				p := stuck(name)
+				edit(&p.Status)
+				Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+				clock = clock.Add(10 * SandboxStartBound)
+				w := settle(name)
+				Expect(w.Status.Replaced).To(BeNil())
+				Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+				Expect(pod(name).DeletionTimestamp).To(BeNil())
+			},
+			Entry("the condition is True", "ws-sign-true", func(s *corev1.PodStatus) { s.Conditions[1].Status = corev1.ConditionTrue }),
+			Entry("it has an address", "ws-sign-ip", func(s *corev1.PodStatus) { s.PodIP = "10.244.0.8"; s.PodIPs = []corev1.PodIP{{IP: s.PodIP}} }),
+			Entry("a container ran", "ws-sign-ran", func(s *corev1.PodStatus) {
+				s.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}
+			}),
+			Entry("the kubelet wrote no condition", "ws-sign-none", func(s *corev1.PodStatus) { s.Conditions = s.Conditions[:1] }),
+		)
+
+		DescribeTable("never replaces a pod of a node whose kubelet can say False of a pod that has its sandbox",
+			func(name string, node func()) {
+				p := stuck(name)
+				node()
+				clock = clock.Add(10 * SandboxStartBound)
+				w := settle(name)
+				Expect(w.Status.Replaced).To(BeNil())
+				Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+				Expect(w.Status.Message).To(ContainSubstring("a kubelet older than 1.36 still pulls an image"))
+				Expect(pod(name).UID).To(Equal(p.UID))
+				Expect(pod(name).DeletionTimestamp).To(BeNil())
+			},
+			Entry("an older kubelet", "ws-kubelet-old", func() { setKubelet("v1.35.9+k3s1") }),
+			Entry("a version that is not readable", "ws-kubelet-odd", func() { setKubelet("unknown") }),
+			Entry("no version", "ws-kubelet-none", func() { setKubelet("") }),
+			Entry("a node that is gone", "ws-kubelet-gone", func() {
+				Expect(k8sClient.DeleteAllOf(ctx, &corev1.Node{})).To(Succeed())
+			}),
+		)
+
+		It("replaces nothing while it cannot read the node, and tries again", func() {
+			const name = "ws-kubelet-unread"
+			stuck(name)
+			clock = clock.Add(SandboxStartBound)
+			wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			rr := restart(k8sClient)
+			rr.APIReader = interceptor.NewClient(wc, noNodes)
+			_, err = pass(rr, name)
+			Expect(err).To(MatchError(ContainSubstring("reading the kubelet's version of the node node-1")))
+			Expect(get(name).Status.Replaced).To(BeNil())
+			Expect(settle(name).Status.Replaced).NotTo(BeNil())
+		})
+
+		It("remembers a sandbox that ended: its pod is never replaced, and is Lost when it is gone", func() {
+			const name = "ws-start-ended"
+			p := stuck(name)
+			p.Status.Conditions[1].Status = corev1.ConditionTrue
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+			Expect(settle(name).Status.Sandbox.Started).To(BeTrue())
+			p.Status.Conditions[1].Status = corev1.ConditionFalse
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+			clock = clock.Add(10 * SandboxStartBound)
+			w := settle(name)
+			Expect(w.Status.Replaced).To(BeNil())
+			Expect(w.Status.Sandbox.Started).To(BeTrue())
+			Expect(k8sClient.Delete(ctx, pod(name), client.GracePeriodSeconds(0))).To(Succeed())
+			Expect(settle(name).Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		})
+
+		It("judges a pod that never started and that another deleted before the bound Lost", func() {
+			const name = "ws-start-deleted"
+			stuck(name)
+			Expect(k8sClient.Delete(ctx, pod(name))).To(Succeed())
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+			Expect(w.Status.Lost.Reason).To(Equal("PodTerminating"))
+		})
+
+		It("goes on after a restart of the operator at each step of the replacement", func() {
+			const name = "ws-start-restart"
+			old := stuck(name)
+			clock = clock.Add(SandboxStartBound)
+
+			By("between the record and the first delete")
+			wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = pass(restart(interceptor.NewClient(wc, interceptor.Funcs{
+				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+					return errors.New("the operator stops here")
+				},
+			})), name)
+			Expect(err).To(HaveOccurred())
+			Expect(get(name).Status.Replaced).NotTo(BeNil(), "the record lands before the delete")
+			Expect(pod(name).DeletionTimestamp).To(BeNil())
+
+			By("between the delete and the end of the old pod")
+			r = restart(k8sClient)
+			_, err = pass(r, name)
+			Expect(err).NotTo(HaveOccurred())
+			kubeletRemoves(old)
+
+			By("between the end of the old pod and the next create")
+			r = restart(k8sClient)
+			_, err = pass(r, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(get(name).Status.Sandbox).To(BeNil())
+			Expect(sandboxCR(name)).To(BeNil())
+
+			r = restart(k8sClient)
+			w := settle(name)
+			Expect(w.Status.Lost).To(BeNil(), w.Status.Message)
+			Expect(sandboxCR(name)).NotTo(BeNil())
+			setStatus(agentSandbox(name), true, "10.244.0.8", nil)
+			Expect(settle(name).Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
+		})
+
+		It("keeps a pod that started between the record and its delete", func() {
+			const name = "ws-start-late"
+			old := stuck(name)
+			oldCR := sandboxCR(name).GetUID()
+			clock = clock.Add(SandboxStartBound)
+			wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			started := false
+			late := restart(interceptor.NewClient(wc, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if !started {
+						started = true
+						setStatus(pod(name), true, "10.244.0.8", nil)
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			}))
+			_, err = pass(late, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(started).To(BeTrue())
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseReady), w.Status.Message)
+			Expect(w.Status.Replaced).To(BeNil())
+			Expect(pod(name).UID).To(Equal(old.UID))
+			Expect(sandboxCR(name).GetUID()).To(Equal(oldCR))
+		})
+
+		It("is not Lost when the cache shows the object as it was before the replacement", func() {
+			const name = "ws-start-stale"
+			old := stuck(name)
+			before, oldCR := get(name), sandboxCR(name)
+			crInCache := true
+			clock = clock.Add(SandboxStartBound)
+			wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			lagging := restart(interceptor.NewClient(wc, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if w, ok := obj.(*jr2v1alpha1.Workspace); ok {
+						before.DeepCopyInto(w)
+						return nil
+					}
+					if u, ok := obj.(*unstructured.Unstructured); ok && crInCache {
+						oldCR.DeepCopyInto(u)
+						return nil
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}))
+			settle(name)
+			By("the old pod is being deleted, and the cache still shows its CR")
+			_, err = pass(lagging, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(get(name).Status.Lost).To(BeNil())
+			By("the cache shows no CR")
+			crInCache = false
+			_, err = pass(lagging, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(get(name).Status.Lost).To(BeNil())
+			By("the next CR is made")
+			kubeletRemoves(old)
+			w := settle(name)
+			_, err = pass(lagging, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(get(name).Status).To(Equal(w.Status), "a pass from an old read writes nothing")
+		})
+	})
+
 	It("does not take a pod that another controller owns as the Sandbox's pod", func() {
 		const name = "ws-foreign"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
@@ -1235,7 +1553,7 @@ var _ = Describe("Workspace Controller", func() {
 
 	It("refuses a Workspace with Docker access where the admin accepted the Level node, and makes nothing for it", func() {
 		setRecord(accepted)
-		setNode("node-1", ws.NoRuntimeClass, map[ws.ProofKey]ws.Level{ws.RequirementFence: ws.LevelFull, ws.RequirementLimits: ws.LevelFull, ws.FunctionWork: ws.LevelFull})
+		setNode("node-1", ws.NoRuntimeClass, map[ws.ProofKey]ws.Level{ws.RequirementFence: ws.LevelFull, ws.RequirementLimits: ws.LevelFull, ws.FunctionWork: ws.ValueFull})
 		const name = "ws-docker-refused"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, review))).To(Succeed())
 		w := settle(name)

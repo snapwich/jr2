@@ -496,7 +496,7 @@ test("a kernel that is not its own takes the Proofs that stand on it, also where
     // The policy `jr2-sandbox-privileged` and the kubelet read this label alone.
     assert.ok(!labels.includes(proofLabel("kernel", KATA_RUNTIME_CLASS)), line);
     // The converge itself goes on where the record accepts the node's kernel: a Sandbox with no Docker access needs none.
-    const unmet = unmetNeeds(needsOf(open, false), proofsOf(k.nodes[0] as ProofNode).get(KATA_RUNTIME_CLASS));
+    const unmet = unmetNeeds(needsOf(open), proofsOf(k.nodes[0] as ProofNode).get(KATA_RUNTIME_CLASS));
     assert.equal(unmet.length === 0, line !== "stuck");
   }
 });
@@ -533,7 +533,7 @@ test("a reach that was tried with no privilege never joins a Proof of privilege 
   assert.equal(proofs(k)["node-reach"], undefined);
   // With `isolated` required again, the node serves no Docker access until the reach is tried with each right.
   const unmet = () =>
-    unmetNeeds(needsOf(KATA, true), proofsOf(k.nodes[0] as ProofNode).get(KATA_RUNTIME_CLASS)).map(
+    unmetNeeds(needsOf(KATA, { docker: true }), proofsOf(k.nodes[0] as ProofNode).get(KATA_RUNTIME_CLASS)).map(
       (n) => n.requirement,
     );
   assert.deepEqual(unmet(), ["node-reach"]);

@@ -17,8 +17,8 @@ import (
 // which the operator reads by `assembly` and `workspace`. So an object cannot name an image, a
 // Secret, a Size or a host.
 //
-// Each field but `shutdownTime` is fixed at create: the operator composes each pod of a pair one
-// time (ADR-0001, ADR-0021), so a later change could reach no pod.
+// Each field but `shutdownTime` is fixed at create: the operator composes the pair from the object as
+// it was made (ADR-0001, ADR-0021), so a later change could reach no pod.
 // +kubebuilder:validation:XValidation:rule="has(self.repos) == has(oldSelf.repos)",message="repos is immutable"
 type WorkspaceSpec struct {
 	// Assembly is the hash of the Assembly that the run holds (ADR-0069): 12 hex digits. The
@@ -251,6 +251,11 @@ type SandboxState struct {
 	// UID is the UID of the Sandbox CR.
 	// +optional
 	UID string `json:"uid,omitempty"`
+	// Started is true from the first time that the operator sees that the container runtime made the
+	// sandbox of the CR's pod. It stays true for that CR. The operator can replace the Sandbox while it
+	// is false, and never after (ADR-0021), so the Orchestrator trusts the pod's UID only when it is true.
+	// +optional
+	Started bool `json:"started,omitempty"`
 	// Ready is agent-sandbox's Ready condition of the CR. Its reason `ReconcilerError` carries a
 	// quota's refusal of the pod create (ADR-0063). It is not the verdict of the pair.
 	// +optional
@@ -258,6 +263,21 @@ type SandboxState struct {
 	// Pod is the Sandbox's pod.
 	// +optional
 	Pod *PodState `json:"pod,omitempty"`
+}
+
+// ReplacedState is the Sandbox CR that the operator replaced, because the container runtime never
+// made the sandbox of its pod (ADR-0021).
+type ReplacedState struct {
+	// SandboxUID is the UID of the Sandbox CR that the operator replaced. While `sandbox.uid` is this
+	// UID, the operator removes that CR and its pod; it makes the next CR only when both are gone.
+	SandboxUID string `json:"sandboxUid"`
+	// UID is the UID of the pod that never started. It names the Incident of the run (ADR-0087).
+	UID string `json:"uid"`
+	// Message holds the operator's words for the fault: the pod, its node, the time that it had, and
+	// what the condition said.
+	Message string `json:"message"`
+	// At is when the operator judged it: the time of the Incident.
+	At metav1.Time `json:"at"`
 }
 
 // LostState is the verdict of ADR-0021.
@@ -312,6 +332,11 @@ type WorkspaceStatus struct {
 	// Sandbox is the Sandbox's part.
 	// +optional
 	Sandbox *SandboxState `json:"sandbox,omitempty"`
+	// Replaced is the Sandbox that the operator replaced, because its pod never started. The operator
+	// writes it before it deletes anything, and replaces no Sandbox of an object whose status has it:
+	// one time for each object (ADR-0021).
+	// +optional
+	Replaced *ReplacedState `json:"replaced,omitempty"`
 	// Lost is the verdict, when the phase is Lost.
 	// +optional
 	Lost *LostState `json:"lost,omitempty"`

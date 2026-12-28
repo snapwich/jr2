@@ -21,6 +21,7 @@ export const INCIDENT_KINDS = [
   "memory-kill",
   "kernel-kill",
   "sandbox-lost",
+  "sandbox-replaced",
   "harness-restart",
   "runaway",
   "provider-error",
@@ -38,6 +39,8 @@ type Where = { at: string; workspace?: string; agent?: string };
  * - `kernel-kill`: the kernel killed; the `processes` that the guard counted and their `cause`, or
  *   the container's end (`reason`, `exitCode`, and `limit` when the end was `OOMKilled`).
  * - `sandbox-lost`: the Sandbox is gone; `reason` is jr2's word for how.
+ * - `sandbox-replaced`: the operator makes the Sandbox again, because its first pod never started
+ *   (ADR-0021); `message` is the operator's words, which name that pod and its node.
  * - `harness-restart`: a Harness restarted under a Turn; `harness: "instance"` for the Instance
  *   Harness, or the Custodian's end (`reason`, `exitCode`).
  * - `runaway`: a Turn was a Runaway; `reroll` says whether the Agent may try again.
@@ -50,6 +53,7 @@ export type Incident = Where &
     | { kind: "memory-kill"; peak?: string; limit?: string; top?: KilledProcess[] }
     | { kind: "kernel-kill"; processes?: number; cause?: KillCause; limit?: string; reason?: string; exitCode?: number }
     | { kind: "sandbox-lost"; reason: string; message?: string }
+    | { kind: "sandbox-replaced"; message: string }
     | { kind: "harness-restart"; harness?: "instance"; reason?: string; exitCode?: number }
     | { kind: "runaway"; reroll: boolean; message?: string }
     | { kind: "provider-error"; limit: boolean; message?: string }
@@ -118,6 +122,8 @@ export const incidentKey = {
   kernelKill: (sandboxUid: string, finishedAt: string) => `kernel:${sandboxUid}:${finishedAt}`,
   /** A lost Sandbox, by its pod's UID, or its object's UID when no pod was seen. */
   sandboxLost: (uid: string) => `lost:${uid}`,
+  /** A Sandbox that is made again, by the UID of its pod that never started. */
+  sandboxReplaced: (podUid: string) => `replaced:${podUid}`,
   /** The `n`th restart of a Sandbox's Custodian, by the Custodian pod's UID. */
   harnessRestart: (custodianUid: string, n: number) => `restart:${custodianUid}:${n}`,
   /** A restart of the Instance Harness, by the new Harness's `boot`, or by the Submission it cut
@@ -493,6 +499,8 @@ function facts(incident: Incident): LogPair[] {
         ["reason", incident.reason],
         ["msg", incident.message],
       ];
+    case "sandbox-replaced":
+      return [["msg", incident.message]];
     case "harness-restart":
       return [
         ["harness", incident.harness],

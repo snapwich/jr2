@@ -3,9 +3,10 @@
 // cluster's admin runs this command. `jr2 cluster init` ends with the same step ({@link proveNodes}).
 //
 // The exit code is 1 when a node where a Trial ran can serve no Sandbox, when the operator's bound does not hold, or when no
-// Trial ran on any node. A bound whose policy is not on the cluster was not tried, and does not count. A node that is left
-// out before a Trial (it is cordoned, no RuntimeClass of the record selects it, or its read gave no result) does not count:
-// the report names it with the cause.
+// Trial ran on any node. A node with `work` at `group` serves the Sandbox of a Workspace with no Repo Slot, so it
+// is no failure, and the last line names it. A bound whose policy is not on the cluster was not tried, and does not count.
+// A node that is left out before a Trial (it is cordoned, no RuntimeClass of the record selects it, or its read gave no
+// result) does not count: the report names it with the cause.
 
 import { clusterNodes } from "./cluster-images.ts";
 import { readClusterRecord, runtimeClassesOf, type ClusterRecord } from "./converge/cluster-record.ts";
@@ -16,7 +17,10 @@ import type { Excluded, NodeObject } from "./converge/nodes.ts";
 import { boundFails, operatorLine, trialOperatorBound } from "./converge/operator-trial.ts";
 import { needsOf } from "./converge/proofs.ts";
 import {
+  afterAccept,
+  groupOnlyNodes,
   lowerLevelOffers,
+  NO_ACL_WORKSPACE,
   nodeStates,
   reportLines,
   unservedNodes,
@@ -64,6 +68,9 @@ export const nodeReadNotice = (command: string): string =>
 export const excludedLines = (excluded: readonly Excluded[]): string[] =>
   excluded.map((e) => `  left out: ${e.name}: ${e.reason}`);
 
+/** No Instance asks here, so a node counts when it serves the Workspace that needs the least. */
+const EACH_KIND = { noAcl: true } as const;
+
 /** What a run of the Trials showed: what holds on each node now, and the operator's bound. */
 export type Proved = { states: readonly NodeState[]; bound: Verdict };
 
@@ -87,7 +94,8 @@ export async function proveNodes(
   const tried = await runTrials(kube, { ...opts, tried: EACH_TRIAL, at });
   const results = await recordProofs(kube, { nodes: opts.nodes, results: tried, record: opts.record, at, ...ctx });
   const states = nodeStates(results, at);
-  const report = { record: opts.record, states, what: "node", docker: "tried", also: [operatorLine(bound)] } as const;
+  const also = [operatorLine(bound)];
+  const report = { record: opts.record, states, what: "node", docker: "tried", ...EACH_KIND, also } as const;
   for (const line of reportLines(report)) opts.log(line);
   for (const line of excludedLines(opts.excluded)) opts.log(line);
   const live = { record: opts.record, nodes: opts.nodes, states, otherNodes: false, ...ctx };
@@ -97,10 +105,10 @@ export async function proveNodes(
 
 /** The end of a run of the Trials: the exit code, and each lower Level that would cover a failure. */
 export function proveOutcome({ states, bound }: Proved, record: ClusterRecord): { code: 0 | 1; offers: Offer[] } {
-  const unserved = unservedNodes(states, needsOf(record, false));
+  const unserved = unservedNodes(states, needsOf(record, EACH_KIND));
   return {
     code: unserved.length > 0 || !states.some(wasTried) || boundFails(bound) ? 1 : 0,
-    offers: lowerLevelOffers(states, record),
+    offers: lowerLevelOffers(states, record, EACH_KIND),
   };
 }
 
@@ -124,14 +132,18 @@ function nodeOutcome(command: string, states: readonly NodeState[], record: Clus
         : `${command}: no Trial ran: no node can run a pod with ${classes}, which the cluster's record names (ADR-0089)`,
     ];
   }
-  const unserved = unservedNodes(states, needsOf(record, false));
-  if (unserved.length === 0) return [`${command}: each node where a Trial ran can serve a Sandbox`];
+  const unserved = unservedNodes(states, needsOf(record, EACH_KIND));
+  if (unserved.length === 0) {
+    const group = groupOnlyNodes(states, record);
+    const only = group.length > 0 ? `, ${group.join(", ")} only one of ${NO_ACL_WORKSPACE} (ADR-0005, ADR-0089)` : "";
+    return [`${command}: each node where a Trial ran can serve a Sandbox${only}`];
+  }
   return [
     `${command}: ${unserved.join(", ")} can serve no Sandbox (ADR-0089)`,
-    ...lowerLevelOffers(states, record).map(
+    ...lowerLevelOffers(states, record, EACH_KIND).map(
       (o) =>
         `  to accept a lower Level for the whole cluster: jr2 cluster accept ${o.requirement} ${o.level}, then ` +
-        "jr2 cluster prove",
+        `jr2 cluster prove${afterAccept(o)}`,
     ),
   ];
 }

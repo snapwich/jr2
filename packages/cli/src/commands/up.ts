@@ -261,6 +261,7 @@ import {
   namedClasses,
   tryCustodianFence,
   ofClass,
+  placeWords,
   unnamedClassRefusal,
   workflowNames,
 } from "../converge/up-requirements.ts";
@@ -886,12 +887,14 @@ export async function up(args: string[], io: Io): Promise<number> {
   const sayLandings = async (): Promise<void> => {
     if (requirements === undefined || config.platforms !== undefined) return;
     const landings = requirements.landings();
-    for (const { nodeClass, set, plain, docker: withDocker } of landings) {
+    for (const { nodeClass, set, places } of landings) {
       if (set.nodes.length > 0) {
         const of = nodeClass === undefined ? "" : ` (Node class ${JSON.stringify(nodeClass)})`;
-        activity(io, `sandbox nodes${of}: ${plain.join(", ")}`);
-        if (set.members.some((m) => m.docker === true) && withDocker.length < plain.length) {
-          activity(io, `sandbox nodes${of} for Docker access: ${withDocker.join(", ")}`);
+        const [first, ...others] = places;
+        activity(io, `sandbox nodes${of}: ${first!.nodes.join(", ")}`);
+        for (const p of others) {
+          if (p.nodes.join() === first!.nodes.join()) continue;
+          activity(io, `sandbox nodes${of} for ${placeWords(p, first!)}: ${p.nodes.join(", ")}`);
         }
         continue;
       }
@@ -928,18 +931,17 @@ export async function up(args: string[], io: Io): Promise<number> {
     // moves, and an autoscaler may bring a bigger node for the Pending pod. A node that reports no
     // allocatable is an unknown, never a no. One line per distinct Size, naming its workflows.
     // A Sandbox pod also holds the overhead of its RuntimeClass on the node, such as the cost of a VM (ADR-0085, ADR-0064).
-    for (const { nodeClass, set, plain, docker: withDocker, runtimeClass, dockerClass } of landings) {
+    for (const { nodeClass, set, of: placeOf } of landings) {
       const unheld = new Map<string, SetMember[]>();
       for (const member of set.members) {
         const { size } = member;
-        const lands = member.docker === true ? dockerClass : runtimeClass;
+        const { nodes: names, runtimeClass: lands } = placeOf(member);
         const overhead = podOverhead(runtimeClasses.find((c) => c.metadata.name === lands));
         const withVm =
           overhead.memoryBytes + overhead.cpuMillis > 0
             ? `, and the overhead of the RuntimeClass ${lands} (memory ${formatMemory(overhead.memoryBytes)}, cpu ` +
               `${formatCpu(overhead.cpuMillis)}) on top`
             : "";
-        const names = member.docker === true ? withDocker : plain;
         const landing = set.nodes.filter((n) => names.includes(n.metadata.name));
         if (landing.length === 0 || anyNodeHolds(landing, size, overhead) !== false) continue;
         const key = `memory ${formatMemory(size.memory.bytes)}, cpu ${formatCpu(size.cpu.millis)}${withVm}`;

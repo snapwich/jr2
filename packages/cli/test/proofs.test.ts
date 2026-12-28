@@ -12,12 +12,13 @@ import {
   proofsOf,
   PROOFS_ANNOTATION,
   unmetNeeds,
+  workspaceKindOf,
   writeProofs,
   type Need,
   type ProofChange,
   type ProofKey,
   type ProofNode,
-  type ProvenLevel,
+  type ProofValue,
 } from "../src/converge/proofs.ts";
 
 const file = JSON.parse(
@@ -34,7 +35,14 @@ const file = JSON.parse(
     annotationText?: string;
     proofs: Record<string, Record<string, string>>;
   }>;
-  needs: Array<{ name: string; accepted: Record<string, string>; docker: boolean; needs: Need[] }>;
+  needs: Array<{
+    name: string;
+    accepted: Record<string, string>;
+    docker: boolean;
+    repoSlot: boolean;
+    userContainer: boolean;
+    needs: Need[];
+  }>;
 };
 
 /** The Proofs that count, as RuntimeClass, Requirement and Level. */
@@ -67,14 +75,20 @@ test("the cases of packages/operator/testdata/proofs.cases.json, which the opera
       const accepted = Object.fromEntries(
         Object.entries(c.accepted).map(([r, level]) => [r, { level, date: "2026-12-20" } as Accepted]),
       );
-      assert.deepEqual(needsOf({ ...noClusterRecord(), accepted }, c.docker), c.needs);
+      // As the walk of a Machine gives it, also with the User Container, which has no part in the rule.
+      const kind = workspaceKindOf({
+        ...(c.docker ? { docker: true as const } : {}),
+        ...(c.repoSlot ? {} : { noSlot: true as const }),
+        ...(c.userContainer ? { userContainer: true as const } : {}),
+      });
+      assert.deepEqual(needsOf({ ...noClusterRecord(), accepted }, kind), c.needs);
     });
   }
 });
 
 const AT = "2026-12-26T10:15:30.123Z";
 const KATA = "kata-jr2";
-const p = (requirement: ProofKey, level: ProvenLevel, runtimeClass = KATA) => ({
+const p = (requirement: ProofKey, level: ProofValue, runtimeClass = KATA) => ({
   runtimeClass,
   requirement,
   level,
@@ -257,9 +271,9 @@ test("a write that jr2 may not make names the node, the right and the admin's co
 });
 
 test("unmetNeeds: a Level that is not one of the need's is unmet, and so is no Proof", () => {
-  const needs = needsOf(noClusterRecord(), false);
+  const needs = needsOf(noClusterRecord());
   const at = AT;
-  const all = new Map<ProofKey, { level: ProvenLevel; at: string }>([
+  const all = new Map<ProofKey, { level: ProofValue; at: string }>([
     ["fence", { level: "full", at }],
     ["kernel", { level: "own", at }],
     ["node-reach", { level: "no-listeners", at }],
@@ -279,7 +293,7 @@ test("a new Proof of the kernel, where none counted, takes away each older Proof
   const kube = fake();
   await writeProofs(kube, change({ proven: [...withDocker, p("fence", "full", "other")] }), {});
   const open = { ...noClusterRecord(), accepted: { "node-reach": { level: "open", date: "2026-12-26" } } } as const;
-  const serves = () => unmetNeeds(needsOf(open, false), proofsOf(kube.node!).get(KATA)).length === 0;
+  const serves = () => unmetNeeds(needsOf(open), proofsOf(kube.node!).get(KATA)).length === 0;
   assert.ok(!serves(), "no Proof of the kernel");
   await writeProofs(kube, change({ proven: [p("kernel", "own")] }), {});
   assert.deepEqual(levels(kube.node!), { [KATA]: { kernel: "own" }, other: { fence: "full" } });

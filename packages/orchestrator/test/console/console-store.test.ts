@@ -1608,6 +1608,7 @@ test("the Incidents: a memory kill names its peak, its limit and its top process
       ],
     },
     { kind: "sandbox-lost", at: "t", reason: "deleted", message: "the pod is gone" },
+    { kind: "sandbox-replaced", at: "t", message: "its first pod did not start" },
     { kind: "provider-error", at: "t", limit: true },
     { kind: "orchestrator-restart", at: "t" },
     { kind: "a-newer-kind", at: "t" },
@@ -1615,6 +1616,7 @@ test("the Incidents: a memory kill names its peak, its limit and its top process
   assert.deepEqual(lines, [
     `memory-kill in ws (coder): peak 1.9Gi of 2Gi; top node${FFFD} 1Gi, sh 3Mi`,
     "sandbox-lost: reason deleted; the pod is gone",
+    "sandbox-replaced: its first pod did not start",
     "provider-error: provider limit",
     "orchestrator-restart",
     "a-newer-kind",

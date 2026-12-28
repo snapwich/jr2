@@ -22,6 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	jr2v1alpha1 "github.com/snapwich/jr2/packages/operator/api/jr2/v1alpha1"
 )
 
 func readCases(t *testing.T, file string, into any) {
@@ -114,7 +116,10 @@ func TestTheProofsCases(t *testing.T) {
 			Name     string             `json:"name"`
 			Accepted map[ProofKey]Level `json:"accepted"`
 			Docker   bool               `json:"docker"`
-			Needs    []Need             `json:"needs"`
+			// What the Workspace has: NeedsACL reads it from the facts and the Workspace object.
+			RepoSlot      bool   `json:"repoSlot"`
+			UserContainer bool   `json:"userContainer"`
+			Needs         []Need `json:"needs"`
 		} `json:"needs"`
 	}
 	readCases(t, "proofs.cases.json", &file)
@@ -142,7 +147,15 @@ func TestTheProofsCases(t *testing.T) {
 			for r, l := range tc.Accepted {
 				rec.Accepted[r] = Accepted{Level: l}
 			}
-			if got := rec.Needs(tc.Docker); !reflect.DeepEqual(got, tc.Needs) {
+			f := &WorkspaceFacts{}
+			if tc.UserContainer {
+				f.User = &UserContainer{}
+			}
+			perRun := []jr2v1alpha1.RepoSlot{}
+			if tc.RepoSlot {
+				perRun = append(perRun, jr2v1alpha1.RepoSlot{})
+			}
+			if got := rec.Needs(tc.Docker, NeedsACL(f, perRun)); !reflect.DeepEqual(got, tc.Needs) {
 				t.Fatalf("got %v, want %v", got, tc.Needs)
 			}
 		})
@@ -165,7 +178,7 @@ func provenNode(name, class string, levels map[ProofKey]Level) corev1.Node {
 
 func levelsBut(over map[ProofKey]Level) map[ProofKey]Level {
 	m := map[ProofKey]Level{RequirementFence: LevelFull, RequirementKernel: LevelOwn, RequirementNodeReach: LevelIsolated,
-		RequirementLimits: LevelFull, RequirementPrivilege: LevelFull, FunctionWork: LevelFull, FunctionDocker: LevelFull}
+		RequirementLimits: LevelFull, RequirementPrivilege: LevelFull, FunctionWork: ValueFull, FunctionDocker: ValueFull}
 	for r, l := range over {
 		if l == "" {
 			delete(m, r)
@@ -269,10 +282,10 @@ func TestSelectNodes(t *testing.T) {
 		{"Docker access below own, by a stale Proof", accept(LevelNode, LevelOpen, "kata-jr2"), docker, "", []corev1.Node{oldKernel}, "", 0, nil, "accepted the Level `node`"},
 		{"Docker access where one node proves its own kernel", accept(LevelNode, LevelOpen, "kata-jr2"), docker, "", []corev1.Node{a}, "kata-jr2", 1, nil, ""},
 		{"the Level node", accept(LevelNode, LevelOpen), full, "",
-			[]corev1.Node{provenNode("n", NoRuntimeClass, map[ProofKey]Level{RequirementFence: LevelFull, RequirementLimits: LevelFull, FunctionWork: LevelFull})}, NoRuntimeClass, 1, nil, ""},
+			[]corev1.Node{provenNode("n", NoRuntimeClass, map[ProofKey]Level{RequirementFence: LevelFull, RequirementLimits: LevelFull, FunctionWork: ValueFull})}, NoRuntimeClass, 1, nil, ""},
 		{"the Level node still needs the Fence", accept(LevelNode, LevelOpen), full, "",
-			[]corev1.Node{provenNode("n", NoRuntimeClass, map[ProofKey]Level{RequirementLimits: LevelFull, FunctionWork: LevelFull})}, NoRuntimeClass, 0, nil, ""},
-		{"a node where /work takes no default ACL", accept("", "", "kata-jr2"), full, "",
+			[]corev1.Node{provenNode("n", NoRuntimeClass, map[ProofKey]Level{RequirementLimits: LevelFull, FunctionWork: ValueFull})}, NoRuntimeClass, 0, nil, ""},
+		{"a node with no Proof of /work", accept("", "", "kata-jr2"), full, "",
 			[]corev1.Node{provenNode("a", "kata-jr2", levelsBut(map[ProofKey]Level{FunctionWork: ""})), b}, "kata-jr2", 1, nil, ""},
 		{"a node where Docker does not work serves a Sandbox with no Docker access", accept("", "", "kata-jr2"), full, "",
 			[]corev1.Node{provenNode("a", "kata-jr2", levelsBut(map[ProofKey]Level{FunctionDocker: ""}))}, "kata-jr2", 1, nil, ""},
@@ -287,7 +300,7 @@ func TestSelectNodes(t *testing.T) {
 			&WorkspaceFacts{Docker: &DockerAccess{}, Placement: leftOut("kata-jr2", "a").Placement}, "", []corev1.Node{a}, "kata-jr2", 0, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			on, why, err := SelectNodes(tc.rec, tc.f, tc.class, lister(tc.nodes...))
+			on, why, err := SelectNodes(tc.rec, tc.f, nil, tc.class, lister(tc.nodes...))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -317,10 +330,69 @@ func TestSelectNodes(t *testing.T) {
 	}
 	away := errors.New("nodes is forbidden")
 	for _, f := range []*WorkspaceFacts{full, docker} {
-		on, why, err := SelectNodes(accept(LevelNode, LevelOpen, "kata-jr2"), f, "", func(labels.Selector) ([]corev1.Node, error) { return nil, away })
+		on, why, err := SelectNodes(accept(LevelNode, LevelOpen, "kata-jr2"), f, nil, "", func(labels.Selector) ([]corev1.Node, error) { return nil, away })
 		if !errors.Is(err, away) || on != nil || why != "" {
 			t.Fatalf("a node list that fails: %+v, %q, %v", on, why, err)
 		}
+	}
+}
+
+// A Workspace with a Repo Slot needs a default ACL on /work, and each other one takes a node where the group
+// alone shares it (ADR-0005, ADR-0089).
+func TestTheValueOfWorkThatAWorkspaceNeeds(t *testing.T) {
+	group := provenNode("g", onKata, levelsBut(map[ProofKey]Level{FunctionWork: ValueGroup}))
+	full := provenNode("f", onKata, levelsBut(nil))
+	perRun := []jr2v1alpha1.RepoSlot{{}}
+	for _, tc := range []struct {
+		name  string
+		f     *WorkspaceFacts
+		repos []jr2v1alpha1.RepoSlot
+		acl   bool
+	}{
+		{"no Repo Slot", &WorkspaceFacts{}, nil, false},
+		{"Docker access", &WorkspaceFacts{Docker: &DockerAccess{}}, nil, false},
+		{"a bound Repo", &WorkspaceFacts{Proxy: ProxyFacts{Repos: []BoundRepo{{}}}}, nil, true},
+		{"a per-run Repo", &WorkspaceFacts{}, perRun, true},
+		{"a User Container", &WorkspaceFacts{User: &UserContainer{}}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := accept("", "", onKata)
+			levels, proven := []string{"full", "group"}, 2
+			if tc.acl {
+				levels, proven = []string{"full"}, 1
+			}
+			on, why, err := SelectNodes(rec, tc.f, tc.repos, "", lister(group, full))
+			if err != nil || why != "" || on.Proven != proven {
+				t.Fatalf("got %+v, %q, %v, want %d nodes", on, why, err, proven)
+			}
+			var asked []string
+			for _, term := range on.affinity().RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+				for _, e := range term.MatchExpressions {
+					if e.Key == ProofLabel(FunctionWork, onKata) {
+						asked = append(asked, e.Values...)
+					}
+				}
+			}
+			if !reflect.DeepEqual(asked, levels) {
+				t.Fatalf("the pod asks for work at %v, want %v", asked, levels)
+			}
+			// The second guard: the selection of a Workspace with no Repo Slot does not place one that needs an ACL.
+			lax := &SandboxNodes{RuntimeClass: onKata, Needs: rec.Needs(tc.f.Docker != nil, false)}
+			if refused := lax.check(tc.f, tc.repos) != nil; refused != tc.acl {
+				t.Fatalf("a selection that takes `group` is refused: %v, want %v", refused, tc.acl)
+			}
+			// Where each node has the group alone, the cause says what such a node lacks.
+			on, _, err = SelectNodes(rec, tc.f, tc.repos, "", lister(group))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: on.affinity()}}}
+			for _, got := range []string{on.Unproven, UnprovenWords(pod, []corev1.Node{group})} {
+				if says := strings.Contains(got, "`work` is `group` on g: /work there takes no default ACL"); says != tc.acl {
+					t.Fatalf("the words: %q, want the cause: %v", got, tc.acl)
+				}
+			}
+		})
 	}
 }
 
@@ -367,21 +439,21 @@ func TestSelectNodesWhileNoNodeServes(t *testing.T) {
 		{"a fixed class", full, "kata-jr2", []corev1.Node{gv}, "kata-jr2", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			on, why, err := SelectNodes(rec, tc.f, tc.class, lister(tc.nodes...))
+			on, why, err := SelectNodes(rec, tc.f, nil, tc.class, lister(tc.nodes...))
 			if err != nil || why != "" || on.RuntimeClass != tc.want {
 				t.Fatalf("got %+v, %q, %v", on, why, err)
 			}
 			if on.Unproven != tc.words {
 				t.Fatalf("got  %q\nwant %q", on.Unproven, tc.words)
 			}
-			if undecided := on.check(tc.f) != nil; undecided != (on.Unproven != "") {
+			if undecided := on.check(tc.f, nil) != nil; undecided != (on.Unproven != "") {
 				t.Fatalf("a Sandbox is composed only with a RuntimeClass that is decided: %+v", on)
 			}
 		})
 	}
 	t.Run("a node that gets its Proofs between the two reads is used at once", func(t *testing.T) {
 		reads := 0
-		on, why, err := SelectNodes(accept("", "", "kata-jr2"), full, "", func(sel labels.Selector) ([]corev1.Node, error) {
+		on, why, err := SelectNodes(accept("", "", "kata-jr2"), full, nil, "", func(sel labels.Selector) ([]corev1.Node, error) {
 			if reads++; reads == 1 {
 				return lister(edited(b, func(n *corev1.Node) { n.Status.NodeInfo.KernelVersion = "6.13.0" }))(sel)
 			}
@@ -423,7 +495,7 @@ func TestUnprovenWords(t *testing.T) {
 	}
 	good := without("good")
 	podOn := func(docker bool, stale ...string) *corev1.Pod {
-		on := &SandboxNodes{RuntimeClass: onKata, Needs: (&ClusterRecord{}).Needs(docker), Stale: stale}
+		on := &SandboxNodes{RuntimeClass: onKata, Needs: (&ClusterRecord{}).Needs(docker, true), Stale: stale}
 		return &corev1.Pod{Spec: corev1.PodSpec{NodeSelector: map[string]string{"pool": "x"}, Affinity: &corev1.Affinity{NodeAffinity: on.affinity()}}}
 	}
 	for _, tc := range []struct {

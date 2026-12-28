@@ -580,6 +580,12 @@ test("the walk reports every workspace()'s Size and User Container split, locate
     },
     { path: [], route: [] },
   ]);
+  // What `jr2 up` reads to tell whether the Workspace needs a default ACL on /work (ADR-0005, ADR-0089).
+  const slots = (opts: Parameters<typeof workspace>[1]) =>
+    partsOf([workspace(carrier("bare", "coder", "p/m"), opts)]).sizes.map((s) => s.noSlot);
+  assert.deepEqual(slots({}), [true]);
+  assert.deepEqual(slots({ user: "ghcr.io/acme/sshd:1" }), [true]);
+  assert.deepEqual(slots({ repos: open }), [undefined], "the composer of an Open map names its slots");
   // The object form's image is still a part the walk collects — a `file:` context would be built.
   assert.equal(partsOf([carrier("plain", "coder", "p/m")]).sizes.length, 0, "no workspace(), no Size");
 });

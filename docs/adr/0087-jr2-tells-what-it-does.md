@@ -36,20 +36,21 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 ## Decision
 
 - **An Incident is on the run's record.** An Incident is something that went wrong under a run and that a person can
-  want to diagnose, whether or not it ended the run (GLOSSARY.md). Its kind is one of seven: `memory-kill`,
-  `kernel-kill`, `sandbox-lost`, `harness-restart`, `runaway`, `provider-error` and `orchestrator-restart`. Each
-  Incident has `at`, its time. It has `workspace`, the name of the Sandbox, and `agent`, the Agent's name, when its
-  witness can tell them. Then it has the facts of its kind:
+  want to diagnose, whether or not it ended the run (GLOSSARY.md). Its kind is one of eight: `memory-kill`,
+  `kernel-kill`, `sandbox-lost`, `sandbox-replaced`, `harness-restart`, `runaway`, `provider-error` and
+  `orchestrator-restart`. Each Incident has `at`, its time. It has `workspace`, the name of the Sandbox, and `agent`,
+  the Agent's name, when its witness can tell them. Then it has the facts of its kind:
 
-  | Kind                   | What happened                                             | Facts                                                                                                                 |
-  | ---------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-  | `memory-kill`          | The guard killed the Agent's processes                    | `peak` and `limit`, the guard's own words; `top`, the processes that held the most memory                             |
-  | `kernel-kill`          | The kernel killed for memory                              | `processes` and `cause` of a kill that the guard counted; `reason`, `exitCode` and `limit` of an end of the container |
-  | `sandbox-lost`         | The Sandbox is gone                                       | `reason`, jr2's word for how; `message`                                                                               |
-  | `harness-restart`      | A Harness started again under a Turn                      | `harness: "instance"` for the Instance Harness; else the Custodian's end, `reason` and `exitCode`                     |
-  | `runaway`              | A Turn was a Runaway                                      | `reroll`: whether the Agent may try again; `message`                                                                  |
-  | `provider-error`       | A Turn failed on its model provider                       | `limit`: whether it was provider pressure; `message`                                                                  |
-  | `orchestrator-restart` | The Orchestrator started again and re-attached to the run | none                                                                                                                  |
+  | Kind                   | What happened                                                             | Facts                                                                                                                 |
+  | ---------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+  | `memory-kill`          | The guard killed the Agent's processes                                    | `peak` and `limit`, the guard's own words; `top`, the processes that held the most memory                             |
+  | `kernel-kill`          | The kernel killed for memory                                              | `processes` and `cause` of a kill that the guard counted; `reason`, `exitCode` and `limit` of an end of the container |
+  | `sandbox-lost`         | The Sandbox is gone                                                       | `reason`, jr2's word for how; `message`                                                                               |
+  | `sandbox-replaced`     | The operator makes the Sandbox again, because its first pod never started | `message`, the operator's words, which name the pod and its node                                                      |
+  | `harness-restart`      | A Harness started again under a Turn                                      | `harness: "instance"` for the Instance Harness; else the Custodian's end, `reason` and `exitCode`                     |
+  | `runaway`              | A Turn was a Runaway                                                      | `reroll`: whether the Agent may try again; `message`                                                                  |
+  | `provider-error`       | A Turn failed on its model provider                                       | `limit`: whether it was provider pressure; `message`                                                                  |
+  | `orchestrator-restart` | The Orchestrator started again and re-attached to the run                 | none                                                                                                                  |
 
 - **An Incident has a key, made from what witnessed it, and a second witness adds nothing.** One Incident can reach the
   Orchestrator on more than one path, and a stream can come again after a re-attach. The keys are saved with the run, so
@@ -80,6 +81,8 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
     probe and the probe says that a run's live world is gone, the restore marks the run `lost`, and the run has the
     Incident `lost:gone-at-restore`, with the reason `gone-at-restore`, in the same save that marks it. The deployed
     Orchestrator has no such probe.
+  - **`sandbox-replaced`:** `replaced:<uid>`, by the UID of the pod that never started. The witness is the status of the
+    Workspace object while the Workspace is provisioned (`replaced`, ADR-0021), and its time is the operator's.
   - **`harness-restart` of a Sandbox's Custodian:** `restart:<custodianUid>:<n>`, one for each restart of its `harness`
     container, from 1 to the restart count of the pod, and at most the last 50. A new pod counts from 0 again. The
     witness is a watch that the Workspace holds while it is placed, provisioned, attached and running, so it also sees a
@@ -281,6 +284,7 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   | `memory-kill`          | `peak= limit= top1=<name>:<bytes> … top5=` |
   | `kernel-kill`          | `processes= cause= limit= reason= exit=`   |
   | `sandbox-lost`         | `reason= msg=`                             |
+  | `sandbox-replaced`     | `msg=`                                     |
   | `harness-restart`      | `harness=instance`, or `reason= exit=`     |
   | `runaway`              | `reroll=1` or `reroll=0`, `msg=`           |
   | `provider-error`       | `limit=1` or `limit=0`, `msg=`             |
@@ -428,7 +432,10 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
     that Docker starts (ADR-0061, ADR-0085).
   - `top` names the processes of the guard's first pass, of the first 64 pids. A process that the guard kills later (a
     guest harness that holds the memory after its wait, or a fork between the list and the kill) is not named.
-  - A Sandbox that is lost or gone while it is placed or provisioned fails its Workspace, and is not an Incident.
+  - A Sandbox that is lost or gone while it is placed or provisioned fails its Workspace, and is not an Incident. A
+    Sandbox that the operator makes again there is one (`sandbox-replaced`), also when the provision then fails.
+  - `sandbox-replaced` says that the operator started a replacement. In the moment between its record and the delete,
+    the pod can start after all, and then the operator keeps the pod and the Incident stays.
   - One kernel kill that the guard counted and that also ended the container gives two Incidents: their keys are of two
     times.
   - One restart of the Instance Harness that cuts one Submission of a run and rebuilds another gives two Incidents.
@@ -569,7 +576,7 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   in `increase()`. These series are 0 from the start: each counter with no label, and each label set of a counter whose
   labels all have fixed words. For each Workflow that is registered now, each counter whose labels are `workflow` alone
   or `workflow` and one label of fixed words is 0 until it counts: `jr2_runs_started`, `jr2_runs_ended` (each status),
-  `jr2_usage_unknown_submissions`, `jr2_incidents` (each kind) and `jr2_custodian_refusals` (each reason), 18 series for
+  `jr2_usage_unknown_submissions`, `jr2_incidents` (each kind) and `jr2_custodian_refusals` (each reason), 19 series for
   each Workflow. `jr2_effects_ended` has two labels of fixed words, 75 pairs of kind and outcome, and most pairs never
   happen, so it has no zeros. A counter with a name label besides `workflow` (`agent`, `model`, `gate`) cannot know its
   values before they count. These zeros are written at the scrape and not kept: a Workflow that a publish drops loses

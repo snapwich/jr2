@@ -17,13 +17,16 @@ import { onMachine, type CheckedInstance } from "./instance-check.ts";
 import { liveUnproven } from "./live-sandboxes.ts";
 import type { NodeRead } from "./node-read.ts";
 import { excludedBecause, type NodeObject, type NodeSet, type SetMember } from "./nodes.ts";
-import { needsOf, unmetNeeds, type Need } from "./proofs.ts";
+import { needsOf, unmetNeeds, type WorkspaceKind } from "./proofs.ts";
 import {
+  ACL_WORKSPACE,
+  afterAccept,
   faultTexts,
   landingOf,
   lowerLevelOffers,
   nodeStates,
   reportLines,
+  wasTried,
   type NodeState,
   type TrialResult,
   type Verdict,
@@ -58,16 +61,23 @@ export function unnamedClassRefusal(record: ClusterRecord, docker: CheckedInstan
   );
 }
 
-/** Where the Sandboxes of one set land: those with no Docker access, and those with it, which can use another
- * RuntimeClass. */
-export type Landing = {
-  nodeClass?: string;
-  set: NodeSet;
-  plain: string[];
-  docker: string[];
-  runtimeClass?: string;
-  dockerClass?: string;
-};
+/** What the Workspaces of an Instance can need of a node, the least first (ADR-0089): each kind that is not the first one
+ * needs one Proof more, Docker access or a default ACL on `/work`, or the two. */
+const KINDS: readonly WorkspaceKind[] = [{ noAcl: true }, {}, { docker: true, noAcl: true }, { docker: true }];
+const sameKind = (a: WorkspaceKind, b: WorkspaceKind): boolean => !a.docker === !b.docker && !a.noAcl === !b.noAcl;
+
+/** Where the Sandboxes of one kind of Workspace land: another kind can use another RuntimeClass. No RuntimeClass: no node
+ * serves one now. */
+export type Place = { kind: WorkspaceKind; nodes: string[]; runtimeClass?: string };
+/** Where the Sandboxes of one set land, by the kind of their Workspace. The first place is of the Workspace that needs the
+ * least, and `of` gives the one of a member. */
+export type Landing = { nodeClass?: string; set: NodeSet; places: Place[]; of: (member: SetMember) => Place };
+
+/** What a place that is not the first one of its set is for: what its Workspace needs more than the first one. */
+export function placeWords(place: Place, first: Place): string {
+  if (!place.kind.docker) return ACL_WORKSPACE;
+  return first.kind.noAcl && !place.kind.noAcl ? `Docker access of ${ACL_WORKSPACE}` : "Docker access";
+}
 
 /** How many nodes of one selection the Fence's Trial in the Instance's namespace tries at most when none gives a result:
  * after some, the cause is of the namespace or of the cluster, and each one more waits for the same cause. */
@@ -104,8 +114,6 @@ export class InstanceRequirements {
   private readonly opts: InstanceRequirementsOpts;
   private readonly ctx: Ctx;
   private readonly poll: PollOpts;
-  /** The needs of a Sandbox with no Docker access, and of one with it. */
-  private readonly needs: { plain: Need[]; docker: Need[] };
   /** The nodes where a Trial of this converge showed that the Fence holds. */
   private readonly held = new Set<string>();
 
@@ -114,7 +122,6 @@ export class InstanceRequirements {
     this.opts = opts;
     this.ctx = ctxOf(opts.context);
     this.poll = pollOpts(opts);
-    this.needs = { plain: needsOf(opts.record, false), docker: needsOf(opts.record, true) };
     this.at = new Date((opts.now ?? Date.now)()).toISOString();
   }
 
@@ -122,7 +129,7 @@ export class InstanceRequirements {
    * Workspace of it. It runs before the first write of the converge. */
   async readProofs(): Promise<string[]> {
     this.states = await provenStates(this.kube, { nodes: this.opts.nodes, record: this.opts.record, ...this.ctx });
-    return this.refusals(this.needs);
+    return this.refusals();
   }
 
   /** The first point: the Trials of the Proofs, and one write for each node. */
@@ -144,7 +151,7 @@ export class InstanceRequirements {
       this.at,
     );
     for (const s of this.states) if (s.proofs.has("fence")) this.held.add(s.node);
-    return this.refusals(this.needs);
+    return this.refusals();
   }
 
   /** The nodes where a Trial of this converge showed that the Fence holds, on any RuntimeClass. A Proof that an earlier
@@ -160,7 +167,7 @@ export class InstanceRequirements {
     this.states = this.states.map((s) =>
       runtimeClasses.includes(s.runtimeClass) && why.has(s.node) ? { ...s, left: why.get(s.node)! } : s,
     );
-    return this.refusals(this.needs);
+    return this.refusals();
   }
 
   /** The nodes that {@link leaveOut} left out, by RuntimeClass, sorted. The operator reads no Size of a node's `/dev/shm`,
@@ -178,13 +185,13 @@ export class InstanceRequirements {
    * tried, up to {@link FENCE_THERE_NODES}. */
   async tryFenceThere(image: string): Promise<string[]> {
     const { nodes, namespace, instance, log } = this.opts;
-    let open = this.landings().flatMap(({ plain, docker, runtimeClass, dockerClass }) => {
-      const of = (name: string | undefined, on: readonly string[]) =>
-        name === undefined
+    let open = this.landings().flatMap(({ places }) =>
+      places.flatMap(({ runtimeClass, nodes: on }, i) =>
+        runtimeClass === undefined || places.findIndex((p) => p.runtimeClass === runtimeClass) < i
           ? []
-          : [{ runtimeClass: name, left: on.slice(0, FENCE_THERE_NODES), unread: [] as string[] }];
-      return [...of(runtimeClass, plain), ...(dockerClass === runtimeClass ? [] : of(dockerClass, docker))];
-    });
+          : [{ runtimeClass, left: on.slice(0, FENCE_THERE_NODES), unread: [] as string[] }],
+      ),
+    );
     const verdicts = new Map<string, Verdict>();
     const at = (runtimeClass: string, node: string) => `${node}, with ${saidClass(runtimeClass)}`;
     const broken = new Set<string>();
@@ -256,110 +263,115 @@ export class InstanceRequirements {
     return [`refusing: the limits of a pod do not hold in the namespace ${namespace} (ADR-0089): ${fault.why}`];
   }
 
+  /** Where a Sandbox of this kind of Workspace lands in the set, by what holds now. */
+  private placeOf(set: NodeSet, kind: WorkspaceKind): Place {
+    const landing = landingOf(this.states, {
+      record: this.opts.record,
+      needs: needsOf(this.opts.record, kind),
+      docker: kind.docker === true,
+      nodes: set.nodes.map((n) => n.metadata.name),
+    });
+    return { kind, nodes: [], ...landing };
+  }
+
   /** Where the Sandboxes of each set land, by what holds now. */
   landings(): Landing[] {
     return this.opts.sets.map((set) => {
-      const nodes = set.nodes.map((n) => n.metadata.name);
-      const of = (docker: boolean) =>
-        landingOf(this.states, {
-          record: this.opts.record,
-          needs: docker ? this.needs.docker : this.needs.plain,
-          docker,
-          nodes,
-        });
-      const plain = of(false);
-      // A set with no Workspace with Docker access has no Sandbox on that RuntimeClass.
-      const docker = set.members.some((m) => m.docker === true) ? of(true) : undefined;
+      const least: WorkspaceKind = set.members.some((m) => m.noAcl) ? { noAcl: true } : {};
+      const kinds = KINDS.filter((k) => sameKind(k, least) || set.members.some((m) => sameKind(m, k)));
+      const places = kinds.map((k) => this.placeOf(set, k));
       return {
         ...(set.nodeClass !== undefined ? { nodeClass: set.nodeClass } : {}),
         set,
-        plain: plain?.nodes ?? [],
-        docker: docker?.nodes ?? [],
-        ...(plain !== undefined ? { runtimeClass: plain.runtimeClass } : {}),
-        ...(docker !== undefined ? { dockerClass: docker.runtimeClass } : {}),
+        places,
+        of: (member) => places.find((p) => sameKind(p.kind, member))!,
       };
     });
   }
 
-  /** The refusal of each selection that has nodes and none that can serve a Workspace of it (ADR-0089). A selection with
-   * no node refuses nothing (ADR-0052). */
-  private refusals(needs: { plain: Need[]; docker: Need[] }): string[] {
-    const lines: string[] = [];
-    for (const set of this.opts.sets) {
-      if (set.nodes.length === 0) continue;
-      const nodes = set.nodes.map((n) => n.metadata.name);
-      const serves = (docker: boolean) =>
-        landingOf(this.states, {
-          record: this.opts.record,
-          needs: docker ? needs.docker : needs.plain,
-          docker,
-          nodes,
-        }) !== undefined;
-      // What no node gives to a Sandbox with no Docker access, no node gives to one with it.
-      const plain = set.members.length > 0 && !serves(false);
-      const members = plain ? set.members : set.members.filter((m) => m.docker === true);
-      if (!plain && (members.length === 0 || serves(true))) continue;
-      lines.push(...this.refusal({ set, members, nodes, needs: plain ? needs.plain : needs.docker, docker: !plain }));
-    }
-    return lines;
+  /** The refusals of each selection that has nodes and none that can serve a Workspace of it (ADR-0089). A selection with
+   * no node refuses nothing (ADR-0052). Each refusal has each cause that keeps its Workflows off each node, so that one
+   * reading gives the whole path. One refusal names each Workflow whose causes and advice are the same. */
+  private refusals(): string[] {
+    return this.opts.sets.flatMap((set) => {
+      if (set.nodes.length === 0) return [];
+      const found: Array<{ forDocker: boolean; members: SetMember[]; why: string[] }> = [];
+      for (const kind of KINDS) {
+        const members = set.members.filter((m) => sameKind(m, kind));
+        if (members.length === 0 || this.placeOf(set, kind).runtimeClass !== undefined) continue;
+        // Docker access is what no node gives, when a node serves the same Workspace with none.
+        const forDocker =
+          kind.docker === true && this.placeOf(set, { ...kind, docker: false }).runtimeClass !== undefined;
+        const why = this.whyNone(set, kind, forDocker);
+        const same = found.find((f) => f.forDocker === forDocker && f.why.join("\n") === why.join("\n"));
+        if (same !== undefined) same.members.push(...members);
+        else found.push({ forDocker, members, why });
+      }
+      return found.flatMap(({ forDocker, members, why }) => {
+        // The Machines, by their route, where Docker access is what no node gives.
+        const machines = this.opts.docker
+          .filter((d) => members.some((m) => m.workflow === d.workflow))
+          .map((d) => `"${d.workflow}"${onMachine(d.path)}`);
+        const who = forDocker
+          ? `the Docker access of workflow ${[...new Set(machines)].join(", ")}`
+          : `a Sandbox of workflow ${workflowNames(members)}`;
+        return [
+          `refusing: no Sandbox node${ofClass(set.nodeClass)} proves what ${who} requires of its cluster (ADR-0089):`,
+          ...why,
+        ];
+      });
+    });
   }
 
-  private refusal(of: {
-    set: NodeSet;
-    members: readonly SetMember[];
-    nodes: readonly string[];
-    needs: readonly Need[];
-    docker: boolean;
-  }): string[] {
+  /** The lines of a refusal after the first one: why each node of the set does not serve this kind of Workspace, and what
+   * helps it. */
+  private whyNone(set: NodeSet, kind: WorkspaceKind, forDocker: boolean): string[] {
+    const needs = needsOf(this.opts.record, kind);
+    const nodes = set.nodes.map((n) => n.metadata.name);
     const mine = this.states.filter(
-      (s) => of.nodes.includes(s.node) && !(of.docker && s.runtimeClass === NO_RUNTIME_CLASS),
+      (s) => nodes.includes(s.node) && !(kind.docker && s.runtimeClass === NO_RUNTIME_CLASS),
     );
-    // The Machines, by their route, where Docker access is what no node gives.
-    const machines = this.opts.docker
-      .filter((d) => of.members.some((m) => m.workflow === d.workflow))
-      .map((d) => `"${d.workflow}"${onMachine(d.path)}`);
-    const who = of.docker
-      ? `the Docker access of workflow ${[...new Set(machines)].join(", ")}`
-      : `a Sandbox of workflow ${workflowNames(of.members)}`;
-    const failed = new Set(mine.flatMap((s) => unmetNeeds(of.needs, s.proofs).map((n) => n.requirement)));
-    const lines = [
-      `refusing: no Sandbox node${ofClass(of.set.nodeClass)} proves what ${who} requires of its cluster (ADR-0089):`,
-      ...mine.flatMap((s) =>
-        faultTexts(s, of.needs).map((text) => `  ${s.node}, with ${saidClass(s.runtimeClass)}: ${text}`),
-      ),
-    ];
+    const tried = mine.filter(wasTried);
+    const failed = new Set(tried.flatMap((s) => unmetNeeds(needs, s.proofs).map((n) => n.requirement)));
+    const lines = mine.flatMap((s) =>
+      faultTexts(s, needs).map((text) => `  ${s.node}, with ${saidClass(s.runtimeClass)}: ${text}`),
+    );
+    // The nodes where `work` is `group` on each RuntimeClass that a Trial tried there.
+    const group = nodes.filter((node) => {
+      const of = tried.filter((s) => s.node === node);
+      return !kind.noAcl && of.length > 0 && of.every((s) => s.proofs.get("work")?.level === "group");
+    });
+    if (group.length > 0) {
+      lines.push(
+        `  on ${group.join(", ")} no lower Level helps: \`/work\` there takes no default ACL, and the attach sets one on ` +
+          "the folder of each Repo Slot (ADR-0005). Give the Workspace a node whose runtime takes default ACLs, or take " +
+          "the Repo Slots out of the workspace()",
+      );
+    }
+    const noDocker = "set `docker: false` on that workspace() (or with customize() where it is registered)";
+    const dockerFails = forDocker || (kind.docker === true && (failed.has("privilege") || failed.has("docker")));
     if (!this.opts.manage) {
       lines.push(
         "  With operator.manage: false, jr2 up writes no Proof. The cluster's admin runs " +
           "`jr2 cluster prove`, or `jr2 cluster init` where the cluster has no runtime for Sandboxes. Then run " +
           "`jr2 up` again. Nothing was applied.",
       );
-      if (of.docker) {
-        lines.push(
-          "  Or set `docker: false` on that workspace() (or with customize() where it is registered): Docker access has no " +
-            "lower Level",
-        );
-      }
+      if (dockerFails) lines.push(`  Or ${noDocker}: Docker access has no lower Level`);
       return lines;
     }
-    if (failed.has("kernel")) {
+    // Of a node where no Trial ran, jr2 knows nothing of the kernel. When none ran at all, the cluster can have no runtime.
+    if (failed.has("kernel") || tried.length === 0) {
       lines.push(
         "  the cluster's admin gives each Sandbox a kernel of its own: `jr2 cluster init` installs jr2's Kata on nodes " +
           "with KVM, and `jr2 cluster init --runtime-class <name>` names a RuntimeClass that the cluster has; then run " +
           "`jr2 up` again",
       );
     }
-    if (of.docker) {
-      lines.push(
-        "  Docker access has no lower Level: or set `docker: false` on that workspace() (or with customize() where it " +
-          "is registered)",
-      );
-      return lines;
-    }
-    for (const o of lowerLevelOffers(mine, this.opts.record)) {
+    if (dockerFails) lines.push(`  Docker access has no lower Level: or ${noDocker}`);
+    for (const o of lowerLevelOffers(mine, this.opts.record, kind)) {
       lines.push(
         `  the cluster's admin can accept a lower Level for the whole cluster: \`jr2 cluster accept ${o.requirement} ` +
-          `${o.level}\`; then run \`jr2 up\` again`,
+          `${o.level}\`; then run \`jr2 up\` again${afterAccept(o)}`,
       );
     }
     return lines;
@@ -374,6 +386,7 @@ export class InstanceRequirements {
         states: this.states,
         what: "Sandbox node",
         docker: [...new Set(this.opts.docker.map((d) => d.workflow))],
+        noAcl: this.opts.sets.some((s) => s.members.some((m) => m.noAcl)),
         nodeClasses: (node) =>
           this.opts.sets.flatMap((s) =>
             s.nodeClass !== undefined && s.nodes.some((n) => n.metadata.name === node) ? [s.nodeClass] : [],

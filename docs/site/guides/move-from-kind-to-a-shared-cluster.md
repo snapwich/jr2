@@ -168,7 +168,9 @@ and the Proofs.
    ```
 
 2. Read the report. A node that fails a Trial is in a line `left out:`, with the cause. Fix the cause, then run
-   [`jr2 cluster prove`](../reference/cli.md#cluster-prove). It runs the Trials again, and installs nothing.
+   [`jr2 cluster prove`](../reference/cli.md#cluster-prove). It runs the Trials again, and installs nothing. A node in a
+   line `only for a Workspace with no Repo Slot:` can hold only such a Workspace, also after its admin accepts a lower
+   Level.
 3. When the cluster cannot meet a Requirement, its admin can accept a lower Level. `jr2 cluster init` asks for it when
    the Level would cover the failure. Or use [`jr2 cluster accept`](../reference/cli.md#cluster-accept). A lower Level
    is for the whole cluster, and `jr2.config.ts` cannot do it. Only two Requirements have a lower Level:

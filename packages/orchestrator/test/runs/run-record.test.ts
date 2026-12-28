@@ -85,6 +85,7 @@ const ONE_OF_EACH: Incident[] = [
   },
   { kind: "kernel-kill", at: AT, workspace: "ws-1", processes: 2, cause: "sandbox" },
   { kind: "sandbox-lost", at: AT, workspace: "ws-1", reason: "Evicted", message: "the node was low on memory" },
+  { kind: "sandbox-replaced", at: AT, workspace: "ws-1", message: "its first pod did not start" },
   { kind: "harness-restart", at: AT, workspace: "ws-1", reason: "Error", exitCode: 1 },
   { kind: "runaway", at: AT, agent: "coder", reroll: true, message: "too many turns" },
   { kind: "provider-error", at: AT, agent: "coder", limit: true, message: "429 rate limited" },
@@ -119,7 +120,7 @@ test("each kind is kept once, saved at the write, and prints one line through th
     );
   }
   assert.match(out.lines[0]!, / workspace=ws-1 agent=coder peak=1\.2Gi limit=1\.5Gi top1=node:1288490188$/);
-  assert.match(out.lines[4]!, / reroll=1 msg="too many turns"$/);
+  assert.match(out.lines[5]!, / reroll=1 msg="too many turns"$/);
 
   // Saved at the write: the row holds each, with its key.
   const saved = await blobOf(store, runId);

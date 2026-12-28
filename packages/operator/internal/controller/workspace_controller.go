@@ -54,13 +54,24 @@ const keyReadBudget = 5 * time.Second
 // `workspace.lost`.
 const EvictedEventWait = 10 * time.Second
 
+// SandboxStartBound bounds how long the kubelet has to get the sandbox of the Sandbox's pod from the
+// container runtime, from the schedule of the pod. After it, the operator replaces the Sandbox, one
+// time for each Workspace object (ADR-0021).
+//
+// It is longer than a slow start that is good (ADR-0085): the kubelet's first try can end at the 30 s
+// of Kata's dial, its second try starts about 45 s after the schedule, and the slowest guest that was
+// measured answered after 14 s: 59 s. It leaves the new pod the other half of the Orchestrator's
+// provision, 120 s from the same schedule (readyTimeoutMs in
+// packages/orchestrator/src/cluster/workspace-kube.ts).
+const SandboxStartBound = 60 * time.Second
+
 // Finalizer holds the delete of a Workspace object until its pods are gone, because a retry can
 // take the name of a pod that is still going away (ADR-0021).
 const Finalizer = "jr2.dev/pair"
 
 // WorkspaceReconciler composes a Sandbox and its Custodian from a Workspace object, in the three
 // steps of ADR-0001, and writes what the Orchestrator needs into its status (ADR-0063). It makes
-// each pod of a pair one time (ADR-0021).
+// each pod of a pair one time, but for a Sandbox whose pod never started (ADR-0021).
 type WorkspaceReconciler struct {
 	client.Client
 	// APIReader reads past the cache: the converged ConfigMaps, the cluster's record and the nodes,
@@ -269,9 +280,15 @@ func refuse(obj *jr2v1alpha1.Workspace, format string, args ...any) {
 	obj.Status.Message = ws.Bound(fmt.Sprintf(format, args...))
 }
 
+// pending sets the phase Pending with what the pair waits on. After a replacement of the Sandbox, the
+// words name the first fault too (ADR-0021).
 func pending(obj *jr2v1alpha1.Workspace, format string, args ...any) {
 	obj.Status.Phase = jr2v1alpha1.PhasePending
-	obj.Status.Message = ws.Bound(fmt.Sprintf(format, args...))
+	message := fmt.Sprintf(format, args...)
+	if obj.Status.Replaced != nil {
+		message += "; " + obj.Status.Replaced.Message
+	}
+	obj.Status.Message = ws.Bound(message)
 }
 
 // lose writes the verdict. Lost is the last phase (ADR-0021).
@@ -518,7 +535,7 @@ func (r *WorkspaceReconciler) nodes(ctx context.Context, obj *jr2v1alpha1.Worksp
 		return nil, ctrl.Result{}, false
 	}
 	obj.Status.Unproven = ""
-	on, why, err := sandboxNodes(ctx, r.APIReader, facts, "")
+	on, why, err := sandboxNodes(ctx, r.APIReader, facts, obj.Spec.Repos, "")
 	if err != nil {
 		pending(obj, "%v", err)
 		return nil, ctrl.Result{RequeueAfter: 10 * time.Second}, true
@@ -864,8 +881,9 @@ func endedAt(pod *corev1.Pod) time.Time {
 // status.
 var errStaleRead = errors.New("the read of the Workspace object is older than its live status")
 
-// intentLive reads the Workspace object past the cache before the operator judges a pair Lost from
-// an intent with no object. The cache can show the intent after the pass that wrote it also cleared
+// intentLive reads the Workspace object past the cache before the operator acts on a status that a
+// later write of its own can have changed. First, before it judges a pair Lost from an intent with no
+// object. The cache can show the intent after the pass that wrote it also cleared
 // it, because the API server refused the create (a quota's refusal is a wait, ADR-0064): the clear
 // is a second write, and the cache can get the first write before the second. holds is true when
 // the live status still holds the intent. When it does not, intentLive returns errStaleRead.
@@ -901,62 +919,24 @@ func (r *WorkspaceReconciler) getSandbox(ctx context.Context, obj *jr2v1alpha1.W
 //
 // The Sandbox CR is made one time as the Custodian pod is: its intent, the status's `sandbox`
 // with no UID, lands before the create, and a later pass that finds the intent and no CR judges
-// the pair Lost (ADR-0021).
+// the pair Lost (ADR-0021). The one exception is a CR whose pod never started: replaceSandbox removes
+// it and clears `sandbox`, and this function then makes the next CR as it made the first.
 func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, save func() error, pub *ws.CustodianPublished) (ctrl.Result, error) {
-	cs := obj.Status.Custodian
 	cr, err := r.getSandbox(ctx, obj)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if removesSandbox(&obj.Status) {
+		return r.replaceSandbox(ctx, obj)
+	}
 	if obj.Status.Sandbox == nil || obj.Status.Sandbox.UID == "" {
-		if cr != nil {
-			if !metav1.IsControlledBy(cr, obj) {
-				refuse(obj, "a Sandbox CR %s is there and not owned by this Workspace object", obj.Name)
-				return ctrl.Result{}, nil
-			}
-			// The status write after the create did not land: record it now.
-			obj.Status.Sandbox = &jr2v1alpha1.SandboxState{Name: obj.Name, UID: string(cr.GetUID())}
-			pending(obj, "the Sandbox CR %s is made", obj.Name)
-			return ctrl.Result{Requeue: true}, nil
-		}
-		if obj.Status.Sandbox != nil {
-			if err := r.intentLive(ctx, obj, func(st *jr2v1alpha1.WorkspaceStatus) bool {
-				return st.Sandbox != nil && st.Sandbox.UID == ""
-			}); err != nil {
-				return ctrl.Result{}, err
-			}
-			lose(obj, &jr2v1alpha1.LostState{Pod: ws.RoleSandbox, Name: obj.Name, Reason: "SandboxGone",
-				Message: "the Sandbox CR " + obj.Name + " is not there after its create: it is gone, or its create had no answer", At: r.now()})
-			return ctrl.Result{}, nil
-		}
-		if pub == nil {
-			return ctrl.Result{}, errors.New("no keys read for the Sandbox CR")
-		}
-		want, err := ws.SandboxCR(in, ws.SandboxKeys{Address: cs.Address, Harness: pub.Harness, Effector: pub.Effector, CA: pub.CA})
-		if err != nil {
-			refuse(obj, "%v", err)
-			return ctrl.Result{}, nil
-		}
-		if err := controllerutil.SetControllerReference(obj, want, r.Scheme); err != nil {
-			return ctrl.Result{}, err
-		}
-		obj.Status.Sandbox = &jr2v1alpha1.SandboxState{Name: obj.Name}
-		pending(obj, "making the Sandbox CR %s", obj.Name)
-		if err := save(); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.Create(ctx, want); err != nil {
-			if notMade(err) {
-				obj.Status.Sandbox = nil
-			}
-			return ctrl.Result{}, err
-		}
-		obj.Status.Sandbox.UID = string(want.GetUID())
-		pending(obj, "the Sandbox CR %s is made", obj.Name)
-		return ctrl.Result{Requeue: true}, nil
+		return r.makeSandbox(ctx, obj, in, save, pub, cr)
 	}
 	ss := obj.Status.Sandbox
 	if cr == nil || string(cr.GetUID()) != ss.UID {
+		if err := r.sandboxLive(ctx, obj); err != nil {
+			return ctrl.Result{}, err
+		}
 		lose(obj, &jr2v1alpha1.LostState{Pod: ws.RoleSandbox, Name: obj.Name, UID: podUID(ss), Reason: "SandboxGone",
 			Message: "the Sandbox CR " + obj.Name + " is gone", At: r.now()})
 		return ctrl.Result{}, nil
@@ -978,19 +958,7 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 			pending(obj, "waiting for agent-sandbox to make the Sandbox's pod%s", readyWords(ss.Ready))
 			return ctrl.Result{}, nil
 		}
-		// The first pod of the CR: record its UID and mark the template in one patch, so that
-		// jr2's admission policy refuses a second pod (ADR-0021).
-		patch := client.MergeFromWithOptions(cr.DeepCopy(), client.MergeFromWithOptimisticLock{})
-		ann := cr.GetAnnotations()
-		if ann == nil {
-			ann = map[string]string{}
-		}
-		ann[ws.AnnotationPodUID] = string(pod.UID)
-		cr.SetAnnotations(ann)
-		if err := unstructured.SetNestedField(cr.Object, "true", "spec", "podTemplate", "metadata", "labels", ws.LabelPodCreated); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.Patch(ctx, cr, patch); err != nil {
+		if err := r.recordPod(ctx, cr, pod); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
 			}
@@ -1001,13 +969,224 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 	if pod != nil && string(pod.UID) == recorded && !ownedBySandbox(pod, cr) {
 		pod = nil // Not the CR's pod: it cannot have the recorded UID; judged as gone.
 	}
+	if ws.Judge(ws.RoleSandbox, obj.Name, recorded, pod, ss.Pod, r.now()) != nil {
+		if err := r.sandboxLive(ctx, obj); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if ended, wait := r.judge(ctx, obj, ws.RoleSandbox, obj.Name, recorded, pod, ss.Pod); ended {
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 	ss.Pod = ws.CopyPod(pod)
+	ss.Started = ss.Started || ws.HadSandbox(pod)
 	again := addUnprovenWords(ctx, r.APIReader, pod, ss.Pod)
 	pairPhase(obj)
+	if since, waits := ws.WaitsForSandbox(pod); waits && !ss.Started && obj.Status.Replaced == nil {
+		left := since.Add(SandboxStartBound).Sub(r.now().Time)
+		if left <= 0 {
+			return r.startReplace(ctx, obj, save)
+		}
+		if again == 0 || left < again {
+			again = left
+		}
+	}
 	return ctrl.Result{RequeueAfter: again}, nil
+}
+
+// makeSandbox makes the Sandbox CR of a status that records none, or records the CR cr that is there
+// when the status write after its create did not land.
+func (r *WorkspaceReconciler) makeSandbox(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, save func() error, pub *ws.CustodianPublished, cr *unstructured.Unstructured) (ctrl.Result, error) {
+	if old := obj.Status.Replaced; old != nil && cr != nil && string(cr.GetUID()) == old.SandboxUID {
+		// The CR that the operator replaced is gone, and the cache still shows it.
+		pending(obj, "making the Sandbox CR %s", obj.Name)
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	if cr != nil {
+		if !metav1.IsControlledBy(cr, obj) {
+			refuse(obj, "a Sandbox CR %s is there and not owned by this Workspace object", obj.Name)
+			return ctrl.Result{}, nil
+		}
+		// The status write after the create did not land: record it now.
+		obj.Status.Sandbox = &jr2v1alpha1.SandboxState{Name: obj.Name, UID: string(cr.GetUID())}
+		pending(obj, "the Sandbox CR %s is made", obj.Name)
+		return ctrl.Result{Requeue: true}, nil
+	}
+	if obj.Status.Sandbox != nil {
+		if err := r.intentLive(ctx, obj, func(st *jr2v1alpha1.WorkspaceStatus) bool {
+			return st.Sandbox != nil && st.Sandbox.UID == ""
+		}); err != nil {
+			return ctrl.Result{}, err
+		}
+		lose(obj, &jr2v1alpha1.LostState{Pod: ws.RoleSandbox, Name: obj.Name, Reason: "SandboxGone",
+			Message: "the Sandbox CR " + obj.Name + " is not there after its create: it is gone, or its create had no answer", At: r.now()})
+		return ctrl.Result{}, nil
+	}
+	if pub == nil {
+		return ctrl.Result{}, errors.New("no keys read for the Sandbox CR")
+	}
+	want, err := ws.SandboxCR(in, ws.SandboxKeys{Address: obj.Status.Custodian.Address, Harness: pub.Harness, Effector: pub.Effector, CA: pub.CA})
+	if err != nil {
+		refuse(obj, "%v", err)
+		return ctrl.Result{}, nil
+	}
+	if err := controllerutil.SetControllerReference(obj, want, r.Scheme); err != nil {
+		return ctrl.Result{}, err
+	}
+	obj.Status.Sandbox = &jr2v1alpha1.SandboxState{Name: obj.Name}
+	pending(obj, "making the Sandbox CR %s", obj.Name)
+	if err := save(); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.Create(ctx, want); err != nil {
+		if notMade(err) {
+			obj.Status.Sandbox = nil
+		}
+		return ctrl.Result{}, err
+	}
+	obj.Status.Sandbox.UID = string(want.GetUID())
+	pending(obj, "the Sandbox CR %s is made", obj.Name)
+	return ctrl.Result{Requeue: true}, nil
+}
+
+// recordPod records the UID of the first pod of the CR and marks the template in one patch, so that
+// jr2's admission policy refuses a second pod (ADR-0021).
+func (r *WorkspaceReconciler) recordPod(ctx context.Context, cr *unstructured.Unstructured, pod *corev1.Pod) error {
+	patch := client.MergeFromWithOptions(cr.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	ann := cr.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[ws.AnnotationPodUID] = string(pod.UID)
+	cr.SetAnnotations(ann)
+	if err := unstructured.SetNestedField(cr.Object, "true", "spec", "podTemplate", "metadata", "labels", ws.LabelPodCreated); err != nil {
+		return err
+	}
+	return r.Patch(ctx, cr, patch)
+}
+
+// removesSandbox is true from the record of a replacement until the CR that it names and its pod are
+// gone: the status then still holds that CR.
+func removesSandbox(st *jr2v1alpha1.WorkspaceStatus) bool {
+	return st.Replaced != nil && st.Sandbox != nil && st.Sandbox.UID == st.Replaced.SandboxUID
+}
+
+// sandboxLive reads the Workspace object past the cache before the operator judges its Sandbox. The
+// cache can show the object as it was before the operator recorded a replacement or made the next CR.
+// From such a read, the pod that the operator deletes would be a pod that was lost (ADR-0021).
+func (r *WorkspaceReconciler) sandboxLive(ctx context.Context, obj *jr2v1alpha1.Workspace) error {
+	uid, replaced := obj.Status.Sandbox.UID, obj.Status.Replaced != nil
+	return r.intentLive(ctx, obj, func(st *jr2v1alpha1.WorkspaceStatus) bool {
+		return st.Sandbox != nil && st.Sandbox.UID == uid && (st.Replaced != nil) == replaced
+	})
+}
+
+// startReplace records the replacement of a Sandbox whose pod never started, and starts it. The
+// record lands before the first delete, so no later pass takes that delete for a loss, and no restart
+// of the operator replaces two times (ADR-0021).
+func (r *WorkspaceReconciler) startReplace(ctx context.Context, obj *jr2v1alpha1.Workspace, save func() error) (ctrl.Result, error) {
+	if err := r.sandboxLive(ctx, obj); err != nil {
+		return ctrl.Result{}, err
+	}
+	// An older kubelet says False also while it pulls the first image, of a pod that is good.
+	if tells, err := r.nodeTellsSandbox(ctx, obj.Status.Sandbox.Pod.Node); err != nil || !tells {
+		return ctrl.Result{}, err
+	}
+	// The pod as it is now: the cache can be behind a start.
+	pod, err := getPod(ctx, r.APIReader, r.APIReader, obj.Namespace, obj.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	last := obj.Status.Sandbox.Pod
+	if pod == nil || string(pod.UID) != last.UID || pod.DeletionTimestamp != nil {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	if _, waits := ws.WaitsForSandbox(pod); !waits {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	said := ws.CopyPod(pod).ReadyToStartContainers
+	obj.Status.Replaced = &jr2v1alpha1.ReplacedState{
+		SandboxUID: obj.Status.Sandbox.UID, UID: string(pod.UID), At: r.now(),
+		Message: ws.Bound(fmt.Sprintf("the operator makes the Sandbox again one time, because its first pod %s (UID %s) did not start on the node %s in %d s%s",
+			pod.Name, pod.UID, pod.Spec.NodeName, int(SandboxStartBound.Seconds()), noSandboxWords(said, ""))),
+	}
+	pending(obj, "removing the pod %s, which never started", pod.Name)
+	logf.FromContext(ctx).Info("replacing a Sandbox whose pod never started", "pod", pod.Name, "uid", string(pod.UID), "node", pod.Spec.NodeName)
+	if err := save(); err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.replaceSandbox(ctx, obj)
+}
+
+// nodeTellsSandbox says whether the kubelet of the node sets PodReadyToStartContainers as soon as a
+// pod's sandbox is there (ws.TellsSandbox). A node that is gone does not. It lists the one node by its
+// name, because the operator's one right on nodes is `list`.
+func (r *WorkspaceReconciler) nodeTellsSandbox(ctx context.Context, name string) (bool, error) {
+	var nodes corev1.NodeList
+	if err := r.APIReader.List(ctx, &nodes, client.MatchingFields{"metadata.name": name}); err != nil {
+		return false, fmt.Errorf("reading the kubelet's version of the node %s: %w", name, err)
+	}
+	return len(nodes.Items) == 1 && ws.TellsSandbox(nodes.Items[0].Status.NodeInfo.KubeletVersion), nil
+}
+
+// replaceSandbox removes the Sandbox CR of the recorded replacement and its pod. When both are gone it
+// clears the status's `sandbox`, and the next pass makes the CR as it made the first (ADR-0021). Each
+// read is past the cache, so the next CR is never made beside the old pod.
+//
+// The pod goes first, with its UID and its version as preconditions: a pod whose status changed since
+// the read is read again, and one that got a sandbox after all is kept. No other pod can take its
+// place under the old CR, because the admission policy refuses it.
+func (r *WorkspaceReconciler) replaceSandbox(ctx context.Context, obj *jr2v1alpha1.Workspace) (ctrl.Result, error) {
+	if err := r.intentLive(ctx, obj, removesSandbox); err != nil {
+		return ctrl.Result{}, err
+	}
+	old := obj.Status.Replaced
+	pod, err := getPod(ctx, r.APIReader, r.APIReader, obj.Namespace, obj.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cr := SandboxObject()
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(obj), cr); apierrors.IsNotFound(err) {
+		cr = nil
+	} else if err != nil {
+		return ctrl.Result{}, err
+	}
+	if cr != nil && string(cr.GetUID()) != old.SandboxUID {
+		cr = nil // Not the CR of the record: the pass that makes the next CR judges it.
+	}
+	if pod != nil && cr != nil && cr.GetDeletionTimestamp() == nil && string(pod.UID) == old.UID &&
+		pod.DeletionTimestamp == nil && ws.HadSandbox(pod) {
+		// The pod started before its delete: it is the Sandbox's one pod, and nothing was replaced.
+		obj.Status.Replaced = nil
+		obj.Status.Sandbox.Started = true
+		pending(obj, "the Sandbox's pod %s started", pod.Name)
+		return ctrl.Result{Requeue: true}, nil
+	}
+	pending(obj, "waiting until the pod %s, which never started, is gone", obj.Name)
+	again := ctrl.Result{RequeueAfter: time.Second}
+	if pod != nil && pod.DeletionTimestamp == nil {
+		if ref := metav1.GetControllerOf(pod); ref != nil && string(ref.UID) == old.SandboxUID {
+			err := r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion})
+			if apierrors.IsConflict(err) {
+				return again, nil
+			}
+			if client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+	if cr != nil && cr.GetDeletionTimestamp() == nil {
+		uid := cr.GetUID()
+		err := r.Delete(ctx, cr, client.Preconditions{UID: &uid}, client.PropagationPolicy(metav1.DeletePropagationBackground))
+		if client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if pod != nil || cr != nil {
+		return again, nil
+	}
+	obj.Status.Sandbox = nil
+	pending(obj, "making the Sandbox CR %s", obj.Name)
+	return ctrl.Result{Requeue: true}, nil
 }
 
 // pairPhase is Ready when both recorded pods are Ready (ADR-0063), else Pending with what waits.
@@ -1020,8 +1199,32 @@ func pairPhase(obj *jr2v1alpha1.Workspace) {
 	case !cs.Pod.Ready:
 		pending(obj, "the Custodian pod %s is not Ready", cs.Pod.Name)
 	default:
-		pending(obj, "the Sandbox's pod %s is not Ready%s", ss.Pod.Name, schedulingWords(ss.Pod))
+		pending(obj, "the Sandbox's pod %s is not Ready%s", ss.Pod.Name, schedulingWords(ss.Pod)+startWords(ss))
 	}
+}
+
+// startWords says that the kubelet reports no sandbox for a Sandbox's pod that has a node and never
+// started (ADR-0063). They do not know the kubelet's version, so they name the cause of an older one too.
+func startWords(ss *jr2v1alpha1.SandboxState) string {
+	if c := ss.Pod.ReadyToStartContainers; ss.Started || ss.Pod.Node == "" || c == nil || c.Status != string(corev1.ConditionFalse) {
+		return ""
+	}
+	return noSandboxWords(ss.Pod.ReadyToStartContainers, ", or a kubelet older than 1.36 still pulls an image")
+}
+
+// noSandboxWords names the causes of a False PodReadyToStartContainers condition c, which the pod's
+// status does not tell apart, and where the cause is told (ADR-0063). more is a cause beside the two of
+// each kubelet.
+func noSandboxWords(c *jr2v1alpha1.PodCondition, more string) string {
+	said := ""
+	if c.Reason != "" {
+		said = ": " + c.Reason
+	}
+	if c.Message != "" {
+		said += ": " + c.Message
+	}
+	return ": the kubelet reports no sandbox for it" + said +
+		" (the container runtime made none, or a volume of the pod was not ready" + more + ": the events of the pod tell which)"
 }
 
 // copyShutdown copies the shutdown time of the object to the Sandbox CR: the Lease moves it on

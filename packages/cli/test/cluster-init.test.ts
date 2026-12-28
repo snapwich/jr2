@@ -595,3 +595,14 @@ test("init with --vmm installs that VMM and says it in the plan, and a label sel
   });
   assert.match(update.lines[0]!, /of another version or VMM than this run/);
 });
+
+test("the question for a lower Level says that a node with `work` at `group` serves only a Workspace with no Repo Slot after it", async () => {
+  const k = qemu("a");
+  k.reads.a = { kvm: "yes", vsock: [], vsockOk: true, firstPidNamespace: true };
+  k.says["jr2-work-trial"] = { a: 'jr2.work-trial {"result":"group","why":"no default ACL"}' };
+  let question = "";
+  const { text } = await init(k, { accept: async (q) => ((question = q), false) });
+  assert.match(question, /accept the Level no-listeners of node reach/);
+  assert.match(question, /After it, a serves only a Workspace with no Repo Slot/);
+  assert.match(text, /^ {2}only for a Workspace with no Repo Slot: a: work: /m);
+});

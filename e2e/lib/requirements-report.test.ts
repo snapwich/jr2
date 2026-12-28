@@ -77,3 +77,17 @@ test("the lines of the report end at the first line that is not of it", () => {
   assert.deepEqual(reportLinesIn(["before", ...lines, "sandbox nodes: a", "  x"].join("\n")), lines);
   assert.deepEqual(reportLinesIn("jr2 up\n  requirements: none\n"), []);
 });
+
+test("a node whose `work` is `group` is read with what it takes (ADR-0005)", () => {
+  const group = {
+    ...good,
+    proofs: new Map([...good.proofs, ["node-reach", { level: "isolated", at }], ["work", { level: "group", at }]]),
+    less: new Map([["work", "no default ACL: x"]]),
+  };
+  const [part] = reportIn(reportLines({ ...opts, states: [group], what: "node", docker: [], noAcl: true }).join("\n"));
+  assert.deepEqual(part!.rows.get("work"), { state: "proven", text: "1 of 1 node (group on 1)" });
+  assert.deepEqual(part!.leftOut, []);
+  assert.deepEqual(part!.onlyFor, [
+    { what: "a Workspace with no Repo Slot", node: "a", why: "work: no default ACL: x" },
+  ]);
+});

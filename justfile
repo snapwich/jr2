@@ -166,10 +166,9 @@ gvisor_sha512_aarch64 := "f8c2cb8dfd305162577ea301d88d0b3d8f393eb19ea9e6f849b4bf
 # knows the runtime. `jr2 cluster init --runtime-class` names it in the cluster's record and runs the Trials, and what
 # they show decides the result. It has a name and a kubeconfig file of its own, as the no-KVM cluster has.
 #
-# No file system of gVisor applies a default ACL to a new file (measured with this release), which the Trial of `work`
-# asks for (ADR-0005), and that need has no lower Level. So the worker can serve no Sandbox, and `jr2 cluster init` ends
-# with 1. This recipe accepts no Level, because none would change that. It ends with 0 when the Trials ran to their end:
-# the worker then has the Proof of a kernel of its own.
+# No file system of gVisor applies a default ACL to a new file (measured with this release), so the Proof of `work` is
+# `group` there: the worker serves only a Workspace with no Repo Slot (ADR-0005). `jr2 cluster init` ends with 0, and
+# this recipe accepts no Level.
 #
 # make the kind cluster of two nodes with gVisor on one, and prove it
 e2e-kind-gvisor-up:
@@ -181,11 +180,7 @@ e2e-kind-gvisor-up:
     just _cilium jr2-gvisor
     just _gvisor-node jr2-gvisor-worker
     printf '%s\n' 'apiVersion: node.k8s.io/v1' 'kind: RuntimeClass' 'metadata: { name: gvisor }' 'handler: runsc' | command kubectl --kubeconfig "$kc" apply -f -
-    command kubectl --kubeconfig "$kc" label node jr2-gvisor-worker kernel.proof.jr2.dev.node-restriction.kubernetes.io/gvisor-
-    rc=0
-    KUBECONFIG="$kc" node packages/cli/bin/jr2.js cluster init --runtime-class gvisor --yes --context kind-jr2-gvisor || rc=$?
-    proof=$(command kubectl --kubeconfig "$kc" get node jr2-gvisor-worker -o jsonpath='{.metadata.labels.kernel\.proof\.jr2\.dev\.node-restriction\.kubernetes\.io/gvisor}')
-    if [ "$rc" != 0 ] && [ "$proof" != own ]; then exit "$rc"; fi
+    KUBECONFIG="$kc" node packages/cli/bin/jr2.js cluster init --runtime-class gvisor --yes --context kind-jr2-gvisor
     echo "now: \`just e2e-kind-gvisor\`"
 
 # run the scenarios of a runtime that jr2 did not install (needs `just e2e-kind-gvisor-up`)

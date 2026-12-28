@@ -154,6 +154,7 @@ export type {
   HookRefusedMarker,
   PlacingMarker,
   PlacingWait,
+  ReplacementWait,
   PoolMarker,
 } from "./turns/registration.ts";
 export { startStubHarness } from "./turns/stub-harness.ts";

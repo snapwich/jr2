@@ -266,8 +266,14 @@ function recordPanel(record: RunRecordLines | null): JSX.Element | null {
   );
 }
 
-/** Why the selected run's Workspaces in `placing` wait (ADR-0064), one line each, in the
- *  scheduler's or the quota's own words. The diagram lights `placing` for every viewer; this reason
+const WAITS_FOR = {
+  node: "a node",
+  quota: "quota",
+  replacement: "its Sandbox, which the operator makes again",
+} as const;
+
+/** Why the selected run's Workspaces wait (ADR-0064, ADR-0021), one line each, in the scheduler's,
+ *  the quota's or the operator's own words. The diagram lights `placing` for every viewer; this reason
  *  is guarded, so it is here only with a live token. */
 function waitingStrip(waiting: WaitingLine[]): JSX.Element {
   return h(
@@ -277,11 +283,7 @@ function waitingStrip(waiting: WaitingLine[]): JSX.Element {
       h(
         "li",
         { key: w.child },
-        h(
-          "span",
-          { class: "waiting-head" },
-          `${w.child || "Workspace"} waits for ${w.on === "quota" ? "quota" : "a node"}`,
-        ),
+        h("span", { class: "waiting-head" }, `${w.child || "Workspace"} waits for ${WAITS_FOR[w.on]}`),
         h("span", { class: "dim", title: w.since }, ` since ${new Date(w.since).toLocaleTimeString()}`),
         h("div", { class: "waiting-message" }, w.message),
       ),

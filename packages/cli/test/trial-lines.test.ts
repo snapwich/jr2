@@ -26,7 +26,7 @@ const lineOf = (program: string, name: string): string => {
 };
 const pod = (line: string): EndedPod => ({ pod: { status: ended(line) } as EndedPod["pod"] & object });
 const word = (v: Verdict): string => ("cause" in v ? v.cause : v.level);
-const why = (v: Verdict): string => ("cause" in v ? v.why : "");
+const why = (v: Verdict): string => ("cause" in v ? v.why : (v.less ?? ""));
 
 const RUNTIME_CLASS = "kata-jr2";
 const NODE_KERNEL = "6.12.0";

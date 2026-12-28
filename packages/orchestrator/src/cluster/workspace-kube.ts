@@ -169,13 +169,14 @@ export function harnessUrlOf(address: string): string {
   return `https://${address.includes(":") ? `[${address}]` : address}:${HARNESS_TLS_PORT}`;
 }
 
-/** The identity that a view shows, when it shows a whole one: both UIDs, the address, the key. */
+/** The identity that a view shows, when it shows a whole one: both UIDs, the address, the key. The UID
+ * of a Sandbox's pod that never started is not one: the operator can still replace that pod (ADR-0021). */
 function identityIn(view: WorkspaceView): Identity | undefined {
   const c = view.custodian;
   const custodianUid = c.pod?.uid;
   const sandboxUid = view.sandbox.pod?.uid;
   if (c.address === undefined || c.harnessKey === undefined || custodianUid === undefined) return undefined;
-  if (sandboxUid === undefined) return undefined;
+  if (sandboxUid === undefined || !view.sandbox.started) return undefined;
   return {
     objectUid: view.uid,
     address: c.address,
@@ -184,6 +185,24 @@ function identityIn(view: WorkspaceView): Identity | undefined {
     custodianUid,
     sandboxUid,
   };
+}
+
+/** What a status lacks of a whole identity (`identityIn`), for the words of a pair that is not trusted. */
+function missingIn(view: WorkspaceView): string {
+  const c = view.custodian;
+  const pod = view.sandbox.pod;
+  return [
+    c.pod?.uid === undefined ? "the Custodian pod's UID" : [],
+    c.address === undefined ? "the Custodian's address" : [],
+    c.harnessKey === undefined ? "the Harness's key" : [],
+    pod?.uid === undefined ? "the Sandbox pod's UID" : [],
+    pod?.uid !== undefined && !view.sandbox.started
+      ? `the operator's record that the Sandbox pod ${pod.name ?? view.name} started (sandbox.started, which an operator ` +
+        "older than the Orchestrator does not write)"
+      : [],
+  ]
+    .flat()
+    .join(", ");
 }
 
 /** Why a view does not show the pinned identity, or undefined when it shows it. An Effector key that
@@ -210,6 +229,11 @@ function lossIn(view: WorkspaceView): SandboxLoss | undefined {
   }
   return undefined;
 }
+
+/** The first fault of a pair whose Sandbox the operator replaced, for the words of a later fault of its
+ * start (ADR-0021); empty for a pair with none. */
+const firstFault = (view: WorkspaceView): string =>
+  view.replaced === undefined ? "" : `; before it, ${view.replaced.message}`;
 
 /** Why a pair that is not Ready will not become Ready (ADR-0063), or undefined. */
 function faultIn(name: string, view: WorkspaceView): string | undefined {
@@ -334,9 +358,9 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
 
   /** The identity of a name that the Orchestrator may trust now, or undefined. It pins the first
    * whole identity of a status that is not Lost or Refused, in any other phase: the operator writes
-   * the keys and the UIDs one time, so a `Pending` after `Ready` (a pod of the pair that is not
-   * Ready now) shows the same identity, also to a restarted Orchestrator. After the pin, a view that
-   * differs gives none. Only `Ready` means serving: `provision` waits for it. */
+   * the keys and the UIDs of pods that started one time, so a `Pending` after `Ready` (a pod of the
+   * pair that is not Ready now) shows the same identity, also to a restarted Orchestrator. After the
+   * pin, a view that differs gives none. Only `Ready` means serving: `provision` waits for it. */
   const trusted = (name: string, view: WorkspaceView | undefined): Identity | undefined => {
     const known = pinOf(name, view);
     if (view === undefined || view.phase === "Lost" || view.phase === "Refused") return undefined;
@@ -363,7 +387,7 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
           reason: "IdentityChanged",
           message:
             `the status of the Workspace object "${name}" changed ${what} after the pair was Ready. A pod of a pair ` +
-            "is made one time and a key of a pair does not change, so the Orchestrator trusts the pair no more (ADR-0021, ADR-0058)",
+            "that started is not made again and a key of a pair does not change, so the Orchestrator trusts the pair no more (ADR-0021, ADR-0058)",
         };
   };
 
@@ -434,14 +458,14 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
     }
     if (view.phase === "Refused") {
       throw new Error(
-        `the operator refused the Workspace object "${name}": ${view.message ?? "no reason given"} (ADR-0001)`,
+        `the operator refused the Workspace object "${name}": ${view.message ?? "no reason given"} (ADR-0001)${firstFault(view)}`,
       );
     }
     const lost = lossIn(view) ?? breakIn(name, view);
     if (lost) {
       throw new Error(
-        `the Workspace "${name}" is Lost while it ${doing}: ${lost.reason}: ${lost.message} — a pod of a pair is ` +
-          "made one time (ADR-0021)",
+        `the Workspace "${name}" is Lost while it ${doing}: ${lost.reason}: ${lost.message} — a pod of a pair that ` +
+          `started is not made again (ADR-0021)${firstFault(view)}`,
       );
     }
   };
@@ -684,16 +708,33 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       );
     },
 
-    async provision(name) {
-      // The budget starts now: each pod has a node (ADR-0064).
+    async provision(name, listener) {
+      // `null` before the first view: a restore can hold a wait that the operator took back meanwhile.
+      let said: string | null | undefined = null;
+      let told = false;
+      // The budget starts now: each pod has a node (ADR-0064). It covers a replacement of the Sandbox
+      // too: the operator waits half of it for the first pod (SandboxStartBound, ADR-0021).
       return waitFor(
         name,
         (view) => {
+          // First, so that the run has the Incident also when this view ends the provision (ADR-0087).
+          if (view?.replaced !== undefined && !told) {
+            told = true;
+            listener?.onReplaced(view.replaced);
+          }
           judgeEnd(name, view, true, "provisioned");
           if (view === undefined) return undefined;
+          if (view.replaced === undefined && said !== undefined) {
+            said = undefined;
+            listener?.onWait(undefined);
+          }
           if (view.phase !== "Ready") {
             const fault = faultIn(name, view);
-            if (fault) throw new Error(fault);
+            if (fault) throw new Error(fault + firstFault(view));
+            if (view.replaced !== undefined && view.message !== undefined && view.message !== said) {
+              said = view.message;
+              listener?.onWait({ on: "replacement", message: said });
+            }
             return undefined;
           }
           // Only `Ready` with both UIDs, an address and a key means serving (ADR-0001, ADR-0021).
@@ -708,7 +749,7 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
                 (last === undefined
                   ? "the watch holds no object of that name"
                   : last.phase === "Ready"
-                    ? "its status says Ready, but holds no whole identity (both pod UIDs, the Custodian's address, the Harness's key)"
+                    ? `its status says Ready, but holds no whole identity: it lacks ${missingIn(last)}${firstFault(last)}`
                     : `phase ${last.phase ?? "unset"}${last.message ? `: ${last.message}` : ""}`) +
                 " (ADR-0063)",
             ),
@@ -719,7 +760,12 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
     async attach(req, attachOpts) {
       const view = workspaces().get(req.name) ?? workspaceView(await kube.get(WORKSPACES, ns, req.name));
       const id = trusted(req.name, view);
-      if (id === undefined) throw new Error(`Sandbox "${req.name}" has no Ready pair to attach through — is it gone?`);
+      if (id === undefined) {
+        const lacks = view === undefined ? "" : missingIn(view);
+        throw new Error(
+          `Sandbox "${req.name}" has no Ready pair to attach through — ${lacks ? `its status lacks ${lacks} (ADR-0021)` : "is it gone?"}`,
+        );
+      }
       if (req.repos.length === 0) {
         throw new Error(
           "the attach names no Repo Slot — nothing to attach (a Workspace with no Repo Slot skips the attach, ADR-0051)",

@@ -1091,7 +1091,7 @@ func workGroupOf(f *WorkspaceFacts) int64 {
 // needs and the RuntimeClass that they name, the priority class, the pod's security context, the Custodian's Service as its
 // only DNS server, and a preference for its Custodian's node.
 func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) error {
-	if err := in.Nodes.check(in.F); err != nil {
+	if err := in.Nodes.check(in.F, in.WS.Spec.Repos); err != nil {
 		return err
 	}
 	s.RuntimeClassName = in.Nodes.runtimeClassName()

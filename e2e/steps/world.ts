@@ -90,6 +90,8 @@ const KIND_DIR = fileURLToPath(new URL("../kind-instance/", import.meta.url));
 const DOCKER_DIR = fileURLToPath(new URL("../docker-instance/", import.meta.url));
 /** The @kind tier's Instance with an Instance Custodian and no Workspace. */
 const MENU_DIR = fileURLToPath(new URL("../menu-instance/", import.meta.url));
+/** The @kind tier's Instance whose Workspaces have no Repo Slot. */
+const SCRATCH_DIR = fileURLToPath(new URL("../scratch-instance/", import.meta.url));
 /** How long one status read (`readRun`) may take. */
 const READ_RUN_MS = 30_000;
 /** How much of a run's feed `recordFeed` keeps: the last bytes, where an Effect's output settles. */
@@ -569,6 +571,11 @@ export class E2EWorld {
   /** @kind: this scenario converges the Instance with no Workspace, in the namespace that `setupKind` made for it. */
   useMenuInstance(): void {
     this.dir = MENU_DIR;
+  }
+
+  /** @kind: this scenario converges the Instance whose Workspaces have no Repo Slot. */
+  useScratchInstance(): void {
+    this.dir = SCRATCH_DIR;
   }
 
   /**

@@ -26,22 +26,72 @@ end. And a restarted Harness answered a `continue` with no memory of the convers
 - **The unit of reconciliation is _continuity_, not existence**: is the workspace I am keeping alive still the one the
   body attached to? Every way to lose it collapses into the one `workspace.lost` event, and the body's policy decides,
   unchanged.
-- **Each pod of a pair is made one time.** A Workspace runs on a pair: its Sandbox pod and its Custodian pod
+- **Each pod of a pair is made one time, but for a Sandbox pod that never started.** A Workspace runs on a pair: its
+  Sandbox pod and its Custodian pod
   ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)).
   agent-sandbox makes the Sandbox pod from the Sandbox CR's template: a Sandbox's pod is the pod whose controller owner
   is the Sandbox CR, by the CR's UID, and a pod under the Sandbox's name with another controller owner is not its pod.
   The operator makes the Custodian pod itself, as a pod that no controller makes again. When either pod is gone
   (deleted, its node lost) or terminal (`Failed` after a node-pressure eviction, `Succeeded` or `Failed` after a node
   shutdown), the Workspace is **`Lost`**, with the pod's own reason and message (for a deleted pod, the last that the
-  operator saw). Neither is given a second pod. `/work` is an `emptyDir` of the Sandbox pod, so a new one could continue
-  nothing, and it would hold a whole Size for nobody while it hid the loss. The Custodian pod holds the conversations,
-  the keys that the Orchestrator trusts for the placement and the Sandbox's CA
-  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md),
+  operator saw). Neither is given a second pod, with the one exception of the next point. `/work` is an `emptyDir` of
+  the Sandbox pod, so a new one could continue nothing, and it would hold a whole Size for nobody while it hid the loss.
+  The Custodian pod holds the conversations, the keys that the Orchestrator trusts for the placement and the Sandbox's
+  CA ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md),
   [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md),
   [ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), so a new one could serve no Turn of
   the old one and no guest agent of the old Sandbox. The Workspace object stays, so `jr2 status` can say why, until
   teardown or its shutdown time. A delete of a Workspace object waits for its pods, because a retry can take the name of
   a pod that is still going away.
+- **The operator replaces a Sandbox whose pod never started, one time for each Workspace object.** A container runtime
+  can fail to start one pod for good, where a new pod starts
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The reason for one
+  pod does not apply to such a pod: it never had a `/work`, no guest agent ran in it, and nothing is lost.
+  - **When.** The pod has a node, the kubelet itself says that it has no sandbox for the pod (its
+    `PodReadyToStartContainers` condition is there and `False`), nothing shows an earlier one, 60 s passed since the
+    schedule, and the node's kubelet is 1.36 or later. The condition is also `False` while a volume of the pod is not
+    ready, such as a ConfigMap that is not there, so such a pod is replaced too, with no loss. The operator records in
+    the status (`sandbox.started`) that it saw a sandbox of the pod: the condition `True`, an address of the pod, or a
+    container that ran. From then the pod is never replaced, and its end is `Lost`. A pod whose kubelet says nothing is
+    not replaced either: its node can be away while the pod runs there.
+  - **On an older kubelet there is no replacement**, and the run fails at the provision's bound. A kubelet before 1.36
+    sets the condition only at the end of its pass over the pod, after the pull of the first image, so it says `False`
+    of a good pod on a node that pulls a large image. A kubelet from v1.36.0-beta.0 sets it when the sandbox is there
+    (kubernetes PR 134660). The operator reads the version of the pod's node (`status.nodeInfo.kubeletVersion`) with its
+    right to `list` nodes. A version that it cannot read, and a node that is gone, give no replacement.
+  - **What it helps.** The kubelet removes a pod only after the call to the runtime that is in flight ends: a delete
+    does not end that call. So the replacement is for a start that fails fast, again and again.
+    - **The attach fault of Cloud Hypervisor** fails each try fast, so the old pod goes at once, and the new pod has
+      about half of the provision's bound. This is the fault that the replacement is for.
+    - **A guest that never answers** ends each try at the 30 s of Kata's dial. The kubelet's second try ends about 75 s
+      after the schedule, so the new pod has about 45 s.
+    - **A start that hangs in the runtime** (Kata's setup of the pod's network) ends when the kubelet ends its call,
+      after 4 minutes. The old pod is `Terminating` until then, no new CR is made, and the run fails at the provision's
+      bound, with the operator's words.
+  - **No forced delete.** A delete with no grace period takes the pod from the API server while its start still runs on
+    the node, so a VM that is half made could be there beside the new pod.
+  - **The 60 s** are longer than a slow start that is good (ADR-0085): the first try can end at the 30 s of Kata's dial,
+    the second starts about 45 s after the schedule, and the slowest guest of the measurements answered after 14 s. The
+    provision's bound of 120 s starts at the same schedule ([ADR-0064](0064-a-workspace-waits-for-capacity.md)), so the
+    new pod has the other half of it at most, less the removal of the old one.
+  - **How.** The operator first writes `replaced` into the status, with the UIDs of the Sandbox CR and of its pod, the
+    time, and its words for the fault, which name the pod and its node. Then it deletes the pod, with its UID and its
+    version as preconditions, so a pod that started after the read is kept. Then it deletes the CR, and it waits, with
+    reads past its cache, until both are gone. Only then it makes the next CR as it made the first, with the keys that
+    it reads again from the same Custodian pod. So a pair never has two Sandbox pods: the name, the Fence's policy of
+    the pair and the Size are free before the next pod takes them. The admission policy (below) refuses a second pod
+    under the old CR in the meantime. The template of the next CR does not have the policy's label, so its first pod is
+    made.
+  - **One time.** `replaced` stays in the status, so a second fault of this kind is not replaced, also after a restart
+    of the operator: the provision fails at its bound. Before the operator writes the verdict on a Sandbox, it reads the
+    object past its cache, because an old read does not show that the operator itself deletes the pod.
+  - **What a person sees.** The phase stays `Pending`, never `Lost`. Its message, `jr2 status <run>` and a line of the
+    run's feed say that the operator makes the Sandbox again, and name the first pod and its node. The run gets the
+    Incident `sandbox-replaced` ([ADR-0087](0087-jr2-tells-what-it-does.md)). A later fault that the status shows in the
+    provision names the first one too: the bound that passed, a container that cannot start, `Lost` and `Refused`. The
+    Orchestrator trusts the UID of a Sandbox's pod only when `sandbox.started` is true, so the UID of a pod that the
+    operator can still replace is never the pair's.
+  - The Custodian pod is not replaced: it runs on the node's own runtime, where this fault was not seen.
 - **The operator judges identity by each pod's UID, and the verdict is in the status.** The operator records the
   Custodian pod's UID when it makes that pod. When its watch first sees the Sandbox's pod, it records that pod's UID on
   the CR (the annotation `jr2.dev/pod-uid`), and then both UIDs are in the status of the Workspace object. The
@@ -160,6 +210,9 @@ time that the last renewal set (ADR-0001). A cancelled run's Workspaces are dest
 - **Keep the probe, just run it on a timer.** Simplest diff: the probe is already a `fromCallback` with teardown, so it
   is a `.then` → `setInterval`. Rejected because it leaves the heartbeat map, `release()`, and the write/read split all
   standing, and doubles the API traffic against the same object — the debt, untouched, plus a timer.
+- **A replacement by the pod alone, under the same Sandbox CR.** The operator would take the label off the template and
+  the recorded UID off the CR, and agent-sandbox would make the pod again at once. Rejected: the CR's UID would no
+  longer tell the two pods apart, and the policy would admit any pod of that CR until the operator marks it again.
 - **The controller recreates a lost pod, and the UID alone is compared.** Rejected: a pod that ends in place keeps its
   UID, so eviction was missed; and the recreated pod was empty, held a Size, and served nothing.
 - **The UID verdict with no policy.** Rejected: agent-sandbox makes a second pod at once, which pulls its images and

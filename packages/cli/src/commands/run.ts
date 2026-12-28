@@ -102,6 +102,7 @@ export function attachedLine(ev: RunFeedEvent): string {
       return `retry ${ev.child} attempt ${ev.attempt} (${ev.reason})`;
     case "placing":
     case "placed":
+    case "replacing":
       return placingActivity(ev);
     case "child-error":
       return childErrorActivity(ev);
@@ -127,11 +128,13 @@ export function refusalActivity(workflow: string, report: readonly string[]): st
 /**
  * A wait for capacity as one activity line (ADR-0064): the Workspace, what it waits for, and the
  * scheduler's or the quota's own words — then, once it has a node, how long it waited. The run's
- * root Workspace has no child path, so its line names none.
+ * root Workspace has no child path, so its line names none. A Sandbox that the operator makes again
+ * (ADR-0021) is one line, with the operator's words.
  */
 export function placingActivity(ev: PlacingMarker): string {
   const who = ev.child ? ` ${ev.child}` : "";
   if (ev.kind === "placed") return `placed${who} after ${Math.round(ev.after / 1000)}s`;
+  if (ev.kind === "replacing") return `replacing${who} — ${ev.message}`;
   return `placing${who}: waits for ${ev.on === "quota" ? "quota" : "a node"} — ${ev.message}`;
 }
 

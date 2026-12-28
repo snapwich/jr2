@@ -66,9 +66,11 @@ jr2's code only. From one Workspace object it makes these objects, in three step
    Harness and Effector (ADR-0058) and the certificate of the Sandbox's CA (ADR-0059), because the template holds them.
    So the Custodian, its Service and the policies serve before the Sandbox sends its first packet.
 
-**The operator makes each pod of a pair one time.** When it makes the Custodian pod and the Sandbox CR, it records the
-UID of each in the status of the Workspace object. It never makes a second one for that object: a Custodian pod or a
-Sandbox CR that is gone stays gone, the status says so, and the Workspace has no Continuity (ADR-0021).
+**The operator makes each pod of a pair one time, but for a Sandbox whose pod never started.** When it makes the
+Custodian pod and the Sandbox CR, it records the UID of each in the status of the Workspace object. It never makes a
+second one for that object: a Custodian pod or a Sandbox CR that is gone stays gone, the status says so, and the
+Workspace has no Continuity (ADR-0021). The one exception is a Sandbox whose pod the container runtime never started:
+the operator replaces it one time (ADR-0021).
 
 The template of the Sandbox CR holds:
 

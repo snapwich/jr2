@@ -137,7 +137,7 @@ const kataClass = "kata-jr2"
 func allProofs() map[ws.ProofKey]ws.Level {
 	return map[ws.ProofKey]ws.Level{ws.RequirementFence: ws.LevelFull, ws.RequirementKernel: ws.LevelOwn,
 		ws.RequirementNodeReach: ws.LevelIsolated, ws.RequirementLimits: ws.LevelFull, ws.RequirementPrivilege: ws.LevelFull,
-		ws.FunctionWork: ws.LevelFull, ws.FunctionDocker: ws.LevelFull}
+		ws.FunctionWork: ws.ValueFull, ws.FunctionDocker: ws.ValueFull}
 }
 
 // setRecord makes the cluster's record of these data the one of the cluster; nil: no record.
@@ -158,6 +158,7 @@ func setNode(name, class string, proofs map[ws.ProofKey]ws.Level) *corev1.Node {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"kubernetes.io/arch": "amd64", "pool": "highmem"}}}
 	Expect(k8sClient.Create(ctx, n)).To(Succeed())
 	n.Status.NodeInfo.KernelVersion = "6.12.0"
+	n.Status.NodeInfo.KubeletVersion = "v1.36.1"
 	Expect(k8sClient.Status().Update(ctx, n)).To(Succeed())
 	entries := map[ws.ProofKey]map[string]string{}
 	for r, l := range proofs {

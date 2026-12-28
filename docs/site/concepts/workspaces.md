@@ -488,7 +488,16 @@ the Command pods of that Workspace then run only on those nodes. A Node class sa
 no device, such as a GPU, and no Size. See
 [Send a Workspace to other nodes](../guides/move-from-kind-to-a-shared-cluster.md#send-a-workspace-to-other-nodes).
 
-After Placing, the pod has 120 seconds to become ready.
+After Placing, the pod has 120 seconds to become ready. In rare cases, the container runtime of the node cannot start a
+pod, and a new pod starts. When the pod did not start in 60 seconds, because the runtime failed or a volume of the pod
+was not ready, the operator makes the Sandbox again, one time, and the run continues. Nothing is lost, because nothing
+ran in the first pod. `jr2 status <run id>` and `jr2 run` then name the first pod and its node, and the run keeps the
+[Incident](../reference/glossary.md#incident) `sandbox-replaced`. The new pod must become ready in the same 120 seconds.
+If not, the run faults, and the error names both faults.
+
+The operator makes a Sandbox again only when the kubelet of the node is 1.36 or later. An older kubelet does not tell a
+pod that cannot start from a pod whose image is still pulled. There, and for a runtime that does not answer, the run
+faults after the 120 seconds.
 
 ## The life of a Workspace
 
@@ -539,11 +548,11 @@ teardown, `placing` included. When the Lease stops for 30 minutes, agent-sandbox
 with it. Thus a Sandbox that nobody wants does not stay. agent-sandbox removes it also when the Orchestrator is down.
 
 [Continuity](../reference/glossary.md#continuity) asks a different question: is the Sandbox still the one that the body
-attached to? A Sandbox has one pod for its life. The work in `/work` is only in that pod. When a person or the cluster
-deletes or evicts the pod, or its node goes, the Sandbox is Lost. The operator records the UID of the first pod, and
-judges the Sandbox by it. A Sandbox and its Custodian are one unit: when the Custodian pod is gone, the Workspace is
-Lost too. jr2 does not make the pod again, because a new pod has none of the work: its admission policy
-`jr2-sandbox-created-once` refuses a second pod for a Sandbox.
+attached to? A Sandbox has one pod for its life, and that is the pod that started. The work in `/work` is only in that
+pod. When a person or the cluster deletes or evicts the pod, or its node goes, the Sandbox is Lost. The operator records
+the UID of that pod, and judges the Sandbox by it. A Sandbox and its Custodian are one unit: when the Custodian pod is
+gone, the Workspace is Lost too. jr2 does not make the pod again, because a new pod has none of the work: its admission
+policy `jr2-sandbox-created-once` refuses a second pod for a Sandbox.
 
 The Orchestrator watches its Sandboxes. While the body runs, when it sees a Sandbox that is Lost or gone, it sends
 [`workspace.lost`](../reference/mechanism-events.md#workspace-lost) to the body, with the reason. The body decides what

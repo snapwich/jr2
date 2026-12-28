@@ -29,25 +29,34 @@ export const PROOFS_ANNOTATION = "jr2.dev/proofs";
 export const PROOFS_VERSION = 1;
 const LABEL_DOMAIN = ".proof.jr2.dev.node-restriction.kubernetes.io/";
 
-/** The functions that a Sandbox needs and that are no Requirement (ADR-0089): a default ACL works on /work, and with
- * Docker access the kernel's overlay works on the folder of Docker's data and a privileged container starts. */
+/** The functions that a Sandbox needs and that are no Requirement (ADR-0089): `/work` works, and with Docker access the
+ * kernel's overlay works on the folder of Docker's data and a privileged container starts. */
 export const FUNCTIONS = ["work", "docker"] as const;
 /** What a Proof is of: a Requirement or a function, in the order of a report. */
 export const PROOF_KEYS = [...REQUIREMENTS, ...FUNCTIONS] as const;
 export type ProofKey = (typeof PROOF_KEYS)[number];
 
-/** The Levels that a Trial can prove, by what the Proof is of, the full one first. `full` is the one Level of a
- * Requirement that has no lower one. */
+/** The Levels that a Trial can prove, by Requirement, the full one first. `full` is the one Level of a Requirement that
+ * has no lower one. */
 export const PROVEN_LEVELS = {
   fence: ["full"],
   kernel: ["own"],
   "node-reach": ["isolated", "no-listeners"],
   limits: ["full"],
   privilege: ["full"],
-  work: ["full"],
+} as const satisfies Record<(typeof REQUIREMENTS)[number], readonly string[]>;
+/** The values of the Proof of a function, the one that serves each Workspace first. They are no Levels: no admin accepts
+ * one. `work` is `full` where a default ACL works on `/work`, and `group` where only the pod's `fsGroup` shares it.
+ * {@link workspaceKindOf} says which Workspace `group` serves. */
+export const FUNCTION_VALUES = {
+  work: ["full", "group"],
   docker: ["full"],
-} as const satisfies Record<ProofKey, readonly string[]>;
-export type ProvenLevel<R extends ProofKey = ProofKey> = (typeof PROVEN_LEVELS)[R][number];
+} as const satisfies Record<(typeof FUNCTIONS)[number], readonly string[]>;
+const PROOF_VALUES: Record<ProofKey, readonly ProofValue[]> = { ...PROVEN_LEVELS, ...FUNCTION_VALUES };
+export type ProvenLevel = (typeof PROVEN_LEVELS)[keyof typeof PROVEN_LEVELS][number];
+export type FunctionValue = (typeof FUNCTION_VALUES)[keyof typeof FUNCTION_VALUES][number];
+/** What a Proof holds: the Level of a Requirement, or the value of a function. The annotation calls each one `level`. */
+export type ProofValue = ProvenLevel | FunctionValue;
 /** Each Level: what a Trial proves, and what the cluster's admin can accept. */
 export type Level = ProvenLevel | LowerLevel;
 
@@ -55,8 +64,8 @@ export type Level = ProvenLevel | LowerLevel;
 export const proofLabel = (requirement: ProofKey, runtimeClass: string): string =>
   `${requirement}${LABEL_DOMAIN}${runtimeClass}`;
 
-/** One Proof: the Level, and the time of its Trial (RFC 3339, in UTC). */
-export type Proof = { level: ProvenLevel; at: string };
+/** One Proof: its value, and the time of its Trial (RFC 3339, in UTC). */
+export type Proof = { level: ProofValue; at: string };
 /** The Proofs of a node: by RuntimeClass, then by what each one is of. */
 export type NodeProofs = Map<string, Map<ProofKey, Proof>>;
 
@@ -82,8 +91,8 @@ const isProofKey = (v: string): v is ProofKey => (PROOF_KEYS as readonly string[
 const UTC_TIME = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?Z$/;
 const isTime = (v: unknown): v is string => typeof v === "string" && isDay(UTC_TIME.exec(v)?.[1] ?? "");
 
-const isProven = (requirement: ProofKey, level: unknown): level is ProvenLevel =>
-  (PROVEN_LEVELS[requirement] as readonly unknown[]).includes(level);
+const isProven = (requirement: ProofKey, level: unknown): level is ProofValue =>
+  (PROOF_VALUES[requirement] as readonly unknown[]).includes(level);
 
 /** The entries of the annotation, or undefined when one part of it is not of the format. */
 function parseProofs(text: string | undefined): { uid: string; kernel: string; proofs: NodeProofs } | undefined {
@@ -124,17 +133,33 @@ export function proofsOf(node: ProofNode): NodeProofs {
   return out;
 }
 
-/** One Proof that a Sandbox needs, with the Levels that meet it. */
-export type Need = { requirement: ProofKey; levels: readonly ProvenLevel[] };
+/** One Proof that a Sandbox needs, with the values that meet it. */
+export type Need = { requirement: ProofKey; levels: readonly ProofValue[] };
+
+/** What a Workspace asks of a node, more than each one asks. */
+export type WorkspaceKind = {
+  /** It has Docker access. */
+  docker?: boolean;
+  /** It needs no default ACL on `/work`, so the group alone is sufficient there. Absent: it needs one. */
+  noAcl?: boolean;
+};
+
+/** The kind of a `workspace()`, from what it carries. Only the attach sets a default ACL, on the folder of each Repo Slot
+ * (ADR-0005), so a Workspace with no Repo Slot needs none. The operator has the same rule (`NeedsACL` in
+ * `packages/operator/internal/workspace/proofs.go`), and a test of each package reads the cases of the two. */
+export const workspaceKindOf = (carried: { docker?: true; noSlot?: true }): { docker?: true; noAcl?: true } => ({
+  ...(carried.docker ? { docker: true } : {}),
+  ...(carried.noSlot ? { noAcl: true } : {}),
+});
 
 /**
  * The Proofs that a Sandbox needs on a cluster with this record (ADR-0089): the full Level of each Requirement, but where
  * the admin accepted a lower one. `node` and `open` state that nothing is proven, so they need no Proof. Docker access
  * needs a kernel of its own whatever the admin accepted, because its daemon is root there; it also needs a RuntimeClass
- * with a name (`no_runtime_class` is none). Each Sandbox needs the function `work`, and one with Docker access also needs
- * `docker`.
+ * with a name (`no_runtime_class` is none). Each Sandbox needs the function `work`, at `full` or also at `group` by its
+ * Workspace, and one with Docker access also needs `docker`.
  */
-export function needsOf(record: ClusterRecord, docker: boolean): Need[] {
+export function needsOf(record: ClusterRecord, { docker = false, noAcl = false }: WorkspaceKind = {}): Need[] {
   const needs: Need[] = [{ requirement: "fence", levels: ["full"] }];
   if (docker || record.accepted.kernel?.level !== "node") needs.push({ requirement: "kernel", levels: ["own"] });
   const reach = record.accepted["node-reach"]?.level;
@@ -144,7 +169,7 @@ export function needsOf(record: ClusterRecord, docker: boolean): Need[] {
   }
   needs.push({ requirement: "limits", levels: ["full"] });
   if (docker) needs.push({ requirement: "privilege", levels: ["full"] });
-  needs.push({ requirement: "work", levels: ["full"] });
+  needs.push({ requirement: "work", levels: noAcl ? ["full", "group"] : ["full"] });
   if (docker) needs.push({ requirement: "docker", levels: ["full"] });
   return needs;
 }
@@ -163,7 +188,7 @@ export type ProofChange = {
   uid: string;
   kernel: string;
   /** Each Trial that passed. */
-  proven: ReadonlyArray<{ runtimeClass: string; requirement: ProofKey; level: ProvenLevel; at: string }>;
+  proven: ReadonlyArray<{ runtimeClass: string; requirement: ProofKey; level: ProofValue; at: string }>;
   /** Each Proof to take away: its Trial did not pass, or its RuntimeClass left the cluster. */
   taken: ReadonlyArray<{ runtimeClass: string; requirement: ProofKey }>;
 };

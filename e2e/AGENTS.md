@@ -31,11 +31,13 @@ Its `@kvm` Rules need a kernel of its own; `just e2e-kind-nokvm-up`, then `just 
 with no KVM (the `kind-nokvm` profile: the `@nokvm` Rules, not the `@kvm` ones).
 
 A runtime that jr2 did not install has a cluster and a profile of its own (ADR-0089): `just e2e-kind-gvisor-up`, then
-`just e2e-kind-gvisor` (about 4 minutes), run the `@gvisor` scenarios of `e2e/features/foreign-runtime.feature`. The
+`just e2e-kind-gvisor` (about 8 minutes), run the `@gvisor` scenarios of `e2e/features/foreign-runtime.feature`. The
 cluster has two nodes, with gVisor on one. No other profile runs these scenarios, and `just e2e-kind-gvisor-down`
-deletes the cluster. Run it after a change to a Trial: it is the one cluster whose runtime is not runc or jr2's Kata.
-When a Trial needs a fact that this runtime does not have, give the Trial a behaviour that shows the same property,
-never a weaker question. No file of `packages/` names this runtime in its code.
+deletes the cluster. The Workflows that run there are of an Instance of its own, `e2e/scratch-instance`, whose
+Workspaces have no Repo Slot: the runtime takes no default ACL, so it can hold no other. Run it after a change to a
+Trial: it is the one cluster whose runtime is not runc or jr2's Kata. When a Trial needs a fact that this runtime does
+not have, give the Trial a behaviour that shows the same property, never a weaker question. No file of `packages/` names
+this runtime in its code.
 
 The recipes that make the clusters accept the lower Levels that a cluster needs (ADR-0089). On amd64 `just e2e-kind-up`
 accepts none: jr2's Kata has Cloud Hypervisor there, and each Trial passes. On arm64 it has QEMU, and the recipe accepts

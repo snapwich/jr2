@@ -1,5 +1,5 @@
 {
-  "about": "The cases of the Proofs on a node (ADR-0089). The operator reads them and counts none that it does not know, so it owns the format (packages/operator/internal/workspace/proofs.go); packages/cli/src/converge/proofs.ts writes and reads it, and a test of each package reads this file. `keys` holds the label key of each Proof. `requirement` is a Requirement, or `work` or `docker`: a function that a Sandbox needs and that is no Requirement. In `nodes`, `annotation` is the value of the annotation `jr2.dev/proofs` as an object (`annotationText`: as text; neither: no annotation), and `proofs` the Proofs that count: one counts only when its label and the annotation agree, and the annotation has the node's own uid and kernel version. In `needs`, `accepted` is the lower Levels of the cluster's record, and `needs` the Proofs that a Sandbox needs, each with the Levels that meet it.",
+  "about": "The cases of the Proofs on a node (ADR-0089). The operator reads them and counts none that it does not know, so it owns the format (packages/operator/internal/workspace/proofs.go); packages/cli/src/converge/proofs.ts writes and reads it, and a test of each package reads this file. `keys` holds the label key of each Proof. `requirement` is a Requirement, or `work` or `docker`: a function that a Sandbox needs and that is no Requirement. In `nodes`, `annotation` is the value of the annotation `jr2.dev/proofs` as an object (`annotationText`: as text; neither: no annotation), and `proofs` the Proofs that count: one counts only when its label and the annotation agree, and the annotation has the node's own uid and kernel version. The Proof of `work` holds one of two values: `full`, and `group` where a default ACL does not work on /work. Neither is a Level, but the annotation calls each value `level`. In `needs`, `accepted` is the lower Levels of the cluster's record, `docker`, `repoSlot` and `userContainer` say what the Workspace has, and `needs` is the Proofs that a Sandbox needs, each with the values that meet it.",
   "annotation": "jr2.dev/proofs",
   "keys": [
     {
@@ -140,6 +140,33 @@
       "proofs": {
         "kata-jr2": {
           "node-reach": "no-listeners"
+        }
+      }
+    },
+    {
+      "name": "the value `group` of `work`",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "work.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "group"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "work": {
+              "level": "group",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {
+        "kata-jr2": {
+          "work": "group"
         }
       }
     },
@@ -292,7 +319,7 @@
       "proofs": {}
     },
     {
-      "name": "a Level of `work` that is no Level of it",
+      "name": "a value of `work` that is none of its two",
       "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
       "kernelVersion": "6.12.0-jr2",
       "labels": {
@@ -480,6 +507,29 @@
           "kata-jr2": {
             "node-reach": {
               "level": "no-listeners",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "a label `full` of `work` where the annotation has `group`",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "work.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "work": {
+              "level": "group",
               "at": "2026-12-26T10:15:30.123Z"
             }
           }
@@ -1246,6 +1296,8 @@
       "name": "each full Level",
       "accepted": {},
       "docker": false,
+      "repoSlot": true,
+      "userContainer": false,
       "needs": [
         {
           "requirement": "fence",
@@ -1283,6 +1335,8 @@
       "name": "Docker access adds the privilege and the function of Docker",
       "accepted": {},
       "docker": true,
+      "repoSlot": true,
+      "userContainer": false,
       "needs": [
         {
           "requirement": "fence",
@@ -1334,6 +1388,8 @@
         "node-reach": "no-listeners"
       },
       "docker": false,
+      "repoSlot": true,
+      "userContainer": false,
       "needs": [
         {
           "requirement": "fence",
@@ -1374,6 +1430,8 @@
         "node-reach": "open"
       },
       "docker": false,
+      "repoSlot": true,
+      "userContainer": false,
       "needs": [
         {
           "requirement": "fence",
@@ -1407,6 +1465,8 @@
         "kernel": "node"
       },
       "docker": false,
+      "repoSlot": true,
+      "userContainer": false,
       "needs": [
         {
           "requirement": "fence",
@@ -1441,6 +1501,8 @@
         "node-reach": "open"
       },
       "docker": false,
+      "repoSlot": true,
+      "userContainer": false,
       "needs": [
         {
           "requirement": "fence",
@@ -1469,6 +1531,8 @@
         "node-reach": "open"
       },
       "docker": true,
+      "repoSlot": true,
+      "userContainer": false,
       "needs": [
         {
           "requirement": "fence",
@@ -1514,6 +1578,8 @@
         "node-reach": "no-listeners"
       },
       "docker": true,
+      "repoSlot": true,
+      "userContainer": false,
       "needs": [
         {
           "requirement": "fence",
@@ -1550,6 +1616,138 @@
           "requirement": "work",
           "levels": [
             "full"
+          ]
+        },
+        {
+          "requirement": "docker",
+          "levels": [
+            "full"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a User Container with no Repo Slot: the group alone is sufficient",
+      "accepted": {},
+      "docker": false,
+      "repoSlot": false,
+      "userContainer": true,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "node-reach",
+          "levels": [
+            "isolated"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full",
+            "group"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "no Repo Slot: the group alone is sufficient",
+      "accepted": {},
+      "docker": false,
+      "repoSlot": false,
+      "userContainer": false,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "node-reach",
+          "levels": [
+            "isolated"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full",
+            "group"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Docker access asks for no default ACL",
+      "accepted": {},
+      "docker": true,
+      "repoSlot": false,
+      "userContainer": false,
+      "needs": [
+        {
+          "requirement": "fence",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "kernel",
+          "levels": [
+            "own"
+          ]
+        },
+        {
+          "requirement": "node-reach",
+          "levels": [
+            "isolated"
+          ]
+        },
+        {
+          "requirement": "limits",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "privilege",
+          "levels": [
+            "full"
+          ]
+        },
+        {
+          "requirement": "work",
+          "levels": [
+            "full",
+            "group"
           ]
         },
         {

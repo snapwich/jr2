@@ -7,6 +7,8 @@ import { noClusterRecord, type ClusterRecord } from "../src/converge/cluster-rec
 import { needsOf } from "../src/converge/proofs.ts";
 import {
   landingOf,
+  afterAccept,
+  groupOnlyNodes,
   lowerLevelOffers,
   nodeStates,
   reportLines,
@@ -89,7 +91,7 @@ test("the report names each node that is left out, with why, and one cause of al
 });
 
 test("a node serves a Sandbox when one RuntimeClass meets each need there; an untried node does not count", () => {
-  const needs = needsOf(record(), false);
+  const needs = needsOf(record());
   const states = nodeStates(
     [
       ...results("a", { kernel: broken("x") }, "one"),
@@ -172,7 +174,7 @@ test("a Sandbox lands on the first RuntimeClass of the record with a node that m
     AT,
   );
   const land = (nodes: string[], docker = false) =>
-    landingOf(states, { record: r, needs: needsOf(r, docker), docker, nodes });
+    landingOf(states, { record: r, needs: needsOf(r, { docker }), docker, nodes });
   assert.deepEqual(land(["a", "b", "c"]), { runtimeClass: "one", nodes: ["b"] });
   assert.deepEqual(land(["a", "c"]), { runtimeClass: "two", nodes: ["a"] });
   assert.equal(land(["c"]), undefined);
@@ -188,7 +190,7 @@ test("a Sandbox lands on the first RuntimeClass of the record with a node that m
     ],
     AT,
   );
-  const at = { record: none, needs: needsOf(none, true), nodes: ["a"] };
+  const at = { record: none, needs: needsOf(none, { docker: true }), nodes: ["a"] };
   assert.equal(landingOf(all, { ...at, docker: true }), undefined);
   assert.deepEqual(landingOf(all, { ...at, docker: false }), { runtimeClass: "no_runtime_class", nodes: ["a"] });
 });
@@ -234,8 +236,67 @@ test("a node that is left out for a fact of the Instance's Sizes keeps its Proof
   const lines = reportLines({ record: record(), states, what: "Sandbox node" });
   assert.ok(lines.includes("  left out: a: /dev/shm is too small"), lines.join("\n"));
   assert.ok(lines.includes("  fence       proven       2 of 2 nodes"));
-  const at = { record: record(), needs: needsOf(record(), false), docker: false };
+  const at = { record: record(), needs: needsOf(record()), docker: false };
   assert.deepEqual(landingOf(states, { ...at, nodes: ["a", "b"] })?.nodes, ["b"]);
   assert.equal(landingOf(states, { ...at, nodes: ["a"] }), undefined);
   assert.deepEqual(lowerLevelOffers([states[0]!], record()), []);
+});
+
+const GROUP = { work: { level: "group", less: "an emptyDir takes no default ACL" } } as const;
+
+test("the report: a node with `work` at `group` is not left out where some Workspace needs no default ACL, and a line says what it takes", () => {
+  const states = nodeStates([...results("a"), ...results("g", GROUP)], AT);
+  const lines = reportLines({ record: record(), states, what: "node", noAcl: true });
+  assert.ok(lines.includes("  work        proven       2 of 2 nodes (group on 1)"), lines.join("\n"));
+  assert.deepEqual(
+    lines.filter((l) => /^ {2}(left out|only for)/.test(l)),
+    ["  only for a Workspace with no Repo Slot: g: work: an emptyDir takes no default ACL"],
+  );
+  // Each node with `work` at `full`, or no Workspace that `group` serves: the report is as it was.
+  const all = reportLines({ record: record(), states: nodeStates(results("a"), AT), what: "node", noAcl: true });
+  assert.ok(all.includes("  work        proven       1 of 1 node"), all.join("\n"));
+  const strict = reportLines({ record: record(), states, what: "node" });
+  assert.ok(strict.includes("  work        proven       1 of 2 nodes"), strict.join("\n"));
+  assert.ok(strict.includes("  left out: g: work: an emptyDir takes no default ACL"));
+});
+
+test("a node with another fault and `work` at `group` is left out, and gives an offer only for a Workspace that needs no default ACL", () => {
+  const open = nodeStates(results("g", { ...GROUP, "node-reach": broken("reached") }), AT);
+  const lines = reportLines({ record: record(), states: open, what: "node", noAcl: true });
+  assert.deepEqual(
+    lines.filter((l) => /^ {2}(left out|only for)/.test(l)),
+    [
+      "  left out: g: node reach: reached",
+      "  only for a Workspace with no Repo Slot: g: work: an emptyDir takes no default ACL",
+    ],
+  );
+  const offered = (kind: { noAcl?: boolean }) => lowerLevelOffers(open, record(), kind).map((o) => o.requirement);
+  assert.deepEqual(offered({ noAcl: true }), ["node-reach"]);
+  assert.deepEqual(offered({}), [], "a lower Level gives such a Workspace no node");
+  const [offer] = lowerLevelOffers(open, record(), { noAcl: true });
+  assert.deepEqual(offer!.groupOnly, ["g"], "what the node serves after the accept");
+  assert.match(afterAccept(offer!), /After it, g serves only a Workspace with no Repo Slot/);
+  // On another RuntimeClass the same Level gives the node each Workspace.
+  const two = nodeStates(
+    [
+      ...results("g", { ...GROUP, "node-reach": broken("reached") }, "one"),
+      ...results("g", { "node-reach": broken("reached") }, "two"),
+    ],
+    AT,
+  );
+  const [both] = lowerLevelOffers(two, record({}, ["one", "two"]), { noAcl: true });
+  assert.deepEqual([both!.groupOnly, afterAccept(both!)], [[], ""]);
+});
+
+test("a node serves only a Workspace that needs no default ACL when no RuntimeClass there proves `work` at `full`", () => {
+  const states = nodeStates(
+    [
+      ...results("a", GROUP, "one"),
+      ...results("a", {}, "two"),
+      ...results("g", GROUP, "one"),
+      ...results("bad", { ...GROUP, fence: broken("x") }, "one"),
+    ],
+    AT,
+  );
+  assert.deepEqual(groupOnlyNodes(states, record({}, ["one", "two"])), ["g"]);
 });

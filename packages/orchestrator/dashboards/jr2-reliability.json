@@ -402,6 +402,21 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "sandbox-replaced"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "dark-yellow",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "harness-restart"
             },
             "properties": [

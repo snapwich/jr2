@@ -177,6 +177,16 @@ Thus the Machines decide what an Instance needs. An Instance with no Workspace n
 jr2 also tries two functions, which are not a part of the boundary. They are the file permissions that jr2 sets on
 `/work`, and, for Docker access, what a Docker daemon needs to work.
 
+The Proof of the function `work` has one of two values. `full` is sufficient for each Workspace. `group` means that the
+file system of `/work` takes no default ACL, as with gVisor. Such a node can hold only a Workspace with no
+[Repo Slot](../reference/glossary.md#repo-slot), because jr2 sets a default ACL on the folder of each Repo Slot. `group`
+is not a lower Level, and no admin accepts it.
+
+The report depends on the Workspaces. When one of them has no Repo Slot, a line that starts with `only for` gives the
+node and the cause, and the node counts as proven. When each Workspace has a Repo Slot, the node can serve none of them,
+so it is in a line that starts with `left out:`. `jr2 cluster prove` and `jr2 cluster init` do not know the Workspaces
+of an Instance, so they always write the line `only for`.
+
 ### Trials and Proofs
 
 A Trial is what jr2 does to try to break one Requirement on one node. It uses short pods, or a question to the API

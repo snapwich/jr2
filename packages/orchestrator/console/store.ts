@@ -124,7 +124,7 @@ export type RailRun = {
 
 /** One Workspace waiting for capacity as `GET /runs/:id` reports it (ADR-0064) — mirrors
  *  `RunWaiting` in run-host.ts. Guarded: `message` is the scheduler's or the quota's own words. */
-export type WaitingLine = { child: string; on: "node" | "quota"; message: string; since: string };
+export type WaitingLine = { child: string; on: "node" | "quota" | "replacement"; message: string; since: string };
 
 /** One outstanding pick as `GET /runs/:id` reports it (ADR-0024) — mirrors `RunHeld` in
  *  run-host.ts. There is no default time bound on a held Turn: "outstanding since" is how a human
@@ -1331,6 +1331,9 @@ function incidentFacts(i: IncidentView): string[] {
     case "sandbox-lost":
       facts.push(`reason ${shownText(i.reason)}`, ...message(i.message));
       break;
+    case "sandbox-replaced":
+      facts.push(...message(i.message));
+      break;
     case "harness-restart":
       if (i.harness === "instance") facts.push("the Instance Harness");
       if (i.reason !== undefined) facts.push(`reason ${shownText(i.reason)}`);
@@ -1365,6 +1368,7 @@ const INCIDENT_KINDS = [
   "memory-kill",
   "kernel-kill",
   "sandbox-lost",
+  "sandbox-replaced",
   "harness-restart",
   "runaway",
   "provider-error",

@@ -13,12 +13,15 @@ export type ReportPart = {
   leftOut: Array<{ node: string; why: string }>;
   /** The same of each line `left out for Docker access:`. */
   leftOutForDocker: Array<{ node: string; why: string }>;
+  /** What each line `only for <what>:` says: a node that serves some Workspaces alone. */
+  onlyFor: Array<{ what: string; node: string; why: string }>;
 };
 
 const HEADER = /^requirements: (\d+) (?:Sandbox )?nodes?, (RuntimeClass \S+|no RuntimeClass)$/;
 const ROW =
   /^ {2}(fence|kernel|node reach|limits|privilege|work|docker|operator) +(proven|lowered|not proven|applied)(?: +(.*))?$/;
 const LEFT_OUT = /^ {2}left out( for Docker access)?: (\S+): (.*)$/;
+const ONLY_FOR = /^ {2}only for ([^:]+): (\S+): (.*)$/;
 
 /** The lines of the report in what a command printed, each as it is, or none. */
 export function reportLinesIn(said: string): string[] {
@@ -41,9 +44,12 @@ export function reportIn(said: string): ReportPart[] {
         rows: new Map(),
         leftOut: [],
         leftOutForDocker: [],
+        onlyFor: [],
       });
     const row = ROW.exec(line);
     if (row) parts.at(-1)!.rows.set(row[1]!, { state: row[2] as "proven", text: row[3] ?? "" });
+    const only = ONLY_FOR.exec(line);
+    if (only) parts.at(-1)!.onlyFor.push({ what: only[1]!, node: only[2]!, why: only[3]! });
     const left = LEFT_OUT.exec(line);
     if (left) {
       const part = parts.at(-1)!;

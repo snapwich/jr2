@@ -566,11 +566,13 @@ needs follow from what its Machines ask for: Docker access adds one.
 _Avoid_: property, guarantee, capability (a Linux capability), policy, mechanism (what a cluster uses to meet one)
 
 **Trial**:
-What jr2 does to try to break one Requirement, or one function that a Sandbox needs, on one node: short pods, or a question to the API server. A Trial judges what happens there, not how the node is configured. A node that fails one gets no Proof.
+What jr2 does to try to break one Requirement, or one function that a Sandbox needs, on one node: short pods, or a question to the API server. A Trial judges what happens there, not how the node is configured. A node that fails one gets no Proof. The Trial of the function `work` can also prove a part, which is sufficient for some Workspaces.
 _Avoid_: check (what a Check pod does), probe, test, scan, audit
 
 **Proof**:
-The record on a node that a Trial passed there.
+The record on a node that a Trial passed there. Its value says what the Trial proved: a Level of the Requirement, or, for
+the function `work`, `full` or `group`. `group` serves only a Workspace with no Repo Slot. It is no Level: no admin
+accepts it.
 _Avoid_: label (its form), attestation, certificate, result
 
 **Level**:

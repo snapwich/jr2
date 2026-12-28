@@ -29,7 +29,8 @@ NetworkPolicies and the Custodian's Service, selected by one random pair id (`jr
 of `proxy`'s and the Effector's config and the Custodian pod (`harness`, `proxy`, `effector`); and, after the Custodian
 pod is Ready and the operator has read `GET :8080/keys`, `GET :8081/keys` and `GET :8082/keys` at the pod's address,
 agent-sandbox's `Sandbox` CR. It makes each pod one
-time, judges `Lost` by UID (ADR-0021), and copies the pods' facts into the status (ADR-0063). The composition itself is
+time, but for a Sandbox whose pod the container runtime never started, which it replaces one time when the node's kubelet is 1.36 or later (`replaceSandbox`,
+`status.replaced`). It judges `Lost` by UID (ADR-0021), and copies the pods' facts into the status (ADR-0063). The composition itself is
 pure code in `internal/workspace/compose.go`.
 
 ## Where a Sandbox lands (ADR-0089)

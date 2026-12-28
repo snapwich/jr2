@@ -908,3 +908,21 @@ test("workspaceCounts counts the Workspaces that runWaiting and runSandboxes nam
   });
   assert.deepEqual(counted, { waiting: 3, live: 3 });
 });
+
+test("workspaceCounts: a Workspace whose Sandbox is made again is live, and does not wait for capacity (ADR-0021)", () => {
+  const ws = createMachine({ id: "ws" });
+  attachSandboxParts(ws, {} as never);
+  const snap = {
+    status: "active",
+    value: "provisioning",
+    context: { sandbox: "sb-1", wait: { on: "replacement", message: "m", since: "s" } },
+    children: {},
+  };
+  const actor = { logic: ws, getSnapshot: () => snap } as unknown as AnyActorRef;
+  assert.deepEqual(workspaceCounts(actor), { waiting: 0, live: 1 });
+  assert.deepEqual(
+    runWaiting(snap, ws).map((w) => w.on),
+    ["replacement"],
+    "runWaiting names it for a person",
+  );
+});

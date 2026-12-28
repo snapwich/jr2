@@ -21,6 +21,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 	kjson "sigs.k8s.io/json"
+
+	jr2v1alpha1 "github.com/snapwich/jr2/packages/operator/api/jr2/v1alpha1"
 )
 
 // The Proofs of a node (ADR-0089). `jr2 up` and `jr2 cluster prove` write them; the operator reads
@@ -44,20 +46,20 @@ const (
 
 // ProofLabel is the label key of a Proof:
 // `<requirement>.proof.jr2.dev.node-restriction.kubernetes.io/<RuntimeClass>`. Its value is the Level
-// that the Trial proved.
+// that the Trial proved, or the value of a function.
 func ProofLabel(req ProofKey, class string) string {
 	return string(req) + proofLabelDomain + class
 }
 
-// provenLevels are the Levels that a Trial can prove.
+// provenLevels are the Levels that a Trial can prove, and the values of a function.
 var provenLevels = map[ProofKey][]Level{
 	RequirementFence:     {LevelFull},
 	RequirementKernel:    {LevelOwn},
 	RequirementNodeReach: {LevelIsolated, LevelNoListeners},
 	RequirementLimits:    {LevelFull},
 	RequirementPrivilege: {LevelFull},
-	FunctionWork:         {LevelFull},
-	FunctionDocker:       {LevelFull},
+	FunctionWork:         {ValueFull, ValueGroup},
+	FunctionDocker:       {ValueFull},
 }
 
 // proofsJSON is the value of ProofsAnnotation.
@@ -140,10 +142,11 @@ type Need struct {
 
 // Needs are the Proofs that a Sandbox needs on a cluster with this record (ADR-0089): the full Level
 // of each Requirement, but where the admin accepted a lower one. `node` and `open` state that nothing
-// is proven, so they need no Proof. Each Sandbox also needs the function FunctionWork. Docker access
+// is proven, so they need no Proof. Each Sandbox also needs the function FunctionWork: with acl (NeedsACL)
+// where a default ACL works on /work, and else also where the group alone shares it. Docker access
 // needs a kernel of its own whatever the admin accepted, because its daemon is root there, and the
 // function FunctionDocker.
-func (r *ClusterRecord) Needs(docker bool) []Need {
+func (r *ClusterRecord) Needs(docker, acl bool) []Need {
 	needs := []Need{{RequirementFence, []Level{LevelFull}}}
 	if docker || r.Accepted[RequirementKernel].Level != LevelNode {
 		needs = append(needs, Need{RequirementKernel, []Level{LevelOwn}})
@@ -159,11 +162,24 @@ func (r *ClusterRecord) Needs(docker bool) []Need {
 	if docker {
 		needs = append(needs, Need{RequirementPrivilege, []Level{LevelFull}})
 	}
-	needs = append(needs, Need{FunctionWork, []Level{LevelFull}})
+	work := Need{FunctionWork, []Level{ValueFull, ValueGroup}}
+	if acl {
+		work.Levels = []Level{ValueFull}
+	}
+	needs = append(needs, work)
 	if docker {
-		needs = append(needs, Need{FunctionDocker, []Level{LevelFull}})
+		needs = append(needs, Need{FunctionDocker, []Level{ValueFull}})
 	}
 	return needs
+}
+
+// NeedsACL says whether the Workspace needs a default ACL on /work (ADR-0005): it has a Repo Slot, on whose
+// folder the attach sets one. repos are the per-run Repos of the Workspace object; the facts hold the bound
+// ones. No other code sets one, so with no Repo Slot the group alone is sufficient, also for a User
+// Container. The CLI has the same rule (workspaceKindOf in packages/cli/src/converge/proofs.ts), and a test
+// of each package reads the cases of the two.
+func NeedsACL(f *WorkspaceFacts, repos []jr2v1alpha1.RepoSlot) bool {
+	return len(f.Proxy.Repos) > 0 || len(repos) > 0
 }
 
 // SandboxNodes says where a pod that runs Workspace code can land, and on which RuntimeClass: the
@@ -191,16 +207,17 @@ type SandboxNodes struct {
 // NodeLister lists the nodes that a label selector selects, as the API server has them now.
 type NodeLister func(labels.Selector) ([]corev1.Node, error)
 
-// SelectNodes finds the nodes and the RuntimeClass of a pod that runs the code of the Workspace f.
-// The RuntimeClass is the first of the record with a proven node in the Workspace's placement. With
-// none, it is the first where only the placement is the cause (each proven node is cordoned, say): a pod
+// SelectNodes finds the nodes and the RuntimeClass of a pod that runs the code of the Workspace f, whose
+// per-run Repos are repos. The RuntimeClass is the first of the record with a proven node in the
+// Workspace's placement. With none, it is the first where only the placement is the cause (each proven
+// node is cordoned, say): a pod
 // waits there, and the scheduler's own words tell why. With none of these, Unproven says why, and no
 // Sandbox is made: its RuntimeClass is fixed when it is made, and another one can get a node first.
 // It reads no RuntimeClass, so a node that lost the label which a class selects after its Trial still
 // counts here: the pod waits, and the next Trial takes the Proofs away. A class that is not empty fixes
 // it: a Command pod takes its Sandbox's, and waits for a node of that one. why is the reason to refuse
 // the Workspace. An error of list is an error, never "no node" and never "no Proof needed".
-func SelectNodes(rec *ClusterRecord, f *WorkspaceFacts, class string, list NodeLister) (sn *SandboxNodes, why string, err error) {
+func SelectNodes(rec *ClusterRecord, f *WorkspaceFacts, repos []jr2v1alpha1.RepoSlot, class string, list NodeLister) (sn *SandboxNodes, why string, err error) {
 	docker := f.Docker != nil
 	classes := rec.Classes()
 	if class != "" {
@@ -216,7 +233,7 @@ func SelectNodes(rec *ClusterRecord, f *WorkspaceFacts, class string, list NodeL
 				"RuntimeClass with a name, which gives it a kernel of its own, can have Docker access (ADR-0085, ADR-0089)", nil
 		}
 	}
-	needs := rec.Needs(docker)
+	needs := rec.Needs(docker, NeedsACL(f, repos))
 	tried, found, proven, err := landings(classes, needs, &f.Placement, list)
 	if err != nil {
 		return nil, "", err
@@ -427,6 +444,9 @@ type unproven struct {
 	what string
 	// some says that the placement of the pod admits only some nodes, and that what is of those.
 	some bool
+	// group are the nodes that prove FunctionWork at ValueGroup, when what names that function and the
+	// pod needs ValueFull of it.
+	group []string
 }
 
 // unprovenCause judges the nodes where a pod with this placement can land, or with no such node each node
@@ -457,6 +477,18 @@ func unprovenCause(class string, needs []Need, off sets.Set[string], place *Plac
 	if len(lacks) == 0 {
 		c.what = "all the Proofs of " + needNames(needs) + " together"
 	}
+	named := lacks
+	if len(named) == 0 {
+		named = needs
+	}
+	if slices.ContainsFunc(named, func(n Need) bool { return n.Requirement == FunctionWork && !slices.Contains(n.Levels, ValueGroup) }) {
+		for i := range can {
+			if Proofs(&can[i])[class][FunctionWork] == ValueGroup {
+				c.group = append(c.group, can[i].Name)
+			}
+		}
+		slices.Sort(c.group)
+	}
 	return c
 }
 
@@ -474,7 +506,12 @@ func (c *unproven) missing(who string) string {
 	if c.some {
 		where = "no node where " + who + " can land"
 	}
-	return fmt.Sprintf("%s has %s for %s", where, c.what, classWords(c.class))
+	words := fmt.Sprintf("%s has %s for %s", where, c.what, classWords(c.class))
+	if len(c.group) > 0 {
+		words += fmt.Sprintf(" (`work` is `group` on %s: /work there takes no default ACL, which a Workspace with a Repo Slot "+
+			"needs, ADR-0005)", strings.Join(c.group, ", "))
+	}
+	return words
 }
 
 // noSandboxWords says why no Sandbox is made, from the cause of each RuntimeClass that the Workspace can
@@ -506,8 +543,9 @@ func noSandboxWords(causes []*unproven, needs []Need) string {
 
 // check is the second guard of the composition: a pod that runs Workspace code is never composed with
 // no answer of SelectNodes, and never with Docker access where the nodes do not prove a kernel of its
-// own, the privilege and the function of Docker there, on a RuntimeClass with a name (ADR-0085).
-func (n *SandboxNodes) check(f *WorkspaceFacts) error {
+// own, the privilege and the function of Docker there, on a RuntimeClass with a name (ADR-0085). A Workspace
+// that needs a default ACL is composed only where the nodes prove one (NeedsACL).
+func (n *SandboxNodes) check(f *WorkspaceFacts, repos []jr2v1alpha1.RepoSlot) error {
 	if n == nil || n.RuntimeClass == "" {
 		return errors.New("no node selection for the pod: a pod that runs Workspace code lands only where the Proofs are (ADR-0089)")
 	}
@@ -519,7 +557,12 @@ func (n *SandboxNodes) check(f *WorkspaceFacts) error {
 		needed.Insert(need.Requirement)
 	}
 	if !needed.HasAll(RequirementFence, RequirementLimits, FunctionWork) {
-		return errors.New("the node selection of the pod does not need the Fence, the pod's limits and a /work that takes a default ACL (ADR-0089)")
+		return errors.New("the node selection of the pod does not need the Fence, the pod's limits and a /work that works (ADR-0089)")
+	}
+	if NeedsACL(f, repos) && slices.ContainsFunc(n.Needs, func(n Need) bool {
+		return n.Requirement == FunctionWork && slices.Contains(n.Levels, ValueGroup)
+	}) {
+		return errors.New("the Workspace has a Repo Slot, and its node selection takes a node where /work takes no default ACL (ADR-0005, ADR-0089)")
 	}
 	if f.Docker != nil && (n.RuntimeClass == NoRuntimeClass || !needed.HasAll(RequirementKernel, RequirementPrivilege, FunctionDocker)) {
 		return errors.New("the Workspace has Docker access, and its node selection does not need a kernel of its own, and privilege and the function of Docker there (ADR-0085)")

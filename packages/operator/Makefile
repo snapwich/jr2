@@ -72,7 +72,8 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet setup-envtest ## Run tests.
 # -count=1: Go's cache of results does not see a file outside this module, and some tests read the shared files in
 # the testdata/ of packages/agent-protocol, cli, custodian and orchestrator.
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -count=1 -coverprofile cover.out
+# `use -i` reads the binaries that `setup-envtest` put in place just before, and asks the network nothing.
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use -i $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -count=1 -coverprofile cover.out
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
@@ -199,6 +200,8 @@ KIND ?= kind
 KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
+# How many times `setup-envtest` tries its download.
+ENVTEST_ATTEMPTS ?= 5
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 
 ## Tool Versions
@@ -229,10 +232,16 @@ $(CONTROLLER_GEN): $(LOCALBIN)
 .PHONY: setup-envtest
 setup-envtest: envtest ## Download the binaries required for ENVTEST in the local bin directory.
 	@echo "Setting up envtest binaries for Kubernetes version $(ENVTEST_K8S_VERSION)..."
-	@"$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path || { \
-		echo "Error: Failed to set up envtest binaries for version $(ENVTEST_K8S_VERSION)."; \
-		exit 1; \
-	}
+	@# setup-envtest reads an index from raw.githubusercontent.com and then downloads the binaries, with no retry of its
+	@# own. One 503 of that index failed this target on the tag of v0.15.0, so the target tries up to five times.
+	@n=1; until "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path; do \
+		if [ $$n -ge $(ENVTEST_ATTEMPTS) ]; then \
+			echo "Error: Failed to set up envtest binaries for version $(ENVTEST_K8S_VERSION), in $(ENVTEST_ATTEMPTS) attempts."; \
+			exit 1; \
+		fi; \
+		echo "setup-envtest: attempt $$n of $(ENVTEST_ATTEMPTS) failed; the next one starts in $$((n * 5)) s"; \
+		sleep $$((n * 5)); n=$$((n + 1)); \
+	done
 
 .PHONY: envtest
 envtest: $(ENVTEST) ## Download setup-envtest locally if necessary.

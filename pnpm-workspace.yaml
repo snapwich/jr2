@@ -35,6 +35,8 @@ packages:
   - e2e/docker-instance
   # The @kind tier's instance with an Instance Custodian and no Workspace (ADR-0084).
   - e2e/menu-instance
+  # The @kind tier's instance whose Workspaces have no Repo Slot (ADR-0089).
+  - e2e/scratch-instance
   # The docs site's hand-written pages and its navigation (ADR-0072): a member so its tests run in
   # `pnpm -r test`. Its tutorial fixture (`tutorial/greet/`) is NOT a member — its one failing test
   # is the tutorial's task, and the guard test in this package runs it.

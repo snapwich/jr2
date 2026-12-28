@@ -551,6 +551,9 @@ export function actorRoute(actor: AnyActorRef | undefined): RouteHop[] {
   return route;
 }
 
+/** Whether the `workspace()` declares no Repo Slot. An Open map is not one: the composer names its slots. */
+const hasNoSlot = (parts: SandboxParts): boolean => parts.repos !== open && Object.keys(parts.repos).length === 0;
+
 /**
  * One `workspace()` a Machine composes, and the Size it states (ADR-0060) — what `jr2 up` resolves
  * against the Instance default and splits, so a split that leaves the Harness below its floor is
@@ -571,6 +574,9 @@ export type CarriedSize = {
   /** True when the `workspace()` has a User Container (ADR-0005): with Docker access, `jr2 up` warns
    * of it, because a person's session there can hold that person's credentials. */
   userContainer?: true;
+  /** True when it has no Repo Slot at all: it needs no default ACL on `/work`, so more nodes can serve it
+   * (ADR-0005, ADR-0089). */
+  noSlot?: true;
   /** True when it has Docker access (ADR-0085): what `jr2 up` refuses when no Sandbox node has the
    * Proofs that it needs (ADR-0089), what it warns of with a User Container, and what makes it apply
    * the admission policy and deliver the daemon's Kit image. */
@@ -969,6 +975,7 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
         ...(parts.nodeClass !== undefined ? { nodeClass: parts.nodeClass } : {}),
         ...(user.resources !== undefined ? { user: user.resources } : {}),
         ...(user.image !== undefined ? { userContainer: true as const } : {}),
+        ...(hasNoSlot(parts) ? { noSlot: true as const } : {}),
         ...(docker !== undefined ? { docker: true as const } : {}),
         ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
@@ -1338,7 +1345,7 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
         ...(parts.effector ? { effector: { ...parts.effector } } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
         bindings,
-        ...(parts.repos !== open && Object.keys(parts.repos).length === 0 ? { noSlot: true as const } : {}),
+        ...(hasNoSlot(parts) ? { noSlot: true as const } : {}),
       });
     }
     const body = wrapperBodyOf(machine);

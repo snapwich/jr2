@@ -124,9 +124,9 @@ These are the memory kills of the Instance. Each one is a span of its own, under
 ```
 
 `span.jr2.run.status` also takes `done`, `error`, `cancelled`, `lost` and `drifted`. `span.jr2.incident.kind` takes each
-kind of Incident: `memory-kill`, `kernel-kill`, `sandbox-lost`, `harness-restart`, `runaway`, `provider-error` and
-`orchestrator-restart`. The root span also has `span.jr2.usage.cost_usd`, the cost of the run in US dollars. Thus
-`span.jr2.usage.cost_usd > 1` finds the runs that cost more than one dollar.
+kind of Incident: `memory-kill`, `kernel-kill`, `sandbox-lost`, `sandbox-replaced`, `harness-restart`, `runaway`,
+`provider-error` and `orchestrator-restart`. The root span also has `span.jr2.usage.cost_usd`, the cost of the run in US
+dollars. Thus `span.jr2.usage.cost_usd > 1` finds the runs that cost more than one dollar.
 
 ## Read a Turn
 

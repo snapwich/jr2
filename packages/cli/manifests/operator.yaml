@@ -377,8 +377,8 @@ spec:
               which the operator reads by `assembly` and `workspace`. So an object cannot name an image, a
               Secret, a Size or a host.
 
-              Each field but `shutdownTime` is fixed at create: the operator composes each pod of a pair one
-              time (ADR-0001, ADR-0021), so a later change could reach no pod.
+              Each field but `shutdownTime` is fixed at create: the operator composes the pair from the object as
+              it was made (ADR-0001, ADR-0021), so a later change could reach no pod.
             properties:
               assembly:
                 description: |-
@@ -719,6 +719,37 @@ spec:
                 - Lost
                 - Refused
                 type: string
+              replaced:
+                description: |-
+                  Replaced is the Sandbox that the operator replaced, because its pod never started. The operator
+                  writes it before it deletes anything, and replaces no Sandbox of an object whose status has it:
+                  one time for each object (ADR-0021).
+                properties:
+                  at:
+                    description: 'At is when the operator judged it: the time of the
+                      Incident.'
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      Message holds the operator's words for the fault: the pod, its node, the time that it had, and
+                      what the condition said.
+                    type: string
+                  sandboxUid:
+                    description: |-
+                      SandboxUID is the UID of the Sandbox CR that the operator replaced. While `sandbox.uid` is this
+                      UID, the operator removes that CR and its pod; it makes the next CR only when both are gone.
+                    type: string
+                  uid:
+                    description: UID is the UID of the pod that never started. It
+                      names the Incident of the run (ADR-0087).
+                    type: string
+                required:
+                - at
+                - message
+                - sandboxUid
+                - uid
+                type: object
               sandbox:
                 description: Sandbox is the Sandbox's part.
                 properties:
@@ -874,6 +905,12 @@ spec:
                     required:
                     - status
                     type: object
+                  started:
+                    description: |-
+                      Started is true from the first time that the operator sees that the container runtime made the
+                      sandbox of the CR's pod. It stays true for that CR. The operator can replace the Sandbox while it
+                      is false, and never after (ADR-0021), so the Orchestrator trusts the pod's UID only when it is true.
+                    type: boolean
                   uid:
                     description: UID is the UID of the Sandbox CR.
                     type: string
