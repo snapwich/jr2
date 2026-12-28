@@ -7,7 +7,15 @@
 import { isAbsolute, relative, sep } from "node:path";
 import type { AnyStateMachine } from "xstate";
 import { z } from "zod";
-import { isStdioServer, type AnswerGrant, type GateGrant, type JR2Config } from "../config/config.ts";
+import {
+  isStdioServer,
+  retainMs,
+  RUNS_RETAIN_DEFAULT,
+  type AnswerGrant,
+  type GateGrant,
+  type JR2Config,
+} from "../config/config.ts";
+import { periodMs } from "../lib/duration.ts";
 import { senderIds } from "../turns/party.ts";
 import type { AgentMcpServer } from "../turns/agent.ts";
 import { imageContextDigest, type ImageRefs } from "../config/images.ts";
@@ -188,6 +196,35 @@ export function openPartRefusals(workflows: readonly LoadedWorkflow[]): string[]
           `registered: export const machine = ${customizeLine("<import>", path, slot, part)}  (${adr})`,
       );
     }
+  }
+  return lines;
+}
+
+/**
+ * Each Schedule whose `maxLate` is not shorter than `runs.retain` (ADR-0017). jr2 knows that a tick
+ * ran by the row of its run, and the sweep removes that row `runs.retain` after the run ends
+ * (ADR-0065). A tick that is still not too late then has no record, so it would start a second run.
+ * With a shorter `maxLate`, each tick is too late before its row can go. The Schedule is the
+ * Machine's and `runs.retain` is the Instance's, so the line gives both fixes.
+ *
+ * The line text follows `refusing: ` in `jr2 up`'s output; the prefix is the caller's.
+ */
+export function scheduleRefusals(workflows: readonly LoadedWorkflow[], config: JR2Config | undefined): string[] {
+  const lines: string[] = [];
+  const retain = retainMs(config?.runs);
+  const stated = config?.runs?.retain;
+  const retainText =
+    stated !== undefined && periodMs(stated) === retain ? `"${stated}"` : `"${RUNS_RETAIN_DEFAULT}", the default`;
+  for (const w of workflows) {
+    const schedule = standingPoolOf(w.machine)?.schedule;
+    if (!schedule || schedule.maxLateMs < retain) continue;
+    lines.push(
+      `workflow "${w.name}": the Schedule "${schedule.id}" has maxLate "${schedule.maxLate}", which is not shorter ` +
+        `than runs.retain (${retainText}) — jr2 knows that a tick ran by the row of its run, which it keeps for ` +
+        "runs.retain after the run ends, so a tick that is still not too late then would start a second run: give " +
+        "the Schedule a shorter maxLate, or keep ended runs for longer in jr2.config.ts: runs: { retain: " +
+        '"<longer>" } (ADR-0017)',
+    );
   }
   return lines;
 }
@@ -899,6 +936,7 @@ export async function assemblyRefusals(input: AssemblyRefusalInput): Promise<str
     ...standingPoolRefusals(input.workflows),
     ...openPartRefusals(input.workflows),
     ...nodeClassRefusals(input.workflows, input.config),
+    ...scheduleRefusals(input.workflows, input.config),
     ...mcpRefusals(input.workflows, input.config),
     ...guestHarnessRefusals(input.workflows, input.config),
   ];

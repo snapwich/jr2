@@ -228,7 +228,7 @@ page that uses a term links to the page that owns it, and does not explain the t
 | `concepts/workspaces`             | Workspace, Sandbox, Fence, Egress list, Repo, Repo Slot, Worktree, cut, Handoff, Size, Placing, Lease, Continuity, Sandbox Image, User Container, Docker access, Sandbox node |
 | `concepts/composition`            | nesting by invoke, `customize`, Open parts, `@jr2/machines`, a Machine as an npm package                                                                                      |
 | `concepts/charts`                 | Chart, Chart wrapper, Open body, Reference, the Chart door, ceilings, Chart file, runtime Chart                                                                               |
-| `concepts/pools-and-sources`      | Pool, Source, Work Source, Ready-set, push Source, Pool of runs, standing Pool                                                                                                |
+| `concepts/pools-and-sources`      | Pool, Source, Work Source, Ready-set, push Source, Pool of runs, standing Pool, Schedule, tick                                                                                |
 | `concepts/architecture`           | Orchestrator, Harness, Instance Harness, Custodian, Instance Custodian, Effector, guest agent, Command pod, agent-sandbox, the operator, the Repo cache                       |
 | `concepts/secrets-and-trust`      | Held secret, Stand-in, Intercepted host, Tunneled host, Effect secret, the tokens, control credential, open observation and guarded control                                   |
 | `concepts/callers-and-hooks`      | Caller, scope, on behalf of, JWT issuer, the record of each act, Hook, Hook kind, the door of a Hook, hook log                                                                |
@@ -268,7 +268,7 @@ The first link in `## Read next` is the Concept in this table. A Guide can link 
 | `cut-a-worktree`, `review-in-a-nested-workspace`                                         | `concepts/workspaces`             |
 | `bind-open-parts`, `publish-a-machine-as-an-npm-package`                                 | `concepts/composition`            |
 | `let-an-agent-write-a-chart`, `run-a-chart-by-name`                                      | `concepts/charts`                 |
-| `run-one-worker-per-item`, `start-a-run-for-each-alert`                                  | `concepts/pools-and-sources`      |
+| `run-one-worker-per-item`, `start-a-run-for-each-alert`, `run-a-workflow-on-a-schedule`  | `concepts/pools-and-sources`      |
 | `give-a-caller-a-scope`, `write-a-hook-kind`                                             | `concepts/callers-and-hooks`      |
 | `open-the-console`                                                                       | `concepts/architecture`           |
 | `use-a-local-model`, `use-a-hosted-provider`, `give-the-cluster-git-credentials`         | `concepts/secrets-and-trust`      |

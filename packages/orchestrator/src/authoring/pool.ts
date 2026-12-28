@@ -58,6 +58,7 @@ import type { CallerRecord } from "../config/callers.ts";
 import { poolWorker } from "../effects/dispatch-effect.ts";
 import type { DispatchOutput, EffectLogic } from "../effects/effect.ts";
 import { fail, failurePayload, isFailure, type FailureInput } from "../turns/fail.ts";
+import { scheduleOf, type ScheduleInfo } from "./schedule.ts";
 import { hooksTableFault, lookFault, plainGate, sourceGate, type LookOutput, type SourceSeatOf } from "./gate.ts";
 import { attachWrapperBody, type JR2Wrapper, type WrapperActors } from "./parts.ts";
 import {
@@ -624,6 +625,10 @@ function refusal(worker: unknown, spec: Record<string, unknown>): string | undef
     for (const key of ["input", "onDrained", "failures"] as const) {
       if (spec[key] !== undefined) return `a standing Pool has no \`${key}\`: it never ends, and nobody starts it`;
     }
+    // A Schedule's `next` knows a tick that has a worker by the tick's id, so the id is the key.
+    if (scheduleOf(src) && !keysByTickId(spec.itemId)) {
+      return "its source is a Schedule, and a tick carries the key of its run: `itemId: (tick) => tick.id`";
+    }
     return undefined;
   }
   if (spec.standing === true) {
@@ -632,7 +637,23 @@ function refusal(worker: unknown, spec: Record<string, unknown>): string | undef
   if (form === "push") {
     return "a push Source needs a standing Pool of runs: a Pool that ends when it drains would end at once";
   }
+  if (scheduleOf(src)) {
+    return (
+      "a Schedule needs a standing Pool of runs (a dispatch(...) slot as its worker, and `standing: true`): a Pool " +
+      "that ends when it drains would end before the first tick"
+    );
+  }
   return undefined;
+}
+
+/** Does this `itemId` give a tick's own id? */
+function keysByTickId(itemId: unknown): boolean {
+  const id = "schedule@2000-01-01T00:00:00Z";
+  try {
+    return typeof itemId === "function" && itemId({ id, at: "2000-01-01T00:00:00Z" }) === id;
+  } catch {
+    return false;
+  }
 }
 
 /** The standing mark: a Machine that `pool()` made with `standing: true` (ADR-0017). What the load
@@ -640,12 +661,14 @@ function refusal(worker: unknown, spec: Record<string, unknown>): string | undef
 const STANDING = Symbol.for("jr2.pool.standing");
 
 /** What jr2 reads of a standing Pool (ADR-0017): the Machine id, the callee Workflow, the Hook kinds
- * that its Source's handlers hear, and whether a handler hears one kind and event key. */
+ * that its Source's handlers hear, whether a handler hears one kind and event key, and its
+ * Schedule when its Source is one. */
 export type StandingPoolInfo = {
   id: string;
   callee: string;
   kinds: string[];
   hears: (kind: string, key: string) => boolean;
+  schedule?: ScheduleInfo;
 };
 
 /** What a standing Pool says of itself, or undefined for any other Machine (ADR-0017). */
@@ -1464,6 +1487,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
       callee: callee!,
       kinds: Object.keys(hooks).filter((kind) => Object.keys(hooks[kind] ?? {}).length > 0),
       hears: (kind, key) => typeof hooks[kind]?.[key] === "function",
+      ...(scheduleOf(spec.source) ? { schedule: scheduleOf(spec.source)! } : {}),
     };
     Object.defineProperty(machine, STANDING, { value: info, enumerable: false });
     return machine;

@@ -243,6 +243,30 @@ is for each Pool, so the caps add.
 - `standing: true` on a Pool of child Machines, and a push Source on a Pool that does not stand.
 - A standing Pool that is not the top Machine of its Workflow. Put it in a file of its own in `workflows/`.
 
+## A Schedule
+
+A [Schedule](../reference/glossary.md#schedule) is a Source for time. You make it with
+[`schedule()`](../reference/authoring-surface/schedule.md) from a cron expression and a time zone, and you give it to a
+standing Pool of runs. Each due time of the expression is one item, a tick, and each tick starts one run of the Pool's
+Workflow.
+
+A Schedule is a pull Source. Its `next` reads the clock and gives the latest due tick. Thus the rule of a read holds:
+the Pool asks again after a restart, a hand-over and a resume, and it loses nothing. A Pool that was down for ten ticks
+gets one item, not ten.
+
+- **A tick has one run.** The `id` of a tick is the key of its run, so a tick that ran does not start a second run. A
+  run that fails is not started again.
+- **`maxLate` drops a tick that is too old.** The Pool gets the latest due tick only while it is not older than
+  `maxLate`. You must choose it. A Schedule cannot tell a tick that the Orchestrator missed from a tick that came before
+  the first publish, and `maxLate` sets both.
+- **A Schedule keeps no state.** jr2 knows that a tick ran by the row of its run, which it keeps for `runs.retain`. Thus
+  `maxLate` must be shorter than `runs.retain`.
+- **`cap` sets the overlap.** With `cap: 1`, a tick that comes while the last run is live waits until that run ends.
+- **The resolution is one minute.** A Pool that waits asks its Schedule each minute.
+
+`schedule()`, `pool()` and `jr2 up` refuse a Schedule that cannot run.
+[Run a Workflow on a schedule](../guides/run-a-workflow-on-a-schedule.md) gives each refusal.
+
 ## Work Source and the Ready-set
 
 A [Work Source](../reference/glossary.md#work-source) is a Source over an issue tracker, such as GitHub issues or Jira.
@@ -272,14 +296,16 @@ the issue tracker.
 
 ## Read next
 
-- [Run one worker per item](../guides/run-one-worker-per-item.md) and
-  [Start a run for each alert](../guides/start-a-run-for-each-alert.md)
+- [Run one worker per item](../guides/run-one-worker-per-item.md),
+  [Start a run for each alert](../guides/start-a-run-for-each-alert.md) and
+  [Run a Workflow on a schedule](../guides/run-a-workflow-on-a-schedule.md)
 - [Callers and Hooks](callers-and-hooks.md)
 - [Composition](composition.md)
 - [Gates](gates.md)
 - Reference: [`pool()`](../reference/authoring-surface/pool.md), [`source()`](../reference/authoring-surface/source.md),
-  [`carry()`](../reference/authoring-surface/carry.md), [`reread()`](../reference/authoring-surface/reread.md),
-  [`skip()`](../reference/authoring-surface/skip.md), [`PoolSpec`](../reference/authoring-surface/type-poolspec.md),
+  [`schedule()`](../reference/authoring-surface/schedule.md), [`carry()`](../reference/authoring-surface/carry.md),
+  [`reread()`](../reference/authoring-surface/reread.md), [`skip()`](../reference/authoring-surface/skip.md),
+  [`PoolSpec`](../reference/authoring-surface/type-poolspec.md),
   [`SourceSpec`](../reference/authoring-surface/type-sourcespec.md),
   [`SourceNextResult`](../reference/authoring-surface/type-sourcenextresult.md)
 - [ADR-0017](../reference/decisions/0017-pool-over-a-source-port.md): the run loop is a Pool over a Source
