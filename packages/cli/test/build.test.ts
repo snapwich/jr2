@@ -884,6 +884,73 @@ function deployingRun(): { calls: Array<{ command: string; args: string[]; cwd: 
   };
 }
 
+/** A member of a pnpm workspace, and the error of pnpm when another deploy wrote `link` first. */
+async function memberAndRace(link: (member: string) => string): Promise<{ member: string; race: Error }> {
+  const root = await mkTree(
+    { "pnpm-workspace.yaml": "packages:\n  - app\n", "pnpm-lock.yaml": "lock\n", "app/package.json": `{"name":"app"}` },
+    "jr2-bin-race-",
+  );
+  const member = join(root, "app");
+  const at = link(member);
+  return {
+    member,
+    race: new Error(
+      `Command failed: pnpm deploy\n EEXIST  EEXIST: file already exists, symlink '../typescript/bin/tsc' -> '${at}'`,
+    ),
+  };
+}
+
+test("bundleInstance deploys again when another converge of the folder wrote a link of its .bin first", async () => {
+  const { member, race } = await memberAndRace((m) => join(m, "node_modules", ".bin", "tsc"));
+  const out = await bundleOut();
+  let calls = 0;
+  let cleanAtSecond = false;
+  await bundleInstance(member, out, async (_command, args) => {
+    calls += 1;
+    const dir = args.at(-1)!;
+    if (calls === 1) {
+      // The failed deploy leaves a part of the bundle.
+      await mkdir(join(dir, "node_modules"), { recursive: true });
+      throw race;
+    }
+    cleanAtSecond = await stat(dir).then(
+      () => false,
+      () => true,
+    );
+    await mkdir(dir, { recursive: true });
+  });
+  assert.equal(calls, 2);
+  assert.ok(cleanAtSecond, "the second deploy starts with no part of the first");
+});
+
+test("bundleInstance deploys one time more, and no more", async () => {
+  const { member, race } = await memberAndRace((m) => join(m, "node_modules", ".bin", "tsc"));
+  let calls = 0;
+  await assert.rejects(
+    bundleInstance(member, await bundleOut(), async () => {
+      calls += 1;
+      throw race;
+    }),
+    /EEXIST/,
+  );
+  assert.equal(calls, 2);
+});
+
+test("bundleInstance does not deploy again after another failure", async () => {
+  // An EEXIST in the bundle, not in the Instance's own .bin, is not this race.
+  const { member, race } = await memberAndRace(() => join("/tmp", "bundle", "node_modules", ".bin", "tsc"));
+  for (const err of [race, new Error("Command failed: pnpm deploy\nERR_PNPM_OUTDATED_LOCKFILE")]) {
+    let calls = 0;
+    await assert.rejects(
+      bundleInstance(member, await bundleOut(), async () => {
+        calls += 1;
+        throw err;
+      }),
+    );
+    assert.equal(calls, 1);
+  }
+});
+
 /** A scratch `outDir` that does NOT exist yet — the shape the Assembly's staging hands the port. */
 async function bundleOut(): Promise<string> {
   return join(await mkdtemp(join(tmpdir(), "jr2-bundle-")), "bundle");

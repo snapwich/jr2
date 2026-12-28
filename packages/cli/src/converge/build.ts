@@ -1239,6 +1239,12 @@ export const execCommand: RunCommand = async (command, args, cwd) => {
   }
 };
 
+/** Whether a failed `pnpm deploy` lost the write of a link in the Instance's own `node_modules/.bin` to another one. */
+function isBinLinkRace(err: unknown, instanceDir: string): boolean {
+  const message = err instanceof Error ? err.message : "";
+  return message.includes("EEXIST") && message.includes(join(resolve(instanceDir), "node_modules", ".bin") + sep);
+}
+
 /**
  * Materialize the Instance into `outDir` (ADR-0043, as amended there). Two shapes, and the key is
  * the INSTANCE's own, asked in this order:
@@ -1276,11 +1282,19 @@ export async function bundleInstance(
     // node-linker=hoisted, as on the lockfile path: a flat `node_modules` of real directories. The
     // Assembly codec is ustar, which cannot hold pnpm's long store entry names, and a flat tree is
     // also what lets the Kit closure strip be a top-level delete (ADR-0069).
-    await run(
-      "pnpm",
-      ["--filter", pkg.name, "--prod", "deploy", "--legacy", "--config.node-linker=hoisted", outDir],
-      instanceDir,
-    );
+    const args = ["--filter", pkg.name, "--prod", "deploy", "--legacy", "--config.node-linker=hoisted", outDir];
+    const deploy = (): Promise<void> => run("pnpm", args, instanceDir);
+    try {
+      await deploy();
+    } catch (err) {
+      // With the hoisted linker, pnpm also writes the links of the Instance's own `node_modules/.bin` again, in the
+      // Instance's folder. Two converges of one folder at the same time (to two namespaces, or to two clusters) can
+      // both write one link there, and pnpm fails the second with EEXIST. The link then has its final form, so a
+      // second deploy does not write it. Measured 2026-12-27: two of four converges that started together failed so.
+      if (!isBinLinkRace(err, instanceDir)) throw err;
+      await rm(outDir, { recursive: true, force: true });
+      await deploy();
+    }
     // pnpm exits 0 — "No projects matched the filters" — for a `--filter` that names no member.
     if (!(await exists(outDir))) {
       throw new Error(
