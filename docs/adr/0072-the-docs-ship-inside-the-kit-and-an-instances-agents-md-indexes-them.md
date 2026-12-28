@@ -58,14 +58,18 @@ Next.js ships the same design: its docs as Markdown inside the `next` package, a
   Instance resolves, so the bundle matches the code the Assistant writes against by construction. There is nothing else
   to pin.
 - **`jr2 init` writes the block, and `jr2 up` keeps it current.** `init` writes `AGENTS.md` with the block between two
-  markers, and a `CLAUDE.md` that holds `@AGENTS.md`, because Claude Code reads `AGENTS.md` only when no `CLAUDE.md`
-  exists. `init` takes the block from the bundle of the CLI's own `@jr2/orchestrator` when that is the version it pins;
-  without that bundle it leaves the markers empty. An `AGENTS.md` or a `CLAUDE.md` that exists stays as it is, and
-  `init` says what to add to it. `up` rewrites the text between the markers when it differs from its Kit version's
-  block, changes nothing outside them, and prints one line: `AGENTS.md: jr2 block updated for <version>`. It does this
-  before the cluster work, so a converge that fails still updates the block. `up` is the verb because every upgrade ends
-  in `up`. A folder without the markers has opted out: `up` never creates the file or the markers, and no config key
-  exists for it. A broken marker pair is reported, and `up` does not change the file.
+  markers. `init` takes the block from the bundle of the CLI's own `@jr2/orchestrator` when that is the version it pins;
+  without that bundle it leaves the markers empty. Claude Code reads an `AGENTS.md` by itself only when no `CLAUDE.md`,
+  `.claude/CLAUDE.md` or `CLAUDE.local.md` is in its working directory or in a folder above it. Thus `init` writes a
+  `CLAUDE.md` that holds `@AGENTS.md` only when a `CLAUDE.md` or a `.claude/CLAUDE.md` is on the path of the Instance
+  folder, and it names that file. The user's own `~/.claude/CLAUDE.md` is not such a file. A `CLAUDE.local.md` is no
+  cause either: it is one person's file, out of git, and the `CLAUDE.md` that it would cause is in git. An `AGENTS.md`
+  or a `CLAUDE.md` that exists stays as it is, and `init` says what to add to it. `up` rewrites the text between the
+  markers when it differs from its Kit version's block, changes nothing outside them, and prints one line:
+  `AGENTS.md: jr2 block updated for <version>`. It does this before the cluster work, so a converge that fails still
+  updates the block. `up` is the verb because every upgrade ends in `up`. A folder without the markers has opted out:
+  `up` never creates the file or the markers, and no config key exists for it. A broken marker pair is reported, and
+  `up` does not change the file.
 - **The Reference is generated from the code wherever the code holds the facts.**
 
   | Page                                                                      | Source                                                         |
@@ -129,6 +133,9 @@ Next.js ships the same design: its docs as Markdown inside the `next` package, a
   copies of one text, to avoid one pack-time step.
 - **`AGENTS.md` written once by `init`.** Rejected: it goes stale at the first upgrade. **A `jr2 docs` command to
   refresh it** is rejected too: a step that someone must remember.
+- **A `CLAUDE.md` in each Instance.** Rejected: where no other `CLAUDE.md` is on the path, Claude Code reads each
+  `AGENTS.md` from its working directory up. A `CLAUDE.md` in the Instance folder stops that, so a session that starts
+  in an Instance does not get the `AGENTS.md` of the repo that holds the Instance.
 - **Deploy when npm serves the version** — an hourly job that compares `npm view` with the deployed version. Rejected:
   more machinery to close a window of minutes.
 - **Astro Starlight.** Built to the same bundle, and compared with VitePress on the same pages. It had better search and

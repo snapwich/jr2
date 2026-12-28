@@ -60,8 +60,8 @@ It runs in the [Effector](../reference/glossary.md#effector), a container of the
 
 ## Open your Assistant in the Instance folder
 
-Start your Assistant in `my-instance`. It reads `AGENTS.md` when it starts. Claude Code reads `CLAUDE.md`, which imports
-`AGENTS.md`.
+Start your Assistant in `my-instance`. It reads `AGENTS.md` when it starts. Claude Code 2.1.277 and later reads
+`AGENTS.md` too.
 
 `jr2 init` wrote `AGENTS.md`. `jr2 up` keeps the text between its two markers equal to the docs of the
 [Kit version](../reference/glossary.md#kit-version) of the Instance. Look at the start of that text:

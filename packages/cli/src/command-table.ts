@@ -191,7 +191,8 @@ const TABLE = [
     env: [],
     summary: "scaffold a new instance folder",
     lines: [
-      "writes AGENTS.md, with the jr2 docs index between its two jr2-docs markers (empty when this jr2 has no docs bundle), and a CLAUDE.md that imports it",
+      "writes AGENTS.md, with the jr2 docs index between its two jr2-docs markers (empty when this jr2 has no docs bundle)",
+      "writes a CLAUDE.md that imports AGENTS.md only when a CLAUDE.md is in a folder above, or a .claude/CLAUDE.md is on the folder's path: Claude Code then reads AGENTS.md only through an import",
     ],
     output: ACTIVITY,
     adrs: ["0009", "0072"],

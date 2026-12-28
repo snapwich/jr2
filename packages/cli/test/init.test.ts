@@ -19,13 +19,19 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KIT_VERSION } from "@jr2/orchestrator/internal";
 import { init, scaffoldBlock } from "../src/commands/init.ts";
-import { BEGIN_MARKER, END_MARKER, rewriteAgentsBlock, scaffoldAgentsMd } from "../src/converge/agents-md.ts";
+import {
+  BEGIN_MARKER,
+  claudeFileOnPath,
+  END_MARKER,
+  rewriteAgentsBlock,
+  scaffoldAgentsMd,
+} from "../src/converge/agents-md.ts";
 import type { Io } from "../src/output.ts";
 
 const TEMPLATE = fileURLToPath(new URL("../../../templates/default", import.meta.url));
@@ -39,8 +45,6 @@ const MIRRORED = [
   // The scaffolded Sandbox Image (ADR-0037): `images/default` is what makes the resolution chain's
   // middle leg a visible convention rather than magic, so it has to be scaffolded to exist at all.
   "images/default/Dockerfile",
-  // Claude Code reads AGENTS.md only when no CLAUDE.md exists, so this one imports it (ADR-0072).
-  "CLAUDE.md",
 ];
 
 async function scaffold(): Promise<string> {
@@ -117,6 +121,87 @@ test("init leaves a user's own AGENTS.md and CLAUDE.md alone, and says what keep
   lines.length = 0;
   assert.equal(await init([], io), 0);
   assert.doesNotMatch(lines.join(""), /markers:|does not import/);
+});
+
+// Claude Code reads an AGENTS.md by itself only while no CLAUDE.md, .claude/CLAUDE.md or
+// CLAUDE.local.md is in its working directory or above it (ADR-0072). A CLAUDE.md in the Instance
+// would thus keep Claude Code from the AGENTS.md of a repo that holds the Instance.
+test("init writes no CLAUDE.md where Claude Code reads AGENTS.md by itself, also below a repo's AGENTS.md", async (t) => {
+  const host = await mkdtemp(join(tmpdir(), "jr2-init-host-"));
+  t.after(() => rm(host, { recursive: true, force: true }));
+  await writeFile(join(host, "AGENTS.md"), "# The rules of the repo\n");
+  const lines: string[] = [];
+  const io: Io = { stdout: () => {}, stderr: (l) => lines.push(l), env: {}, cwd: host };
+  assert.equal(await init(["inst"], io), 0);
+  await assert.rejects(access(join(host, "inst", "CLAUDE.md")), { code: "ENOENT" });
+  assert.equal(await readFile(join(host, "AGENTS.md"), "utf8"), "# The rules of the repo\n");
+  assert.match(lines.join(""), /create AGENTS\.md\n/);
+  assert.doesNotMatch(lines.join(""), /CLAUDE/);
+});
+
+// A CLAUDE.local.md is one person's file, out of git. The CLAUDE.md that it would cause is in git,
+// and would keep each other person from the AGENTS.md of the repo.
+test("init writes no CLAUDE.md for a CLAUDE.local.md, above the folder or in it", async (t) => {
+  const host = await mkdtemp(join(tmpdir(), "jr2-init-host-"));
+  t.after(() => rm(host, { recursive: true, force: true }));
+  await writeFile(join(host, "CLAUDE.local.md"), "Be brief.\n");
+  await mkdir(join(host, "inst"));
+  await writeFile(join(host, "inst", "CLAUDE.local.md"), "Be brief.\n");
+  const lines: string[] = [];
+  const io: Io = { stdout: () => {}, stderr: (l) => lines.push(l), env: {}, cwd: host };
+  assert.equal(await init(["inst"], io), 0);
+  await assert.rejects(access(join(host, "inst", "CLAUDE.md")), { code: "ENOENT" });
+  assert.doesNotMatch(lines.join(""), /CLAUDE/);
+});
+
+for (const [where, file] of [
+  ["a CLAUDE.md above the folder", "CLAUDE.md"],
+  ["a .claude/CLAUDE.md above the folder", join(".claude", "CLAUDE.md")],
+  ["a .claude/CLAUDE.md in the folder", join("inst", ".claude", "CLAUDE.md")],
+] as const) {
+  test(`init writes the CLAUDE.md that imports AGENTS.md with ${where}, and names that file`, async (t) => {
+    const host = await mkdtemp(join(tmpdir(), "jr2-init-host-"));
+    t.after(() => rm(host, { recursive: true, force: true }));
+    const counted = join(host, file);
+    await mkdir(join(counted, ".."), { recursive: true });
+    await writeFile(counted, "Be brief.\n");
+    const lines: string[] = [];
+    const io: Io = { stdout: () => {}, stderr: (l) => lines.push(l), env: {}, cwd: host };
+    assert.equal(await init(["inst"], io), 0);
+    assert.equal(await readFile(join(host, "inst", "CLAUDE.md"), "utf8"), "@AGENTS.md\n");
+    assert.equal(await readFile(counted, "utf8"), "Be brief.\n");
+    const text = lines.join("");
+    const create = text.indexOf("  create CLAUDE.md\n");
+    assert.ok(create >= 0, text);
+    assert.equal(
+      text.slice(create).split("\n")[1],
+      `         it imports AGENTS.md: with ${counted}, Claude Code reads AGENTS.md only through an import`,
+    );
+  });
+}
+
+test("the file that keeps Claude Code from AGENTS.md is the nearest one, and never the folder's own CLAUDE.md or the user's ~/.claude/CLAUDE.md", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "jr2-init-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const dir = join(home, "repos", "app", "inst");
+  await mkdir(dir, { recursive: true });
+  // The folder's own CLAUDE.md is the file that init writes or leaves alone.
+  await writeFile(join(dir, "CLAUDE.md"), "@AGENTS.md\n");
+  // The user's own instructions load beside AGENTS.md.
+  await mkdir(join(home, ".claude"));
+  await writeFile(join(home, ".claude", "CLAUDE.md"), "Be brief.\n");
+  assert.equal(claudeFileOnPath(dir, home), undefined);
+  // The same file counts when that folder is not the user's home.
+  assert.equal(claudeFileOnPath(dir, join(home, "other")), join(home, ".claude", "CLAUDE.md"));
+
+  await writeFile(join(home, "CLAUDE.md"), "Far.\n");
+  assert.equal(claudeFileOnPath(dir, home), join(home, "CLAUDE.md"));
+  // One person's file, out of git, is not an answer.
+  await writeFile(join(home, "repos", "app", "CLAUDE.local.md"), "Mine.\n");
+  assert.equal(claudeFileOnPath(dir, home), join(home, "CLAUDE.md"));
+  await mkdir(join(home, "repos", "app", ".claude"));
+  await writeFile(join(home, "repos", "app", ".claude", "CLAUDE.md"), "Near.\n");
+  assert.equal(claudeFileOnPath(dir, home), join(home, "repos", "app", ".claude", "CLAUDE.md"));
 });
 
 test("init leaves an AGENTS.md with a broken marker pair alone, and says that jr2 up does not update it", async (t) => {

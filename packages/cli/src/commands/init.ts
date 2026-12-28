@@ -5,7 +5,11 @@
 // `.gitignore` for the runtime `.jr2/`, ONE starter workflow (`ping`) that runs end-to-end with no
 // Workspace/Agent — a small "respond directly" Machine to trim down and build on — and
 // `images/default/Dockerfile`, the Sandbox Image every Workspace falls back to (ADR-0037), and
-// the `AGENTS.md` an Assistant reads first, with a `CLAUDE.md` that imports it (ADR-0072).
+// the `AGENTS.md` an Assistant reads first (ADR-0072). A `CLAUDE.md` that imports it is written
+// only where Claude Code needs one: a `CLAUDE.md` in a folder above the Instance, or a
+// `.claude/CLAUDE.md` on that path, makes Claude Code read no `AGENTS.md` by itself. Where none
+// exists, Claude Code reads each `AGENTS.md` on the path, and a `CLAUDE.md` in
+// the Instance would keep it from the `AGENTS.md` of a repo that holds the Instance.
 //
 // What it does NOT scaffold is as deliberate: there is no `agents/` folder and no `images/` scan,
 // because a Machine carries its own Agents and Sandbox Images (ADR-0049) and only what the CLI
@@ -17,7 +21,8 @@
 // carries the kit version that same test is the version-bump tripwire (bump the kit, re-render the
 // template). Existing files are left untouched (init is additive); created paths are reported on
 // stderr. A user's own AGENTS.md or CLAUDE.md that keeps an Assistant from the docs index gets one
-// hint line under its skip line (ADR-0072).
+// hint line under its skip line, and a `CLAUDE.md` that init creates gets one line that names the
+// file that made it necessary (ADR-0072).
 //
 // ONE template serves both checkout and installed mode (ADR-0043) — a branch there would mean the
 // tested output and the shipped output diverge. So the scaffold names no package manager, and pins
@@ -42,6 +47,7 @@ import {
   AGENTS_MD,
   BEGIN_MARKER,
   CLAUDE_MD,
+  claudeFileOnPath,
   END_MARKER,
   placeAgentsBlock,
   readAgentsBlock,
@@ -56,7 +62,10 @@ export async function init(args: string[], io: Io): Promise<number> {
   const dir = positionals[0] ? resolve(io.cwd, String(positionals[0])) : io.cwd;
   const name = (values.name as string | undefined) ?? basename(dir);
 
-  const files: Array<{ path: string; content: string }> = [
+  // The file that makes Claude Code read no `AGENTS.md` by itself, if one is on the path.
+  const claudeFile = claudeFileOnPath(dir);
+  // `wanted: false` is a file that init does not create, but whose hint it gives when one exists.
+  const files: Array<{ path: string; content: string; wanted?: boolean; note?: string }> = [
     { path: "package.json", content: packageJson(name) },
     { path: "tsconfig.json", content: TSCONFIG_JSON },
     { path: "jr2.config.ts", content: CONFIG_TS },
@@ -64,7 +73,13 @@ export async function init(args: string[], io: Io): Promise<number> {
     { path: join("workflows", "ping.ts"), content: PING_TS },
     { path: join("images", "default", "Dockerfile"), content: IMAGE_DOCKERFILE },
     { path: AGENTS_MD, content: scaffoldAgentsMd(scaffoldBlock(resolvePackage("@jr2/orchestrator", CLI_ROOT))) },
-    { path: "CLAUDE.md", content: CLAUDE_MD },
+    {
+      path: "CLAUDE.md",
+      content: CLAUDE_MD,
+      wanted: claudeFile !== undefined,
+      note:
+        claudeFile && `it imports AGENTS.md: with ${claudeFile}, Claude Code reads AGENTS.md only through an import`,
+    },
   ];
 
   activity(io, `jr2 init — scaffolding ${name} in ${dir}`);
@@ -76,9 +91,11 @@ export async function init(args: string[], io: Io): Promise<number> {
       if (hint) activity(io, `         ${hint}`);
       continue;
     }
+    if (file.wanted === false) continue;
     await mkdir(dirname(full), { recursive: true });
     await writeFile(full, file.content);
     activity(io, `  create ${file.path}`);
+    if (file.note) activity(io, `         ${file.note}`);
   }
   activity(io, "done — install dependencies (npm, pnpm, or bun), then `jr2 up` and `jr2 run ping`");
   return 0;
@@ -91,9 +108,9 @@ export function scaffoldBlock(peer: ResolvedPackage | undefined, pinned: string 
 }
 
 /** One line for a user's own `AGENTS.md` or `CLAUDE.md` that init left alone and that keeps an
- * Assistant from the docs index (ADR-0072): a file with no markers has opted out, and Claude Code
- * reads `AGENTS.md` only through a `CLAUDE.md` that imports it. Said, never fixed: the file is the
- * user's. */
+ * Assistant from the docs index (ADR-0072): a file with no markers has opted out, and beside a
+ * `CLAUDE.md`, Claude Code reads `AGENTS.md` only when the `CLAUDE.md` imports it. Said, never
+ * fixed: the file is the user's. */
 export async function existingHint(path: string, full: string): Promise<string | undefined> {
   if (path === AGENTS_MD) {
     const place = placeAgentsBlock(await readFile(full, "utf8"));

@@ -14,9 +14,10 @@
 // Builtins only: `init` reads the bundle from the CLI's own peer, which a global `jr2` has before
 // any Instance exists.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { activity, type Io } from "../output.ts";
 
 export const AGENTS_MD = "AGENTS.md";
@@ -36,9 +37,33 @@ export function scaffoldAgentsMd(block = ""): string {
   );
 }
 
-/** Claude Code reads `AGENTS.md` only when no `CLAUDE.md` exists, so the scaffold's `CLAUDE.md`
- * imports it and holds nothing else. */
+/** The `CLAUDE.md` that `jr2 init` writes when Claude Code needs one: it imports `AGENTS.md` and
+ * holds nothing else. */
 export const CLAUDE_MD = "@AGENTS.md\n";
+
+/** The files of a folder that a repo holds and that Claude Code reads in place of each
+ * `AGENTS.md`. */
+const CLAUDE_FILES = ["CLAUDE.md", join(".claude", "CLAUDE.md")];
+
+/** The nearest file of a repo that keeps Claude Code from the `AGENTS.md` of `dir` (ADR-0072):
+ * Claude Code reads an `AGENTS.md` only when its working directory and each folder above it have
+ * no `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md`. It does not look in the root of the
+ * filesystem, and the user's own `~/.claude/CLAUDE.md` does not count. A `CLAUDE.local.md` is not
+ * an answer, because it is one person's file, out of git: the `CLAUDE.md` that it would cause is
+ * in git, and would keep each other person from the `AGENTS.md` of the repo. The `CLAUDE.md` of
+ * `dir` itself is not an answer either: that file is the one that `jr2 init` writes or leaves
+ * alone. */
+export function claudeFileOnPath(dir: string, home: string = homedir()): string | undefined {
+  const own = join(dir, "CLAUDE.md");
+  const users = join(home, ".claude", "CLAUDE.md");
+  for (let folder = dir; dirname(folder) !== folder; folder = dirname(folder)) {
+    for (const name of CLAUDE_FILES) {
+      const path = join(folder, name);
+      if (path !== own && path !== users && existsSync(path)) return path;
+    }
+  }
+  return undefined;
+}
 
 /** The block a Kit at `kitRoot` bundles; `undefined` when it has none (a checkout before
  * `docs:build`, or a Kit that predates the bundle). */

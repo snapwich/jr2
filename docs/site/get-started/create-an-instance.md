@@ -31,7 +31,6 @@ jr2 init — scaffolding my-instance in /tmp/my-instance
   create workflows/ping.ts
   create images/default/Dockerfile
   create AGENTS.md
-  create CLAUDE.md
 done — install dependencies (npm, pnpm, or bun), then `jr2 up` and `jr2 run ping`
 ```
 
@@ -50,7 +49,11 @@ Open the folder in your editor. Each file has a job:
 | `workflows/ping.ts`         | The Workflow `ping`. Each `.ts` file in `workflows/` is one Workflow, unless its name starts with `_` or ends with `.d.ts`. Its name is the file name without `.ts`.                                                                                            |
 | `images/default/Dockerfile` | The [Sandbox Image](../reference/glossary.md#sandbox-image): the tools that an [Agent](../reference/glossary.md#agent) can use in a [Sandbox](../reference/glossary.md#sandbox). This tutorial does not change it.                                              |
 | `AGENTS.md`                 | The instructions for your [Assistant](../reference/glossary.md#assistant). `jr2 init` and `jr2 up` write the index of the jr2 docs between the two `jr2-docs` markers. Write your own instructions after the `END` marker.                                      |
-| `CLAUDE.md`                 | One line, `@AGENTS.md`. Claude Code reads `CLAUDE.md`, and this line tells it to read `AGENTS.md` too.                                                                                                                                                          |
+
+Claude Code reads `AGENTS.md` too, unless a folder above `my-instance` has a `CLAUDE.md` or a `.claude/CLAUDE.md`. Your
+own `~/.claude/CLAUDE.md` is not such a file. In that case, `jr2 init` also writes a `CLAUDE.md` with one line,
+`@AGENTS.md`, which tells Claude Code to read `AGENTS.md`. `jr2 init` then prints one more line, which names the file
+that it found.
 
 Open `workflows/ping.ts`. Its last part is the Machine: an [xstate](https://xstate.js.org) state machine with two
 states. In `responding`, the Machine calls a function that replies `pong: <message>`, where `<message>` is the `message`
