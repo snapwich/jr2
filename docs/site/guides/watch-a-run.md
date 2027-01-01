@@ -283,18 +283,27 @@ each line. It prints each change of status as `→ <status> <state>`.
 jr2 watch <run id> --output
 ```
 
-<!-- output: not run -->
-
 ```text
+…
 → context <context> / namespace <namespace>
-run <run id> (<workflow>) — attached
+run e04834af-2b0e-4c79-94d9-8dd5b4fe5fb2 (suite) — attached
+  → active "placing"
+…
   → active "running"
-  tests │ ok 1 - greets
-  tests │ ok 2 - parses
+  tests │ ✔ greets (1.230647ms)
+  tests │ ✔ parses (0.985453ms)
+  tests │ ℹ tests 2
+…
+  → active "running"
+  → active "teardown"
+  → active "teardown"
   → done "done"
 ```
 
-Each line starts with the name of its writer, then `│`:
+`jr2 watch` prints a line for each new status of the run. Thus the line `→ active "running"` can show more than one
+time.
+
+Each line of an Effect starts with the name of its writer, then `│`:
 
 | Name                | Who wrote the line                                                                                                                                                                                           |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -409,14 +418,18 @@ curl -s -N -H "Authorization: Bearer $TOKEN" http://localhost:4000/runs/<run id>
 
 For a `command` with the slot `tests`, the feed has these events, among others:
 
-<!-- output: not run -->
-
 ```text
 event: effect
-data: {"kind":"effect","slot":"tests","child":"body","effect":"<effect id>","stage":"output","text":"ok 1 - greets\n"}
+data: {"kind":"effect","slot":"tests","child":"body","effect":"d1801f50-38c3-4999-bbad-c40e9eee2c34","stage":"started","text":"node --test"}
+…
+event: effect
+data: {"kind":"effect","slot":"tests","child":"body","effect":"d1801f50-38c3-4999-bbad-c40e9eee2c34","stage":"output","text":"✔ greets (1.230647ms)\n"}
 
 event: effect
-data: {"kind":"effect","slot":"tests","child":"body","effect":"<effect id>","stage":"settled","output":{"outcome":"exited",…}}
+data: {"kind":"effect","slot":"tests","child":"body","effect":"d1801f50-38c3-4999-bbad-c40e9eee2c34","stage":"output","text":"✔ parses (0.985453ms)\n"}
+…
+event: effect
+data: {"kind":"effect","slot":"tests","child":"body","effect":"d1801f50-38c3-4999-bbad-c40e9eee2c34","stage":"settled","output":{"outcome":"exited","ok":true,"code":0,…}}
 ```
 
 - `slot` is the key of the Effect in `actors`. `child` is the path of the Machine that invokes the Effect, when that is

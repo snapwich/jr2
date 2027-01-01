@@ -351,8 +351,6 @@ secret hook-token: an Effect secret in the Instance Effector (fix-and-report/rep
 
 The line of a command in a Command pod says why it runs there. For `release.ts`:
 
-<!-- output: not run -->
-
 ```text
 …
 effects: workflow "release" — what it runs outside itself (ADR-0067)

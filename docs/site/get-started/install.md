@@ -169,8 +169,6 @@ node that has KVM, it installs Kata Containers with the runtime of jr2. Each San
 a kernel of its own. The plan lists each part that the install puts in the cluster and on the node. The install restarts
 the container runtime of the node one time. Type `y`:
 
-<!-- output: not run -->
-
 ```text
 jr2 cluster init — context kind-jr2
 cluster init: the plan:

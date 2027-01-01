@@ -95,8 +95,6 @@ Make the file `workflows/task.ts`. Replace `<you>` and `<version>` in it:
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 seats: workflow "task" — who may send what, per state (ADR-0015)

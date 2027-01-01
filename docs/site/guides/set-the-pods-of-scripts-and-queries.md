@@ -83,24 +83,22 @@ an Instance with one Script on its own nodes and one Script on the Node class `h
 jr2 check
 ```
 
-<!-- output: not run -->
-
 ```text
 …
-functions: ready script pods: 1 for the Instance's own nodes, 0 for the Node class "highmem" (each Script there waits for a new pod) (functions.readyScriptPods, ADR-0052)
+functions: ready script pods: 0 for the Node class "highmem" (each Script there waits for a new pod), 1 for the Instance's own nodes (functions.readyScriptPods, ADR-0052)
 …
 ```
 
 `jr2 up` also prints the size of the files that each of these pods gets: the
 [Assembly](../reference/glossary.md#assembly), without `images/` and `jr2.config.ts`:
 
-<!-- output: not run -->
-
 ```text
 …
-functions: each script pod and each query pod gets the tree of the Assembly without images/ and jr2.config.ts: <size>, and the most is 33.6 MB (ADR-0090)
+functions: each script pod and each query pod gets the tree of the Assembly without images/ and jr2.config.ts: 98.3 kB, and the most is 33.6 MB (ADR-0090)
 …
 ```
+
+Your size is different.
 
 [`jr2 status`](../reference/cli.md#status) with a run id prints on stderr a line for each Script and each Query that
 waits, with the reason and the time:
@@ -109,10 +107,9 @@ waits, with the reason and the time:
 jr2 status <run id>
 ```
 
-<!-- output: not run -->
-
 ```text
-waiting: staleIssues: 8 query pods of the Instance exist, and its bound is 8 (functions.maxQueryPods) (since <time>)
+…
+waiting: staleIssues: 8 query pods of the Instance exist, and its bound is 8 (functions.maxQueryPods) (since 2027-01-01T09:20:22.270Z)
 query: staleIssues running, 0 runs
 ```
 

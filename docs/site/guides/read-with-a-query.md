@@ -197,8 +197,6 @@ timeout, its methods, its hosts and its secrets. They make no call. For the Work
 jr2 check
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 effects: workflow "stale-issues" — what it runs outside itself (ADR-0067)
@@ -209,8 +207,6 @@ effects: workflow "stale-issues" — what it runs outside itself (ADR-0067)
 
 Each call with `reads: true` has a line of its own, because only you say that it changes nothing. For a Workflow with
 the slot `related`, with the Query of [Name the calls](#name-the-calls):
-
-<!-- output: not run -->
 
 ```text
 …
@@ -231,18 +227,16 @@ pod or for a bound, it also prints a `waiting:` line with the reason:
 jr2 status <run id>
 ```
 
-<!-- output: not run -->
-
 ```text
+…
 query: staleIssues returned, 1 run
 ```
 
 A call can wait for room while the function runs. After one second, `jr2 status` shows that too:
 
-<!-- output: not run -->
-
 ```text
-waiting: staleIssues: the answers that the Effector holds and reads are at their bound of 512 MiB together (since <time>)
+…
+waiting: staleIssues: the answers that the Effector holds and reads are at their bound of 512 MiB together (since 2027-01-01T09:32:02.253Z)
 query: staleIssues running, 1 run
 ```
 

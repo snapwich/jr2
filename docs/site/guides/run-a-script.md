@@ -258,8 +258,6 @@ timeout, where its programs run, and `idempotent`. They run no function. For the
 jr2 check
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 effects: workflow "publish" — what it runs outside itself (ADR-0067)
@@ -284,19 +282,25 @@ each one ended:
 jr2 status <run id>
 ```
 
-<!-- output: not run -->
-
 ```text
+…
 script: verify in body returned, 1 run: pnpm exit 0, pnpm exit 0, pnpm exit 1, pnpm exit 0
+…
 ```
 
 `verify` is the slot, and `body` is the Machine in the Workspace. When a Script waits for a pod, or when one of its
-programs, files or outputs waits for more than one second, `jr2 status` prints a `waiting:` line with the reason:
-
-<!-- output: not run -->
+programs, files or outputs waits for more than one second, `jr2 status` prints a `waiting:` line with the reason. For a
+run that starts five Scripts of one Workspace at one time, each with the slot `verify`:
 
 ```text
-waiting: verify in body: 4 Scripts of the Workspace run in its script pod, and the bound is 4 (since <time>)
+…
+waiting: verify in body: 4 Scripts of the Workspace run in its script pod, and the bound is 4 (since 2027-01-01T09:20:05.085Z)
+script: verify in body running, 1 run
+script: verify in body running, 1 run
+script: verify in body running, 1 run
+script: verify in body running, 1 run
+script: verify in body running, 0 runs
+…
 ```
 
 Other reasons are:
@@ -331,12 +335,30 @@ reads the feed.
 jr2 watch <run id> --output
 ```
 
-<!-- output: not run -->
-
 ```text
 …
   verify[1] │ $ pnpm install --frozen-lockfile
-  verify[1] │ Done in 2.1s
+  verify[1] │ Lockfile is up to date, resolution step is skipped
+…
+  verify[1] │ Done in 1.8s using pnpm v10.9.0
+…
+  verify[2] │ $ pnpm run typecheck
+  → active "running"
+  verify[3] │ $ pnpm run lint
+  → active "running"
+  verify[4] │ $ pnpm run test
+…
+  verify[4] │ ✔ greets (6.082835ms)
+  verify[4] │ ✔ parses (0.710514ms)
+…
+  verify[3] │ Checking formatting...
+  → active "running"
+  verify │ test: passed
+  verify[3] │ [warn] src/greet.js
+  verify[3] │ [warn] Code style issues found in the above file. Run Prettier with --write to fix.
+  verify[3] │  ELIFECYCLE  Command failed with exit code 1.
+  → active "running"
+  verify │ lint: failed
 …
 ```
 

@@ -260,20 +260,17 @@ lost it. A failed read starts no item, and the Pool does not take it for an empt
 
 `jr2 run` then prints the reason and exits with `1`:
 
-<!-- output: not run -->
-
 ```text
 …
   → failed "unread"
-failed: the last read of the Source failed: <reason>
+failed: the last read of the Source failed: calls.page: status 401: {"message":"the token expired"}
 …
 ```
 
 `jr2 status <run id>` shows the read with the slot `read`:
 
-<!-- output: not run -->
-
 ```text
+…
 query: read threw, 1 run
 ```
 

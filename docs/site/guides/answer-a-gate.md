@@ -304,11 +304,13 @@ answer the Gate with `jr2 send`.
 jr2 gates --workflow checks
 ```
 
-<!-- output: not run -->
-
 ```text
-[{"runId":"<run id>","workflow":"checks","gate":"waiting",…,"hook":["github"],"look":{"last":{"at":"<time>","cause":"timer","outcome":"failed","reason":"<reason>"},"failed":2,"waits":{"message":"16 query pods of the Instance exist, and its bound is 16 (functions.maxQueryPods)","since":"<time>"}}}]
+…
+[{"runId":"f2fff4ae-d847-416d-a32a-6f83a5b11f6c","workflow":"checks","gate":"waiting",…,"hook":["github"],"look":{"last":{"at":"2027-01-01T09:37:11.849Z","cause":"relook","outcome":"failed","reason":"calls.checkRuns: status 401: {   \"message\": \"Bad credentials\",   \"documentation_url\": \"https://docs.github.com/rest\",   \"status\": \"401\" }"},"failed":1,"waits":{"message":"16 query pods of the Instance exist, and its bound is 16 (functions.maxQueryPods)","since":"2027-01-01T09:37:25.507Z"}}}]
 ```
+
+Here, the last read failed because GitHub refused the token. The next read waits for a query pod. Your values are
+different.
 
 - `look.last`: the last read that ended. `cause` is `start`, `timer` (the `every`) or `relook`. `outcome` is `passed` or
   `failed`, and `reason` says why it failed. Before the end of the first read, there is no `last`.
@@ -320,13 +322,14 @@ jr2 gates --workflow checks
 The Orchestrator keeps `last` and `failed` in its memory. So they start again after a restart.
 
 `jr2 status <run id>` prints a line for each of the last reads with a Query. The slot is `look`, and the Gate is after
-`in`:
-
-<!-- output: not run -->
+`in`. A read that waits has a `waiting:` line too. At the same time as the output above, for the same run:
 
 ```text
+…
+waiting: look in waiting: 16 query pods of the Instance exist, and its bound is 16 (functions.maxQueryPods) (since 2027-01-01T09:37:25.507Z)
 query: look in waiting returned, 1 run
 query: look in waiting threw, 1 run
+query: look in waiting running, 0 runs
 ```
 
 ### Many open Gates
