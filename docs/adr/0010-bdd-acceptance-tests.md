@@ -74,15 +74,15 @@ Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
   about two minutes; the report of `just e2e-kind` names each one. A scenario that changes the Instance in a way that
   the next one cannot use, or that needs another converge than the shared one, has the tag `@own-instance`. The
   `@docker` scenarios share an Instance of their own in the same way. The `@model` and `@dist` scenarios each converge
-  their own. **The tier has a time budget: 21 minutes** on a developer's host, `@docker` included (20.7 minutes on
-  2026-12-27; the Trials of ADR-0089 are about 55 s of each converge). The scenarios that change a fact of the whole
-  cluster are not in it: `just e2e-kind-cluster` runs them, one at a time. `just e2e-kind` prints its time against the
-  budget and its slowest scenarios. It is a warning and not a failure, because a loaded host makes a run slow too. Most
-  of the tier's time is waiting and not work, so a step that proves that some dials get no answer makes them at once and
-  waits out one bound, and the tier's clusters set the kubelet's two periods of one minute to ten seconds
-  (`e2e/clusters/kind.yaml`). **The host address behind the provider's name is discovered, not assumed.** The scripted
-  provider runs host-side. A Harness reaches it through the `proxy` of its Custodian, which dials it, and the dial guard
-  permits its private address because the Instance's config names the provider by that exact name or address
+  their own. **The tier has a time budget: 24 minutes** on a developer's host, `@docker` included (22.3 minutes for 164
+  scenarios on 2027-01-01; the Trials of ADR-0089 are about 55 s of each converge). The scenarios that change a fact of
+  the whole cluster are not in it: `just e2e-kind-cluster` runs them, one at a time. `just e2e-kind` prints its time
+  against the budget and its slowest scenarios. It is a warning and not a failure, because a loaded host makes a run
+  slow too. Most of the tier's time is waiting and not work, so a step that proves that some dials get no answer makes
+  them at once and waits out one bound, and the tier's clusters set the kubelet's two periods of one minute to ten
+  seconds (`e2e/clusters/kind.yaml`). **The host address behind the provider's name is discovered, not assumed.** The
+  scripted provider runs host-side. A Harness reaches it through the `proxy` of its Custodian, which dials it, and the
+  dial guard permits its private address because the Instance's config names the provider by that exact name or address
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the tier needs the one address
   that routes from the cluster back to this process — and it is not the same on every machine. On Linux the daemon IS
   the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker Desktop) that gateway

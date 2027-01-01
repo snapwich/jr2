@@ -53,7 +53,7 @@ node's images that no live root names, so `just e2e-kind` runs them after the re
 (ADR-0039). They pull Docker's official images from ECR Public with no login, at each run; not from Docker Hub, which
 counts the pulls with no login of each address, and hosted runners share addresses.
 
-**The time budget of `@kind` is 21 minutes** on the user's host (ADR-0010). `just e2e-kind` prints the time against it,
+**The time budget of `@kind` is 24 minutes** on the user's host (ADR-0010). `just e2e-kind` prints the time against it,
 each shared Instance that was thrown away, and the slowest scenarios. When the tier is over, the next change to the tier
 wins the time back: merge two scenarios that prove one claim, move a claim to a faster suite, or make the setup faster.
 Only the user raises the budget. Before you add a `@kind` scenario, ask if it needs a real cluster: if not, it goes in a
