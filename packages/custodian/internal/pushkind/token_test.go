@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/snapwich/jr2/packages/custodian/internal/gitclean"
 	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
 	"github.com/snapwich/jr2/packages/custodian/internal/secrets"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
@@ -70,7 +71,7 @@ func TestATokenPushGoesBasicThroughTheHelperAndTheTokenIsInNoOutput(t *testing.T
 		t.Fatal(err)
 	}
 	f.runner.CAFile = ca
-	f.runner.Scrubber = scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token})
+	f.runner.Scrubber = always(scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token}))
 	url := srv.URL + "/" + filepath.Base(f.pod.Remote)
 	f.runner.Config.Git[0].Match = "*"
 
@@ -188,7 +189,7 @@ func TestARedirectTakesTheTokenToNoOtherOrigin(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.runner.CAFile = ca
-			f.runner.Scrubber = scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token})
+			f.runner.Scrubber = always(scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token}))
 
 			req := f.request(false, nil)
 			req.Push.URL = binding.URL + "/redir/" + filepath.Base(f.pod.Remote)
@@ -261,5 +262,74 @@ func TestTheHelperAnswersOnlyTheBindingsHostOverHTTPS(t *testing.T) {
 	out.Reset()
 	if code := Helper([]string{"get"}, strings.NewReader("protocol=https\nhost=git.example.com:8443\n\n"), &out); code == 0 {
 		t.Fatal("answered with no host")
+	}
+}
+
+// ADR-0068: a push spends the token that its entry's file has at its start, to its end. The Effector's
+// own scrubber need not know that value yet: the push gives its own.
+func TestAPushTakesTheTokenOfItsStartAndScrubsIt(t *testing.T) {
+	f := newFixture(t, "")
+	f.pod.Commit("one", map[string]string{"a.txt": "a\n"})
+	srv, seen := tokenServer(t, filepath.Dir(f.pod.Remote))
+	file := filepath.Join(f.runner.GitRoot, "push", secrets.TokenFile)
+	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The value changes on the first request of the push.
+	var once sync.Once
+	rotating := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { _ = os.WriteFile(file, []byte("another-token-0123456789"), 0o600) })
+		srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(rotating.Close)
+	ca := filepath.Join(f.pod.Root, "ca.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rotating.Certificate().Raw})
+	if err := os.WriteFile(ca, cert, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.runner.CAFile = ca
+	f.runner.Config.Git[0].Match = "*"
+	req := f.request(false, nil)
+	req.Push.URL = rotating.URL + "/" + filepath.Base(f.pod.Remote)
+	if out := f.runner.Run(t.Context(), req); out.Outcome != wire.OutcomePushed {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if len(*seen) == 0 {
+		t.Fatal("the server saw no request")
+	}
+
+	c := &call{r: f.runner, built: map[string]string{}, repo: &gitclean.Repo{Work: t.TempDir()}}
+	if _, err := c.take("push", secrets.TokenFile, "push-token"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.runner.Scrubber().With(c.built).String("another-token-0123456789"); got != "[secret:git:push/password]" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// ADR-0051: a push whose credential is not there, or cannot be scrubbed, is refused with the cause, and sends nothing.
+func TestAPushWithNoUsableTokenIsRefusedWithTheCause(t *testing.T) {
+	f := newFixture(t, "")
+	f.pod.Commit("one", map[string]string{"a.txt": "a\n"})
+	srv, seen := tokenServer(t, filepath.Dir(f.pod.Remote))
+	f.runner.Config.Git[0].Match = "*"
+	file := filepath.Join(f.runner.GitRoot, "push", secrets.TokenFile)
+	refused := func(why string) {
+		t.Helper()
+		req := f.request(false, nil)
+		req.Push.URL = srv.URL + "/" + filepath.Base(f.pod.Remote)
+		out := f.runner.Run(t.Context(), req)
+		if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, why) {
+			t.Fatalf("got %+v %+v, want %q", out, out.Push, why)
+		}
+	}
+	_ = os.Remove(file)
+	refused("the push token is not in this Effector's mount: its Secret, or the key in it, does not exist")
+	if err := os.WriteFile(file, []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused("the push token is shorter than 8 characters")
+	if len(*seen) != 0 {
+		t.Fatalf("the remote was asked: %v", *seen)
 	}
 }

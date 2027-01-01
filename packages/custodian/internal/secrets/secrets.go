@@ -1,12 +1,13 @@
 // Package secrets reads what one Effector holds (ADR-0068): every Effect secret as a file in its
 // own mount, `/run/jr2/secrets/<name>`, and the placement's config `jr2 up` wrote — which
-// hosts its Effects may call, and with which secrets. Read once, at start: a change rolls
-// the pod (the digest on its template), as a Custodian's values do (ADR-0059).
+// hosts its Effects may call, and with which secrets. The config is read once, at start: a change of
+// it rolls the pod. The secrets are read again while the Effector runs (Store).
 package secrets
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"os"
@@ -21,19 +22,30 @@ import (
 
 // Read loads every secret under dir, by file name. A name that starts with "." is the kubelet's
 // own (`..data`) and is skipped. One trailing "\n" or "\r\n" is taken off, as the Custodian does.
-// An empty value, or one shorter than scrub.MinLength, stops the start with a line that names it
-// (ADR-0068): `jr2 up` refuses a short one before the converge, a literal and a value in the
-// user's own Secret alike, and this refusal is for a Secret edited after it. Read once, at start:
-// when a value changed, the next `jr2 up` rolls the pod.
+// An empty value, or one shorter than scrub.MinLength, is an error that names it (ADR-0068): it stops
+// the start. `jr2 up` refuses a short one before the converge, a literal and a value in the user's own
+// Secret alike, and this refusal is for a Secret edited after it.
 func Read(dir string) (map[string]string, error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]string{}, nil
-	}
+	values, bad, err := read(dir)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(bad)) {
+		return nil, fmt.Errorf("secret %s %s", name, bad[name])
+	}
+	return values, nil
+}
+
+// read is Read, with the reason of each value that it refuses by name.
+func read(dir string) (values, bad map[string]string, err error) {
+	out, bad := map[string]string{}, map[string]string{}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, bad, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, ".") {
@@ -41,7 +53,8 @@ func Read(dir string) (map[string]string, error) {
 		}
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
-			return nil, fmt.Errorf("secret %s: %w", name, err)
+			bad[name] = "could not be read"
+			continue
 		}
 		// A directory is no secret: the push credentials sit in one (`@git`, a name no secret can
 		// take), and the kubelet's own are skipped above.
@@ -49,24 +62,26 @@ func Read(dir string) (map[string]string, error) {
 			continue
 		}
 		if !wire.ValidSecretName(name) {
-			return nil, fmt.Errorf("secret file %q is not a secret name", name)
+			return nil, nil, fmt.Errorf("secret file %q is not a secret name", name)
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			return nil, fmt.Errorf("secret %s: %w", name, err)
+			bad[name] = "could not be read"
+			continue
 		}
 		value := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
 		if value == "" {
-			return nil, fmt.Errorf("secret %s is empty", name)
+			bad[name] = "is empty"
+			continue
 		}
 		if len(value) < scrub.MinLength {
-			return nil, fmt.Errorf(
-				"secret %s is shorter than %d characters: the scrubber would replace every match of it in "+
-					"ordinary text, so the Effector refuses it (ADR-0068)", name, scrub.MinLength)
+			bad[name] = fmt.Sprintf("is shorter than %d characters: the scrubber would replace every match of it in "+
+				"ordinary text, so the Effector refuses it (ADR-0068)", scrub.MinLength)
+			continue
 		}
 		out[name] = value
 	}
-	return out, nil
+	return out, bad, nil
 }
 
 // Target is one place an Effect placed here may call, and the secrets it may carry there.

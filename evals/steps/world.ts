@@ -59,7 +59,7 @@ export class ModelWorld extends E2EWorld {
    * @model (ADR-0066): the kind instance's shape, a real endpoint behind the Custodian. The
    * selected profile is COPIED into the instance folder as `model-endpoint.json` — a file, not
    * env, because the instance's config and definitions are evaluated in the pod too, where env
-   * set here is not (the kind config says so of its own `apiKey`). The copy changes the Assembly's
+   * set here is not (the kind config says so of its own secrets). The copy changes the Assembly's
    * hash only when the profile does (ADR-0069). The key alone stays on env, as a Held secret
    * (ADR-0059) the config reads at `jr2 up` and the Custodian alone receives.
    *

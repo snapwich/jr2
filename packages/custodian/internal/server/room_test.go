@@ -19,7 +19,7 @@ func TestAStartAboveTheBoundOfTheAnswersGets429AndStartsWhenOneIsDropped(t *test
 	body := strings.Repeat("a", 3<<19)
 	runner := &fakeRunner{release: make(chan struct{}),
 		output: wire.Output{Outcome: wire.OutcomeResponse, Response: &wire.Response{Status: 200, Body: &body}}}
-	s := New(Options{Runner: runner, Scrubber: scrub.New(nil), MaxHeld: 13 << 19})
+	s := New(Options{Runner: runner, Scrubber: always(scrub.New(nil)), MaxHeld: 13 << 19})
 	srv := serveBoth(t, s)
 	start := strings.Replace(startBody, `"maxBody":100`, `"maxBody":2097152`, 1)
 	post := func(id string) answer { return call(t, srv.URL, "POST", "/effects/"+id, start, key) }
@@ -71,7 +71,7 @@ func TestAStartAboveTheBoundOfTheAnswersGets429AndStartsWhenOneIsDropped(t *test
 }
 
 func TestOneEffectAloneAlwaysStarts(t *testing.T) {
-	s := New(Options{Runner: &fakeRunner{release: make(chan struct{})}, Scrubber: scrub.New(nil), MaxHeld: 10})
+	s := New(Options{Runner: &fakeRunner{release: make(chan struct{})}, Scrubber: always(scrub.New(nil)), MaxHeld: 10})
 	srv := serveBoth(t, s)
 	if a := call(t, srv.URL, "POST", "/effects/e1", startBody, key); a.status != http.StatusAccepted {
 		t.Fatalf("got %d %s", a.status, a.body)
@@ -81,7 +81,7 @@ func TestOneEffectAloneAlwaysStarts(t *testing.T) {
 // An answer that goes out in parts has the bytes of the whole one, and no secret, also one that two parts have.
 func TestAnAnswerInPartsIsTheSameAnswer(t *testing.T) {
 	const secret = "the-jira-secret-value"
-	s := New(Options{Scrubber: scrub.New(map[string]string{"jira": secret})})
+	s := New(Options{Scrubber: always(scrub.New(map[string]string{"jira": secret}))})
 	fill := func(unit string, n int) string { return strings.Repeat(unit, n/len(unit)+1) }
 	texts := map[string]string{
 		"plain":        fill("a", 3*partSize),

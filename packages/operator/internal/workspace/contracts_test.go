@@ -97,7 +97,7 @@ func TestEachConvergedFileComposes(t *testing.T) {
 				if _, err := ProxyConfig(in, contractPair); err != nil {
 					t.Fatalf("%s: the pair's ConfigMap: %v", id, err)
 				}
-				if _, err := CustodianPod(in, PushSecrets(in.F, c.GitCredentials, contractPair.Repos)); err != nil {
+				if _, err := CustodianPod(in, PushFolders(in.F, c.GitCredentials, contractPair.Repos)); err != nil {
 					t.Fatalf("%s: the Custodian pod: %v", id, err)
 				}
 				if _, err := SandboxCR(in, testKeys()); err != nil {

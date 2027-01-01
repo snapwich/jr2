@@ -15,6 +15,7 @@ import {
   readCapabilityKey,
   probeLines,
   repoCacheConfigMap,
+  repoCacheCredentialsOf,
   repoCacheObjects,
   repoCacheProbeArgv,
 } from "../src/converge/repo-cache.ts";
@@ -27,7 +28,18 @@ test("the cache's objects for the golden Shape are packages/operator/testdata/re
       "ghcr.io/snapwich/jr2-repo-cache:0.10.0@sha256:9999999999999999999999999999999999999999999999999999999999999999",
     labels: { "app.kubernetes.io/part-of": "jr2", "jr2.dev/instance": "demo" },
     storage: "20Gi",
-    credentialSecrets: ["jr2-git-0123abcd", "jr2-git-ssh"],
+    credentials: [
+      { folder: "jr2-git-0123abcd", secret: "jr2-git-0123abcd", files: [{ key: "password", path: "password" }] },
+      { folder: "jr2-git-4567cdef", secret: "github", files: [{ key: "token", path: "password" }] },
+      {
+        folder: "jr2-git-ssh",
+        secret: "jr2-git-ssh",
+        files: [
+          { key: "identity", path: "identity" },
+          { key: "known_hosts", path: "known_hosts" },
+        ],
+      },
+    ],
   });
   const want = JSON.parse(
     await readFile(new URL("../../operator/testdata/repo-cache.objects.json", import.meta.url), "utf8"),
@@ -35,15 +47,15 @@ test("the cache's objects for the golden Shape are packages/operator/testdata/re
   assert.deepEqual(JSON.parse(JSON.stringify(got)), want);
 });
 
-test("the cache's config names each entry's Secrets and holds no value; probe's argv and lines", async () => {
+test("the cache's config names each entry's folders and holds no value; probe's argv and lines", async () => {
   // The cache's LoadConfig reads the same file (packages/operator/internal/instancecache), so the two cannot
   // drift apart.
   const cm = repoCacheConfigMap({
     namespace: "jr2-demo",
     labels: {},
     credentials: [
-      { match: "github.com/acme/", tokenSecret: "jr2-git-01234567" },
-      { match: "*", sshSecret: "jr2-git-ssh" },
+      { match: "github.com/acme/", tokenFolder: "jr2-git-01234567" },
+      { match: "*", sshFolder: "jr2-git-ssh" },
     ],
     clusterCidrs: ["10.244.0.0/16", "10.96.0.0/16"],
     capabilityKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
@@ -67,6 +79,37 @@ test("the cache's config names each entry's Secrets and holds no value; probe's 
       { url: "https://a/b.git", identity: "a/b", ok: true },
       { url: "x", ok: false, error: "no�way" },
     ],
+  );
+});
+
+test("the cache mounts each clone credential by reference: one key as the token's file, and the two files of an ssh key (ADR-0051)", () => {
+  const sshKey = { secretRef: { name: "deploy" } };
+  const literal = {
+    match: "a.test/",
+    token: "A",
+    folder: "jr2-git-a",
+    secret: "jr2-git-a",
+    key: "password",
+    value: "v",
+  };
+  const own = { match: "b.test/", token: "B", folder: "jr2-git-b", secret: "github", key: "token" };
+  const { credentials, folders } = repoCacheCredentialsOf(
+    [{ match: "a.test/", token: "A", sshKey }, { match: "b.test/", token: "B", sshKey }, { match: "*" }],
+    [literal, own],
+  );
+  assert.deepEqual(credentials, [
+    { match: "a.test/", tokenFolder: "jr2-git-a", sshFolder: "deploy" },
+    { match: "b.test/", tokenFolder: "jr2-git-b", sshFolder: "deploy" },
+    { match: "*" },
+  ]);
+  assert.deepEqual(
+    folders.map((f) => [f.folder, f.secret, f.files.map((i) => `${i.key} as ${i.path}`)]),
+    [
+      ["jr2-git-a", "jr2-git-a", ["password as password"]],
+      ["deploy", "deploy", ["identity as identity", "known_hosts as known_hosts"]],
+      ["jr2-git-b", "github", ["token as password"]],
+    ],
+    "two entries with one key have one folder",
   );
 });
 

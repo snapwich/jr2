@@ -6,12 +6,13 @@ import { defineConfig } from "@jr2/orchestrator";
 
 export default defineConfig({
   name: "jr2-e2e-menu",
+  secrets: [{ name: "FAKE_MODEL_KEY", value: process.env.JR2_FAKE_PROVIDER_KEY }],
   harness: {
     provider: {
       id: "fake",
       api: "openai-completions",
       baseUrl: process.env.JR2_FAKE_PROVIDER_URL ?? "",
-      apiKey: process.env.JR2_FAKE_PROVIDER_KEY,
+      secret: "FAKE_MODEL_KEY",
       models: { "model-x": { contextWindow: 200_000, maxTokens: 4096 } },
     },
     caBundle: "../.tmp/fake-provider-ca.crt",

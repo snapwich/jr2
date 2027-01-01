@@ -38,7 +38,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/snapwich/jr2/packages/custodian/internal/dialguard"
-	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
 	"github.com/snapwich/jr2/packages/custodian/internal/secrets"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
@@ -74,9 +73,9 @@ const lastPoll = 2 * time.Second
 
 // Runner runs dispatch Effects for one Effector.
 type Runner struct {
-	Secrets  map[string]string
-	Config   *secrets.Config
-	Scrubber *scrub.Scrubber
+	// Held gives what the Effector holds: a dispatch takes it once.
+	Held   secrets.Source
+	Config *secrets.Config
 	// Roots is the trust: the system roots plus the instance's caBundle (ADR-0020).
 	Roots *x509.CertPool
 	// Guard judges each address that a dispatch dials (ADR-0059). nil is the zero Guard; a test
@@ -98,20 +97,18 @@ const (
 // Missing names the first secret req names that the Effector does not hold — a defect, refused
 // before the Effect starts.
 func (r *Runner) Missing(req *wire.StartRequest) string {
-	for _, name := range req.Secrets() {
-		if _, ok := r.Secrets[name]; !ok {
-			return name
-		}
-	}
-	return ""
+	return r.Held().Missing(req.Secrets())
 }
 
 // Run starts the run, waits for it when the start says so, and answers the outcome, scrubbed:
 // every string of it, the callee's output included, since a callee could echo the token back.
 func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
-	built := map[string]string{}
-	out := r.run(ctx, req, built)
-	s := r.Scrubber.With(built)
+	built, held := map[string]string{}, r.Held()
+	if why := held.Fault(req.Secrets()); why != "" {
+		return refused(0, why+"; nothing was sent")
+	}
+	out := r.run(ctx, req, held, built)
+	s := held.Scrubber.With(built)
 	out.Reason = s.String(out.Reason)
 	out.Run = s.String(out.Run)
 	out.Status = s.String(out.Status)
@@ -133,13 +130,14 @@ func unknown(reason string) wire.Output {
 	return wire.Output{Outcome: wire.OutcomeUnknown, Reason: reason}
 }
 
-func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[string]string) wire.Output {
+func (r *Runner) run(ctx context.Context, req *wire.StartRequest, held secrets.Held,
+	built map[string]string) wire.Output {
 	base, err := r.origin(req)
 	if err != nil {
 		return refused(0, err.Error()+"; nothing was sent")
 	}
 	name := req.Auth.Bearer.Secret
-	auth := "Bearer " + r.Secrets[name]
+	auth := "Bearer " + held.Values[name]
 	built[auth] = name
 	by, err := wire.Encode(req.DispatchedBy)
 	if err != nil {

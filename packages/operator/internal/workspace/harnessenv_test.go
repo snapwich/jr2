@@ -59,7 +59,7 @@ func TestTheHarnessEnvReachesTheHarnessContainerAlone(t *testing.T) {
 	}
 	in := input(t)
 	in.C = c
-	pod, err := CustodianPod(in, []string{"jr2-git-push-acme"})
+	pod, err := CustodianPod(in, []PushFolder{*in.C.GitCredentials[0].Push})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestTheSandboxEnvReachesTheSandboxContainerAlone(t *testing.T) {
 			t.Errorf("%s is not after the user's env: %v", own, sandbox)
 		}
 	}
-	pod, err := CustodianPod(in, []string{"jr2-git-push-acme"})
+	pod, err := CustodianPod(in, []PushFolder{*in.C.GitCredentials[0].Push})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,12 +418,16 @@ func TestNeitherTierSetsAModelKey(t *testing.T) {
 	}
 }
 
-// A Secret that is held whole (a git.credentials Secret, a push Secret) stays whole when another
+// A Secret that is held whole (a git.credentials Secret) stays whole when another
 // rule holds one key of it one by one: each of its keys stays held. A Secret of which keys alone
 // are held gives its other keys to a tier.
 func TestAWholeHeldSecretStaysWholeBesideAHeldKey(t *testing.T) {
 	c := Converged{
-		GitCredentials: []GitCredential{{Match: "gitlab.example.com/", Secrets: []string{"deploy"}}},
+		GitCredentials: []GitCredential{
+			{Match: "gitlab.example.com/", Secrets: []string{"deploy"}},
+			{Match: "github.com/", Token: &SecretKey{Secret: "clone", Key: "token"},
+				Push: &PushFolder{Name: "push", Files: []SecretFile{{Name: "password", Secret: "push", Key: "password"}}}},
+		},
 		Workspaces: map[string]WorkspaceFacts{"w": {
 			Proxy: ProxyFacts{Held: []HeldSecret{
 				{Name: "TOKEN", Secret: "deploy", Key: "TOKEN"},
@@ -434,13 +438,15 @@ func TestAWholeHeldSecretStaysWholeBesideAHeldKey(t *testing.T) {
 		}},
 	}
 	h := c.heldRefs()
-	for _, ref := range [][2]string{{"deploy", "identity"}, {"deploy", "TOKEN"}, {"push", "password"}, {"team", "TOKEN"}} {
+	for _, ref := range [][2]string{{"deploy", "identity"}, {"deploy", "TOKEN"}, {"push", "password"}, {"clone", "token"}, {"team", "TOKEN"}} {
 		if !h.readsHeld(ref[0], ref[1]) {
 			t.Errorf("key %q of Secret %q is not held", ref[1], ref[0])
 		}
 	}
-	if h.readsHeld("team", "OTHER") {
-		t.Error(`key "OTHER" of Secret "team" is held, and no rule holds it`)
+	for _, secret := range []string{"team", "clone"} {
+		if h.readsHeld(secret, "OTHER") {
+			t.Errorf("key \"OTHER\" of Secret %q is held, and no rule holds it", secret)
+		}
 	}
 }
 

@@ -302,17 +302,39 @@ func (p *Placement) checkLeftOut() error {
 type GitCredential struct {
 	// Match is a prefix on a Repo's identity, or `*` (ADR-0051).
 	Match string `json:"match"`
-	// Push names the entry's push Secret, `jr2-git-push-<hash of match>`, when the entry has one
-	// (ADR-0051). The operator mounts it into the Effector of each Custodian whose Workspace
-	// object binds a url that the entry matches (the longest match), at `<push>/` in the folder
-	// that `JR2_EFFECTOR_GIT` names (`/run/jr2/git/@git`). Empty: the entry has no push Secret.
+	// Push is what the entry pushes and signs with (ADR-0051). The operator mounts it into the
+	// Effector of each Custodian whose Workspace object binds a url that the entry matches (the
+	// longest match). Absent: the entry cannot push, or no Machine of the Assembly pushes.
 	// +optional
-	Push string `json:"push,omitempty"`
-	// Secrets are the user's Secrets that the entry names (`sshKey`, `push.sshKey`,
+	Push *PushFolder `json:"push,omitempty"`
+	// Token is the key of the user's Secret that holds the clone token. The Repo cache mounts it, and
+	// neither tier of the user's env reads it (ADR-0051, ADR-0059). Absent: the entry has no token, or
+	// the token is a literal, which is in a Secret of jr2's.
+	// +optional
+	Token *SecretKey `json:"token,omitempty"`
+	// Secrets are the user's Secrets that the entry refers to (`sshKey`, `push.sshKey`,
 	// `sign.sshKey`, `sign.gpgKey`): the Repo cache and the Effector use their values, so neither
 	// tier of the user's env reads one (ADR-0051, ADR-0059). Empty: the entry names none.
 	// +optional
 	Secrets []string `json:"secrets,omitempty"`
+}
+
+// PushFolder is one folder of the Effector, `<name>/` in the folder that `JR2_EFFECTOR_GIT` names
+// (`/run/jr2/git/@git`): what one entry of `git.credentials` pushes and signs with (ADR-0051).
+type PushFolder struct {
+	// Name is the folder's name, `jr2-git-push-<hash of match>`, and the name of the Secret of jr2's
+	// that holds its `entry.json` and a token that is a literal.
+	Name string `json:"name"`
+	// Files are its files: each one key of one Secret, of jr2's or of the user's.
+	Files []SecretFile `json:"files"`
+}
+
+// SecretKey is one key of one Secret.
+type SecretKey struct {
+	// Secret is the name of the Secret.
+	Secret string `json:"secret"`
+	// Key is the key of that Secret.
+	Key string `json:"key"`
 }
 
 // WorkspaceFacts are the facts of one Workspace of the Assembly.
@@ -469,7 +491,7 @@ type ContainerSecrets struct {
 	// `/run/jr2/secrets/<name>` of the `effector` container.
 	// +optional
 	Effector []SecretFile `json:"effector,omitempty"`
-	// Push names the push Secret of each `git.credentials` entry that a Repo bound at `jr2 up`
+	// Push names the push folder of each `git.credentials` entry that a Repo bound at `jr2 up`
 	// (a static Binding or a `customize()`) matches (ADR-0051). The operator adds the entry that
 	// each url of the Workspace object matches.
 	// +optional
@@ -581,11 +603,6 @@ var reservedHeld = func() map[string]bool {
 	return m
 }()
 
-// kitHeld are the Held secrets that jr2 itself makes, whose names start with `JR2_`: the key of
-// the custom provider (packages/orchestrator, PROVIDER_KEY_NAME). Each other `JR2_` name is jr2's
-// own, and no Held secret takes it (ADR-0059).
-var kitHeld = map[string]bool{"JR2_PROVIDER_API_KEY": true}
-
 // ParseConverged reads the content of a converged ConfigMap. It refuses an unknown field, a
 // version other than ConvergedVersion, an Assembly other than assembly, and each value that it
 // cannot use: the error names the field.
@@ -644,23 +661,9 @@ func (c *Converged) check(assembly string) error {
 			return fmt.Errorf("trust %q: %s", c.Trust, strings.Join(errs, "; "))
 		}
 	}
-	if len(c.GitCredentials) > maxGitCredentials {
-		return fmt.Errorf("gitCredentials holds %d entries, above %d", len(c.GitCredentials), maxGitCredentials)
-	}
-	for i, g := range c.GitCredentials {
-		if g.Match == "" {
-			return fmt.Errorf("gitCredentials[%d].match is empty", i)
-		}
-		if g.Push != "" {
-			if errs := validation.IsDNS1123Subdomain(g.Push); len(errs) > 0 {
-				return fmt.Errorf("gitCredentials[%d].push %q is not a Secret name", i, g.Push)
-			}
-		}
-		for j, n := range g.Secrets {
-			if errs := validation.IsDNS1123Subdomain(n); len(errs) > 0 {
-				return fmt.Errorf("gitCredentials[%d].secrets[%d] %q is not a Secret name", i, j, n)
-			}
-		}
+	pushFolders, err := c.checkGitCredentials()
+	if err != nil {
+		return err
 	}
 	if c.Functions != nil {
 		if err := c.Functions.check(); err != nil {
@@ -671,6 +674,11 @@ func (c *Converged) check(assembly string) error {
 		if err := w.check(); err != nil {
 			return fmt.Errorf("workspaces[%q].%w", id, err)
 		}
+		for _, n := range w.Secrets.Push {
+			if !pushFolders[n] {
+				return fmt.Errorf("workspaces[%q].secrets.push: %q is the push folder of no entry of gitCredentials", id, n)
+			}
+		}
 		// Whether the cluster can give a Workspace Docker access is no fact of the Assembly: the
 		// operator judges it at the Workspace object (ADR-0089). The image is one.
 		if w.Docker != nil && c.Kit.Dockerd == nil {
@@ -678,6 +686,39 @@ func (c *Converged) check(assembly string) error {
 		}
 	}
 	return nil
+}
+
+// checkGitCredentials checks each entry of gitCredentials, and gives the names of their push folders.
+func (c *Converged) checkGitCredentials() (map[string]bool, error) {
+	if len(c.GitCredentials) > maxGitCredentials {
+		return nil, fmt.Errorf("gitCredentials holds %d entries, above %d", len(c.GitCredentials), maxGitCredentials)
+	}
+	pushFolders := map[string]bool{}
+	for i, g := range c.GitCredentials {
+		if g.Match == "" {
+			return nil, fmt.Errorf("gitCredentials[%d].match is empty", i)
+		}
+		if g.Push != nil {
+			if err := g.Push.check(); err != nil {
+				return nil, fmt.Errorf("gitCredentials[%d].push.%w", i, err)
+			}
+			pushFolders[g.Push.Name] = true
+		}
+		if t := g.Token; t != nil {
+			if errs := validation.IsDNS1123Subdomain(t.Secret); len(errs) > 0 {
+				return nil, fmt.Errorf("gitCredentials[%d].token.secret %q is not a Secret name", i, t.Secret)
+			}
+			if errs := validation.IsConfigMapKey(t.Key); len(errs) > 0 {
+				return nil, fmt.Errorf("gitCredentials[%d].token.key %q is not a key of a Secret", i, t.Key)
+			}
+		}
+		for j, n := range g.Secrets {
+			if errs := validation.IsDNS1123Subdomain(n); len(errs) > 0 {
+				return nil, fmt.Errorf("gitCredentials[%d].secrets[%d] %q is not a Secret name", i, j, n)
+			}
+		}
+	}
+	return pushFolders, nil
 }
 
 func (k *Kit) check() error {
@@ -736,12 +777,7 @@ func (w *WorkspaceFacts) check() error {
 		return fmt.Errorf("harness.%w", err)
 	}
 	if len(w.Secrets.Push) > 64 {
-		return fmt.Errorf("secrets.push names %d Secrets, above 64", len(w.Secrets.Push))
-	}
-	for _, n := range w.Secrets.Push {
-		if errs := validation.IsDNS1123Subdomain(n); len(errs) > 0 {
-			return fmt.Errorf("secrets.push: %q is not a Secret name", n)
-		}
+		return fmt.Errorf("secrets.push names %d push folders, above 64", len(w.Secrets.Push))
 	}
 	if err := checkSecretFiles("secrets.effector", w.Secrets.Effector); err != nil {
 		return err
@@ -806,9 +842,9 @@ func (c *CommandFacts) check() error {
 const maxUserEnv = 256
 
 // heldRefs are the Secrets, and their keys, whose values the Custodian holds for a Workspace: a Held
-// secret's, an Effect secret's, a push Secret, a Command's secret, a git.credentials Secret. A held
+// secret's, an Effect secret's, a push folder's, a Command's secret, a git.credentials Secret. A held
 // value reaches neither the Harness nor the Sandbox (ADR-0059, ADR-0068). keys are the keys held one
-// by one; whole are the Secrets held whole (a push Secret, a git.credentials Secret), of which each
+// by one; whole are the Secrets held whole (a git.credentials Secret), of which each
 // key is held, also when another rule holds one key of the same Secret.
 type heldRefs struct {
 	keys  map[[2]string]bool
@@ -830,9 +866,6 @@ func (c *Converged) heldRefs() heldRefs {
 		for _, f := range w.Secrets.Effector {
 			hold(f.Secret, f.Key)
 		}
-		for _, p := range w.Secrets.Push {
-			h.whole[p] = true
-		}
 		for _, cf := range w.Commands {
 			for _, f := range cf.Secrets {
 				hold(f.Secret, f.Key)
@@ -840,8 +873,13 @@ func (c *Converged) heldRefs() heldRefs {
 		}
 	}
 	for _, g := range c.GitCredentials {
-		if g.Push != "" {
-			h.whole[g.Push] = true
+		if g.Push != nil {
+			for _, f := range g.Push.Files {
+				hold(f.Secret, f.Key)
+			}
+		}
+		if g.Token != nil {
+			hold(g.Token.Secret, g.Token.Key)
 		}
 		for _, n := range g.Secrets {
 			h.whole[n] = true
@@ -1025,6 +1063,32 @@ func checkEnv(field string, env []EnvVar) error {
 // secretFileName is the name of a secret in `jr2.config.ts`, as a file name: no `/`, not `.` or
 // `..`, and no `@`, so no secret's file can take the folder `@git` (ADR-0068).
 var secretFileName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+
+// pushFile is a file of a push folder that the Effector reads
+// (packages/custodian/internal/secrets/git.go).
+var pushFile = map[string]bool{
+	"entry.json": true, "password": true, "identity": true, "known_hosts": true, "sign.identity": true, "sign.private.asc": true,
+}
+
+func (p *PushFolder) check() error {
+	if errs := validation.IsDNS1123Subdomain(p.Name); len(errs) > 0 {
+		return fmt.Errorf("name %q is not a Secret name", p.Name)
+	}
+	if err := checkSecretFiles("files", p.Files); err != nil {
+		return err
+	}
+	entry := false
+	for i, f := range p.Files {
+		if !pushFile[f.Name] {
+			return fmt.Errorf("files[%d].name %q is no file of a push folder", i, f.Name)
+		}
+		entry = entry || (f.Name == "entry.json" && f.Secret == p.Name)
+	}
+	if !entry {
+		return fmt.Errorf("files has no entry.json of the Secret %q", p.Name)
+	}
+	return nil
+}
 
 func checkSecretFiles(field string, files []SecretFile) error {
 	if len(files) > maxSecretFiles {

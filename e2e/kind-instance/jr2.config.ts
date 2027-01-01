@@ -18,7 +18,7 @@
 // The substitution this tier needs is at the PROVIDER, not the image: the pod runs the STOCK
 // Harness and the only fake left is the model behind this endpoint (`e2e/lib/fake-provider.ts`).
 // It is a provider that wants a key, over HTTPS — so the tier runs every turn through the Custodian
-// (ADR-0059): `apiKey` is a held secret, bound to this endpoint's host, and the `harness` container
+// (ADR-0059): its `secret` names a held secret, bound to this endpoint's host, and the `harness` container
 // of the Custodian holds only its Stand-in. The endpoint has a name, `model.<namespace>.svc.cluster.local`: a
 // Service of the scenario's namespace with no selector, whose one endpoint is the host, so a turn
 // takes the path of a hosted provider, by name, through the Fence (ADR-0084).
@@ -41,16 +41,16 @@ export default defineConfig({
       // its probe and serves anyway (ADR-0048), as `unsynced`'s does.
       {
         match: "seed.jr2-e2e-seed.svc.cluster.local/srv/",
-        sshKey: "jr2-e2e-push-key",
-        sign: { sshKey: "jr2-e2e-sign-key", name: "jr2 e2e signer", email: "signer@jr2.test" },
+        sshKey: { secretRef: { name: "jr2-e2e-push-key" } },
+        sign: { sshKey: { secretRef: { name: "jr2-e2e-sign-key" } }, name: "jr2 e2e signer", email: "signer@jr2.test" },
       },
       // The seed's GPG push remote (ADR-0068): `gpg.git`, the `gpgsigned` workflow's Binding.
       // The same deploy key; a GPG key the Workspace's Effector signs with, which the scenario writes
       // from a key it makes on the host before `jr2 up`.
       {
         match: "seed.jr2-e2e-seed.svc.cluster.local/srv/gpg",
-        sshKey: "jr2-e2e-push-key",
-        sign: { gpgKey: "jr2-e2e-gpg-key", name: "jr2 e2e signer", email: "signer@jr2.test" },
+        sshKey: { secretRef: { name: "jr2-e2e-push-key" } },
+        sign: { gpgKey: { secretRef: { name: "jr2-e2e-gpg-key" } }, name: "jr2 e2e signer", email: "signer@jr2.test" },
       },
     ],
   },
@@ -72,6 +72,10 @@ export default defineConfig({
   // `PROBE_KEY` is a Held secret (ADR-0059, ADR-0076): the `sibling` workflow's `workspace()` grants
   // it, so its Agents' confined programs hold its Stand-in in env, and the Custodian puts the value
   // in `x-probe-key` toward the scripted model's host alone.
+  //
+  // `FAKE_MODEL_KEY` is the key of the scripted model: `harness.provider.secret` names it, so it is a
+  // Held secret of each Custodian whose Agents have a model of that provider, bound to the provider's
+  // own host in `authorization` (ADR-0059).
   //
   // `MCP_A_KEY` and `MCP_B_KEY` are the two secrets of the fake MCP server (ADR-0079): the servers
   // `lookup-a` and `lookup-b` of the `mcp` block below name one each. With no `hosts`, each is bound
@@ -101,6 +105,7 @@ export default defineConfig({
       hosts: [process.env.JR2_FAKE_PROVIDER_URL ?? ""],
       headers: ["x-probe-key"],
     },
+    { name: "FAKE_MODEL_KEY", value: process.env.JR2_FAKE_PROVIDER_KEY },
     { name: "MCP_A_KEY", value: process.env.JR2_MCP_A_KEY },
     { name: "MCP_B_KEY", value: process.env.JR2_MCP_B_KEY },
     // The key of the scripted Anthropic model (ADR-0086, `e2e/lib/fake-anthropic.ts`): the
@@ -190,9 +195,8 @@ export default defineConfig({
       // an ephemeral port per scenario and publishes the name of the `model` Service of the
       // scenario's namespace, whose one endpoint is this host at the scripted model's port.
       baseUrl: process.env.JR2_FAKE_PROVIDER_URL ?? "",
-      // Per scenario, from env like the endpoint. In-cluster this reads undefined, which is safe:
-      // the Orchestrator composes pods from what `jr2 up` resolved, never from this field.
-      apiKey: process.env.JR2_FAKE_PROVIDER_KEY,
+      // Its key, by the name of its entry of `secrets` above.
+      secret: "FAKE_MODEL_KEY",
       // Committed, not deployment-varying: a CUSTOM provider id has no catalog entry, so unset
       // limits resolve to 0 and Compaction is left with no context budget to reason about
       // (ADR-0036). These are properties of the model, and this model is ours. Its `rates` (US

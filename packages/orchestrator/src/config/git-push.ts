@@ -2,41 +2,40 @@
 // Repo Slot's url matches — longest prefix, the attach match — and that entry's push credential
 // reaches the pod by reference, placed by the pod's maker when the url is known.
 //
-//   - `jr2 up` writes each entry's push and sign credentials into that entry's own Secret,
-//     `jr2-git-push-<hash of match>`, never per Workspace: Flux's key names where Flux has them
-//     (`username`/`password` for a token, `identity`/`identity.pub`/`known_hosts` for an ssh key),
-//     `sign.identity` or `sign.private.asc` for the signing key, and `entry.json` — what the entry
-//     is, names only. A token's `password` is its value, from `.env`: the Effector of the
-//     Workspace's Custodian spends it on the push, and no Stand-in of it exists (ADR-0068). A key is
-//     copied as data from the Secret the entry names, never decoded. Its list of the entries that it wrote (`GitPushManifest`, names only) gives the
-//     converged facts the push Secret of each Repo of a Workspace: the operator mounts that Secret
-//     in the `effector` container of the Workspace's Custodian, which runs the push (ADR-0068).
+//   - Each entry has one folder in the Effector, `jr2-git-push-<hash of match>`, never one per
+//     Workspace. Its files (`GitPushFile`) have Flux's key names where Flux has them: `password` for a
+//     token, `identity` and `known_hosts` for an ssh key. The signing key is `sign.identity` or
+//     `sign.private.asc`, and `entry.json` says what the entry is, names only.
+//   - `jr2 up` writes `entry.json`, and a token that is a literal, into the Secret of that name. Each
+//     other file is a key of a Secret of the user's, by reference and never copied: a new value
+//     reaches the next push with no `jr2 up`.
+//   - The converged facts give the operator the files of each entry. It mounts the folder in the
+//     `effector` container of the Custodian of each Workspace that binds a Repo under the entry, and
+//     that Effector runs the push (ADR-0068).
 //
 // The refusal is one function (`pushRefusal`): `jr2 up` runs it for a static Binding, from the
 // entry as written.
 
 import { createHash } from "node:crypto";
-import { matchCredential, type GitCredential } from "./config.ts";
+import { gitPushToken, matchCredential, type GitCredential } from "./config.ts";
+import { GIT_TOKEN_FILE, gitTokenOf, type GitTokens } from "./git-clone.ts";
 import { repoIdentity } from "./repo-identity.ts";
 
 /** The label every entry's push Secret carries, so a stale one is found. */
 export const LABEL_GIT_PUSH = "jr2.dev/git-push";
 
-/** One entry's push Secret: deterministic in `match`, so a redeploy finds its own and two entries
- * never share one. Apart from the clone token's Secret (`jr2-git-<hash>`), which `jr2 up` writes
- * for the Repo cache. */
+/** One entry's push folder, and the Secret of jr2's that holds its `entry.json`: deterministic in
+ * `match`, so a redeploy finds its own and two entries never share one. Apart from the folder of the
+ * clone token (`jr2-git-<hash>`), which is the Repo cache's. */
 export function gitPushSecretName(match: string): string {
   return `jr2-git-push-${createHash("sha256").update(match).digest("hex").slice(0, 8)}`;
 }
 
-/** The keys of an entry's push Secret — the pod template projects each when present. A token is
- * `password` (ADR-0068). */
-export const GIT_PUSH_KEYS = {
+/** The files of an entry's push folder, as the Effector reads them (ADR-0068). */
+export const GIT_PUSH_FILES = {
   entry: "entry.json",
-  username: "username",
-  password: "password",
+  password: GIT_TOKEN_FILE,
   identity: "identity",
-  identityPub: "identity.pub",
   knownHosts: "known_hosts",
   signSsh: "sign.identity",
   signGpg: "sign.private.asc",
@@ -44,19 +43,22 @@ export const GIT_PUSH_KEYS = {
 
 export type PushKind = "ssh" | "token";
 
-/** One entry's push Secret as `jr2 up` wrote it: names only. */
-export type GitPushEntry = {
+/** One file of a push folder: the key `key` of the Secret `secret`. */
+export type GitPushFile = { name: string; secret: string; key: string };
+
+/** One entry's push folder: names only, but for `data`. */
+export type GitPush = {
   match: string;
-  /** Its place in `git.credentials`: a tie on the match's length goes to the first. */
-  order: number;
-  secret: string;
+  /** The folder's name, and the name of jr2's own Secret. */
+  folder: string;
   /** What it can push with. */
   push: PushKind[];
   sign?: "ssh" | "gpg";
+  /** Every file of the folder, `entry.json` first. */
+  files: GitPushFile[];
+  /** What `jr2 up` writes into jr2's own Secret, by key: `entry.json`, and a token that is a literal. */
+  data: Record<string, string>;
 };
-
-/** Every entry that `jr2 up` wrote a push Secret for. */
-export type GitPushManifest = { version: 1; entries: GitPushEntry[] };
 
 /** The push credentials an entry declares: its `push` field alone when it has one; otherwise the
  * clone credentials it holds, each spent over its own scheme. None: it admits a clone, never a push. */
@@ -114,7 +116,7 @@ export function pushRefusal(
       return {
         refusal:
           `${why}; bind the slot to the https url, and add the entry it then spends: ` +
-          `git: { credentials: [{ match: "${matchFor(identity)}", token: "${TOKEN_ENV}" }] } (ADR-0051)`,
+          `git: { credentials: [{ match: "${matchFor(identity)}", token: "${TOKEN_NAME}" }] } (ADR-0051)`,
       };
     }
     if (held.includes("token")) {
@@ -135,7 +137,7 @@ export function pushRefusal(
   }
   const want: PushKind = scheme === "ssh" ? "ssh" : "token";
   if (entry === undefined) {
-    const field = want === "ssh" ? `sshKey: "${SSH_SECRET}"` : `token: "${TOKEN_ENV}"`;
+    const field = want === "ssh" ? `sshKey: ${SSH_SECRET}` : `token: "${TOKEN_NAME}"`;
     return {
       refusal:
         `${at}, and no git.credentials entry matches "${identity}" — a push spends the entry its url ` +
@@ -165,7 +167,7 @@ export function pushRefusal(
     return {
       refusal:
         `${at} signed, and git.credentials entry "${entry.match}" holds no sign field — add ` +
-        `sign: { sshKey: "<a Secret with identity>", name: "<committer name>", email: "<committer email>" } ` +
+        `sign: { sshKey: ${SIGN_SECRET}, name: "<committer name>", email: "<committer email>" } ` +
         "to it; the email must belong to the forge account that holds the key (ADR-0051, ADR-0067)",
     };
   }
@@ -175,15 +177,18 @@ export function pushRefusal(
         `${at} squashed without sign, and git.credentials entry "${entry.match}" holds neither sign nor committer ` +
         "— the squashed commit is new and needs a committer; add " +
         `committer: { name: "<committer name>", email: "<committer email>" } to it, or sign the push — ` +
-        `push({ squash: true, sign: true }) — and add sign: { sshKey: "<a Secret with identity>", ` +
+        `push({ squash: true, sign: true }) — and add sign: { sshKey: ${SIGN_SECRET}, ` +
         `name: "<committer name>", email: "<committer email>" } to it (ADR-0051, ADR-0067)`,
     };
   }
   return { entry };
 }
 
-const TOKEN_ENV = "<the env var that holds the token>";
-const SSH_SECRET = "<a Secret with identity and known_hosts>";
+const TOKEN_NAME = "<the name of its entry of secrets>";
+/** A Kubernetes Secret as a credentials entry names it, with what it holds. */
+const secretRefText = (holds: string) => `{ secretRef: { name: "<a Secret with ${holds}>" } }`;
+const SSH_SECRET = secretRefText("identity and known_hosts");
+const SIGN_SECRET = secretRefText("identity");
 
 /** The `match` a new entry needs to catch `identity`: its host and every directory above the
  * repository — always a prefix of the identity (`gitea.local/app` → `gitea.local/`). */
@@ -195,85 +200,57 @@ function matchFor(identity: string): string {
  * clone credential (`token`, `sshKey`) when it holds one and no `push` field — a clone credential
  * pushes too, and a `push` field would replace it — else a `push` field. */
 function addLine(entry: GitCredential, kind: PushKind): string {
-  const value = kind === "ssh" ? `sshKey: "${SSH_SECRET}"` : `token: "${TOKEN_ENV}"`;
+  const value = kind === "ssh" ? `sshKey: ${SSH_SECRET}` : `token: "${TOKEN_NAME}"`;
   if (entry.push === undefined && (entry.token !== undefined || entry.sshKey !== undefined)) return value;
   return `push: { ${value} }`;
 }
 
-/** One key of an entry's push Secret, and where its value comes from: a token's value, or a key of
- * the Secret the entry names, copied as data. */
-export type GitPushSource =
-  | { key: string; literal: string }
-  | { key: string; from: { secret: string; key: string }; optional?: boolean };
-
-/** One entry's push Secret, as `jr2 up` plans it before it reads the cluster. */
-export type GitPushPlan = {
-  entry: GitPushEntry;
-  sources: GitPushSource[];
-};
-
 /**
- * Each `git.credentials` entry's push Secret (ADR-0051): the entries whose declared push credentials
- * `jr2 up` can place. A token whose variable is unset is left out of its entry, as a kind it
- * cannot push with; an entry with nothing left is not written. `skipped` says why, by match.
+ * The push folder of each `git.credentials` entry that can push (ADR-0051). An entry with no push
+ * credential has none: it admits a clone, never a push.
  */
-export function gitPushPlansOf(
-  list: readonly GitCredential[],
-  env: (name: string) => string | undefined,
-): { plans: GitPushPlan[]; skipped: Map<string, string> } {
-  const plans: GitPushPlan[] = [];
-  const skipped = new Map<string, string>();
-  list.forEach((entry, order) => {
-    const sources: GitPushSource[] = [];
-    const push: PushKind[] = [];
-    const token = entry.push ? ("token" in entry.push ? entry.push.token : undefined) : entry.token;
+export function gitPushesOf(list: readonly GitCredential[], tokens: GitTokens): GitPush[] {
+  return list.flatMap((entry, order) => {
+    const push = declaredPushKinds(entry).sort();
+    if (push.length === 0) return [];
+    const folder = gitPushSecretName(entry.match);
+    const data: Record<string, string> = {};
+    const files: GitPushFile[] = [{ name: GIT_PUSH_FILES.entry, secret: folder, key: GIT_PUSH_FILES.entry }];
     const sshKey = entry.push ? ("sshKey" in entry.push ? entry.push.sshKey : undefined) : entry.sshKey;
     if (sshKey !== undefined) {
-      push.push("ssh");
-      sources.push(
-        { key: GIT_PUSH_KEYS.identity, from: { secret: sshKey, key: "identity" } },
-        { key: GIT_PUSH_KEYS.identityPub, from: { secret: sshKey, key: "identity.pub" }, optional: true },
-        { key: GIT_PUSH_KEYS.knownHosts, from: { secret: sshKey, key: "known_hosts" } },
+      const secret = sshKey.secretRef.name;
+      files.push(
+        { name: GIT_PUSH_FILES.identity, secret, key: "identity" },
+        { name: GIT_PUSH_FILES.knownHosts, secret, key: "known_hosts" },
       );
     }
+    const token = gitPushToken(entry);
     if (token !== undefined) {
-      const value = env(token);
-      if (value) {
-        push.push("token");
-        // The Effector's helper answers the token itself (ADR-0068).
-        sources.push(
-          { key: GIT_PUSH_KEYS.username, literal: "x-access-token" },
-          { key: GIT_PUSH_KEYS.password, literal: value },
-        );
-      } else {
-        skipped.set(entry.match, `its token's variable ${token} is not set — set it in .env`);
-      }
+      const source = gitTokenOf(tokens, token);
+      if (source.kind === "literal") data[GIT_PUSH_FILES.password] = source.value;
+      files.push({
+        name: GIT_PUSH_FILES.password,
+        ...(source.kind === "literal"
+          ? { secret: folder, key: GIT_PUSH_FILES.password }
+          : { secret: source.secret, key: source.key }),
+      });
     }
-    if (push.length === 0) return;
     const sign = entry.sign;
-    if (sign) {
-      sources.push(
+    const format = sign === undefined ? undefined : "gpgKey" in sign ? ("gpg" as const) : ("ssh" as const);
+    if (sign !== undefined) {
+      files.push(
         "gpgKey" in sign
-          ? { key: GIT_PUSH_KEYS.signGpg, from: { secret: sign.gpgKey, key: "private.asc" } }
-          : { key: GIT_PUSH_KEYS.signSsh, from: { secret: sign.sshKey, key: "identity" } },
+          ? { name: GIT_PUSH_FILES.signGpg, secret: sign.gpgKey.secretRef.name, key: "private.asc" }
+          : { name: GIT_PUSH_FILES.signSsh, secret: sign.sshKey.secretRef.name, key: "identity" },
       );
     }
-    const placed: GitPushEntry = {
+    data[GIT_PUSH_FILES.entry] = JSON.stringify({
       match: entry.match,
       order,
-      secret: gitPushSecretName(entry.match),
-      push: push.sort(),
-      ...(sign ? { sign: "gpgKey" in sign ? ("gpg" as const) : ("ssh" as const) } : {}),
-    };
-    const entryJson = {
-      match: entry.match,
-      order,
-      push: placed.push,
-      ...(sign ? { sign: { format: placed.sign, name: sign.name, email: sign.email } } : {}),
+      push,
+      ...(sign ? { sign: { format, name: sign.name, email: sign.email } } : {}),
       ...(entry.committer ? { committer: { name: entry.committer.name, email: entry.committer.email } } : {}),
-    };
-    sources.unshift({ key: GIT_PUSH_KEYS.entry, literal: JSON.stringify(entryJson) });
-    plans.push({ entry: placed, sources });
+    });
+    return [{ match: entry.match, folder, push, ...(format ? { sign: format } : {}), files, data }];
   });
-  return { plans, skipped };
 }

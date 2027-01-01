@@ -190,14 +190,14 @@ test("the Sandbox's processes get the Stand-in of each granted secret, which JR2
   // The operator gives a granted secret in JR2_GRANTED_SECRETS alone, because the Harness's loopback swaps only the
   // model keys and the MCP servers' secrets. Without these Stand-ins, the Harness of a Workspace stops with "the
   // workspace() grants PROBE_KEY, and the Harness holds no Stand-in for it".
-  const env = { JR2_HELD_SECRETS: "JR2_PROVIDER_API_KEY", JR2_GRANTED_SECRETS: " PROBE_KEY ,," };
+  const env = { JR2_HELD_SECRETS: "VLLM_KEY", JR2_GRANTED_SECRETS: " PROBE_KEY ,," };
   assert.deepEqual(
     [...sandboxStandIns(env)],
     [
-      ["JR2_PROVIDER_API_KEY", "jr2-held-JR2_PROVIDER_API_KEY"],
+      ["VLLM_KEY", "jr2-held-VLLM_KEY"],
       ["PROBE_KEY", "jr2-held-PROBE_KEY"],
     ],
   );
-  assert.deepEqual([...heldStandIns(env)], [["JR2_PROVIDER_API_KEY", "jr2-held-JR2_PROVIDER_API_KEY"]]);
+  assert.deepEqual([...heldStandIns(env)], [["VLLM_KEY", "jr2-held-VLLM_KEY"]]);
   assert.throws(() => sandboxStandIns({ JR2_GRANTED_SECRETS: "A=B" }), /JR2_GRANTED_SECRETS/);
 });

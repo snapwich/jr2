@@ -34,16 +34,15 @@ import (
 
 	"github.com/snapwich/jr2/packages/custodian/internal/dialguard"
 	"github.com/snapwich/jr2/packages/custodian/internal/guestwire"
-	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
 	"github.com/snapwich/jr2/packages/custodian/internal/secrets"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
 // Runner runs http Effects for one Effector.
 type Runner struct {
-	Secrets  map[string]string
-	Config   *secrets.Config
-	Scrubber *scrub.Scrubber
+	// Held gives what the Effector holds: a request takes it once.
+	Held   secrets.Source
+	Config *secrets.Config
 	// Roots is the trust: the system roots plus the instance's caBundle (ADR-0020).
 	Roots *x509.CertPool
 	// Guard judges each address that a call dials (ADR-0059). nil is the zero Guard; a test sets
@@ -72,19 +71,17 @@ func (r *Runner) FileBodies() bool { return r.Sandbox != nil }
 // Missing names the first secret req names that the Effector does not hold — a defect, refused
 // before the Effect starts.
 func (r *Runner) Missing(req *wire.StartRequest) string {
-	for _, name := range req.Secrets() {
-		if _, ok := r.Secrets[name]; !ok {
-			return name
-		}
-	}
-	return ""
+	return r.Held().Missing(req.Secrets())
 }
 
 // Run sends one request and answers its outcome, scrubbed.
 func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
-	built := map[string]string{}
-	out := r.run(ctx, req, built)
-	s := r.Scrubber.With(built)
+	built, held := map[string]string{}, r.Held()
+	if why := held.Fault(req.Secrets()); why != "" {
+		return refused(why)
+	}
+	out := r.run(ctx, req, held, built)
+	s := held.Scrubber.With(built)
 	if out.Response != nil {
 		// A header's name leaves too. It reached the Effector case-folded, so it is scrubbed with
 		// case folded; two names that become one after it keep both values.
@@ -107,15 +104,16 @@ func refused(reason string) wire.Output {
 	return wire.Output{Outcome: wire.OutcomeRefused, Reason: reason + "; nothing was sent"}
 }
 
-func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[string]string) wire.Output {
-	target, err := r.target(req, built)
+func (r *Runner) run(ctx context.Context, req *wire.StartRequest, held secrets.Held,
+	built map[string]string) wire.Output {
+	target, err := r.target(req, held, built)
 	if err != nil {
 		return refused(err.Error())
 	}
 
 	header := http.Header{}
 	for _, name := range slices.Sorted(maps.Keys(req.Headers)) {
-		value := r.fill(req.Headers[name])
+		value := fill(held, req.Headers[name])
 		header.Set(name, value)
 		// A header filled from a secret is something the Effector built from it: its value,
 		// and every encoding of that value, are scrubbed by the secret's name.
@@ -124,7 +122,7 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 		}
 	}
 	if req.Auth != nil {
-		value, carries := r.authorization(req.Auth, built)
+		value, carries := authorization(req.Auth, held, built)
 		header.Set("Authorization", value)
 		built[value] = carries
 	}
@@ -188,7 +186,7 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	answer := r.response(resp, req.MaxBody, built)
+	answer := r.response(resp, req.MaxBody, held, built)
 	if file != nil {
 		answer.SHA256 = file.sha256
 	}
@@ -197,7 +195,7 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 
 // target builds the url: the definition's, its secrets filled (percent-encoded), each path
 // segment and each query parameter encoded and appended. The host must be one an Effect placed here names.
-func (r *Runner) target(req *wire.StartRequest, built map[string]string) (*url.URL, error) {
+func (r *Runner) target(req *wire.StartRequest, held secrets.Held, built map[string]string) (*url.URL, error) {
 	var raw strings.Builder
 	var first string
 	for _, part := range req.URL {
@@ -213,7 +211,7 @@ func (r *Runner) target(req *wire.StartRequest, built map[string]string) (*url.U
 		if first == "" {
 			first = *part.Secret
 		}
-		raw.WriteString(url.PathEscape(r.Secrets[*part.Secret]))
+		raw.WriteString(url.PathEscape(held.Values[*part.Secret]))
 	}
 	base, err := url.Parse(raw.String())
 	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Host == "" {
@@ -311,26 +309,26 @@ func queryOf(defined string, run map[string]string) (string, error) {
 // and a plus to others.
 func percent(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
 
-func (r *Runner) fill(t wire.Text) string {
+func fill(held secrets.Held, t wire.Text) string {
 	var b strings.Builder
 	for _, part := range t {
 		if part.Text != nil {
 			b.WriteString(*part.Text)
 		} else {
-			b.WriteString(r.Secrets[*part.Secret])
+			b.WriteString(held.Values[*part.Secret])
 		}
 	}
 	return b.String()
 }
 
 // authorization is the header value, and the secret it carries (what a match of it is named).
-func (r *Runner) authorization(a *wire.Auth, built map[string]string) (string, string) {
+func authorization(a *wire.Auth, held secrets.Held, built map[string]string) (string, string) {
 	switch {
 	case a.Bearer != nil:
-		return "Bearer " + r.Secrets[a.Bearer.Secret], a.Bearer.Secret
+		return "Bearer " + held.Values[a.Bearer.Secret], a.Bearer.Secret
 	case a.Basic != nil:
 		name := firstSecret(a.Basic.Password, firstSecret(a.Basic.User, ""))
-		pair := []byte(r.fill(a.Basic.User) + ":" + r.fill(a.Basic.Password))
+		pair := []byte(fill(held, a.Basic.User) + ":" + fill(held, a.Basic.Password))
 		encodings := []*base64.Encoding{
 			base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
 		}
@@ -339,7 +337,7 @@ func (r *Runner) authorization(a *wire.Auth, built map[string]string) (string, s
 		}
 		return "Basic " + base64.StdEncoding.EncodeToString(pair), name
 	default:
-		return r.fill(a.Text), firstSecret(a.Text, "")
+		return fill(held, a.Text), firstSecret(a.Text, "")
 	}
 }
 
@@ -381,7 +379,8 @@ func NewClient(roots *x509.CertPool, guard *dialguard.Guard) *http.Client {
 // response reads the answer: every header, and the body when it is text — scrubbed as it streams
 // and bounded to maxBody bytes. A body that is not text is never returned: its size and its
 // content type are.
-func (r *Runner) response(resp *http.Response, maxBody int, built map[string]string) *wire.Response {
+func (r *Runner) response(resp *http.Response, maxBody int, held secrets.Held,
+	built map[string]string) *wire.Response {
 	headers := map[string]string{}
 	for name, values := range resp.Header {
 		headers[strings.ToLower(name)] = strings.Join(values, ", ")
@@ -394,7 +393,7 @@ func (r *Runner) response(resp *http.Response, maxBody int, built map[string]str
 		out.Size = n
 		return out
 	}
-	stream := r.Scrubber.With(built).Stream()
+	stream := held.Scrubber.With(built).Stream()
 	var body blocks
 	chunk := make([]byte, 32*1024)
 	var err error

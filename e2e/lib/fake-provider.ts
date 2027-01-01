@@ -7,7 +7,7 @@
 //
 // And it is a provider that wants a KEY (ADR-0059): HTTPS, under a CA the instance names as its
 // `caBundle`, and every request without `Authorization: Bearer <key>` is refused 401 and counted.
-// The key is `harness.provider.apiKey` — a held secret — so the only way a turn request carries it is
+// The key is the value of `harness.provider.secret` — a held secret — so the only way a turn request carries it is
 // the Custodian's swap. Beside it, on another port, the UNBOUND ECHO: an HTTPS listener the key is
 // not bound to, which records what it received, so a Stand-in sent there can be seen arriving as it
 // left.

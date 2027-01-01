@@ -69,8 +69,9 @@ type Options struct {
 	// Scripts runs the pinned Scripts (ADR-0090); nil, their routes are not served (the Instance Effector has no
 	// Command pod).
 	Scripts *commandkind.PodRunner
-	// Scrubber is the last pass over every answer's bytes before they leave.
-	Scrubber *scrub.Scrubber
+	// Scrubber gives the last pass over every answer's bytes before they leave, for the secrets as they
+	// are then.
+	Scrubber func() *scrub.Scrubber
 	Replica  wire.Replica
 	// Hold is how long a poll waits for an outcome before it answers `running` (about 25 s).
 	Hold time.Duration
@@ -337,7 +338,7 @@ func (s *Server) reply(w http.ResponseWriter, status int, v any) {
 		status = http.StatusInternalServerError
 		raw = []byte(`{"error":"the answer could not be encoded"}`)
 	}
-	raw = s.opts.Scrubber.Bytes(raw)
+	raw = s.opts.Scrubber().Bytes(raw)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
@@ -408,7 +409,7 @@ func (s *Server) start(_ context.Context, reply func(int, any), id string, body 
 		s.notify()
 	})
 	if streams(&req) {
-		e.stream = newStream(s.opts.Scrubber)
+		e.stream = newStream(s.opts.Scrubber())
 		run = wire.WithOutput(run, e.stream.write)
 	}
 	s.effects[id] = e

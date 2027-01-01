@@ -20,7 +20,7 @@ import (
 // (ADR-0051), and its policy admits the Custodians alone (ADR-0084).
 func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	sts, svc, np := Objects(Shape{Namespace: "jr2-x", Image: "img", ConfigMap: "jr2-repo-cache",
-		CredentialSecrets: []string{"jr2-git-0a1b2c3d", "jr2-git-ssh"}})
+		Credentials: goldenCredentials()})
 	pod := sts.Spec.Template.Spec
 	if *pod.AutomountServiceAccountToken || pod.HostNetwork || pod.HostPID || pod.HostIPC {
 		t.Fatal("the pod reaches the API server or the node")
@@ -31,10 +31,11 @@ func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) { /
 		}
 	}
 	// The cache needs no caller token: its NetworkPolicy is the gate
-	// (ADR-0051, ADR-0084). It mounts the clone Secrets alone.
+	// (ADR-0051, ADR-0084). It mounts the clone credentials alone, and of each
+	// Secret only the keys that it reads.
 	for _, v := range pod.Volumes {
-		if v.Secret != nil && !strings.HasPrefix(v.Secret.SecretName, "jr2-git-") {
-			t.Fatalf("the pod mounts the Secret %s, which is not a clone Secret", v.Secret.SecretName)
+		if v.Secret != nil && len(v.Secret.Items) == 0 {
+			t.Fatalf("the pod mounts the Secret %s whole", v.Secret.SecretName)
 		}
 	}
 	if slices.ContainsFunc(pod.Containers[0].Args, func(a string) bool { return strings.Contains(a, "token") }) {

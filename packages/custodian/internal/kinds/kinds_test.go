@@ -8,6 +8,7 @@ import (
 	"github.com/snapwich/jr2/packages/custodian/internal/dispatchkind"
 	"github.com/snapwich/jr2/packages/custodian/internal/httpkind"
 	"github.com/snapwich/jr2/packages/custodian/internal/mcpkind"
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets/secretstest"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
@@ -27,11 +28,11 @@ func TestADispatchWhereNoneRunsNamesThePlacement(t *testing.T) {
 	if got := sandbox.Missing(dispatchStart()); !strings.Contains(got, "runs in the Instance Effector") {
 		t.Fatalf("got %q", got)
 	}
-	instance := &Runner{HTTP: &httpkind.Runner{}, Dispatch: &dispatchkind.Runner{Secrets: map[string]string{}}}
+	instance := &Runner{HTTP: &httpkind.Runner{}, Dispatch: &dispatchkind.Runner{Held: secretstest.Source(map[string]string{})}}
 	if got := instance.Missing(dispatchStart()); got != "ops" {
 		t.Fatalf("the dispatch runner's own check: got %q", got)
 	}
-	instance.Dispatch.Secrets["ops"] = "t"
+	instance.Dispatch.Held().Values["ops"] = "t"
 	if got := instance.Missing(dispatchStart()); got != "" {
 		t.Fatalf("got %q", got)
 	}
@@ -64,7 +65,7 @@ func TestAnMcpRequestWhereNoneRunsNamesThePlacement(t *testing.T) {
 // A command of a Custodian's Effector runs in a Command pod (ADR-0068): a start with no
 // Command object's value, or that names a secret the Effector does not hold, is a defect.
 func TestACommandPodStartNamesItsValue(t *testing.T) {
-	r := &Runner{HTTP: &httpkind.Runner{}, CommandPod: &commandkind.PodRunner{Secrets: map[string]string{"aws": "v"}}}
+	r := &Runner{HTTP: &httpkind.Runner{}, CommandPod: &commandkind.PodRunner{Held: secretstest.Source(map[string]string{"aws": "v"})}}
 	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: 1000, Command: &wire.CommandPodSpec{
 		Clone: &wire.CommandClone{Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/w"},
 			URL: "https://github.com/ourorg/app.git", Branch: "w", Pin: strings.Repeat("a", 40)},

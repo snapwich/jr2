@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -21,20 +22,31 @@ var update = flag.Bool("update", false, "write the golden files of this package 
 
 // goldenShape is the one fixed Shape of packages/operator/testdata/repo-cache.objects.json: an Instance
 // `demo` in the namespace `jr2-demo`, the published image of the cache, a volume of 20Gi on the
-// cluster's default class, the cache's config in the ConfigMap `jr2-repo-cache`, one clone Secret
-// for an https token (`jr2-git-<hash of match>`, packages/orchestrator/src/config/config.ts) and one for an
-// ssh key (`jr2-git-ssh`, the scaffold's), the class `jr2-control` and the default callers (each pod with
+// cluster's default class, the cache's config in the ConfigMap `jr2-repo-cache`, the
+// credentials of goldenCredentials, the class `jr2-control` and the default callers (each pod with
 // `jr2.dev/role: custodian`). A test of `packages/cli` compares what `jr2 up` applies for this Shape to the same file, so
 // the two writers cannot drift apart unseen.
 func goldenShape() Shape {
 	return Shape{
-		Namespace:         "jr2-demo",
-		Image:             "ghcr.io/snapwich/jr2-repo-cache:0.10.0@sha256:9999999999999999999999999999999999999999999999999999999999999999",
-		Labels:            map[string]string{"app.kubernetes.io/part-of": "jr2", "jr2.dev/instance": "demo"},
-		Storage:           resource.MustParse("20Gi"),
-		ConfigMap:         "jr2-repo-cache",
-		CredentialSecrets: []string{"jr2-git-0123abcd", "jr2-git-ssh"},
-		PriorityClass:     "jr2-control",
+		Namespace:     "jr2-demo",
+		Image:         "ghcr.io/snapwich/jr2-repo-cache:0.10.0@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+		Labels:        map[string]string{"app.kubernetes.io/part-of": "jr2", "jr2.dev/instance": "demo"},
+		Storage:       resource.MustParse("20Gi"),
+		ConfigMap:     "jr2-repo-cache",
+		Credentials:   goldenCredentials(),
+		PriorityClass: "jr2-control",
+	}
+}
+
+// goldenCredentials are the three forms of a clone credential: a token that is a literal, in jr2's own
+// Secret (`jr2-git-<hash of match>`, packages/orchestrator/src/config/config.ts), a token that is a key
+// of the user's Secret, and an ssh key (`jr2-git-ssh`, the scaffold's).
+func goldenCredentials() []CredentialFolder {
+	return []CredentialFolder{
+		{Folder: "jr2-git-0123abcd", Secret: "jr2-git-0123abcd", Files: []corev1.KeyToPath{{Key: "password", Path: "password"}}},
+		{Folder: "jr2-git-4567cdef", Secret: "github", Files: []corev1.KeyToPath{{Key: "token", Path: "password"}}},
+		{Folder: "jr2-git-ssh", Secret: "jr2-git-ssh", Files: []corev1.KeyToPath{
+			{Key: "identity", Path: "identity"}, {Key: "known_hosts", Path: "known_hosts"}}},
 	}
 }
 

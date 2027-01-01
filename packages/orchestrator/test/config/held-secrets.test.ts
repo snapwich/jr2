@@ -1,7 +1,7 @@
 // Held secrets (ADR-0059): `heldSecretsOf`, the one function every refusal lives in — R1 to R13,
 // each with the config path it names, and never a value in a message — plus the defaults it
-// resolves (a known model key's host, from the catalog or from the table), the implicit
-// `JR2_PROVIDER_API_KEY`, the three `hosts` forms, and the Stand-in itself.
+// resolves (a known model key's host, from the catalog or from the table, and the host of an endpoint
+// that names its secret), the three `hosts` forms, and the Stand-in itself.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,7 +14,6 @@ import {
   leafStem,
   MECHANISM_ENV,
   parseTarget,
-  PROVIDER_KEY_NAME,
   isProxyEnv,
   PROXY_ENV,
   LOADER_ENV,
@@ -29,10 +28,9 @@ import {
 
 const SECRET = "sk-very-secret-value";
 
-/** The rules over a config whose every entry, and the custom provider's key, some pod claims — what
- * these tests are about. Which pod claims which name is secret-placement.ts's (its own tests). */
+/** The rules over a config whose every entry some pod claims — what these tests are about. Which pod claims which name is secret-placement.ts's (its own tests). */
 function rules(config: JR2Config, lookups?: HeldLookups) {
-  const claimed = new Set([...(config.secrets ?? []).map((s) => s.name), "JR2_PROVIDER_API_KEY"]);
+  const claimed = new Set((config.secrets ?? []).map((s) => s.name));
   return heldSecretsOf(config, claimed, lookups);
 }
 
@@ -56,7 +54,7 @@ const held = (entry: Record<string, unknown>, extra: JR2Config["harness"] = {}):
 test("the Stand-in: deterministic, public, per name, and never an Anthropic OAuth shape", () => {
   assert.equal(standIn("ANTHROPIC_API_KEY"), "jr2-held-ANTHROPIC_API_KEY");
   assert.notEqual(standIn("A"), standIn("B"));
-  assert.match(standIn("JR2_PROVIDER_API_KEY"), /^[A-Za-z0-9_-]+$/);
+  assert.match(standIn("VLLM_API_KEY"), /^[A-Za-z0-9_-]+$/);
   assert.ok(!standIn("ANTHROPIC_OAUTH_TOKEN").includes("sk-ant-oat"));
 });
 
@@ -91,22 +89,37 @@ test("the three hosts forms, and IP literals — IPv6 compressed and unbracketed
   assert.deepEqual(parseTarget("x", "fd00::1"), { host: "fd00::1", port: 443 });
 });
 
-test("the implicit JR2_PROVIDER_API_KEY: bound to the custom provider's own host and port", () => {
-  const { manifest, values } = rules({
-    harness: {
-      provider: { id: "vllm", api: "openai-completions", baseUrl: "https://llm.lan:8000/v1", apiKey: SECRET },
-    },
-  });
+test("the secret of harness.provider: bound to the custom provider's own host and port, in authorization alone", () => {
+  const provider = { id: "vllm", api: "openai-completions", baseUrl: "https://llm.lan:8000/v1" };
+  const secrets = [{ name: "VLLM_KEY", value: SECRET }];
+  const { manifest, values } = rules({ secrets, harness: { provider: { ...provider, secret: "VLLM_KEY" } } });
   assert.deepEqual(
-    manifest.secrets.map((s) => [s.name, s.hosts.map((h) => `${h.host}:${h.port}`)]),
-    [["JR2_PROVIDER_API_KEY", ["llm.lan:8000"]]],
+    manifest.secrets.map((s) => [s.name, s.hosts.map((h) => `${h.host}:${h.port}`), s.headers]),
+    [["VLLM_KEY", ["llm.lan:8000"], ["authorization"]]],
   );
-  assert.deepEqual(values, { JR2_PROVIDER_API_KEY: SECRET });
-  // No apiKey, nothing held — the keyless endpoint is still keyless.
+  assert.deepEqual(values, { VLLM_KEY: SECRET });
+  // No secret, nothing held — the keyless endpoint is still keyless.
   assert.deepEqual(
-    rules({ harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "http://llm.lan/v1" } } }).manifest
-      .secrets,
+    rules({ harness: { provider: { ...provider, baseUrl: "http://llm.lan/v1" } } }).manifest.secrets,
     [],
+  );
+  // The entry's own binding must cover each call to the endpoint.
+  const bound = (binding: object): JR2Config => ({
+    secrets: [{ name: "VLLM_KEY", value: SECRET, hosts: ["llm.lan:8000"], ...binding }],
+    harness: { provider: { ...provider, secret: "VLLM_KEY" } },
+  });
+  assert.equal(rules(bound({ paths: ["/v1/chat/completions"] })).manifest.secrets.length, 1);
+  assert.match(
+    refusal(bound({ paths: ["/v2"] })),
+    /^secrets\[0\]\.paths does not cover \/v1\/chat\/completions, the path of each call to harness\.provider\.baseUrl/,
+  );
+  assert.match(
+    refusal(bound({ hosts: ["other.lan"] })),
+    /^secrets\[0\]\.hosts leaves out llm\.lan:8000, the host of harness\.provider\.baseUrl, whose secret VLLM_KEY is/,
+  );
+  assert.match(
+    refusal(bound({ headers: ["x-api-key"] })),
+    /^secrets\[0\]\.headers leaves out "authorization", where the Harness sends the Stand-in of VLLM_KEY to harness\.provider\.baseUrl/,
   );
 });
 
@@ -233,7 +246,7 @@ test("R2: the TSDoc of secrets[].name quotes the refusal that jr2 up gives", asy
 // packages/operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
 // converge and the Harness check their lists against it too, so a name that one refuses and
 // another lets through cannot come unseen (ADR-0059, ADR-0084).
-type ReservedEnvTable = { names: Array<{ name: string; role: string }>; kitHeld: string[] };
+type ReservedEnvTable = { names: Array<{ name: string; role: string }> };
 async function reservedEnvTable(): Promise<ReservedEnvTable & { of: (...roles: string[]) => string[] }> {
   const table = JSON.parse(
     await readFile(new URL("../../../operator/testdata/reserved-env.json", import.meta.url), "utf8"),
@@ -251,7 +264,6 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
   assert.deepEqual([...MECHANISM_ENV].sort(), table.of("trust"));
   assert.deepEqual([...PROXY_ENV].sort(), table.of("proxy"));
   assert.deepEqual([...RESERVED_HELD_ENV].sort(), table.of("trust", "proxy", "loader", "container", "domain"));
-  assert.deepEqual(table.kitHeld, [PROVIDER_KEY_NAME]);
   for (const { name } of table.names) {
     assert.match(refusal(held({ name })), new RegExp(`^secrets\\[0\\]\\.name ${name} is the kit's`), name);
   }
@@ -411,9 +423,12 @@ test("R6: a header that frames or routes the request cannot carry a secret; dupl
 test("R7: the custom provider's key and a catalog gateway need https", () => {
   assert.match(
     refusal({
-      harness: { provider: { id: "v", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1", apiKey: SECRET } },
+      secrets: [{ name: "VLLM_KEY", value: SECRET }],
+      harness: {
+        provider: { id: "v", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1", secret: "VLLM_KEY" },
+      },
     }),
-    /^harness\.provider\.apiKey is set, and harness\.provider\.baseUrl is not https:\/\//,
+    /^harness\.provider\.baseUrl must be an https:\/\/ URL — the provider has a secret, VLLM_KEY/,
   );
   assert.match(
     refusal({ harness: { catalog: { anthropic: { baseUrl: "http://litellm.lan" } } } }),
@@ -607,11 +622,15 @@ test("R13: the kit's Secrets never reach the Harness, by env or envFrom, whateve
 test("R13: a Secret that a git.credentials entry names reaches neither tier", () => {
   const git = {
     credentials: [
-      { match: "github.com/acme/", sshKey: "acme-clone" },
-      { match: "gitlab.example.com/", push: { sshKey: "gl-push" }, sign: { gpgKey: "gl-gpg", name: "n", email: "e" } },
-      { match: "*", sign: { sshKey: "any-sign", name: "n", email: "e" } },
+      { match: "github.com/acme/", sshKey: { secretRef: { name: "acme-clone" } } },
+      {
+        match: "gitlab.example.com/",
+        push: { sshKey: { secretRef: { name: "gl-push" } } },
+        sign: { gpgKey: { secretRef: { name: "gl-gpg" } }, name: "n", email: "e" },
+      },
+      { match: "*", sign: { sshKey: { secretRef: { name: "any-sign" } }, name: "n", email: "e" } },
     ],
-  } as never;
+  };
   for (const [secret, match] of [
     ["acme-clone", "github.com/acme/"],
     ["gl-push", "gitlab.example.com/"],
@@ -745,7 +764,7 @@ test("an MCP server's secret with no hosts is bound to its url's host, in author
     {
       message:
         'secrets[0].headers leaves out "authorization", where the Harness sends the Stand-in of A_TOKEN to ' +
-        "mcp.a.url — each call of that server would arrive with no credential. Add it, or drop headers to take " +
+        "mcp.a.url — each call there would arrive with no credential. Add it, or drop headers to take " +
         "that default (ADR-0059, ADR-0079)",
     },
   );
@@ -755,8 +774,8 @@ test("an MCP server's secret with no hosts is bound to its url's host, in author
       () => rules({ secrets: [{ name: "A_TOKEN", value: SECRET, paths }], mcp }),
       {
         message:
-          "secrets[0].paths does not cover /mcp, the path of mcp.a.url, whose secret A_TOKEN is — each call of that " +
-          'server would be refused with 403. Add "/mcp", or drop paths (ADR-0059, ADR-0079)',
+          "secrets[0].paths does not cover /mcp, the path of each call to mcp.a.url, whose secret A_TOKEN is — each " +
+          'one would be refused with 403. Add "/mcp", or drop paths (ADR-0059, ADR-0079)',
       },
       paths.join(),
     );
@@ -772,7 +791,7 @@ test("an MCP server's secret with no hosts is bound to its url's host, in author
       {
         message:
           `secrets[0].scheme "${scheme}" is not Bearer, the scheme in which the Harness sends the Stand-in of ` +
-          "A_TOKEN to mcp.a.url — the Custodian would not swap it, and each call of that server would arrive with " +
+          "A_TOKEN to mcp.a.url — the Custodian would not swap it, and each call there would arrive with " +
           "no credential. Drop scheme, or state Bearer (ADR-0059, ADR-0079)",
       },
       scheme,

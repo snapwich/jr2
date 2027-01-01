@@ -231,7 +231,7 @@ export type PushOptions = {
    * the Binding matches names the key. Default `false`.
    *
    * At `jr2 up`, it refuses an entry with no `sign` field: `<push> signed, and git.credentials
-   * entry "<match>" holds no sign field — add sign: { sshKey: "<a Secret with identity>", name:
+   * entry "<match>" holds no sign field — add sign: { sshKey: { secretRef: { name: "<a Secret with identity>" } }, name:
    * "<committer name>", email: "<committer email>" } to it; the email must belong to the forge
    * account that holds the key (ADR-0051, ADR-0067)`. `<push>` names the push: `workflow
    * "<workflow>": push "<slot>" pushes Repo Slot "<name>" (<url>)`.
@@ -249,7 +249,7 @@ export type PushOptions = {
    * `<push> squashed without sign, and git.credentials entry "<match>" holds neither sign nor
    * committer — the squashed commit is new and needs a committer; add committer: { name:
    * "<committer name>", email: "<committer email>" } to it, or sign the push — push({ squash:
-   * true, sign: true }) — and add sign: { sshKey: "<a Secret with identity>", name: "<committer
+   * true, sign: true }) — and add sign: { sshKey: { secretRef: { name: "<a Secret with identity>" } }, name: "<committer
    * name>", email: "<committer email>" } to it (ADR-0051, ADR-0067)`.
    */
   squash?: boolean;

@@ -12,6 +12,7 @@ import (
 
 	"github.com/snapwich/jr2/packages/custodian/internal/mackind"
 	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets/secretstest"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
@@ -23,7 +24,7 @@ func newMacServer(t *testing.T, mac MacChecker) *rig {
 	s := New(Options{
 		Runner:   &fakeRunner{release: make(chan struct{})},
 		Mac:      mac,
-		Scrubber: scrub.New(map[string]string{"GH_HOOK": hookSecret}),
+		Scrubber: always(scrub.New(map[string]string{"GH_HOOK": hookSecret})),
 		Replica:  wire.Replica{Name: "effector-a", Address: replicaAddress},
 		Hold:     100 * time.Millisecond,
 	})
@@ -53,7 +54,7 @@ func macAnswer(t *testing.T, a answer) wire.MacAnswer {
 }
 
 func TestAMacCheckAnswersMatchOrNoMatchAndNothingMore(t *testing.T) {
-	srv := newMacServer(t, &mackind.Checker{Secrets: map[string]string{"GH_HOOK": hookSecret}})
+	srv := newMacServer(t, &mackind.Checker{Held: secretstest.Source(map[string]string{"GH_HOOK": hookSecret})})
 	good := call(t, srv.URL, "POST", wire.MacPath, macBody("GH_HOOK", hmacOf(hookSecret)), key)
 	if good.status != http.StatusOK || !macAnswer(t, good).Match {
 		t.Fatalf("a true signature: %d %s", good.status, good.body)
@@ -68,7 +69,7 @@ func TestAMacCheckAnswersMatchOrNoMatchAndNothingMore(t *testing.T) {
 }
 
 func TestAMacCheckNeedsTheKeyBeforeItIsRead(t *testing.T) {
-	srv := newMacServer(t, &mackind.Checker{Secrets: map[string]string{"GH_HOOK": hookSecret}})
+	srv := newMacServer(t, &mackind.Checker{Held: secretstest.Source(map[string]string{"GH_HOOK": hookSecret})})
 	body := macBody("GH_HOOK", hmacOf(hookSecret))
 	if a := send(t, srv.Plain, "POST", wire.MacPath, body); a.status != http.StatusUnauthorized || len(a.body) != 0 {
 		t.Errorf("no TLS: got %d %q", a.status, a.body)
@@ -79,7 +80,7 @@ func TestAMacCheckNeedsTheKeyBeforeItIsRead(t *testing.T) {
 }
 
 func TestAMacCheckOfASecretNotHeldIsADefectThatNamesIt(t *testing.T) {
-	srv := newMacServer(t, &mackind.Checker{Secrets: map[string]string{"GH_HOOK": hookSecret}})
+	srv := newMacServer(t, &mackind.Checker{Held: secretstest.Source(map[string]string{"GH_HOOK": hookSecret})})
 	a := call(t, srv.URL, "POST", wire.MacPath, macBody("SLACK", hmacOf(hookSecret)), key)
 	if a.status != http.StatusBadRequest || !strings.Contains(string(a.body), "secret SLACK") {
 		t.Fatalf("got %d %s", a.status, a.body)

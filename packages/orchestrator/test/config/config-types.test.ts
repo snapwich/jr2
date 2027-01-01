@@ -24,7 +24,7 @@ import { defineConfig, type JR2Config } from "../../src/config/config.ts";
 
 // 1. The fence's fields, misspelled.
 // @ts-expect-error `tokn` is not a credentials field — the entry would admit `*` anonymously
-defineConfig({ git: { credentials: [{ match: "*", tokn: "JR2_GIT_TOKEN" }] } });
+defineConfig({ git: { credentials: [{ match: "*", tokn: "GITHUB_TOKEN" }] } });
 // @ts-expect-error `sshkey` is not a credentials field (`sshKey` is)
 defineConfig({ git: { credentials: [{ match: "*", sshkey: "jr2-git-ssh" }] } });
 // @ts-expect-error `credential` is not the list's key (`credentials` is)
@@ -52,7 +52,7 @@ defineConfig({ repos: { app: "https://example.test/app.git" } });
 
 // 4. Everything declared, as written.
 const credentials = [
-  { match: "github.com/ourorg/", token: "GH_TOKEN", sshKey: "jr2-git-ssh" },
+  { match: "github.com/ourorg/", token: "GH_TOKEN", sshKey: { secretRef: { name: "jr2-git-ssh" } } },
   { match: "*" },
 ] as const;
 const full: JR2Config = defineConfig({
@@ -63,7 +63,7 @@ const full: JR2Config = defineConfig({
       id: "vllm",
       api: "openai-completions",
       baseUrl: "http://10.0.0.5:8000/v1",
-      apiKey: "k",
+      secret: "VLLM_API_KEY",
       contextWindow: 32768,
       maxTokens: 4096,
       models: { "Qwen/Qwen3-32B": { contextWindow: 40960, maxTokens: 8192 } },

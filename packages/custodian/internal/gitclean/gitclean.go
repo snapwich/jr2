@@ -229,6 +229,10 @@ func New(ctx context.Context, opts Options) (*Repo, error) {
 // Close removes the call's directory.
 func (r *Repo) Close() { _ = os.RemoveAll(r.Work) }
 
+// AddEnv adds to the environment of each later git call: a file that is in Work has its path only when
+// the repository is there.
+func (r *Repo) AddEnv(env ...string) { r.env = append(r.env, env...) }
+
 // Env is the environment every git call of this repository gets.
 func (r *Repo) Env() []string { return append([]string(nil), r.env...) }
 

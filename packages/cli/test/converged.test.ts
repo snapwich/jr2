@@ -13,6 +13,9 @@ import {
   partsOf,
   resolveSize,
   secretPlacementsOf,
+  gitClonesOf,
+  gitPushesOf,
+  gitPushSecretName,
   type CarriedEffect,
   type CarriedScript,
   type CarriedSize,
@@ -58,8 +61,15 @@ const VALUES = {
   ANTHROPIC_API_KEY: "sk-ant-api03-fixture-value-0001",
   GITHUB_TOKEN: "ghp_fixtureGithubTokenValue0002",
   aws: "aws-fixture-secret-value-0003",
-  JR2_PROVIDER_API_KEY: "vllm-fixture-key-value-0004",
+  VLLM_API_KEY: "vllm-fixture-key-value-0004",
+  GITLAB_PUSH: "gitlab-fixture-token-value-0007",
 };
+
+/** The source of each token of the fixture's `git.credentials`, as `secretPlacementsOf` gives it. */
+const GIT_TOKENS: Parameters<typeof gitPushesOf>[1] = new Map([
+  ["ACME_TOKEN", { kind: "secret", secret: "github", key: "token" }],
+  ["GITLAB_PUSH", { kind: "literal", value: VALUES.GITLAB_PUSH }],
+]);
 
 const config: JR2Config = {
   name: "demo",
@@ -68,6 +78,9 @@ const config: JR2Config = {
     { name: "GITHUB_TOKEN", value: VALUES.GITHUB_TOKEN, hosts: ["api.github.com"], scheme: "token" },
     { name: "LINEAR_TOKEN", valueFrom: { secretKeyRef: { name: "user-linear", key: "token" } } },
     { name: "aws", value: VALUES.aws },
+    { name: "VLLM_API_KEY", value: VALUES.VLLM_API_KEY },
+    { name: "ACME_TOKEN", valueFrom: { secretKeyRef: { name: "github", key: "token" } } },
+    { name: "GITLAB_PUSH", value: VALUES.GITLAB_PUSH },
   ],
   harness: {
     env: [
@@ -79,7 +92,7 @@ const config: JR2Config = {
       id: "local",
       api: "openai-completions",
       baseUrl: "https://vllm.lab.example/v1",
-      apiKey: VALUES.JR2_PROVIDER_API_KEY,
+      secret: "VLLM_API_KEY",
       models: [{ id: "qwen" }],
     } as never,
   },
@@ -89,9 +102,14 @@ const config: JR2Config = {
   git: {
     credentials: [
       { match: "github.com/acme/", token: "ACME_TOKEN" },
-      { match: "gitlab.example.com/", sshKey: "gitlab-deploy-key", push: { sshKey: "gitlab-deploy-key" } },
+      {
+        match: "gitlab.example.com/",
+        sshKey: { secretRef: { name: "gitlab-deploy-key" } },
+        push: { token: "GITLAB_PUSH" },
+        sign: { sshKey: { secretRef: { name: "signer" } }, name: "jr2 bot", email: "bot@example.test" },
+      },
     ],
-  } as never,
+  },
   sandbox: {
     nodeSelector: { "kubernetes.io/arch": "amd64" },
     tolerations: [{ key: "jr2.dev/sandbox", operator: "Exists", effect: "NoSchedule" }],
@@ -187,7 +205,7 @@ const sized = (carried: CarriedSize) => ({
 /** The fixture's input, through the real placement and the real normalization of its secrets. */
 export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput {
   const lookups = {
-    secretKeys: (s: string) => (s === "user-linear" ? ["token"] : undefined),
+    secretKeys: (s: string) => (s === "user-linear" || s === "github" ? ["token"] : undefined),
     valueLength: () => 32,
   };
   const placements = secretPlacementsOf(config, walk, lookups);
@@ -257,13 +275,15 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
     },
     priorityClass: "jr2-sandbox",
     trust: "jr2-ca",
-    pushSecrets: new Map([["github.com/acme/", "jr2-git-push-acme"]]),
+    gitPushes: gitPushesOf(config.git!.credentials!, GIT_TOKENS),
+    gitClones: gitClonesOf(config.git!.credentials!, GIT_TOKENS),
     clusterCidrs: ["10.244.0.0/16", "10.96.0.0/16"],
     harnessConfig: {
       provider: {
         id: "local",
         api: "openai-completions",
         baseUrl: "https://vllm.lab.example/v1",
+        secret: "VLLM_API_KEY",
         models: [{ id: "qwen" }],
       },
       mcp: { linear: { url: "https://mcp.linear.app/mcp", secret: "LINEAR_TOKEN" } },
@@ -376,7 +396,7 @@ test("the facts of a Workspace: its id is the Orchestrator's, and proxy, the Har
       ["ANTHROPIC_API_KEY", `jr2-held-secrets-${ids[0]}`, "ANTHROPIC_API_KEY", false],
       ["GITHUB_TOKEN", `jr2-held-secrets-${ids[0]}`, "GITHUB_TOKEN", true],
       ["LINEAR_TOKEN", "user-linear", "token", false],
-      ["JR2_PROVIDER_API_KEY", `jr2-held-secrets-${ids[0]}`, "JR2_PROVIDER_API_KEY", false],
+      ["VLLM_API_KEY", `jr2-held-secrets-${ids[0]}`, "VLLM_API_KEY", false],
     ],
   );
   assert.deepEqual(
@@ -385,7 +405,7 @@ test("the facts of a Workspace: its id is the Orchestrator's, and proxy, the Har
       ["ANTHROPIC_API_KEY", undefined],
       ["GITHUB_TOKEN", "token"],
       ["LINEAR_TOKEN", undefined],
-      ["JR2_PROVIDER_API_KEY", undefined],
+      ["VLLM_API_KEY", undefined],
     ],
     "a stated scheme rides the fact to proxy (ADR-0059)",
   );
@@ -396,13 +416,41 @@ test("the facts of a Workspace: its id is the Orchestrator's, and proxy, the Har
   );
   assert.deepEqual(
     c.harness.heldSecrets,
-    ["ANTHROPIC_API_KEY", "JR2_PROVIDER_API_KEY", "LINEAR_TOKEN"],
+    ["ANTHROPIC_API_KEY", "VLLM_API_KEY", "LINEAR_TOKEN"],
     "the Stand-ins of its Agents' keys",
   );
   assert.deepEqual(c.harness.grantedSecrets, ["GITHUB_TOKEN"]);
   assert.deepEqual(c.env, [{ name: "GITHUB_TOKEN", value: "jr2-held-GITHUB_TOKEN" }], "a Stand-in, never a value");
   assert.deepEqual(c.secrets.effector, [{ name: "aws", secret: effectorSecretName(ids[0]!), key: "aws" }]);
-  assert.deepEqual(c.secrets.push, ["jr2-git-push-acme"], "the push Secret of the entry that the bound url matches");
+  const acme = gitPushSecretName("github.com/acme/");
+  assert.deepEqual(c.secrets.push, [acme], "the push folder of the entry that the bound url matches");
+  // Each key of the user's own Secrets is named, never copied (ADR-0051).
+  const gitlab = gitPushSecretName("gitlab.example.com/");
+  assert.deepEqual(converged.gitCredentials, [
+    {
+      match: "github.com/acme/",
+      push: {
+        name: acme,
+        files: [
+          { name: "entry.json", secret: acme, key: "entry.json" },
+          { name: "password", secret: "github", key: "token" },
+        ],
+      },
+      token: { secret: "github", key: "token" },
+    },
+    {
+      match: "gitlab.example.com/",
+      push: {
+        name: gitlab,
+        files: [
+          { name: "entry.json", secret: gitlab, key: "entry.json" },
+          { name: "password", secret: gitlab, key: "password" },
+          { name: "sign.identity", secret: "signer", key: "identity" },
+        ],
+      },
+      secrets: ["gitlab-deploy-key", "signer"],
+    },
+  ]);
   assert.deepEqual(
     Object.values(c.commands ?? {}).map((f) => f.slot),
     ["deploy", "tests", "scan", "verify"],
@@ -418,9 +466,9 @@ test("each value is in the Secret of the one container that holds it, and in no 
   assert.deepEqual(
     secrets.map((s) => [s.container, Object.keys(s.data)]),
     [
-      ["proxy", ["ANTHROPIC_API_KEY", "GITHUB_TOKEN", "JR2_PROVIDER_API_KEY"]],
+      ["proxy", ["ANTHROPIC_API_KEY", "GITHUB_TOKEN", "VLLM_API_KEY"]],
       ["effector", ["aws"]],
-      ["proxy", ["JR2_PROVIDER_API_KEY"]],
+      ["proxy", ["VLLM_API_KEY"]],
     ],
     "one Secret for each container that holds a value: the model and granted keys for proxy, the Effect secret for the Effector",
   );
@@ -502,7 +550,7 @@ test("`jr2 check` and `jr2 up` refuse a host of a Held secret that proxy would r
       { secrets: [{ name: "NOTES_TOKEN", value: "t-fixture-value" }], ...mcp },
       pod({ mcp: [{ slot: "coder", path: [], entry: { server: "notes", tools: "*" } }] }),
     ),
-    `mcp.notes.url: the Held secret NOTES_TOKEN would go to 192.168.1.20:8443, ${ADDRESS} Serve the server at ${DNS}, ` +
+    `mcp.notes.url: the Held secret NOTES_TOKEN would go to 192.168.1.20:8443, ${ADDRESS} Serve it at ${DNS}, ` +
       "or remove its secret: a server with no secret can be an address (ADR-0059)",
   );
 

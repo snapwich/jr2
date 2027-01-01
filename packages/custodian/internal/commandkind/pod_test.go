@@ -25,7 +25,7 @@ import (
 	"github.com/snapwich/jr2/packages/custodian/internal/guest"
 	"github.com/snapwich/jr2/packages/custodian/internal/guestwire"
 	"github.com/snapwich/jr2/packages/custodian/internal/identity"
-	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets/secretstest"
 	"github.com/snapwich/jr2/packages/custodian/internal/spawner"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
@@ -117,7 +117,7 @@ func newPodRigFormat(t *testing.T, sandboxPath, format string) *podRig {
 		SandboxRoot: r.pod.Work, PodRoot: r.podDir,
 		// The tests' guest agents run on the host: the pod clones the fixture's cache by its path.
 		CloneURL: func(string) (string, error) { return "file://" + r.pod.Cache, nil },
-		Secrets:  map[string]string{"token": tokenValue}, Scrubber: scrub.New(map[string]string{"token": tokenValue})}
+		Held:     secretstest.Source(map[string]string{"token": tokenValue})}
 	return r
 }
 
@@ -877,7 +877,7 @@ func TestACloneThatTheCacheRefusesCouldNotStart(t *testing.T) {
 // ADR-0068: the Command pod clones the Repo by its url, so a start that names none, or one that the
 // cache would refuse, is a defect of jr2: nothing starts.
 func TestACommandWithNoRepoURLIsADefect(t *testing.T) {
-	runner := &PodRunner{Secrets: map[string]string{"token": tokenValue}}
+	runner := &PodRunner{Held: secretstest.Source(map[string]string{"token": tokenValue})}
 	for _, url := range []string{"", "file:///srv/app.git", "https://10.0.0.1/app.git"} {
 		req := &wire.StartRequest{Kind: wire.KindCommand, Command: &wire.CommandPodSpec{
 			Clone: &wire.CommandClone{URL: url}, Value: newValue(),

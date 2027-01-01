@@ -72,7 +72,7 @@ export async function mkInstalledInstance(opts: { cli?: boolean } = {}): Promise
   await writeFile(
     join(root, "jr2.config.ts"),
     `import { defineConfig } from "@jr2/orchestrator";\n` +
-      `export default defineConfig({ git: { credentials: [{ match: "*", token: "JR2_GIT_TOKEN" }] } });\n`,
+      `export default defineConfig({ git: { credentials: [{ match: "*", sshKey: { secretRef: { name: "jr2-git-ssh" } } }] } });\n`,
   );
   await mkdir(join(root, "workflows"), { recursive: true });
   await writeFile(

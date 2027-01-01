@@ -2,7 +2,7 @@ import { defineConfig } from "@jr2/orchestrator";
 
 export default defineConfig({
   git: {
-    credentials: [{ match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" }],
+    credentials: [{ match: "*", sshKey: { secretRef: { name: "jr2-git-ssh" } } }],
   },
   // Where jr2 up pushes the images that it builds, such as registry.example.com/team.
   registry: process.env.JR2_REGISTRY,

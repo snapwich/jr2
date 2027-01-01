@@ -1944,10 +1944,11 @@ test("a registry pushes every layer; a non-kind context without one fails BEFORE
 test("the Repo cache: its objects are applied for a Sandbox's Instance, and each bound Repo is stated with probe; one that does not reach is said (ADR-0051)", async () => {
   const root = await withWorkspace(
     await mkInstance(
-      `export default { name: "myinst", git: { credentials: [{ match: "e.test/", token: "E_TOKEN", sshKey: "jr2-git-ssh" }] } };\n`,
+      `export default { name: "myinst", secrets: [{ name: "E_TOKEN", value: "e-token-value-0123456789" }], ` +
+        `git: { credentials: [{ match: "e.test/", token: "E_TOKEN", sshKey: { secretRef: { name: "jr2-git-ssh" } } }] } };\n`,
     ),
   );
-  const w = mkWorld(root, { env: { E_TOKEN: "e-token-value-0123456789" } });
+  const w = mkWorld(root);
   w.kube.execAnswer = () => ({
     code: 1,
     stdout: JSON.stringify({ url: "https://e.test/a.git", ok: false, error: "ls-remote: no such repo" }),
@@ -1955,10 +1956,7 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
   });
   assert.equal(await up(["--yes"], w.io), 0);
   const objects = appliedObjects(w);
-  const sts = objects.get("StatefulSet/jr2-repo-cache") as unknown as {
-    spec: { template: { spec: { volumes: Array<{ secret?: { secretName: string } }> } } };
-  };
-  assert.ok(sts, "the cache's StatefulSet");
+  assert.ok(objects.get("StatefulSet/jr2-repo-cache"), "the cache's StatefulSet");
   assert.ok(objects.get("NetworkPolicy/jr2-repo-cache") && objects.get("Service/jr2-repo-cache"));
   const config = JSON.parse((objects.get("ConfigMap/jr2-repo-cache")!.data as Record<string, string>)["config.json"]!);
   // The cluster's pod and Service ranges of the fake cluster: the cache's dial guard refuses them (ADR-0059). The
@@ -1968,17 +1966,17 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
   };
   assert.ok(w.kube.created.includes("jr2-system/secret/jr2-capability-key"), "the key is created, never applied");
   assert.deepEqual(config, {
-    credentials: [{ match: "e.test/", tokenSecret: gitTokenSecretName("e.test/"), sshSecret: "jr2-git-ssh" }],
+    credentials: [{ match: "e.test/", tokenFolder: gitTokenSecretName("e.test/"), sshFolder: "jr2-git-ssh" }],
     clusterCidrs: ["10.96.0.0/16", "10.244.0.0/24"],
     capabilityKey: Buffer.from(keySecret.data.public!, "base64").toString(),
     namespace: "myinst",
   });
   assert.ok(!JSON.stringify(config).includes("PRIVATE KEY"), "the cache gets the public half alone");
   assert.ok(!JSON.stringify(config).includes("e-token-value"), "names only");
-  assert.deepEqual(
-    sts.spec.template.spec.volumes.flatMap((v) => (v.secret ? [v.secret.secretName] : [])),
-    [gitTokenSecretName("e.test/"), "jr2-git-ssh"],
-  );
+  assert.deepEqual(cacheVolumes(w), [
+    [gitTokenSecretName("e.test/"), [{ key: "password", path: "password" }]],
+    ["jr2-git-ssh", ["identity", "known_hosts"].map((key) => ({ key, path: key }))],
+  ]);
   assert.deepEqual(w.kube.execs, [
     {
       namespace: "myinst",
@@ -2743,19 +2741,20 @@ test("up prints who may send what, per state, and the load warnings — a warnin
   assert.match(err, /converged/, "a warning converges on");
 });
 
-test("a bound Repo is narrated as the Repo cache's to clone; each token git.credentials names goes into its entry's clone Secret, never the Orchestrator's (ADR-0068)", async () => {
+test("a bound Repo is narrated as the Repo cache's to clone; each literal token that git.credentials names goes into its entry's clone Secret, never the Orchestrator's (ADR-0068)", async () => {
   // `jr2 up` clones nothing (ADR-0051): the Repo cache clones a Repo the first time that a Sandbox needs it. What the
-  // converge does hold is the credential: each entry's token, when set, lands in that entry's own
+  // converge does hold is the credential: each entry's token, when it is a literal, lands in that entry's own
   // clone Secret (`jr2-git-<hash>`, Flux's key names), and the Orchestrator's Secret and env hold no git token
   // (ADR-0068).
   const root = await withWorkspace(
     await mkInstance(
-      `export default { name: "myinst", git: { credentials: [` +
-        `{ match: "github.com/acme/", token: "GH_TOKEN" }, { match: "*", token: "JR2_GIT_TOKEN" }, { match: "gitlab.com/", token: "GL_TOKEN" }` +
+      `export default { name: "myinst", ` +
+        `secrets: [{ name: "GH_TOKEN", value: "gh-secret" }, { name: "WILD_TOKEN", value: "wild-secret" }], git: { credentials: [` +
+        `{ match: "github.com/acme/", token: "GH_TOKEN" }, { match: "*", token: "WILD_TOKEN" }, { match: "gitlab.com/" }` +
         `] } };\n`,
     ),
   );
-  const w = mkWorld(root, { env: { GH_TOKEN: "gh-secret", JR2_GIT_TOKEN: "wild-secret", STRAY: "no" } });
+  const w = mkWorld(root, { env: { STRAY: "no" } });
   assert.equal(await up(["--yes"], w.io), 0);
   assert.match(
     w.err.join("\n"),
@@ -2765,7 +2764,7 @@ test("a bound Repo is narrated as the Repo cache's to clone; each token git.cred
   const list = w.kube.applied.find(isInstanceList)!;
   const items = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
   const instance = items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-instance")!;
-  for (const name of ["GH_TOKEN", "JR2_GIT_TOKEN", "GL_TOKEN", "STRAY"]) {
+  for (const name of ["GH_TOKEN", "WILD_TOKEN", "STRAY"]) {
     assert.ok(!(name in instance.stringData), `${name} is not in the Orchestrator's Secret`);
   }
   // What it does hold is jr2's own, as ADR-0068 and ADR-0069 name it: the signing key, the
@@ -2784,10 +2783,9 @@ test("a bound Repo is narrated as the Repo cache's to clone; each token git.cred
   assert.deepEqual(
     clone.map((s) => s.metadata.name).sort(),
     [gitTokenSecretName("github.com/acme/"), gitTokenSecretName("*")].sort(),
-    "one clone Secret per entry whose token is set; an unset one writes none",
+    "one clone Secret per entry with a token",
   );
   assert.deepEqual(clone.find((s) => s.metadata.name === gitTokenSecretName("github.com/acme/"))!.stringData, {
-    username: "x-access-token",
     password: "gh-secret",
   });
   const orchSecrets = items
@@ -4380,10 +4378,11 @@ test("a known model key in harness.env or in an envFrom Secret is refused, namin
 test("a held secret's name that is a key of an envFrom Secret is refused, naming the Secret, the key and the held secret (R14)", async () => {
   // The Stand-ins are files (ADR-0076), so nothing in the Harness's env hides the key: the
   // Secret's real value would reach the Harness under the held secret's name (ADR-0059). The
-  // custom provider's key is held as JR2_PROVIDER_API_KEY, and it is no model key, so R1 is silent.
+  // custom provider's key is no model key, so R1 is silent.
   const config = (envFrom: string) =>
     `export default { name: "myinst", harness: { envFrom: [${envFrom}], provider: { id: "vllm", ` +
-    `api: "openai-completions", baseUrl: "https://llm.corp.example/v1", apiKey: "sk-provider-value" } } };\n`;
+    `api: "openai-completions", baseUrl: "https://llm.corp.example/v1", secret: "VLLM_KEY" } }, ` +
+    `secrets: [{ name: "VLLM_KEY", value: "sk-provider-value" }] };\n`;
   const plain = mkWorld(await mkInstance(config(`{ secretRef: { name: "team" } }`), "myinst", VLLM_ADVISOR));
   plain.kube.set("myinst", "secret", "team", { data: { OTHER: "eA==" } } as never);
   // The prefix decides the env name, as the kubelet writes it: JR2_PROVIDER_ + API_KEY.
@@ -4494,16 +4493,16 @@ test("a provider key bound to an address is refused before anything is applied: 
   ] as const) {
     const config =
       `export default { name: "myinst", harness: { provider: { id: "vllm", api: "openai-completions", ` +
-      `baseUrl: "${baseUrl}", apiKey: "sk-provider-value" } } };\n`;
+      `baseUrl: "${baseUrl}", secret: "VLLM_KEY" } }, secrets: [{ name: "VLLM_KEY", value: "sk-provider-value" }] };\n`;
     const w = mkWorld(await mkInstance(config, "myinst", VLLM_ADVISOR));
     assert.equal(await up(["--yes"], w.io), 1, baseUrl);
     const err = w.err.join("\n");
     assert.ok(
       err.includes(
-        `refusing: harness.provider.baseUrl: the Held secret JR2_PROVIDER_API_KEY would go to ${host}, which is an ` +
+        `refusing: harness.provider.baseUrl: the Held secret VLLM_KEY would go to ${host}, which is an ` +
           "address. The Custodian binds a Held secret to a DNS name only, and checks that name against the " +
-          "certificate of the host. Serve the endpoint at a DNS name that its certificate names, or remove " +
-          "harness.provider.apiKey: an endpoint with no key can be an address (ADR-0059)",
+          "certificate of the host. Serve it at a DNS name that its certificate names, or remove " +
+          "harness.provider.secret: an endpoint with no key can be an address (ADR-0059)",
       ),
       err,
     );
@@ -4519,7 +4518,7 @@ test("a keyless endpoint at an address converges over https too: no key, no Held
   const w = mkWorld(await mkInstance(config, "myinst", VLLM_ADVISOR));
   assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
   assert.ok(w.kube.applied.some(isInstanceList), "the Instance is applied");
-  assert.doesNotMatch(w.err.join("\n"), /held secret JR2_PROVIDER_API_KEY/);
+  assert.doesNotMatch(w.err.join("\n"), /held secret VLLM_KEY/);
 });
 
 test("no caBundle → no jr2-ca ConfigMap, and one that an earlier converge applied is deleted", async () => {
@@ -4641,7 +4640,7 @@ test("checkPodsOf: every model a Custodian runs, in one check pod with no Sandbo
       ],
       // No pod holds a key of these: checked with none, as a Turn there would run.
       ["openai", ["openai/gpt-x"], [], ["api.openai.com"]],
-      // The custom provider goes the same way; it has no key here (`apiKey` is optional).
+      // The custom provider goes the same way; it has no key here (`secret` is optional).
       ["vllm", ["vllm/qwen-x"], [], ["10.0.0.5:8000"]],
       ["antropic", ["antropic/typo"], [], []],
     ],
@@ -4818,7 +4817,7 @@ test("refusing: a harness.provider.api the Harness does not speak, before anythi
 // --- git over ssh: the key source is the user's choice (ADR-0047) --------------------------------
 
 /** The scaffold's wildcard, minus the token: every ssh url's key is the `jr2-git-ssh` Secret. */
-const SSH_CONFIG = `export default { name: "myinst", git: { credentials: [{ match: "*", sshKey: "jr2-git-ssh" }] } };\n`;
+const SSH_CONFIG = `export default { name: "myinst", git: { credentials: [{ match: "*", sshKey: { secretRef: { name: "jr2-git-ssh" } } }] } };\n`;
 /** The bound ssh url the walk finds — what the ssh layer asks about, by url (ADR-0051). */
 const SSH_URL = "git@github.com:o/app";
 /** An instance whose one registered Machine binds `SSH_URL`. */
@@ -4885,7 +4884,7 @@ test("git ssh: the Secret is the matched entry's `sshKey`; an ssh url no entry k
   const { home } = await mkSshHome();
   const config =
     `export default { name: "myinst", git: { credentials: [` +
-    `{ match: "github.com/o/", sshKey: "acme-deploy" }, { match: "github.com/x/" }` +
+    `{ match: "github.com/o/", sshKey: { secretRef: { name: "acme-deploy" } } }, { match: "github.com/x/" }` +
     `] } };\n`;
   const root = await withWorkspace(await mkInstance(config), SSH_URL);
   await writeFile(
@@ -5023,11 +5022,11 @@ test("git ssh: every documented kubectl escape names a Secret key the Repo cache
   // The scripted path (ADR-0047) hands the user a `kubectl create secret generic` line, and the
   // Repo cache reads Flux's key names only (ADR-0051) — a line naming any other key builds a
   // Secret every clone refuses, reported as a credential error that never blames the key name. So
-  // the prose and the agent are held to one list: whatever creds.go keys.
+  // the prose and the agent are held to one list: the files that config.go names.
   // The Instance's Repo cache reads them (packages/operator/internal/instancecache, config.go).
   const creds = await readFile(join(REPO_ROOT, "packages/operator/internal/instancecache/config.go"), "utf8");
-  const accepted = [...creds.matchAll(/secretKey\w+ += +"([^"]+)"/g)].map((m) => m[1]!);
-  assert.ok(accepted.includes("identity") && accepted.includes("password"), "config.go still keys both shapes");
+  const accepted = [...creds.matchAll(/\bfile[A-Z]\w+ += +"([^"]+)"/g)].map((m) => m[1]!);
+  assert.ok(accepted.includes("identity") && accepted.includes("password"), "config.go still names both shapes");
 
   let found = 0;
   for (const dir of ["docs/adr", "packages/cli/src"]) {
@@ -5976,14 +5975,15 @@ test("each entry's push Secret is labeled, and no ConfigMap holds its value (ADR
       secretData: {},
       held: { pods: [] },
       imageRefs: {},
-      gitPush: {
-        secrets: [
-          {
-            name: "jr2-git-push-0a1b2c3d",
-            data: { "entry.json": "e30=", password: Buffer.from("ghp_token_value_0123").toString("base64") },
-          },
-        ],
-      },
+      gitPushes: [
+        {
+          match: "*",
+          folder: "jr2-git-push-0a1b2c3d",
+          push: ["token"],
+          files: [],
+          data: { "entry.json": "{}", password: "ghp_token_value_0123" },
+        },
+      ],
     }),
   ) as { items: Array<Record<string, any>> };
   const maps = list.items.filter((i) => i.kind === "ConfigMap");
@@ -5991,7 +5991,7 @@ test("each entry's push Secret is labeled, and no ConfigMap holds its value (ADR
   // The entry's own push Secret, labeled so a stale one is found.
   const push = list.items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-git-push-0a1b2c3d")!;
   assert.equal(push.metadata.labels["jr2.dev/git-push"], "true");
-  assert.equal(Buffer.from(push.data.password, "base64").toString(), "ghp_token_value_0123");
+  assert.equal(push.stringData.password, "ghp_token_value_0123");
 });
 
 test("no ADR, glossary entry or source says `jr2 up` reads `.env` into the Orchestrator's Secret (ADR-0068)", async () => {
@@ -6015,9 +6015,33 @@ test("no ADR, glossary entry or source says `jr2 up` reads `.env` into the Orche
   }
 });
 
+/** The `gitCredentials` of the converged ConfigMap that `jr2 up` applied. */
+function gitCredentialsOf(w: ReturnType<typeof mkWorld>): NonNullable<Converged["gitCredentials"]> {
+  const key = [...w.kube.objects.keys()].find((k) => k.includes("/configmap/jr2-converged-"))!;
+  const cm = w.kube.objects.get(key) as unknown as { data: Record<string, string> };
+  return (JSON.parse(cm.data["converged.json"]!) as Converged).gitCredentials ?? [];
+}
+
+/** Each Secret volume of the Repo cache that `jr2 up` applied, with the keys that it mounts. */
+function cacheVolumes(w: ReturnType<typeof mkWorld>): Array<[string, unknown]> {
+  const sts = appliedObjects(w).get("StatefulSet/jr2-repo-cache") as unknown as {
+    spec: { template: { spec: { volumes: Array<{ secret?: { secretName: string; items: unknown } }> } } };
+  };
+  return sts.spec.template.spec.volumes.flatMap(
+    (v): Array<[string, unknown]> => (v.secret ? [[v.secret.secretName, v.secret.items]] : []),
+  );
+}
+
 /** An instance whose one workflow pushes Repo Slot `app`, bound to `url`. */
-async function pushingInstance(url: string, credentials: string, sign: boolean | string = false): Promise<string> {
-  const root = await mkInstance(`export default { name: "myinst", git: { credentials: ${credentials} } };\n`);
+async function pushingInstance(
+  url: string,
+  credentials: string,
+  sign: boolean | string = false,
+  secrets = `[{ name: "GH_TOKEN", value: "ghp_0123456789abcdef" }]`,
+): Promise<string> {
+  const root = await mkInstance(
+    `export default { name: "myinst", secrets: ${secrets}, git: { credentials: ${credentials} } };\n`,
+  );
   const options = typeof sign === "string" ? sign : sign ? "{ sign: true }" : "";
   // A squash also takes the message of its one commit.
   const input = options.includes("squash")
@@ -6035,9 +6059,8 @@ async function pushingInstance(url: string, credentials: string, sign: boolean |
 }
 
 test("jr2 up refuses an unsigned squash only when the matched entry has neither sign nor committer, and names both fixes (ADR-0067)", async () => {
-  const env = { GH_TOKEN: "ghp_0123456789abcdef" };
   const url = "https://git.example.com/acme/app.git";
-  const bare = mkWorld(await pushingInstance(url, `[{ match: "*", token: "GH_TOKEN" }]`, "{ squash: true }"), { env });
+  const bare = mkWorld(await pushingInstance(url, `[{ match: "*", token: "GH_TOKEN" }]`, "{ squash: true }"));
   await assert.rejects(
     () => up(["--yes"], bare.io),
     /squashed without sign, and git\.credentials entry "\*" holds neither sign nor committer.*add committer: \{ name: "<committer name>", email: "<committer email>" \} to it, or sign the push — push\(\{ squash: true, sign: true \}\) — and add sign: \{ sshKey/s,
@@ -6050,11 +6073,10 @@ test("jr2 up refuses an unsigned squash only when the matched entry has neither 
       `[{ match: "*", token: "GH_TOKEN", committer: { name: "jr2 bot", email: "bot@example.test" } }]`,
       "{ squash: true }",
     ),
-    { env },
   );
   assert.equal(await up(["--yes"], committed.io), 0);
   const secret = appliedObjects(committed).get(`Secret/${gitPushSecretName("*")}`)!;
-  assert.deepEqual(JSON.parse(Buffer.from(secret.data["entry.json"], "base64").toString()).committer, {
+  assert.deepEqual(JSON.parse(secret.stringData["entry.json"]).committer, {
     name: "jr2 bot",
     email: "bot@example.test",
   });
@@ -6063,26 +6085,25 @@ test("jr2 up refuses an unsigned squash only when the matched entry has neither 
     await withImage(
       await pushingInstance(
         url,
-        `[{ match: "*", token: "GH_TOKEN", sign: { sshKey: "signer", name: "n", email: "e@x.test" } }]`,
+        `[{ match: "*", token: "GH_TOKEN", sign: { sshKey: { secretRef: { name: "signer" } }, name: "n", email: "e@x.test" } }]`,
         "{ squash: true, sign: true }",
       ),
       "default",
     ),
-    { env },
   );
   assert.equal(await up(["--yes"], signed.io), 0);
 });
 
-test("jr2 up writes one push Secret per git.credentials entry — the token, the keys copied as data — and names none per Workspace (ADR-0051)", async () => {
+test("jr2 up writes a literal git token alone, and names each key of the user's Secrets by reference (ADR-0051)", async () => {
   const root = await withImage(
     await pushingInstance(
       "https://github.com/ourorg/app.git",
-      `[{ match: "*", token: "GH_TOKEN", sshKey: "jr2-git-ssh", sign: { sshKey: "signer", name: "jr2 bot", email: "bot@example.test" } }]`,
+      `[{ match: "*", token: "GH_TOKEN", sshKey: { secretRef: { name: "jr2-git-ssh" } }, sign: { sshKey: { secretRef: { name: "signer" } }, name: "jr2 bot", email: "bot@example.test" } }]`,
       true,
     ),
     "default",
   );
-  const w = mkWorld(root, { env: { GH_TOKEN: "ghp_0123456789abcdef" } });
+  const w = mkWorld(root);
   const b64 = (v: string) => Buffer.from(v).toString("base64");
   w.kube.set("myinst", "secret", "jr2-git-ssh", {
     metadata: { name: "jr2-git-ssh" },
@@ -6100,23 +6121,30 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
   const name = gitPushSecretName("*");
   const secret = objects.get(`Secret/${name}`)!;
   assert.ok(secret, "the entry's push Secret");
-  const data = Object.fromEntries(
-    Object.entries(secret.data as Record<string, string>).map(([k, v]) => [k, Buffer.from(v, "base64").toString()]),
-  );
-  assert.equal(data.username, "x-access-token");
   // The token is `password` (packages/custodian/internal/secrets/git.go): the Effector of a Workspace's Custodian
-  // mounts the push Secret and spends the token itself, so there is no Stand-in of it (ADR-0068).
-  assert.equal(data.password, "ghp_0123456789abcdef");
-  assert.equal(data.token, undefined, "the token is under `password` alone");
-  assert.equal(data.identity, "PRIVATE-PUSH");
-  assert.equal(data.known_hosts, "github.com ssh-ed25519 AAAA");
-  assert.equal(data["sign.identity"], "PRIVATE-SIGN");
-  assert.deepEqual(JSON.parse(data["entry.json"]!), {
+  // mounts the folder and spends the token itself, so there is no Stand-in of it (ADR-0068).
+  assert.deepEqual(Object.keys(secret.stringData).sort(), ["entry.json", "password"]);
+  assert.equal(secret.stringData.password, "ghp_0123456789abcdef");
+  assert.deepEqual(JSON.parse(secret.stringData["entry.json"]), {
     match: "*",
     order: 0,
     push: ["ssh", "token"],
     sign: { format: "ssh", name: "jr2 bot", email: "bot@example.test" },
   });
+  assert.deepEqual(gitCredentialsOf(w)[0]!.push, {
+    name,
+    files: [
+      { name: "entry.json", secret: name, key: "entry.json" },
+      { name: "identity", secret: "jr2-git-ssh", key: "identity" },
+      { name: "known_hosts", secret: "jr2-git-ssh", key: "known_hosts" },
+      { name: "password", secret: name, key: "password" },
+      { name: "sign.identity", secret: "signer", key: "identity" },
+    ],
+  });
+  const all = JSON.stringify([...objects.values()]);
+  for (const value of ["PRIVATE-PUSH", "PRIVATE-SIGN"]) {
+    assert.ok(!all.includes(value) && !all.includes(b64(value)), "no key of the user's Secrets is copied");
+  }
   assert.ok(
     [...objects.values()].every((o) => o.kind !== "ConfigMap" || !JSON.stringify(o).includes("ghp_")),
     "no value in a ConfigMap",
@@ -6129,11 +6157,52 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
   assert.match(w.err.join("\n"), /pushes Repo Slot "app" with git\.credentials "\*"/, "the report names the entry");
 });
 
-test("a key's Secret absent at jr2 up is a warning, and the entry's Secret is written without it — the provision refuses the push that needs it (ADR-0051)", async () => {
+test("a git token of the user's own Secret is mounted by reference for the clone and the push, and no value of it is read into an object (ADR-0051)", async () => {
+  const root = await pushingInstance(
+    "https://github.com/ourorg/app.git",
+    `[{ match: "github.com/ourorg/", token: "GITHUB_TOKEN" }]`,
+    false,
+    `[{ name: "GITHUB_TOKEN", valueFrom: { secretKeyRef: { name: "github", key: "token" } } }]`,
+  );
+  const value = "ghp_from_the_vault_0123456789";
+  const b64 = Buffer.from(value).toString("base64");
+  const absent = mkWorld(root);
+  await assert.rejects(() => up(["--yes"], absent.io), /names Secret "github", which does not exist/);
+  assert.ok(!absent.kube.applied.some(isInstanceList), "refused before the instance is applied");
+
+  const w = mkWorld(root);
+  w.kube.set("myinst", "secret", "github", { metadata: { name: "github" }, data: { token: b64 } } as never);
+  // What an earlier converge wrote when the token was a literal.
+  const clone = gitTokenSecretName("github.com/ourorg/");
+  w.kube.set("myinst", "secret", clone, { metadata: { name: clone, labels: { "jr2.dev/git-clone": "true" } } });
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const objects = appliedObjects(w);
+  const all = JSON.stringify([...objects.values()]);
+  assert.ok(!all.includes(value) && !all.includes(b64), "the value is in no object that jr2 up applies");
+  const push = gitPushSecretName("github.com/ourorg/");
+  assert.deepEqual(Object.keys(objects.get(`Secret/${push}`)!.stringData), ["entry.json"]);
+  assert.deepEqual(gitCredentialsOf(w), [
+    {
+      match: "github.com/ourorg/",
+      push: {
+        name: push,
+        files: [
+          { name: "entry.json", secret: push, key: "entry.json" },
+          { name: "password", secret: "github", key: "token" },
+        ],
+      },
+      token: { secret: "github", key: "token" },
+    },
+  ]);
+  assert.deepEqual(cacheVolumes(w), [["github", [{ key: "token", path: "password" }]]]);
+  assert.ok(w.kube.deleted.includes(`myinst/secret/${clone}`), "the copy of an earlier converge goes");
+});
+
+test("a key's Secret absent at jr2 up is a warning: the folder still names it, so the push works when it exists (ADR-0051)", async () => {
   const root = await withImage(
     await pushingInstance(
       "git@github.com:ourorg/app.git",
-      `[{ match: "*", sshKey: "deploy", sign: { sshKey: "signer", name: "n", email: "e@x.test" } }]`,
+      `[{ match: "*", sshKey: { secretRef: { name: "deploy" } }, sign: { sshKey: { secretRef: { name: "signer" } }, name: "n", email: "e@x.test" } }]`,
       true,
     ),
     "default",
@@ -6141,50 +6210,39 @@ test("a key's Secret absent at jr2 up is a warning, and the entry's Secret is wr
   const w = mkWorld(root);
   w.kube.set("myinst", "secret", "deploy", {
     metadata: { name: "deploy" },
-    data: { identity: Buffer.from("K").toString("base64"), known_hosts: Buffer.from("h").toString("base64") },
+    data: { identity: Buffer.from("K").toString("base64") },
   } as never);
   assert.equal(await up(["--yes"], w.io), 0);
+  const warnings = w.err.filter((l) => l.includes('warning: git.credentials "*"'));
+  assert.equal(warnings.length, 2, warnings.join("\n"));
   assert.match(
-    w.err.join("\n"),
-    /warning: git\.credentials "\*": the Secret "signer" does not exist in namespace myinst/,
+    warnings[0]!,
+    /the Secret "deploy" holds no key known_hosts — a push that needs it is refused until it exists/,
   );
-  assert.equal(
-    w.err.filter((l) => l.includes('the Secret "signer" does not exist')).length,
-    1,
-    "one warning for the absent Secret, not one for each key it was to give",
+  assert.match(warnings[1]!, /the Secret "signer" does not exist in namespace myinst/);
+  assert.deepEqual(
+    gitCredentialsOf(w)[0]!.push!.files.map((f) => `${f.name} ${f.secret}`),
+    [`entry.json ${gitPushSecretName("*")}`, "identity deploy", "known_hosts deploy", "sign.identity signer"],
   );
-  const secret = appliedObjects(w).get(`Secret/${gitPushSecretName("*")}`)!;
-  assert.equal(secret.data["sign.identity"], undefined, "no key of the absent Secret");
-  assert.ok(secret.data.identity, "…and the keys of the Secret that exists");
 });
 
 test("jr2 up refuses, before it applies anything, a token over http, and a token whose variable is unset — and the fix works (ADR-0051)", async () => {
-  const http = mkWorld(
-    await pushingInstance("http://git.example.com/acme/app.git", `[{ match: "*", token: "GH_TOKEN" }]`),
-    {
-      env: { GH_TOKEN: "ghp_0123456789abcdef" },
-    },
-  );
+  const token = `[{ match: "*", token: "GH_TOKEN" }]`;
+  const http = mkWorld(await pushingInstance("http://git.example.com/acme/app.git", token));
   await assert.rejects(
     () => up(["--yes"], http.io),
     /over http:\/\/, and jr2 sends a push credential over https or ssh only/,
   );
   assert.deepEqual(http.kube.applied, [], "nothing applied");
   // The fix it names: the https url.
-  const https = mkWorld(
-    await pushingInstance("https://git.example.com/acme/app.git", `[{ match: "*", token: "GH_TOKEN" }]`),
-    {
-      env: { GH_TOKEN: "ghp_0123456789abcdef" },
-    },
-  );
+  const url = "https://git.example.com/acme/app.git";
+  const https = mkWorld(await pushingInstance(url, token));
   assert.equal(await up(["--yes"], https.io), 0);
   const unset = mkWorld(
-    await pushingInstance("https://git.example.com/acme/app.git", `[{ match: "*", token: "GH_TOKEN" }]`),
+    await pushingInstance(url, token, false, `[{ name: "GH_TOKEN", value: process.env.JR2_TEST_NO_SUCH_VARIABLE }]`),
   );
-  await assert.rejects(
-    () => up(["--yes"], unset.io),
-    /the push of Repo Slot "app" \(https:\/\/git\.example\.com\/acme\/app\.git\): git\.credentials entry "\*" cannot push — its token's variable GH_TOKEN is not set — set it in \.env/,
-  );
+  await assert.rejects(() => up(["--yes"], unset.io), /secrets\[0\].*GH_TOKEN has neither.*\.env/s);
+  assert.ok(!unset.kube.applied.some(isInstanceList), "refused before the instance is applied");
 });
 
 test("the Effector of a Workspace's Custodian has one Secret, which the converged facts write; a Workspace that no kept ConfigMap names loses it (ADR-0068)", async () => {
@@ -8578,7 +8636,7 @@ test("--skip-provider-preflight says that the models of each guest harness were 
 
 // The rates of a model of `harness.provider` (ADR-0087) reach the Harness in `JR2_HARNESS_JSON`, with
 // the model's token limits: the Harness gives them to its engine as the model's cost.
-test("the rates of a `harness.provider` model ride in the Harness's config, and its key does not", () => {
+test("the rates of a `harness.provider` model ride in the Harness's config, with the name of its secret", () => {
   const rates = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
   const json = JSON.parse(
     harnessConfigJson({
@@ -8586,14 +8644,14 @@ test("the rates of a `harness.provider` model ride in the Harness's config, and 
         id: "vllm",
         api: "openai-completions",
         baseUrl: "https://llm.example",
-        apiKey: "sk-not-in-the-configmap",
+        secret: "VLLM_API_KEY",
         models: { "model-x": { contextWindow: 32768, rates }, "model-y": { maxTokens: 512 } },
       },
     }),
-  ) as { provider: { models: Record<string, { rates?: unknown }>; apiKey?: unknown } };
+  ) as { provider: { models: Record<string, { rates?: unknown }>; secret?: unknown } };
   assert.deepEqual(json.provider.models["model-x"], { contextWindow: 32768, rates });
   assert.deepEqual(json.provider.models["model-y"], { maxTokens: 512 }, "a model with no rates has none");
-  assert.equal(json.provider.apiKey, undefined);
+  assert.equal(json.provider.secret, "VLLM_API_KEY", "a name, never a value");
 });
 
 // --- the ServiceMonitors (ADR-0087): written on request, after the Instance's List; the CRD read before any apply --

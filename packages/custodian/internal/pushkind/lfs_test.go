@@ -847,7 +847,7 @@ func httpsLFS(t *testing.T, f *fixture, lfs *lfsServer) (*httptest.Server, strin
 		t.Fatal(err)
 	}
 	f.runner.CAFile = ca
-	f.runner.Scrubber = scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token})
+	f.runner.Scrubber = always(scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token}))
 	return srv, want
 }
 

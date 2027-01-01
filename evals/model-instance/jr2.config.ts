@@ -20,6 +20,9 @@
 import { defineConfig } from "@jr2/orchestrator";
 import { profile } from "./workflows/_profile.ts";
 
+/** The name of the key's entry of `secrets`. */
+const KEY = profile.key ?? "MODEL_API_KEY";
+
 export default defineConfig({
   name: "jr2-e2e-model",
   git: {
@@ -31,8 +34,8 @@ export default defineConfig({
       // authorizes, and that namespace's cache of `push.git` fails its probe and serves anyway.
       {
         match: "seed.jr2-e2e-seed.svc.cluster.local/srv/",
-        sshKey: "jr2-e2e-push-key",
-        sign: { sshKey: "jr2-e2e-sign-key", name: "jr2 e2e signer", email: "signer@jr2.test" },
+        sshKey: { secretRef: { name: "jr2-e2e-push-key" } },
+        sign: { sshKey: { secretRef: { name: "jr2-e2e-sign-key" } }, name: "jr2 e2e signer", email: "signer@jr2.test" },
       },
     ],
   },
@@ -48,10 +51,12 @@ export default defineConfig({
   mcp: { orders: { url: process.env.JR2_FAKE_MCP_URL ?? "" } },
   // No `egress` (ADR-0084): the list governs Workspace code alone. The endpoint of a profile with no key and the fake
   // MCP server are hosts that jr2 itself calls, from the Custodian, so neither needs an entry.
-  // The key is a Held secret either way (ADR-0059). A catalog provider (`profile.key`) reads a known
-  // model key, so the key goes in `secrets` under that name, exactly as a user's instance holds it;
-  // a custom provider's key is its `apiKey`.
-  ...(profile.key === undefined ? {} : { secrets: [{ name: profile.key, value: process.env.JR2_MODEL_API_KEY }] }),
+  // The key is a Held secret either way (ADR-0059), an entry of `secrets`. A catalog provider
+  // (`profile.key`) reads a known model key, so the entry has that name, exactly as a user's instance
+  // holds it; a custom provider names its entry with `secret`. A profile with no key has neither.
+  ...(process.env.JR2_MODEL_API_KEY === undefined && profile.key === undefined
+    ? {}
+    : { secrets: [{ name: KEY, value: process.env.JR2_MODEL_API_KEY }] }),
   harness: {
     ...(profile.key !== undefined
       ? {}
@@ -60,7 +65,7 @@ export default defineConfig({
             id: profile.id,
             api: profile.api,
             baseUrl: profile.baseUrl,
-            apiKey: process.env.JR2_MODEL_API_KEY,
+            ...(process.env.JR2_MODEL_API_KEY === undefined ? {} : { secret: KEY }),
             models: {
               [profile.model]: {
                 ...(profile.contextWindow === undefined ? {} : { contextWindow: profile.contextWindow }),

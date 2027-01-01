@@ -8,6 +8,7 @@ import (
 	"hash"
 	"testing"
 
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets/secretstest"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
@@ -20,7 +21,7 @@ func sum(h func() hash.Hash, key, msg string) []byte {
 }
 
 func TestTheHMACOfTheBytesWithTheSecretMatchesForEachAlgorithm(t *testing.T) {
-	c := &Checker{Secrets: map[string]string{"GH_HOOK": secret}}
+	c := &Checker{Held: secretstest.Source(map[string]string{"GH_HOOK": secret})}
 	for alg, h := range map[string]func() hash.Hash{wire.MacSHA256: sha256.New, wire.MacSHA1: sha1.New,
 		wire.MacSHA512: sha512.New} {
 		req := &wire.MacRequest{Secret: "GH_HOOK", Alg: alg, Bytes: []byte("v0:1:{}"), Signature: sum(h, secret, "v0:1:{}")}
@@ -31,7 +32,7 @@ func TestTheHMACOfTheBytesWithTheSecretMatchesForEachAlgorithm(t *testing.T) {
 }
 
 func TestAnotherSecretOtherBytesOrAnotherLengthIsNoMatch(t *testing.T) {
-	c := &Checker{Secrets: map[string]string{"GH_HOOK": secret, "OTHER": "another-secret-value"}}
+	c := &Checker{Held: secretstest.Source(map[string]string{"GH_HOOK": secret, "OTHER": "another-secret-value"})}
 	good := sum(sha256.New, secret, "body")
 	cases := map[string]*wire.MacRequest{
 		"other secret": {Secret: "OTHER", Alg: wire.MacSHA256, Bytes: []byte("body"), Signature: good},
@@ -49,7 +50,7 @@ func TestAnotherSecretOtherBytesOrAnotherLengthIsNoMatch(t *testing.T) {
 }
 
 func TestMissingNamesASecretThisEffectorDoesNotHold(t *testing.T) {
-	c := &Checker{Secrets: map[string]string{"GH_HOOK": secret}}
+	c := &Checker{Held: secretstest.Source(map[string]string{"GH_HOOK": secret})}
 	if got := c.Missing(&wire.MacRequest{Secret: "GH_HOOK"}); got != "" {
 		t.Fatalf("held: %q", got)
 	}

@@ -69,8 +69,9 @@ type Runner struct {
 	// Helper is this binary's path: git's credential helper for a token.
 	Helper string
 	// CAFile is the instance's caBundle (ADR-0020), when one is mounted.
-	CAFile   string
-	Scrubber *scrub.Scrubber
+	CAFile string
+	// Scrubber gives the scrubber of what the Effector holds now.
+	Scrubber func() *scrub.Scrubber
 	// Guard judges each address that the push's own HTTP clients dial: the LFS batch API, the
 	// upload's hrefs, and the Repo cache (ADR-0059, ADR-0068). nil is the zero Guard; a test sets its loopback as exempt.
 	Guard *dialguard.Guard
@@ -169,7 +170,7 @@ func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
 		c.conn.Close()
 		out = withRefusals(out, append(c.cacheRefused, c.conn.Refused()...))
 	}
-	s := r.Scrubber.With(c.built)
+	s := r.Scrubber().With(c.built)
 	out.Reason = s.String(out.Reason)
 	if out.Push != nil {
 		out.Push.Detail = s.String(out.Push.Detail)
@@ -320,8 +321,8 @@ func revListInput(published string, held []string) string {
 	return b.String()
 }
 
-// credential is the env and the protocols of this push's git calls: a token's file for the
-// helper, an ssh command's key. Never a value.
+// credential is the env and the protocols of this push's git calls, for an entry that holds what the
+// url needs. configure reads the credential itself. Never a value.
 func (c *call) credential() ([]string, string, error) {
 	switch gitclean.Scheme(c.spec.URL) {
 	case gitclean.SchemeHTTP:
@@ -331,17 +332,13 @@ func (c *call) credential() ([]string, string, error) {
 		if c.entry.Push.Token == "" {
 			return nil, "", errors.New("the url is https and the git.credentials entry's push credential is an ssh key")
 		}
-		file := filepath.Join(c.r.GitRoot, c.entry.Push.Token, secrets.TokenFile)
-		if _, err := os.Stat(file); err != nil {
-			return nil, "", errors.New("the push token's file is not in this Effector's mount")
-		}
 		u, err := url.Parse(strings.TrimSpace(c.spec.URL))
 		if err != nil || u.Host == "" {
 			return nil, "", errors.New("the url's host could not be read")
 		}
 		// The helper answers only the Binding's own origin: the token never leaves its entry, a
 		// redirect included (the clean repository follows none, and the helper checks again).
-		return []string{"JR2_GIT_TOKEN_FILE=" + file, "JR2_GIT_TOKEN_HOST=" + u.Host}, "https", nil
+		return []string{"JR2_GIT_TOKEN_HOST=" + u.Host}, "https", nil
 	case gitclean.SchemeSSH:
 		if c.entry.Push.SSHKey == "" {
 			return nil, "", errors.New("the url is ssh and the git.credentials entry's push credential is a token")
@@ -362,8 +359,7 @@ func (c *call) credential() ([]string, string, error) {
 }
 
 // configure writes the credential's config into the clean repository: a helper, or an ssh
-// command whose key is a copy in the call's own directory (a Secret mount's group-readable mode
-// is one ssh refuses).
+// command. Each one reads a copy in the call's own directory (take).
 func (c *call) configure(ctx context.Context) error {
 	repo := c.repo
 	// Each connection of git goes through the call's connector, which judges its dial (ADR-0068).
@@ -380,19 +376,24 @@ func (c *call) configure(ctx context.Context) error {
 	}
 	switch gitclean.Scheme(c.spec.URL) {
 	case gitclean.SchemeHTTPS:
+		token, err := c.take(c.entry.Push.Token, secrets.TokenFile, "push-token")
+		if err != nil {
+			return fmt.Errorf("the push token %w", err)
+		}
+		repo.AddEnv("JR2_GIT_TOKEN_FILE=" + token)
 		helper := c.r.Helper + " git-credential"
 		if _, err := repo.Git(ctx, nil, "config", "--replace-all", "credential.helper", helper); err != nil {
 			return err
 		}
 	case gitclean.SchemeSSH:
-		dir := filepath.Join(c.r.GitRoot, c.entry.Push.SSHKey)
-		key, err := copyKey(filepath.Join(dir, secrets.PushKeyFile), filepath.Join(repo.Work, "push-key"))
+		key, err := c.take(c.entry.Push.SSHKey, secrets.PushKeyFile, "push-key")
 		if err != nil {
-			return errors.New("the push key could not be read from this Effector's mount")
+			return fmt.Errorf("the push key %w", err)
 		}
-		known := filepath.Join(dir, secrets.KnownHostsFile)
+		known := filepath.Join(c.r.GitRoot, c.entry.Push.SSHKey, secrets.KnownHostsFile)
 		if _, err := os.Stat(known); err != nil {
-			return errors.New("the push key's known_hosts is not in this Effector's mount")
+			return errors.New("the push key's known_hosts is not in this Effector's mount: its Secret has no key " +
+				"known_hosts (ADR-0051)")
 		}
 		ssh, err := gitclean.Look("ssh")
 		if err != nil {
@@ -476,15 +477,26 @@ func sshHost(raw string) (string, error) {
 	return "", fmt.Errorf("the ssh url's host %q is not a host name or an IP address with no zone", host)
 }
 
-func copyKey(from, to string) (string, error) {
-	raw, err := os.ReadFile(from)
+// take copies one secret file of the entry's folder dir into the call's own directory, and gives the
+// path of the copy. The push spends that copy to its end, so a value that changes meanwhile does not
+// mix with it (ADR-0068), and the call's scrubber matches it, also when the Effector's own read of the
+// mount was before the change. ssh refuses the group-readable mode of a Secret's mount, too.
+func (c *call) take(dir, file, as string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(c.r.GitRoot, dir, file))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("is not in this Effector's mount: its Secret, or the key in it, does not exist (ADR-0051)")
+	}
 	if err != nil {
-		return "", err
+		return "", errors.New("could not be read from this Effector's mount")
 	}
-	if !bytes.HasSuffix(raw, []byte("\n")) {
-		raw = append(raw, '\n')
+	value := strings.TrimSpace(string(raw))
+	if len(value) < scrub.MinLength {
+		return "", fmt.Errorf("is shorter than %d characters, so the Effector cannot scrub it, and does not spend it "+
+			"(ADR-0068)", scrub.MinLength)
 	}
-	return to, os.WriteFile(to, raw, 0o600)
+	c.built[value] = "git:" + dir + "/" + file
+	to := filepath.Join(c.repo.Work, as)
+	return to, os.WriteFile(to, []byte(value+"\n"), 0o600)
 }
 
 func nonEmpty(s string) []string {
@@ -1048,13 +1060,16 @@ type signerKey struct {
 
 func (c *call) signer(ctx context.Context) (*signerKey, error) {
 	s := c.entry.Sign
-	dir := filepath.Join(c.r.GitRoot, s.SSHKey+s.GPGKey)
 	if s.SSHKey != "" {
-		key, err := copyKey(filepath.Join(dir, secrets.SignSSHFile), filepath.Join(c.repo.Work, "sign-key"))
+		key, err := c.take(s.SSHKey, secrets.SignSSHFile, "sign-key")
 		if err != nil {
-			return nil, errors.New("the signing key could not be read from this Effector's mount")
+			return nil, fmt.Errorf("the signing key %w", err)
 		}
 		return &signerKey{c: c, ssh: key}, nil
+	}
+	armored, err := c.take(s.GPGKey, secrets.SignGPGFile, "sign-key.asc")
+	if err != nil {
+		return nil, fmt.Errorf("the GPG signing key %w", err)
 	}
 	home := filepath.Join(c.repo.Work, "gnupg")
 	if err := os.Mkdir(home, 0o700); err != nil {
@@ -1064,14 +1079,14 @@ func (c *call) signer(ctx context.Context) (*signerKey, error) {
 		return nil, err
 	}
 	if _, err := c.tool(ctx, nil, "gpg", "-q", "--batch", "--no-autostart", "--homedir", home, "--import",
-		filepath.Join(dir, secrets.SignGPGFile)); err != nil {
+		armored); err != nil {
 		return nil, errors.New("the GPG signing key could not be imported")
 	}
 	k := &signerKey{c: c, gnupg: home}
 	// A key with a passphrase cannot sign here: the first cut takes none, and says so.
 	if _, err := k.sign(ctx, "jr2 probe\n"); err != nil {
-		return nil, fmt.Errorf("the GPG signing key %q has a passphrase, or does not sign; jr2 signs only with a "+
-			"key that has none", s.GPGKey)
+		return nil, fmt.Errorf("the GPG signing key of git.credentials entry %q has a passphrase, or does not "+
+			"sign; jr2 signs only with a key that has none", c.entry.Match)
 	}
 	return k, nil
 }

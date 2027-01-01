@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { connect as tlsConnect } from "node:tls";
 import { join } from "node:path";
@@ -942,7 +942,7 @@ When(
       `catch(e){console.log("PROBE-SENT ERR",e.message,e.cause?.code??"")}}})()`;
     await this.provider.release("bash", {
       command:
-        `printf 'PROBE-ENV {"granted":"%s","model":"%s"}\\n' "\${${name}:-}" "\${JR2_PROVIDER_API_KEY:-}"; ` +
+        `printf 'PROBE-ENV {"granted":"%s","model":"%s"}\\n' "\${${name}:-}" "\${FAKE_MODEL_KEY:-}"; ` +
         `${SANDBOX_NODE} -e '${send}' ${JSON.stringify(this.providerUrl)}`,
     });
   },
@@ -1210,7 +1210,7 @@ Then(
 
 // --- held secrets (ADR-0059) -------------------------------------------------------------------
 //
-// The kind instance's `harness.provider.apiKey` is a held secret: a per-scenario key the scripted
+// The kind instance's `harness.provider.secret` names a held secret: a per-scenario key the scripted
 // model demands, bound to the model's own address. What the tier proves is the whole path: `proxy`,
 // a container of the Workspace's Custodian, holds the key; the Harness, the other container of that
 // pod, holds the Stand-in `jr2-held-<NAME>` and nothing else; the Sandbox holds the Stand-in of a
@@ -1416,7 +1416,7 @@ Then("the unbound echo received the stand-in, and not the key", function (this: 
   assert.match(this.podSays ?? "", /HTTP 200/, `the echo answered (pod said: ${this.podSays?.trim()})`);
   const seen = this.provider?.echo.seen ?? [];
   assert.ok(
-    seen.some((r) => String(r.headers.authorization) === `Bearer ${standInOf("JR2_PROVIDER_API_KEY")}`),
+    seen.some((r) => String(r.headers.authorization) === `Bearer ${standInOf("FAKE_MODEL_KEY")}`),
     `the echo received the Stand-in as sent (got: ${JSON.stringify(seen.map((r) => r.headers.authorization))})`,
   );
   assert.ok(!JSON.stringify(seen).includes(this.providerKey ?? "\u0000"), "the key never reached the echo");
@@ -4320,9 +4320,13 @@ Then(
  * The Secrets that the kind config names for its push remotes, from the seed's keys: the deploy key,
  * and the key that the Workspace's Effector signs with, for ssh or for GPG. Written before `jr2 up`,
  * which generates a deploy key when there is none. Server-side, because a client-side apply copies
- * each value into an annotation (ADR-0059).
+ * each value into an annotation (ADR-0059). `sign` is an ssh signing key in place of the seed's.
  */
-async function trustPushKeys(world: E2EWorld, signers: Array<"ssh" | "gpg">): Promise<void> {
+async function trustPushKeys(
+  world: E2EWorld,
+  signers: Array<"ssh" | "gpg">,
+  sign?: { identity: string; "identity.pub": string },
+): Promise<void> {
   await ensureSeed();
   const keys = await seedKeys();
   assert.ok(world.namespace, "a @kind scenario has its namespace set in setupKind");
@@ -4337,7 +4341,7 @@ async function trustPushKeys(world: E2EWorld, signers: Array<"ssh" | "gpg">): Pr
     secret("jr2-e2e-push-key", { identity: keys.deploy, "identity.pub": keys.deployPub, known_hosts: keys.knownHosts }),
   ];
   if (signers.includes("ssh")) {
-    items.push(secret("jr2-e2e-sign-key", { identity: keys.sign, "identity.pub": keys.signPub }));
+    items.push(secret("jr2-e2e-sign-key", sign ?? { identity: keys.sign, "identity.pub": keys.signPub }));
   }
   if (signers.includes("gpg")) items.push(secret("jr2-e2e-gpg-key", { "private.asc": await scenarioGpgKey() }));
   await kubectlInput(
@@ -4351,6 +4355,43 @@ async function trustPushKeys(world: E2EWorld, signers: Array<"ssh" | "gpg">): Pr
 Given("the seed's push remote trusts this scenario's keys", async function (this: E2EWorld): Promise<void> {
   if (!this.sharesKind) await trustPushKeys(this, ["ssh"]);
 });
+
+/** The Secret starts with a key that the remote does not trust, so a push that verifies used the key
+ * that replaced it. */
+Given(
+  "the seed's push remote trusts this scenario's keys, but for a signing key that is not rotated yet",
+  async function (this: E2EWorld): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), "jr2-e2e-sign-"));
+    try {
+      const file = join(dir, "sign");
+      await promisify(execFile)("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "old@jr2.test", "-f", file]);
+      const [identity, pub] = await Promise.all([readFile(file, "utf8"), readFile(`${file}.pub`, "utf8")]);
+      await trustPushKeys(this, ["ssh"], { identity, "identity.pub": pub });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+/** The kubelet writes the new value into the mount of the live pod at its next sync, in about a
+ * minute, and the Effector says in its log that it read it (ADR-0068): the name, never the value. */
+When(
+  "the signing key is rotated in its Secret, and the Workspace's Effector reads it",
+  async function (this: E2EWorld): Promise<void> {
+    const { custodianPod } = await liveWorkspace(this);
+    await openGate(this);
+    await trustPushKeys(this, ["ssh"]);
+    const reload = /^jr2\.effector action=reload .*sign\.identity/m;
+    const logs = () => kubectl(this, ["logs", `pod/${custodianPod}`, "-c", "effector"]);
+    let log = await logs();
+    for (let i = 0; i < 200 && !reload.test(log); i++) {
+      await sleep(1_000);
+      log = await logs();
+    }
+    assert.match(log, reload, "the Effector never read the rotated key");
+    assert.doesNotMatch(log, /PRIVATE KEY/, "the log holds no key");
+  },
+);
 
 type PushOut = {
   outcome?: string;

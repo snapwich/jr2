@@ -15,6 +15,7 @@
 // Repo to it with `probe`, by `kubectl exec`, with the rights of the person who runs `jr2 up`.
 
 import { createPrivateKey, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { GIT_TOKEN_FILE, type GitClone, type GitCredential } from "@jr2/orchestrator/internal";
 import { readConfigMap, type KubeAdmin } from "../kube.ts";
 
 /** The name of the cache's StatefulSet, Service, NetworkPolicy and ConfigMap. */
@@ -23,7 +24,7 @@ export const REPO_CACHE = "jr2-repo-cache";
 export const REPO_CACHE_PORT = 8080;
 /** The cache runs as this user and group, which are not root. */
 const RUN_AS = 65532;
-/** The folder of the clone Secrets in the cache's container: one folder for each Secret. */
+/** Where the clone credentials are in the cache's container: one folder for each. */
 const SECRETS_DIR = "/var/run/jr2/git";
 
 /** What the cache's objects need from `jr2 up` (the `Shape` of packages/operator/internal/instancecache). */
@@ -37,14 +38,48 @@ export type RepoCacheShape = {
   storage?: string;
   /** The StorageClass of the volume; absent: the cluster's default. */
   storageClass?: string;
-  /** The clone Secrets of `git.credentials`, each mounted at `/var/run/jr2/git/<name>`. */
-  credentialSecrets: readonly string[];
+  /** The clone credentials of `git.credentials`, each mounted at `/var/run/jr2/git/<folder>`. */
+  credentials: readonly RepoCacheFolder[];
   /** The Instance's control class (`priorityClasses.control`, ADR-0060). Default `jr2-control`. */
   priorityClass?: string;
 };
 
-/** One entry of the cache's config (`config.json`): a match and the names of its clone Secrets. */
-export type RepoCacheCredential = { match: string; tokenSecret?: string; sshSecret?: string };
+/** One folder of the cache's credentials: the keys of one Secret, each at the path of its file, and no other key. */
+export type RepoCacheFolder = { folder: string; secret: string; files: ReadonlyArray<{ key: string; path: string }> };
+
+/** One entry of the cache's config (`config.json`): a match and the folders of its clone credentials. */
+export type RepoCacheCredential = { match: string; tokenFolder?: string; sshFolder?: string };
+
+/**
+ * The clone credentials of `git.credentials`, as the cache reads them (ADR-0051): its config, and the folders of its
+ * pod. A token's folder is the entry's own and holds the one file `password`. An ssh key's folder has the name of the
+ * user's Secret, so two entries with one key have one folder, and it holds `identity` and `known_hosts`. Each folder
+ * mounts the Secret that holds the value, by reference: the kubelet writes a new value into the running pod.
+ */
+export function repoCacheCredentialsOf(
+  list: readonly GitCredential[],
+  clones: readonly GitClone[],
+): { credentials: RepoCacheCredential[]; folders: RepoCacheFolder[] } {
+  const folders = new Map<string, RepoCacheFolder>();
+  const credentials = list.map((e): RepoCacheCredential => {
+    const token = clones.find((c) => c.match === e.match);
+    if (token !== undefined) {
+      const files = [{ key: token.key, path: GIT_TOKEN_FILE }];
+      folders.set(token.folder, { folder: token.folder, secret: token.secret, files });
+    }
+    const ssh = e.sshKey?.secretRef.name;
+    if (ssh !== undefined) {
+      const files = ["identity", "known_hosts"].map((key) => ({ key, path: key }));
+      folders.set(ssh, { folder: ssh, secret: ssh, files });
+    }
+    return {
+      match: e.match,
+      ...(token !== undefined ? { tokenFolder: token.folder } : {}),
+      ...(ssh !== undefined ? { sshFolder: ssh } : {}),
+    };
+  });
+  return { credentials, folders: [...folders.values()] };
+}
 
 const OWN = { "app.kubernetes.io/name": REPO_CACHE, "app.kubernetes.io/component": "repo-cache" };
 
@@ -61,10 +96,11 @@ export function repoCacheObjects(sh: RepoCacheShape): Array<Record<string, unkno
     { mountPath: "/tmp", name: "scratch" },
     { mountPath: "/etc/jr2/cache", name: "config", readOnly: true },
   ];
-  sh.credentialSecrets.forEach((name, i) => {
-    // Optional: an entry whose Secret is absent clones with no credential (ADR-0051), and the pod starts.
-    volumes.push({ name: `git-${i}`, secret: { defaultMode: 0o440, optional: true, secretName: name } });
-    mounts.push({ mountPath: `${SECRETS_DIR}/${name}`, name: `git-${i}`, readOnly: true });
+  sh.credentials.forEach(({ folder, secret, files }, i) => {
+    // Optional: the pod starts when a Secret or a key is absent, and the clone that needs it says so (ADR-0051).
+    const items = files.map(({ key, path }) => ({ key, path }));
+    volumes.push({ name: `git-${i}`, secret: { defaultMode: 0o440, items, optional: true, secretName: secret } });
+    mounts.push({ mountPath: `${SECRETS_DIR}/${folder}`, name: `git-${i}`, readOnly: true });
   });
   const statefulSet = {
     apiVersion: "apps/v1",

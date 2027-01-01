@@ -409,14 +409,23 @@ command with no secret can run there too, apart from the live Sandbox, and so do
   written in part to each side is in that text only. The Effector refuses to start with a secret shorter than 8
   characters, and names it: a shorter one would match ordinary text. `jr2 up` refuses a short one earlier, a literal and
   a value in the user's own Secret alike (see the secrets list below); the Effector's refusal is for a Secret edited
-  after the converge.
+  after the converge. After a value changes, the scrubber matches the old one too, and keeps the last 4 of each name: an
+  Effect that started before the change can still print the old value, and a server can have logged it.
 - **An Effector holds each Effect secret as its value, in a file of its own mount**, `/run/jr2/secrets/<name>` (the name
-  a composer binds to an Open secret, too), read once at start. One trailing `\n` or `\r\n` is taken off, as `proxy`
-  does. It holds no Stand-in: it is outside the Sandbox, no Workspace code runs in it, and it dials each host itself, so
-  a value there is where no Agent can take or spend it. A push credential's files (`password`, `identity`,
-  `sign.identity`, `sign.private.asc`) are held and scrubbed like every Effect secret. A value that changes after the
-  start reaches the Instance Effector when its pod rolls (the digest below), and the Effector of a Sandbox's Custodian
-  with the next Workspace: a live one keeps what it read.
+  a composer binds to an Open secret, too). One trailing `\n` or `\r\n` is taken off, as `proxy` does. It holds no
+  Stand-in: it is outside the Sandbox, no Workspace code runs in it, and it dials each host itself, so a value there is
+  where no Agent can take or spend it. A push credential's files (`password`, `identity`, `sign.identity`,
+  `sign.private.asc`) are held and scrubbed like every Effect secret.
+- **A changed value reaches a live Effector with no restart,** as it reaches `proxy` (ADR-0059). The Effector reads the
+  files of its mounts for each Effect, and each minute when no Effect asks, and the kubelet brings a change in about a
+  minute. An Effect takes one reading at its start and spends it to its end, so it never mixes two values. A changed
+  value that is empty or too short is not spent, and neither is the one before it: each Effect that names it is refused,
+  with the reason, and the line in the log names it. So a rotation in Vault, which External Secrets writes into the
+  user's Secret, needs no `jr2 up`. A literal changes only with `jr2 up`. **One gap stays, for a Command pod.** Its
+  mount is new, so it holds the value of the Secret at its start, and the mount of its Effector can be about a minute
+  behind. Until the Effector reads that value, its scrubber does not match it in the output of that command. To close
+  the gap, the guest agent of the Command pod would have to tell the Effector a value or a digest of it, and no frame of
+  the guest protocol carries either.
 - **The `http` kind.** The request is built in the Effector from the definition's parts: the method (GET, HEAD, POST,
   PUT, PATCH, DELETE, OPTIONS); a url, as `text` parts where a secret is a part and never a value on the wire, a secret
   in it percent-encoded as a path segment — so a secret sits only in the url's path, after the host: one after a `?` or
@@ -506,18 +515,21 @@ command with no secret can run there too, apart from the live Sandbox, and so do
   digest of the value, never the value, and refuses a short one with the same line. The Effector refuses to start with
   an empty or short value, for a Secret edited after the converge. A secret reaches only the containers where something
   names it: a literal is written into the placement's own Secret, and a `valueFrom` is projected from the user's Secret
-  by reference, never copied. `git.credentials` stays its own list: a match keyed by url prefix, not a named value.
+  by reference, never copied. A `token` of `git.credentials` names an entry of this list too, and placement follows from
+  it as from each other name: the Repo cache for the clone, and the Effector of a Workspace that pushes (ADR-0051).
+  `jr2 up` reports it (`secret GITHUB_TOKEN: a git token of git.credentials "*"`). What `git.credentials` adds is the
+  match by url prefix, and the ssh and signing keys, which are whole Secrets and not values.
 - **The objects.** `jr2 up` writes each Secret, and the Orchestrator writes none (ADR-0001).
   - `jr2-effector-<key>`, for each Workspace key (ADR-0059) with an Effect that names a secret, and
     `jr2-effector-instance`: the Secret of the literal Effect secrets placed there. It is labelled with its key, and
     `jr2 up` deletes one that no kept Assembly names. The operator mounts it into the Effector of that Workspace's
     Custodian, with each `valueFrom` key of the user's own Secret by reference, as files of mode 0400 under
     `/run/jr2/secrets`. Into a Command pod it mounts only the keys that the command names, in the same way.
-  - The push Secret of each `git.credentials` entry (ADR-0051). The operator matches each Repo that the Workspace object
-    binds to its entry and mounts that entry's Secret into the Effector at `@git/<name>/` under `JR2_EFFECTOR_GIT`:
-    `entry.json`, what the entry is; `identity` and `known_hosts` for an ssh key; `password` for a token;
-    `sign.identity` or `sign.private.asc` for the signing key. `@` is no character of a secret's name, so no secret's
-    file can take that folder.
+  - The push folder of each `git.credentials` entry (ADR-0051). The operator matches each Repo that the Workspace object
+    binds to its entry and mounts the files of that entry, each from its own Secret, into the Effector at `@git/<name>/`
+    under `JR2_EFFECTOR_GIT`: `entry.json`, what the entry is; `identity` and `known_hosts` for an ssh key; `password`
+    for a token; `sign.identity` or `sign.private.asc` for the signing key. `@` is no character of a secret's name, so
+    no secret's file can take that folder.
   - The Effector's private key. The Effector of a Sandbox's Custodian makes it at its first start, in a memory volume
     that only it mounts; for the Instance Effector, `jr2 up` makes it and writes it into `jr2-effector-instance`
     (ADR-0058).
@@ -540,12 +552,13 @@ command with no secret can run there too, apart from the live Sandbox, and so do
   http response), `action=stop effect=…`, `action=stop-kept effect=…` (a stop of an Effect that the Effector did not
   hold, kept), `action=drop effect=… reason=unread` (or `reason=asked`), `action=full held_mib=…` (the first start above
   the bound on the answers, until a start is accepted again), `action=drain`, `action=drain-ended waiting=N`,
-  `action=mac secret=… alg=… match=…`, and `action=exit error=…` for a start that cannot serve. A pinned Script has
-  `action=script-open effect=…`, `action=script-ready effect=…` when its clone is ready,
-  `action=script-ended effect=… reason=…`, and `action=script-end-kept effect=…` (an end of a Script that the Effector
-  did not hold, kept). The reason is `deleted` (the Orchestrator ended it), `pod-gone` (the connection to the Command
-  pod ended) or `open-failed` (the pod or its clone did not come). What the pod, the Sandbox or git said is only in the
-  scrubbed answer to the Orchestrator, never in the log. Its listener for guest agents (ADR-0084) writes
+  `action=mac secret=… alg=… match=…`, `action=reload secrets=<names>` for values that changed,
+  `action=reload-refused secret=… reason=…` for a changed value that it refuses, and `action=exit error=…` for a start
+  that cannot serve. A pinned Script has `action=script-open effect=…`, `action=script-ready effect=…` when its clone is
+  ready, `action=script-ended effect=… reason=…`, and `action=script-end-kept effect=…` (an end of a Script that the
+  Effector did not hold, kept). The reason is `deleted` (the Orchestrator ended it), `pod-gone` (the connection to the
+  Command pod ended) or `open-failed` (the pod or its clone did not come). What the pod, the Sandbox or git said is only
+  in the scrubbed answer to the Orchestrator, never in the log. Its listener for guest agents (ADR-0084) writes
   `action=refuse listener=guest-agent reason=… msg=…` for each connection that it refuses, with the words of the
   Harness's listener for its guest agent, and `action=replace listener=guest-agent msg=…` when a new connection of a
   guest agent replaces the live one. It writes `action=channel-broken listener=guest-agent reason=frame error=… msg=…`

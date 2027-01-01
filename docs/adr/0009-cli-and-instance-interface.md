@@ -37,7 +37,7 @@ import { defineConfig } from "@jr2/orchestrator";
 
 export default defineConfig({
   name: "my-orchestrator",
-  git: { credentials: [{ match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" }] }, // narrow before untrusted runs
+  git: { credentials: [{ match: "*", sshKey: { secretRef: { name: "jr2-git-ssh" } } }] }, // narrow before untrusted runs
 });
 ```
 

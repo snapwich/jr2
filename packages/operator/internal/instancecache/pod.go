@@ -48,10 +48,10 @@ type Shape struct {
 	// ConfigMap holds the cache's config.json (Config): git.credentials,
 	// names only, and the cluster's CIDRs.
 	ConfigMap string
-	// CredentialSecrets are the clone Secrets of git.credentials, each
-	// mounted at /var/run/jr2/git/<name>. The cache reads only the one
-	// whose entry matches a Repo (ADR-0051).
-	CredentialSecrets []string
+	// Credentials are the clone credentials of git.credentials, each mounted
+	// at /var/run/jr2/git/<folder>. The cache reads only the ones whose entry
+	// matches a Repo (ADR-0051).
+	Credentials []CredentialFolder
 	// Callers selects the pods that may connect to the cache: the
 	// Custodians of the Instance (ADR-0084). The operator sets the label on
 	// each Custodian pod that it makes.
@@ -59,6 +59,14 @@ type Shape struct {
 	// PriorityClass is the Instance's control class (ADR-0060): the one that
 	// `priorityClasses.control` names, "" for ControlPriorityClass.
 	PriorityClass string
+}
+
+// CredentialFolder is one folder of clone credentials: the keys of one
+// Secret, each at the path of its file, and no other key.
+type CredentialFolder struct {
+	Folder string
+	Secret string
+	Files  []corev1.KeyToPath
 }
 
 // ControlPriorityClass is jr2's own class of the pods that every run needs
@@ -88,26 +96,26 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 		class = ptr.To(sh.StorageClass)
 	}
 
-	volumes := make([]corev1.Volume, 0, 2+len(sh.CredentialSecrets))
+	volumes := make([]corev1.Volume, 0, 2+len(sh.Credentials))
 	volumes = append(volumes,
 		corev1.Volume{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			SizeLimit: ptr.To(resource.MustParse("10Gi"))}}},
 		corev1.Volume{Name: volConfig, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: sh.ConfigMap}}}},
 	)
-	mounts := make([]corev1.VolumeMount, 0, 3+len(sh.CredentialSecrets))
+	mounts := make([]corev1.VolumeMount, 0, 3+len(sh.Credentials))
 	mounts = append(mounts,
 		corev1.VolumeMount{Name: volCache, MountPath: "/cache"},
 		corev1.VolumeMount{Name: "scratch", MountPath: "/tmp"},
 		corev1.VolumeMount{Name: volConfig, MountPath: "/etc/jr2/cache", ReadOnly: true},
 	)
-	for i, name := range sh.CredentialSecrets {
+	for i, c := range sh.Credentials {
 		v := "git-" + strconv.Itoa(i)
-		// Optional: an entry whose Secret is absent clones anonymously
-		// (ADR-0051), and the pod still starts.
+		// Optional: the pod starts when a Secret or a key is absent, and the
+		// clone that needs it says so (ADR-0051).
 		volumes = append(volumes, corev1.Volume{Name: v, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: name, DefaultMode: ptr.To[int32](0o440), Optional: ptr.To(true)}}})
-		mounts = append(mounts, corev1.VolumeMount{Name: v, MountPath: "/var/run/jr2/git/" + name, ReadOnly: true})
+			SecretName: c.Secret, Items: c.Files, DefaultMode: ptr.To[int32](0o440), Optional: ptr.To(true)}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: v, MountPath: "/var/run/jr2/git/" + c.Folder, ReadOnly: true})
 	}
 
 	container := corev1.Container{

@@ -40,6 +40,11 @@ import {
 
 const VALUE = "a-long-enough-secret-value";
 
+/** A Kubernetes Secret, as `jr2.config.ts` refers to one. */
+const key = (name: string) => ({ secretRef: { name } });
+/** The entries of `secrets` that the tokens of a test's `git.credentials` name. */
+const tokens = (...names: string[]) => names.map((name) => ({ name, value: VALUE }));
+
 const httpEffect = (name: string, secrets: string[], extra: Partial<CarriedEffect> = {}): PlacedEffect => ({
   workflow: "ticket",
   effect: {
@@ -96,7 +101,7 @@ test("a Workspace holds what its workspace() lists and its Agents' providers cla
   // `hosts` is the binding, never the placement: an entry with hosts that nothing names goes nowhere.
   assert.deepEqual(out.warnings, [
     "secrets[3] (GATEWAY_KEY) is named by nothing; goes nowhere — no workspace() lists it, no Agent's provider " +
-      "reads it, and no Effect or Hook names it (ADR-0059, ADR-0068)",
+      "reads it, no Effect or Hook names it, and no git.credentials entry does (ADR-0059, ADR-0068)",
   ]);
 });
 
@@ -164,21 +169,80 @@ test("a model key a workspace() lists and its provider claims is redundant, and 
   );
 });
 
-test("the custom provider's key is claimed by an Agent that names the provider, and warns when none does", () => {
+test("the entry that harness.provider.secret names is claimed by an Agent that names the provider, and goes nowhere when none does", () => {
   const config: JR2Config = {
-    harness: {
-      provider: { id: "vllm", api: "openai-completions", baseUrl: "https://llm.lan/v1", apiKey: VALUE },
-    },
+    secrets: [{ name: "VLLM_KEY", value: VALUE }],
+    harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "https://llm.lan/v1", secret: "VLLM_KEY" } },
   };
   const used = secretPlacementsOf(
     config,
     walk({ workspaces: [ws({ models: ["vllm/qwen"] })], instanceHarness: { models: [] } }),
   );
-  assert.deepEqual(heldIn(used, ROOT), ["JR2_PROVIDER_API_KEY"]);
+  assert.deepEqual(heldIn(used, ROOT), ["VLLM_KEY"]);
   assert.deepEqual(heldIn(used, "instance"), []);
   const unused = secretPlacementsOf(config, walk({ workspaces: [ws({ models: ["anthropic/x"] })] }));
   assert.deepEqual(unused.claimed, new Set());
-  assert.match(unused.warnings[0] ?? "", /harness\.provider\.apiKey is named by nothing; goes nowhere/);
+  assert.match(unused.warnings[0] ?? "", /^secrets\[0\] \(VLLM_KEY\) is named by nothing; goes nowhere/);
+});
+
+test("a git token is a name of secrets: its source goes to what clones and pushes, and an Effector holds no Effect secret of it (ADR-0051)", () => {
+  const fromSecret = { secretKeyRef: { name: "github", key: "token" } };
+  const config: JR2Config = {
+    secrets: [
+      { name: "READ", valueFrom: fromSecret },
+      { name: "PUSH", value: VALUE },
+      { name: "SPARE", value: VALUE },
+    ],
+    git: {
+      credentials: [
+        { match: "github.com/", token: "READ", push: { token: "PUSH" } },
+        { match: "gitlab.com/", token: "READ" },
+      ],
+    },
+  };
+  const lookups = { secretKeys: () => ["token"], valueLength: () => 40 };
+  const out = secretPlacementsOf(config, walk({ workspaces: [ws()] }), lookups);
+  assert.deepEqual(
+    [...out.gitTokens],
+    [
+      ["READ", { kind: "secret", secret: "github", key: "token" }],
+      ["PUSH", { kind: "literal", value: VALUE }],
+    ],
+  );
+  assert.deepEqual(out.claimed, new Set(), "no Custodian holds one, so no Stand-in of it exists");
+  assert.equal(out.instance, undefined);
+  assert.deepEqual(out.report.slice(0, 2), [
+    'secret READ: a git token of git.credentials "github.com/", git.credentials "gitlab.com/"',
+    'secret PUSH: a git token of git.credentials "github.com/"',
+  ]);
+  assert.deepEqual(
+    out.warnings.map((w) => w.slice(0, 40)),
+    ["secrets[2] (SPARE) is named by nothing; g"].map((w) => w.slice(0, 40)),
+  );
+
+  // Nothing clones with no Workspace: the token is read from nowhere, and a warning says so.
+  const idle = secretPlacementsOf(config, walk({}), { secretKeys: () => undefined });
+  assert.equal(idle.gitTokens.size, 0);
+  assert.match(
+    idle.warnings[0]!,
+    /^secrets\[0\] \(READ\) goes nowhere: only git\.credentials names it, and no registered Machine has a Workspace/,
+  );
+
+  // The rules of each other secret: an unset value, an absent Secret, a value too short to scrub.
+  const one = (entry: NonNullable<JR2Config["secrets"]>[number]): JR2Config => ({
+    secrets: [entry],
+    git: { credentials: [{ match: "*", token: entry.name }] },
+  });
+  const up = (c: JR2Config, l = lookups) => secretPlacementsOf(c, walk({ workspaces: [ws()] }), l);
+  assert.throws(() => up(one({ name: "READ", value: undefined })), /secrets\[0\].*READ has neither/s);
+  assert.throws(
+    () => up(one({ name: "READ", valueFrom: fromSecret }), { ...lookups, secretKeys: () => undefined as never }),
+    /names Secret "github", which does not exist/,
+  );
+  assert.throws(
+    () => up(one({ name: "READ", valueFrom: fromSecret }), { ...lookups, valueLength: () => 4 }),
+    /secrets\[0\] \(READ\) is a git token shorter than 8 characters/,
+  );
 });
 
 test("a workspace() that lists a name the secrets list does not hold is refused with the line to add", () => {
@@ -588,14 +652,15 @@ test("a Workspace with no Effect placed in its Effector gets none; a credentiale
 
 test("a push is its Repo Slot and the entry its url matches; no credential rides the Workspace's plan (ADR-0051)", () => {
   const config: JR2Config = {
+    secrets: tokens("OTHER", "GH_TOKEN"),
     git: {
       credentials: [
         { match: "github.com/other/", token: "OTHER" },
         {
           match: "github.com/ourorg/",
           token: "GH_TOKEN",
-          push: { sshKey: "deploy-key" },
-          sign: { sshKey: "signing-key", name: "jr2 bot", email: "bot@example.test" },
+          push: { sshKey: key("deploy-key") },
+          sign: { sshKey: key("signing-key"), name: "jr2 bot", email: "bot@example.test" },
         },
       ],
     },
@@ -612,7 +677,7 @@ test("a push is its Repo Slot and the entry its url matches; no credential rides
   assert.equal(plan.commands, false);
   // A slot the run or a customize() binds: the provision matches its url, and the report says so.
   const perRun = secretPlacementsOf(
-    { git: { credentials: [{ match: "*", token: "T" }] } },
+    { secrets: tokens("T"), git: { credentials: [{ match: "*", token: "T" }] } },
     placedIn([pusher("publish")], { app: undefined }),
   );
   assert.deepEqual(perRun.sandbox[0]!.pushes, [{ slot: "app", sign: false }]);
@@ -629,8 +694,9 @@ test("a push is its Repo Slot and the entry its url matches; no credential rides
 });
 
 test("a push whose entry carries a signing key says so, signed or not, because the provision projects the entry's whole push Secret (ADR-0051, ADR-0085)", () => {
-  const signing = { sshKey: "signing-key", name: "jr2 bot", email: "bot@example.test" };
+  const signing = { sshKey: key("signing-key"), name: "jr2 bot", email: "bot@example.test" };
   const config: JR2Config = {
+    secrets: tokens("T"),
     git: {
       credentials: [
         { match: "github.com/plain/", token: "T" },
@@ -659,7 +725,7 @@ test("a push whose entry carries a signing key says so, signed or not, because t
   const perRun = secretPlacementsOf(config, placedIn([pusher("publish")], { app: undefined }));
   assert.deepEqual(perRun.sandbox[0]!.pushes, [{ slot: "app", sign: false, signingKey: true }]);
   const noKey = secretPlacementsOf(
-    { git: { credentials: [{ match: "*", token: "T" }] } },
+    { secrets: tokens("T"), git: { credentials: [{ match: "*", token: "T" }] } },
     placedIn([pusher("publish")], { app: undefined }),
   );
   assert.deepEqual(noKey.sandbox[0]!.pushes, [{ slot: "app", sign: false }]);
@@ -684,7 +750,7 @@ test("jr2 up refuses a push with no matching entry, an entry with no credential,
         { git: { credentials: [{ match: "*", token: "T" }] } },
         placedIn([pusher("publish")], { app: "git@github.com:ourorg/app.git" }),
       ),
-    /over ssh can spend; add sshKey: "<a Secret with identity and known_hosts>" to it/,
+    /over ssh can spend; add sshKey: \{ secretRef: \{ name: "<a Secret with identity and known_hosts>" \} \} to it/,
   );
   assert.throws(
     () =>
@@ -724,14 +790,14 @@ test("jr2 up refuses a push with no matching entry, an entry with no credential,
   assert.throws(
     () =>
       refuseEffectSecrets(
-        { git: { credentials: [{ match: "*", sshKey: "k" }] } },
+        { git: { credentials: [{ match: "*", sshKey: key("k") }] } },
         placedIn([pusher("publish")], { app: "http://git.example.com/acme/app.git" }),
       ),
     /over http:\/\/, .*bind the slot to the ssh url \(git\.credentials entry "\*" then pushes with its ssh key\)/,
   );
   assert.doesNotThrow(() =>
     refuseEffectSecrets(
-      { git: { credentials: [{ match: "*", sshKey: "k" }] } },
+      { git: { credentials: [{ match: "*", sshKey: key("k") }] } },
       placedIn([pusher("publish")], { app: "git@git.example.com:acme/app.git" }),
     ),
   );
@@ -746,10 +812,14 @@ test("jr2 up accepts a credentialed command beside a GPG-signing push: the Works
   // ADR-0068 rule 2: the Effector's one lock keeps a GPG push and a credentialed command from being
   // live together, so jr2 up refuses neither the pair nor a per-run slot beside a GPG entry.
   const config: JR2Config = {
-    secrets: [{ name: "aws", value: VALUE }],
+    secrets: tokens("aws", "T"),
     git: {
       credentials: [
-        { match: "github.com/ourorg/", token: "T", sign: { gpgKey: "k", name: "jr2 bot", email: "bot@example.test" } },
+        {
+          match: "github.com/ourorg/",
+          token: "T",
+          sign: { gpgKey: key("k"), name: "jr2 bot", email: "bot@example.test" },
+        },
       ],
     },
   };

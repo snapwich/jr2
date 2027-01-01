@@ -42,7 +42,8 @@ import {
   type EffectorPlan,
   LABEL_GIT_PUSH,
   LABEL_GIT_CLONE,
-  type GitCloneSecret,
+  type GitClone,
+  type GitPush,
   type HarnessConfig,
   type JR2Config,
   isStdioServer,
@@ -600,11 +601,12 @@ export function instanceObjects(opts: {
   imageRefs: Record<string, unknown>;
   /** `priorityClasses` from jr2.config.ts (ADR-0060): the classes to name instead of jr2's own. */
   priorityClasses?: PriorityClasses;
-  /** Each `git.credentials` entry's push Secret (ADR-0051). */
-  gitPush?: { secrets: ReadonlyArray<{ name: string; data: Record<string, string> }> };
-  /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the Repo cache spends. The
-   * Orchestrator never holds it. */
-  gitClone?: readonly GitCloneSecret[];
+  /** The push folder of each `git.credentials` entry (ADR-0051): jr2's own Secret holds what each one is, and a
+   * token that is a literal. */
+  gitPushes?: readonly GitPush[];
+  /** The clone token of each `git.credentials` entry (ADR-0068): a literal is in jr2's own Secret. The Orchestrator
+   * never holds it. */
+  gitClones?: readonly GitClone[];
   /** The report of the Requirements of this converge (ADR-0089). */
   requirements?: RequirementsReport;
 }): string {
@@ -662,27 +664,31 @@ export function instanceObjects(opts: {
       metadata: meta(IMAGES_CONFIGMAP),
       data: { [IMAGES_KEY]: imagesJson },
     },
-    // Each entry's clone Secret (ADR-0068), in Flux's key names: the Repo cache reads the one that its config names
-    // for the entry. The Orchestrator neither writes nor reads it.
-    ...(opts.gitClone ?? []).map(
-      (s): KubeManifest => ({
-        apiVersion: "v1",
-        kind: "Secret",
-        metadata: meta(s.name, { [LABEL_GIT_CLONE]: "true" }),
-        type: "Opaque",
-        stringData: s.data,
-      }),
+    // The clone token of an entry that is a literal (ADR-0068): only the Repo cache mounts it. A token of the user's
+    // Secret has no copy here.
+    ...(opts.gitClones ?? []).flatMap((c): KubeManifest[] =>
+      c.value === undefined
+        ? []
+        : [
+            {
+              apiVersion: "v1",
+              kind: "Secret",
+              metadata: meta(c.secret, { [LABEL_GIT_CLONE]: "true" }),
+              type: "Opaque",
+              stringData: { [c.key]: c.value },
+            },
+          ],
     ),
-    // Each entry's push Secret (ADR-0051): what it pushes and signs with, in Flux's key names where
-    // Flux has them. The operator mounts it in the Effector of each Workspace's Custodian whose Repo's url the entry's
-    // match covers; nothing else mounts it (ADR-0068).
-    ...(opts.gitPush?.secrets ?? []).map(
-      (s): KubeManifest => ({
+    // What each entry pushes and signs with (ADR-0051): names, and a token that is a literal. The operator mounts it,
+    // beside the keys of the user's Secrets that the entry names, in the Effector of each Workspace's Custodian whose
+    // Repo's url the entry's match covers; nothing else mounts it (ADR-0068).
+    ...(opts.gitPushes ?? []).map(
+      (p): KubeManifest => ({
         apiVersion: "v1",
         kind: "Secret",
-        metadata: meta(s.name, { [LABEL_GIT_PUSH]: "true" }),
+        metadata: meta(p.folder, { [LABEL_GIT_PUSH]: "true" }),
         type: "Opaque",
-        data: s.data,
+        stringData: p.data,
       }),
     ),
     ...heldSecretObjects(opts.held, meta, opts.convergedPods),
@@ -962,20 +968,20 @@ export function trustObject(opts: {
   });
 }
 
-/** What the Instance can REACH (ADR-0018), as the `harness` container of each Custodian reads it: the custom provider
- * without its key, the catalog gateways, and the MCP servers (ADR-0079) — a remote one's url and the NAME of its
- * secret, never a value. The converged facts carry it to a Workspace's Custodian, the Instance Custodian's `harness`
+/** What the Instance can REACH (ADR-0018), as the `harness` container of each Custodian reads it: the custom provider,
+ * the catalog gateways, and the MCP servers (ADR-0079). The provider and a remote server each have a url and the NAME
+ * of their secret, never a value. The converged facts carry it to a Workspace's Custodian, the Instance Custodian's `harness`
  * container gets it as the value of `JR2_HARNESS_JSON`, and the check pod reads it from its own ConfigMap (ADR-0019). */
 export function harnessConfigJson(harness: HarnessConfig | undefined, mcp?: JR2Config["mcp"]): string {
   return JSON.stringify(
     {
-      // apiKey is deliberately dropped: it is a held secret (ADR-0059) — the Custodian holds
-      // it, the Harness's env holds its Stand-in, and a ConfigMap is no place for either.
       provider: harness?.provider
         ? {
             id: harness.provider.id,
             api: harness.provider.api,
             baseUrl: harness.provider.baseUrl,
+            // The name of a Held secret (ADR-0059): the Harness sends its Stand-in.
+            secret: harness.provider.secret,
             // Token limits are model properties, not credentials — they ride the ConfigMap
             // so the Harness can register the provider with them.
             contextWindow: harness.provider.contextWindow,

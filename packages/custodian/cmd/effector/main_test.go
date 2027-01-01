@@ -66,6 +66,8 @@ const jiraSecret = "jira-secret-value-0123"
 type effector struct {
 	cmd *exec.Cmd
 	out *lockedBuffer
+	// secrets is the folder of its Effect secrets.
+	secrets string
 	// orch is the port of the Orchestrator's wire; health, the loopback port of /healthz.
 	orch, health string
 	// orchPriv is the Orchestrator's key of the placement `instance`; pub, the Effector's given key.
@@ -155,7 +157,7 @@ func tryEffector(t *testing.T, scheme, host, port string, extra ...string) *effe
 		scheme, host, port), 0o400))
 	orchPub, orchPriv, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
-	e := &effector{out: &lockedBuffer{}, orch: freePort(t), health: freePort(t), orchPriv: orchPriv,
+	e := &effector{out: &lockedBuffer{}, secrets: filepath.Join(dir, "secrets"), orch: freePort(t), health: freePort(t), orchPriv: orchPriv,
 		pub: givenKey(t, filepath.Join(dir, "keys"))}
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(instanceEnv(dir, orchPub, []string{freePort(t), e.health, e.orch, freePort(t)}), extra...)
@@ -238,6 +240,53 @@ func TestTheBinaryRunsAnHttpEffectAndScrubsItsAnswer(t *testing.T) {
 	ready := regexp.MustCompile(`(?m)^jr2\.effector action=ready placement=[a-z]+ replica=\S+ secrets=\S*\bjira\b\S* targets=\d+$`)
 	if !ready.MatchString(e.out.String()) {
 		t.Fatalf("no ready line in the log form: %s", e.out.String())
+	}
+}
+
+// ADR-0068: a value that rotates while the Effector runs is spent by the next Effect, and the value before it is
+// scrubbed still. A value that the Effector refuses stops each Effect that names it, and the old one is not spent.
+func TestTheBinarySpendsARotatedSecretWithNoNewStart(t *testing.T) {
+	const next = "jira-rotated-value-4567"
+	asked := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")+" after "+jiraSecret)
+	}))
+	defer upstream.Close()
+	e := startEffector(t, upstream.URL)
+	body := fmt.Sprintf(`{"kind":"http","method":"GET","url":[{"text":%q}],"auth":{"bearer":{"secret":"jira"}},"timeoutMs":5000,"maxBody":1000}`, upstream.URL)
+	rotate := func(value string) {
+		t.Helper()
+		file := filepath.Join(e.secrets, ".next")
+		must(t, os.WriteFile(file, []byte(value), 0o400))
+		must(t, os.Rename(file, filepath.Join(e.secrets, "jira")))
+	}
+	rotate(next)
+	if status, raw := e.call(t, "POST", "/effects/two", body); status != 202 {
+		t.Fatalf("got %d %s", status, raw)
+	}
+	if _, raw := e.call(t, "GET", "/effects/two", ""); !strings.Contains(raw, `"body":"[secret:jira] after [secret:jira]"`) {
+		t.Fatalf("got %s", raw)
+	}
+	rotate("short")
+	if status, raw := e.call(t, "POST", "/effects/three", body); status != 202 {
+		t.Fatalf("got %d %s", status, raw)
+	}
+	_, raw := e.call(t, "GET", "/effects/three", "")
+	if !strings.Contains(raw, `"outcome":"refused"`) || !strings.Contains(raw, "secret jira is shorter than 8 characters") {
+		t.Fatalf("got %s", raw)
+	}
+	if asked != 1 {
+		t.Fatalf("the upstream was asked %d times", asked)
+	}
+	out := e.out.String()
+	if !strings.Contains(out, "jr2.effector action=reload secrets=jira\n") ||
+		!strings.Contains(out, "jr2.effector action=reload-refused secret=jira reason=") {
+		t.Fatalf("the log does not say the change: %s", out)
+	}
+	if strings.Contains(out, next) || strings.Contains(out, jiraSecret) {
+		t.Fatalf("the log holds a value: %s", out)
 	}
 }
 

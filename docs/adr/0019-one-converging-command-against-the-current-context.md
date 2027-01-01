@@ -117,12 +117,13 @@ The layers of `up`:
   [ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)), to refuse an open slot nobody
   bound, and to see which urls need a key. For an Instance with a Repo Slot it deploys the Instance's cache, one pod
   with a volume, and tells it each bound identity, which the cache probes; no object names a Repo (ADR-0051). There is
-  no `repos` config list and no host `repos/` directory. Private repos: `git.credentials` matches each url to a token
-  env var or an ssh Secret by longest prefix (ADR-0051); the scaffold's wildcard entry makes `JR2_GIT_TOKEN` from `.env`
-  the default path for https; for ssh URLs whose entry names a Secret that does not exist, `up` asks where the key comes
-  from: a new deploy key pair in the cluster (the recommended default, public key printed to register), a local key, or
-  one pasted on stdin ([ADR-0047](0047-the-git-ssh-key-source-is-the-users-choice.md)); a "no" stops the converge. A
-  personal key never enters a cluster silently: only by that explicit, warned choice.
+  no `repos` config list and no host `repos/` directory. Private repos: `git.credentials` matches each url to a token of
+  the `secrets` list or an ssh Secret by longest prefix (ADR-0051); the scaffold's wildcard entry names an ssh Secret
+  and no token, so an https url is cloned anonymously until the user adds one; for ssh URLs whose entry names a Secret
+  that does not exist, `up` asks where the key comes from: a new deploy key pair in the cluster (the recommended
+  default, public key printed to register), a local key, or one pasted on stdin
+  ([ADR-0047](0047-the-git-ssh-key-source-is-the-users-choice.md)); a "no" stops the converge. A personal key never
+  enters a cluster silently: only by that explicit, warned choice.
 - **The Fence**: `up` writes NetworkPolicies in the Instance's namespace and nothing else: the policy that denies all
   traffic of each Sandbox and Command pod, before the first such pod, the policy that closes each script pod and query
   pod, and the policies of the Instance's own pods (ADR-0084). The Orchestrator's policy admits its ports 4000 and 9464

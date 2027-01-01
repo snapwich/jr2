@@ -580,6 +580,19 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "pushed" workflow in mode "diverged" detached
       Then the push after the rewrite is diverged, and the remote still holds the first push
 
+    @own-instance
+    Scenario: a signing key that is rotated in its Secret signs the next push of a live Workspace
+      The Effector mounts the signing key from the user's own Secret (ADR-0051), so a key that is rotated
+      there signs the next push of a Workspace that runs, with no `jr2 up` and no new pod. The remote
+      trusts only the new key.
+
+      Given the seed's push remote trusts this scenario's keys, but for a signing key that is not rotated yet
+      And the kind instance is serving
+      When I start the "pushed" workflow in mode "signed" detached
+      And the signing key is rotated in its Secret, and the Workspace's Effector reads it
+      And the held Effect is released
+      Then the signed push published signed copies on the remote, which verify with the signer's key
+
   Rule: a GPG-signed push and a credentialed command of one Workspace started together both complete
     ADR-0068. The `gpgsigned` workflow starts a credentialed command and a GPG-signed push at
     once, in parallel regions of one Workspace. The command runs in a Command pod and the push in
@@ -681,7 +694,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "sibling" workflow in mode "review" detached
       Then the run's Sandbox becomes Ready
       When the Agent's bash sends the "PROBE_KEY" Stand-in from its env to the model's host
-      Then the Agent's bash held the "PROBE_KEY" Stand-in and no "JR2_PROVIDER_API_KEY"
+      Then the Agent's bash held the "PROBE_KEY" Stand-in and no "FAKE_MODEL_KEY"
       And the model's host received the value of "PROBE_KEY", and no Stand-in
 
   Rule: a Sandbox is an ordinary host, and nothing stops the work an Agent normally does
@@ -837,13 +850,13 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the Agent's bash finds no Stand-in in its env, because its workspace() grants no secret
       And the provider key is nowhere in the harness container of the Workspace's Custodian or in its Sandbox
       And the provider key is nowhere in the harness container of the Instance Custodian
-      And the Custodian's log names "JR2_PROVIDER_API_KEY" and never the key
+      And the Custodian's log names "FAKE_MODEL_KEY" and never the key
 
     Scenario: a stand-in sent to a host the secret is not bound to arrives as it left
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      When Workspace code in the Sandbox sends the Stand-in of "JR2_PROVIDER_API_KEY" to the unbound echo
+      When Workspace code in the Sandbox sends the Stand-in of "FAKE_MODEL_KEY" to the unbound echo
       Then the unbound echo received the stand-in, and not the key
 
     Scenario: a Sandbox that is granted no secret of the model's host cannot resolve it

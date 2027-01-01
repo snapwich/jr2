@@ -11,8 +11,8 @@ warned and on purpose.
 ## Decision
 
 - **Three sources, one prompt**, when `up`'s walk of the registered Machines finds an ssh url on a bound Repo Slot
-  (ADR-0051) whose matching `git.credentials` entry names an `sshKey` Secret that does not exist (the scaffold's
-  wildcard entry names `jr2-git-ssh`): **generate a fresh in-cluster deploy keypair** (recommended, listed first,
+  (ADR-0051) whose matching `git.credentials` entry refers to an `sshKey` Secret that does not exist (the scaffold's
+  wildcard entry refers to `jr2-git-ssh`): **generate a fresh in-cluster deploy keypair** (recommended, listed first,
   today's behavior); **use a local key** (discovered `~/.ssh` candidates plus "other path"); or **paste one on stdin,
   hidden**. Declining all three bails: the cache would only fail on an unauthenticated clone later. A per-run slot's url
   is not on the walk and is never prompted for: an ssh url first seen at attach fails that attach with the key hint, as

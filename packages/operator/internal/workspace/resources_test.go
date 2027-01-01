@@ -61,7 +61,7 @@ func TestEachEmptyDirOfTheCustodianHasASizeLimit(t *testing.T) {
 	withTrust, noTrust := input(t), input(t)
 	noTrust.C.Trust = ""
 	for _, in := range []Input{withTrust, noTrust} {
-		pod, err := CustodianPod(in, []string{"jr2-git-push-acme"})
+		pod, err := CustodianPod(in, []PushFolder{*in.C.GitCredentials[0].Push})
 		if err != nil {
 			t.Fatal(err)
 		}

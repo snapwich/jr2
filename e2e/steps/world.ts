@@ -275,7 +275,7 @@ export class E2EWorld {
   /** @kind: the scripted MODEL this scenario's pods talk to (ADR-0038). The pod runs the stock
    * Harness, so this is the only fake left in the tier — see `lib/fake-provider.ts`. */
   provider?: FakeProvider;
-  /** The key the scripted model wants (ADR-0059) — this scenario's `harness.provider.apiKey`, which
+  /** The key the scripted model wants (ADR-0059) — this scenario's value of `harness.provider.secret`, which
    * `proxy` holds and the `harness` container must not. */
   providerKey?: string;
   /** @kind: the scripted Anthropic Messages model (ADR-0038, ADR-0086): the model of each Agent whose
@@ -462,7 +462,7 @@ export class E2EWorld {
     this.namespace = `jr2e2e-${randomBytes(3).toString("hex")}`;
     this.dir = KIND_DIR;
     // HTTPS under the tier's own CA (the instance's `caBundle`), and a key per scenario (ADR-0059):
-    // `harness.provider.apiKey` is a held secret, so the only way a turn reaches this model is
+    // `harness.provider.secret` names a held secret, so the only way a turn reaches this model is
     // through the Custodian. The model has a NAME, as a hosted provider has: `model` in the
     // scenario's namespace, a Service with no selector whose one endpoint is this host
     // (`modelService`, applied before the first `jr2 up`). The leaf names it, and the Custodian

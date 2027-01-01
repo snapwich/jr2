@@ -120,6 +120,8 @@ which calls the model as a Turn does. If the check fails, `jr2 up` stops and pri
 
 `jr2 up` asks your model for one tool call, from inside the cluster:
 
+<!-- output: not run -->
+
 ```text
 → .env: LOCAL_MODEL_URL
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
@@ -129,7 +131,7 @@ seats: workflow "triage" — who may send what, per state (ADR-0015)
   triage.clarify gate: [answer]
 agents: triager (carried by 2 workflow machine(s))
 …
-provider: checking local/qwen4-35b-a3b, with no held key (harness.provider has no apiKey), through the check pod's proxy, as a Turn calls it
+provider: checking local/qwen4-35b-a3b, with no held key (harness.provider has no secret), through the check pod's proxy, as a Turn calls it
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 …
 provider: local/qwen4-35b-a3b reachable, and it completed a tool call

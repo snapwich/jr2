@@ -455,10 +455,10 @@ test("the door runs no Egress refusal: its config has no .env, so a key read fro
     states: { working: { invoke: { id: "coder", src: "coder", input: { prompt: "go", cwd: "/work" } } } },
   });
   const workflows = [{ name: "ticket", machine: workspace(body, { repos: { app: "https://example.test/app.git" } }) }];
+  const provider = { id: "vllm", api: "openai-completions", baseUrl: "https://vllm.example.test/v1" };
   const inCluster: JR2Config = {
-    harness: {
-      provider: { id: "vllm", api: "openai-completions", baseUrl: "https://vllm.example.test/v1", apiKey: undefined },
-    },
+    secrets: [{ name: "VLLM_KEY", value: undefined }],
+    harness: { provider: { ...provider, secret: "VLLM_KEY" } },
   };
   const lines = await assemblyRefusals({ config: inCluster, workflows });
   assert.deepEqual(
@@ -468,11 +468,9 @@ test("the door runs no Egress refusal: its config has no .env, so a key read fro
   );
   // Host-side, a provider with no key at all and no entry passes too: the Custodian calls the model, and
   // the Egress list governs Workspace code alone.
-  assert.doesNotThrow(() => secretPlacementsOf(inCluster, placementWalkOf(workflows)));
+  assert.doesNotThrow(() => secretPlacementsOf({ harness: { provider } }, placementWalkOf(workflows)));
   // And with the key that `.env` gives the host, it passes.
-  const host: JR2Config = {
-    harness: { provider: { ...inCluster.harness!.provider!, apiKey: "a-long-enough-key-value" } },
-  };
+  const host: JR2Config = { ...inCluster, secrets: [{ name: "VLLM_KEY", value: "a-long-enough-key-value" }] };
   assert.doesNotThrow(() => secretPlacementsOf(host, placementWalkOf(workflows)));
 });
 

@@ -106,14 +106,17 @@ test("resolveModel: an unknown provider throws — never a silent fallback", () 
   assert.throws(() => resolveModel(modelsFor(vllm, {}), "ghost/m"), /resolves to nothing/);
 });
 
-test("keyless fallback: no JR2_PROVIDER_API_KEY resolves the placeholder, never unconfigured", async () => {
+test("keyless fallback: a provider with no secret resolves the placeholder, never unconfigured", async () => {
   const auth = await modelsFor(vllm, {}).getAuth("vllm");
   assert.equal(auth?.auth.apiKey, "unused");
 });
 
-test("keyless fallback: the env's JR2_PROVIDER_API_KEY — a Stand-in, which the Custodian swaps (ADR-0059) — wins", async () => {
-  const auth = await modelsFor(vllm, { JR2_PROVIDER_API_KEY: "jr2-held-JR2_PROVIDER_API_KEY" }).getAuth("vllm");
-  assert.equal(auth?.auth.apiKey, "jr2-held-JR2_PROVIDER_API_KEY");
+test("keyless fallback: a provider that names a secret sends its Stand-in, which the Custodian swaps (ADR-0059)", async () => {
+  const auth = await modelsFor(
+    { provider: { ...vllm.provider!, secret: "VLLM_KEY" } },
+    { VLLM_KEY: "jr2-held-VLLM_KEY" },
+  ).getAuth("vllm");
+  assert.equal(auth?.auth.apiKey, "jr2-held-VLLM_KEY");
 });
 
 test("mapThinkingLevel: every jr2 level passes through to pi unmapped", () => {

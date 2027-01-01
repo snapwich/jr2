@@ -22,6 +22,7 @@ import (
 	"github.com/snapwich/jr2/packages/custodian/internal/dialguard"
 	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
 	"github.com/snapwich/jr2/packages/custodian/internal/secrets"
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets/secretstest"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
@@ -38,11 +39,10 @@ func runner(t *testing.T, srv *httptest.Server, names ...string) *Runner {
 		roots.AddCert(srv.Certificate())
 	}
 	return &Runner{
-		Secrets:  held,
-		Config:   &secrets.Config{Version: 1, Placement: "instance", Targets: []secrets.Target{{Scheme: u.Scheme, Host: u.Hostname(), Port: port, Secrets: names}}},
-		Scrubber: scrub.New(held),
-		Roots:    roots,
-		Guard:    loopbackExempt,
+		Held:   secretstest.Source(held),
+		Config: &secrets.Config{Version: 1, Placement: "instance", Targets: []secrets.Target{{Scheme: u.Scheme, Host: u.Hostname(), Port: port, Secrets: names}}},
+		Roots:  roots,
+		Guard:  loopbackExempt,
 	}
 }
 
@@ -170,8 +170,7 @@ func TestASecretInAResponseHeaderNameComesBackNamed(t *testing.T) {
 	}))
 	defer srv.Close()
 	r := runner(t, srv)
-	r.Secrets = map[string]string{"pw": pw}
-	r.Scrubber = scrub.New(r.Secrets)
+	r.Held = secretstest.Source(map[string]string{"pw": pw})
 	out := r.Run(context.Background(), request(srv.URL))
 	if out.Outcome != wire.OutcomeResponse {
 		t.Fatalf("got %+v", out)
@@ -399,7 +398,7 @@ func TestAnUntrustedCertificateIsUnreachable(t *testing.T) {
 }
 
 func TestMissingNamesASecretTheEffectorDoesNotHold(t *testing.T) {
-	r := &Runner{Secrets: held}
+	r := &Runner{Held: secretstest.Source(held)}
 	req := request("https://x.example.com")
 	req.Auth = &wire.Auth{Bearer: &wire.SecretRef{Secret: "absent"}}
 	if got := r.Missing(req); got != "absent" {

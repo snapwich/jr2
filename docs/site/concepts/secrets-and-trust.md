@@ -3,8 +3,8 @@ title: Secrets and trust
 description: Where jr2 keeps each credential, the keys and tokens it makes, and what a caller sees without one.
 ---
 
-jr2 keeps each credential of the `secrets` list, the key of `harness.provider.apiKey`, and each key of its own out of
-the [Sandbox](../reference/glossary.md#sandbox), where [Workspace code](../reference/glossary.md#workspace-code) runs. A
+jr2 keeps each credential of the `secrets` list, each git credential, and each key of its own out of the
+[Sandbox](../reference/glossary.md#sandbox), where [Workspace code](../reference/glossary.md#workspace-code) runs. A
 [Custodian](../reference/glossary.md#custodian), outside the Sandbox, holds the credentials that the work of a Workspace
 uses. The [Orchestrator](../reference/glossary.md#orchestrator) holds the keys of jr2's own. A
 [Command pod](../reference/glossary.md#command-pod) holds only the Effect secrets that its one command names, and none
@@ -52,12 +52,36 @@ each place that names it, and to no other place:
   it, not of the entry.
 - An entry that nothing names goes nowhere, and [`jr2 up`](../reference/cli.md#up) warns about it.
 
-[`harness.provider.apiKey`](../reference/config.md#harness-provider-apikey) is a Held secret too. Each Custodian whose
-Agents use the custom provider holds it, and it goes only to the host of `harness.provider.baseUrl`.
+Two more fields name an entry of the list:
+
+- [`harness.provider.secret`](../reference/config.md#harness-provider-secret) makes it a Held secret. Each Custodian
+  whose Agents use the custom provider holds it. With no `hosts`, it goes only to the host of
+  `harness.provider.baseUrl`.
+- A `token` in [`git.credentials`](../reference/config.md#git-credentials) makes it a git token (see
+  [Git credentials](#git-credentials)).
+
+In each field of `jr2.config.ts`, a plain string that gives a secret is a name of this list. A Kubernetes Secret is
+always a reference, such as `{ secretRef: { name } }`.
 
 `jr2 up` reads the values on your computer, from your shell or `.env`. It writes each value only into the Secrets of the
-containers that hold it. An entry can also name a key of a Secret that you manage, with `valueFrom`. `jr2 up` does not
-copy that Secret: the container that holds the value mounts it.
+containers that hold it. An entry can also name a key of a Secret that you manage, with `valueFrom`. A tool such as
+External Secrets can write that Secret, for example from Vault. `jr2 up` does not copy it: the container that holds the
+value mounts that one key.
+
+### When a value changes
+
+A new value in a Secret that you manage reaches the pods that run, in about one minute, with no `jr2 up`:
+
+- `proxy` and the Repo cache spend the new value at their next request.
+- An Effector spends it at the next [Effect](../reference/glossary.md#effect) that starts. An Effect that runs keeps the
+  value that it started with. The Effector removes the old value from each output too, not only the new one.
+- A Command pod gets the value that the Secret holds when the pod starts.
+
+These two cases are different:
+
+- A value from `.env` changes only when you run `jr2 up` again.
+- A Hook that checks a token (`token`) compares it with a digest that `jr2 up` makes. Run `jr2 up` after you change that
+  token.
 
 ## Held secrets
 
@@ -311,13 +335,17 @@ The [`git.credentials`](../reference/config.md#git-credentials) entries give the
 Orchestrator matches a Repo to an entry, and the operator names the Secret of that entry in a pod. Neither reads a git
 credential:
 
-- The clone credential goes into a Secret that only the Repo cache reads. The Repo cache also gets the Git LFS files
-  with it, and sends it only to the origin of the Repo ([Architecture](architecture.md#large-files-in-the-repo-cache)).
+- Only the Repo cache reads the clone credential. The Repo cache also gets the Git LFS files with it, and sends it only
+  to the origin of the Repo ([Architecture](architecture.md#large-files-in-the-repo-cache)).
 - The push credential and the signing key go to the Effector of the Custodian of each Workspace that binds a Repo of the
   entry.
 
 A Repo url that comes from the run input must match an entry of the list, or the operator refuses to make the Sandbox.
 [Give the cluster git credentials](../guides/give-the-cluster-git-credentials.md) gives the fields.
+
+A token is an entry of the `secrets` list. An ssh key and a signing key are Secrets that you manage. jr2 mounts only the
+keys that it needs from each of your Secrets, and copies none of them. It writes a Secret of its own only for a token
+that `jr2 up` reads from your computer.
 
 ## The keys and the tokens
 
@@ -418,11 +446,11 @@ kept copy with `GET /runs/:runId/conversations`.
 
 - A model key goes in the `secrets` list. `jr2 up` refuses a known model key in `harness.env` or `sandbox.env`, or in a
   Secret or a ConfigMap that `harness.envFrom` or `sandbox.envFrom` names.
-- A Held secret goes only over `https://`. `jr2 up` refuses `harness.provider.apiKey` when `harness.provider.baseUrl` is
+- A Held secret goes only over `https://`. `jr2 up` refuses `harness.provider.secret` when `harness.provider.baseUrl` is
   not `https://`. A local model over plain `http://` has no key.
 - A Held secret goes only to a DNS name, never to an address: the Custodian checks the certificate of the host against
   the name. `jr2 up` and `jr2 check` refuse an address in each place that gives a Held secret its host: `hosts`,
-  `harness.provider.baseUrl` with `apiKey`, `harness.catalog.<id>.baseUrl`, and the `url` of an MCP server with a
+  `harness.provider.baseUrl` with a `secret`, `harness.catalog.<id>.baseUrl`, and the `url` of an MCP server with a
   `secret`. An address in any spelling is refused, such as `10.0.0.5`, `[fd00::5]:8443`, `127.1` or `localhost`. A model
   endpoint or an MCP server with no Held secret can be an address.
 - `sandbox.env` and `sandbox.envFrom` put each value into the `sandbox` container, and Workspace code can read it.
@@ -455,6 +483,8 @@ kept copy with `GET /runs/:runId/conversations`.
 - The Orchestrator has no right on a Secret. The operator names a Secret in a pod, and cannot get or list one.
 - `proxy` uses a changed value of a Held secret while the pods run, in about one minute. No pod restarts for it. While a
   value is bad, `proxy` refuses each request that needs it.
+- A Command pod that starts just after a change can hold the new value before its Effector does, for about one minute.
+  In that time, the Effector does not remove the new value from the output of that command.
 - In each container of a Sandbox pod, the system store holds the public roots,
   [`harness.caBundle`](../reference/config.md#harness-cabundle) and the CA of the Sandbox. The `sandbox` container keeps
   its image's own store too, with them added. Thus a private CA goes in `harness.caBundle`.

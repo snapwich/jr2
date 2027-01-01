@@ -282,7 +282,7 @@ func TestAFileThatChangesWhileItIsReadIsRefused(t *testing.T) {
 // ADR-0068: a secret of a `text` that the pod does not hold settles the command as one that could not start.
 func TestATextWithASecretThatThePodDoesNotHoldCouldNotStart(t *testing.T) {
 	r := newPodRig(t, "")
-	r.runner.Secrets["gone"] = "another-secret-value"
+	r.runner.Held().Values["gone"] = "another-secret-value"
 	req := r.withFiles([]wire.CommandFile{filled("a", wire.TextPart{Secret: new("gone")})}, words("touch", "ran")...)
 	r.notStarted("no secret file", r.inPod(req), "a: the Command pod could not write it: ENOENT")
 }

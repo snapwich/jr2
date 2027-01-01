@@ -82,7 +82,7 @@ export function modelsFor(
       createProvider({
         id: spec.id,
         baseUrl: spec.baseUrl,
-        auth: keylessAuth(env),
+        auth: customAuth(spec.secret, env),
         models: Object.keys(spec.models ?? {}).map((id) => customModel(spec, id)),
         api: api(),
       }),
@@ -490,14 +490,14 @@ const PI_LEVELS: Record<ThinkingLevel, ModelThinkingLevel> = {
 };
 
 /** pi refuses a keyless HTTP provider outright (`Provider is not configured`), so resolution
- * always answers: `JR2_PROVIDER_API_KEY` when set — a Stand-in, which the Custodian swaps for the
- * key toward the endpoint's host (ADR-0059) — else a value the keyless endpoints (vLLM/Ollama)
- * ignore. jr2's `apiKey` stays genuinely optional (ADR-0018). */
-function keylessAuth(env: Record<string, string | undefined>): ProviderAuth {
+ * always answers: the Stand-in of the Held secret that the spec names, which the Custodian swaps for
+ * the key toward the endpoint's host (ADR-0059), else a value the keyless endpoints (vLLM/Ollama)
+ * ignore. `harness.provider.secret` stays genuinely optional (ADR-0018). */
+function customAuth(secret: string | undefined, env: Record<string, string | undefined>): ProviderAuth {
   return {
     apiKey: {
-      name: "JR2_PROVIDER_API_KEY",
-      resolve: async () => ({ auth: { apiKey: env.JR2_PROVIDER_API_KEY || "unused" } }),
+      name: secret ?? "harness.provider.secret",
+      resolve: async () => ({ auth: { apiKey: (secret !== undefined && env[secret]) || "unused" } }),
     },
   };
 }

@@ -184,25 +184,38 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   that Repo and nothing else: the Orchestrator boots and serves without it.
 - **Credentials are matched by prefix, and only the cache holds a clone credential.** `jr2.config.ts` holds
   `git.credentials`, a list of `{ match, token?, sshKey? }`: `match` is a prefix on the identity (`github.com/ourorg/`,
-  or `*`), `token` names an env var whose value `jr2 up` writes into that entry's own clone Secret,
-  `jr2-git-<hash of match>` (labelled, and deleted when the entry no longer has one; an unset variable writes none);
-  `sshKey` names a Secret holding a deploy key; the url's scheme picks which field applies, and the longest match wins.
-  The cache mounts each entry's Secret, and `jr2 up` gives it the list, names only. For each Repo the cache resolves the
-  entry itself and reads only that entry's Secret; a token entry with no clone Secret gets none, and the clone is
-  anonymous. The Orchestrator, the operator and a Custodian hold no clone credential (ADR-0068). The Secret uses Flux's
-  key names (`username`/`password`; `identity`, `identity.pub`, `known_hosts`), so a Flux or Argo user reuses the Secret
-  they have. With a token, the cache's helper answers for the urls under the Repo's own path alone (scheme, host and
-  port, and the Repo's path with and without `.git`), and its clone, probe and fetch follow no redirect, so the token
-  never reaches an origin outside the entry, nor another repository of the same origin. A repository that moved, and
-  that its old url redirects to, is cloned by its new url. **The list is also the match.** A per-run url, a run input or
-  a ticket field, is otherwise a way to spend the cluster's credential against any host: one that matches no entry is
-  refused at attach, naming the list, and the operator and the cache each refuse it again
+  or `*`); `token` names an entry of the `secrets` list (ADR-0068), whose `value` or `valueFrom` says where the token
+  is; `sshKey` is `{ secretRef: { name } }`, a Secret of the user's that holds a deploy key; the url's scheme picks
+  which field applies, and the longest match wins. An entry with no `token` clones an https url anonymously. For each
+  entry the cache has a folder, `jr2-git-<hash of match>`, with the token alone, and for each ssh Secret a folder with
+  `identity` and `known_hosts` alone. `jr2 up` gives the cache the list, names only, and for each Repo the cache
+  resolves the entry itself and reads only that entry's folders. The Orchestrator, the operator and a Custodian hold no
+  clone credential (ADR-0068). An ssh Secret uses Flux's key names (`identity`, `identity.pub`, `known_hosts`), so a
+  Flux or Argo user reuses the Secret they have. With a token, the cache's helper answers for the urls under the Repo's
+  own path alone (scheme, host and port, and the Repo's path with and without `.git`), and its clone, probe and fetch
+  follow no redirect, so the token never reaches an origin outside the entry, nor another repository of the same origin.
+  A repository that moved, and that its old url redirects to, is cloned by its new url. **The list is also the match.**
+  A per-run url, a run input or a ticket field, is otherwise a way to spend the cluster's credential against any host:
+  one that matches no entry is refused at attach, naming the list, and the operator and the cache each refuse it again
   ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)). A
   static binding is code the Instance typechecked and deployed, so it is admitted without a match and cloned
   anonymously; a private one then fails at the cache with git's error. `jr2 init` scaffolds one wildcard entry,
-  `{ match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" }`, with a comment saying to narrow it before anything
-  untrusted can start a run, and that it also pushes: a `push()` whose Repo Slot url it matches, a per-run url included,
-  spends the same token or key. So the open match is in the user's file and commit, never implied.
+  `{ match: "*", sshKey: { secretRef: { name: "jr2-git-ssh" } } }`, with a comment saying to narrow it before anything
+  untrusted can start a run, how to add a token, and that it also pushes: a `push()` whose Repo Slot url it matches, a
+  per-run url included, spends the same token or key. So the open match is in the user's file and commit, never implied.
+- **A plain string names an entry of `secrets`, a Kubernetes Secret is always a reference, and jr2 copies neither.**
+  This is one rule for all of `jr2.config.ts`. A token is one value, and the `secrets` list already says where a value
+  comes from: `.env`, or a key of a Secret that the user, External Secrets or Sealed Secrets writes. A key is a set of
+  files under fixed names, so it is a whole Secret, `{ secretRef: { name } }`, in the form that `harness.envFrom` has.
+  When the config loads, a token that the list does not hold, a reference in a token's place and a plain string in a
+  key's place are each refused with the line to write. jr2 writes a Secret of its own only for a token whose entry has a
+  literal `value`, which has no other Secret (`jr2-git-<hash>` for a clone, in `jr2-git-push-<hash>` for a push;
+  labelled, and deleted when no entry needs it). Each other credential is mounted from the user's Secret, and only the
+  keys that jr2 reads: an unrelated key of that Secret is in no pod. So the credential is at rest in one object, and a
+  rotation needs no `jr2 up`: the kubelet writes the new value into the running pod in about a minute, and the cache and
+  the Effector read the file for each clone, fetch and push. The mounts of the user's Secrets are optional, so a Secret
+  that is absent holds back no pod: the clone or the push that needs it fails with the reason, and works when the Secret
+  exists.
 - **A Repo's LFS objects live in its cache, and its token stays on its own path.** A Repo that stores files with Git LFS
   needs no declaration: the commit's `.gitattributes` says so. The cache keeps the LFS objects beside the bare
   repository, in its `lfs/objects`, and gets only the objects that a Sandbox asks for and that a commit of the cache
@@ -225,30 +238,31 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   Repo's own origin: that server chooses the path of each href. An href on any other origin, as GitHub's object store
   is, gets only the headers of the batch answer. The server cannot change what a file holds, because the cache checks
   each object against its oid. An evicted cache takes its LFS objects with it.
-- **An entry may carry a push credential and a signing key** (ADR-0067), checked by shape when the config loads:
-  `push?: { sshKey } | { token }`, the credential a `push()` to a Binding under the entry spends — absent, the clone
-  credential pushes, and an entry with no credential admits a clone, never a push; a token goes Basic over https through
-  a credential helper only, which answers for the Binding's own host alone (ADR-0068); the push follows no redirect, so
-  the token never reaches an origin outside the entry. `sign?: { sshKey, name, email } | { gpgKey, name, email }`, the
-  key a `push({ sign: true })` signs with and the committer it signs as — explicit, so an auth key is never reused as a
-  signing key; an ssh key is the default format, a GPG key is a Secret with `private.asc` and no passphrase. `name` and
-  `email` are required: the Effector re-creates the commits, and a forge verifies a signature only when the committer
-  email belongs to the account that holds the key. The author line stays the Agent's. `committer?: { name, email }`, who
-  an unsigned `push({ squash: true })` is committed by, at the Effector's clock (ADR-0067): a squash is a new commit,
-  and without `sign` no signer names its committer; `jr2 up` refuses an unsigned squash whose entry has neither `sign`
-  nor `committer`.
+- **An entry may carry a push credential and a signing key** (ADR-0067), checked by shape when the config loads. Each
+  `token` and each key here has the forms of the clone fields. `push?: { sshKey } | { token }`, the credential a
+  `push()` to a Binding under the entry spends — absent, the clone credential pushes, and an entry with no credential
+  admits a clone, never a push; a token goes Basic over https through a credential helper only, which answers for the
+  Binding's own host alone (ADR-0068); the push follows no redirect, so the token never reaches an origin outside the
+  entry. `sign?: { sshKey, name, email } | { gpgKey, name, email }`, the key a `push({ sign: true })` signs with and the
+  committer it signs as — explicit, so an auth key is never reused as a signing key; an ssh key is the default format, a
+  GPG key is a Secret with `private.asc` and no passphrase. `name` and `email` are required: the Effector re-creates the
+  commits, and a forge verifies a signature only when the committer email belongs to the account that holds the key. The
+  author line stays the Agent's. `committer?: { name, email }`, who an unsigned `push({ squash: true })` is committed
+  by, at the Effector's clock (ADR-0067): a squash is a new commit, and without `sign` no signer names its committer;
+  `jr2 up` refuses an unsigned squash whose entry has neither `sign` nor `committer`.
 - **The operator places the push credential, by reference, when the url is known.** When a registered Machine pushes,
-  `jr2 up` writes each entry's push and sign credentials into that entry's own Secret, `jr2-git-push-<hash of match>`
-  (labelled, and deleted when the entry no longer has one), never per Workspace: a token in Flux's key names
-  (`username`, `password`); the keys of the Secret its ssh key names, copied as data and never decoded (`identity`,
-  `identity.pub`, `known_hosts`); the signing key as `sign.identity` or `sign.private.asc`; and `entry.json`, what the
-  entry is (its match, what it pushes with, the committer it signs as). An entry with no `push` field pushes with its
-  clone credentials, each over its own scheme, so the scaffold's wildcard holds both. An entry with nothing it can
-  place, its token unset or its key's Secret absent, gets no Secret, and `jr2 up` says why. The converged facts list
-  which entries have a Secret and what each can spend, names only. When the operator composes a Workspace's Custodian,
-  it matches each pushed slot's url, static, per-run or `customize()`-bound, one path, against the list (longest prefix,
-  the attach match), and mounts the matched entry's Secret into the Effector of that Custodian alone. It names the
-  Secret and reads no value (ADR-0001). The Effector holds only the entries mounted there, matches a push's url as the
+  each entry has one push folder, `jr2-git-push-<hash of match>`, never one per Workspace: `password` for a token;
+  `identity` and `known_hosts` for an ssh key; the signing key as `sign.identity` or `sign.private.asc`; and
+  `entry.json`, what the entry is (its match, what it pushes with, the committer it signs as). `jr2 up` writes
+  `entry.json` and a literal token into the Secret of that name, and the converged facts name the Secret and the key of
+  each other file, never a value. An entry with no `push` field pushes with its clone credentials, each over its own
+  scheme. `jr2 up` prints what each entry pushes and signs with, and warns about a key that no Secret holds yet. When
+  the operator composes a Workspace's Custodian, it matches each pushed slot's url, static, per-run or
+  `customize()`-bound, one path, against the list (longest prefix, the attach match), and mounts the matched entry's
+  folder into the Effector of that Custodian alone. It names each Secret and reads no value (ADR-0001). For each push,
+  the Effector copies the credentials of the entry into the scratch folder of that push, and the scrubber of that push
+  holds the values of those copies: so a push spends one value from its start to its end, and no output of it holds a
+  value that the scrubber does not know. The Effector holds only the entries mounted there, matches a push's url as the
   operator does, longest match first, and refuses a url outside the entry. No Sandbox and no Command pod holds a push
   credential ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
 - **A push is refused with a fix that works, at `jr2 up` for a static Binding and at provision for any url.** One rule
@@ -283,6 +297,16 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   asked for within its TTL.
 
 ## Considered options
+
+- **`token` as the name of an env var.** Rejected: the value then comes only from the env of the computer that runs
+  `jr2 up`, so a token that Vault or another store holds must also be on that computer.
+- **A `secretKeyRef` in the credentials entry itself.** Rejected: an entry of `secrets` already holds the two sources of
+  a value, and one token is often a git token and an Effect secret or a Held secret too. Two places to state one value
+  can disagree.
+- **A plain string for the Secret of an ssh key**, beside a plain string for a token. Rejected: the same form then names
+  two different things, and a wrong one is a Secret that never exists, not a refusal.
+- **Copy each key of the user's Secret into the entry's push Secret at `jr2 up`.** Rejected: the key is then at rest two
+  times, and a rotated one reaches no push until the next `jr2 up`.
 
 - **The NetworkPolicy alone as the gate, with no token.** Rejected: the policy admits each Custodian of the Instance, so
   each Custodian could fetch each Repo of the Instance, the per-run Repo of another run included.

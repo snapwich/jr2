@@ -32,16 +32,15 @@ const (
 
 var testAuth = "Basic " + base64.StdEncoding.EncodeToString([]byte(testUser+":"+testPassword))
 
-// tokenWorld is a world whose one entry, "*", names a clone Secret with the
-// test's token, mounted as the pod mounts it.
+// tokenWorld is a world whose one entry, "*", names a folder with the
+// test's token, as the pod mounts it.
 func tokenWorld(t *testing.T, rm *remote) *world {
 	t.Helper()
 	secrets := t.TempDir()
-	write(t, filepath.Join(secrets, "jr2-git-tok", secretKeyUsername), []byte(testUser+"\n"))
-	write(t, filepath.Join(secrets, "jr2-git-tok", secretKeyPassword), []byte(testPassword+"\n"))
+	write(t, filepath.Join(secrets, "jr2-git-tok", filePassword), []byte(testPassword+"\n"))
 	return newWorldOn(t, rm, func(o *Options) {
 		o.SecretsDir = secrets
-		o.Config = Config{Credentials: []CredentialEntry{{Match: "*", TokenSecret: "jr2-git-tok"}}}
+		o.Config = Config{Credentials: []CredentialEntry{{Match: "*", TokenFolder: "jr2-git-tok"}}}
 	})
 }
 
@@ -111,6 +110,32 @@ func TestATokenGoesToTheReposOwnOriginAlone(t *testing.T) {
 		if a != "" {
 			t.Fatalf("the LFS server on another origin got the credential %q", a)
 		}
+	}
+}
+
+// TestANewTokenGoesWithTheNextFetch: the cache reads the token at each
+// operation, so a value that the kubelet writes into the running pod is the
+// one that the next fetch spends. With no file, the clone fails with the cause
+// (ADR-0051).
+func TestANewTokenGoesWithTheNextFetch(t *testing.T) {
+	isolate(t)
+	rm := newTLSRemote(t)
+	w := tokenWorld(t, rm)
+	const second = "the-second-token-of-the-entry"
+	file := filepath.Join(w.cache.opts.SecretsDir, "jr2-git-tok", filePassword)
+	write(t, file, []byte(second+"\n"))
+	rm.want = "Basic " + base64.StdEncoding.EncodeToString([]byte(testUser+":"+second))
+	commitFile(t, rm.repo("org/app"), "a.txt", []byte("a\n"))
+	if out, err := tryGit("", "ls-remote", w.route("org/app")); err != nil || !strings.Contains(out, "refs/heads/main") {
+		t.Fatalf("the fetch with the new token failed: %v\n%s", err, out)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, rm.repo("org/other"), "a.txt", []byte("a\n"))
+	out, err := tryGit("", "ls-remote", w.route("org/other"))
+	if err == nil || !strings.Contains(out, errNoSecret.Error()) {
+		t.Fatalf("a clone with no token file: %v\n%s", err, out)
 	}
 }
 

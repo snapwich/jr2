@@ -24,12 +24,13 @@ export default defineConfig({
   // the Size of the Sandbox.
   sandbox: { resources: { limits: { memory: "2Gi", cpu: "1" } } },
   egress: ["public.ecr.aws", "*.cloudfront.net", "example.com"],
+  secrets: [{ name: "FAKE_MODEL_KEY", value: process.env.JR2_FAKE_PROVIDER_KEY }],
   harness: {
     provider: {
       id: "fake",
       api: "openai-completions",
       baseUrl: process.env.JR2_FAKE_PROVIDER_URL ?? "",
-      apiKey: process.env.JR2_FAKE_PROVIDER_KEY,
+      secret: "FAKE_MODEL_KEY",
       models: { "model-x": { contextWindow: 200_000, maxTokens: 4096 } },
     },
     caBundle: "../.tmp/fake-provider-ca.crt",

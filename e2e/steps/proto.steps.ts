@@ -156,7 +156,7 @@ Then(
     assert.ok(!spec.includes(this.providerKey), "the Sandbox pod's object holds no form of the provider key");
     const env = await kubectl(this, ["exec", `pod/${pod}`, "-c", SANDBOX_CONTAINER, "--", "env"]);
     assert.ok(!env.includes(this.providerKey), "the Sandbox container's env holds no provider key");
-    assert.doesNotMatch(env, /^JR2_PROVIDER_API_KEY=/m, "the Sandbox container's env names no provider key");
+    assert.doesNotMatch(env, /^FAKE_MODEL_KEY=/m, "the Sandbox container's env names no provider key");
     assert.equal(await scanSandbox(this, this.providerKey), "CLEAN", "no file of the Sandbox holds the provider key");
   },
 );

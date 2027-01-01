@@ -30,7 +30,7 @@ import (
 	"github.com/snapwich/jr2/packages/custodian/internal/identity"
 	"github.com/snapwich/jr2/packages/custodian/internal/kinds"
 	"github.com/snapwich/jr2/packages/custodian/internal/logline"
-	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets/secretstest"
 	"github.com/snapwich/jr2/packages/custodian/internal/spawner"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
@@ -123,10 +123,9 @@ func newScriptRig(t *testing.T) *scriptRig {
 	if err := os.WriteFile(filepath.Join(r.secrets, "jira"), []byte(heldSecret), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	scrubber := scrub.New(map[string]string{"jira": heldSecret})
-	r.runner = r.newRunner(scrubber)
+	r.runner = r.newRunner()
 	r.log = &syncBuffer{}
-	r.srv = New(Options{Runner: &kinds.Runner{CommandPod: r.runner}, Scripts: r.runner, Scrubber: scrubber,
+	r.srv = New(Options{Runner: &kinds.Runner{CommandPod: r.runner}, Scripts: r.runner, Scrubber: r.runner.Held.Scrubber,
 		Replica: wire.Replica{Name: "effector-a", Address: replicaAddress}, Hold: 5 * time.Second,
 		Log: logline.Logger(r.log)})
 	r.url = serveBoth(t, r.srv).URL
@@ -140,9 +139,9 @@ func newScriptRig(t *testing.T) *scriptRig {
 	return r
 }
 
-func (r *scriptRig) newRunner(scrubber *scrub.Scrubber) *commandkind.PodRunner {
-	return &commandkind.PodRunner{Guests: r.listen, SandboxRoot: r.pod.Work, PodRoot: r.dir, Tmp: r.tmp, Scrubber: scrubber,
-		Secrets:  map[string]string{"jira": heldSecret},
+func (r *scriptRig) newRunner() *commandkind.PodRunner {
+	return &commandkind.PodRunner{Guests: r.listen, SandboxRoot: r.pod.Work, PodRoot: r.dir, Tmp: r.tmp,
+		Held:     secretstest.Source(map[string]string{"jira": heldSecret}),
 		Sandbox:  func(ctx context.Context) (*guestwire.Conn, error) { return r.listen.Peer(ctx, sandboxValue) },
 		CloneURL: func(string) (string, error) { return "file://" + r.pod.Cache, nil }}
 }
@@ -1034,7 +1033,7 @@ func TestAScriptWhosePodIsLostEndsUnknown(t *testing.T) {
 		t.Fatal(a)
 	}
 	// Another Effector, as one that started again: the pod had its start.
-	r.srv.opts.Scripts = r.newRunner(r.srv.opts.Scrubber)
+	r.srv.opts.Scripts = r.newRunner()
 	r.script("POST", "again", r.openBody(openedValue, r.pod.Tip()))
 	_, state := r.script("GET", "again", nil)
 	if state.State != wire.ScriptEnded || !strings.Contains(state.Reason, "had a start already") {

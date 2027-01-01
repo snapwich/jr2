@@ -250,7 +250,7 @@ const TABLE = [
     env: [{ name: "NO_COLOR", description: "draws the git ssh key menu without highlight" }],
     summary: "converge the current kube context to this instance",
     lines: [
-      "reads each `git.credentials` token from the env var it names, after the Instance's .env",
+      "reads the env vars that `jr2.config.ts` names, after the Instance's .env",
       "before the cluster work, sets the text between the jr2-docs markers in AGENTS.md to the docs index of the Kit version, and nothing else; a folder with no markers is left alone",
     ],
     output: ACTIVITY,

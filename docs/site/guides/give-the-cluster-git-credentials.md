@@ -23,17 +23,25 @@ identity is the host and the path of the url, with no scheme, no user and no `.g
 - `match` is a prefix of the identity, such as `github.com/<you>/`, or `*` for each Repo.
 - When two or more entries match, the longest `match` wins. When two have the same length, the first entry wins.
 - The scheme of the url selects the credential. An `https://` url uses `token`. An ssh url uses `sshKey`.
+- `token` is the name of an entry of [`secrets`](../reference/config.md#secrets). That entry gives the value.
+- `sshKey` is a Kubernetes Secret, written as `{ secretRef: { name: "<secret>" } }`.
 - An entry with no `token` and no `sshKey` lets its Repos through the match. The cluster clones them with no credential.
   If the entry also has no `push` field, the cluster never pushes to them.
 
-`jr2 init` writes one entry, `{ match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" }`. It matches each Repo.
+`jr2 init` writes one entry, `{ match: "*", sshKey: { secretRef: { name: "jr2-git-ssh" } } }`. It matches each Repo. It
+has no `token`, so the cluster clones an `https://` url with no credential until you add one.
 
 ## Use a token over https
 
 Make a token at your git host. On GitHub, make a fine-grained personal access token for the repositories that the
 cluster uses. Give it "Contents: Read-only" to clone, or "Contents: Read and write" to clone and push.
 
-Put the token in `.env`, under the name that the entry gives in `token`:
+The `secrets` entry tells jr2 where the value of the token is. Use `value` for a token in `.env`, and `valueFrom` for a
+token in a Secret of the cluster.
+
+### A token in .env
+
+The example at the top of this page reads the token from `.env`. Put the token there, under the name that `value` reads:
 
 ```sh
 GITHUB_TOKEN=<token>
@@ -46,25 +54,55 @@ jr2 up
 ```
 
 When a registered Machine has a [Workspace](../reference/glossary.md#workspace), `jr2 up` writes the token into a Secret
-for its entry:
+of jr2's own, and tells where the token goes:
+
+<!-- output: not run -->
 
 ```text
 …
-git.credentials "github.com/<you>/": clone Secret jr2-git-<hash>
+secret GITHUB_TOKEN: a git token of git.credentials "github.com/<you>/"
 …
 ```
 
-`<hash>` comes from the `match` of the entry, so it does not change between runs of `jr2 up`. Only the Repo cache reads
-this Secret. The [Agent](../reference/glossary.md#agent) never sees the token. The token goes to the git host with the
-user name `x-access-token`.
+The Repo cache reads the token to clone. The [Effector](../reference/glossary.md#effector) of a Workspace that pushes
+reads it to push. The [Agent](../reference/glossary.md#agent) never sees the token. The token goes to the git host with
+the user name `x-access-token`.
 
-When the variable is not set, `jr2 up` writes no Secret for the entry, and the cluster clones with no credential. A
-private Repo then fails to clone, and `jr2 status` shows the error of the Repo.
+When you change the token in `.env`, run `jr2 up` again. When the variable is not set, `jr2 up` stops and names it. See
+[Rules](#rules).
+
+### A token in Vault, or in a Secret of the cluster
+
+A Secret in the namespace of the [Instance](../reference/glossary.md#instance) can hold the token. Then you need no
+token in `.env`. Any tool can write the Secret: External Secrets from Vault or a different store, Sealed Secrets, or
+`kubectl`. Name the Secret and its key in `valueFrom`:
+
+<<< @/examples/guides/give-the-cluster-git-credentials/secret-of-the-cluster/jr2.config.ts
+
+For a token in Vault, this `ExternalSecret` makes the Secret `github`. It needs
+[External Secrets](https://external-secrets.io/latest/) in the cluster, and a `ClusterSecretStore`, here with the name
+`vault`:
+
+<<< @/examples/guides/give-the-cluster-git-credentials/external-secret.yaml
+
+Write the path of the secret in Vault in place of `<path>`. Save the file as `github.yaml`. Apply it in the namespace of
+the Instance, before you run `jr2 up`. When the namespace does not exist, make it first, with
+`kubectl create namespace <namespace>`:
+
+```sh
+kubectl -n <namespace> apply -f github.yaml
+```
+
+jr2 does not copy this Secret. The Repo cache and the Effector mount its one key. Thus a new token in Vault needs no
+`jr2 up`: External Secrets writes it into the Secret, and the kubelet then updates the mount in about one minute. The
+next clone, fetch or push uses the new token. A Workspace that runs uses it too.
 
 ## Use an ssh deploy key
 
 An ssh url uses the key in the Kubernetes Secret that `sshKey` names. The Secret holds the key under the key names that
-Flux uses: `identity` (the private key), and, optionally, `identity.pub` and `known_hosts`.
+Flux uses: `identity` (the private key), and, optionally, `identity.pub` and `known_hosts`. jr2 mounts `identity` and
+`known_hosts` from your Secret and copies neither. External Secrets or a different tool can write this Secret too, and a
+new key needs no `jr2 up`.
 
 ### Let jr2 up make the key
 
@@ -123,6 +161,7 @@ Make the Secret yourself in these cases:
 
 - A run gives the ssh url in its input. `jr2 up` does not see that url, so it does not ask.
 - A script runs `jr2 up`, and you want a key other than a new one.
+- A tool such as External Secrets writes the key. Then skip the commands below.
 
 First, get the host keys of your git host into a `known_hosts` file. Write the host, such as `github.com`, in place of
 `<host>`:
@@ -201,7 +240,14 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
   then faults:
   `Sandbox "<name>": the attach failed (500): the attach of slot "<slot>" failed: the Repo's url "<url>" has no https form that the cache takes: the url's host "<host>" is not a DNS name`.
 - When `jr2 up` or the Orchestrator loads the config, it refuses an entry with a wrong shape:
-  `<file> at git.credentials[<i>]<path>: <problem> — an entry is { match, token?, sshKey?, push?: { sshKey } | { token }, sign?: { sshKey | gpgKey, name, email }, committer?: { name, email } } (ADR-0051)`.
+  `<file> at git.credentials[<i>]<path>: <problem> — an entry is { match, token?, sshKey?, push?: { sshKey } | { token }, sign?: { sshKey | gpgKey, name, email }, committer?: { name, email } }; a token names an entry of secrets, and a key is { secretRef: { name } } (ADR-0051)`.
+- They also refuse a `token` that is not in the `secrets` list. The text gives the entry to add:
+  `<file> at git.credentials[<i>].token: "<NAME>" is not an entry of secrets — add it: secrets: [{ name: "<NAME>", value: process.env.<NAME> }], or with valueFrom: { secretKeyRef: { name, key } } in place of value (ADR-0051)`.
+- `jr2 up` refuses a token with no value, such as a variable that `.env` does not set:
+  `secrets[<i>] needs exactly one of value or valueFrom — <NAME> has neither, which is what an unset .env variable reads as: set <NAME> in .env, or reference a Secret with valueFrom: { secretKeyRef: { name, key } } (ADR-0059)`.
+- `jr2 up` refuses a `valueFrom` whose Secret does not exist. Make the Secret first. When External Secrets makes it,
+  wait until `kubectl -n <namespace> get externalsecret` shows that it is ready:
+  `secrets[<i>].valueFrom names Secret "<secret>", which does not exist in the instance's namespace — create it first: kubectl create secret generic <secret> --from-literal=<key>=... (ADR-0019, ADR-0059)`.
 - `jr2 up` stops when you select no key source:
   `<urls> bind over ssh and need the "<secret>" Secret — re-run and pick a key source, create the Secret yourself (kubectl -n <namespace> create secret generic <secret> --from-file=identity=<path>), or bind the urls over https (+ a token in git.credentials)`.
 - With no terminal and no `--yes`, `jr2 up` cannot ask. It prints this line, then stops with the refusal above:
@@ -210,15 +256,13 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
   `refusing the key from <where>: it is passphrase-protected. The in-cluster clone runs unattended and cannot answer a passphrase, and jr2 will not store a decrypted copy — use an unencrypted key, or let jr2 generate a deploy key`.
 - When a [Workflow](../reference/glossary.md#workflow) pushes, `jr2 up` checks each push and signing Secret. It warns
   when a Secret does not exist, or when it does not hold a key that it needs, such as `known_hosts`. The Effector of the
-  Workspace's Custodian then refuses a push under that entry until the Secret holds the key and you run `jr2 up` again:
-  `warning: git.credentials "<match>": <why> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)`.
-  `<why>` is `the Secret "<name>" does not exist in namespace <namespace>` or `the Secret "<name>" holds no key <key>`.
+  Workspace's Custodian then refuses a push under that entry until the Secret holds the key. It needs no `jr2 up`:
+  `warning: git.credentials "<match>": <why> — a push that needs it is refused until it exists (ADR-0051)`. `<why>` is
+  `the Secret "<name>" does not exist in namespace <namespace>` or `the Secret "<name>" holds no key <key>`.
 - `jr2 up` warns about an ssh url whose entry names no `sshKey`:
   `<url> is an ssh url and no git.credentials entry names a key for it — its cache clone will fail unless the host allows anonymous ssh`.
-- `jr2 up` refuses a push over `https://` to a url that a Machine binds, when the token variable is not set:
-  `Workspace of workflow "<workflow>": the push of Repo Slot "<slot>" (<url>): git.credentials entry "<match>" cannot push — its token's variable <NAME> is not set — set it in .env (ADR-0051)`.
-  For a Workspace inside a different Machine, `Workspace of workflow "<workflow>"` continues with its route, such as
-  ` → "<state>"`.
+- A token has 8 characters or more, because jr2 removes its value from each output. `jr2 up` refuses a shorter one. When
+  a Secret gets a shorter one later, the Effector refuses each push that uses it.
 - An attach whose base has a large file that the Repo cache cannot get fails. The run faults, and the Sandbox stays, so
   that you can look inside it. `<commit>` is the commit of `<base>`. `<why>`, `<files>` and `<list>` have the forms that
   [Cut a Worktree](cut-a-worktree.md#rules) gives:

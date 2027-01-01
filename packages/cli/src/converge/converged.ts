@@ -33,7 +33,6 @@ import {
   functionBounds,
   matchCredential,
   MODEL_KEYS,
-  PROVIDER_KEY_NAME,
   repoHostFault,
   repoIdentity,
   type CarriedEffect,
@@ -44,6 +43,8 @@ import {
   type EgressItem,
   type ContainerEnvEntry,
   type EnvFromKeys,
+  type GitClone,
+  type GitPush,
   type HeldManifest,
   type JR2Config,
   type PlacementWalk,
@@ -185,7 +186,15 @@ export type Converged = {
   orchestrator: { address: string; podLabels: Record<string, string> };
   priorityClass: string;
   trust?: string;
-  gitCredentials?: Array<{ match: string; push?: string; secrets?: string[] }>;
+  gitCredentials?: Array<{
+    match: string;
+    /** The entry's push folder, `jr2-git-push-<hash of match>`, and its files: one key of one Secret each. */
+    push?: { name: string; files: SecretFile[] };
+    /** The key of your Secret that holds the clone token, when its entry of `secrets` has a `valueFrom`. */
+    token?: { secret: string; key: string };
+    /** Your Secrets that the entry names with a `secretRef`. */
+    secrets?: string[];
+  }>;
   clusterCidrs: string[];
   harnessConfig?: Record<string, unknown>;
   /** `harness.env` and each key of `harness.envFrom` as an entry of its own (`containerEnvOf`), for the
@@ -294,8 +303,10 @@ export type ConvergedInput = {
   priorityClass: string;
   /** The trust ConfigMap `jr2-ca`, when one is written (ADR-0020). */
   trust?: string;
-  /** The push Secret of each `git.credentials` entry that has one, by its match (ADR-0051). */
-  pushSecrets: ReadonlyMap<string, string>;
+  /** The push folder of each `git.credentials` entry that can push (ADR-0051). Empty when no Machine pushes. */
+  gitPushes: readonly GitPush[];
+  /** The clone token of each `git.credentials` entry that has one (ADR-0051). */
+  gitClones: readonly GitClone[];
   clusterCidrs: readonly string[];
   harnessConfig?: Record<string, unknown>;
   /** The values of the literal Effect secrets of the `secrets` list, by name: host-side only. */
@@ -547,7 +558,7 @@ function modelTarget(config: JR2Config, id: string, held: ReadonlySet<string>): 
     return {
       id: `model-${id}`,
       url: custom.baseUrl,
-      ...(held.has(PROVIDER_KEY_NAME) ? { secrets: [PROVIDER_KEY_NAME] } : {}),
+      ...(custom.secret !== undefined && held.has(custom.secret) ? { secrets: [custom.secret] } : {}),
     };
   }
   const keys = Object.keys(MODEL_KEYS).filter((n) => MODEL_KEYS[n]!.providers.includes(id));
@@ -666,7 +677,7 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
       return undefined;
     }
     const entry = matchCredential(identity, credentials);
-    return entry !== undefined ? input.pushSecrets.get(entry.match) : undefined;
+    return entry !== undefined ? input.gitPushes.find((p) => p.match === entry.match)?.folder : undefined;
   };
 
   const leftOut = Object.fromEntries(Object.entries(input.leftOut ?? {}).map(([c, nodes]) => [c, [...nodes]]));
@@ -857,12 +868,24 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     ...(input.trust !== undefined ? { trust: input.trust } : {}),
     ...(credentials.length
       ? {
-          gitCredentials: credentials.map((c) => ({
-            match: c.match,
-            ...(input.pushSecrets.get(c.match) !== undefined ? { push: input.pushSecrets.get(c.match)! } : {}),
-            // The user's Secrets that the entry names: the operator refuses each one in each tier of the env too.
-            ...(gitCredentialSecrets(c).length ? { secrets: gitCredentialSecrets(c) } : {}),
-          })),
+          gitCredentials: credentials.map((c) => {
+            const push = input.gitPushes.find((p) => p.match === c.match);
+            const token = input.gitClones.find((t) => t.match === c.match && t.value === undefined);
+            return {
+              match: c.match,
+              ...(push !== undefined
+                ? {
+                    push: {
+                      name: push.folder,
+                      files: push.files.map(({ name, secret, key }) => ({ name, secret, key })),
+                    },
+                  }
+                : {}),
+              // The user's Secrets that the entry names: the operator refuses each one in each tier of the env too.
+              ...(token !== undefined ? { token: { secret: token.secret, key: token.key } } : {}),
+              ...(gitCredentialSecrets(c).length ? { secrets: gitCredentialSecrets(c) } : {}),
+            };
+          }),
         }
       : {}),
     clusterCidrs: [...input.clusterCidrs],

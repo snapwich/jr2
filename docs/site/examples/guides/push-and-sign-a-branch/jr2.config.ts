@@ -6,11 +6,13 @@ export default defineConfig({
       // Your Repos. The token clones and pushes. The key in the Secret jr2-git-sign signs the commits.
       {
         match: "github.com/<you>/",
-        token: "JR2_GIT_TOKEN",
-        sign: { sshKey: "jr2-git-sign", name: "<your name>", email: "<your email>" },
+        token: "GITHUB_TOKEN",
+        sign: { sshKey: { secretRef: { name: "jr2-git-sign" } }, name: "<your name>", email: "<your email>" },
       },
       // The entry that jr2 init writes, for each other Repo.
-      { match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" },
+      { match: "*", sshKey: { secretRef: { name: "jr2-git-ssh" } } },
     ],
   },
+  // The value of the token, from .env.
+  secrets: [{ name: "GITHUB_TOKEN", value: process.env.GITHUB_TOKEN }],
 });

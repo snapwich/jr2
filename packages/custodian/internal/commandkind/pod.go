@@ -81,7 +81,7 @@ import (
 	"github.com/snapwich/jr2/packages/custodian/internal/guestwire"
 	"github.com/snapwich/jr2/packages/custodian/internal/proxy"
 	"github.com/snapwich/jr2/packages/custodian/internal/pushkind"
-	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
@@ -150,10 +150,10 @@ type PodRunner struct {
 	// Tmp is the temporary folder of a Command pod's image ("" is /tmp), where a pinned Script can read and write files
 	// beside its clone and TMPDIR. Only tests set it.
 	Tmp string
-	// Secrets are the secrets this Effector holds: a command may name only these. The Effector
-	// sends none of them; it holds them to scrub the output (ADR-0068).
-	Secrets  map[string]string
-	Scrubber *scrub.Scrubber
+	// Held gives the secrets this Effector holds: a command may name only these. The Effector
+	// sends none of them; it holds them to scrub the output (ADR-0068). Each scrub takes them as they
+	// are then: a value can change while a command or a Script runs.
+	Held secrets.Source
 	// MaxBundle is the bound on a bundle's bytes; 0 is DefaultMaxBundle.
 	MaxBundle int64
 	// MaxFiles is the bound on the bytes of all files of one command; 0 is wire.MaxCommandFilesBytes.
@@ -179,12 +179,7 @@ func (r *PodRunner) Missing(req *wire.StartRequest) string {
 				"the cache (ADR-0068): " + err.Error()
 		}
 	}
-	for _, name := range req.Secrets() {
-		if _, ok := r.Secrets[name]; !ok {
-			return name
-		}
-	}
-	return ""
+	return r.Held().Missing(req.Secrets())
 }
 
 // Pin reads the tip of the cut's branch from the Sandbox's guest agent, when the start names no
@@ -205,10 +200,15 @@ func (r *PodRunner) Run(ctx context.Context, req *wire.StartRequest) wire.Output
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	run, cancel := context.WithTimeoutCause(ctx, timeout, errTimedOut)
 	defer cancel()
+	// A command does not start with a value that the scrubber would not match in its output.
+	if why := r.Held().Fault(req.Secrets()); why != "" {
+		return couldNotStart(ctx, why)
+	}
 	out := r.run(ctx, run, req.Command)
-	out.Reason = r.Scrubber.String(out.Reason)
+	s := r.Held.Scrubber()
+	out.Reason = s.String(out.Reason)
 	if c := out.Command; c != nil {
-		c.Stdout, c.Stderr = new(r.Scrubber.String(*c.Stdout)), new(r.Scrubber.String(*c.Stderr))
+		c.Stdout, c.Stderr = new(s.String(*c.Stdout)), new(s.String(*c.Stderr))
 	}
 	return out
 }
@@ -820,7 +820,7 @@ func bundleHeader(pin string, prerequisites []string) string {
 // execute runs the command in the pod to its outcome.
 func (r *PodRunner) execute(outer, run context.Context, pod *guestwire.Conn, spec *wire.CommandPodSpec) wire.Output {
 	// Each stream is scrubbed as it comes, across the parts' borders, BEFORE it is cut to its tail (ADR-0068).
-	out := newOutput(spec, r.Scrubber)
+	out := newOutput(spec, r.Held.Scrubber())
 	end := program(run, pod, theCommand, spawnOf(r.podRoot(), pod.Path(run), spec), out.write)
 	switch end.outcome {
 	case wire.OutcomeNotStarted:

@@ -17,7 +17,6 @@ type reservedEnvTable struct {
 		Name string `json:"name"`
 		Role string `json:"role"`
 	} `json:"names"`
-	KitHeld []string `json:"kitHeld"`
 }
 
 func readReservedEnvTable(t *testing.T) reservedEnvTable {
@@ -59,9 +58,6 @@ func TestTheReservedNamesAreTheTable(t *testing.T) {
 	if got, want := sortedKeys(reservedHeld), tab.names("trust", "proxy", "loader", "container", "domain"); !slices.Equal(got, want) {
 		t.Errorf("reservedHeld is %v, the table's is %v", got, want)
 	}
-	if got, want := sortedKeys(kitHeld), slices.Sorted(slices.Values(tab.KitHeld)); !slices.Equal(got, want) {
-		t.Errorf("kitHeld is %v, the table's is %v", got, want)
-	}
 	for _, v := range trustEnv() {
 		if !reservedEnv[v.Name] {
 			t.Errorf("trustEnv sets %s, which is not reserved", v.Name)
@@ -70,7 +66,7 @@ func TestTheReservedNamesAreTheTable(t *testing.T) {
 }
 
 // A Held secret's name is refused at converge when it is a name of the table or starts with
-// `JR2_`, except a name of a Held secret that jr2 itself makes (ADR-0059).
+// `JR2_` (ADR-0059).
 func TestAHeldSecretTakesNoNameOfJr2(t *testing.T) {
 	tab := readReservedEnvTable(t)
 	held := func(name string) error {
@@ -84,12 +80,6 @@ func TestAHeldSecretTakesNoNameOfJr2(t *testing.T) {
 	for _, name := range refused {
 		if err := held(name); err == nil || !strings.Contains(err.Error(), "jr2's own") || !strings.Contains(err.Error(), name) {
 			t.Errorf("a Held secret named %s: %v", name, err)
-		}
-	}
-	for _, name := range tab.KitHeld {
-		// The example's Workspace can already hold it: a second one is held two times, not jr2's.
-		if err := held(name); err != nil && strings.Contains(err.Error(), "jr2's own") {
-			t.Errorf("the kit's Held secret %s is refused: %v", name, err)
 		}
 	}
 }

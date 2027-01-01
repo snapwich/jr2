@@ -879,6 +879,7 @@ terminal. The pages do not use `--detach`.
 - The two `jr2.config.ts` files show only the result. The file that `jr2 init` writes has more comments, and you keep
   them. For Anthropic, the scaffold has the `secrets` line as a comment: page 3 tells the reader to remove the `//`. For
   Local, page 3 tells the reader to add the `harness` entry. Neither tab replaces the whole file.
+- `examples/shared/github-token/jr2.config.ts` shows the token that page 6 adds to the Instance, for both tabs.
 - For Local, `local` is the provider id in `jr2.config.ts`. The part after `local/` is the name that the endpoint gives
   for `GET /v1/models`.
 - `<address>` is an address of your computer that a pod can reach, such as its LAN address. `localhost` does not work
@@ -1010,14 +1011,14 @@ jr2 run task --input '{"prompt":"In docs/site/tutorial/greet, one test fails. Fi
 
 ### Page 6: Have your Assistant write a Machine
 
-| Fact          | Value                                                                                                                                                              |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| The Assistant | Claude Code, Codex or Cursor, opened in `my-instance`. It reads the `AGENTS.md` that `jr2 init` wrote.                                                             |
-| The file      | `workflows/fix.ts`, so the Workflow is `fix`.                                                                                                                      |
-| The Gate      | `review`, with the id `body.review`, because `workspace()` runs the body as `body`.                                                                                |
-| The events    | `request_changes`, with `{ "notes": "<text>" }`, and `approve`, with no input.                                                                                     |
-| The token     | A GitHub fine-grained personal access token for the fork only, with "Contents: Read and write". Page 6 makes it, and puts it in `.env` as `JR2_GIT_TOKEN=<token>`. |
-| The example   | `examples/get-started/have-your-assistant-write-a-machine/<tab>/fix.ts`: one result that typechecks.                                                               |
+| Fact          | Value                                                                                                                                                                                         |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The Assistant | Claude Code, Codex or Cursor, opened in `my-instance`. It reads the `AGENTS.md` that `jr2 init` wrote.                                                                                        |
+| The file      | `workflows/fix.ts`, so the Workflow is `fix`.                                                                                                                                                 |
+| The Gate      | `review`, with the id `body.review`, because `workspace()` runs the body as `body`.                                                                                                           |
+| The events    | `request_changes`, with `{ "notes": "<text>" }`, and `approve`, with no input.                                                                                                                |
+| The token     | A GitHub fine-grained personal access token for the fork only, with "Contents: Read and write". Page 6 makes it, puts it in `.env` as `GITHUB_TOKEN=<token>`, and adds it to `jr2.config.ts`. |
+| The example   | `examples/get-started/have-your-assistant-write-a-machine/<tab>/fix.ts`: one result that typechecks.                                                                                          |
 
 The reader gives the Assistant this prompt, with `<you>` and `<version>` replaced:
 
@@ -1025,8 +1026,9 @@ The reader gives the Assistant this prompt, with `<you>` and `<version>` replace
 Write a workflow named fix, in workflows/fix.ts. A coder Agent works in a Workspace on my fork, https://github.com/<you>/jr2.git, from the ref v<version>, in the Repo Slot target. It uses the model that workflows/task.ts uses. The run input is { prompt }, as for the task workflow. When the coder finishes, run node --test in docs/site/tutorial/greet in its Worktree. If the tests fail, send the output back to the coder. If they pass, a human reviews at a Gate named review, with the events request_changes (with notes) and approve. On request_changes, the coder continues with the notes. On approve, push the branch to my fork.
 ```
 
-- The `git.credentials` entry that `jr2 init` writes names `JR2_GIT_TOKEN`. The `push` Effect uses that token. `jr2 up`
-  refuses a push over `https://` when the token is not set.
+- The `git.credentials` entry that `jr2 init` writes has no `token`. Page 6 adds `token: "GITHUB_TOKEN"` to it, and the
+  entry of `secrets` that the name refers to. The `push` Effect uses that token. `jr2 up` stops when the variable is not
+  set.
 - The `push` Effect runs in the Effector of the Custodian, outside the Sandbox, so `github.com` needs no `egress` entry
   (ADR-0084).
 - The steps: make the token, `jr2 up`, then read the graph in the Console before the run. Then run `fix` with the task

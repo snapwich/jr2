@@ -22,8 +22,8 @@ import (
 // pod mounts. It holds names only: no value of a credential (ADR-0051).
 type Config struct {
 	// Credentials is the list of `git.credentials`: each entry's match, and
-	// the names of the Secrets that hold its clone credentials. The pod
-	// mounts each named Secret at `<SecretsDir>/<name>/`.
+	// the folders that hold its clone credentials. The pod mounts each named
+	// folder at `<SecretsDir>/<folder>/` (Shape.Credentials).
 	Credentials []CredentialEntry `json:"credentials"`
 	// ClusterCIDRs are the cluster's pod and Service CIDRs, which `jr2 up`
 	// reads from the cluster. The cache's NetworkPolicy admits ingress alone,
@@ -46,22 +46,22 @@ type Config struct {
 type CredentialEntry struct {
 	// Match is a prefix on the identity, or "*".
 	Match string `json:"match"`
-	// TokenSecret names the entry's clone Secret (`jr2-git-<hash of
-	// match>`), with Flux's keys `username` and `password`. Empty when the
-	// entry has no token, or when its variable was unset at `jr2 up`.
-	TokenSecret string `json:"tokenSecret,omitempty"`
-	// SSHSecret names the Secret of the entry's deploy key, with Flux's keys
-	// `identity` and, optionally, `known_hosts`.
-	SSHSecret string `json:"sshSecret,omitempty"`
+	// TokenFolder names the folder of the entry's token (`jr2-git-<hash of
+	// match>`), with the one file `password`. Empty when the entry has no
+	// token.
+	TokenFolder string `json:"tokenFolder,omitempty"`
+	// SSHFolder names the folder of the entry's deploy key, with the files
+	// `identity` and, optionally, `known_hosts`: Flux's key names.
+	SSHFolder string `json:"sshFolder,omitempty"`
 }
 
 // maxClusterCIDRs bounds `clusterCidrs`, as the operator's converged facts
 // bound them.
 const maxClusterCIDRs = 16
 
-// secretName is the shape of a Kubernetes object name, so that a name in the
+// folderName is the shape of a Kubernetes object name, so that a name in the
 // config cannot be a path that leaves SecretsDir.
-var secretName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+var folderName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 
 // LoadConfig reads and checks the config file.
 func LoadConfig(path string) (Config, error) {
@@ -93,9 +93,9 @@ func LoadConfig(path string) (Config, error) {
 		if e.Match == "" {
 			return Config{}, fmt.Errorf("%s: credentials[%d] has no match", path, i)
 		}
-		for _, name := range []string{e.TokenSecret, e.SSHSecret} {
-			if name != "" && !secretName.MatchString(name) {
-				return Config{}, fmt.Errorf("%s: credentials[%d] names the Secret %q, which is not an object name", path, i, name)
+		for _, name := range []string{e.TokenFolder, e.SSHFolder} {
+			if name != "" && !folderName.MatchString(name) {
+				return Config{}, fmt.Errorf("%s: credentials[%d] names the folder %q, which is not an object name", path, i, name)
 			}
 		}
 	}
@@ -132,13 +132,15 @@ func (c Config) entryFor(identity string) (CredentialEntry, bool) {
 	return best, length >= 0
 }
 
-// The keys of a clone Secret: Flux's names, so a Flux or Argo user reuses the
-// Secret they have (ADR-0051).
+// The files of a folder of clone credentials, and the user name that goes with
+// a token (ADR-0051). A forge reads the token as the password of a Basic pair
+// and takes any user name; this is the one that GitHub names, and the one of a
+// push (packages/custodian/internal/pushkind HelperUser).
 const (
-	secretKeyUsername   = "username"
-	secretKeyPassword   = "password"
-	secretKeyIdentity   = "identity"
-	secretKeyKnownHosts = "known_hosts"
+	filePassword   = "password"
+	fileIdentity   = "identity"
+	fileKnownHosts = "known_hosts"
+	tokenUser      = "x-access-token"
 	// envUsername and envPassword carry an https credential to the helper,
 	// so the token is never in argv or on disk outside its mount.
 	envUsername      = "JR2_GIT_USERNAME"
@@ -147,7 +149,7 @@ const (
 )
 
 // errNoSecret is a credential that the entry names and the pod does not hold.
-var errNoSecret = errors.New("the entry's Secret is not mounted")
+var errNoSecret = errors.New("the Secret of the git.credentials entry, or its key, does not exist")
 
 // credentialEnv is the environment and the git config of each git and
 // git-lfs that the cache runs against the Repo's remote. The url's scheme
@@ -170,17 +172,17 @@ func (s *Server) credentialEnv(r Repo, token bool) (env []string, cfg [][2]strin
 	case schemeHTTPS:
 		// A token goes over https alone: over http it would be the token
 		// in the clear. An http url is fetched with no credential.
-		if entry.TokenSecret == "" || !token {
+		if entry.TokenFolder == "" || !token {
 			break
 		}
-		dir := filepath.Join(s.opts.SecretsDir, entry.TokenSecret)
-		password, err := os.ReadFile(filepath.Join(dir, secretKeyPassword))
+		// Read at each operation, so a value that the kubelet wrote into the
+		// running pod is the one that the next clone or fetch spends.
+		password, err := os.ReadFile(filepath.Join(s.opts.SecretsDir, entry.TokenFolder, filePassword))
 		if err != nil {
-			return nil, nil, "", fmt.Errorf("%w: %s (%v)", errNoSecret, entry.TokenSecret, err)
+			return nil, nil, "", fmt.Errorf("%w: match %q (%v)", errNoSecret, entry.Match, err)
 		}
-		username, _ := os.ReadFile(filepath.Join(dir, secretKeyUsername))
 		env = append(env,
-			envUsername+"="+strings.TrimSpace(string(username)),
+			envUsername+"="+tokenUser,
 			envPassword+"="+strings.TrimSpace(string(password)))
 		// git matches the helper's key against the url with its path. git-lfs
 		// sends the path to `git credential fill` only when useHttpPath holds
@@ -192,18 +194,18 @@ func (s *Server) credentialEnv(r Repo, token bool) (env []string, cfg [][2]strin
 				[2]string{"credential." + scope + ".useHttpPath", "true"})
 		}
 	case schemeSSH:
-		if entry.SSHSecret == "" {
+		if entry.SSHFolder == "" {
 			break
 		}
-		dir := filepath.Join(s.opts.SecretsDir, entry.SSHSecret)
-		key, err := os.ReadFile(filepath.Join(dir, secretKeyIdentity))
+		dir := filepath.Join(s.opts.SecretsDir, entry.SSHFolder)
+		key, err := os.ReadFile(filepath.Join(dir, fileIdentity))
 		if err != nil {
-			return nil, nil, "", fmt.Errorf("%w: %s (%v)", errNoSecret, entry.SSHSecret, err)
+			return nil, nil, "", fmt.Errorf("%w: match %q (%v)", errNoSecret, entry.Match, err)
 		}
 		// ssh refuses a key file that its group can read, and a Secret's
 		// mount with an fsGroup is one. So the key is copied into a file of
 		// the pod's scratch folder that only the cache's user reads.
-		identity := filepath.Join(s.opts.ScratchDir, "ssh", entry.SSHSecret)
+		identity := filepath.Join(s.opts.ScratchDir, "ssh", entry.SSHFolder)
 		if len(key) > 0 && key[len(key)-1] != '\n' {
 			key = append(key, '\n')
 		}
@@ -215,8 +217,8 @@ func (s *Server) credentialEnv(r Repo, token bool) (env []string, cfg [][2]strin
 		// which is the old cache agent's stance; the volume keeps it across a
 		// restart.
 		knownHosts, strict := filepath.Join(s.opts.StateDir(), "known_hosts"), "accept-new"
-		if _, err := os.Stat(filepath.Join(dir, secretKeyKnownHosts)); err == nil {
-			knownHosts, strict = filepath.Join(dir, secretKeyKnownHosts), "yes"
+		if _, err := os.Stat(filepath.Join(dir, fileKnownHosts)); err == nil {
+			knownHosts, strict = filepath.Join(dir, fileKnownHosts), "yes"
 		}
 		sshArgs = fmt.Sprintf("-i %s -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=%s "+
 			"-o StrictHostKeyChecking=%s -F /dev/null", identity, knownHosts, strict)

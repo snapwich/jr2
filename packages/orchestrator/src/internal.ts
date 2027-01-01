@@ -52,6 +52,7 @@ export {
   serviceMonitorLabels,
 } from "./config/config.ts";
 export type {
+  GitCredential,
   HarnessConfig,
   PriorityClasses,
   SandboxConfig,
@@ -62,19 +63,13 @@ export type {
 export { DOCKERD_CONTAINER, SANDBOX_PRIVILEGED_POLICY } from "./config/docker.ts";
 export { parseEgressList } from "./config/egress.ts";
 export type { EgressItem } from "./config/egress.ts";
-export { LABEL_GIT_CLONE, gitCloneSecretsOf } from "./config/git-clone.ts";
-export type { GitCloneSecret } from "./config/git-clone.ts";
-export { LABEL_GIT_PUSH, gitPushPlansOf, gitPushSecretName } from "./config/git-push.ts";
-export type { GitPushManifest } from "./config/git-push.ts";
+export { GIT_TOKEN_FILE, LABEL_GIT_CLONE, gitClonesOf } from "./config/git-clone.ts";
+export type { GitClone } from "./config/git-clone.ts";
+export { LABEL_GIT_PUSH, gitPushSecretName, gitPushesOf } from "./config/git-push.ts";
+export type { GitPush } from "./config/git-push.ts";
 export { containerEnvLiterals, containerEnvOf, envFromSkipped } from "./config/harness-env.ts";
 export type { ContainerEnvEntry, EnvFromKeys } from "./config/harness-env.ts";
-export {
-  PROVIDER_KEY_NAME,
-  heldHostFault,
-  heldHostRefusal,
-  heldSecretsOf,
-  workspaceHeldPod,
-} from "./config/held-secrets.ts";
+export { heldHostFault, heldHostRefusal, heldSecretsOf, workspaceHeldPod } from "./config/held-secrets.ts";
 export type { HeldBinding, HeldManifest } from "./config/held-secrets.ts";
 export { imageContextDigest } from "./config/images.ts";
 export type { ImageRefs } from "./config/images.ts";

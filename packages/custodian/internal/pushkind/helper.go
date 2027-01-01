@@ -14,7 +14,7 @@ const HelperUser = "x-access-token"
 
 // Helper is git's credential helper for a token push, and this binary is it (`effector
 // git-credential get`): git asks it over a pipe, so the token crosses neither argv nor git's env.
-// It reads the token from the file JR2_GIT_TOKEN_FILE names — a path in the Effector's own mount,
+// It reads the token from the file JR2_GIT_TOKEN_FILE names — the call's own copy of the token,
 // never a value — and answers only `get`, and only for protocol https at the host
 // JR2_GIT_TOKEN_HOST names (the Binding's own): a request for another origin gets nothing, so the
 // token never leaves the entry that matched the Binding. `store` and `erase` are no-ops.

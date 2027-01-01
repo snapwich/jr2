@@ -57,12 +57,51 @@
   "gitCredentials": [
     {
       "match": "github.com/acme/",
-      "push": "jr2-git-push-acme"
+      "push": {
+        "name": "jr2-git-push-5bb6f1cd",
+        "files": [
+          {
+            "name": "entry.json",
+            "secret": "jr2-git-push-5bb6f1cd",
+            "key": "entry.json"
+          },
+          {
+            "name": "password",
+            "secret": "github",
+            "key": "token"
+          }
+        ]
+      },
+      "token": {
+        "secret": "github",
+        "key": "token"
+      }
     },
     {
       "match": "gitlab.example.com/",
+      "push": {
+        "name": "jr2-git-push-ea71d43f",
+        "files": [
+          {
+            "name": "entry.json",
+            "secret": "jr2-git-push-ea71d43f",
+            "key": "entry.json"
+          },
+          {
+            "name": "password",
+            "secret": "jr2-git-push-ea71d43f",
+            "key": "password"
+          },
+          {
+            "name": "sign.identity",
+            "secret": "signer",
+            "key": "identity"
+          }
+        ]
+      },
       "secrets": [
-        "gitlab-deploy-key"
+        "gitlab-deploy-key",
+        "signer"
       ]
     }
   ],
@@ -75,6 +114,7 @@
       "id": "local",
       "api": "openai-completions",
       "baseUrl": "https://vllm.lab.example/v1",
+      "secret": "VLLM_API_KEY",
       "models": [
         {
           "id": "qwen"
@@ -284,17 +324,14 @@
             ]
           },
           {
-            "name": "JR2_PROVIDER_API_KEY",
+            "name": "VLLM_API_KEY",
             "secret": "jr2-held-secrets-ws-eb64aeeb48406af4",
-            "key": "JR2_PROVIDER_API_KEY",
+            "key": "VLLM_API_KEY",
             "hosts": [
               "vllm.lab.example"
             ],
             "headers": [
-              "authorization",
-              "x-api-key",
-              "x-goog-api-key",
-              "api-key"
+              "authorization"
             ]
           }
         ],
@@ -310,7 +347,7 @@
             "id": "model-local",
             "url": "https://vllm.lab.example/v1",
             "secrets": [
-              "JR2_PROVIDER_API_KEY"
+              "VLLM_API_KEY"
             ]
           },
           {
@@ -332,7 +369,7 @@
       "harness": {
         "heldSecrets": [
           "ANTHROPIC_API_KEY",
-          "JR2_PROVIDER_API_KEY",
+          "VLLM_API_KEY",
           "LINEAR_TOKEN"
         ],
         "grantedSecrets": [
@@ -349,7 +386,7 @@
           }
         ],
         "push": [
-          "jr2-git-push-acme"
+          "jr2-git-push-5bb6f1cd"
         ]
       },
       "effector": {},
@@ -420,17 +457,14 @@
         ],
         "held": [
           {
-            "name": "JR2_PROVIDER_API_KEY",
+            "name": "VLLM_API_KEY",
             "secret": "jr2-held-secrets-ws-0d559abbb339840b",
-            "key": "JR2_PROVIDER_API_KEY",
+            "key": "VLLM_API_KEY",
             "hosts": [
               "vllm.lab.example"
             ],
             "headers": [
-              "authorization",
-              "x-api-key",
-              "x-goog-api-key",
-              "api-key"
+              "authorization"
             ]
           }
         ],
@@ -439,7 +473,7 @@
             "id": "model-local",
             "url": "https://vllm.lab.example/v1",
             "secrets": [
-              "JR2_PROVIDER_API_KEY"
+              "VLLM_API_KEY"
             ]
           }
         ],
@@ -447,7 +481,7 @@
       },
       "harness": {
         "heldSecrets": [
-          "JR2_PROVIDER_API_KEY"
+          "VLLM_API_KEY"
         ]
       },
       "secrets": {},

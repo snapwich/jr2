@@ -21,8 +21,8 @@ import (
 
 	"github.com/snapwich/jr2/packages/custodian/internal/dialguard"
 	"github.com/snapwich/jr2/packages/custodian/internal/httpkind"
-	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
 	"github.com/snapwich/jr2/packages/custodian/internal/secrets"
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets/secretstest"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
@@ -156,7 +156,7 @@ func setup(t *testing.T, f *fake) (*Runner, *httptest.Server) {
 	}
 	held := map[string]string{"acme-token": token}
 	// The http kind's own client: no proxy, a new connection for each request, no redirect followed.
-	return &Runner{Secrets: held, Config: config, Scrubber: scrub.New(held), Guard: loopbackExempt}, srv
+	return &Runner{Held: secretstest.Source(held), Config: config, Guard: loopbackExempt}, srv
 }
 
 // loopbackExempt is the guard of the tests: their servers listen on loopback, which the guard
@@ -242,7 +242,7 @@ func TestEventStreamIsReadToTheAnswerPastANotification(t *testing.T) {
 func TestA401IsRefused(t *testing.T) {
 	f := &fake{answer: func(http.ResponseWriter, map[string]any) { t.Error("the request was sent") }}
 	r, _ := setup(t, f)
-	r.Secrets["acme-token"] = "another-token-0123456789"
+	r.Held().Values["acme-token"] = "another-token-0123456789"
 	out := r.Run(context.Background(), call("post", `{}`))
 	if out.Outcome != wire.OutcomeRefused || !strings.Contains(out.Reason, "HTTP 401") {
 		t.Fatalf("outcome %q (%s)", out.Outcome, out.Reason)
@@ -341,11 +341,11 @@ func TestAServerOrSecretNotInTheConfigIsRefusedWithNothingSent(t *testing.T) {
 		!strings.Contains(out.Reason, "nothing was sent") {
 		t.Fatalf("an unknown server: %q (%s)", out.Outcome, out.Reason)
 	}
-	delete(r.Secrets, "acme-token")
+	delete(r.Held().Values, "acme-token")
 	if out := r.Run(context.Background(), call("post", `{}`)); out.Outcome != wire.OutcomeRefused {
 		t.Fatalf("a secret not held: %q (%s)", out.Outcome, out.Reason)
 	}
-	r.Secrets["acme-token"] = token
+	r.Held().Values["acme-token"] = token
 	r.Config.Targets = nil
 	if out := r.Run(context.Background(), call("post", `{}`)); out.Outcome != wire.OutcomeRefused ||
 		!strings.Contains(out.Reason, "not a host") {

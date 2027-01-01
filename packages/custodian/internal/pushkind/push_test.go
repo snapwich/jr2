@@ -22,6 +22,9 @@ import (
 
 // TestMain lets the test binary be the credential helper and ssh's ProxyCommand, as the Effector
 // binary is in a pod, and a git-lfs-transfer server.
+// always is the scrubber of secrets that do not change.
+func always(s *scrub.Scrubber) func() *scrub.Scrubber { return func() *scrub.Scrubber { return s } }
+
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "git-credential" {
 		// syscall.Exit, not os.Exit: under -coverprofile the test binary's exit hook writes
@@ -137,7 +140,7 @@ func newFixtureFormat(t *testing.T, sign, format string) *fixture {
 		GitRoot:  gitRoot,
 		Scratch:  filepath.Join(p.Root, "scratch"),
 		Helper:   exemptHelper(t, p.Root),
-		Scrubber: scrub.New(nil),
+		Scrubber: always(scrub.New(nil)),
 		// The tests' servers listen on loopback, which the guard always refuses.
 		Guard: &dialguard.Guard{TestExempt: loopback},
 		// The tests' remotes are local paths.

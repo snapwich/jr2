@@ -68,8 +68,18 @@ func testTheEffector(t *testing.T, in Input, pod *corev1.Pod, e corev1.Container
 	if s := es.Sources[1].Secret; s.Name != "user-slack" || len(s.Items) != 1 || s.Items[0].Key != "webhook" || s.Items[0].Path != "slack" {
 		t.Fatalf("a valueFrom is the user's own Secret, by reference, at the secret's name: %+v", s)
 	}
-	if v := vols["push-0"].Secret; v == nil || v.SecretName != "jr2-git-push-acme" || *v.DefaultMode != 0o400 {
-		t.Fatalf("push Secret: %+v", vols["push-0"])
+	// The push folder: jr2's own Secret must exist, and the user's key may be absent (ADR-0051).
+	ps := vols["push-0"].Projected
+	if ps == nil || *ps.DefaultMode != 0o400 || len(ps.Sources) != 2 {
+		t.Fatalf("push folder: %+v", vols["push-0"])
+	}
+	if s := ps.Sources[0].Secret; s.Name != "jr2-git-push-acme" || s.Optional != nil ||
+		!slices.Equal(s.Items, []corev1.KeyToPath{{Key: "entry.json", Path: "entry.json"}}) {
+		t.Fatalf("the entry of a push folder: %+v", s)
+	}
+	if s := ps.Sources[1].Secret; s.Name != "github" || s.Optional == nil || !*s.Optional ||
+		!slices.Equal(s.Items, []corev1.KeyToPath{{Key: "token", Path: "password"}}) {
+		t.Fatalf("a token of the user's Secret is that one key, by reference: %+v", s)
 	}
 	cfg := vols["effector-config"].ConfigMap
 	if cfg == nil || len(cfg.Items) != 2 || cfg.Items[0].Key != EffectorConfigKey || cfg.Items[1].Key != ReposKey {
@@ -81,30 +91,44 @@ func testTheEffector(t *testing.T, in Input, pod *corev1.Pod, e corev1.Container
 	}
 }
 
-func TestPushSecrets(t *testing.T) {
+func TestPushFolders(t *testing.T) {
 	in := input(t)
 	creds := in.C.GitCredentials
-	if e := LongestMatch("github.com/acme/app", creds); e == nil || e.Push != "jr2-git-push-acme-app" {
+	if e := LongestMatch("github.com/acme/app", creds); e == nil || e.Push.Name != "jr2-git-push-acme-app" {
 		t.Fatalf("the longest match: %+v", e)
 	}
-	if e := LongestMatch("github.com/acme/lib", creds); e == nil || e.Push != "jr2-git-push-acme" {
+	if e := LongestMatch("github.com/acme/lib", creds); e == nil || e.Push.Name != "jr2-git-push-acme" {
 		t.Fatalf("the shorter match: %+v", e)
 	}
 	if LongestMatch("evil.example/github.com/acme/", creds) != nil {
 		t.Fatal("a match is a prefix")
 	}
-	star := []GitCredential{{Match: "*", Push: "star"}, {Match: "h/", Push: "h"}}
-	if LongestMatch("h/x", star).Push != "h" || LongestMatch("g/x", star).Push != "star" {
+	star := []GitCredential{{Match: "*", Push: &PushFolder{Name: "star"}}, {Match: "h/", Push: &PushFolder{Name: "h"}}}
+	if LongestMatch("h/x", star).Push.Name != "h" || LongestMatch("g/x", star).Push.Name != "star" {
 		t.Fatal("* is below each other match")
 	}
-	got := PushSecrets(in.F, creds, []RepoEntry{
+	folders := PushFolders(in.F, creds, []RepoEntry{
 		{Identity: "github.com/acme/app"}, {Identity: "github.com/acme/lib"}, {Identity: "gitlab.example.com/x/y"},
+		{Identity: "git.example.org/x/y"},
 	})
-	// The static Repo's Secret first, then each matched entry's one time; an entry with no push
-	// Secret adds none.
-	if strings.Join(got, ",") != "jr2-git-push-gitlab,jr2-git-push-acme-app,jr2-git-push-acme" {
-		t.Fatalf("push Secrets: %v", got)
+	got := make([]string, 0, len(folders))
+	for _, p := range folders {
+		got = append(got, p.Name)
 	}
+	// The static Repo's folder first, then each matched entry's one time; an entry that cannot push
+	// adds none.
+	if strings.Join(got, ",") != "jr2-git-push-gitlab,jr2-git-push-acme-app,jr2-git-push-acme" {
+		t.Fatalf("push folders: %v", got)
+	}
+}
+
+// pushFolder is a push folder in the converged ConfigMap, each file a key of the folder's own Secret.
+func pushFolder(name string, files ...string) map[string]any {
+	list := make([]any, 0, len(files))
+	for _, f := range files {
+		list = append(list, map[string]any{"name": f, "secret": name, "key": f})
+	}
+	return map[string]any{"name": name, "files": list}
 }
 
 func TestTheCommandConvergedRefusals(t *testing.T) {
@@ -143,9 +167,21 @@ func TestTheCommandConvergedRefusals(t *testing.T) {
 		}, "is not a key"},
 		"an unknown field of a command": {func(m map[string]any) { deploy(m)["privileged"] = true }, `unknown field "privileged"`},
 		"an effector config not object": {func(m map[string]any) { coder(m)["effector"] = []any{} }, "cannot unmarshal array"},
-		"a push Secret name with a dot dot": {func(m map[string]any) {
-			m["gitCredentials"] = []any{map[string]any{"match": "x/", "push": "A_B"}}
-		}, "is not a Secret name"},
+		"a push folder with no Secret name": {func(m map[string]any) {
+			m["gitCredentials"] = []any{map[string]any{"match": "x/", "push": pushFolder("A_B", "entry.json")}}
+		}, `gitCredentials[0].push.name "A_B" is not a Secret name`},
+		"a push folder with another file": {func(m map[string]any) {
+			m["gitCredentials"] = []any{map[string]any{"match": "x/", "push": pushFolder("p", "entry.json", "config")}}
+		}, `gitCredentials[0].push.files[1].name "config" is no file of a push folder`},
+		"a push folder with no entry": {func(m map[string]any) {
+			m["gitCredentials"] = []any{map[string]any{"match": "x/", "push": pushFolder("p", "password")}}
+		}, `gitCredentials[0].push.files has no entry.json of the Secret "p"`},
+		"a push folder that no entry has": {func(m map[string]any) {
+			coder(m)["secrets"].(map[string]any)["push"] = []any{"other"}
+		}, `"other" is the push folder of no entry of gitCredentials`},
+		"a clone token with no key": {func(m map[string]any) {
+			m["gitCredentials"] = []any{map[string]any{"match": "x/", "token": map[string]any{"secret": "s", "key": "a/b"}}}
+		}, "gitCredentials[0].token.key"},
 		"a slot with a control character": {func(m map[string]any) {
 			deploy(m)["slot"] = "a\x01"
 		}, "is not a slot name"},

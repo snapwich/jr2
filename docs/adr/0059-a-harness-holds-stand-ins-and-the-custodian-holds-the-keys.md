@@ -286,9 +286,10 @@ Sandbox hold Stand-ins.
   entry is
   `{ name; value | valueFrom.secretKeyRef; hosts?; headers?, default `authorization`, `x-api-key`, `x-goog-api-key`, `api-key`; paths?; scheme? }`,
   and `harness.catalog` (a catalog provider id → `{ baseUrl }`). The list serves both sides (ADR-0068).
-  `harness.provider.apiKey` is an entry too, implicitly: `JR2_PROVIDER_API_KEY`, bound to its `baseUrl`'s host. So that
-  host is a DNS name (R5); a provider with no key can be at an address, because it holds no Held secret. `loadConfig`
-  checks the shape in both worlds.
+  `harness.provider.secret` names the entry of the custom provider's key, as `mcp.<name>.secret` names an MCP server's;
+  with no `hosts`, that entry is bound to the host of `baseUrl`. So that host is a DNS name (R5); a provider with no key
+  can be at an address, because it holds no Held secret. `loadConfig` checks the shape in both worlds, and that the list
+  holds each name that a field of the config gives.
 - **Naming is placement: a Custodian's `proxy` holds the Held secrets that something of its placement names.** Placement
   is read, never declared (`secretPlacementsOf`), and an entry's `hosts`, `headers`, `paths` and `scheme` are its
   binding, where and in which form `proxy` may put the value, never its placement:
@@ -299,7 +300,7 @@ Sandbox hold Stand-ins.
   | The Instance Custodian | the model keys of the `"none"` Agents it hosts, and the secrets of the MCP servers they name                                         |
 
   A model key is claimed by the PROVIDER: an Agent names its model, and jr2 knows which keys that provider reads
-  (`MODEL_KEYS`; the custom provider's id for `JR2_PROVIDER_API_KEY`). An Agent's Turns run in the Harness of the
+  (`MODEL_KEYS`; `harness.provider.secret` for the custom provider). An Agent's Turns run in the Harness of the
   Workspace below which it is declared, down to the next `workspace()`, unless it is `"none"`, whose Turns run on the
   Instance Harness ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). An MCP server's secret is claimed
   by the Agent that names the server in its `mcp` list (ADR-0079), and held where that Agent's Turns run. Of these, a
@@ -322,7 +323,7 @@ Sandbox hold Stand-ins.
   | R4  | Not exactly one of `value`/`valueFrom`; an empty value; a byte outside `0x20`–`0x7E`; leading or trailing space.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
   | R5  | A claimed entry with no `hosts` where no default exists; a wildcard, userinfo, a non-`https` scheme, a bare-host path, a bad port. A host that `proxy` refuses at its load: an address in any spelling (an IPv4 or IPv6 address, a name whose last label is a number, `localhost` and each name below it; ADR-0084), or a name that is not labels of letters, digits, `-` and `_` of 1 to 63 characters, at most 253 in all. Each host is checked, from a `hosts` entry, `harness.provider.baseUrl`, `harness.catalog.<id>.baseUrl` or an MCP server's `url`. A leaf of the Sandbox's CA names a name, and the Custodian checks the host's certificate against that name.                                                                  |
   | R6  | A `headers` entry that is not a lowercase token, or that frames or routes the request; a duplicate; explicit `headers` on an MCP server's secret that leave out `authorization`, where the Harness sends its Stand-in. A `scheme` that is not an RFC 7235 token of at most 64 characters, or that is `Basic`; a `scheme` other than `Bearer` on an MCP server's secret.                                                                                                                                                                                                                                                                                                                                                                    |
-  | R7  | `provider.apiKey` with a non-`https` `baseUrl`; a non-`https` catalog `baseUrl`; an MCP server with a `secret` and a non-`https` `url`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+  | R7  | `provider.secret` with a non-`https` `baseUrl`; a non-`https` catalog `baseUrl`; an MCP server with a `secret` and a non-`https` `url`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
   | R8  | A catalog key that is not a known provider, or that is the custom provider's id.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
   | R9  | Explicit `hosts` on a known model key that leave out where a carried Agent's provider sends its calls, or on an MCP server's secret that leave out the host of the `url` of a server that names it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
   | R10 | A `secretKeyRef` whose Secret or key does not exist.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -431,14 +432,13 @@ Sandbox hold Stand-ins.
     the Harness each keep their lists, and a test of each compares them with the table. No Held secret takes a name of
     any role, because its Stand-in is an env value of that name in each program of the Sandbox: `jr2 up` refuses it
     (R2), the operator at converge, and the Harness at its start. A `JR2_` name is jr2's too: `jr2 up` refuses it as a
-    Held secret's name, and the operator refuses each but `JR2_PROVIDER_API_KEY`, the Held secret that jr2 makes itself.
-    The env of a Workspace and of a command refuses each role but `domain`, and each `JR2_` name, because a name that
-    they set would replace the trust, the route or the code that jr2 gives; the Harness starts no program in a command's
-    container, so a `domain` name there replaces nothing. `sandbox.env` refuses what a Workspace's env refuses (R11).
-    `harness.env` refuses `trust`, `proxy`, `loader`, `HOME`, `PATH` and each `JR2_` name (R11): the Harness process
-    takes no CA, no proxy, no code from a path and no `HOME` or `PATH` but its own. Its image starts node by its full
-    path, and the Harness starts no program by a search of `PATH`. The operator also takes the trust variables from the
-    list that sets them, so the two cannot differ.
+    Held secret's name, and the operator refuses it too. The env of a Workspace and of a command refuses each role but
+    `domain`, and each `JR2_` name, because a name that they set would replace the trust, the route or the code that jr2
+    gives; the Harness starts no program in a command's container, so a `domain` name there replaces nothing.
+    `sandbox.env` refuses what a Workspace's env refuses (R11). `harness.env` refuses `trust`, `proxy`, `loader`,
+    `HOME`, `PATH` and each `JR2_` name (R11): the Harness process takes no CA, no proxy, no code from a path and no
+    `HOME` or `PATH` but its own. Its image starts node by its full path, and the Harness starts no program by a search
+    of `PATH`. The operator also takes the trust variables from the list that sets them, so the two cannot differ.
 
   A copy of `bundle.crt` is in `/work`, for what has no env of jr2's: git in the User Container reads it through the
   checkout's own config (ADR-0005), and Workspace code mounts it into a container that Docker starts
@@ -595,8 +595,8 @@ Sandbox hold Stand-ins.
   range (a CNI that gives pod addresses from pools of its own) and a cluster with no ServiceCIDR object, which
   Kubernetes has from 1.33 ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)).
 - **The `@kind` tier's model wants a key.** Its fake provider serves HTTPS under the tier's CA and refuses a request
-  without the key, which is `harness.provider.apiKey`, so every turn in the tier crosses `proxy`, in both placements. A
-  Rule proves that the key is in no env and no file of a Harness container or of a Sandbox.
+  without the key, which `harness.provider.secret` names, so every turn in the tier crosses `proxy`, in both placements.
+  A Rule proves that the key is in no env and no file of a Harness container or of a Sandbox.
 - **The provider preflight crosses `proxy`.** A provider's key is held. So `jr2 up` checks the provider from a Check pod
   that is made as a Custodian is made: its check container calls each model through a `proxy` of its own, on the
   loopback, with the stock Harness's `provider-preflight.ts` (ADR-0019). The check has its own copies of the objects

@@ -172,10 +172,9 @@ each connection: the other side can verify the proof and cannot make it.
 - **The `@kind` history reads prove the key.** The steps derive the key pair from the instance Secret's signing key, as
   the CLI reads the Instance token: over the kube API, with RBAC as the gate. A human reads a conversation from the
   Orchestrator's record with `jr2 logs`, behind `read` (ADR-0023), and needs no key of a Harness.
-- **Model keys are not in the Harness container.** `JR2_PROVIDER_API_KEY` and every other Held secret are in the
-  Custodian's `proxy` container, and the Harness holds their Stand-ins
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). `jr2 up` refuses a known model key
-  in `harness.env` or `sandbox.env`, or in an `envFrom` source of either.
+- **Model keys are not in the Harness container.** Every Held secret is in the Custodian's `proxy` container, and the
+  Harness holds their Stand-ins ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
+  `jr2 up` refuses a known model key in `harness.env` or `sandbox.env`, or in an `envFrom` source of either.
 - **Open gaps, recorded here and not fixed:**
   - **A held key can be spent.** Workspace code can use a key through the Custodian while its Sandbox lives, when its
     Workspace grants that key, and a SigV4 or ADC credential cannot be held at all (ADR-0059).

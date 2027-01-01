@@ -97,9 +97,11 @@ jr2 up
 `jr2 up` starts a check pod in the cluster. The pod is made as a Custodian is made, and it calls out as a Custodian
 does. It asks the endpoint for one tool call for each model, as a Turn asks:
 
+<!-- output: not run -->
+
 ```text
 …
-provider: checking local/qwen4-35b-a3b, with no held key (harness.provider has no apiKey), through the check pod's proxy, as a Turn calls it
+provider: checking local/qwen4-35b-a3b, with no held key (harness.provider has no secret), through the check pod's proxy, as a Turn calls it
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: the check pod is not running yet — proxy: PodInitializing
 provider: the check pod is not running yet — check: PodInitializing
@@ -186,13 +188,14 @@ For vLLM:
 
 ### Change the provider
 
-Add `apiKey` to `harness.provider`. Add `caBundle` to `harness`:
+Add the key to `secrets`. Name it in `harness.provider.secret`. Add `caBundle` to `harness`:
 
 <<< @/examples/guides/use-a-local-model/jr2.config.ts
 
-[`harness.provider.apiKey`](../reference/config.md#harness-provider-apikey) becomes the Held secret
-`JR2_PROVIDER_API_KEY`. `jr2 up` binds it to the host and port of `baseUrl`, and the Custodian sends it to no other
-host. The host is a DNS name: `jr2 up` refuses an address (see [Rules](#rules)).
+[`harness.provider.secret`](../reference/config.md#harness-provider-secret) makes the entry a
+[Held secret](../reference/glossary.md#held-secret). With no `hosts` in the entry, `jr2 up` binds it to the host and
+port of `baseUrl`, and the Custodian sends it to no other host. An entry with `valueFrom` in place of `value` reads the
+key from a Secret of the cluster. The host is a DNS name: `jr2 up` refuses an address (see [Rules](#rules)).
 
 [`harness.caBundle`](../reference/config.md#harness-cabundle) is a path to a PEM file, relative to the Instance folder.
 `jr2 up` puts the file in the `jr2-ca` ConfigMap. The check of the endpoint and each Custodian trust it. An `https://`
@@ -204,11 +207,13 @@ endpoint whose certificate comes from a private CA needs `caBundle` also when it
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
-held secret JR2_PROVIDER_API_KEY → <name>:8000 (literal)
+held secret LOCAL_MODEL_API_KEY → <name>:8000 (literal)
 …
-provider: checking local/qwen4-35b-a3b, through the check pod's proxy, which holds JR2_PROVIDER_API_KEY for <name>:8000
+provider: checking local/qwen4-35b-a3b, through the check pod's proxy, which holds LOCAL_MODEL_API_KEY for <name>:8000
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: the check pod is not running yet — proxy: PodInitializing
 provider: the check pod is not running yet — check: PodInitializing
@@ -228,8 +233,8 @@ To change the key, edit `.env`. Then start the server again. Then run `jr2 up` a
 `jr2 up` prints each refusal after `error: `.
 
 - `jr2 up` stops when the check of the endpoint fails. The check pod asks the endpoint for one tool call for each model,
-  as a Turn asks. It calls out as a Custodian does, so a key in `apiKey` is held as in a Turn. The first line gives the
-  error. The other lines are the usual causes:
+  as a Turn asks. It calls out as a Custodian does, so the key is held as in a Turn. The first line gives the error. The
+  other lines are the usual causes:
 
   ```text
   provider preflight failed for model "<model>" against <host> (from the check pod, as a Turn calls it): <error>
@@ -240,18 +245,20 @@ To change the key, edit `.env`. Then start the server again. Then run `jr2 up` a
   ```
 
 - When an Agent names a model of the provider, `jr2 up` refuses a key with an endpoint that is not `https://`:
-  `harness.provider.apiKey is set, and harness.provider.baseUrl is not https:// — the key is a held secret and the Custodian carries TLS only (ADR-0059). Serve the endpoint over TLS (and name its CA in harness.caBundle), or drop apiKey for an endpoint that needs none.`
+  `harness.provider.baseUrl must be an https:// URL — the provider has a secret, <NAME>, and the Custodian carries TLS only (ADR-0059). Serve the endpoint over TLS (and name its CA in harness.caBundle), or drop harness.provider.secret for an endpoint that needs no key.`
 - When an Agent names a model of the provider, `jr2 up` refuses a key with an endpoint at an address, before it builds
-  or applies anything. Write the DNS name that the certificate of the endpoint names, or remove `apiKey`:
-  `refusing: harness.provider.baseUrl: the Held secret JR2_PROVIDER_API_KEY would go to <host>, which is an address. The Custodian binds a Held secret to a DNS name only, and checks that name against the certificate of the host. Serve the endpoint at a DNS name that its certificate names, or remove harness.provider.apiKey: an endpoint with no key can be an address (ADR-0059)`
+  or applies anything. Write the DNS name that the certificate of the endpoint names, or remove `secret`:
+  `refusing: harness.provider.baseUrl: the Held secret <NAME> would go to <host>, which is an address. The Custodian binds a Held secret to a DNS name only, and checks that name against the certificate of the host. Serve it at a DNS name that its certificate names, or remove harness.provider.secret: an endpoint with no key can be an address (ADR-0059)`
 - `jr2 up` refuses a `caBundle` that it cannot read:
   `harness.caBundle names "<path>" but <file> is not readable — the path is relative to the instance folder; commit the PEM bundle there (CA certs are public)`.
 - `jr2 up` refuses a trust variable in `harness.env`, such as `NODE_EXTRA_CA_CERTS`. Put the CA in `caBundle`:
   `harness.env[<i>] sets <NAME>, a trust variable, which is jr2's own: the Harness trusts no CA, because each of its calls goes to the Custodian's proxy on the pod's loopback. Put a private CA in harness.caBundle (ADR-0059). Drop the entry.`
 - `jr2 up` refuses a proxy variable in `harness.env`, such as `HTTPS_PROXY`:
   `harness.env[<i>] sets <NAME>, a proxy variable, and the Harness has no proxy: each call goes to the Custodian's proxy, which sends nothing on to another proxy (ADR-0059, ADR-0084). Drop the entry.`
-- `jr2 up` warns about a key when no Agent names a model of the provider:
-  `warning: harness.provider.apiKey is named by nothing; goes nowhere — no Agent names a "<id>/…" model (ADR-0059)`.
+- `jr2 up` warns about a key that nothing uses, for example when no Agent names a model of the provider:
+  `warning: secrets[<i>] (<NAME>) is named by nothing; goes nowhere — no workspace() lists it, no Agent's provider reads it, no Effect or Hook names it, and no git.credentials entry does (ADR-0059, ADR-0068)`.
+- `jr2 up` and `jr2 check` refuse a `secret` that is not in the `secrets` list. The text gives the entry to add:
+  `<file> at harness.provider.secret: "<NAME>" is not an entry of secrets — add it: secrets: [{ name: "<NAME>", value: process.env.<NAME> }], or with valueFrom: { secretKeyRef: { name, key } } in place of value (ADR-0059)`.
 - `jr2 up` refuses an `api` other than `"openai-completions"` before it builds or applies anything:
   `refusing: harness.provider.api is "<api>" — the Harness speaks: openai-completions (ADR-0018)`.
 - `harness.provider.id` must not also be a key of `harness.catalog`. `jr2 up` refuses it:

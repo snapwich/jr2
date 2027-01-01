@@ -38,6 +38,16 @@ import type { EgressEntry } from "./egress.ts";
 // credential against an arbitrary host. A bound url is code the Instance typechecked and deployed
 // — admitted without a match, cloned anonymously.
 
+/** A Kubernetes Secret of the Instance's namespace that you manage, by its name. In `jr2.config.ts`, a
+ * plain string names an entry of `secrets`, and a Kubernetes Secret is always written as a reference. */
+export type SecretRef = {
+  /** The Secret. */
+  secretRef: {
+    /** The name of the Secret. */
+    name: string;
+  };
+};
+
 // One credentials entry. An entry may carry neither `token` nor `sshKey`: it then admits its
 // prefix and the clone is anonymous.
 /** One entry of `git.credentials`: the credential that the cluster uses for the Repos whose
@@ -49,14 +59,19 @@ export type GitCredential = {
    * When more than one entry matches, the longest `match` wins; on a tie, the first entry in the
    * list wins. */
   match: string;
-  // The cache agent spends the clone Secret; the Orchestrator never holds it (ADR-0068).
-  /** For an `https://` url: the name of the env var that holds a token, read from the shell or
-   * `.env` when `jr2 up` runs. `jr2 up` writes the value into a Secret (`jr2-git-<hash>`) that only
-   * the Repo cache agent reads. The Agent never sees it. */
+  // The Repo cache spends the clone credential; the Orchestrator never holds it (ADR-0068).
+  /** For an `https://` url: a name of the `secrets` list, whose value is the token. The Repo cache
+   * holds it for the clone and the fetch, and the Effector of each Workspace that pushes holds it
+   * for the push. The Agent never sees it. With a `value`, `jr2 up` writes the token into a Secret
+   * of jr2's own. With a `valueFrom`, both mount that one key of your Secret, and read a new value
+   * with no `jr2 up`. When the config loads, a name that the list does not hold is refused:
+   * `<file> at git.credentials[<i>].token: "<NAME>" is not an entry of secrets`. */
   token?: string;
-  /** For an ssh url: the name of a Secret that you create. It holds a deploy key under the Flux
-   * key names `identity`, `identity.pub` and `known_hosts`. */
-  sshKey?: string;
+  /** For an ssh url: a Secret that you create, `{ secretRef: { name } }`. It holds a deploy key under
+   * the Flux key names `identity` and `known_hosts`. The Repo cache and the Effector mount those keys,
+   * and read a new value with no `jr2 up`. When the Secret does not exist, `jr2 up` offers to make the
+   * key. */
+  sshKey?: SecretRef;
   // The credential a `push()` spends (ADR-0051, ADR-0067). A token goes Basic through a credential
   // helper only.
   /** The credential that a `push()` Effect uses, when it is not the clone credential. Write
@@ -67,13 +82,11 @@ export type GitCredential = {
    * spend`. */
   push?:
     | {
-        /** For an ssh url: the name of a Secret that you create, with the same keys as the
-         * entry's `sshKey`. */
-        sshKey: string;
+        /** For an ssh url: a Secret that you create, with the same keys as the entry's `sshKey`. */
+        sshKey: SecretRef;
       }
     | {
-        /** For an `https://` url: the name of the env var that holds the push token, read as for
-         * the entry's `token`. */
+        /** For an `https://` url: a name of the `secrets` list, whose value is the push token. */
         token: string;
       };
   // Explicit (ADR-0067): an auth key is never reused as a signing key.
@@ -85,17 +98,17 @@ export type GitCredential = {
    * refused: `signed, and git.credentials entry "<match>" holds no sign field`. */
   sign?:
     | {
-        /** The name of a Secret that you create, which holds the ssh signing key under `identity`. */
-        sshKey: string;
+        /** A Secret that you create, which holds the ssh signing key under `identity`. */
+        sshKey: SecretRef;
         /** The committer's name on the signed commit. */
         name: string;
         /** The committer's email. It must belong to the forge account that holds the key. */
         email: string;
       }
     | {
-        /** The name of a Secret that you create, which holds the GPG signing key under
-         * `private.asc`, with no passphrase. */
-        gpgKey: string;
+        /** A Secret that you create, which holds the GPG signing key under `private.asc`, with no
+         * passphrase. */
+        gpgKey: SecretRef;
         /** The committer's name on the signed commit. */
         name: string;
         /** The committer's email. It must belong to the forge account that holds the key. */
@@ -124,8 +137,15 @@ export function gitCredentialSecrets(entry: GitCredential): string[] {
     entry.push !== undefined && "sshKey" in entry.push ? entry.push.sshKey : undefined,
     entry.sign !== undefined && "sshKey" in entry.sign ? entry.sign.sshKey : undefined,
     entry.sign !== undefined && "gpgKey" in entry.sign ? entry.sign.gpgKey : undefined,
-  ].filter((n): n is string => n !== undefined);
+  ].flatMap((ref) => (ref === undefined ? [] : [ref.secretRef.name]));
   return [...new Set(out)];
+}
+
+/** The token that a push under an entry spends, by its name in `secrets`: its `push` field's alone
+ * when it has one, else the clone token. */
+export function gitPushToken(entry: GitCredential): string | undefined {
+  if (entry.push === undefined) return entry.token;
+  return "token" in entry.push ? entry.push.token : undefined;
 }
 
 /** How the cluster authenticates to Repos. */
@@ -332,17 +352,19 @@ export type HarnessProvider = {
    * on kind. It changes between deployments, so read it from `process.env` (`.env`). `jr2 up`
    * checks from inside the cluster that the endpoint answers. */
   baseUrl: string;
-  // A held secret (ADR-0059). Genuinely optional: an unauthenticated endpoint needs none (the
+  // A Held secret (ADR-0059). Genuinely optional: an unauthenticated endpoint needs none (the
   // Harness sends the wire library's placeholder, which vLLM/Ollama ignore).
-  /** The API key, when the endpoint needs one. Read it from `process.env`. It is a Held secret,
-   * `JR2_PROVIDER_API_KEY`: `jr2 up` gives the value to the Custodian only, bound to the host of
-   * `baseUrl`, and the Harness process holds only its secret Stand-in. Thus `baseUrl` must be
+  /** A name of the `secrets` list: the API key, when the endpoint needs one. It is a Held secret:
+   * only the Custodian holds the value, and the Harness process holds its Stand-in. With no `hosts`,
+   * that entry is bound to the host of `baseUrl`, in `authorization`. Thus `baseUrl` must be
    * `https://` when you set it:
-   * `harness.provider.apiKey is set, and harness.provider.baseUrl is not https://`. Its host must be a
-   * DNS name that the certificate of the endpoint names, not an address:
-   * `harness.provider.baseUrl: the Held secret JR2_PROVIDER_API_KEY would go to <host>, which is an address`.
-   * An endpoint with no key can be an address. Default: none, for an endpoint that needs no key. */
-  apiKey?: string;
+   * `harness.provider.baseUrl must be an https:// URL — the provider has a secret, <NAME>`. Its host
+   * must be a DNS name that the certificate of the endpoint names, not an address:
+   * `harness.provider.baseUrl: the Held secret <NAME> would go to <host>, which is an address`. An
+   * endpoint with no key can be an address. When the config loads, a name that the list does not hold
+   * is refused: `<file> at harness.provider.secret: "<NAME>" is not an entry of secrets`. Default:
+   * none, for an endpoint that needs no key. */
+  secret?: string;
   // Limits resolve per-model → provider-level → 0, and a CUSTOM provider id has no catalog entry —
   // unset limits resolve to 0, which leaves auto-compaction no context budget to reason about. The
   // wire request sends no limit for a 0 `maxTokens`: pi-ai omits it when the context window is
@@ -533,7 +555,7 @@ export type McpServer = McpRemoteServer | McpStdioServer;
 /** What the Harness can reach: the model endpoints, their credentials, and the CAs it trusts. It
  * never says which model an Agent uses: each Agent's definition names its model. */
 export type HarnessConfig = {
-  // Preflighted from inside the cluster by `jr2 up` (ADR-0019); its `apiKey` is held (ADR-0059).
+  // Preflighted from inside the cluster by `jr2 up` (ADR-0019); its `secret` is held (ADR-0059).
   /** A custom model provider, such as a vLLM or Ollama endpoint. See {@link HarnessProvider}.
    * Default: none; the Agents use catalog providers only. */
   provider?: HarnessProvider;
@@ -1377,9 +1399,9 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (!existsSync(file)) return undefined;
   const mod = (await import(pathToFileURL(file).href)) as { default?: JR2Config };
   if (!mod.default) throw new Error(`${file} has no default export (use \`export default defineConfig({…})\`)`);
-  if (mod.default.git !== undefined) checkGit(mod.default.git, file);
   if (mod.default.secrets !== undefined) checkSecrets(mod.default.secrets, file);
-  if (mod.default.harness !== undefined) checkHarness(mod.default.harness, file);
+  if (mod.default.git !== undefined) checkGit(mod.default.git, mod.default.secrets ?? [], file);
+  if (mod.default.harness !== undefined) checkHarness(mod.default.harness, mod.default.secrets ?? [], file);
   if (mod.default.sandbox !== undefined) checkSandbox(mod.default.sandbox, file);
   if (mod.default.priorityClasses !== undefined) checkPriorityClasses(mod.default.priorityClasses, file);
   if (mod.default.callers !== undefined) checkCallers(mod.default.callers, file);
@@ -1666,26 +1688,54 @@ function checkMcp(mcp: unknown, secrets: readonly SecretEntry[], where: string):
       throw new Error(`${where} at mcp.${name}${at}: ${inner?.message ?? "invalid"} — ${MCP_HINT}`);
     }
     const secret = (server as { secret?: string }).secret;
-    if (secret !== undefined && !secrets.some((s) => s.name === secret)) {
-      throw new Error(
-        `${where} at mcp.${name}.secret: "${secret}" is not an entry of secrets — add it: ` +
-          `secrets: [{ name: "${secret}", value: process.env.${secret} }] (ADR-0079)`,
-      );
-    }
+    if (secret !== undefined) checkNamed(secret, secrets, `${where} at mcp.${name}.secret`, "ADR-0079");
   }
 }
 
+/** A field that names an entry of `secrets` (ADR-0068): a name that the list does not hold is refused,
+ * with the line to add. Names only: in-cluster, a `value` that reads `.env` is absent. */
+function checkNamed(name: string, secrets: readonly SecretEntry[], at: string, adr: string): void {
+  if (secrets.some((s) => s.name === name)) return;
+  const variable = /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? `process.env.${name}` : `process.env["${name}"]`;
+  throw new Error(
+    `${at}: ${JSON.stringify(name)} is not an entry of secrets — add it: ` +
+      `secrets: [{ name: ${JSON.stringify(name)}, value: ${variable} }], or with ` +
+      `valueFrom: { secretKeyRef: { name, key } } in place of value (${adr})`,
+  );
+}
+
 const NonEmpty = z.string().min(1);
+/** A token names an entry of `secrets`: a reference there is the entry's own to state. */
+const TokenName = z
+  .string({
+    error:
+      'token names an entry of secrets: write token: "<NAME>", and give that entry the value or ' +
+      "valueFrom: { secretKeyRef: { name, key } }",
+  })
+  .min(1);
+/** A Kubernetes Secret of the user's. A plain string names an entry of `secrets`, so it is refused here. */
+const SecretRefShape = z
+  .object(
+    { secretRef: z.object({ name: NonEmpty }).strict() },
+    {
+      error: (issue) =>
+        typeof issue.input === "string"
+          ? `a key is a Kubernetes Secret, written { secretRef: { name: ${JSON.stringify(issue.input)} } }; a plain ` +
+            "string names an entry of secrets"
+          : "a key is a Kubernetes Secret, written { secretRef: { name } }",
+    },
+  )
+  .strict();
 const Credential = z
   .object({
     match: NonEmpty,
-    token: NonEmpty.optional(),
-    sshKey: NonEmpty.optional(),
-    push: z.union([z.object({ sshKey: NonEmpty }).strict(), z.object({ token: NonEmpty }).strict()]).optional(),
+    token: TokenName.optional(),
+    sshKey: SecretRefShape.optional(),
+    push: z.union([z.object({ sshKey: SecretRefShape }).strict(), z.object({ token: TokenName }).strict()]).optional(),
     sign: z
       .union([
-        z.object({ sshKey: NonEmpty, name: NonEmpty, email: NonEmpty }).strict(),
-        z.object({ gpgKey: NonEmpty, name: NonEmpty, email: NonEmpty }).strict(),
+        z.object({ sshKey: SecretRefShape, name: NonEmpty, email: NonEmpty }).strict(),
+        z.object({ gpgKey: SecretRefShape, name: NonEmpty, email: NonEmpty }).strict(),
       ])
       .optional(),
     committer: z.object({ name: NonEmpty, email: NonEmpty }).strict().optional(),
@@ -1693,8 +1743,9 @@ const Credential = z
   .strict();
 
 /** `git.credentials`' SHAPE, checked at load — by index and field, so a bad entry names itself
- * (`git.credentials[1].token`) rather than surfacing as a Secret that never matches. */
-function checkGit(git: unknown, where: string): void {
+ * (`git.credentials[1].token`) rather than surfacing as a Secret that never matches — and that each
+ * `token` names an entry of `secrets`. */
+function checkGit(git: unknown, secrets: readonly SecretEntry[], where: string): void {
   if (typeof git !== "object" || git === null || Array.isArray(git))
     throw new Error(`${where} at git: expected an object — ${GIT_HINT}`);
   const { credentials } = git as { credentials?: unknown };
@@ -1702,16 +1753,37 @@ function checkGit(git: unknown, where: string): void {
   if (!Array.isArray(credentials)) throw new Error(`${where} at git.credentials: expected an array — ${GIT_HINT}`);
   for (const [i, entry] of credentials.entries()) {
     const parsed = Credential.safeParse(entry);
-    if (parsed.success) continue;
-    const issue = parsed.error.issues[0];
-    const at = ["", ...(issue?.path ?? [])].map(String).join(".");
-    throw new Error(`${where} at git.credentials[${i}]${at}: ${issue?.message ?? "invalid"} — ${GIT_HINT}`);
+    if (!parsed.success) {
+      const { path, message } = credentialFault(entry, parsed.error.issues[0]);
+      const at = ["", ...path].map(String).join(".");
+      throw new Error(`${where} at git.credentials[${i}]${at}: ${message} — ${GIT_HINT}`);
+    }
+    const { token, push } = parsed.data;
+    if (token !== undefined) checkNamed(token, secrets, `${where} at git.credentials[${i}].token`, "ADR-0051");
+    if (push !== undefined && "token" in push) {
+      checkNamed(push.token, secrets, `${where} at git.credentials[${i}].push.token`, "ADR-0051");
+    }
   }
+}
+
+/** What is wrong with an entry. A union's issue says only "invalid input", so for `push` and `sign` the
+ * fault is that of the branch whose field the entry wrote. */
+function credentialFault(
+  entry: unknown,
+  issue: z.core.$ZodIssue | undefined,
+): { path: readonly PropertyKey[]; message: string } {
+  const path = issue?.path ?? [];
+  if (issue?.code !== "invalid_union") return { path, message: issue?.message ?? "invalid" };
+  const written = (entry as Record<string, unknown>)[String(path[0])];
+  const second = path[0] === "push" ? "token" : "gpgKey";
+  const meant = typeof written === "object" && written !== null && second in written ? 1 : 0;
+  const inner = issue.errors[meant]?.[0];
+  return { path: [...path, ...(inner?.path ?? [])], message: inner?.message ?? issue.message };
 }
 
 const GIT_HINT =
   "an entry is { match, token?, sshKey?, push?: { sshKey } | { token }, sign?: { sshKey | gpgKey, name, email }, " +
-  "committer?: { name, email } } (ADR-0051)";
+  "committer?: { name, email } }; a token names an entry of secrets, and a key is { secretRef: { name } } (ADR-0051)";
 
 const OptionalText = z.string().optional();
 const SecretShape = z
@@ -1744,14 +1816,30 @@ function checkSecrets(secrets: unknown, where: string): void {
   }
 }
 
-/** `harness.catalog`'s SHAPE (ADR-0059) — by provider id and field, the `checkGit` style — and the
- * `rates` of each model of `harness.provider.models` (`checkRates`). */
-function checkHarness(harness: unknown, where: string): void {
+/** `harness.catalog`'s SHAPE (ADR-0059) — by provider id and field, the `checkGit` style — the name in
+ * `harness.provider.secret`, and the `rates` of each model of `harness.provider.models` (`checkRates`). */
+function checkHarness(harness: unknown, secrets: readonly SecretEntry[], where: string): void {
   if (typeof harness !== "object" || harness === null || Array.isArray(harness)) {
     throw new Error(`${where} at harness: expected an object`);
   }
   const { catalog, provider } = harness as { catalog?: unknown; provider?: unknown };
   const models = isObject(provider) ? provider.models : undefined;
+  if (isObject(provider)) {
+    // A value here would be read by nothing, and each call would go out with no key.
+    if ("apiKey" in provider) {
+      throw new Error(
+        `${where} at harness.provider.apiKey: not a field — name the key's entry of secrets: ` +
+          'secret: "<NAME>", with secrets: [{ name: "<NAME>", value: process.env.<NAME> }] (ADR-0059)',
+      );
+    }
+    if (provider.secret !== undefined) {
+      const at = `${where} at harness.provider.secret`;
+      if (typeof provider.secret !== "string" || provider.secret === "") {
+        throw new Error(`${at}: expected the name of an entry of secrets, such as "VLLM_API_KEY" (ADR-0059)`);
+      }
+      checkNamed(provider.secret, secrets, at, "ADR-0059");
+    }
+  }
   if (isObject(models)) {
     for (const [id, model] of Object.entries(models)) {
       if (isObject(model) && model.rates !== undefined)

@@ -104,9 +104,9 @@ const urlElicitationRequired = -32042
 
 // Runner runs mcp Effects for one Effector: the Instance Effector's.
 type Runner struct {
-	Secrets  map[string]string
-	Config   *secrets.Config
-	Scrubber *scrub.Scrubber
+	// Held gives what the Effector holds: a request takes it once.
+	Held   secrets.Source
+	Config *secrets.Config
 	// Roots is the trust: the system roots plus the instance's caBundle (ADR-0020).
 	Roots *x509.CertPool
 	// Guard judges each address that a session dials (ADR-0059). nil is the zero Guard; a test
@@ -119,11 +119,11 @@ type Runner struct {
 
 // Run sends the request in a session of its own and answers its outcome, scrubbed and bounded.
 func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
-	built := map[string]string{}
+	built, held := map[string]string{}, r.Held()
 	large := &laneRead{lane: theLane}
 	defer large.release()
-	out := r.run(ctx, req, built, large)
-	s := r.Scrubber.With(built)
+	out := r.run(ctx, req, held, built, large)
+	s := held.Scrubber.With(built)
 	out.Reason = s.String(out.Reason)
 	if out.Mcp != nil {
 		bound(out.Mcp, s, req.MaxBody)
@@ -165,7 +165,7 @@ func (r *Runner) client() *http.Client {
 	return httpkind.NewClient(r.Roots, r.Guard)
 }
 
-func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[string]string,
+func (r *Runner) run(ctx context.Context, req *wire.StartRequest, held secrets.Held, built map[string]string,
 	large *laneRead) wire.Output {
 	m := req.Mcp
 	server, ok := r.Config.Mcp[m.Server]
@@ -180,13 +180,11 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 	var names []string
 	bearer := ""
 	if server.Secret != "" {
-		value, held := r.Secrets[server.Secret]
-		if !held {
-			return refused(fmt.Sprintf("this Effector does not hold %s, the secret of the MCP server %q; nothing "+
-				"was sent", server.Secret, m.Server))
+		if why := held.Fault([]string{server.Secret}); why != "" {
+			return refused(fmt.Sprintf("%s, and the MCP server %q needs it; nothing was sent", why, m.Server))
 		}
 		names = []string{server.Secret}
-		bearer = "Bearer " + value
+		bearer = "Bearer " + held.Values[server.Secret]
 		built[bearer] = server.Secret
 	}
 	port := 443
@@ -215,7 +213,7 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 	defer cancel()
 
 	s := &session{client: r.client(), url: target.String(), bearer: bearer, server: m.Server,
-		scrub: r.Scrubber.With(built), large: large}
+		scrub: held.Scrubber.With(built), large: large}
 	// The session is deleted however the handshake ends, once initialize gave its id.
 	defer s.end()
 	if out, ok := s.handshake(ctx); !ok {

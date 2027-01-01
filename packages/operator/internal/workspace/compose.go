@@ -300,11 +300,34 @@ func configItems(name, configMap string, keys ...string) corev1.Volume {
 func secretFiles(name string, files []SecretFile) corev1.Volume {
 	sources := make([]corev1.VolumeProjection, 0, len(files))
 	for _, f := range files {
-		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
-			LocalObjectReference: corev1.LocalObjectReference{Name: f.Secret},
-			Items:                []corev1.KeyToPath{{Key: f.Key, Path: f.Name}},
-		}})
+		sources = append(sources, corev1.VolumeProjection{Secret: secretFile(f)})
 	}
+	return projected(name, sources)
+}
+
+// pushFiles is the volume of one push folder (ADR-0051). The Secret of jr2's, which has the folder's
+// name, must exist. A key of a Secret of the user's may be absent: the pod starts, a push that needs
+// the key is refused, and the kubelet writes the file when the Secret exists.
+func pushFiles(name string, p PushFolder) corev1.Volume {
+	sources := make([]corev1.VolumeProjection, 0, len(p.Files))
+	for _, f := range p.Files {
+		s := secretFile(f)
+		if f.Secret != p.Name {
+			s.Optional = ptr.To(true)
+		}
+		sources = append(sources, corev1.VolumeProjection{Secret: s})
+	}
+	return projected(name, sources)
+}
+
+func secretFile(f SecretFile) *corev1.SecretProjection {
+	return &corev1.SecretProjection{
+		LocalObjectReference: corev1.LocalObjectReference{Name: f.Secret},
+		Items:                []corev1.KeyToPath{{Key: f.Key, Path: f.Name}},
+	}
+}
+
+func projected(name string, sources []corev1.VolumeProjection) corev1.Volume {
 	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 		Sources: sources, DefaultMode: ptr.To(int32(0o400)),
 	}}}
@@ -434,12 +457,12 @@ const (
 )
 
 // EffectorGitEntries is the folder that JR2_EFFECTOR_GIT names: the Effector reads each folder in
-// it as one push Secret's entry (packages/custodian/internal/secrets.ReadGitEntries). `@` is no character of a
+// it as one entry (packages/custodian/internal/secrets.ReadGitEntries). `@` is no character of a
 // secret's name, so no secret's file can take it (ADR-0068).
 const EffectorGitEntries = EffectorGitDir + "/@git"
 
-// GitFolder is the folder of a push Secret: `<name>` in JR2_EFFECTOR_GIT.
-func GitFolder(secret string) string { return EffectorGitEntries + "/" + secret }
+// GitFolder is the path of a push folder: `<name>` in JR2_EFFECTOR_GIT.
+func GitFolder(name string) string { return EffectorGitEntries + "/" + name }
 
 func tcp(name string, n int32) corev1.ContainerPort {
 	return corev1.ContainerPort{Name: name, ContainerPort: n, Protocol: corev1.ProtocolTCP}
@@ -460,8 +483,8 @@ func guaranteed(cpu, memory string) corev1.ResourceRequirements {
 
 // CustodianPod is the Custodian pod (ADR-0005): `harness`, `proxy` and `effector`, each with only
 // its own mounts, on the node's own runtime and with no placement of `sandbox.*` (ADR-0052).
-// pushSecrets are the push Secrets of the Workspace's Repos (PushSecrets).
-func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
+// push are the push folders of the Workspace's Repos (PushFolders).
+func CustodianPod(in Input, push []PushFolder) (*corev1.Pod, error) {
 	shareCPU, shareMem, err := SandboxShare(in.F)
 	if err != nil {
 		return nil, err
@@ -540,7 +563,7 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 		proxy.VolumeMounts = append(proxy.VolumeMounts, corev1.VolumeMount{Name: v, MountPath: SecretsDir + "/" + s, ReadOnly: true})
 	}
 
-	effector, evols := effectorContainer(in, pushSecrets)
+	effector, evols := effectorContainer(in, push)
 	volumes = append(volumes, evols...)
 
 	pod := &corev1.Pod{
@@ -569,8 +592,8 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 
 // effectorContainer is the `effector` container and the volumes that it alone mounts (ADR-0005,
 // ADR-0068): its key in a memory volume of its own, the Effect secrets of the Workspace as files,
-// each push Secret in a folder of its own, its config, and a scratch folder.
-func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []corev1.Volume) {
+// each push folder, its config, and a scratch folder.
+func effectorContainer(in Input, push []PushFolder) (corev1.Container, []corev1.Volume) {
 	_, effectorValue := GuestValues(in.WS.Spec.Value)
 	c := corev1.Container{
 		Name:  "effector",
@@ -621,31 +644,33 @@ func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []core
 		volumes = append(volumes, secretFiles("effect-secrets", in.F.Secrets.Effector))
 		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "effect-secrets", MountPath: EffectSecretsDir, ReadOnly: true})
 	}
-	for i, s := range pushSecrets {
+	for i, p := range push {
 		v := fmt.Sprintf("push-%d", i)
-		volumes = append(volumes, corev1.Volume{Name: v, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: s, DefaultMode: ptr.To(int32(0o400)),
-		}}})
-		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: v, MountPath: GitFolder(s), ReadOnly: true})
+		volumes = append(volumes, pushFiles(v, p))
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: v, MountPath: GitFolder(p.Name), ReadOnly: true})
 	}
 	return c, volumes
 }
 
-// PushSecrets are the push Secrets that the Workspace's Effector mounts (ADR-0051): those that the
+// PushFolders are the push folders that the Workspace's Effector mounts (ADR-0051): those that the
 // converged ConfigMap names for the Workspace's static Repos, and for each url of the Workspace
-// object, the push Secret of the entry of `git.credentials` with the longest match. Each one time,
-// in a fixed order.
-func PushSecrets(f *WorkspaceFacts, creds []GitCredential, repos []RepoEntry) []string {
+// object, the push folder of the entry of `git.credentials` with the longest match. Each one time,
+// in a fixed order. ParseConverged refused a name that no entry has.
+func PushFolders(f *WorkspaceFacts, creds []GitCredential, repos []RepoEntry) []PushFolder {
 	seen := map[string]bool{}
-	out := []string{}
-	add := func(s string) {
-		if s != "" && !seen[s] {
-			seen[s] = true
-			out = append(out, s)
+	out := []PushFolder{}
+	add := func(p *PushFolder) {
+		if p != nil && !seen[p.Name] {
+			seen[p.Name] = true
+			out = append(out, *p)
 		}
 	}
 	for _, s := range f.Secrets.Push {
-		add(s)
+		for i := range creds {
+			if p := creds[i].Push; p != nil && p.Name == s {
+				add(p)
+			}
+		}
 	}
 	for _, r := range repos {
 		if e := LongestMatch(r.Identity, creds); e != nil {

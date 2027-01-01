@@ -1,55 +1,84 @@
-// The push credentials (ADR-0051): one Secret per `git.credentials` entry, never per pod, and
-// the refusal rule of `jr2 up`. In-process, socket-free (ADR-0010).
+// The clone and push credentials (ADR-0051): one folder per `git.credentials` entry, never per pod, and
+// the refusal rule of a push. In-process, socket-free (ADR-0010).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { declaredPushKinds, gitPushPlansOf, gitPushSecretName, pushRefusal } from "../../src/config/git-push.ts";
+import { gitClonesOf, type GitTokens } from "../../src/config/git-clone.ts";
+import {
+  declaredPushKinds,
+  gitPushesOf,
+  gitPushSecretName,
+  pushRefusal,
+  type GitPush,
+} from "../../src/config/git-push.ts";
 import { gitTokenSecretName, type GitCredential } from "../../src/config/config.ts";
 
+/** A Kubernetes Secret, as `jr2.config.ts` refers to one. */
+const key = (name: string) => ({ secretRef: { name } });
+
 const LIST: GitCredential[] = [
-  { match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" },
+  { match: "*", token: "GITHUB_TOKEN", sshKey: key("jr2-git-ssh") },
   {
     match: "github.com/ourorg/",
-    push: { sshKey: "deploy-key" },
-    sign: { gpgKey: "signing", name: "jr2 bot", email: "bot@example.test" },
+    push: { sshKey: key("deploy-key") },
+    sign: { gpgKey: key("signing"), name: "jr2 bot", email: "bot@example.test" },
   },
-  { match: "gitlab.com/", token: "UNSET" },
+  { match: "gitlab.com/", token: "GITLAB_TOKEN" },
+  { match: "bitbucket.org/public/" },
 ];
 
-test("each entry's push Secret: what it pushes and signs with, in Flux's key names, apart from the clone token's Secret", () => {
-  const { plans, skipped } = gitPushPlansOf(LIST, (n) => (n === "JR2_GIT_TOKEN" ? "ghp_0123456789abcdef" : undefined));
-  assert.equal(plans.length, 2, "an entry with nothing it can push with is not written");
-  const [wild, ours] = plans;
-  assert.deepEqual(wild!.entry, { match: "*", order: 0, secret: gitPushSecretName("*"), push: ["ssh", "token"] });
-  assert.notEqual(wild!.entry.secret, gitTokenSecretName("*"), "never the cache agent's clone Secret");
+const TOKENS: GitTokens = new Map([
+  ["GITHUB_TOKEN", { kind: "literal", value: "ghp_0123456789abcdef" }],
+  ["GITLAB_TOKEN", { kind: "secret", secret: "gitlab", key: "token" }],
+]);
+
+test("each entry's push folder: what it pushes and signs with, in Flux's key names, and only a literal token has a copy", () => {
+  const pushes = gitPushesOf(LIST, TOKENS);
   assert.deepEqual(
-    wild!.sources.map((s) => [s.key, "literal" in s ? s.literal : `${s.from.secret}/${s.from.key}`]),
-    [
-      ["entry.json", JSON.stringify({ match: "*", order: 0, push: ["ssh", "token"] })],
-      ["identity", "jr2-git-ssh/identity"],
-      ["identity.pub", "jr2-git-ssh/identity.pub"],
-      ["known_hosts", "jr2-git-ssh/known_hosts"],
-      ["username", "x-access-token"],
-      // The Effector's helper answers the token itself; no Stand-in of it exists (ADR-0068).
-      ["password", "ghp_0123456789abcdef"],
-    ],
+    pushes.map((p) => p.match),
+    ["*", "github.com/ourorg/", "gitlab.com/"],
+    "an entry with nothing it can push with has no folder",
   );
-  assert.ok(!ours!.sources.some((s) => s.key === "password"), "an entry with no token has no password");
-  // A `push` field is the push credential alone; the signing key rides the same Secret.
-  assert.deepEqual(ours!.entry.push, ["ssh"]);
-  assert.equal(ours!.entry.sign, "gpg");
-  assert.deepEqual(
-    ours!.sources.filter((s) => !("literal" in s)).map((s) => [s.key, "from" in s ? s.from : undefined]),
-    [
-      ["identity", { secret: "deploy-key", key: "identity" }],
-      ["identity.pub", { secret: "deploy-key", key: "identity.pub" }],
-      ["known_hosts", { secret: "deploy-key", key: "known_hosts" }],
-      ["sign.private.asc", { secret: "signing", key: "private.asc" }],
-    ],
-  );
-  assert.match(String((ours!.sources[0] as { literal: string }).literal), /"sign":\{"format":"gpg","name":"jr2 bot"/);
-  assert.match(skipped.get("gitlab.com/") ?? "", /its token's variable UNSET is not set/);
+  const [wild, ours, lab] = pushes as [GitPush, GitPush, GitPush];
+  const files = (p: GitPush) => p.files.map((f) => `${f.name} ${f.secret}/${f.key}`);
+  assert.equal(wild.folder, gitPushSecretName("*"));
+  assert.notEqual(wild.folder, gitTokenSecretName("*"), "never the Repo cache's folder");
+  assert.deepEqual(files(wild), [
+    `entry.json ${wild.folder}/entry.json`,
+    "identity jr2-git-ssh/identity",
+    "known_hosts jr2-git-ssh/known_hosts",
+    // The Effector's helper answers the token itself; no Stand-in of it exists (ADR-0068).
+    `password ${wild.folder}/password`,
+  ]);
+  assert.deepEqual(wild.data, {
+    "entry.json": JSON.stringify({ match: "*", order: 0, push: ["ssh", "token"] }),
+    password: "ghp_0123456789abcdef",
+  });
+  // A `push` field is the push credential alone; the signing key is in the same folder. No value of the user's
+  // Secrets is in jr2's.
+  assert.deepEqual(ours.push, ["ssh"]);
+  assert.equal(ours.sign, "gpg");
+  assert.deepEqual(files(ours), [
+    `entry.json ${ours.folder}/entry.json`,
+    "identity deploy-key/identity",
+    "known_hosts deploy-key/known_hosts",
+    "sign.private.asc signing/private.asc",
+  ]);
+  assert.deepEqual(Object.keys(ours.data), ["entry.json"]);
+  assert.match(ours.data["entry.json"]!, /"sign":\{"format":"gpg","name":"jr2 bot"/);
+  // A token that is a key of the user's Secret is that key, by reference.
+  assert.deepEqual(files(lab), [`entry.json ${lab.folder}/entry.json`, "password gitlab/token"]);
+  assert.deepEqual(Object.keys(lab.data), ["entry.json"]);
   assert.deepEqual(declaredPushKinds(LIST[2]!), ["token"], "as written, it pushes with its token");
+});
+
+test("each entry's clone token: a folder of its own, with the value of a literal alone", () => {
+  const wild = gitTokenSecretName("*");
+  const lab = gitTokenSecretName("gitlab.com/");
+  assert.deepEqual(gitClonesOf(LIST, TOKENS), [
+    { match: "*", token: "GITHUB_TOKEN", folder: wild, secret: wild, key: "password", value: "ghp_0123456789abcdef" },
+    { match: "gitlab.com/", token: "GITLAB_TOKEN", folder: lab, secret: "gitlab", key: "token" },
+  ]);
 });
 
 test("jr2 up's refusal reads each entry as written: the longest match, its kinds, its signing key", () => {
@@ -95,7 +124,7 @@ test("each push refusal names a fix, and the fix it names is accepted", () => {
       list: [],
       url: "ssh://git@host:2222/app.git",
       says: /match: "host:2222\/", sshKey:/,
-      fixed: { list: [{ match: "host:2222/", sshKey: "k" }], url: "ssh://git@host:2222/app.git" },
+      fixed: { list: [{ match: "host:2222/", sshKey: key("k") }], url: "ssh://git@host:2222/app.git" },
     },
     {
       name: "no entry, http",
@@ -113,18 +142,18 @@ test("each push refusal names a fix, and the fix it names is accepted", () => {
     },
     {
       name: "http, an ssh-only entry",
-      list: [{ match: "git.example.com/", sshKey: "deploy" }],
+      list: [{ match: "git.example.com/", sshKey: key("deploy") }],
       url: "http://git.example.com/org/app.git",
       says: /bind the slot to the ssh url \(git\.credentials entry "git\.example\.com\/" then pushes with its ssh key\)/,
-      fixed: { list: [{ match: "git.example.com/", sshKey: "deploy" }], url: "git@git.example.com:org/app.git" },
+      fixed: { list: [{ match: "git.example.com/", sshKey: key("deploy") }], url: "git@git.example.com:org/app.git" },
     },
     {
       name: "http, a push sshKey entry",
-      list: [{ match: "git.example.com/", push: { sshKey: "deploy" } }],
+      list: [{ match: "git.example.com/", push: { sshKey: key("deploy") } }],
       url: "http://git.example.com/org/app.git",
       says: /bind the slot to the ssh url/,
       fixed: {
-        list: [{ match: "git.example.com/", push: { sshKey: "deploy" } }],
+        list: [{ match: "git.example.com/", push: { sshKey: key("deploy") } }],
         url: "ssh://git@git.example.com/org/app.git",
       },
     },
@@ -137,11 +166,11 @@ test("each push refusal names a fix, and the fix it names is accepted", () => {
     },
     {
       name: "https, a push sshKey entry",
-      list: [{ match: "git.example.com/", push: { sshKey: "deploy" } }],
+      list: [{ match: "git.example.com/", push: { sshKey: key("deploy") } }],
       url: "https://git.example.com/org/app.git",
       says: /its push field names an ssh key, and a push field names one credential; bind the slot to the ssh url/,
       fixed: {
-        list: [{ match: "git.example.com/", push: { sshKey: "deploy" } }],
+        list: [{ match: "git.example.com/", push: { sshKey: key("deploy") } }],
         url: "git@git.example.com:org/app.git",
       },
     },
@@ -157,17 +186,17 @@ test("each push refusal names a fix, and the fix it names is accepted", () => {
     },
     {
       name: "https, an entry with a clone ssh key only",
-      list: [{ match: "*", sshKey: "deploy" }],
+      list: [{ match: "*", sshKey: key("deploy") }],
       url: "https://git.example.com/org/app.git",
-      says: /add token: "<the env var that holds the token>" to it/,
-      fixed: { list: [{ match: "*", sshKey: "deploy", token: "T" }], url: "https://git.example.com/org/app.git" },
+      says: /add token: "<the name of its entry of secrets>" to it/,
+      fixed: { list: [{ match: "*", sshKey: key("deploy"), token: "T" }], url: "https://git.example.com/org/app.git" },
     },
     {
       name: "ssh, an entry with a clone token only",
       list: [{ match: "*", token: "T" }],
       url: "git@git.example.com:org/app.git",
-      says: /add sshKey: "<a Secret with identity and known_hosts>" to it/,
-      fixed: { list: [{ match: "*", token: "T", sshKey: "deploy" }], url: "git@git.example.com:org/app.git" },
+      says: /add sshKey: \{ secretRef: \{ name: "<a Secret with identity and known_hosts>" \} \} to it/,
+      fixed: { list: [{ match: "*", token: "T", sshKey: key("deploy") }], url: "git@git.example.com:org/app.git" },
     },
     {
       name: "https, an entry with no credential",

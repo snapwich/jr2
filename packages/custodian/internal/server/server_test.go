@@ -28,6 +28,9 @@ var (
 	_, other             = mustKey()
 )
 
+// always is the scrubber of secrets that do not change.
+func always(s *scrub.Scrubber) func() *scrub.Scrubber { return func() *scrub.Scrubber { return s } }
+
 func mustKey() (ed25519.PublicKey, ed25519.PrivateKey) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -82,7 +85,7 @@ func newServer(t *testing.T, runner Runner) (*Server, *rig) {
 	t.Helper()
 	s := New(Options{
 		Runner:   runner,
-		Scrubber: scrub.New(map[string]string{"jira": "the-jira-secret-value"}),
+		Scrubber: always(scrub.New(map[string]string{"jira": "the-jira-secret-value"})),
 		Replica:  wire.Replica{Name: "effector-a", Address: replicaAddress},
 		Hold:     100 * time.Millisecond,
 	})
@@ -357,7 +360,7 @@ func TestTheLogLinesOfAnEffect(t *testing.T) {
 		output: wire.Output{Outcome: wire.OutcomeResponse, Response: &wire.Response{Status: 201}}}
 	close(runner.release)
 	out := &lockedLog{}
-	s := New(Options{Runner: runner, Scrubber: scrub.New(nil), Replica: wire.Replica{Name: "effector-a"},
+	s := New(Options{Runner: runner, Scrubber: always(scrub.New(nil)), Replica: wire.Replica{Name: "effector-a"},
 		Log: logline.Logger(out)})
 	srv := serveBoth(t, s)
 	call(t, srv.URL, "POST", "/effects/e1", startBody, key)

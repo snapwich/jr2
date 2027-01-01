@@ -13,19 +13,22 @@ import (
 	"crypto/sha512"
 	"hash"
 
+	"github.com/snapwich/jr2/packages/custodian/internal/secrets"
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
-// Checker holds the secrets that a `mac` check can name: every secret placed in this Effector.
-// `jr2 up` places a Hook's secret in the Instance Effector alone (ADR-0068).
+// Checker gives the secrets that a `mac` check can name: every secret placed in this Effector.
+// `jr2 up` places a Hook's secret in the Instance Effector alone (ADR-0068). Each check takes the value
+// that the secret has then, and no earlier one: after a rotation, a signature with the value before it is
+// "no match".
 type Checker struct {
-	Secrets map[string]string
+	Held secrets.Source
 }
 
-// Missing names the secret req names when this Effector does not hold it, or "". A missing secret
+// Missing names the secret req names when this Effector holds no value of it, or "". A missing secret
 // is a defect of jr2 or of the config: `jr2 up` places the secret where a Hook names it.
 func (c *Checker) Missing(req *wire.MacRequest) string {
-	if _, ok := c.Secrets[req.Secret]; ok {
+	if _, ok := c.Held().Values[req.Secret]; ok {
 		return ""
 	}
 	return req.Secret
@@ -35,7 +38,7 @@ func (c *Checker) Missing(req *wire.MacRequest) string {
 // takes the same time for every signature of the algorithm's length (hmac.Equal); a signature of
 // another length is "no match". It needs a validated request and a secret that Missing found.
 func (c *Checker) Check(req *wire.MacRequest) bool {
-	secret, ok := c.Secrets[req.Secret]
+	secret, ok := c.Held().Values[req.Secret]
 	if !ok {
 		return false
 	}

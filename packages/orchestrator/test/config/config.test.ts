@@ -98,7 +98,7 @@ test("matchCredential: the longest matching prefix wins; `*` matches everything 
 test("matchCredential: a tie goes to the first entry in the list", () => {
   const list = [
     { match: "github.com/", token: "FIRST" },
-    { match: "github.com/", sshKey: "second" },
+    { match: "github.com/", sshKey: { secretRef: { name: "second" } } },
   ];
   assert.equal(matchCredential("github.com/a/b", list), list[0]);
 });
@@ -118,50 +118,105 @@ test("isSshUrl: scp-style, ssh://, git+ssh:// — and nothing else", () => {
   assert.equal(isSshUrl("not a url"), false);
 });
 
-test("loadConfig passes git.credentials through and refuses a mis-shaped entry by index and field", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "jr2-config-"));
-  await writeFile(
-    join(dir, "jr2.config.ts"),
-    `export default { git: { credentials: [{ match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" }, { match: "github.com/" }] } };\n`,
-  );
-  assert.deepEqual(await loadConfig(dir), {
-    git: { credentials: [{ match: "*", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" }, { match: "github.com/" }] },
-  });
+/** Load a config of `git`, with the names of the `secrets` list. */
+async function loadGit(git: string, secrets: readonly string[] = []): ReturnType<typeof loadConfig> {
+  const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  const list = JSON.stringify(secrets.map((name) => ({ name })));
+  await writeFile(join(d, "jr2.config.ts"), `export default { git: ${git}, secrets: ${list} };\n`);
+  return loadConfig(d);
+}
 
-  const bad = async (git: string) => {
-    const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
-    await writeFile(join(d, "jr2.config.ts"), `export default { git: ${git} };\n`);
-    return loadConfig(d);
-  };
-  await assert.rejects(bad(`{ credentials: [{ match: "*" }, { token: "T" }] }`), /at git\.credentials\[1\]\.match/);
-  await assert.rejects(bad(`{ credentials: [{ match: "" }] }`), /at git\.credentials\[0\]\.match/);
-  await assert.rejects(bad(`{ credentials: [{ match: "*", token: 42 }] }`), /at git\.credentials\[0\]\.token/);
-  await assert.rejects(bad(`{ credentials: [{ match: "*", sshKey: "" }] }`), /at git\.credentials\[0\]\.sshKey/);
-  await assert.rejects(bad(`{ credentials: [{ match: "*", name: "x" }] }`), /at git\.credentials\[0\]/);
-  await assert.rejects(bad(`{ credentials: "*" }`), /at git\.credentials:/);
-  await assert.rejects(bad(`[]`), /at git:/);
+test("loadConfig passes git.credentials through and refuses a mis-shaped entry by index and field", async () => {
+  const entries = [
+    { match: "*", token: "GITHUB_TOKEN", sshKey: { secretRef: { name: "jr2-git-ssh" } } },
+    { match: "github.com/" },
+  ];
+  const ok = await loadGit(`{ credentials: ${JSON.stringify(entries)} }`, ["GITHUB_TOKEN"]);
+  assert.deepEqual(ok?.git, { credentials: entries });
+
+  await assert.rejects(loadGit(`{ credentials: [{ match: "*" }, { token: "T" }] }`), /at git\.credentials\[1\]\.match/);
+  await assert.rejects(loadGit(`{ credentials: [{ match: "" }] }`), /at git\.credentials\[0\]\.match/);
+  await assert.rejects(loadGit(`{ credentials: [{ match: "*", token: 42 }] }`), /at git\.credentials\[0\]\.token/);
+  await assert.rejects(loadGit(`{ credentials: [{ match: "*", name: "x" }] }`), /at git\.credentials\[0\]/);
+  await assert.rejects(loadGit(`{ credentials: "*" }`), /at git\.credentials:/);
+  await assert.rejects(loadGit(`[]`), /at git:/);
+});
+
+// A plain string names an entry of `secrets`, and a Kubernetes Secret is a reference: each mix of the
+// two is refused with the line to write (ADR-0051).
+test("git.credentials: a token names an entry of secrets, and a key is a secretRef, each refused with the line to write", async () => {
+  await assert.rejects(
+    loadGit(`{ credentials: [{ match: "*", token: "GITHUB_TOKEN" }] }`, ["OTHER"]),
+    /at git\.credentials\[0\]\.token: "GITHUB_TOKEN" is not an entry of secrets — add it: secrets: \[\{ name: "GITHUB_TOKEN", value: process\.env\.GITHUB_TOKEN \}\], or with valueFrom: \{ secretKeyRef: \{ name, key \} \} in place of value \(ADR-0051\)/,
+  );
+  await assert.rejects(
+    loadGit(`{ credentials: [{ match: "*", push: { token: "PUSH" } }] }`),
+    /at git\.credentials\[0\]\.push\.token: "PUSH" is not an entry of secrets/,
+  );
+  await assert.rejects(
+    loadGit(`{ credentials: [{ match: "*", token: { secretRef: { name: "github" } } }] }`),
+    /at git\.credentials\[0\]\.token: token names an entry of secrets: write token: "<NAME>"/,
+  );
+  for (const [entry, at] of [
+    [`sshKey: "deploy"`, "sshKey"],
+    [`push: { sshKey: "deploy" }`, "push.sshKey"],
+    [`sign: { sshKey: "deploy", name: "n", email: "e@x" }`, "sign.sshKey"],
+    [`sign: { gpgKey: "deploy", name: "n", email: "e@x" }`, "sign.gpgKey"],
+  ] as const) {
+    await assert.rejects(loadGit(`{ credentials: [{ match: "*", ${entry} }] }`), (err: Error) => {
+      const want = `at git.credentials[0].${at}: a key is a Kubernetes Secret, written { secretRef: { name: "deploy" } }`;
+      assert.ok(err.message.includes(want), err.message);
+      return true;
+    });
+  }
 });
 
 test("a git.credentials entry's push and sign fields (ADR-0051): one credential each, a signer named whole", async () => {
-  const load = async (git: string) => {
-    const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
-    await writeFile(join(d, "jr2.config.ts"), `export default { git: ${git} };\n`);
-    return loadConfig(d);
-  };
-  const ok = `{ credentials: [{ match: "github.com/acme/", token: "GH_READ", push: { sshKey: "jr2-push" }, sign: { sshKey: "jr2-sign", name: "jr2 bot", email: "bot@acme.test" } }, { match: "gitlab.com/", push: { token: "GL_PUSH" }, sign: { gpgKey: "jr2-gpg", name: "b", email: "b@x" } }] }`;
-  assert.equal((await load(ok))?.git?.credentials?.length, 2);
+  const k = `{ secretRef: { name: "k" } }`;
+  const ok =
+    `{ credentials: [{ match: "github.com/acme/", token: "GH_READ", push: { sshKey: ${k} }, ` +
+    `sign: { sshKey: ${k}, name: "jr2 bot", email: "bot@acme.test" } }, { match: "gitlab.com/", push: { token: "GL_PUSH" }, ` +
+    `sign: { gpgKey: ${k}, name: "b", email: "b@x" } }] }`;
+  assert.equal((await loadGit(ok, ["GH_READ", "GL_PUSH"]))?.git?.credentials?.length, 2);
   await assert.rejects(
-    load(`{ credentials: [{ match: "*", push: { sshKey: "a", token: "B" } }] }`),
+    loadGit(`{ credentials: [{ match: "*", push: { sshKey: ${k}, token: "B" } }] }`),
     /at git\.credentials\[0\]\.push/,
   );
-  await assert.rejects(load(`{ credentials: [{ match: "*", push: {} }] }`), /at git\.credentials\[0\]\.push/);
+  await assert.rejects(loadGit(`{ credentials: [{ match: "*", push: {} }] }`), /at git\.credentials\[0\]\.push/);
   await assert.rejects(
-    load(`{ credentials: [{ match: "*", sign: { sshKey: "k" } }] }`),
+    loadGit(`{ credentials: [{ match: "*", sign: { sshKey: ${k} } }] }`),
     /at git\.credentials\[0\]\.sign/,
   );
   await assert.rejects(
-    load(`{ credentials: [{ match: "*", sign: { sshKey: "k", gpgKey: "g", name: "n", email: "e" } }] }`),
+    loadGit(`{ credentials: [{ match: "*", sign: { sshKey: ${k}, gpgKey: ${k}, name: "n", email: "e" } }] }`),
     /at git\.credentials\[0\]\.sign/,
+  );
+});
+
+test("harness.provider.secret names an entry of secrets, and a leftover apiKey is refused with the line to write (ADR-0059)", async () => {
+  const load = async (provider: string, secrets = "[]") => {
+    const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+    await writeFile(
+      join(d, "jr2.config.ts"),
+      `export default { harness: { provider: ${provider} }, secrets: ${secrets} };\n`,
+    );
+    return loadConfig(d);
+  };
+  const reach = `id: "v", api: "openai-completions", baseUrl: "https://llm.lan/v1"`;
+  // In-cluster the entry's value reads undefined: the name alone is checked.
+  const ok = await load(`{ ${reach}, secret: "VLLM_KEY" }`, `[{ name: "VLLM_KEY", value: undefined }]`);
+  assert.equal(ok?.harness?.provider?.secret, "VLLM_KEY");
+  await assert.rejects(
+    load(`{ ${reach}, secret: "VLLM_KEY" }`),
+    /at harness\.provider\.secret: "VLLM_KEY" is not an entry of secrets — add it: .*\(ADR-0059\)/,
+  );
+  await assert.rejects(
+    load(`{ ${reach}, secret: undefined, apiKey: undefined }`),
+    /at harness\.provider\.apiKey: not a field — .*secret: "<NAME>"/,
+  );
+  await assert.rejects(
+    load(`{ ${reach}, secret: 1 }`),
+    /at harness\.provider\.secret: expected the name of an entry of secrets/,
   );
 });
 

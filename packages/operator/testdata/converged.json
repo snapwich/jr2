@@ -31,9 +31,40 @@
   "priorityClass": "jr2-sandbox",
   "trust": "jr2-ca",
   "gitCredentials": [
-    { "match": "github.com/acme/", "push": "jr2-git-push-acme" },
-    { "match": "github.com/acme/app", "push": "jr2-git-push-acme-app" },
-    { "match": "gitlab.example.com/", "secrets": ["gitlab-deploy-key"] }
+    {
+      "match": "github.com/acme/",
+      "push": {
+        "name": "jr2-git-push-acme",
+        "files": [
+          { "name": "entry.json", "secret": "jr2-git-push-acme", "key": "entry.json" },
+          { "name": "password", "secret": "github", "key": "token" }
+        ]
+      },
+      "token": { "secret": "github", "key": "token" }
+    },
+    {
+      "match": "github.com/acme/app",
+      "push": {
+        "name": "jr2-git-push-acme-app",
+        "files": [
+          { "name": "entry.json", "secret": "jr2-git-push-acme-app", "key": "entry.json" },
+          { "name": "password", "secret": "jr2-git-push-acme-app", "key": "password" }
+        ]
+      }
+    },
+    {
+      "match": "gitlab.example.com/",
+      "push": {
+        "name": "jr2-git-push-gitlab",
+        "files": [
+          { "name": "entry.json", "secret": "jr2-git-push-gitlab", "key": "entry.json" },
+          { "name": "identity", "secret": "gitlab-deploy-key", "key": "identity" },
+          { "name": "known_hosts", "secret": "gitlab-deploy-key", "key": "known_hosts" }
+        ]
+      },
+      "secrets": ["gitlab-deploy-key"]
+    },
+    { "match": "git.example.org/", "secrets": ["read-only-key"] }
   ],
   "clusterCidrs": ["10.244.0.0/16", "10.96.0.0/16"],
   "harnessConfig": {

@@ -159,7 +159,7 @@ func (s *Server) replyState(w http.ResponseWriter, status int, state wire.Effect
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	out := &scrubbed{w: w, stream: s.opts.Scrubber.Stream()}
+	out := &scrubbed{w: w, stream: s.opts.Scrubber().Stream()}
 	rest := string(raw)
 	for _, p := range parts {
 		mark := p.mark

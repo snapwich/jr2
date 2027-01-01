@@ -75,7 +75,8 @@ A call with no logic around it needs no function. For one program, use a `comman
 Put an Effect under `actors` in [`jr2Setup`](../reference/authoring-surface/jr2setup.md). Invoke it by its key from a
 state. The state's `onDone` gets the output of the Effect. This example is a Workflow with a Workspace. An Agent fixes
 the code in a Worktree that the Machine cuts first. It can ask for a test run with the pick `run_tests`. When the Agent
-picks `finished`, the Machine pushes the branch:
+picks `finished`, the Machine pushes the branch. The push needs a credential in `jr2.config.ts`
+([Push and sign a branch](../guides/push-and-sign-a-branch.md) tells how):
 
 ::: tabs key:provider
 

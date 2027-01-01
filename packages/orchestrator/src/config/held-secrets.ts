@@ -83,18 +83,17 @@ export function workspaceHeldPod(at: { workflow: string; route: PlacementRoute }
 
 /**
  * The names a provider claims for a pod (ADR-0059): the `secrets` entries that are a known model key
- * the provider of one of `models` reads, and the custom provider's key when an Agent there names
- * that provider. A model key is claimed by the PROVIDER — the Agent names its model, jr2 knows which
+ * the provider of one of `models` reads, and the entry that `harness.provider.secret` names when an
+ * Agent there names the custom provider. A model key is claimed by the PROVIDER — the Agent names its model, jr2 knows which
  * key that provider reads — so it is not listed under a `workspace()`'s `secrets`.
  */
 export function providerClaims(config: JR2Config, models: readonly string[]): string[] {
   const providers = new Set(models.map((m) => m.split("/")[0] ?? ""));
-  const claims = (config.secrets ?? [])
-    .filter((s) => MODEL_KEYS[s.name]?.providers.some((p) => providers.has(p)))
-    .map((s) => s.name);
   const custom = config.harness?.provider;
-  if (custom?.apiKey && providers.has(custom.id)) claims.push(PROVIDER_KEY_NAME);
-  return claims;
+  const named = custom !== undefined && providers.has(custom.id) ? custom.secret : undefined;
+  return (config.secrets ?? [])
+    .filter((s) => s.name === named || MODEL_KEYS[s.name]?.providers.some((p) => providers.has(p)))
+    .map((s) => s.name);
 }
 
 /** The Stand-in of a Held secret, `jr2-held-<NAME>` (ADR-0059): public, and the same in each pod. The Custodian's
@@ -121,9 +120,6 @@ export const DEFAULT_CREDENTIAL_HEADERS: readonly string[] = [
 /** Headers the Custodian treats as a credential on every bound host, whether a secret names them or
  * not: one that is not the product of a swap is stripped, and one sent twice is refused. */
 export const CREDENTIAL_HEADERS: readonly string[] = [...DEFAULT_CREDENTIAL_HEADERS, "proxy-authorization"];
-
-/** The env var the custom provider's key rides as (ADR-0018) — held since ADR-0059, and the kit's. */
-export const PROVIDER_KEY_NAME = "JR2_PROVIDER_API_KEY";
 
 /** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust, or turns its
  * TLS check off (`NODE_TLS_REJECT_UNAUTHORIZED`). jr2 sets most of them in a Sandbox's container (the
@@ -380,9 +376,8 @@ const FRAMING_HEADERS = new Set([
 export const VALUE_FROM_KINDS = ["secretKeyRef", "configMapKeyRef", "fieldRef", "resourceFieldRef"] as const;
 
 /**
- * Normalize the Held secrets — the entries of the `secrets` list some pod claims, and the implicit
- * `JR2_PROVIDER_API_KEY` when one claims it (`claimed`, from secret-placement.ts) — into bindings, or
- * throw the FIRST refusal. Every message names the config path and never a value, and says what to
+ * Normalize the Held secrets — the entries of the `secrets` list some pod claims (`claimed`, from
+ * secret-placement.ts) — into bindings, or throw the FIRST refusal. Every message names the config path and never a value, and says what to
  * write instead — the `checkGit` style. An entry no pod claims is not this function's: `hosts`,
  * `headers` and `paths` are the binding, never the placement, so R5 fires only for a claimed one.
  */
@@ -396,7 +391,7 @@ export function heldSecretsOf(
   const env = harness.env ?? [];
 
   // R7 and R8 first: the catalog and the provider decide the effective hosts every default reads.
-  const { catalogHosts, serverHosts } = hostSourcesOf(config, claimed);
+  const { catalogHosts, endpoints } = hostSourcesOf(config, claimed);
 
   // The shape of each tier's entries (ADR-0059, ADR-0076), which the operator checks again at converge:
   // a literal `value` goes into the tier's Secret by the entry's name, so an entry with no value would
@@ -526,7 +521,7 @@ export function heldSecretsOf(
 
   const entries: Entry[] = claimedEntriesOf(config, claimed);
 
-  // R2, for the user's own entries — before the implicit one joins them.
+  // R2
   for (const e of entries) {
     if (!NAME.test(e.name)) {
       throw new Error(`${e.at}.name "${e.name}" is not an env var name ([A-Z_][A-Z0-9_]*) (ADR-0059)`);
@@ -539,10 +534,6 @@ export function heldSecretsOf(
       );
     }
   }
-
-  // The custom provider's key: held since ADR-0059, bound to its own endpoint.
-  const provider = providerEntryOf(config, claimed);
-  if (provider) entries.push(provider);
 
   // R11: the trust, proxy and loader variables and HOME are jr2's: the Harness process takes no CA, no
   // proxy, no code from a path and no HOME from the user (ADR-0059, ADR-0076).
@@ -587,10 +578,11 @@ export function heldSecretsOf(
     const source = sourceOf(e, lookups);
     if (source.kind === "literal") values[e.name] = e.value as string;
 
-    // R6. An MCP server's secret with no binding goes in `authorization` alone (ADR-0079): the
-    // Harness sends `Authorization: Bearer <Stand-in>`.
-    const mcpDefault = e.hosts === undefined && e.headers === undefined && serverHosts.has(e.name);
-    const headers = [...(e.headers ?? (mcpDefault ? ["authorization"] : DEFAULT_CREDENTIAL_HEADERS))];
+    const own = endpoints.get(e.name) ?? [];
+    // R6. The secret of an endpoint, with no binding, goes in `authorization` alone: the Harness sends
+    // `Authorization: Bearer <Stand-in>` to an MCP server (ADR-0079) and to the custom provider.
+    const bearer = e.hosts === undefined && e.headers === undefined && own.length > 0;
+    const headers = [...(e.headers ?? (bearer ? ["authorization"] : DEFAULT_CREDENTIAL_HEADERS))];
     const seenHeader = new Set<string>();
     for (const [j, header] of headers.entries()) {
       if (!HEADER_TOKEN.test(header) || FRAMING_HEADERS.has(header) || header.startsWith("proxy-")) {
@@ -603,14 +595,14 @@ export function heldSecretsOf(
       if (seenHeader.has(header)) throw new Error(`${e.at}.headers lists "${header}" twice (ADR-0059)`);
       seenHeader.add(header);
     }
-    // R6 for an MCP server's secret (ADR-0079): the Harness sends its Stand-in in `authorization`
-    // alone, so a binding without that header removes it on each call.
-    for (const s of serverHosts.get(e.name) ?? []) {
+    // R6 for the secret of an endpoint: the Harness sends its Stand-in in `authorization` alone, so a
+    // binding without that header removes it on each call.
+    for (const s of own) {
       if (headers.includes("authorization")) break;
       throw new Error(
         `${e.at}.headers leaves out "authorization", where the Harness sends the Stand-in of ${e.name} to ` +
-          `mcp.${s.server}.url — each call of that server would arrive with no credential. Add it, or drop headers ` +
-          "to take that default (ADR-0059, ADR-0079)",
+          `${s.at} — each call there would arrive with no credential. Add it, or drop headers ` +
+          `to take that default (${s.adr})`,
       );
     }
 
@@ -624,13 +616,13 @@ export function heldSecretsOf(
         );
       }
     }
-    // R12 for an MCP server's secret (ADR-0079): every call goes to the url's path, so `paths` must
-    // cover it, by the prefix rule the Custodian applies.
-    for (const s of serverHosts.get(e.name) ?? []) {
+    // R12 for the secret of an endpoint: every call goes to one path, so `paths` must cover it, by the
+    // prefix rule the Custodian applies.
+    for (const s of own) {
       if (paths === undefined || paths.some((p) => pathCovers(p, s.path))) continue;
       throw new Error(
-        `${e.at}.paths does not cover ${s.path}, the path of mcp.${s.server}.url, whose secret ${e.name} is — ` +
-          `each call of that server would be refused with 403. Add "${s.path}", or drop paths (ADR-0059, ADR-0079)`,
+        `${e.at}.paths does not cover ${s.path}, the path of each call to ${s.at}, whose secret ${e.name} is — ` +
+          `each one would be refused with 403. Add "${s.path}", or drop paths (${s.adr})`,
       );
     }
 
@@ -650,20 +642,20 @@ export function heldSecretsOf(
             "make from a Held secret — drop scheme, or name the scheme that the host takes (ADR-0059)",
         );
       }
-      // For an MCP server's secret (ADR-0079): the Harness sends `Bearer <Stand-in>`, and the
-      // Custodian swaps the stated scheme alone, so another scheme removes the header on each call.
-      for (const s of serverHosts.get(e.name) ?? []) {
+      // For the secret of an endpoint: the Harness sends `Bearer <Stand-in>`, and the Custodian swaps the
+      // stated scheme alone, so another scheme removes the header on each call.
+      for (const s of own) {
         if (e.scheme.toLowerCase() === "bearer") break;
         throw new Error(
           `${e.at}.scheme ${JSON.stringify(e.scheme)} is not Bearer, the scheme in which the Harness sends the ` +
-            `Stand-in of ${e.name} to mcp.${s.server}.url — the Custodian would not swap it, and each call of that ` +
-            "server would arrive with no credential. Drop scheme, or state Bearer (ADR-0059, ADR-0079)",
+            `Stand-in of ${e.name} to ${s.at} — the Custodian would not swap it, and each call there would ` +
+            `arrive with no credential. Drop scheme, or state Bearer (${s.adr})`,
         );
       }
     }
 
     // R5 (+ the §3.4 default and R9)
-    const hosts = boundHostsOf(e, catalogHosts, lookups.models ?? [], serverHosts.get(e.name) ?? []);
+    const hosts = boundHostsOf(e, catalogHosts, lookups.models ?? [], own);
     secrets.push({
       name: e.name,
       source,
@@ -791,7 +783,7 @@ export function heldSecretsOf(
   return { manifest: { version: 1, secrets }, values, warnings };
 }
 
-/** One claimed entry of the `secrets` list, by its config path, or the custom provider's key. */
+/** One claimed entry of the `secrets` list, by its config path. */
 type Entry = {
   at: string;
   name: string;
@@ -803,20 +795,33 @@ type Entry = {
   scheme?: string;
 };
 
-/** The host of each MCP server whose secret a pod claims, by that secret's name. */
-type ServerHosts = Map<string, Array<{ server: string; host: string; port: number; path: string }>>;
+/** One endpoint of the config that names its secret: a remote MCP server (`mcp.<name>.secret`), or the
+ * custom provider (`harness.provider.secret`). The Harness sends it `Authorization: Bearer <Stand-in>`. */
+type Endpoint = {
+  /** Where the config states its URL. */
+  at: string;
+  host: string;
+  port: number;
+  /** The path of each call. */
+  path: string;
+  /** What to write in place of a host that `proxy` refuses, after "Serve it at a DNS name, or ". */
+  without: string;
+  adr: string;
+};
+/** The endpoints whose secret a pod claims, by that secret's name. */
+type Endpoints = Map<string, Endpoint[]>;
 
 /** The entries of the `secrets` list that some pod claims, by their config path. */
 function claimedEntriesOf(config: JR2Config, claimed: ReadonlySet<string>): Entry[] {
   return (config.secrets ?? []).flatMap((s, i) => (claimed.has(s.name) ? [{ at: `secrets[${i}]`, ...s }] : []));
 }
 
-/** R7 and R8: the host of each catalog provider's `baseUrl`, and of the url of each MCP server whose secret a pod
- * claims. Each default host of a Held secret is read from these. */
+/** R7 and R8: the host of each catalog provider's `baseUrl`, and of each endpoint whose secret a pod claims. Each
+ * default host of a Held secret is read from these. */
 function hostSourcesOf(
   config: JR2Config,
   claimed: ReadonlySet<string>,
-): { catalogHosts: Map<string, string>; serverHosts: ServerHosts } {
+): { catalogHosts: Map<string, string>; endpoints: Endpoints } {
   const harness = config.harness ?? {};
   const catalogHosts = new Map<string, string>();
   for (const [id, reach] of Object.entries(harness.catalog ?? {})) {
@@ -846,7 +851,8 @@ function hostSourcesOf(
 
   // R7 for an MCP server (ADR-0079): one with a `secret` needs an https url, because the Custodian
   // carries TLS only. Its url's host is the default binding of the secret it names (`hostsOf`).
-  const serverHosts: ServerHosts = new Map();
+  const endpoints: Endpoints = new Map();
+  const add = (secret: string, e: Endpoint) => endpoints.set(secret, [...(endpoints.get(secret) ?? []), e]);
   for (const [server, declared] of Object.entries(config.mcp ?? {})) {
     if (isStdioServer(declared) || declared.secret === undefined || !claimed.has(declared.secret)) continue;
     const target = httpsTarget(declared.url);
@@ -857,31 +863,36 @@ function hostSourcesOf(
           `mcp: { "${server}": { url: process.env.${server.toUpperCase().replace(/-/g, "_")}_URL ?? "", secret: "${declared.secret}" } }`,
       );
     }
-    const path = new URL(declared.url).pathname || "/";
-    serverHosts.set(declared.secret, [...(serverHosts.get(declared.secret) ?? []), { server, ...target, path }]);
+    add(declared.secret, {
+      at: `mcp.${server}.url`,
+      ...target,
+      path: new URL(declared.url).pathname || "/",
+      without: `remove its secret: a server with no secret can be an address`,
+      adr: "ADR-0059, ADR-0079",
+    });
   }
-  return { catalogHosts, serverHosts };
-}
 
-/** The custom provider's key, as an entry, when a pod claims it: held since ADR-0059, bound to its own endpoint. R7:
- * its `baseUrl` is `https://`. */
-function providerEntryOf(config: JR2Config, claimed: ReadonlySet<string>): Entry | undefined {
-  const provider = config.harness?.provider;
-  if (!provider?.apiKey || !claimed.has(PROVIDER_KEY_NAME)) return undefined;
-  if (!httpsTarget(provider.baseUrl)) {
-    throw new Error(
-      "harness.provider.apiKey is set, and harness.provider.baseUrl is not https:// — the key is a held secret " +
-        "and the Custodian carries TLS only (ADR-0059). Serve the endpoint over TLS (and name its CA in " +
-        "harness.caBundle), or drop apiKey for an endpoint that needs none.",
-    );
+  // R7 for the custom provider: one with a `secret` needs an https `baseUrl`, for the same reason.
+  const provider = harness.provider;
+  if (provider?.secret !== undefined && claimed.has(provider.secret)) {
+    const target = httpsTarget(provider.baseUrl);
+    if (!target) {
+      throw new Error(
+        `harness.provider.baseUrl must be an https:// URL — the provider has a secret, ${provider.secret}, and the ` +
+          "Custodian carries TLS only (ADR-0059). Serve the endpoint over TLS (and name its CA in " +
+          "harness.caBundle), or drop harness.provider.secret for an endpoint that needs no key.",
+      );
+    }
+    add(provider.secret, {
+      at: "harness.provider.baseUrl",
+      ...target,
+      // The one wire of a custom provider, `openai-completions`, sends each call here.
+      path: `${new URL(provider.baseUrl).pathname.replace(/\/$/, "")}/chat/completions`,
+      without: "remove harness.provider.secret: an endpoint with no key can be an address",
+      adr: "ADR-0059",
+    });
   }
-  return {
-    at: "harness.provider.apiKey",
-    name: PROVIDER_KEY_NAME,
-    value: provider.apiKey,
-    hosts: [provider.baseUrl],
-    headers: DEFAULT_CREDENTIAL_HEADERS,
-  };
+  return { catalogHosts, endpoints };
 }
 
 /**
@@ -893,11 +904,10 @@ function providerEntryOf(config: JR2Config, claimed: ReadonlySet<string>): Entry
  * because it knows the models that the Agents name.
  */
 export function heldHostRefusal(config: JR2Config, claimed: ReadonlySet<string>): void {
-  const { catalogHosts, serverHosts } = hostSourcesOf(config, claimed);
-  const entries = claimedEntriesOf(config, claimed);
-  const provider = providerEntryOf(config, claimed);
-  if (provider) entries.push(provider);
-  for (const e of entries) boundHostsOf(e, catalogHosts, [], serverHosts.get(e.name) ?? []);
+  const { catalogHosts, endpoints } = hostSourcesOf(config, claimed);
+  for (const e of claimedEntriesOf(config, claimed)) {
+    boundHostsOf(e, catalogHosts, [], endpoints.get(e.name) ?? []);
+  }
 }
 
 /**
@@ -919,13 +929,13 @@ function boundHostsOf(
   e: Entry,
   catalogHosts: ReadonlyMap<string, string>,
   models: readonly string[],
-  servers: ReadonlyArray<{ server: string; host: string; port: number }>,
+  endpoints: readonly Endpoint[],
 ): Array<{ host: string; port: number }> {
-  const hosts = hostsOf(e, catalogHosts, models, servers);
+  const hosts = hostsOf(e, catalogHosts, models, endpoints);
   for (const t of hosts) {
     const fault = heldHostFault(t.host);
     if (fault === undefined) continue;
-    const at = hostOrigin(e, t, catalogHosts, servers);
+    const at = hostOrigin(e, t, catalogHosts, endpoints);
     const where = t.port === 443 ? t.host : t.host.includes(":") ? `[${t.host}]:${t.port}` : `${t.host}:${t.port}`;
     const why =
       fault === "address"
@@ -943,23 +953,12 @@ function hostOrigin(
   e: Entry,
   t: { host: string; port: number },
   catalogHosts: ReadonlyMap<string, string>,
-  servers: ReadonlyArray<{ server: string; host: string; port: number }>,
+  endpoints: readonly Endpoint[],
 ): { path: string; fix: string } {
   const named = "a DNS name that its certificate names";
-  if (e.at === "harness.provider.apiKey") {
-    return {
-      path: "harness.provider.baseUrl",
-      fix: `Serve the endpoint at ${named}, or remove harness.provider.apiKey: an endpoint with no key can be an address`,
-    };
-  }
   if (e.hosts !== undefined) return { path: `${e.at}.hosts`, fix: `Write the host as ${named}` };
-  const server = servers.find((s) => s.host === t.host && s.port === t.port);
-  if (server !== undefined) {
-    return {
-      path: `mcp.${server.server}.url`,
-      fix: `Serve the server at ${named}, or remove its secret: a server with no secret can be an address`,
-    };
-  }
+  const endpoint = endpoints.find((s) => s.host === t.host && s.port === t.port);
+  if (endpoint !== undefined) return { path: endpoint.at, fix: `Serve it at ${named}, or ${endpoint.without}` };
   for (const provider of MODEL_KEYS[e.name]?.providers ?? []) {
     const host = catalogHosts.get(provider);
     if (host === undefined) continue;
@@ -1013,25 +1012,25 @@ export function sourceOf(
 
 /** R5 and R9: where one secret may go. A known model key with no `hosts` goes where its provider's
  * calls go — the catalog override's host, else the table's — so the key and the calls read one
- * config and cannot drift. An MCP server's secret with no `hosts` goes to the host of the url of
- * each server that names it (ADR-0079), for the same reason. */
+ * config and cannot drift. The secret of an endpoint with no `hosts` goes to the host of each endpoint
+ * that names it (an MCP server, ADR-0079, or the custom provider), for the same reason. */
 function hostsOf(
   e: { at: string; name: string; hosts?: readonly string[] },
   catalogHosts: ReadonlyMap<string, string>,
   models: readonly string[],
-  servers: ReadonlyArray<{ server: string; host: string; port: number }>,
+  endpoints: readonly Endpoint[],
 ): Array<{ host: string; port: number }> {
   const known = MODEL_KEYS[e.name];
   const effective = new Map<string, string | undefined>();
   for (const provider of known?.providers ?? []) effective.set(provider, catalogHosts.get(provider) ?? known?.host);
 
-  if (e.hosts === undefined && servers.length > 0) {
+  if (e.hosts === undefined && endpoints.length > 0) {
     const out: Array<{ host: string; port: number }> = [];
     const add = (t: { host: string; port: number }) => {
       if (!out.some((o) => o.host === t.host && o.port === t.port)) out.push({ host: t.host, port: t.port });
     };
-    for (const s of servers) add(s);
-    // A model key that an MCP server also names keeps its provider's host beside the servers'.
+    for (const s of endpoints) add(s);
+    // A model key that an endpoint also names keeps its provider's host beside the endpoint's.
     const defaults = new Set(effective.values());
     const only = defaults.size === 1 ? [...defaults][0] : undefined;
     if (only !== undefined) add(parseTarget(`${e.at}.hosts`, only));
@@ -1060,12 +1059,12 @@ function hostsOf(
         `or drop hosts to take that default (ADR-0059)`,
     );
   }
-  for (const s of servers) {
+  for (const s of endpoints) {
     if (targets.some((t) => t.host === s.host && t.port === s.port)) continue;
     throw new Error(
-      `${e.at}.hosts leaves out ${s.host}${s.port === 443 ? "" : `:${s.port}`}, the host of mcp.${s.server}.url, ` +
-        `whose secret ${e.name} is — each call of that server would arrive with the Stand-in and fail with 401. ` +
-        "Add it, or drop hosts to take that default (ADR-0059, ADR-0079)",
+      `${e.at}.hosts leaves out ${s.host}${s.port === 443 ? "" : `:${s.port}`}, the host of ${s.at}, ` +
+        `whose secret ${e.name} is — each call there would arrive with the Stand-in and fail with 401. ` +
+        `Add it, or drop hosts to take that default (${s.adr})`,
     );
   }
   return targets;

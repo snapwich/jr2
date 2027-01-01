@@ -15,7 +15,7 @@ Feature: the prototype of the v1 data plane, from end to end on kind
     And the model provider received the provider key on every turn request
     And no env of the Sandbox container and no field of its pod holds the provider key
     When the Agent's bash sends the "PROBE_KEY" Stand-in from its env to the model's host
-    Then the Agent's bash held the "PROBE_KEY" Stand-in and no "JR2_PROVIDER_API_KEY"
+    Then the Agent's bash held the "PROBE_KEY" Stand-in and no "FAKE_MODEL_KEY"
     And the model's host received the value of "PROBE_KEY", and no Stand-in
     And a program of the Sandbox with an empty env reaches the model's host over TLS
     And the Sandbox's system store holds the image's own CA and the Sandbox's CA

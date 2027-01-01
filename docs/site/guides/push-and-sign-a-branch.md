@@ -40,15 +40,16 @@ A `push` uses the entry of [`git.credentials`](../reference/config.md#git-creden
 matches. By default, the clone credential of the entry also pushes. To push with a different credential, give the entry
 a [`push`](../reference/config.md#git-credentials-push) field.
 
-The example pushes over `https://` with the token in `JR2_GIT_TOKEN`. On GitHub, make a token with "Contents: Read and
-write" on the repository. Put it in `.env`, with the token in place of `<token>`:
+The example pushes over `https://` with the token `GITHUB_TOKEN` of the [`secrets`](../reference/config.md#secrets)
+list. On GitHub, make a token with "Contents: Read and write" on the repository. Put it in `.env`, with the token in
+place of `<token>`:
 
 ```sh
-JR2_GIT_TOKEN=<token>
+GITHUB_TOKEN=<token>
 ```
 
-[Give the cluster git credentials](give-the-cluster-git-credentials.md) tells how to use an ssh key, and how an entry
-matches a URL.
+[Give the cluster git credentials](give-the-cluster-git-credentials.md) tells how to use a token from Vault, how to use
+an ssh key, and how an entry matches a URL.
 
 A `push` runs in the [Effector](../reference/glossary.md#effector) of the
 [Custodian](../reference/glossary.md#custodian) of the Workspace, not in the
@@ -81,23 +82,23 @@ kubectl -n <namespace> create secret generic jr2-git-sign --from-file=identity=j
 secret/jr2-git-sign created
 ```
 
-Then delete `jr2-sign`. The `jr2 up` in [Run jr2 up](#run-jr2-up) copies the key into the push Secret of the entry, and
-the Effector reads it from there.
+Then delete `jr2-sign`. jr2 does not copy the key: the Effector mounts it from your Secret. When you put a new key in
+the Secret, the next push signs with it, after the kubelet updates the mount in about one minute.
 
 ## Add the key to git.credentials
 
-Give the entry that matches your Repos a [`sign`](../reference/config.md#git-credentials-sign) field. `sshKey` is the
-name of the Secret. `name` and `email` are the committer of each signed commit:
+Give the entry that matches your Repos a [`sign`](../reference/config.md#git-credentials-sign) field. `sshKey` refers to
+the Secret. `name` and `email` are the committer of each signed commit:
 
 <<< @/examples/guides/push-and-sign-a-branch/jr2.config.ts
 
-The file shows only the `git` field. Keep the other fields of your `jr2.config.ts`. Write your name and the email of
-your forge account in place of `<your name>` and `<your email>`. The forge checks the `email` of `sign`: it must be an
-email of the account that holds the signing key. Otherwise the forge shows the signature as not verified. The longest
-`match` wins, so the first entry is the entry for each Repo under `github.com/<you>/`.
+The file shows only the `git` and `secrets` fields. Keep the other fields and secrets of your `jr2.config.ts`. Write
+your name and the email of your forge account in place of `<your name>` and `<your email>`. The forge checks the `email`
+of `sign`: it must be an email of the account that holds the signing key. Otherwise the forge shows the signature as not
+verified. The longest `match` wins, so the first entry is the entry for each Repo under `github.com/<you>/`.
 
-To sign with GPG, write `sign: { gpgKey: "<secret>", name, email }`. The Secret holds the private key under the key
-`private.asc`, with no passphrase. `<file>` is the private key, in ASCII armor:
+To sign with GPG, write `sign: { gpgKey: { secretRef: { name: "<secret>" } }, name, email }`. The Secret holds the
+private key under the key `private.asc`, with no passphrase. `<file>` is the private key, in ASCII armor:
 
 ```sh
 kubectl -n <namespace> create secret generic <secret> --from-file=private.asc=<file>
@@ -111,11 +112,13 @@ The Effector runs in jr2's own image, `jr2-effector`. That image holds `git`, `s
 
 ## Run jr2 up
 
-Run [`jr2 up`](../reference/cli.md#up). It shows the push, and the push Secret of the entry:
+Run [`jr2 up`](../reference/cli.md#up). It shows the push, and what each entry pushes and signs with:
 
 ```sh
 jr2 up
 ```
+
+<!-- output: not run -->
 
 ```text
 …
@@ -125,17 +128,16 @@ effects: workflow "publish" — what it runs outside itself (ADR-0067)
 …
 Workspace of workflow "publish": the Workspace's Effector holds no Effect secret; pushes Repo Slot "app" with git.credentials "github.com/<you>/"
 …
-git.credentials "github.com/<you>/": push Secret jr2-git-push-<hash> — pushes over https; signs with ssh
-warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace <namespace> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)
-git.credentials "*": push Secret jr2-git-push-684888c0 — pushes over https
+git.credentials "github.com/<you>/": pushes over https; signs with ssh
+git.credentials "*": pushes over ssh
+warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace <namespace> — a push that needs it is refused until it exists (ADR-0051)
 …
 ```
 
 In these lines, `the Workspace's Effector` is the [Effector](../reference/glossary.md#effector) of the Custodian of the
-Workspace. The push runs there, in the `jr2-effector` image. `<hash>` comes from the `match` of the entry. The entry `*`
-names the Secret `jr2-git-ssh` for a push over ssh. When that Secret does not exist, `jr2 up` gives the warning, and jr2
-refuses a push over ssh under `*`. A push to your Repos uses the entry `github.com/<you>/`, so the warning does not stop
-it.
+Workspace. The push runs there, in the `jr2-effector` image. The entry `*` names the Secret `jr2-git-ssh` for a push
+over ssh. When that Secret does not exist, `jr2 up` gives the warning, and jr2 refuses a push over ssh under `*`. A push
+to your Repos uses the entry `github.com/<you>/`, so the warning does not stop it.
 
 ## Run the Workflow
 
@@ -152,7 +154,7 @@ jr2 run publish --input '{"prompt":"<task>","branch":"<branch>"}' --detach
 ```
 
 The first line (`…`) is the `.env` line. It gives the variables that `.env` sets and your shell does not set, such as
-`JR2_GIT_TOKEN`. `<context>` is your kubectl context, and `<namespace>` is the namespace of the Instance. The `runId` is
+`GITHUB_TOKEN`. `<context>` is your kubectl context, and `<namespace>` is the namespace of the Instance. The `runId` is
 the id of the new run, and your run id is different. Give your run id to the next commands, in place of `<run id>`.
 
 The Machine is the body of a `workspace()`, so the id of the Gate of the state `review` is `body.review`.
@@ -260,9 +262,9 @@ but an object that went up stays on the server. See [Rules](#rules).
   `workflow "<workflow>": push "<slot>" runs in Workspace of workflow "<workflow>", which has no Repo Slot: a push publishes a Repo Slot's branch, and there is none — declare one: repos: { app: "<url>" } (ADR-0051)`
 - a signed push whose entry has no `sign` field. `<push>` is
   `workflow "<workflow>": push "<slot>" pushes Repo Slot "<name>" (<url>)`:
-  `<push> signed, and git.credentials entry "<match>" holds no sign field — add sign: { sshKey: "<a Secret with identity>", name: "<committer name>", email: "<committer email>" } to it; the email must belong to the forge account that holds the key (ADR-0051, ADR-0067)`
+  `<push> signed, and git.credentials entry "<match>" holds no sign field — add sign: { sshKey: { secretRef: { name: "<a Secret with identity>" } }, name: "<committer name>", email: "<committer email>" } to it; the email must belong to the forge account that holds the key (ADR-0051, ADR-0067)`
 - a squashed push without `sign`, whose entry has no `sign` and no `committer`:
-  `<push> squashed without sign, and git.credentials entry "<match>" holds neither sign nor committer — the squashed commit is new and needs a committer; add committer: { name: "<committer name>", email: "<committer email>" } to it, or sign the push — push({ squash: true, sign: true }) — and add sign: { sshKey: "<a Secret with identity>", name: "<committer name>", email: "<committer email>" } to it (ADR-0051, ADR-0067)`
+  `<push> squashed without sign, and git.credentials entry "<match>" holds neither sign nor committer — the squashed commit is new and needs a committer; add committer: { name: "<committer name>", email: "<committer email>" } to it, or sign the push — push({ squash: true, sign: true }) — and add sign: { sshKey: { secretRef: { name: "<a Secret with identity>" } }, name: "<committer name>", email: "<committer email>" } to it (ADR-0051, ADR-0067)`
 - a push to a local path:
   `<push>, a local path — jr2 never pushes to one: git's local transport runs that repository's config and hooks (ADR-0067)`
 - a push over `git://`: `<push> over git://, which carries no credential — bind the slot over https or ssh (ADR-0051)`
@@ -273,20 +275,22 @@ but an object that went up stays on the server. See [Rules](#rules).
   `<push>, and no git.credentials entry matches "<identity>" — a push spends the entry its url matches; add one: git: { credentials: [{ match: "<match>", <field> }] } (ADR-0051)`
 - a push over a scheme for which the entry holds no credential. For example, the slot binds an ssh URL, and the entry
   holds only a `token`. `<scheme>` is `ssh` or `https`. `<field>` is
-  `sshKey: "<a Secret with identity and known_hosts>"` or `token: "<the env var that holds the token>"`, in a
-  `push: { … }` field when the entry has one:
+  `sshKey: { secretRef: { name: "<a Secret with identity and known_hosts>" } }` or
+  `token: "<the name of its entry of secrets>"`, in a `push: { … }` field when the entry has one:
   `<push>, and git.credentials entry "<match>" holds no credential a push over <scheme> can spend; add <field> to it (ADR-0051)`
-- a push over `https://` when the variable of the token is not set:
-  `Workspace of workflow "<workflow>": the push of Repo Slot "<slot>" (<url>): git.credentials entry "<match>" cannot push — its token's variable <NAME> is not set — set it in .env (ADR-0051)`
+- a token with no value, such as a variable that `.env` does not set:
+  `secrets[<i>] needs exactly one of value or valueFrom — <NAME> has neither, which is what an unset .env variable reads as: set <NAME> in .env, or reference a Secret with valueFrom: { secretKeyRef: { name, key } } (ADR-0059)`
 
 `jr2 up` checks only a Repo Slot that the Machine binds. It does not check a URL that the run input or `customize()`
 gives.
 
 When the Secret of the signing key does not exist, `jr2 up` does not stop. It shows this warning:
-`warning: git.credentials "<match>": the Secret "<secret>" does not exist in namespace <namespace> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)`.
-Then the Effector of the Workspace's Custodian refuses the push when it starts, because its config holds no signing key
-for the entry, and the run faults. The refusal includes
-`the push signs, and git.credentials entry "<match>" holds no sign field`. Create the Secret and run `jr2 up` again.
+`warning: git.credentials "<match>": the Secret "<secret>" does not exist in namespace <namespace> — a push that needs it is refused until it exists (ADR-0051)`.
+Until the Secret exists, a signed push settles `rejected`, with `stage` `sign` and this `reason`:
+`the signing key is not in this Effector's mount: its Secret, or the key in it, does not exist (ADR-0051)`. For a GPG
+key, the text starts `the GPG signing key`. Create the Secret. A push signs with the key after the kubelet updates the
+mount, in about one minute, and needs no `jr2 up`. A missing push token or push key gives the same text, at the `stage`
+`push`.
 
 When a `push` starts, it refuses:
 
@@ -381,8 +385,7 @@ When jr2 cannot ask the batch API, `<why>` tells the cause:
 `timeout "<timeout>" is not a positive duration (like "30s", "5m")`
 
 A GPG key with a passphrase cannot sign. The push is `rejected`, with `stage` `sign` and this `reason`:
-`the GPG signing key "<name>" has a passphrase, or does not sign; jr2 signs only with a key that has none`. `<name>` is
-the push Secret of the entry, `jr2-git-push-<hash>`, as `jr2 up` shows it. It is not the Secret that `gpgKey` names.
+`the GPG signing key of git.credentials entry "<match>" has a passphrase, or does not sign; jr2 signs only with a key that has none`.
 
 ## Read next
 

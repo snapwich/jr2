@@ -475,7 +475,8 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   [Agent](../reference/glossary.md#agent) uses its models, a pod in the cluster asks the provider for one tool call for
   each model. When a call fails:
   `error: provider preflight failed for model "<model>" against <host> (from the check pod, as a Turn calls it): <error>`.
-  Four lines follow, with the usual causes. A fifth line follows when `apiKey` is set: the key may be wrong.
+  Four lines follow, with the usual causes. A fifth line follows when `harness.provider.secret` is set: the key may be
+  wrong.
 
   ```text
     - localhost never works from a pod; use a LAN address
@@ -486,11 +487,11 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
 
   When the endpoint refused the key (a 401 or a 403), the endpoint answered. So three of the four usual lines are left
   out: the line about localhost, the line about vLLM tool calls, and the line about stop reason "length". Two lines
-  follow: the line about the key, and the line about the model id. When `apiKey` is set, the line about the key says
-  that the held secret may be wrong. When `apiKey` is not set, it says that the endpoint wants a key.
+  follow: the line about the key, and the line about the model id. When `harness.provider.secret` is set, the line about
+  the key says that the held secret may be wrong. When it is not set, it says that the endpoint wants a key.
 
   ```text
-    - the held secret <NAME> may be wrong (harness.provider.apiKey)
+    - the held secret <NAME> may be wrong (harness.provider.secret)
     - the model id must be exactly what the endpoint serves (vLLM: GET /v1/models)
   ```
 

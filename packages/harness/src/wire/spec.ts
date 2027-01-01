@@ -61,9 +61,8 @@ export type ProviderModelRates = { input: number; output: number; cacheRead?: nu
  * MODEL, not the endpoint. A model with no `rates` costs 0. */
 export type ProviderModelSpec = { contextWindow?: number; maxTokens?: number; rates?: ProviderModelRates };
 
-/** A custom model provider (ADR-0018), as `jr2 up` publishes it — `apiKey` is deliberately absent:
- * it is a held secret, so this process holds `JR2_PROVIDER_API_KEY`'s Stand-in, read from its file, and
- * the Custodian puts the key on the wire (ADR-0059). */
+/** A custom model provider (ADR-0018), as `jr2 up` publishes it. Its key is a Held secret, by name
+ * alone: this process holds the Stand-in, and the Custodian puts the key on the wire (ADR-0059). */
 export type ProviderSpec = {
   /** The provider id model specifiers use (`<id>/<model>`), e.g. `vllm`. */
   id: string;
@@ -71,6 +70,8 @@ export type ProviderSpec = {
   api: string;
   /** The endpoint — reachable from pods. */
   baseUrl: string;
+  /** The Held secret's name, whose Stand-in is the API key. Absent: the endpoint needs no key. */
+  secret?: string;
   /** Endpoint-wide default token limits, for any model this provider serves. */
   contextWindow?: number;
   maxTokens?: number;

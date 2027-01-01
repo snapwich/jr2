@@ -40,10 +40,16 @@ On GitHub, make a fine-grained personal access token:
 ## Give the token to jr2
 
 The Effect uses the token that the [`git.credentials`](../reference/config.md#git-credentials) entry of `jr2.config.ts`
-names. That entry names `JR2_GIT_TOKEN`. Add the token to `.env`. Replace `<token>` with the token:
+names. The name is an entry of the [`secrets`](../reference/config.md#secrets) list. Open `jr2.config.ts`. Add `token`
+to the `git.credentials` entry, and add the `GITHUB_TOKEN` entry to `secrets`. This file shows only these two fields.
+Keep the other fields of your file, and the other entries of `secrets`:
+
+<<< @/examples/shared/github-token/jr2.config.ts
+
+Then add the token to `.env`. Replace `<token>` with the token:
 
 ```sh
-echo 'JR2_GIT_TOKEN=<token>' >> .env
+echo 'GITHUB_TOKEN=<token>' >> .env
 ```
 
 The command prints nothing. `.env` is in `.gitignore`, so git does not keep the token.
@@ -122,6 +128,8 @@ does these two steps of `jr2 up`, with no cluster, and gives the same refusals. 
 When `fix` is correct, `jr2 up` tells you what the Machine runs outside itself, and who may send each event. Your lines
 can differ when your Assistant used other names. Other Workflows of the Instance add lines too:
 
+<!-- output: not run -->
+
 ```text
 …
 typecheck: tsc --noEmit (the instance's own compiler)
@@ -138,8 +146,8 @@ seats: workflow "fix" — who may send what, per state (ADR-0015)
   fix.working agent:coder: [finish]
   fix.review gate: [approve, request_changes]
 …
-warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace my-instance — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)
-git.credentials "*": push Secret jr2-git-push-684888c0 — pushes over https
+git.credentials "*": pushes over ssh and https
+warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace my-instance — a push that needs it is refused until it exists (ADR-0051)
 …
 ```
 
@@ -151,15 +159,15 @@ Read these lines as a first check:
 - `seats` shows that the coder can send only `finish`. Only the Gate in `review` can send `approve` and
   `request_changes`.
 - The `warning` line is about git over ssh. The `jr2-git-ssh` Secret is for an ssh key, and it does not exist. Your fork
-  uses `https://`, so the push does not need it. The last line says that the push uses the token over https.
+  uses `https://`, so the push does not need it. It uses the token.
 
-If `JR2_GIT_TOKEN` is not set, `jr2 up` stops before it applies the
-[Orchestrator](../reference/glossary.md#orchestrator), with this error:
+If `GITHUB_TOKEN` is not set, `jr2 up` stops before it builds or applies anything, with this error:
+
+<!-- output: not run -->
 
 ```text
 …
-git.credentials "*": its token's variable JR2_GIT_TOKEN is not set — set it in .env
-error: Workspace of workflow "fix": the push of Repo Slot "target" (https://github.com/<you>/jr2.git): git.credentials entry "*" cannot push — its token's variable JR2_GIT_TOKEN is not set — set it in .env (ADR-0051)
+error: secrets[0] needs exactly one of value or valueFrom — GITHUB_TOKEN has neither, which is what an unset .env variable reads as: set GITHUB_TOKEN in .env, or reference a Secret with valueFrom: { secretKeyRef: { name, key } } (ADR-0059)
 ```
 
 ## Read the graph before you run it

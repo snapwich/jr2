@@ -144,7 +144,7 @@ func (s *Server) replyCall(w http.ResponseWriter, status int, state wire.ScriptC
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(status)
-	_, _ = w.Write(wire.Head(s.opts.Scrubber.Bytes(head)))
+	_, _ = w.Write(wire.Head(s.opts.Scrubber().Bytes(head)))
 	for _, part := range bytes {
 		_, _ = w.Write(part)
 	}
@@ -435,7 +435,7 @@ func (s *Server) startCall(reply func(int, any), replyCall func(int, wire.Script
 	ctx, stop := context.WithCancelCause(sc.ctx)
 	c.stop = stop
 	if c.program {
-		c.stream = newStream(s.opts.Scrubber)
+		c.stream = newStream(s.opts.Scrubber())
 		ctx = wire.WithOutput(ctx, c.stream.write)
 	}
 	sc.calls[n] = c

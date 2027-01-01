@@ -23,6 +23,8 @@
 // - In a provider tab (`anthropic/` or `local/`) whose page shows its own config, the test adds the
 //   `harness` and the `secrets` of that tab's config from `examples/shared/`, because the reader made
 //   the Instance with "Connect a model" first.
+// - A page that shows a push and no config tells the reader where to give the push a credential. So
+//   the config of a provider tab has the token of `examples/shared/github-token/` too.
 // - LOCAL_MODEL_URL is always TUTORIAL_MODEL_URL, also when the shell sets it. The Local tab needs no
 //   `egress` entry for it: the Harness calls the model from its Custodian, outside each Sandbox, and the
 //   dial guard permits the url that the config names (ADR-0059, ADR-0084).
@@ -191,6 +193,10 @@ async function configOf(folder: string, mine: string[]): Promise<JR2Config> {
       file === `shared/${tab}/jr2.config.ts` ? {} : ((await loadConfig(join(EXAMPLES, "shared", tab))) ?? {});
     const secrets = [...(config.secrets ?? []), ...(shared.secrets ?? [])];
     config = { ...config, harness: config.harness ?? shared.harness, ...(secrets.length ? { secrets } : {}) };
+  }
+  if (file === `shared/${tab}/jr2.config.ts`) {
+    const { git, secrets = [] } = (await loadConfig(join(EXAMPLES, "shared/github-token"))) ?? {};
+    config = { ...config, git, secrets: [...(config.secrets ?? []), ...secrets] };
   }
   const secrets = alsoOf(folder)?.secrets ?? [];
   if (!secrets.length) return config;

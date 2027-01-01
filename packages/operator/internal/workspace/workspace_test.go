@@ -217,7 +217,7 @@ func env(c corev1.Container) map[string]string {
 
 func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	in := input(t)
-	pod, err := CustodianPod(in, []string{"jr2-git-push-acme"})
+	pod, err := CustodianPod(in, []PushFolder{*in.C.GitCredentials[0].Push})
 	if err != nil {
 		t.Fatal(err)
 	}

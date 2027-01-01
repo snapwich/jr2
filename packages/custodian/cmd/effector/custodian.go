@@ -41,6 +41,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -110,12 +111,10 @@ func runCustodian(logger *log.Logger, c *identity.Env) error {
 	if err != nil {
 		return err
 	}
-	held, err := secrets.Read(env("JR2_EFFECTOR_SECRETS", "/run/jr2/secrets"))
-	if err != nil {
-		return err
-	}
 	gitDir := env("JR2_EFFECTOR_GIT", "/run/jr2/git")
-	gitHeld, err := secrets.ReadGit(gitDir)
+	store, err := secrets.NewStore(env("JR2_EFFECTOR_SECRETS", "/run/jr2/secrets"), gitDir,
+		func(held, git map[string]string) *scrub.Scrubber { return scrubberOf(held, git, config, priv) },
+		func(names []string, refused map[string]string) { logReload(logger, names, refused) })
 	if err != nil {
 		return err
 	}
@@ -136,19 +135,16 @@ func runCustodian(logger *log.Logger, c *identity.Env) error {
 		Address: net.JoinHostPort(env("POD_IP", "127.0.0.1"), strconv.Itoa(c.Ports.Orchestrator)),
 	}
 
-	scrubber := scrubberOf(held, gitHeld, config, priv)
+	held := secrets.Source(store.Held)
 
 	var guests *guestwire.Listener
 	guard := guardOf(config)
-	runner := &kinds.Runner{HTTP: &httpkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
-		Guard: guard},
+	runner := &kinds.Runner{HTTP: &httpkind.Runner{Held: held, Config: config, Roots: roots, Guard: guard},
 		Reaper: reaper.New()}
 	if instance {
-		runner.Dispatch = &dispatchkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
-			Guard: guard}
-		runner.Mcp = &mcpkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
-			Guard: guard}
-		runner.Mac = &mackind.Checker{Secrets: held}
+		runner.Dispatch = &dispatchkind.Runner{Held: held, Config: config, Roots: roots, Guard: guard}
+		runner.Mcp = &mcpkind.Runner{Held: held, Config: config, Roots: roots, Guard: guard}
+		runner.Mac = &mackind.Checker{Held: held}
 	} else {
 		guests = guestwire.NewListener(identity.GuestTLS(cert), func(line string) { logger.Print(line) })
 		if err := guests.Expect(c.GuestValue); err != nil {
@@ -168,12 +164,13 @@ func runCustodian(logger *log.Logger, c *identity.Env) error {
 		}
 		runner.HTTP.Scratch = filepath.Join(scratch, "http")
 		runner.Push = &pushkind.Runner{Config: config, GitRoot: gitDir, Scratch: filepath.Join(scratch, "push"),
-			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes, Guard: guard,
+			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: held.Scrubber, AllowLocal: allowLocalRemotes, Guard: guard,
 			Sandbox: sandbox, SandboxRoot: sandboxRoot, RepoCache: repoCache}
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
-			PodRoot: commandPodRoot, CloneURL: commandCloneURL, Secrets: held, Scrubber: scrubber}
+			PodRoot: commandPodRoot, CloneURL: commandCloneURL, Held: held}
 	}
-	opts := server.Options{Runner: runner, Scripts: runner.CommandPod, Scrubber: scrubber, Replica: replica, Log: logger}
+	opts := server.Options{Runner: runner, Scripts: runner.CommandPod, Scrubber: held.Scrubber, Replica: replica,
+		Log: logger}
 	if runner.Mac != nil {
 		opts.Mac = runner.Mac
 	}
@@ -217,10 +214,7 @@ func runCustodian(logger *log.Logger, c *identity.Env) error {
 	healthServer := &http.Server{Handler: srv, ReadHeaderTimeout: 5 * time.Second}
 	go func() { served <- healthServer.Serve(healthLn) }()
 
-	names := make([]string, 0, len(held))
-	for name := range held {
-		names = append(names, name)
-	}
+	names := slices.Sorted(maps.Keys(held().Values))
 	// The names in parts: a long list keeps each name.
 	ready := append([]any{"action", "ready", "placement", c.Placement, "replica", replica.Name},
 		logline.Parts("secrets", strings.Join(names, ","))...)
@@ -231,6 +225,8 @@ func runCustodian(logger *log.Logger, c *identity.Env) error {
 	go func() {
 		for now := range sweep.C {
 			srv.Sweep(now)
+			// A change is read and logged within a minute, also when no Effect asks.
+			_ = held()
 		}
 	}()
 	stop := make(chan os.Signal, 1)
@@ -247,6 +243,17 @@ func runCustodian(logger *log.Logger, c *identity.Env) error {
 	defer cancelShutdown()
 	_ = healthServer.Shutdown(shutdown)
 	return wireServer.Shutdown(shutdown)
+}
+
+// logReload says which secrets have a new value, and why the Effector refuses one: names, never a value.
+func logReload(logger *log.Logger, names []string, refused map[string]string) {
+	if len(names) > 0 {
+		logger.Print(logline.Line("effector", append([]any{"action", "reload"},
+			logline.Parts("secrets", strings.Join(names, ","))...)...))
+	}
+	for _, name := range slices.Sorted(maps.Keys(refused)) {
+		logger.Print(logline.Line("effector", "action", "reload-refused", "secret", name, "reason", refused[name]))
+	}
 }
 
 type discard struct{}

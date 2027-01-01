@@ -3,8 +3,9 @@ import { defineConfig } from "@jr2/orchestrator";
 export default defineConfig({
   git: {
     // The token that docs-fix pushes with. The Effector of the Custodian holds it, and the push needs no entry.
-    credentials: [{ match: "github.com/you/", token: "JR2_GIT_TOKEN" }],
+    credentials: [{ match: "github.com/you/", token: "GITHUB_TOKEN" }],
   },
+  secrets: [{ name: "GITHUB_TOKEN", value: process.env.GITHUB_TOKEN }],
   // The Egress list of each Sandbox whose workspace() states no egress of its own.
   egress: [
     // The npm registry, on ports 443 and 80.

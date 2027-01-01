@@ -86,11 +86,10 @@ import {
   SANDBOX_PRIVILEGED_POLICY,
   LABEL_GIT_PUSH,
   LABEL_GIT_CLONE,
-  gitCloneSecretsOf,
-  gitPushPlansOf,
-  repoIdentity,
-  type GitPushManifest,
-  type SandboxEffectorPlan,
+  gitClonesOf,
+  gitPushesOf,
+  GIT_TOKEN_FILE,
+  type GitPush,
   secretPlacementsOf,
   storedValueLength,
   isStdioServer,
@@ -104,13 +103,11 @@ import {
   type HeldPodPlan,
   type ImageRefs,
   MODEL_KEYS,
-  PROVIDER_KEY_NAME,
   type PlacementWalk,
   type StandingView,
   workspaceHeldPod,
   placementKey,
   HARNESS_LISTENER_PORT,
-  gitTokenSecretName,
   type JR2Config,
   memoryBytes,
   cpuMillis,
@@ -154,7 +151,7 @@ import {
   repoCacheConfigMap,
   repoCacheObjects,
   repoCacheProbeArgv,
-  type RepoCacheCredential,
+  repoCacheCredentialsOf,
 } from "../converge/repo-cache.ts";
 import {
   clusterCidrsOf,
@@ -1126,12 +1123,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   const callerTokens = await planCallerTokens(kube, Object.keys(config.callers?.tokens ?? {}), namespace, ctx);
   // The Instance Custodian's keys are not here (ADR-0058): each one is in a Secret of its own container
   // (instance-custodian.ts) — so it must never be this one.
-  // Git tokens (ADR-0051, ADR-0068): each entry's token, from `.env`, goes into that entry's own clone
-  // Secret (`jr2-git-<hash>`, Flux's key names), which the Repo cache reads — never into this
-  // Secret, the Orchestrator's env. The Orchestrator names the Secret on a Repo and holds no git token.
-  // Only when a registered Machine composes a Sandbox: nothing else clones.
-  const gitClone = carried.composesSandbox ? gitCloneSecretsOf(config.git?.credentials ?? [], (n) => io.env[n]) : [];
-  for (const s of gitClone) activity(io, `git.credentials "${s.match}": clone Secret ${s.name}`);
+  // No git token is here either (ADR-0051, ADR-0068): the Orchestrator holds none.
 
   // Preflight referenced-but-unmanaged Secrets and ConfigMaps: turn the CreateContainerConfigError hang into an
   // immediate, named error (ADR-0019). Sealed/External Secrets ride this seam untouched. The read
@@ -1220,6 +1212,10 @@ export async function up(args: string[], io: Io): Promise<number> {
   const placements = secretPlacementsOf(config, placementWalk, { secretKeys, valueLength });
   for (const line of placements.report) activity(io, line);
   for (const warning of placements.warnings) activity(io, `warning: ${warning}`);
+  // The clone tokens (ADR-0051): a literal goes into the entry's own Secret, `jr2-git-<hash>`, and a key of the user's
+  // Secret is mounted by reference. Only the Repo cache holds them, and only when a registered Machine composes a
+  // Sandbox: nothing else clones.
+  const gitClones = carried.composesSandbox ? gitClonesOf(config.git?.credentials ?? [], placements.gitTokens) : [];
   // Docker access with a User Container (ADR-0085): Workspace code reaches a person's session there.
   for (const line of userContainerWarnings(docker)) activity(io, line);
   // The `token` Hooks' digests (ADR-0078): the sha-256 of each value, which the Orchestrator mounts
@@ -1280,7 +1276,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // built or applied. They state no RuntimeClass and no Level: the operator takes those from the cluster (ADR-0089).
   // The push Secrets are known after their resolution below, and the ConfigMap is computed again then with them;
   // nothing else in it changes.
-  let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
+  let convergedInputOf: ((gitPushes: readonly GitPush[]) => ConvergedInput) | undefined;
   let convergedClusterCidrs: string[] = [];
   let clusterNodeList: readonly NodeObject[] = [];
   // The cluster's ranges (ADR-0084): the dial guard of each Custodian's `proxy` and of the Repo cache refuses them. The
@@ -1324,7 +1320,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     const effectValues = Object.fromEntries(
       (config.secrets ?? []).flatMap((e) => (e.value !== undefined ? [[e.name, e.value] as const] : [])),
     );
-    convergedInputOf = (pushSecrets) => ({
+    convergedInputOf = (gitPushes) => ({
       assembly: assembly.hash,
       config,
       walk: placementWalk,
@@ -1352,7 +1348,8 @@ export async function up(args: string[], io: Io): Promise<number> {
       },
       priorityClass: priorityClassNames(config.priorityClasses).sandbox,
       ...(caPem !== undefined ? { trust: CA_CONFIGMAP } : {}),
-      pushSecrets,
+      gitPushes,
+      gitClones,
       clusterCidrs,
       harnessConfig: JSON.parse(harnessConfigJson(config.harness, config.mcp)) as Record<string, unknown>,
       effectValues,
@@ -1360,7 +1357,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       ...(guests.length ? { guestModel: true } : {}),
     });
     try {
-      const { converged: facts } = convergedOf(convergedInputOf(new Map()));
+      const { converged: facts } = convergedOf(convergedInputOf([]));
       convergedJson(facts);
       activity(
         io,
@@ -1629,10 +1626,12 @@ export async function up(args: string[], io: Io): Promise<number> {
   // registers it, and by then this line has scrolled away.
   const gitSsh = await ensureGitSsh(io, kube, config, carried.repos, namespace, ctx, values.yes === true);
 
-  // --- push credentials (ADR-0051): one Secret per git.credentials entry, never per pod ----
-  // After the deploy keys exist (a generated one included), before anything else is applied: a
-  // static Binding whose entry cannot push is refused here.
-  const gitPush = await resolveGitPush(io, kube, config, placements.sandbox, namespace, ctx);
+  // --- push credentials (ADR-0051): one folder per git.credentials entry, never per pod ----
+  // After the deploy keys exist (a generated one included), so that a warning names only a key that is absent.
+  const gitPushes = placements.sandbox.some((p) => p.pushes.length > 0)
+    ? gitPushesOf(config.git?.credentials ?? [], placements.gitTokens)
+    : [];
+  await reportGitPushes(io, kube, gitPushes, namespace, ctx);
 
   // --- dispatch preflight (ADR-0071): each foreign target's door, from the host ------------------
   await preflightDispatch(io, carried.effects);
@@ -1702,8 +1701,8 @@ export async function up(args: string[], io: Io): Promise<number> {
       : {}),
     imageRefs: converged,
     ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
-    gitPush,
-    gitClone,
+    gitPushes,
+    gitClones,
     requirements: report,
   });
   activity(io, `orchestrator: applying (image ${refs.orchestrator})`);
@@ -1722,9 +1721,9 @@ export async function up(args: string[], io: Io): Promise<number> {
     await kube.deleteObject({ kind: "secret", name: callerTokenSecret(n), namespace, ...ctx });
     activity(io, `caller token "${n}": deleted — callers.tokens no longer declares it`);
   }
-  // An entry whose clone Secret this converge did not write loses it: a dropped entry, a token
-  // unset, or nothing left that clones.
-  const cloneSecrets = new Set(gitClone.map((s) => s.name));
+  // An entry whose clone Secret this converge did not write loses it: a dropped entry, a token that is now a key of
+  // the user's Secret, or nothing left that clones.
+  const cloneSecrets = new Set(gitClones.filter((c) => c.value !== undefined).map((c) => c.secret));
   for (const secret of await kube.listJson<KubeObject>({
     kind: "secret",
     selector: LABEL_GIT_CLONE,
@@ -1734,9 +1733,8 @@ export async function up(args: string[], io: Io): Promise<number> {
     if (cloneSecrets.has(secret.metadata.name)) continue;
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
-  // An entry whose push Secret this converge did not write loses it: a dropped entry, a token
-  // unset, or no push left anywhere.
-  const pushSecrets = new Set(gitPush.secrets.map((s) => s.name));
+  // An entry whose push Secret this converge did not write loses it: a dropped entry, or no push left anywhere.
+  const pushSecrets = new Set(gitPushes.map((p) => p.folder));
   for (const secret of await kube.listJson<KubeObject>({
     kind: "secret",
     selector: LABEL_GIT_PUSH,
@@ -1771,8 +1769,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   /** Each image that the current Assembly's facts name, for the report of older Workspaces. */
   let assemblyImages: string[] = [];
   if (convergedInputOf !== undefined) {
-    const pushByMatch = new Map(gitPush.manifest.entries.map((e) => [e.match, e.secret] as const));
-    const { converged: facts, secrets: containerSecrets } = convergedOf(convergedInputOf(pushByMatch));
+    const { converged: facts, secrets: containerSecrets } = convergedOf(convergedInputOf(gitPushes));
     assemblyImages = imagesIn(facts);
     if (containerSecrets.length > 0) {
       await kube.apply({
@@ -1851,22 +1848,14 @@ export async function up(args: string[], io: Io): Promise<number> {
 
   // --- the Repo cache (ADR-0051, ADR-0084) -----------------------------------------------------------------------
   // The Instance's cache, one pod with a volume (`jr2-repo-cache`), for an Instance whose Machines compose a Sandbox.
-  // Its objects are the operator's for the same Shape (repo-cache.ts). Its config names each entry's clone Secrets,
-  // never a value. Then each Repo that a registered Machine binds is stated to it with `probe`, by `kubectl exec`
+  // Its objects are the operator's for the same Shape (repo-cache.ts). Its config names the folders of each entry's
+  // clone credentials, never a value. Then each Repo that a registered Machine binds is stated to it with `probe`, by `kubectl exec`
   // with the rights of the person who runs `jr2 up`: the cache clones only a stated Repo, and a Repo it cannot reach
   // is said here, not at the first run. `jr2 up` writes nothing on a node (ADR-0019).
   const convergeRepoCache = async (): Promise<void> => {
     if (!carried.composesSandbox) return;
     const cacheLabels = { "app.kubernetes.io/part-of": "jr2", [LABEL_INSTANCE]: name };
-    const written = new Set(gitClone.map((c) => c.name));
-    const credentials: RepoCacheCredential[] = (config.git?.credentials ?? []).map((e) => ({
-      match: e.match,
-      ...(written.has(gitTokenSecretName(e.match)) ? { tokenSecret: gitTokenSecretName(e.match) } : {}),
-      ...(e.sshKey !== undefined ? { sshSecret: e.sshKey } : {}),
-    }));
-    const credentialSecrets = [
-      ...new Set(credentials.flatMap((c) => [c.tokenSecret, c.sshSecret].filter((n): n is string => !!n))),
-    ];
+    const { credentials, folders } = repoCacheCredentialsOf(config.git?.credentials ?? [], gitClones);
     activity(io, `repo cache: applying ${REPO_CACHE} (image ${refs["repo-cache"]})`);
     await kube.apply({
       manifest: JSON.stringify({
@@ -1885,7 +1874,7 @@ export async function up(args: string[], io: Io): Promise<number> {
             namespace,
             image: refs["repo-cache"],
             labels: cacheLabels,
-            credentialSecrets,
+            credentials: folders,
             priorityClass: priorityClassNames(config.priorityClasses).control,
           }),
         ],
@@ -2635,130 +2624,52 @@ type PodObject = {
  * does. A supplied key produces none of this — it is registered already. */
 type GitSshNotice = { secret: string; publicKey: string; urls: string[] };
 
-/** What `jr2 up` writes for the push credentials (ADR-0051): each entry's Secret, its data base64, and
- * the list of the entries, which the converged facts read. */
-export type GitPushObjects = {
-  secrets: Array<{ name: string; data: Record<string, string> }>;
-  manifest: GitPushManifest;
-};
-
 /**
- * Each `git.credentials` entry's push Secret (ADR-0051), when any Workspace pushes: the
- * entry's token from `.env` (Flux's `username`/`password`), and the keys of the Secrets its
- * `sshKey`, `push.sshKey` and `sign` name, copied as data — base64 to base64, never decoded — so
- * one Secret holds what the entry pushes and signs with, and the provision names it on the Sandbox
- * of a push whose url the entry matches. An entry with nothing it can push with is not written,
- * and says why. A push on a slot the Machine binds to an https url whose entry's token is unset is
- * refused, with its fix. A key's Secret that is absent, or a signing key's, is a warning, not a
- * refusal: the Secret may be written after `jr2 up` (ADR-0047's prompt, a scenario, a human), and
- * the entry's Secret is written without that key, so the Workspace's Effector refuses the push that
- * needs it until the Secret exists and `jr2 up` runs again.
+ * What each `git.credentials` entry pushes and signs with (ADR-0051), and a warning for each key of a Secret of the
+ * user's that is absent. A warning, not a refusal: the Secret may be written after `jr2 up` (a human, another
+ * controller). The Effector mounts it by reference, so a push that needs it is refused until it exists, and works then
+ * with no new `jr2 up`. A token's Secret is not read here: `secretPlacementsOf` refuses an absent one.
  */
-async function resolveGitPush(
+async function reportGitPushes(
   io: Io,
   kube: KubeAdmin,
-  config: JR2Config,
-  sandbox: readonly SandboxEffectorPlan[],
+  pushes: readonly GitPush[],
   namespace: string,
   ctx: { context?: string },
-): Promise<GitPushObjects> {
-  const none: GitPushObjects = { secrets: [], manifest: { version: 1, entries: [] } };
-  if (!sandbox.some((p) => p.pushes.length > 0)) return none;
-  const { plans, skipped } = gitPushPlansOf(config.git?.credentials ?? [], (n) => io.env[n]);
-  const read = new Map<string, Record<string, string> | undefined>();
-  const dataOf = async (secret: string) => {
-    if (!read.has(secret)) {
+): Promise<void> {
+  const keys = new Map<string, readonly string[] | undefined>();
+  const keysOf = async (secret: string) => {
+    if (!keys.has(secret)) {
       const found = await kube.getJson<KubeObject & { data?: Record<string, string> }>({
         kind: "secret",
         name: secret,
         namespace,
         ...ctx,
       });
-      read.set(secret, found ? (found.data ?? {}) : undefined);
+      keys.set(secret, found && Object.keys(found.data ?? {}));
     }
-    return read.get(secret);
+    return keys.get(secret);
   };
-  const out: GitPushObjects = { secrets: [], manifest: { version: 1, entries: [] } };
-  for (const plan of plans) {
-    const data: Record<string, string> = {};
-    let sshMissing: string | undefined;
-    let signMissing: string | undefined;
-    // One warning per entry and cause: an absent Secret is missing every key it was to give.
-    const warned = new Set<string>();
-    for (const source of plan.sources) {
-      if ("literal" in source) {
-        data[source.key] = Buffer.from(source.literal).toString("base64");
-        continue;
-      }
-      const held = await dataOf(source.from.secret);
-      const value = held?.[source.from.key];
-      if (value !== undefined) {
-        data[source.key] = value;
-        continue;
-      }
-      if (source.optional) continue;
-      const why =
-        held === undefined
-          ? `the Secret "${source.from.secret}" does not exist in namespace ${namespace}`
-          : `the Secret "${source.from.secret}" holds no key ${source.from.key}`;
-      if (source.key.startsWith("sign.")) signMissing ??= why;
-      else sshMissing ??= why;
-      if (warned.has(why)) continue;
-      warned.add(why);
-      // Not a refusal: the Secret may be written later (a scenario writes it, a human creates it).
-      // The Effector of the Workspace's Custodian refuses a push under the entry that needs it, because
-      // its config does not hold the credential, until `jr2 up` runs again.
-      activity(
-        io,
-        `warning: git.credentials "${plan.entry.match}": ${why} — a push that needs it is refused ` +
-          "until it exists and jr2 up runs again (ADR-0051)",
-      );
+  for (const p of pushes) {
+    const warnings = new Set<string>();
+    for (const f of p.files) {
+      if (f.name in p.data || f.name === GIT_TOKEN_FILE) continue;
+      const held = await keysOf(f.secret);
+      if (held === undefined) warnings.add(`the Secret "${f.secret}" does not exist in namespace ${namespace}`);
+      else if (!held.includes(f.key)) warnings.add(`the Secret "${f.secret}" holds no key ${f.key}`);
     }
-    const entry = { ...plan.entry };
-    if (sshMissing !== undefined) {
-      entry.push = entry.push.filter((k) => k !== "ssh");
-      for (const k of ["identity", "identity.pub", "known_hosts"]) delete data[k];
-    }
-    if (signMissing !== undefined) {
-      delete entry.sign;
-      for (const k of ["sign.identity", "sign.private.asc"]) delete data[k];
-      const json = JSON.parse(Buffer.from(data["entry.json"]!, "base64").toString("utf8")) as Record<string, unknown>;
-      delete json.sign;
-      data["entry.json"] = Buffer.from(JSON.stringify({ ...json, push: entry.push })).toString("base64");
-    } else if (sshMissing !== undefined) {
-      const json = JSON.parse(Buffer.from(data["entry.json"]!, "base64").toString("utf8")) as Record<string, unknown>;
-      data["entry.json"] = Buffer.from(JSON.stringify({ ...json, push: entry.push })).toString("base64");
-    }
-    // The token itself is `password` (ADR-0068): the Effector of the Custodian mounts the push Secret at
-    // `@git/<name>/` and spends the token on the push, so no Stand-in of it is in the Secret.
-    if (entry.push.length === 0) continue;
-    out.secrets.push({ name: entry.secret, data });
-    out.manifest.entries.push(entry);
     activity(
       io,
-      `git.credentials "${entry.match}": push Secret ${entry.secret} — pushes over ` +
-        `${entry.push.map((k) => (k === "ssh" ? "ssh" : "https")).join(" and ")}` +
-        `${entry.sign ? `; signs with ${entry.sign}` : ""}`,
+      `git.credentials "${p.match}": pushes over ${p.push.map((k) => (k === "ssh" ? "ssh" : "https")).join(" and ")}` +
+        `${p.sign ? `; signs with ${p.sign}` : ""}`,
     );
-  }
-  for (const [match, why] of skipped) activity(io, `git.credentials "${match}": ${why}`);
-  // A slot the Machine binds to an https url: its token's value is known now. An unset one is
-  // refused, with the fix, as the clone's token is.
-  for (const plan of sandbox) {
-    for (const push of plan.pushes) {
-      if (push.url === undefined || push.match === undefined) continue;
-      if (repoIdentity(push.url).scheme === "ssh") continue;
-      const placed = out.manifest.entries.find((e) => e.match === push.match);
-      const why = skipped.get(push.match);
-      if (!placed?.push.includes("token") && why !== undefined) {
-        throw new Error(
-          `${plan.label}: the push of Repo Slot "${push.slot}" (${push.url}): git.credentials entry ` +
-            `"${push.match}" cannot push — ${why} (ADR-0051)`,
-        );
-      }
+    for (const why of warnings) {
+      activity(
+        io,
+        `warning: git.credentials "${p.match}": ${why} — a push that needs it is refused until it exists (ADR-0051)`,
+      );
     }
   }
-  return out;
 }
 
 /** Where the git ssh key comes from — the three sources ADR-0047 offers, as a pick. */
@@ -2766,8 +2677,8 @@ type GitSshSource = { kind: "generate" } | { kind: "file"; path: string } | { ki
 
 /**
  * A BOUND ssh url needs a deploy key the CLUSTER holds, and the USER chooses which one
- * (ADR-0047, ADR-0051). The key lives in the Secret the url's `git.credentials` entry names as its
- * `sshKey` — the scaffold's wildcard names `jr2-git-ssh`; an entry may name any — and this asks
+ * (ADR-0047, ADR-0051). The key lives in the Secret that the `sshKey` of the url's `git.credentials`
+ * entry refers to — the scaffold's wildcard names `jr2-git-ssh`; an entry may name any — and this asks
  * once per such Secret that does not exist yet, listing the urls it will serve. The sources are
  * ADR-0047's three: a fresh in-cluster deploy keypair (recommended, listed first, and the only
  * thing `--yes` will ever take), a local key — the `~/.ssh` candidates plus a path typed in — or
@@ -2799,8 +2710,8 @@ async function ensureGitSsh(
   const bySecret = new Map<string, string[]>();
   for (const repo of repos) {
     if (!isSshUrl(repo.url)) continue;
-    const entry = matchCredential(repo.identity, credentials);
-    if (entry?.sshKey === undefined) {
+    const key = matchCredential(repo.identity, credentials)?.sshKey?.secretRef.name;
+    if (key === undefined) {
       activity(
         io,
         `${repo.url} is an ssh url and no git.credentials entry names a key for it — its cache clone will fail ` +
@@ -2808,7 +2719,7 @@ async function ensureGitSsh(
       );
       continue;
     }
-    bySecret.set(entry.sshKey, [...(bySecret.get(entry.sshKey) ?? []), repo.url]);
+    bySecret.set(key, [...(bySecret.get(key) ?? []), repo.url]);
   }
 
   const notices: GitSshNotice[] = [];
@@ -3228,7 +3139,7 @@ type Seat = {
  * Sandbox's Custodian or of the Instance Custodian, calls out from an ordinary pod of the Instance's namespace through
  * a `proxy` with the same guard, so one check pod stands for all of them: it lands where an ordinary pod lands, and
  * calls out through its own `proxy`. Every carried model that a Harness runs is checked there. The custom provider
- * (`harness.provider`) goes the same way: its key is a held secret too (`JR2_PROVIDER_API_KEY`), so the key never
+ * (`harness.provider`) goes the same way: its key is a Held secret too (`harness.provider.secret`), so the key never
  * enters a pod spec, an argv or a script.
  *
  * A provider's keys are the ones the first pod that runs one of its models holds (`MODEL_KEYS`, claimed by the
@@ -3293,7 +3204,7 @@ export function checkPodsOf(
     }
     const names =
       id === custom?.id
-        ? [PROVIDER_KEY_NAME]
+        ? [custom.secret].filter((n) => n !== undefined)
         : Object.keys(MODEL_KEYS).filter((name) => MODEL_KEYS[name]!.providers.includes(id));
     const runs = seats.filter((s) => s.models.some((m) => m.startsWith(`${id}/`)));
     const holder = runs
@@ -3430,7 +3341,7 @@ async function preflightProviders(
     let lastLive = "";
     for (const p of checkPod.providers) {
       const why = p.custom
-        ? "harness.provider has no apiKey"
+        ? "harness.provider has no secret"
         : // `harness.env` holds no model key (R1, ADR-0059): pi finds none (ADR-0019).
           `no Harness holds a key of "${p.id}", so pi finds none`;
       const holds = p.keys.length
@@ -3769,14 +3680,14 @@ function providerFault(p: CheckedProvider, model: string, fault: string): string
       // A refused key: the endpoint answered, so the key comes first and the reach is not it.
       (refusedKey(fault)
         ? (p.keys.length
-            ? `  - the held secret ${p.keys.join(" or ")} may be wrong (harness.provider.apiKey)\n`
-            : "  - the endpoint wants a key: set harness.provider.apiKey\n") +
+            ? `  - the held secret ${p.keys.join(" or ")} may be wrong (harness.provider.secret)\n`
+            : "  - the endpoint wants a key: set harness.provider.secret\n") +
           "  - the model id must be exactly what the endpoint serves (vLLM: GET /v1/models)"
         : "  - localhost never works from a pod; use a LAN address\n" +
           "  - the model id must be exactly what the endpoint serves (vLLM: GET /v1/models)\n" +
           "  - vLLM needs --enable-auto-tool-choice and a matching --tool-call-parser\n" +
           '  - stop reason "length" means the model ran out of tokens before the call (a thinking model reasons first)' +
-          (p.keys.length ? `\n  - the held secret ${p.keys.join(" or ")} may be wrong (harness.provider.apiKey)` : ""))
+          (p.keys.length ? `\n  - the held secret ${p.keys.join(" or ")} may be wrong (harness.provider.secret)` : ""))
     );
   }
   const key = p.keys.length

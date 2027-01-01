@@ -292,14 +292,14 @@ test("checkModel: the custom provider is called as a Turn calls it — no forced
   const provider = await startFakeProvider([tool, { text: "pong" }, tool, { text: "pong" }, { text: "pong" }]);
   try {
     const models = modelsFor(
-      { provider: { id: "vllm", api: "openai-completions", baseUrl: `${provider.url}/v1` } },
-      { JR2_PROVIDER_API_KEY: "jr2-held-JR2_PROVIDER_API_KEY" },
+      { provider: { id: "vllm", api: "openai-completions", baseUrl: `${provider.url}/v1`, secret: "VLLM_KEY" } },
+      { VLLM_KEY: "jr2-held-VLLM_KEY" },
     );
     assert.deepEqual(await checkModel(models, "vllm/Qwen/Qwen3-32B"), { kind: "ok" });
     const call = provider.calls[0] as unknown as Record<string, unknown>;
     assert.equal(call.model, "Qwen/Qwen3-32B");
     assert.equal("tool_choice" in call, false, "auto, as a Turn: a forced tool would pass a vLLM no Turn can use");
-    assert.equal(provider.calls[0]!.headers?.authorization, "Bearer jr2-held-JR2_PROVIDER_API_KEY");
+    assert.equal(provider.calls[0]!.headers?.authorization, "Bearer jr2-held-VLLM_KEY");
     // A Turn gets a nudge after text: the check asks once more, the same call.
     assert.deepEqual(await checkModel(models, "vllm/Qwen/Qwen3-32B"), { kind: "ok" }, "text, then a tool call");
     const twice = await checkModel(models, "vllm/Qwen/Qwen3-32B");

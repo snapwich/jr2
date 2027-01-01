@@ -147,7 +147,7 @@ func settled(answer wire.ScriptAnswer) wire.ScriptCallState {
 }
 
 func (s *Script) unknown(reason string) wire.ScriptCallState {
-	return wire.ScriptCallState{State: wire.StateUnknown, Reason: s.r.Scrubber.String(reason)}
+	return wire.ScriptCallState{State: wire.StateUnknown, Reason: s.r.Held.Scrubber().String(reason)}
 }
 
 // --- Programs ----------------------------------------------------------------------------------------
@@ -156,7 +156,7 @@ func (s *Script) unknown(reason string) wire.ScriptCallState {
 func (s *Script) program(ctx context.Context, call *wire.ScriptCall, stdin []byte) (wire.ScriptCallState, [][]byte) {
 	notStarted := func(reason string) wire.ScriptCallState {
 		return settled(wire.ScriptAnswer{Call: wire.CallProgram, Outcome: wire.NotStarted,
-			Reason: s.r.Scrubber.String(reason)})
+			Reason: s.r.Held.Scrubber().String(reason)})
 	}
 	cwd, why, err := s.folder(ctx, call.Cwd)
 	switch {
@@ -175,7 +175,8 @@ func (s *Script) program(ctx context.Context, call *wire.ScriptCall, stdin []byt
 			spawn.Stdin = []byte{} // An empty stdin is one too.
 		}
 	}
-	stdout, stderr := newHalves(call.MaxOutput, s.r.Scrubber), newHalves(call.MaxOutput, s.r.Scrubber)
+	scrubber := s.r.Held.Scrubber()
+	stdout, stderr := newHalves(call.MaxOutput, scrubber), newHalves(call.MaxOutput, scrubber)
 	run, cancel := withTimeout(ctx, call.TimeoutMs, &timedOut{what: theProgram, before: "the program started"})
 	defer cancel()
 	end := program(run, s.pod, theProgram, spawn, func(stream guestpb.OutputStream, data []byte) {
@@ -325,7 +326,7 @@ func (s *Script) fileFault(err error) wire.ScriptCallState {
 	if reason == "" {
 		reason = said.Code
 	}
-	return settled(wire.ScriptAnswer{Call: wire.CallFailed, Error: said.Code, Reason: s.r.Scrubber.String(reason)})
+	return settled(wire.ScriptAnswer{Call: wire.CallFailed, Error: said.Code, Reason: s.r.Held.Scrubber().String(reason)})
 }
 
 // notAFile is the error of a file call on something that is no regular file.
@@ -364,7 +365,7 @@ func (s *Script) read(ctx context.Context, p string, most int) ([]byte, error) {
 		return nil, err
 	}
 	// The name of a secret can be longer than its value.
-	if content = s.r.Scrubber.Bytes(content); len(content) > most {
+	if content = s.r.Held.Scrubber().Bytes(content); len(content) > most {
 		return nil, tooLarge
 	}
 	return content, nil

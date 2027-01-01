@@ -13,9 +13,10 @@
 //     no target runs in the Orchestrator's own process and names nothing); the Effector of a Workspace's
 //     Custodian what its file-body `http`s name, and what its `command`s name in `secrets` or in the `text` of a
 //     file. The Command pod of such a command gets what that one command names, and the Command pod of a command
-//     with only a `pin` or `files` gets no secret (converged.ts of `@jr2/cli` states both). The push credential its
-//     `push`es spend is not placed here: the converged facts name the push Secret of the entry that
-//     each Repo's url matches, by reference (git-push.ts, ADR-0051);
+//     with only a `pin` or `files` gets no secret (converged.ts of `@jr2/cli` states both);
+//   - the Repo cache: the clone token of each `git.credentials` entry, and the Effector of a Workspace that
+//     pushes: the push token of the entry that each Repo's url matches (ADR-0051). Both read the
+//     source of a token from here (`gitTokens`), and git-clone.ts and git-push.ts state what each mounts;
 //   - the Instance Effector also holds the secret of each Hook with a `mac` verifier, and its fence
 //     takes each host that a Hook's kind declares in `posts`, with no secret (ADR-0068, ADR-0078);
 //   - the Orchestrator gets only the sha-256 digest of the secret of each Hook with a `token`
@@ -37,11 +38,11 @@ import {
   providerClaims,
   sourceOf,
   workspaceHeldPod,
-  PROVIDER_KEY_NAME,
   type HeldBinding,
   type HeldLookups,
 } from "../config/held-secrets.ts";
-import { isStdioServer, mcpTimeoutMs, type JR2Config, type McpRemoteServer } from "../config/config.ts";
+import { gitPushToken, isStdioServer, mcpTimeoutMs, type JR2Config, type McpRemoteServer } from "../config/config.ts";
+import type { GitTokens, GitTokenSource } from "../config/git-clone.ts";
 import { hookParts } from "../hook-kinds/door.ts";
 import { needsASlot } from "../effects/effect.ts";
 import { declaredPushKinds, pushRefusal } from "../config/git-push.ts";
@@ -108,7 +109,7 @@ export type HeldPodPlan = {
   pod: string;
   /** For a human: `the Instance Harness`, `Workspace of workflow "task" → "review"`. */
   label: string;
-  /** The names it holds, in list order; the custom provider's key last. */
+  /** The names it holds, in list order. */
   names: string[];
   /** Of `names`, those a provider claims (the rest the `workspace()` lists, or an MCP server). */
   byProvider: string[];
@@ -186,6 +187,9 @@ export type SecretPlacements = {
   sandbox: SandboxEffectorPlan[];
   /** The secrets of the `token` Hooks, in list order: only their digests reach the Orchestrator. */
   hookTokens: HookTokenSecret[];
+  /** The source of each token that `git.credentials` names, by its name. Empty when no Machine has a
+   * Workspace: then nothing clones and nothing pushes. */
+  gitTokens: GitTokens;
   /** One line per secret, then one per pod: where each goes, what each holds. */
   report: string[];
   warnings: string[];
@@ -203,10 +207,13 @@ export type SecretPlacements = {
  */
 export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk): void {
   const { entries, namedBy } = namesOf(config, walk);
+  const gitNamed = walk.workspaces.length > 0 ? gitTokenNames(config) : new Map<string, string[]>();
   heldPodsOf(config, walk, new Set(entries.map((e) => e.name)), false);
   for (const e of entries) {
     // An empty value is refused later with the list's own rule (`sourceOf`): it is an unset variable.
-    if (namedBy.has(e.name) && e.value) shortRefusal(e, e.value.length);
+    if (!e.value) continue;
+    if (namedBy.has(e.name)) shortRefusal(e, e.value.length);
+    if (gitNamed.has(e.name)) shortRefusal(e, e.value.length, "a git token");
   }
   for (const ws of walk.workspaces) {
     refuseWithNoSlot(ws);
@@ -267,19 +274,22 @@ export function secretPlacementsOf(
   const secrets: EffectSecret[] = [];
   const values: Record<string, string> = {};
   const hookTokens: HookTokenSecret[] = [];
+  const gitTokens = new Map<string, GitTokenSource>();
+  const gitNames = gitTokenNames(config);
+  // The source of a secret that an Effector gets, whose value it scrubs: one too short is refused.
+  const scrubbedSource = (e: (typeof entries)[number], what?: string): HeldBinding["source"] => {
+    const source = sourceOf(e, lookups);
+    // The user's Secret holds the value; `jr2 up` measures it there, and this check reads its length.
+    const length =
+      source.kind === "literal" ? (e.value as string).length : lookups.valueLength?.(source.secret, source.key);
+    if (length !== undefined) shortRefusal(e, length, what);
+    return source;
+  };
   for (const e of entries) {
     const named = namedBy.get(e.name) ?? [];
     if (named.length > 0) {
-      const source = sourceOf(e, lookups);
-      if (source.kind === "literal") {
-        const value = e.value as string;
-        shortRefusal(e, value.length);
-        values[e.name] = value;
-      } else {
-        // The user's Secret holds the value; `jr2 up` measures it there, and this check reads its length.
-        const length = lookups.valueLength?.(source.secret, source.key);
-        if (length !== undefined) shortRefusal(e, length);
-      }
+      const source = scrubbedSource(e);
+      if (source.kind === "literal") values[e.name] = e.value as string;
       secrets.push({ name: e.name, source });
     }
     const heldIn = pods.filter((p) => p.names.includes(e.name)).map((p) => p.label);
@@ -301,20 +311,24 @@ export function secretPlacementsOf(
       );
       where.push(`a digest in the Orchestrator (${byToken.map((h) => `hook ${h}`).join(", ")})`);
     }
+    // A token of `git.credentials` (ADR-0051): only a Workspace clones and pushes.
+    const byGit = gitNames.get(e.name);
+    if (byGit !== undefined && walk.workspaces.length > 0) {
+      const source = scrubbedSource(e, "a git token");
+      gitTokens.set(e.name, source.kind === "literal" ? { kind: "literal", value: e.value as string } : source);
+      where.push(`a git token of ${byGit.map((m) => `git.credentials "${m}"`).join(", ")}`);
+    }
     if (where.length === 0) {
       warnings.push(
-        `${e.at} (${e.name}) is named by nothing; goes nowhere — no workspace() lists it, no Agent's provider ` +
-          "reads it, and no Effect or Hook names it (ADR-0059, ADR-0068)",
+        byGit !== undefined
+          ? `${e.at} (${e.name}) goes nowhere: only git.credentials names it, and no registered Machine has a ` +
+              "Workspace, so nothing clones or pushes (ADR-0051, ADR-0068)"
+          : `${e.at} (${e.name}) is named by nothing; goes nowhere — no workspace() lists it, no Agent's provider ` +
+              "reads it, no Effect or Hook names it, and no git.credentials entry does (ADR-0059, ADR-0068)",
       );
       continue;
     }
     report.push(`secret ${e.name}: ${where.join(" and ")}`);
-  }
-  const custom = config.harness?.provider;
-  if (custom?.apiKey && !claimed.has(PROVIDER_KEY_NAME)) {
-    warnings.push(
-      `harness.provider.apiKey is named by nothing; goes nowhere — no Agent names a "${custom.id}/…" model (ADR-0059)`,
-    );
   }
   for (const p of pods) {
     const holds = p.names.map((n) =>
@@ -376,7 +390,7 @@ export function secretPlacementsOf(
         `${pushes.length ? `; pushes ${pushes.join(", ")}` : ""}`,
     );
   }
-  return { held: pods, claimed, ...(instance ? { instance } : {}), sandbox, hookTokens, report, warnings };
+  return { held: pods, claimed, ...(instance ? { instance } : {}), sandbox, hookTokens, gitTokens, report, warnings };
 }
 
 /** The Effector of a Workspace's Custodian: the secrets its Effects name, the targets its file-body https call, its
@@ -543,6 +557,18 @@ function instanceHooksOf(config: JR2Config): InstanceHook[] {
   return out;
 }
 
+/** The tokens that `git.credentials` names (ADR-0051), each with the `match` of each entry that names it:
+ * the clone token of the Repo cache, and the push token of an Effector. */
+function gitTokenNames(config: JR2Config): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const entry of config.git?.credentials ?? []) {
+    for (const name of new Set([entry.token, gitPushToken(entry)])) {
+      if (name !== undefined) out.set(name, [...(out.get(name) ?? []), entry.match]);
+    }
+  }
+  return out;
+}
+
 /** The Hooks with a `token` verifier, by the name of the secret each names (ADR-0078). */
 function tokenHooksOf(config: JR2Config): Map<string, string[]> {
   const out = new Map<string, string[]>();
@@ -623,7 +649,7 @@ function heldPodsOf(
   const order = (config.secrets ?? []).map((s) => s.name);
   const ordered = (names: Iterable<string>): string[] => {
     const set = new Set(names);
-    return [...order.filter((n) => set.has(n)), ...(set.has(PROVIDER_KEY_NAME) ? [PROVIDER_KEY_NAME] : [])];
+    return order.filter((n) => set.has(n));
   };
   const pods: HeldPodPlan[] = [];
   const redundant: Array<{ label: string; name: string }> = [];
@@ -825,10 +851,10 @@ function storedBytes(base64: string): Buffer {
   return bytes;
 }
 
-function shortRefusal(e: { at: string; name: string }, length: number): void {
+function shortRefusal(e: { at: string; name: string }, length: number, what = "an Effect secret"): void {
   if (length >= EFFECT_SECRET_MIN_LENGTH) return;
   throw new Error(
-    `${e.at} (${e.name}) is an Effect secret shorter than ${EFFECT_SECRET_MIN_LENGTH} characters — the ` +
+    `${e.at} (${e.name}) is ${what} shorter than ${EFFECT_SECRET_MIN_LENGTH} characters — the ` +
       "Effector replaces every match of a secret in what it returns, and a value this short would match " +
       "ordinary text. Use the whole credential; the value itself is not shown (ADR-0068)",
   );

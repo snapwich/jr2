@@ -12,11 +12,13 @@ import (
 	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
-// The files of one entry's directory under the git mount: the entry's own Secret,
-// `jr2-git-push-<hash>`, which `jr2 up` writes and the operator projects at `@git/<its name>/`
-// (ADR-0051, ADR-0068). Flux's key names where Flux has them: an ssh push key is `identity` and
-// `known_hosts`, a token is `password` (beside `username`). The signing key, which Flux does not
-// name, is `sign.identity` (ssh) or `sign.private.asc` (GPG). `entry.json` says what the entry is.
+// The files of one entry's directory under the git mount, `@git/jr2-git-push-<hash>/`, which the
+// operator projects (ADR-0051, ADR-0068). `entry.json` says what the entry is, and `jr2 up` writes it. Each
+// other file is one key of the Secret that holds the credential: the user's own, or the one that
+// `jr2 up` writes for a token with a literal value. Flux's key names where Flux has them: an ssh push
+// key is `identity` and `known_hosts`, a token is `password`. The signing key, which Flux does not
+// name, is `sign.identity` (ssh) or `sign.private.asc` (GPG). A file is absent while its Secret or
+// its key does not exist, and a push that needs it is refused.
 const (
 	EntryFile      = "entry.json"
 	PushKeyFile    = "identity"
@@ -75,7 +77,7 @@ type entryFile struct {
 	Committer *GitIdentity `json:"committer,omitempty"`
 }
 
-// ReadGitEntries reads every entry the git mount holds: one directory each, the Secret the
+// ReadGitEntries reads every entry the git mount holds: one directory each, which the
 // Orchestrator named on the Sandbox for a url its pushes spend, its `entry.json` saying what it is.
 // No mount, no entry: the Workspace pushes nothing.
 func ReadGitEntries(dir string) ([]GitEntry, error) {
@@ -207,7 +209,7 @@ func (c *Config) EntryFor(match, url string) *GitEntry {
 }
 
 // secretFiles are the files of a git credential's directory whose content is secret: a private
-// key, a token. `identity.pub`, `known_hosts`, `username` and `entry.json` are public.
+// key, a token. `known_hosts` and `entry.json` are public.
 var secretFiles = []string{PushKeyFile, TokenFile, SignSSHFile, SignGPGFile}
 
 // ReadGit reads the content of every secret file under the git mount, by `git:<dir>/<file>`, for

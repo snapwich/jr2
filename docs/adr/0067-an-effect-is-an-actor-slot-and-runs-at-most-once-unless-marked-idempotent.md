@@ -276,7 +276,7 @@ does: it starts the run through the run host and holds no secret.
   a row of another slot, or a detached Worktree is `rejected` at stage `start`. The ledger key is (slot, branch). The
   local name equals the remote name, so an Agent, a Gate and a person in the pod all see the real branch. Its credential
   is the push credential of the `git.credentials` entry the Repo Slot's url falls under (ADR-0051): the operator matches
-  the url the run binds — static, per-run or `customize()`-bound, one path — and mounts that entry's push Secret into
+  the url the run binds — static, per-run or `customize()`-bound, one path — and mounts that entry's push folder into
   the Effector, which holds only those entries and matches the push's url as the operator does. The Effector never opens
   the Agent's repository: it mounts nothing of the Sandbox (ADR-0068). Each call makes a new bare repository in the
   Effector's scratch, configured by jr2 under a cleared environment. It asks the Sandbox's guest agent for the commit id

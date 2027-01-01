@@ -389,7 +389,7 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	if res, stop, err := r.pairConfig(ctx, obj, in, ws.PairFacts{Address: cs.Address, Repos: repos}); stop || err != nil {
 		return res, err
 	}
-	pod, res, err := r.custodian(ctx, obj, in, ws.PushSecrets(&facts, conv.GitCredentials, repos), save)
+	pod, res, err := r.custodian(ctx, obj, in, ws.PushFolders(&facts, conv.GitCredentials, repos), save)
 	if pod == nil || err != nil || obj.Status.Phase == jr2v1alpha1.PhaseLost {
 		return res, err
 	}
@@ -715,7 +715,7 @@ func getPod(ctx context.Context, cached, direct client.Reader, namespace, name s
 // pod's name with no UID, into the status, and makes the pod only after that write lands. A later
 // pass that finds the intent and no pod judges the pair Lost: the pod was made and is gone, or its
 // create had no answer. In neither case can a second create be safe.
-func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, push []string, save func() error) (*corev1.Pod, ctrl.Result, error) {
+func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, push []ws.PushFolder, save func() error) (*corev1.Pod, ctrl.Result, error) {
 	cs := obj.Status.Custodian
 	name := ws.CustodianPodName(in.Pair)
 	pod, err := r.getPod(ctx, obj.Namespace, name)
