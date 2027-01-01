@@ -281,8 +281,10 @@ the folder walk entirely. Every run-verb prints the context it targets on stderr
 **The command table.** Each verb is an entry in `packages/cli/src/command-table.ts`: its arguments, its flags, the env
 vars it reads, what it prints, and its ADRs, as data. The verb's `parseArgs` options come from its entry, and so does
 the help, so a flag cannot be accepted and not documented, or documented and not read. `jr2 --help` prints the whole
-table. `jr2 <verb> --help` or `-h` prints that verb's entry, runs nothing, and exits 0. A usage error prints the verb's
-usage line. The CLI Reference of the docs is generated from the same table
+table. `jr2 <verb> --help` or `-h` prints that verb's entry, runs nothing, and exits 0. A help that is asked for prints
+on **stdout**, because it is what the invocation is for: `jr2 help | grep` and a pager read it. A usage error prints the
+verb's usage line on stderr, and so does the whole table when the command is absent or unknown: there the help is
+activity beside an error. The CLI Reference of the docs is generated from the same table
 ([ADR-0072](0072-the-docs-ship-inside-the-kit-and-an-instances-agents-md-indexes-them.md)).
 
 **Two output classes (amended 2026-09-20).** The stream rule below — JSON result on stdout, activity on stderr — was

@@ -98,7 +98,7 @@ test("outside any Instance the launcher runs itself", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jr2-noinst-"));
   try {
     const r = await exec(process.execPath, [BIN, "--help"], { cwd: dir });
-    assert.match(r.stderr, /usage: jr2/);
+    assert.match(r.stdout, /usage: jr2/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

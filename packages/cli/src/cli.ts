@@ -1,11 +1,12 @@
 // Top-level dispatch (ADR-0009). `argv[0]` is the verb; the rest is handed to that command, which does
 // its own `parseArgs` against its entry in the command table (`command-table.ts`). Every help prints
 // from that table too: `jr2 --help` the whole of it, `jr2 <verb> --help` (or `-h`) one entry — and
-// then the verb does NOT run, so `jr2 up --help` never converges a cluster. `main` returns an exit
+// then the verb does NOT run, so `jr2 up --help` never converges a cluster. A help that is asked
+// for prints on stdout (exit 0); the help after a usage error prints on stderr. `main` returns an exit
 // code (the bin sets `process.exitCode`) and never throws: a command error becomes an `error: …` line
 // on stderr + code 1. Codes: 0 ok, 1 runtime error, 2 usage.
 
-import { activity, defaultIo, type Io } from "./output.ts";
+import { activity, defaultIo, help, type Io } from "./output.ts";
 import { JR2HttpError } from "./client.ts";
 import { loadDotenv } from "./env.ts";
 import { init } from "./commands/init.ts";
@@ -63,11 +64,11 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     if (entries.length && !completing && asksForHelp(entries, rest)) {
       // `jr2 caller rotate --help` prints that sub-verb's entry; `jr2 caller --help` prints each.
       const named = entries.filter((c) => c.sub !== undefined && c.sub === rest[0]);
-      activity(io, (named.length ? named : entries).map(renderCommand).join("\n\n"));
+      help(io, (named.length ? named : entries).map(renderCommand).join("\n\n"));
       return 0;
     }
     if (cmd !== undefined && (GLOBAL.help as readonly string[]).includes(cmd)) {
-      activity(io, renderHelp());
+      help(io, renderHelp());
       return 0;
     }
     switch (cmd) {

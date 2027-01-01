@@ -20,18 +20,27 @@ function mkIo(over: Partial<Io>): Captured {
   return { io, out: () => out.join(""), err: () => err.join("") };
 }
 
-test("unknown command → exit 2 with a notice on stderr", async () => {
-  const { io, err } = mkIo({});
+test("unknown command → exit 2 with a notice and the help on stderr, and nothing on stdout", async () => {
+  const { io, out, err } = mkIo({});
   assert.equal(await main(["frobnicate"], io), 2);
-  assert.match(err(), /unknown command/);
+  assert.equal(err().trimEnd(), `unknown command: frobnicate\n${renderHelp()}`);
+  assert.equal(out(), "");
 });
 
-test("help → exit 0, the whole command table on stderr", async () => {
+test("no command → exit 2 with the help on stderr, and nothing on stdout", async () => {
+  const { io, out, err } = mkIo({});
+  assert.equal(await main([], io), 2);
+  assert.equal(err().trimEnd(), renderHelp());
+  assert.equal(out(), "");
+});
+
+test("help → exit 0, the whole command table on stdout", async () => {
+  // The help that a user asks for is what the invocation prints, so `jr2 help | grep` reads it.
   for (const argv of [["--help"], ["help"], ["-h"]]) {
     const { io, out, err } = mkIo({});
     assert.equal(await main(argv, io), 0);
-    assert.equal(err().trimEnd(), renderHelp(), argv.join(" "));
-    assert.equal(out(), "");
+    assert.equal(out().trimEnd(), renderHelp(), argv.join(" "));
+    assert.equal(err(), "");
   }
 });
 

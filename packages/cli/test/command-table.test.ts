@@ -234,8 +234,8 @@ for (const command of COMMANDS) {
         };
         const argv = [command.verb, ...(command.sub ? [command.sub] : []), flag];
         assert.equal(await main(argv, io), 0);
-        assert.ok(err.join("").startsWith(`usage: jr2 ${nameOf(command)}`), err.join(""));
-        assert.deepEqual(out, [], "help is activity: nothing on stdout");
+        assert.ok(out.join("").startsWith(`usage: jr2 ${nameOf(command)}`), out.join(""));
+        assert.deepEqual(err, [], "a help that is asked for prints on stdout alone");
         assert.deepEqual(touched, []);
         assert.deepEqual(await readdir(dir), ["jr2.config.ts"], "nothing is written (`init --help` scaffolds nothing)");
       } finally {
@@ -250,10 +250,10 @@ test("`jr2 kit --help` prints the sub-verbs' entries, and `--version --help` the
     [["kit", "--help"], "kit push"],
     [["--version", "--help"], "version"],
   ] as const) {
-    const err: string[] = [];
-    const io: Io = { stdout: () => {}, stderr: (s) => err.push(s), env: {}, cwd: "/" };
+    const out: string[] = [];
+    const io: Io = { stdout: (s) => out.push(s), stderr: () => {}, env: {}, cwd: "/" };
     assert.equal(await main([...argv], io), 0);
-    assert.ok(err.join("").startsWith(`usage: jr2 ${name}`));
+    assert.ok(out.join("").startsWith(`usage: jr2 ${name}`));
   }
 });
 

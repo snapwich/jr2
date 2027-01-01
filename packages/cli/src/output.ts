@@ -2,6 +2,7 @@
 //   - STDOUT carries the one machine-readable RESULT (terminal RunStatus, a run list, a runId) as JSON,
 //     so `jr2 run ping | jq` and friends get clean data;
 //   - STDERR carries human ACTIVITY (status deltas, author emits, notices, errors).
+// A report verb prints its table on stdout, and so does a help that the user asked for.
 // Every command takes an `Io` rather than touching `process` directly, so dispatch + commands are
 // unit-testable: tests pass buffers for out/err, a fixed cwd/env, and (optionally) a `fetch` bound to a
 // hono app so the whole client path runs without a socket.
@@ -63,6 +64,15 @@ export const defaultIo: Io = {
 /** Emit the command's machine-readable result as a JSON line on stdout. */
 export function result(io: Io, value: unknown): void {
   io.stdout(`${JSON.stringify(value)}\n`);
+}
+
+/**
+ * Print a help that the user asked for (`jr2 help`, `--help`, `-h`) on stdout: it is what the
+ * invocation is for, so `jr2 help | grep` and a pager read it. The help that follows a usage error
+ * is activity, and stays on stderr.
+ */
+export function help(io: Io, text: string): void {
+  io.stdout(`${text}\n`);
 }
 
 /** Emit a human-facing activity/notice line on stderr. */

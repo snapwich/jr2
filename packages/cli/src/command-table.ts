@@ -820,7 +820,9 @@ export const SECTIONS: readonly Section[] = [
       `result verbs (${printing("result").join(", ")}) print one JSON result on stdout and activity on stderr, ` +
       `so \`jr2 run … | jq\` yields the result; report verbs (${printing("report").join(", ")}) print a table or lines on ` +
       `stdout, or their JSON with --json (watch: one JSON line for each status; logs has no --json); activity verbs (${printing("activity").join(", ")}) print activity alone; ` +
-      `value verbs (${printing("value").join(", ")}) print one value alone on stdout, for \`$(…)\`, and activity on stderr`,
+      `value verbs (${printing("value").join(", ")}) print one value alone on stdout, for \`$(…)\`, and activity on stderr; ` +
+      `a help that is asked for (${GLOBAL.help.map((h) => `jr2 ${h}`).join(", ")}, or --${HELP_FLAG.name} or -${HELP_FLAG.short} after a command) prints on stdout, ` +
+      `so \`jr2 help | grep …\` reads it, and the help after a usage error prints on stderr`,
   },
 ];
 

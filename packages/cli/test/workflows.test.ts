@@ -107,15 +107,15 @@ test("an Orchestrator older than ADR-0070 answers bare names; each reads as a Ma
 });
 
 test("the usage says no verb puts or deletes a runtime Chart", async () => {
-  const { io, err } = mkIo(fakeFetch(LISTING));
+  const { io, out } = mkIo(fakeFetch(LISTING));
   assert.equal(await main(["workflows", "--help"], io), 0);
-  assert.match(err(), /PUT or DELETE \/workflows\/<wrapper>\/charts\/<name>/);
-  assert.match(err(), /an MCP or curl/);
+  assert.match(out(), /PUT or DELETE \/workflows\/<wrapper>\/charts\/<name>/);
+  assert.match(out(), /an MCP or curl/);
 });
 
 test("`jr2 --help` names `workflows`, and `runs` no longer takes `--workflows`", async () => {
-  const { io, err } = mkIo(fakeFetch(LISTING));
+  const { io, out } = mkIo(fakeFetch(LISTING));
   await main(["--help"], io);
-  assert.match(err(), /^ {2}workflows \[--json\]/m);
-  assert.match(err(), /^ {2}runs \[--status <s>\] \[--workflow <name>\] \[--since <when>\]$/m);
+  assert.match(out(), /^ {2}workflows \[--json\]/m);
+  assert.match(out(), /^ {2}runs \[--status <s>\] \[--workflow <name>\] \[--since <when>\]$/m);
 });
