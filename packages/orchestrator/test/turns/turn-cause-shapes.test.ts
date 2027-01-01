@@ -22,7 +22,7 @@ import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
-import { endpoint, ev, reviewerDefinition, rig as typedRig, tick } from "./_cause-rig.ts";
+import { endpoint, ev, HELD, holdTimers, reviewerDefinition, rig as typedRig, tick } from "./_cause-rig.ts";
 
 /** The rig over Machines built loosely: these shapes mix xstate actions and jr2 slots freely. */
 const rig = (slots: Parameters<typeof typedRig>[0], machineOf: (agents: any) => unknown) =>
@@ -75,7 +75,8 @@ test("2a an `after` the pick armed, re-armed by an outside event's re-entry, the
   await r.host.close();
 });
 
-test("2a-r an `after` an outside event armed, re-armed by the pick's re-entry, then fires and leaves: pick", async () => {
+test("2a-r an `after` an outside event armed, re-armed by the pick's re-entry, then fires and leaves: the re-entry ends the Turn, `pick`; the timer ends the next one, none", async (t) => {
+  const timers = holdTimers(t);
   const r = await rig({ coder: coderDefinition }, ({ coder }) =>
     jr2Setup({ events: [go, bump], actors: { coder, outside } }).createMachine({
       on: { "agent.fault": {} },
@@ -87,23 +88,20 @@ test("2a-r an `after` an outside event armed, re-armed by the pick's re-entry, t
           invoke: { src: "coder", input: { prompt: "Fix.", endpoint, sandbox: "ws-1" } },
           on: { go: { target: ".working", reenter: true } },
           initial: "rest",
-          states: { rest: { on: { bump: "working" } }, working: { after: { 80: "#t.next" } } },
+          states: { rest: { on: { bump: "working" } }, working: { after: { [HELD]: "#t.next" } } },
         },
         next: {},
       },
     } as never),
   );
-  // No wait between the two events: a wait that a slow host makes longer than the timer's 80 ms
-  // lets the first arming fire before the second event, which is another shape.
   poke({ type: "bump" });
-  let receipt: any;
-  try {
-    receipt = r.host.sendToAgent(r.iid("coder"), { type: "go" });
-  } catch (e) {
-    receipt = { threw: String(e) };
-  }
+  r.host.sendToAgent(r.iid("coder"), { type: "go" });
   await waitFor(() => r.of("coder").aborts.length === 1);
   assert.deepEqual(r.causes("coder"), ["pick"]);
+  // The pick armed the timer, but it was the pick of the Turn that ended, not of this one.
+  timers.fire();
+  await waitFor(() => r.of("coder").aborts.length === 2);
+  assert.deepEqual(r.causes("coder"), ["pick", "none"]);
   await r.host.close();
 });
 

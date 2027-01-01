@@ -2,6 +2,8 @@
 // one `MockFlueClient`, so a test reads the sweeps each Agent's client got — their causes, and the
 // Submission each names.
 
+import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
 import type { AnyActorLogic, AnyStateMachine } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "../../src/turns/define-event.ts";
@@ -13,6 +15,36 @@ export const ev = (name: string) => defineEvent({ name, input: z.object({}) });
 export const endpoint = "http://harness.invalid";
 export const reviewerDefinition = { ...coderDefinition, name: "reviewer" } as typeof coderDefinition;
 export const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The delay of an `after` that the test fires ({@link holdTimers}). It has no other use as a delay. */
+export const HELD = 3_600_000;
+
+/**
+ * Hold each timer of {@link HELD} ms until the test fires it. An `after` that a Machine arms as it starts runs beside the
+ * test, so with a short delay a slow host can fire it before the test's pick, which is another shape.
+ */
+export function holdTimers(t: TestContext): { fire: () => void } {
+  const held = new Map<unknown, () => void>();
+  const { setTimeout: set, clearTimeout: clear } = globalThis;
+  t.mock.method(globalThis, "setTimeout", ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== HELD) return set(() => fn(...args), ms);
+    const timer = {};
+    held.set(timer, fn);
+    return timer;
+  }) as typeof setTimeout);
+  t.mock.method(globalThis, "clearTimeout", ((timer: NodeJS.Timeout) => {
+    if (!held.delete(timer)) clear(timer);
+  }) as typeof clearTimeout);
+  return {
+    /** Fire the one timer that is armed now. */
+    fire: () => {
+      assert.equal(held.size, 1, "one timer is armed");
+      const [[timer, fn]] = [...held] as [[unknown, () => void]];
+      held.delete(timer);
+      fn();
+    },
+  };
+}
 
 export type Agents = Record<string, ReturnType<typeof agentActorWith>>;
 

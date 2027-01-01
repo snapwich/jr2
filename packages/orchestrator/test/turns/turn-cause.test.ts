@@ -24,7 +24,7 @@ import { OutstandingError } from "../../src/turns/registration.ts";
 import { fail } from "../../src/turns/fail.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { coderDefinition, waitFor } from "../_fixtures.ts";
-import { endpoint, ev, reviewerDefinition, rig, tick, type Agents } from "./_cause-rig.ts";
+import { endpoint, ev, HELD, holdTimers, reviewerDefinition, rig, tick, type Agents } from "./_cause-rig.ts";
 
 const boom = () => {
   throw new Error("boom");
@@ -79,7 +79,8 @@ test("the route of an outstanding pick's work reaches a final state: `pick`", as
   await r.host.close();
 });
 
-test("a timer on the Agent's state leaves while the pick waits on a timer or a child below: no cause", async () => {
+test("a timer on the Agent's state leaves while the pick waits on a timer or a child below: no cause", async (t) => {
+  const timers = holdTimers(t);
   for (const below of ["timer", "child"] as const) {
     const go = ev("go");
     const r = await rig(
@@ -88,7 +89,7 @@ test("a timer on the Agent's state leaves while the pick waits on a timer or a c
         [go],
         { never },
         {
-          after: { 40: "#t.next" },
+          after: { [HELD]: "#t.next" },
           initial: "rest",
           states: {
             rest: { on: { go: "waiting" } },
@@ -98,13 +99,15 @@ test("a timer on the Agent's state leaves while the pick waits on a timer or a c
       ),
     );
     assert.equal(r.host.sendToAgent(r.iid("coder"), { type: "go" }).outstanding, true);
+    timers.fire();
     await waitFor(() => r.of("coder").aborts.length === 1);
     assert.deepEqual(r.causes("coder"), ["none"], below);
     await r.host.close();
   }
 });
 
-test("a route that re-enters the Agent's state stops the invocation: `pick`; the next Turn, ended by a timer: no cause", async () => {
+test("a route that re-enters the Agent's state stops the invocation: `pick`; the next Turn, ended by a timer: no cause", async (t) => {
+  const timers = holdTimers(t);
   const go = ev("go");
   const work = fromPromise(async () => ({ built: true }));
   const r = await rig(
@@ -113,7 +116,7 @@ test("a route that re-enters the Agent's state stops the invocation: `pick`; the
       [go],
       { work },
       {
-        after: { 60: "#t.done" },
+        after: { [HELD]: "#t.done" },
         initial: "rest",
         states: {
           rest: { on: { go: "running" } },
@@ -123,6 +126,8 @@ test("a route that re-enters the Agent's state stops the invocation: `pick`; the
     ),
   );
   assert.equal(r.host.sendToAgent(r.iid("coder"), { type: "go" }).outstanding, true);
+  await waitFor(() => r.of("coder").aborts.length === 1);
+  timers.fire();
   await waitFor(() => r.of("coder").aborts.length === 2);
   assert.deepEqual(r.causes("coder"), ["pick", "none"]);
   await r.host.close();
@@ -466,7 +471,8 @@ test("a route back to Rest that sends itself an event back into work, queued: th
   await r.host.close();
 });
 
-test("a Machine above the Agent's Machine faults and is caught: the host stops the Agent's Machine, and the sweep has no cause — the run took the Agent's state away, even when the pick's route caused the fault", async () => {
+test("a Machine above the Agent's Machine faults and is caught: the host stops the Agent's Machine, and the sweep has no cause — the run took the Agent's state away, even when the pick's route caused the fault", async (t) => {
+  const timers = holdTimers(t);
   // `pick`: a pick is outstanding when the Machine above faults. `idle`: no pick is. `caused`: the
   // pick's route sends the event that makes the Machine above throw. The fault is not the pick's, so
   // no route makes the sweep `pick`. xstate does not stop the children of a Machine that ended
@@ -497,7 +503,7 @@ test("a Machine above the Agent's Machine faults and is caught: the host stops t
           x: {
             invoke: { src: "m", id: "m" },
             on: { bad: { actions: boom } },
-            ...(route === "caused" ? {} : { after: { 20: { actions: boom } } }),
+            ...(route === "caused" ? {} : { after: { [HELD]: { actions: boom } } }),
           },
         },
       });
@@ -509,6 +515,7 @@ test("a Machine above the Agent's Machine faults and is caught: the host stops t
     });
     if (route === "pick") assert.equal(r.host.sendToAgent(r.iid("coder"), { type: "go" }).outstanding, true);
     if (route === "caused") r.host.sendToAgent(r.iid("coder"), { type: "poke" });
+    else timers.fire();
     await waitFor(() => r.of("coder").aborts.length === 1);
     assert.deepEqual(r.causes("coder"), ["none"], route);
     assert.equal(r.host.agentSurface(r.iid("coder")), undefined, `${route}: the stopped Agent's surface is gone`);
@@ -516,7 +523,8 @@ test("a Machine above the Agent's Machine faults and is caught: the host stops t
   }
 });
 
-test("a nested Agent's Machine faults below the outer Agent's pick, and the outer Machine routes the error out: the outer sweep is `pick`; the nested Agent's sweep has no cause", async () => {
+test("a nested Agent's Machine faults below the outer Agent's pick, and the outer Machine routes the error out: the outer sweep is `pick`; the nested Agent's sweep has no cause", async (t) => {
+  const timers = holdTimers(t);
   const go = ev("go");
   const dig = ev("dig");
   const r = await rig({ coder: coderDefinition, reviewer: reviewerDefinition }, ({ coder, reviewer }) => {
@@ -528,7 +536,7 @@ test("a nested Agent's Machine faults below the outer Agent's pick, and the oute
         y: {
           invoke: { src: "reviewer", input: { prompt: "Review.", endpoint, sandbox: "ws-1" } },
           initial: "rest",
-          after: { 40: { actions: boom } },
+          after: { [HELD]: { actions: boom } },
           states: { rest: { on: { dig: "digging" } }, digging: { invoke: { src: "never" } } },
         },
       },
@@ -550,6 +558,7 @@ test("a nested Agent's Machine faults below the outer Agent's pick, and the oute
   assert.equal(r.host.sendToAgent(r.iid("coder"), { type: "go" }).outstanding, true);
   await waitFor(() => r.of("reviewer").admits.length === 1);
   assert.equal(r.host.sendToAgent(r.iid("reviewer"), { type: "dig" }).outstanding, true);
+  timers.fire();
   await waitFor(() => r.of("coder").aborts.length === 1);
   await tick(20);
   assert.deepEqual(r.causes("coder"), ["pick"]);
@@ -562,7 +571,8 @@ test("a nested Agent's Machine faults below the outer Agent's pick, and the oute
   await r.host.close();
 });
 
-test("a constant event object that the pick's route sent at once, sent again later by a timer, is no pick's: no cause", async () => {
+test("a constant event object that the pick's route sent at once, sent again later by a timer, is no pick's: no cause", async (t) => {
+  const timers = holdTimers(t);
   for (const fresh of [false, true]) {
     const ping = ev("ping");
     const poke = ev("poke");
@@ -577,7 +587,7 @@ test("a constant event object that the pick's route sent at once, sent again lat
         states: {
           idle: {
             on: { poke: { actions: sendLeave } },
-            after: { 40: { actions: [sendParent({ type: "arm" }), sendLeave] } },
+            after: { [HELD]: { actions: [sendParent({ type: "arm" }), sendLeave] } },
           },
         },
       });
@@ -601,6 +611,7 @@ test("a constant event object that the pick's route sent at once, sent again lat
       } as never) as unknown as AnyStateMachine;
     });
     r.host.sendToAgent(r.iid("coder"), { type: "ping" });
+    timers.fire();
     await waitFor(() => r.of("coder").aborts.length === 1);
     assert.deepEqual(r.causes("coder"), ["none"], fresh ? "a new object" : "one object");
     await r.host.close();
