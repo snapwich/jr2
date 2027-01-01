@@ -163,7 +163,7 @@ function volumeRefs(volumes: VolumeSpec[] | undefined): string[] {
  * `sandboxes.agents.x-k8s.io` resource type can hold no Sandbox CRs, so "no Sandboxes" is the
  * complete answer rather than a partial one, and the keep set it feeds is right.
  *
- * The case is the sweep's own doing, not a hypothetical: `jr2 down --all` deletes agent-sandbox —
+ * The case is the sweep's own doing, not a hypothetical: `jr2 cluster remove` deletes agent-sandbox —
  * the CRD with it, when no Sandbox of another owner keeps it — and only then sweeps, which is the
  * very case ADR-0039 cites for collecting kit images. `jr2 gc` meets it too, on any cluster where no
  * Workspace ran (recreate the kind cluster, then "disk is full now"). Every OTHER failure still throws: Forbidden and an

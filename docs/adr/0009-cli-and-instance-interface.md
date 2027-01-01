@@ -157,7 +157,7 @@ jr2 check                          # the typecheck and the Machine walk of `up`,
 jr2 agents-md                      # the jr2 block of AGENTS.md; the `postinstall` script runs it (ADR-0072)
 jr2 up [--yes] [--force] [--skip-provider-preflight]
                                    # converge the current context to this instance (ADR-0019)
-jr2 down [--all] [--yes]           # remove the instance from the cluster (--all: operator too)
+jr2 down [--yes]                   # remove the instance from the cluster, and nothing that Instances share
 jr2 cluster init [--runtime-class <name>]... [--vmm <vmm>] [--yes]
                                    # install jr2's Kata, or use a RuntimeClass that exists; name it in the
                                    # cluster's record, then prove; like each `cluster` verb, reads no instance
@@ -166,7 +166,11 @@ jr2 cluster prove                  # run each Trial on each node and write the P
 jr2 cluster accept <requirement> <level>
                                    # write a lower Level into the cluster's record, after it asks; the full
                                    # Level takes it back (ADR-0089)
-jr2 cluster remove [--yes]         # remove what `cluster init` installed
+jr2 cluster remove [--keep-kata] [--yes]
+                                   # remove each part of jr2 that belongs to the cluster, when no Instance is left
+                                   # (ADR-0019)
+jr2 cluster remove -l <selector> [--yes]
+                                   # remove jr2's Kata, with its Proofs, from the selected nodes alone
 jr2 cluster remove --runtime-class <name>... [--yes]
                                    # take a RuntimeClass out of the cluster's record, and its Proofs off each
                                    # node; removes no runtime (ADR-0089)

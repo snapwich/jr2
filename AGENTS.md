@@ -125,7 +125,7 @@ A long suite costs the user's time and holds the cluster, so the user decides wh
 ```
 just e2e-kind-only 'claude|torn down'            # a regular expression on the scenarios' names
 just e2e-kind-only 'published port' kind-docker  # the same, for a `@docker` scenario
-just e2e-kind-cluster                            # the scenarios that change a fact of the whole cluster (about 7 minutes)
+just e2e-kind-cluster                            # the scenarios that change a fact of the whole cluster (about 13 minutes)
 ```
 
 Choose the scenarios that can fail because of your change, and the new one that proves it. A new scenario must fail

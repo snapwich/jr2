@@ -3,12 +3,13 @@
 // nothing and asks nothing. With `operator.manage: false`, `jr2 up` writes no Proof, so the cluster's admin runs this
 // command. `jr2 cluster init` ends with the same step ({@link proveNodes}).
 //
-// The exit code is 1 when a node where a Trial ran can serve no Sandbox, when a node where the Trial of a query pod ran can
-// serve no query pod, when the operator's bound does not hold, or when no Trial ran on any node. Where the Trial of a query
-// pod ran alone, the last line says that no Trial of a Sandbox did, and that is no failure. A node with `work` at `group` serves the Sandbox of a Workspace with no Repo Slot, so it
-// is no failure, and the last line names it. A bound whose policy is not on the cluster was not tried, and does not count.
-// A node that is left out before a Trial (it is cordoned, no RuntimeClass of the record selects it, or its read gave no
-// result) does not count: the report names it with the cause.
+// The exit code is 0 when at least one node can serve a Sandbox, at least one can serve a query pod, and the operator's bound
+// holds. It is the rule of `jr2 up`, which leaves out a node that fails and refuses only when no node is left. So a node
+// that fails beside one that serves is no failure of the command: the last lines name the nodes that serve, and then the
+// ones that are left out. A node with `work` at `group` serves the Sandbox of a Workspace with no Repo Slot, so it serves,
+// and the line names it. A bound whose policy is not on the cluster was not tried, and does not count.
+//
+// A lower Level is for the whole cluster, so the command offers one only when no node can serve a Sandbox.
 
 import { clusterNodes } from "./cluster-images.ts";
 import { readClusterRecord, runtimeClassesOf, type ClusterRecord } from "./converge/cluster-record.ts";
@@ -115,29 +116,34 @@ export async function proveNodes(
 const noTrial = ({ states, query }: Pick<Proved, "states" | "query">): boolean =>
   !states.some(wasTried) && !query.some(wasTried);
 
-/** The end of a run of the Trials: the exit code, and each lower Level that would cover a failure. */
+/** The nodes where a Trial ran: those that can serve a Sandbox, and those that can serve none. */
+function sandboxNodesOf(states: readonly NodeState[], record: ClusterRecord): { served: string[]; unserved: string[] } {
+  const unserved = unservedNodes(states, needsOf(record, EACH_KIND));
+  const tried = [...new Set(states.filter(wasTried).map((s) => s.node))];
+  return { served: tried.filter((n) => !unserved.includes(n)), unserved };
+}
+
+/** The end of a run of the Trials: the exit code, and each lower Level that would let a node serve, when none does. */
 export function proveOutcome(
   { states, query, bound }: Proved,
   record: ClusterRecord,
 ): { code: 0 | 1; offers: Offer[] } {
-  const unserved = unservedNodes(states, needsOf(record, EACH_KIND));
+  const { served } = sandboxNodesOf(states, record);
   return {
-    code:
-      unserved.length > 0 || queryNodes(query).unserved.length > 0 || noTrial({ states, query }) || boundFails(bound)
-        ? 1
-        : 0,
-    offers: lowerLevelOffers(states, record, EACH_KIND),
+    code: served.length > 0 && queryNodes(query).proven.length > 0 && !boundFails(bound) ? 0 : 1,
+    offers: served.length > 0 ? [] : lowerLevelOffers(states, record, EACH_KIND),
   };
 }
 
 /** The last lines of a command whose Trials ran. */
 export function outcomeLines(command: string, proved: Proved, record: ClusterRecord): string[] {
-  const { unserved } = queryNodes(proved.query);
+  const { proven, unserved } = queryNodes(proved.query);
   return [
     ...nodeOutcome(command, proved, record),
     ...(unserved.length > 0
       ? [
-          `${command}: ${unserved.join(", ")} can serve no query pod (ADR-0089): the lines "left out for a Query" have the cause`,
+          `${command}: ${proven.length > 0 ? `${proven.join(", ")} can serve a query pod, and ` : ""}` +
+            `${unserved.join(", ")} can serve no query pod (ADR-0089): the lines "left out for a Query" have the cause`,
         ]
       : []),
     ...(boundFails(proved.bound)
@@ -157,11 +163,20 @@ function nodeOutcome(command: string, { states, query }: Proved, record: Cluster
         : `${command}: ${none}: no node can run a pod with ${classes}, which the cluster's record names (ADR-0089)`,
     ];
   }
-  const unserved = unservedNodes(states, needsOf(record, EACH_KIND));
-  if (unserved.length === 0) {
+  const { served, unserved } = sandboxNodesOf(states, record);
+  if (served.length > 0) {
     const group = groupOnlyNodes(states, record);
     const only = group.length > 0 ? `, ${group.join(", ")} only one of ${NO_ACL_WORKSPACE} (ADR-0005, ADR-0089)` : "";
-    return [`${command}: each node where a Trial ran can serve a Sandbox${only}`];
+    const who = unserved.length === 0 ? "each node where a Trial ran" : served.join(", ");
+    return [
+      `${command}: ${who} can serve a Sandbox${only}`,
+      ...(unserved.length > 0
+        ? [
+            `${command}: ${unserved.join(", ")} can serve none, and no Sandbox lands there (ADR-0089): the lines "left ` +
+              'out" have the cause',
+          ]
+        : []),
+    ];
   }
   return [
     `${command}: ${unserved.join(", ")} can serve no Sandbox (ADR-0089)`,

@@ -954,7 +954,7 @@ export type MetricsConfig = {
    * ClusterRole `jr2-metrics-reader`, which the operator's manifest has, or the operator's target is
    * down (403). `jr2 up` writes the second only when it manages the operator
    * (`operator.manage` is not `false`). The operator is one for each cluster, so the labels of the
-   * last converge of any Instance win on it. A converge never deletes it: `jr2 down --all` removes
+   * last converge of any Instance win on it. A converge never deletes it: `jr2 cluster remove` removes
    * it with `jr2-system`. With `operator.manage: false`, the operator's ServiceMonitor is the
    * cluster admin's.
    *

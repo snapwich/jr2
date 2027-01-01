@@ -8718,7 +8718,9 @@ test("metrics.serviceMonitor on a cluster with no ServiceMonitor CRD: jr2 up ref
     .filter((l) => l.startsWith("refusing:"));
   assert.deepEqual(refusals, [
     "refusing: metrics.serviceMonitor is set, and kind-test has no CRD servicemonitors.monitoring.coreos.com. " +
-      "Install the Prometheus Operator (or its CRDs) first, or remove metrics.serviceMonitor from jr2.config.ts " +
+      "The Prometheus Operator brings it, and jr2 cluster init does not install it. If you meant another cluster, name " +
+      "it with --context. If not, install the Prometheus Operator (or its CRDs) first, or remove " +
+      "metrics.serviceMonitor from jr2.config.ts " +
       "(ADR-0087). Nothing was applied.",
   ]);
   assert.deepEqual(w.kube.applied, [], "nothing is applied");

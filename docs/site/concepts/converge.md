@@ -258,8 +258,8 @@ RuntimeClass that you prefer. To take it out, give the same flag to
 [`jr2 cluster remove`](../reference/cli.md#cluster-remove). Docker access cannot use this entry.
 
 `jr2 cluster init` writes the names. It installs jr2's Kata Containers on each node that has KVM, or it uses a
-RuntimeClass that the cluster has. The Trials judge each runtime by its result alone, so jr2 does not require Kata
-Containers.
+RuntimeClass that the cluster has. It leaves out a control-plane node with its taint, unless `-l` selects that node. The
+Trials judge each runtime by its result alone, so jr2 does not require Kata Containers.
 
 With [`operator.manage: false`](../reference/config.md#operator), `jr2 up` writes no Proof and runs no Trial for one.
 The cluster's admin runs `jr2 cluster prove`, and `jr2 up` reads the Proofs. It still tries the Fence in the namespace
@@ -397,11 +397,11 @@ holds. It asks the Repo cache to remove each Repo that no held Assembly binds an
 last 7 days, by default. `--repo-ttl` changes the time. `jr2 gc --dry-run` shows what it would remove, and removes
 nothing.
 
-`jr2 down` deletes the namespace of the Instance. The runs, the store of the runs and the Sandboxes go with it.
-`jr2 down --all` first deletes the cluster's record, and then takes each Proof off the nodes. It also removes the
-operator with its resource types, jr2's admission policies, and the agent-sandbox that jr2 installed. It keeps that
-agent-sandbox while the cluster has a Sandbox of another owner. It does not remove Kata Containers: `jr2 cluster remove`
-does. [Clean up](../guides/clean-up.md) tells what it keeps and why.
+`jr2 down` deletes the namespace of the Instance. The runs, the store of the runs and the Sandboxes go with it. It
+removes nothing that Instances share. [`jr2 cluster remove`](../reference/cli.md#cluster-remove) removes that, when no
+Instance is on the cluster: the cluster's record, each Proof, the operator with its resource types, jr2's admission
+policies, and the agent-sandbox and the Kata Containers that jr2 installed. [Clean up](../guides/clean-up.md) tells what
+it keeps and why.
 
 ## Rules
 

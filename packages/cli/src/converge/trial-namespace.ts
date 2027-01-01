@@ -4,7 +4,7 @@
 // the Pod Security level.
 //
 // Its label `jr2.dev/trial` says that it is no Instance's. A command that a signal stops deletes it, the next command
-// deletes one that an earlier command left, and `jr2 down --all` deletes each one.
+// deletes one that an earlier command left, and `jr2 cluster remove` deletes each one.
 
 import { randomBytes } from "node:crypto";
 import { LABEL_INSTANCE, LABEL_TRIAL } from "./deploy.ts";

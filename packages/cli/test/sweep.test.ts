@@ -21,7 +21,7 @@ type Listing = {
       volumes?: Array<{ name: string; image?: { reference?: string }; emptyDir?: object }>;
     };
   }>;
-  /** The cluster has no Sandbox CRD at all — what `jr2 down --all` leaves behind, and what any
+  /** The cluster has no Sandbox CRD at all — what `jr2 cluster remove` leaves behind, and what any
    * cluster the operator never reached looks like. kubectl's own words. */
   noSandboxCrd?: boolean;
   pods?: Array<{
@@ -260,7 +260,7 @@ test("a Sandbox's SIDECAR refs are roots too — the Custodian's is on the CR an
 });
 
 test("a cluster with no Sandbox CRD has no Sandboxes — the one read that may answer 'none'", async () => {
-  // `jr2 down --all` deletes the operator manifest, CRD included, and only THEN sweeps — the very
+  // `jr2 cluster remove` deletes the operator manifest, CRD included, and only THEN sweeps — the very
   // case ADR-0039 cites for collecting kit images. A throw there is a sweep that takes nothing on
   // the one run that has the most to take. No CRD means no Sandbox CRs can exist, so "none" is the
   // complete answer, not a partial one; every other failure still throws (the test above).

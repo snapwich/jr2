@@ -34,6 +34,14 @@ export type NodeObject = {
 
 export type Taint = { key: string; value?: string; effect: string };
 
+/** The taint that Kubernetes puts on a node of the control plane. */
+export const CONTROL_PLANE_TAINT = "node-role.kubernetes.io/control-plane";
+
+/** Whether the node keeps ordinary pods out because it runs the control plane. A control-plane node with no such taint, as
+ * the one node of a small cluster or of kind, runs ordinary pods, so it is not one here. */
+export const isTaintedControlPlane = (node: NodeObject): boolean =>
+  (node.spec?.taints ?? []).some((t) => t.key === CONTROL_PLANE_TAINT && t.effect !== "PreferNoSchedule");
+
 /** One node's exclusion, in the words a human acts on: the taint or label that kept it out. */
 export type Excluded = { name: string; reason: string };
 

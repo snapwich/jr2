@@ -169,6 +169,8 @@ node that has KVM, it installs Kata Containers with the runtime of jr2. Each San
 a kernel of its own. The plan lists each part that the install puts in the cluster and on the node. The install restarts
 the container runtime of the node one time. Type `y`:
 
+<!-- output: not run -->
+
 ```text
 jr2 cluster init — context kind-jr2
 cluster init: the plan:
@@ -178,8 +180,8 @@ cluster init: the plan:
   3. policies: applies the admission policies of the operator's bound (ADR-0001) and of the rule for privilege (ADR-0085)
   4. record: names the RuntimeClass kata-jr2 in jr2-system/jr2-cluster
   5. Trials: runs each Trial on each node, and writes the Proofs on it, as jr2 cluster prove does
-  6. lower Levels: asks for each Requirement that failed and has one
-run this plan? It installs Kata Containers 4.3.1-2965e57b18bd with jr2's handler on each node with KVM that step 2 names, and restarts containerd there (context kind-jr2) [y/N] y
+  6. lower Levels: when no node can serve a Sandbox, asks for each Requirement that failed and has one
+run this plan? It installs Kata Containers 4.3.1-2965e57b18bd with jr2's handler on each of these nodes that has KVM, and restarts containerd there: jr2-control-plane. The command reads no Instance, so a sandbox.nodeSelector in jr2.config.ts does not limit it. To name other nodes, answer no and use -l (context kind-jr2) [y/N] y
 …
 requirements: 1 node, RuntimeClass kata-jr2
   fence       proven       1 of 1 node

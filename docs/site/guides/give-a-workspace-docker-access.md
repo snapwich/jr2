@@ -197,13 +197,13 @@ cluster that keeps pod-level resources. On a cluster that does not keep them, `j
   …
   Docker access (ADR-0085): jr2 applies these cluster-wide objects:
     - the ValidatingAdmissionPolicy jr2-sandbox-privileged and its binding: in the namespace of each jr2 Instance, they refuse each pod that does not meet Pod Security `restricted`, but for the Docker daemon's container of a Sandbox's pod that is held to the nodes with the Proof of a kernel of its own on its RuntimeClass, because a privileged container elsewhere would be privileged on the node
-    - a later converge of a newer Kit changes them with no question, and `jr2 down --all` removes them
+    - a later converge of a newer Kit changes them with no question, and `jr2 cluster remove` removes them
   …
   ```
 
   The user of your kubectl context needs the right to create ValidatingAdmissionPolicies and their bindings.
-  `jr2 down --all` removes them. With `operator.manage: false`, `jr2 up` does not apply them: the cluster's admin runs
-  `jr2 cluster init`, which does.
+  `jr2 cluster remove` removes them. With `operator.manage: false`, `jr2 up` does not apply them: the cluster's admin
+  runs `jr2 cluster init`, which does.
 
 - **A disk.** Docker's data is one more disk of the virtual machine.
 

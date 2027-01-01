@@ -48,7 +48,13 @@ import {
   VMMS,
 } from "./kata-vmm.ts";
 import { byNode, factsFor, isOwnEntry, readRecord, type NodeFacts, type NodeRead } from "./node-read.ts";
-import { KATA_NODE_LABEL, lacksHandler, type NodeObject, type RuntimeClassObject } from "./nodes.ts";
+import {
+  isTaintedControlPlane,
+  KATA_NODE_LABEL,
+  lacksHandler,
+  type NodeObject,
+  type RuntimeClassObject,
+} from "./nodes.ts";
 import {
   ctxOf,
   firstLine,
@@ -118,7 +124,7 @@ export const KATA_NODES_ANNOTATION = "jr2.dev/kata-nodes";
 export const KATA_TOKEN_ANNOTATION = "jr2.dev/kata-install";
 const installingWith = (token: string): string => `${KATA_INSTALLING} ${token}`;
 /** The ConfigMap of jr2's handler, which also tells that jr2 installed the Kata. */
-const KATA_CUSTOM_CONFIGS = "kata-deploy-custom-configs";
+export const KATA_CUSTOM_CONFIGS = "kata-deploy-custom-configs";
 
 type ReadOpts = Ctx & PollOpts;
 
@@ -271,6 +277,9 @@ export type KataPlan = {
   unread: string[];
   /** The Sandbox nodes with no Kata that jr2's record names as nodes with no KVM. */
   noKvm: Array<{ node: string; why: string }>;
+  /** The tainted control-plane nodes with no Kata, when no label selector names the nodes: the install leaves them out,
+   * because it restarts containerd (ADR-0085). */
+  controlPlane: string[];
   /** The record as read: each entry of the record's form (the node read writes it again). */
   record: Record<string, NodeFacts>;
   /** The facts of each Sandbox node whose record entry is its own (the node's uid and kernel version). A Sandbox node
@@ -317,6 +326,8 @@ export async function planKata(
     manifest: KataManifest;
     /** The VMM of `--vmm`. */
     vmm?: Vmm;
+    /** A label selector named the nodes, so a tainted control-plane node among them gets Kata too. */
+    selected?: boolean;
     context?: string;
   },
 ): Promise<KataPlan> {
@@ -360,9 +371,14 @@ export async function planKata(
   }
   const unread: string[] = [];
   const noKvm: KataPlan["noKvm"] = [];
+  const controlPlane: string[] = [];
   for (const node of opts.nodes) {
     const name = node.metadata.name;
     if (labeled.includes(name)) continue;
+    if (opts.selected !== true && isTaintedControlPlane(node)) {
+      controlPlane.push(name);
+      continue;
+    }
     const entry = read[name];
     if (entry?.kvm === "no") noKvm.push({ node: name, why: entry.kvmWhy ?? "no KVM" });
     else unread.push(name);
@@ -395,6 +411,7 @@ export async function planKata(
     noHandler,
     unread,
     noKvm,
+    controlPlane,
     record,
     read,
     asks,
@@ -880,7 +897,9 @@ export async function convergeKataInstall(
   const ctx = ctxOf(opts.context);
   if (plan.owner === "foreign") return { nodes: [...opts.nodes], missing: [] };
   await nameKataVersion(kube, plan, opts);
-  const withKvm = opts.nodes.map((n) => n.metadata.name).filter((n) => opts.reads.get(n)?.kvm === "yes");
+  const withKvm = opts.nodes
+    .map((n) => n.metadata.name)
+    .filter((n) => opts.reads.get(n)?.kvm === "yes" && !plan.controlPlane.includes(n));
   const upgrade = plan.owner === "jr2" && !plan.current;
   const again = plan.owner === "jr2" && !upgrade ? plan.noHandler.filter((n) => withKvm.includes(n)) : [];
   const targets = withKvm.filter((n) => upgrade || !plan.kataNodes.includes(n) || again.includes(n));
@@ -1074,6 +1093,13 @@ const objectNames = (list: string): string =>
     })
     .join(", ");
 
+/** What kata-deploy's cleanup leaves on a node (ADR-0085). */
+export const KATA_STAYS =
+  "Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders /opt/kata and /etc/crio, " +
+  `/run/lock with the empty file kata-deploy.lock, ${KATA_RUN_FOLDERS}, ${KATA_DIRECT_VOLUMES} with ` +
+  `${KATA_DIRECT_VOLUME_FOLDERS}, and the modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of ` +
+  "each node loads, until it restarts";
+
 /** How a removal ended. `none`: jr2 installed no Kata there. `removed`: no node has it, and its objects went. `partial`: it
  * went from the nodes of the selector, and another node keeps it. `failed`: a warning says what stays. */
 export type KataRemoval = "none" | "removed" | "partial" | "failed";
@@ -1191,13 +1217,7 @@ export async function uninstallKata(
     }
   }
   if (!removed) return "failed";
-  opts.log(
-    "kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders " +
-      "/opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, " +
-      `${KATA_RUN_FOLDERS}, ` +
-      `${KATA_DIRECT_VOLUMES} with ${KATA_DIRECT_VOLUME_FOLDERS}, and the modules vhost, vhost_net and vhost_vsock, ` +
-      "and vsock_diag, which jr2's read of each node loads, until it restarts",
-  );
+  opts.log(`kata: removed. ${KATA_STAYS}`);
   return "removed";
 }
 

@@ -51,7 +51,7 @@ The layers of `up`:
   write, refuses while the admission policy that holds the operator's writes is not on the cluster as this Kit's
   `jr2 cluster init` applies it (ADR-0001). For an Instance with Docker access, the same is true of the policy
   `jr2-sandbox-privileged` (ADR-0085). With `metrics.serviceMonitor`, the layer also has the operator's ServiceMonitor,
-  which only `jr2 down --all` deletes ([ADR-0087](0087-jr2-tells-what-it-does.md)).
+  which only `jr2 cluster remove` deletes ([ADR-0087](0087-jr2-tells-what-it-does.md)).
 - **The lifecycle controller** (per-cluster, shared): agent-sandbox (ADR-0001), from the core manifest of its pinned
   release that the CLI ships: the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and
   metrics Service, a ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's
@@ -309,26 +309,9 @@ The layers of `up`:
     to it, and neither the operator nor the Orchestrator reads it as a Custodian. Its own NetworkPolicy gives it what a
     Custodian's gives for calls out, and admits nothing in.
 
-**`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
-refuses, before it asks and with no change, while another namespace has the label `jr2.dev/instance`, or when it cannot
-list the namespaces, and it names each such namespace with its Instance. What it removes is what each Instance on the
-cluster needs: with no admission policy of Docker access, a namespace that Docker access made `privileged` admits a
-privileged pod on the node's kernel. No flag overrides the refusal; the user removes each other Instance first. `--all`
-takes the operator too, with its CRDs and its namespace `jr2-system` (and so the operator's ServiceMonitor), and jr2's
-admission policies with their bindings, also when the agent-sandbox is another owner's. It takes the agent-sandbox that
-jr2 installed (the namespace `agent-sandbox-system` with the controller's leader-election Lease, the ClusterRole and its
-binding, and the CRD `sandboxes.agents.x-k8s.io`) only while no Sandbox CR exists in a namespace without the label
-`jr2.dev/instance`. A delete of the CRD deletes each Sandbox of each owner at once, with its pod (measured on kind,
-2026-11-29), and a Sandbox with no controller runs on with nothing to delete it at its shutdown time (measured on kind:
-a Sandbox of another owner stayed `Running` after the controller went, 2026-11-29). So while such a Sandbox exists, or
-when the list fails, the CRD and the controller stay, and `down` names what it kept, why, and the commands that remove
-it. It never removes an agent-sandbox of another owner. `down` installs and removes nothing on a node, as `up` does:
-what `jr2 cluster init` installed stays until `jr2 cluster remove`. `--all` first deletes the cluster's record, then
-takes each Proof off each node, then does the rest, and takes the Proofs off one more time when the operator's namespace
-is gone (ADR-0089 has the reason for the order). So its user needs `patch` on nodes. When a write of a node fails the
-first time, the Instance and the operator are still there, and a later `jr2 down --all` does it all. When one fails the
-last time, the rest is removed, and `down` ends with the exit code 1 and prints the `kubectl label nodes` command that
-takes the label off.
+**`jr2 down`** removes the Instance from the cluster: its namespace, with all that is in it. It asks for confirmation
+unless `--yes` is given (for CI). It removes nothing that Instances share, and nothing on a node. When no other Instance
+is left on the cluster, its last line says that the shared parts stay, and names `jr2 cluster remove`.
 
 ## `jr2 cluster init` prepares the nodes, for a person who may change them
 
@@ -346,8 +329,8 @@ cluster on a laptop, a home lab, a cluster whose owner is the person at the keyb
   policies, names each such RuntimeClass in the cluster's record, and does what `prove` does. Each choice is also a
   flag. With no person at the keyboard, `init` accepts no lower Level and names the `accept` command. `init`, `prove`
   and `remove` of jr2's Kata take a label selector, `-l`, and then act only on the nodes that it selects. The exit code
-  of `prove` and `init` is 1 when a node where a Trial ran can serve no Sandbox, when a node where the Trial of a query
-  pod ran can serve no query pod, when the operator's bound does not hold, or when no Trial ran (ADR-0089).
+  of `prove` and `init` is 0 when at least one node can serve a Sandbox, at least one can serve a query pod, and the
+  operator's bound holds, and 1 in each other case (ADR-0089).
 - **`up` needs none of them on a cluster that meets each Requirement, but with `operator.manage: false`.** On a cluster
   with no VM runtime, `up` refuses an Instance whose Machines have a Workspace until the admin runs `jr2 cluster init`
   or accepts the Level `node`, and the refusal prints the command. With `operator.manage: false`, `up` writes no Proof,
@@ -356,22 +339,59 @@ cluster on a laptop, a home lab, a cluster whose owner is the person at the keyb
   applies them: each run of `jr2 cluster init` that does not abort applies them (ADR-0001, ADR-0085), so the cluster's
   admin runs it again after each upgrade of the Kit. They change no node, so no question comes before them.
 - **`jr2 cluster init` is the only command of jr2 that changes a node, and only when it installs jr2's Kata.** It
-  installs Kata Containers with jr2's handler on each node of its selection that has KVM (ADR-0085). Before it applies
-  anything, it lists each part: the objects in the cluster, the files and the kernel modules on each node, and that the
-  install restarts containerd on each such node. It asks under its own confirmation, which `--yes` answers. Each run
-  that does not refuse or abort reads each node with a short pod and records its facts. The read asks nothing, and
-  before a read that no question comes before, the command prints what the read does on a node (ADR-0085). A run that
-  finds each part asks nothing and installs nothing on a node: it reads each node of jr2's Kata again, runs the Trials
-  there again, and writes the Proofs or takes them away (ADR-0089). A node that joins later has no Kata until the next
-  run.
+  installs Kata Containers with jr2's handler on each node of its selection that has KVM, but for a control-plane node
+  that no `-l` selects (ADR-0085). Before it applies anything, it lists each part: the objects in the cluster, the files
+  and the kernel modules on each node, and that the install restarts containerd on each such node. It asks under its own
+  confirmation, which `--yes` answers. The question names each such node, and says that `-l` chooses others: no Instance
+  limits the install, whatever its `sandbox.nodeSelector` is. Each run that does not refuse or abort reads each node
+  with a short pod and records its facts. The read asks nothing, and before a read that no question comes before, the
+  command prints what the read does on a node (ADR-0085). A run that finds each part asks nothing and installs nothing
+  on a node: it reads each node of jr2's Kata again, runs the Trials there again, and writes the Proofs or takes them
+  away (ADR-0089). A node that joins later has no Kata until the next run.
 - **Each of them targets the current context**, as each command does, and reads no instance: it needs no
-  `jr2.config.ts`, so the owner of a cluster can run it before an Instance exists.
+  `jr2.config.ts`, so the owner of a cluster can run it before an Instance exists, and after the last one is gone.
 - **None of them creates a cluster or installs a CNI.** A kind cluster needs node settings that only a kind config file
   can give; jr2 ships that file, and the install page gives the command (ADR-0085). The file also turns kind's own CNI
   off, and the install page gives the install of a CNI that holds the Fence (ADR-0084).
-- **`jr2 cluster remove` removes what `jr2 cluster init` installed**, and never a Kata of another owner. ADR-0085 states
-  what kata-deploy's own cleanup leaves on a node. With `--runtime-class <name>` it removes no runtime: it takes the
-  name out of the cluster's record, and then the Proofs of that RuntimeClass off each node (ADR-0089).
+- **`jr2 cluster remove` removes each part of jr2 that belongs to the cluster.** It is the counterpart of
+  `jr2 cluster init`, and of what each `jr2 up` adds for all Instances. It reads no Instance, so it also cleans a
+  cluster where `init` ran and no Instance was ever there. Its other two forms remove less: with `-l` it removes jr2's
+  Kata, with its Proofs, from the selected nodes alone, and an Instance can be there; with `--runtime-class <name>` it
+  removes no runtime, and takes the name out of the cluster's record, and then the Proofs of that RuntimeClass off each
+  node (ADR-0089).
+  - **It removes** the cluster's record and the record of the nodes, each Proof, jr2's admission policies with their
+    bindings, the operator with its CRDs and its namespace `jr2-system` (and so the operator's ServiceMonitor), the
+    PriorityClasses that `up` made, the agent-sandbox that jr2 installed, and jr2's Kata, as ADR-0085 states. Then it
+    sweeps the images that nothing uses, as `down` does (ADR-0039). `--keep-kata` keeps Kata, so that no containerd
+    restarts and the next `init` finds it. It prints this as a plan, with what it keeps, and asks one time.
+  - **It refuses while an Instance is there,** before it asks and with no change, and names each namespace with its
+    Instance. It refuses too when it cannot list the namespaces. What it removes is what each Instance needs: with no
+    admission policy of Docker access, a namespace that Docker access made `privileged` admits a privileged pod on the
+    node's kernel. No flag overrides the refusal; the user removes each Instance first.
+  - **A removal of Kata refuses while a pod uses it.** This holds for the whole cluster and for `-l`, for a pod of any
+    owner on the RuntimeClass `kata-jr2` on one of the nodes. The cleanup takes the runtime of such a pod away under it.
+    The refusal names each pod, and no flag overrides it. A pod that is being deleted is waited for first.
+  - **It refuses when a part is newer than its Kit:** the operator or a policy, jr2's Kata, or the agent-sandbox that
+    jr2 installed. A newer Kit can have installed an object that an older one does not know, and the removal would leave
+    it with no word. The refusal names the version to run. An older part is no reason: this Kit knows its objects.
+  - **It keeps a part of another owner, and names it.** An operator whose Deployment has no label `jr2.dev/version` is
+    the cluster admin's (`operator.manage: false`). It stays with its CRDs, with `jr2-system`, with the policy
+    `jr2-operator-boundary`, because an operator with no policy writes pods in each namespace (ADR-0001), and with the
+    PriorityClass `jr2-control`, which its pod can name. An agent-sandbox or a Kata that jr2 did not install stays, and
+    so does a PriorityClass that does not have jr2's label.
+  - **It takes jr2's agent-sandbox** (the namespace `agent-sandbox-system` with the controller's leader-election Lease,
+    the ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`) only while no Sandbox CR exists in a
+    namespace without the label `jr2.dev/instance`. A delete of the CRD deletes each Sandbox of each owner at once, with
+    its pod (measured on kind, 2026-11-29), and a Sandbox with no controller runs on with nothing to delete it at its
+    shutdown time (measured on kind: a Sandbox of another owner stayed `Running` after the controller went, 2026-11-29).
+    So while such a Sandbox exists, or when the list fails, the CRD and the controller stay, and the command names what
+    it kept, why, and the commands that remove it.
+  - **The order.** It deletes the cluster's record, takes each Proof off each node, and then does the rest. It takes the
+    Proofs off one more time when the operator's namespace is gone (ADR-0089 has the reason). So its user needs `patch`
+    on nodes. Kata goes last, because its cleanup restarts containerd. Each step takes an object that is not there for
+    done, so a second run does what a first one left. When a write of a node fails the first time, nothing but the
+    record is gone. When one fails the last time, the rest is removed, and the command ends with the exit code 1 and
+    prints the `kubectl label nodes` command that takes the label off.
 
 ## Addressing: cluster is address, namespace is identity, the cluster is the record
 
@@ -439,6 +459,12 @@ from env.
   not converge at all.
 - **A committed or locally-cached deployment target.** Rejected twice: committed addresses break repo reuse; a local
   cache (`.jr2/target.json`) is derived state that can lie. The cluster itself is the record.
+- **`jr2 down --all`, which also removed the shared parts.** Rejected: it ran from the folder of an Instance that is
+  still there, so after a plain `jr2 down`, or an `init` with no Instance, no command removed them.
+- **A flag that removes the shared parts, or Kata, under an Instance or a pod that uses them.** Rejected: the Instance
+  or the pod fails later, far from the cause, and the user can remove it first.
+- **`jr2 cluster init` installs Kata only where an Instance's `sandbox.nodeSelector` selects.** Rejected: a cluster has
+  many Instances, and the command runs before the first. `-l` says it.
 - **`jr2` creating clusters** (`jr2 cluster up`, or an interactive offer). Rejected: with no baked mounts, a cluster
   needs nothing of jr2 at its creation, only the means to meet the Requirements (ADR-0089); creating a cluster is
   infrastructure provisioning, like installing docker.

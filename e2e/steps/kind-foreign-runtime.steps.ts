@@ -160,10 +160,10 @@ When(
 );
 
 Then(
-  "no Trial of a Sandbox ran, the Trial of a query pod passed, the command exits with 0, and the Proofs of the other node are as they were, with their time",
+  "no Trial of a Sandbox ran, the Trial of a query pod passed, the command exits with 1 because no selected node can serve a Sandbox, and the Proofs of the other node are as they were, with their time",
   async function (this: E2EWorld): Promise<void> {
     const { has, lacks } = await nodes();
-    assert.equal(this.last?.code, 0, shown(this));
+    assert.equal(this.last?.code, 1, shown(this));
     assert.ok(saidBy(this).includes("cluster prove: no Trial of a Sandbox ran: "), shown(this));
     assert.deepEqual(
       part(this).leftOut.map((l) => l.node),

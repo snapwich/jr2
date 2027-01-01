@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clusterForget, clusterRemove } from "../src/cluster-remove.ts";
+import { clusterForget, removeKata } from "../src/cluster-remove.ts";
 import { cluster } from "../src/commands/cluster.ts";
 import { KATA_NODE_LABEL, KATA_RUNTIME_CLASS } from "../src/converge/kata-install.ts";
 import type { NodeObject } from "../src/converge/nodes.ts";
@@ -44,7 +44,7 @@ async function proven(...names: string[]): Promise<FakeKata> {
 const classes = (k: FakeKata, i = 0) => [...proofsOf(k.nodes[i] as ProofNode).keys()];
 const remove = async (k: FakeKata, selector?: string) => {
   const lines: string[] = [];
-  const code = await clusterRemove(asKube(k), {
+  const code = await removeKata(asKube(k), {
     ...(selector !== undefined ? { selector } : {}),
     log: (l) => lines.push(l),
     pollMs: 0,

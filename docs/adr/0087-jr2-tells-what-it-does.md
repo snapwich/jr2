@@ -670,7 +670,7 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
     operator's stock metrics endpoint: the port `https`, `scheme: https`, the scraper's own `bearerTokenFile` and
     `tlsConfig.insecureSkipVerify: true`, with the stock selector. Its labels are `app.kubernetes.io/managed-by: jr2`
     and the config's `labels`, never `jr2.dev/instance`: one operator serves each Instance of the cluster, so the labels
-    of the last converge are on it. A converge never deletes it; `jr2 down --all` deletes it with the namespace
+    of the last converge are on it. A converge never deletes it; `jr2 cluster remove` deletes it with the namespace
     `jr2-system`. The operator answers a scraper whose identity may `get` the URL `/metrics` that is not a resource, and
     refuses (403) any other: bind the Prometheus ServiceAccount to the ClusterRole `jr2-metrics-reader`, which the
     operator's manifest has, or give it that right in a role of its own. With `operator.manage: false`, `up` writes no

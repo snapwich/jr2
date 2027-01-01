@@ -259,19 +259,12 @@ const TABLE = [
   {
     verb: "down",
     args: [],
-    flags: [
-      {
-        name: "all",
-        description:
-          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy, and the namespace jr2-system. Before these, delete the cluster's record (its RuntimeClasses and the lower Levels that its admin accepted), then take each Proof off each node. Kata stays. Refuses while another namespace of the cluster has an Instance, and names each one",
-      },
-      { name: "yes", description: "do not ask for confirmation (for CI)" },
-      NAMESPACE_FLAG,
-      CONTEXT_FLAG,
-    ],
+    flags: [{ name: "yes", description: "do not ask for confirmation (for CI)" }, NAMESPACE_FLAG, CONTEXT_FLAG],
     env: [],
     summary: "remove the instance from the cluster",
-    lines: [],
+    lines: [
+      "removes nothing that Instances share, such as the operator: jr2 cluster remove does, when no Instance is left",
+    ],
     output: ACTIVITY,
     adrs: ["0019"],
   },
@@ -325,14 +318,15 @@ const TABLE = [
     summary: "prepare a cluster for jr2: a runtime, jr2's cluster policies, the cluster's record and the Proofs",
     lines: [
       "prints its steps as a plan, and asks one time when it installs on a node; no other jr2 command installs on a node",
-      "installs Kata Containers with jr2's handler on each node with KVM, and restarts containerd there",
+      "installs Kata Containers with jr2's handler on each node with KVM, and restarts containerd there; it reads no Instance, so a sandbox.nodeSelector does not limit it: -l does",
+      "a node with the taint of the control plane gets no Kata, unless -l selects it; its Trials run in each case",
       "--vmm cloud-hypervisor refuses a node that is not amd64: no released Kata has Cloud Hypervisor there; a later run with no --vmm keeps what --vmm qemu set",
       "with --runtime-class it installs nothing: the Trials judge that runtime, also a Kata that jr2 did not install",
       "refuses when no node has KVM and the cluster's record accepts no other way to run a Sandbox",
       "applies jr2's admission policies: run it again after an upgrade when an Instance has operator.manage: false",
-      "then does what jr2 cluster prove does, and asks for each lower Level that would cover a failure",
+      "then does what jr2 cluster prove does, and, when no node can serve a Sandbox, asks for each lower Level that would let one",
       "a cordoned node is left out, and named; a node that jr2 cannot read gets no install and no Proof, and is named",
-      "exits 1 when a node where a Trial ran can serve no Sandbox or no query pod, when the operator's bound does not hold, or when no Trial ran",
+      "exits 0 when at least one node can serve a Sandbox, at least one can serve a query pod, and the operator's bound holds; else 1",
     ],
     forms: [
       {
@@ -360,7 +354,8 @@ const TABLE = [
       "a Trial that fails, or that gives no result two times, takes the Proof of the node away",
       "names each live Sandbox on a node that has no Proof that the Sandbox needs now",
       "with operator.manage: false, jr2 up writes no Proof: the cluster's admin runs this command",
-      "exits 1 when a node where a Trial ran can serve no Sandbox or no query pod, when the operator's bound does not hold, or when no Trial ran",
+      "names the nodes that can serve a Sandbox, and then the ones that are left out",
+      "exits 0 when at least one node can serve a Sandbox, at least one can serve a query pod, and the operator's bound holds; else 1",
     ],
     output: ACTIVITY,
     adrs: ["0089", "0085"],
@@ -398,7 +393,12 @@ const TABLE = [
         value: "name",
         multiple: true,
         description:
-          "take this RuntimeClass, or no_runtime_class, out of the cluster's record, and its Proofs off each node, in place of the removal of Kata; it can repeat",
+          "take this RuntimeClass, or no_runtime_class, out of the cluster's record, and its Proofs off each node, and remove nothing else; it can repeat",
+      },
+      {
+        name: "keep-kata",
+        description:
+          "keep the Kata Containers that jr2 installed, so that no containerd restarts; the next jr2 cluster init finds them",
       },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       {
@@ -409,17 +409,27 @@ const TABLE = [
       CONTEXT_FLAG,
     ],
     env: [],
-    summary: "remove the Kata Containers that jr2 cluster init installed, or a RuntimeClass from the cluster's record",
+    summary:
+      "remove what Instances share on a cluster, Kata alone from some nodes, or a RuntimeClass from the cluster's record",
     lines: [
-      "runs kata-deploy's cleanup on each node that has jr2's Kata: containerd restarts once more there, and the question lists what stays",
-      "takes the Proofs of jr2's RuntimeClass off each node of the selection, also off a node that has no Kata now",
-      "the RuntimeClass, and its name in the cluster's record, stay while a node keeps Kata",
+      "with no -l, removes the cluster's record, each Proof, jr2's admission policies, the operator with its CRDs and the namespace jr2-system, the PriorityClasses, and the agent-sandbox and the Kata Containers that jr2 installed; prints its plan, and asks one time",
+      "with no -l, refuses while the cluster has an Instance, and names each one: remove it first with jr2 down",
+      "keeps a part of another owner, and names it: an operator that the cluster's admin runs stays with its CRDs, its namespace and the policy that bounds it",
+      "refuses when a part is of a newer jr2 than this one, and names the version to run",
+      "a removal of Kata refuses while a pod uses the RuntimeClass kata-jr2 on one of its nodes, and names each pod",
+      "runs kata-deploy's cleanup on each node that has jr2's Kata: containerd restarts once more there, and the output lists what stays",
+      "with -l, the RuntimeClass, and its name in the cluster's record, stay while a node keeps Kata",
       "with --runtime-class it removes no runtime: it takes the name out of the record, then the Proofs off each node",
     ],
     forms: [
       {
+        flags: ["keep-kata", "yes", "kit-registry"],
+        summary: "remove each part of jr2 that belongs to the cluster, when no Instance is left",
+      },
+      {
         flags: ["selector", "yes", "kit-registry"],
-        summary: "remove the Kata Containers that jr2 cluster init installed, with its Proofs",
+        required: ["selector"],
+        summary: "remove the Kata Containers that jr2 cluster init installed from the selected nodes, with its Proofs",
       },
       {
         flags: ["runtime-class", "yes"],

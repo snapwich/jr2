@@ -111,7 +111,7 @@ export function describeDockerGuard(): string[] {
       "Instance, they refuse each pod that does not meet Pod Security `restricted`, but for the Docker daemon's " +
       "container of a Sandbox's pod that is held to the nodes with the Proof of a kernel of its own on its " +
       "RuntimeClass, because a privileged container elsewhere would be privileged on the node",
-    "  - a later converge of a newer Kit changes them with no question, and `jr2 down --all` removes them",
+    "  - a later converge of a newer Kit changes them with no question, and `jr2 cluster remove` removes them",
   ];
 }
 
@@ -302,7 +302,7 @@ export async function trialPrivilege(
   );
 }
 
-/** Delete the binding and the policy (`jr2 down --all`), and say so, as each other removal of `jr2 down --all`
+/** Delete the binding and the policy (`jr2 cluster remove`), and say so, as each other removal of `jr2 cluster remove`
  * does. A delete that fails warns. */
 export async function removeDockerGuard(
   kube: Pick<KubeAdmin, "deleteObject">,

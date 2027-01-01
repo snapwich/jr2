@@ -29,7 +29,7 @@ import { readConfigMap, type KubeAdmin } from "../kube.ts";
 
 /** jr2's record of the facts of each node that a node read answered (`NodeFacts`, by node name): a later converge
  * does not ask to install Kata for a node with no KVM again, and `jr2 up` with `operator.manage: false` reads the facts
- * of each Sandbox node from it alone. In `jr2-system`; `jr2 down --all` removes it with the namespace. */
+ * of each Sandbox node from it alone. In `jr2-system`; `jr2 cluster remove` removes it with the namespace. */
 export const KATA_RECORD = "jr2-kata-nodes";
 /** The start of the node read's result line (`packages/operator/internal/nodefacts`). */
 export const NODE_READ_PREFIX = "jr2.node-read ";

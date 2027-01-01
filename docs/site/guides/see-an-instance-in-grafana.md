@@ -276,7 +276,7 @@ prometheusrule.monitoring.coreos.com/jr2-alerts created
 ## Rules
 
 - `jr2 up` refuses `metrics.serviceMonitor` on a cluster with no CRD of the ServiceMonitor, and applies nothing:
-  `refusing: metrics.serviceMonitor is set, and <context> has no CRD servicemonitors.monitoring.coreos.com. Install the Prometheus Operator (or its CRDs) first, or remove metrics.serviceMonitor from jr2.config.ts (ADR-0087). Nothing was applied.`
+  `refusing: metrics.serviceMonitor is set, and <context> has no CRD servicemonitors.monitoring.coreos.com. The Prometheus Operator brings it, and jr2 cluster init does not install it. If you meant another cluster, name it with --context. If not, install the Prometheus Operator (or its CRDs) first, or remove metrics.serviceMonitor from jr2.config.ts (ADR-0087). Nothing was applied.`
 - `jr2 up` refuses when it cannot read the CRDs:
   ``refusing: cannot read the CRD servicemonitors.monitoring.coreos.com (<error>). metrics.serviceMonitor needs `list` on customresourcedefinitions, a cluster-scoped right, for the person who runs jr2 up (ADR-0087). Nothing was applied.``
 - The config load refuses a `metrics` that is not an object:

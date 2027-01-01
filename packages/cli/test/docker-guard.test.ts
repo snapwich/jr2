@@ -376,7 +376,7 @@ test("with operator.manage: false, the stored form of the policy and its binding
   assert.match((await read(policy, binding)) ?? "", /jr2 cluster init` of jr2 v999\.0\.0/);
 });
 
-test("jr2 down --all deletes the binding, then the policy, and a failed delete warns", async () => {
+test("jr2 cluster remove deletes the binding, then the policy, and a failed delete warns", async () => {
   const deleted: string[] = [];
   const lines: string[] = [];
   await removeDockerGuard(

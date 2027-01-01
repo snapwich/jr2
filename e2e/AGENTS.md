@@ -64,10 +64,11 @@ scenario cannot use the Instance as it leaves it, or when it needs another conve
 that changes a fact of the whole cluster, such as the cluster's record or a policy in `jr2-system`, the tag `@alone`
 too: it runs with no other scenario beside it, and it puts the fact back (`this.closers`). `just e2e-kind` does not run
 such a scenario, because its whole time would be time of the tier: `just e2e-kind-cluster` runs them on the tier's
-cluster, one at a time (the `kind-cluster` profile, about 7 minutes), and the release job runs them as the shard
-`cluster`. Run that recipe after a change to a Trial, to `jr2 cluster prove` or to where the Instance Custodian runs; it
-is not a full tier, and one scenario of it is `just e2e-kind-only '<name>' kind-cluster`. The `kind-nokvm` profile runs
-its `@alone` scenarios after the others. A step that proves that some dials get no answer makes them at once.
+cluster, one at a time (the `kind-cluster` profile, about 13 minutes), and the release job runs them as the shard
+`cluster`. Run that recipe after a change to a Trial, to `jr2 cluster prove`, to `jr2 cluster remove` or to where the
+Instance Custodian runs; it is not a full tier, and one scenario of it is `just e2e-kind-only '<name>' kind-cluster`.
+The `kind-nokvm` profile runs its `@alone` scenarios after the others. A step that proves that some dials get no answer
+makes them at once.
 
 ## `@dist`
 

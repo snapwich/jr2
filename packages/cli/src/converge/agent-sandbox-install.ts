@@ -14,7 +14,7 @@
 //
 // With it, in each case, jr2's admission policy (`sandbox-policies.ts`).
 //
-// `jr2 down --all` removes the agent-sandbox that jr2 installed. It keeps the CRD and the controller while a Sandbox of
+// `jr2 cluster remove` removes the agent-sandbox that jr2 installed. It keeps the CRD and the controller while a Sandbox of
 // another owner exists: a delete of the CRD deletes each Sandbox of each owner at once, with its pod, and a Sandbox
 // with no controller is never ended.
 //
@@ -215,9 +215,9 @@ export function describeAgentSandbox(plan: AgentSandboxPlan): string[] | undefin
   if (plan.policies === "install") said.push(`  - ${describeSandboxPolicies()}`);
   said.push(
     plan.install === "foreign"
-      ? "  It never changes the cluster's agent-sandbox, which jr2 did not install. jr2 down --all removes the " +
+      ? "  It never changes the cluster's agent-sandbox, which jr2 did not install. jr2 cluster remove removes the " +
           "policies with their bindings."
-      : "  A later jr2 up of a newer Kit changes them to its version, and does not ask. jr2 down --all removes them; " +
+      : "  A later jr2 up of a newer Kit changes them to its version, and does not ask. jr2 cluster remove removes them; " +
           `it keeps the CRD ${AGENT_SANDBOX_CRD} and the controller while the cluster has a Sandbox of another owner.`,
   );
   return said;
@@ -276,7 +276,19 @@ export async function installAgentSandbox(
   if (plan.install === "current") opts.log(`agent-sandbox: ${plan.pinned} in place`);
 }
 
-// ---- jr2 down --all --------------------------------------------------------------------------------
+// ---- jr2 cluster remove ----------------------------------------------------------------------------
+
+/** The agent-sandbox of the cluster, by its CRD: `version` is the release that jr2 installed, and absent on one of another
+ * owner. Undefined when the cluster has none. A read that fails throws. */
+export async function deployedAgentSandbox(
+  kube: Pick<KubeAdmin, "listJson">,
+  ctx: { context?: string },
+): Promise<{ version?: string } | undefined> {
+  const crd = await readCrd(kube, ctx);
+  if (crd === undefined) return undefined;
+  const version = crd.metadata.annotations?.[AGENT_SANDBOX_ANNOTATION];
+  return version !== undefined ? { version } : {};
+}
 
 type SandboxItem = { metadata: { name: string; namespace?: string } };
 

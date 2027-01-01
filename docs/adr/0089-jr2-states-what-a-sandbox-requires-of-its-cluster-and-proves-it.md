@@ -124,7 +124,8 @@ that jr2 can install.
   `jr2 cluster prove` run the same Trials for the Proofs, in the same place. Such a namespace has the label
   `jr2.dev/trial`, and its label `jr2.dev/instance` has an empty value, so the operator's bound keeps the operator out
   of it (ADR-0001). A command that a signal stops deletes it, the next command deletes one that is older than 60
-  minutes, and `jr2 down --all` deletes each one. jr2 writes no answer of a pod of an Instance's namespace on a node.
+  minutes, and `jr2 cluster remove` deletes each one. jr2 writes no answer of a pod of an Instance's namespace on a
+  node.
 - **What is a fact of one Instance's namespace is no Proof.** `jr2 up` checks it at each converge, also with
   `operator.manage: false`, and its result gates that converge only. It runs one Trial of the Fence in the namespace, on
   one proven node of each selection, which finds a policy of another owner that opens a pair there (ADR-0084). For an
@@ -148,16 +149,17 @@ that jr2 can install.
   closed" has a key of its own, `query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod`, with the value `full`.
   `query_pod` is no RuntimeClass and no entry of the cluster's record: a RuntimeClass cannot have a name with `_`, and
   no command takes `query_pod` as one. So neither `jr2 cluster remove --runtime-class no_runtime_class` nor a change of
-  the record takes this Proof away. A Trial that fails and `jr2 down --all` do. No record tells a command that runs at
-  the same time to take this Proof off again, so `jr2 down --all` takes it off one more time when `jr2-system` is gone,
-  where the pods of that Trial run. A command that had its result before that, and writes it after `down` ended, can
-  still leave the label on a node. An annotation beside a Proof names the node's uid, its kernel version and the time of
-  the Trial. A label counts only when the annotation agrees with it, so a node whose kernel changed has no Proof. The
-  key is under `node-restriction.kubernetes.io`, because the NodeRestriction admission plugin refuses a kubelet that
-  sets such a label on its own node (Consequences). The Trial of the kernel runs in each run, so a node where it proves
-  no kernel of its own loses the Proofs of the kernel, of the privilege and of Docker's function, also where the record
-  accepts the Level `node` and no Instance asks for them. When a later Trial fails on a node, jr2 takes its Proof away,
-  the node gets no new Sandbox, each live Sandbox there continues until it ends, and the report names each one.
+  the record takes this Proof away. A Trial that fails and the `jr2 cluster remove` of the whole cluster do. No record
+  tells a command that runs at the same time to take this Proof off again, so that command takes it off one more time
+  when `jr2-system` is gone, where the pods of that Trial run. A command that had its result before that, and writes it
+  after the removal ended, can still leave the label on a node. An annotation beside a Proof names the node's uid, its
+  kernel version and the time of the Trial. A label counts only when the annotation agrees with it, so a node whose
+  kernel changed has no Proof. The key is under `node-restriction.kubernetes.io`, because the NodeRestriction admission
+  plugin refuses a kubelet that sets such a label on its own node (Consequences). The Trial of the kernel runs in each
+  run, so a node where it proves no kernel of its own loses the Proofs of the kernel, of the privilege and of Docker's
+  function, also where the record accepts the Level `node` and no Instance asks for them. When a later Trial fails on a
+  node, jr2 takes its Proof away, the node gets no new Sandbox, each live Sandbox there continues until it ends, and the
+  report names each one.
 - **Each Requirement refuses by default, and only the cluster's admin can accept a lower Level.** An Instance always
   asks for the full Level of each Requirement that it needs. `jr2.config.ts` has no key that lowers one. Two
   Requirements have a lower Level:
@@ -183,11 +185,11 @@ that jr2 can install.
   for the Proof of a kernel of its own on it (ADR-0085), and with no name it cannot tell one pod from another. The
   policy does not read the record: the Proof is its authority. So no Proof stays when its RuntimeClass leaves the
   record. A removal writes the record first and then the nodes: `jr2 cluster remove --runtime-class` takes the name out,
-  `jr2 down --all` deletes the record, and then each one takes the Proofs off each node. A command that writes Proofs
-  writes the nodes first and then reads the record again, and it takes off what it wrote for a RuntimeClass that the
-  record does not name now. Thus when two such commands run at the same time, one of the two sees the other in each
-  order. A command that is killed before its last read can leave a Proof, which the next command that writes the Proofs
-  of that node takes off. The repository of an Instance names no cluster
+  `jr2 cluster remove` of the whole cluster deletes the record, and then each one takes the Proofs off each node. A
+  command that writes Proofs writes the nodes first and then reads the record again, and it takes off what it wrote for
+  a RuntimeClass that the record does not name now. Thus when two such commands run at the same time, one of the two
+  sees the other in each order. A command that is killed before its last read can leave a Proof, which the next command
+  that writes the Proofs of that node takes off. The repository of an Instance names no cluster
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)), so it names no RuntimeClass and no Level of
   one cluster.
 - **No cluster has a rule of its own.** A kind cluster proves each Requirement as each other cluster does. One that
@@ -210,27 +212,30 @@ that jr2 can install.
        `operator.manage: false`, no other command applies the two.
     4. It names each RuntimeClass of step 2 in the cluster's record.
     5. It does what `prove` does.
-    6. For each Requirement that failed and has a lower Level, it asks if the admin accepts that Level. With no person
-       at the keyboard it accepts nothing and names the `accept` command.
+    6. When no node can serve a Sandbox, it asks, for each Requirement that failed and has a lower Level, if the admin
+       accepts that Level. While one node can serve, it does not ask: a lower Level is of the whole cluster, so it would
+       lower the nodes that need none. With no person at the keyboard it accepts nothing and names the `accept` command.
 
        A runtime or a platform that jr2 supports later adds a choice to step 2 and changes no other step.
 
-  - `jr2 cluster remove` removes what `init` installed (ADR-0085): it takes the Proofs of jr2's RuntimeClass off the
-    nodes, so that no new Sandbox lands there, and removes jr2's Kata. Then it takes the name out of the record when no
-    node keeps that Kata, and takes the Proofs off the nodes one more time, because another command can have written one
-    back during the removal. When a node keeps Kata, by the selector or by a cleanup that failed, the name stays, and
-    the Proofs go one more time from each node that lost Kata. A selected node that has no Kata loses its Proofs too, so
-    a second run repairs a first one that could not write a node. With `--runtime-class <name>`, which can repeat, it
-    takes that name out of the record, and then each Proof of that RuntimeClass off each node. It then removes no
-    runtime and no RuntimeClass, and it takes no label selector, because the record is of the whole cluster. It refuses
-    to take out `no_runtime_class` when the record would then name nothing, because a record that names nothing means
-    the default runtime too.
+  - `jr2 cluster remove` removes each part of jr2 that belongs to the cluster (ADR-0019): the record and each Proof
+    first. With `-l` it removes jr2's Kata alone (ADR-0085): it takes the Proofs of jr2's RuntimeClass off the selected
+    nodes, so that no new Sandbox lands there, and removes the Kata there. Then it takes the name out of the record when
+    no node keeps that Kata, and takes the Proofs off the nodes one more time, because another command can have written
+    one back during the removal. When a node keeps Kata, by the selector or by a cleanup that failed, the name stays,
+    and the Proofs go one more time from each node that lost Kata. A selected node that has no Kata loses its Proofs
+    too, so a second run repairs a first one that could not write a node. With `--runtime-class <name>`, which can
+    repeat, it takes that name out of the record, and then each Proof of that RuntimeClass off each node. It then
+    removes no runtime and no RuntimeClass, and it takes no label selector, because the record is of the whole cluster.
+    It refuses to take out `no_runtime_class` when the record would then name nothing, because a record that names
+    nothing means the default runtime too.
 
     Each of `init`, `prove` and `remove` of jr2's Kata takes a label selector, `-l`, as `kubectl` does, and then acts
-    only on the nodes that it selects. A run of `prove` or `init` that does not refuse or abort ends with the exit code
-    1 when a node where a Trial ran can serve no Sandbox on any RuntimeClass, when a node where the Trial of a query pod
-    ran can serve no query pod, when the operator's bound does not hold, or when no Trial ran, and with 0 in each other
-    case. A node whose node read gave no result had no Trial, so it does not count.
+    only on the nodes that it selects. A run of `prove` or `init` that does not refuse or abort names first the nodes
+    that can serve a Sandbox, and then the ones that are left out. It ends with the exit code 0 when at least one node
+    that it acted on can serve a Sandbox on a RuntimeClass of the record, at least one can serve a query pod, and the
+    operator's bound holds, and with 1 in each other case. A node that fails beside one that serves is no failure of the
+    cluster: no Sandbox lands there, as `jr2 up` judges it too.
 
 - **`jr2 up` prints one line for each Requirement that the Instance needs, and `jr2 status` shows the last record.**
 
@@ -374,8 +379,8 @@ that jr2 can install.
 - **A Workspace that gets its first Repo Slot can lose nodes.** On a cluster where each node has `work` at `group`, the
   next `jr2 up` refuses it. No Level that an admin accepts changes that: the node needs a runtime that applies default
   ACLs.
-- **`jr2 down --all` deletes the cluster's record.** The next converge asks for each full Level again, until the admin
-  accepts the lower Levels again or applies the record as data.
+- **`jr2 cluster remove` of the whole cluster deletes the cluster's record.** The next converge asks for each full Level
+  again, until the admin accepts the lower Levels again or applies the record as data.
 - **Each converge costs the pods of each Trial on each node of each selection**, and one more Trial of the Fence for
   each selection, in the Instance's namespace. An Instance with a Query adds the Trial of a query pod on each node where
   an ordinary pod of the Instance lands, and one more run of its network part in the Instance's namespace. An Instance

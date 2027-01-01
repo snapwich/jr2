@@ -19,7 +19,7 @@
     "parallel": 4
   },
   "kind-cluster": {
-    "//": "The `@alone` scenarios of the @kind tier (ADR-0089), on the tier's cluster: each one changes a fact of the whole cluster, such as the cluster's record, a policy in `jr2-system` or the list of nodes, and puts it back. `just e2e-kind-cluster` runs this profile, and the release job runs it as a shard of its own; `just e2e-kind` does not, so its time is not time of the tier's budget. Run it after a change to a Trial, to `jr2 cluster prove` or to where the Instance Custodian runs. SERIAL, with no `parallel` key: no such scenario runs beside another.",
+    "//": "The `@alone` scenarios of the @kind tier (ADR-0089), on the tier's cluster: each one changes a fact of the whole cluster, such as the cluster's record, a policy in `jr2-system` or the list of nodes, and puts it back. `just e2e-kind-cluster` runs this profile, and the release job runs it as a shard of its own; `just e2e-kind` does not, so its time is not time of the tier's budget. Run it after a change to a Trial, to `jr2 cluster prove`, to `jr2 cluster remove` or to where the Instance Custodian runs. SERIAL, with no `parallel` key: no such scenario runs beside another.",
     "paths": ["features/*.feature"],
     "import": ["steps/**/*.ts"],
     "tags": "@kind and @alone and not @nokvm and not @docker and not @proto and not @gvisor"

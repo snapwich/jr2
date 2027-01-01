@@ -41,8 +41,10 @@ export async function hasServiceMonitorCrd(
 /** Why `jr2 up` refuses a converge whose config asks for ServiceMonitors on a cluster with no such CRD. */
 export function noServiceMonitorCrdRefusal(context: string): string {
   return (
-    `metrics.serviceMonitor is set, and ${context} has no CRD ${SERVICE_MONITOR_CRD}. Install the Prometheus ` +
-    "Operator (or its CRDs) first, or remove metrics.serviceMonitor from jr2.config.ts (ADR-0087). Nothing was applied."
+    `metrics.serviceMonitor is set, and ${context} has no CRD ${SERVICE_MONITOR_CRD}. The Prometheus Operator brings ` +
+    "it, and jr2 cluster init does not install it. If you meant another cluster, name it with --context. If not, install " +
+    "the Prometheus Operator (or its CRDs) first, or remove metrics.serviceMonitor from jr2.config.ts (ADR-0087). " +
+    "Nothing was applied."
   );
 }
 

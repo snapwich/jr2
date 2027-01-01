@@ -165,6 +165,14 @@ and the Proofs.
    jr2 cluster init --context <context>
    ```
 
+   The command prepares the cluster for all its Instances, so it reads no `jr2.config.ts`, and
+   [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) does not limit it. It installs Kata Containers
+   on each node with KVM, and restarts containerd there. Its question names those nodes. To select the nodes, add `-l`:
+
+   ```sh
+   jr2 cluster init -l <label selector> --context <context>
+   ```
+
    To use a RuntimeClass that the cluster has, name it. Then jr2 installs no runtime:
 
    ```sh
@@ -174,10 +182,13 @@ and the Proofs.
 2. Read the report. A node that fails a Trial is in a line `left out:`, with the cause. Fix the cause, then run
    [`jr2 cluster prove`](../reference/cli.md#cluster-prove). It runs the Trials again, and installs nothing. A node in a
    line `only for a Workspace with no Repo Slot:` can hold only such a Workspace, also after its admin accepts a lower
-   Level.
-3. When the cluster cannot meet a Requirement, its admin can accept a lower Level. `jr2 cluster init` asks for it when
-   the Level would cover the failure. Or use [`jr2 cluster accept`](../reference/cli.md#cluster-accept). A lower Level
-   is for the whole cluster, and `jr2.config.ts` cannot do it. Only two Requirements have a lower Level:
+   Level. The last lines name first the nodes that can serve a Sandbox, and then the ones that cannot. The command exits
+   with the code 0 when at least one node can serve a Sandbox, at least one can serve a Query, and the operator's bound
+   holds. No Sandbox runs on a node that cannot serve one, so you can leave such a node as it is.
+3. When no node can meet a Requirement, the admin of the cluster can accept a lower Level. `jr2 cluster init` asks for
+   it when no node can serve a Sandbox and the Level would cover the failure. Or use
+   [`jr2 cluster accept`](../reference/cli.md#cluster-accept). A lower Level is for the whole cluster, and
+   `jr2.config.ts` cannot do it. Only two Requirements have a lower Level:
 
    | Command                                      | What a Sandbox can then do                               |
    | -------------------------------------------- | -------------------------------------------------------- |
@@ -190,12 +201,12 @@ and the Proofs.
 
 A Query needs no Sandbox, and it has one Requirement of its own: a [query pod](../reference/glossary.md#query-pod) is
 closed. `jr2 cluster init` and `jr2 cluster prove` try it on each node, and give it the line `query pod` in the report.
-A node that fails is in a line `left out for a Query:`, and both commands then exit with the code 1. This Requirement
-needs a CNI that enforces NetworkPolicy from the first packet of a pod. jr2 puts a seccomp filter of its own on each
-query pod, so the seccomp profile of your container runtime does not decide. The kernel of the node must have seccomp
-filters. An admission webhook must not change the command of the pod. The Requirement has no lower Level. On a node that
-is not amd64, the command also prints a line `trials: of a query pod, on <node>: not tried: …`. It names the calls that
-only amd64 has.
+A node that fails is in a line `left out for a Query:`. When no node passes, both commands exit with the code 1. This
+Requirement needs a CNI that enforces NetworkPolicy from the first packet of a pod. jr2 puts a seccomp filter of its own
+on each query pod, so the seccomp profile of your container runtime does not decide. The kernel of the node must have
+seccomp filters. An admission webhook must not change the command of the pod. The Requirement has no lower Level. On a
+node that is not amd64, the command also prints a line `trials: of a query pod, on <node>: not tried: …`. It names the
+calls that only amd64 has.
 
 `jr2 up` runs the Trials again at each converge of an Instance with a Workspace or a Query. It names each node that it
 leaves out, and why. It refuses to converge only when no Sandbox node can serve a Workspace, or when no node proves that
@@ -210,8 +221,10 @@ Docker access, the same is true of `jr2-sandbox-privileged`. So after you upgrad
 ### Kata on the Sandbox nodes
 
 `jr2 cluster init` gives each Sandbox a kernel of its own with Kata Containers, on the nodes that have KVM. `jr2 up`
-installs no Kata. The command reads no Instance, and its nodes are each node that is not cordoned, with or without a
-taint. `-l` selects some of them. It prints its plan, and asks one time when it installs on a node.
+installs no Kata. The command reads no Instance, and its nodes are each node that is not cordoned. A node with the taint
+`node-role.kubernetes.io/control-plane` gets no Kata, because the install would restart containerd under the API server
+of the cluster. The plan names such a node. `-l` selects some of the nodes, and installs Kata on each one that it
+selects, also on a control-plane node. It prints its plan, and asks one time when it installs on a node.
 
 The install is Kata 4.3.1, with kubectl, from the kata-deploy manifest that the CLI ships. It runs one Job on each node
 with KVM that has no Kata with jr2's handler. The plan lists each part:
@@ -271,8 +284,9 @@ restarts. It writes one folder of about 4 KiB in `/run/kata-containers/shared/di
 emptyDir of each pod on `kata-jr2`. With Cloud Hypervisor, it also keeps at most one folder of about 12 KiB in
 `/run/kata` for each pod that ran.
 
-`jr2 down --all` removes no Kata. [`jr2 cluster remove`](../reference/cli.md#cluster-remove) does, after it asks. See
-[Clean up](clean-up.md) for what it removes and what stays on a node.
+[`jr2 cluster remove`](../reference/cli.md#cluster-remove) removes Kata, after it asks: with `-l` from some nodes, and
+else with each other part of jr2 on the cluster. See [Clean up](clean-up.md) for what it removes and what stays on a
+node.
 
 ### agent-sandbox
 
@@ -300,7 +314,7 @@ In each case, `jr2 up` applies the admission policy `jr2-sandbox-created-once` o
 for the namespaces of the Instances. It refuses a second pod for a Sandbox. A second pod would start with an empty
 `/work`.
 
-`jr2 down --all` removes the policy, and the agent-sandbox that jr2 installed. It keeps that agent-sandbox while the
+`jr2 cluster remove` removes the policy, and the agent-sandbox that jr2 installed. It keeps that agent-sandbox while the
 cluster has a Sandbox in a namespace that is not the namespace of an Instance. The removal of its
 CustomResourceDefinition would delete each Sandbox of each owner at once. See [Clean up](clean-up.md).
 
@@ -321,7 +335,8 @@ Instance needs these parts of the cluster:
   runs must find that the policy denies a pod that lacks one of the two. The first `jr2 up` of an Instance with Docker
   access lists the policy in its question, as cluster-wide objects. `jr2 up` applies it at each converge. The user of
   your context needs the right to create and change ValidatingAdmissionPolicies and their bindings, or the owner of the
-  cluster runs `jr2 up` once. With `operator.manage: false`, `jr2 cluster init` applies it. `jr2 down --all` removes it.
+  cluster runs `jr2 up` once. With `operator.manage: false`, `jr2 cluster init` applies it. `jr2 cluster remove` removes
+  it.
 
 When no Sandbox node has these Proofs, `jr2 up` refuses each Machine with Docker access. No lower Level permits it.
 [Give a Workspace Docker access](give-a-workspace-docker-access.md#the-cluster) tells more.

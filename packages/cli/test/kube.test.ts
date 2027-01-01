@@ -788,7 +788,7 @@ test("the one manifest jr2 up applies as YAML, the operator's, holds no Secret",
 
 test("the shipped operator manifest is the kustomize output of packages/operator/config/default (`just operator-manifest`)", async (t) => {
   // A Go change of a kind or of the operator's rights reaches jr2 up only through this file: a stale file installs a
-  // CRD and rights for a kind that nothing serves, and `jr2 down --all` deletes by it (ADR-0001).
+  // CRD and rights for a kind that nothing serves, and `jr2 cluster remove` deletes by it (ADR-0001).
   const which = spawnSync("kubectl", ["version", "--client"], { encoding: "utf8" });
   if (which.error !== undefined || which.status !== 0) {
     t.skip("no kubectl on this host: the check needs `kubectl kustomize`");

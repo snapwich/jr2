@@ -95,9 +95,9 @@ A [Kit image](../reference/glossary.md#kit-image) that the cluster cannot pull i
 ## Fix a failed jr2 cluster init
 
 [`jr2 cluster init`](../reference/cli.md#cluster-init) installs Kata on each node with KVM, with the Jobs of kata-deploy
-in `kube-system`. It waits for the dispatcher Job `kata-deploy-install-dispatcher`, which runs one Job on each node.
-When the install does not complete, the command stops with the code 1. The install keeps its objects, and what it wrote
-on each node.
+in `kube-system`. It leaves out a control-plane node with its taint, unless `-l` selects that node. It waits for the
+dispatcher Job `kata-deploy-install-dispatcher`, which runs one Job on each node. When the install does not complete,
+the command stops with the code 1. The install keeps its objects, and what it wrote on each node.
 
 The first three errors end with this line:
 ``The install leaves its objects and what it wrote on each node. Fix the cause, then run `jr2 cluster init` again: it asks, and applies the install again. `jr2 cluster remove` removes it.``
@@ -126,12 +126,18 @@ The first three errors end with this line:
   `error: kata: the cluster has a Kata Containers that jr2 did not install (<what>), and no RuntimeClass kata-jr2. …`.
   Name a RuntimeClass of that Kata with `--runtime-class`, or give its owner the `customRuntimes` values that the text
   prints.
-- The Trials ran, and a node failed one: `cluster init: <nodes> can serve no Sandbox (ADR-0089)`. The report above it
-  gives the cause for each node. The causes are those of the [refusal of `jr2 up`](#rules). Fix the cause, then run
-  [`jr2 cluster prove`](../reference/cli.md#cluster-prove). When a lower Level would cover the failure, the next line
-  gives the `jr2 cluster accept` command. When the last line says
-  `cluster init: <nodes> can serve no query pod (ADR-0089)`, only a [Query](../reference/glossary.md#query) cannot run
+- Only control-plane nodes with their taint could get Kata:
+  `cluster init: no node can get jr2's Kata, and it installs nothing:`. To install on such a node, name it:
+  `jr2 cluster init -l kubernetes.io/hostname=<node>`.
+- The Trials ran, and no node can serve a Sandbox: `cluster init: <nodes> can serve no Sandbox (ADR-0089)`. The report
+  above it gives the cause for each node. The causes are those of the [refusal of `jr2 up`](#rules). Fix the cause, then
+  run [`jr2 cluster prove`](../reference/cli.md#cluster-prove). When a lower Level would cover the failure, the next
+  line gives the `jr2 cluster accept` command. When the last line says
+  `cluster init: <nodes> can serve no query pod (ADR-0089)…`, only a [Query](../reference/glossary.md#query) cannot run
   on those nodes. The lines `left out for a Query` give the cause.
+- The Trials ran, and only some nodes failed: `cluster init: <nodes> can serve a Sandbox`, then
+  `cluster init: <nodes> can serve none, and no Sandbox lands there (ADR-0089)…`. This is no error, and the command
+  exits with the code 0. The lines `left out` give the cause for each node.
 
 ## Rules
 

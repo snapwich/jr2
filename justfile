@@ -327,7 +327,7 @@ _requirements name require="":
     fi
 
 # run the `@alone` scenarios of the kind e2e tier (needs `just e2e-kind-up`): the ones that change a fact of the whole
-# cluster, one at a time. Run it after a change to a Trial, to `jr2 cluster prove` or to where the Instance Custodian
+# cluster, one at a time. Run it after a change to a Trial, to `jr2 cluster prove` or `remove`, or to where the Custodian
 # runs. `just e2e-kind` does not run them, and the release job does, as the shard `cluster`.
 e2e-kind-cluster:
     just cluster={{ cluster }} e2e-kind "" cluster

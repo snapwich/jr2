@@ -11,7 +11,7 @@
 // which its Role there grants) is not matched either, so a policy that fails to load (`failurePolicy: Fail` refuses
 // each matched write) cannot stop the election. agent-sandbox's controller, which makes the pod of each Sandbox, is
 // not bounded here: a Sandbox of another owner can be on the cluster. `jr2 up` applies the policy with the operator,
-// and `jr2 down --all` removes it with the operator. `jr2 cluster init` applies it too, because with
+// and `jr2 cluster remove` removes it with the operator. `jr2 cluster init` applies it too, because with
 // `operator.manage: false` the cluster's admin runs the operator, and `jr2 up` then only reads the policy and its
 // binding, before its first write, and refuses to converge while one is absent or is not the one that this Kit applies.
 
@@ -152,7 +152,7 @@ export async function readOperatorBoundary(kube: Pick<KubeAdmin, "listJson">, op
   );
 }
 
-/** Delete the binding and the policy (`jr2 down --all`), and say so. A delete that fails warns. */
+/** Delete the binding and the policy (`jr2 cluster remove`), and say so. A delete that fails warns. */
 export async function removeOperatorBoundary(
   kube: Pick<KubeAdmin, "deleteObject">,
   opts: Ctx & { log: (line: string) => void },

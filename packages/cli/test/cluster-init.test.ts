@@ -26,6 +26,7 @@ const none: Kata = {
   noHandler: [],
   unread: [],
   noKvm: [],
+  controlPlane: [],
   asks: false,
 };
 const record = (over: Partial<ClusterRecord> = {}): ClusterRecord => ({ runtimeClasses: [], accepted: {}, ...over });
@@ -59,7 +60,7 @@ test("the plan of an install: six steps in order, with each part of the install 
     "  3. policies: applies the admission policies of the operator's bound (ADR-0001) and of the rule for privilege (ADR-0085)",
     "  4. record: names the RuntimeClass kata-jr2 in jr2-system/jr2-cluster",
     "  5. Trials: runs each Trial on each node, and writes the Proofs on it, as jr2 cluster prove does",
-    "  6. lower Levels: asks for each Requirement that failed and has one",
+    "  6. lower Levels: when no node can serve a Sandbox, asks for each Requirement that failed and has one",
   ]);
 });
 
@@ -331,6 +332,60 @@ test("a tainted node is in the list, because an Instance may put its Sandboxes t
   const { code, text } = await init(k);
   assert.equal(code, 0, text);
   assert.match(text, /1\. nodes: a\n {5}left out: b: cordoned/);
+});
+
+const CONTROL_PLANE = { spec: { taints: [{ key: "node-role.kubernetes.io/control-plane", effect: "NoSchedule" }] } };
+
+test("a tainted control-plane node gets no Kata and is named, and gets its Trials; -l that selects it installs there (ADR-0085)", async () => {
+  const k = new FakeKata([{ ...node("cp", { labels: { role: "cp" } }), ...CONTROL_PLANE }, node("a")]);
+  const { code, text, asked } = await init(k);
+  assert.equal(code, 0, text);
+  assert.match(text, /left out: cp: a control-plane node, with its taint\. .*only when -l selects/);
+  assert.match(asked[0]!, /restarts containerd there: a\. .*sandbox\.nodeSelector .* does not limit it.* use -l$/);
+  assert.ok(k.created.some((c) => c.includes('--nodes=a"')));
+  assert.equal(k.nodes[0]!.metadata.labels![KATA_NODE_LABEL], undefined);
+  assert.equal(
+    proofsOf(k.nodes[0] as ProofNode)
+      .get("query_pod")
+      ?.get("query")?.level,
+    "full",
+    "the Trials run there",
+  );
+  assert.deepEqual((await init(k)).asked, [], "a second run has nothing to install, and asks nothing");
+
+  const named = await init(k, { selector: "role=cp" });
+  assert.equal(named.code, 0, named.text);
+  assert.match(named.asked[0]!, /restarts containerd there: cp\. /);
+  assert.equal(k.nodes[0]!.metadata.labels![KATA_NODE_LABEL], "true");
+  // It has jr2's Kata now, so a run with no selector keeps it.
+  assert.match((await init(k)).text, /jr2's Kata is on cp, a/);
+});
+
+test("a cluster with tainted control-plane nodes alone is a refusal that names -l, and a control-plane node with no taint is a node like each other", async () => {
+  const k = new FakeKata([{ ...node("cp"), ...CONTROL_PLANE }]);
+  const { code, text, asked } = await init(k);
+  assert.equal(code, 1);
+  assert.match(text, /no node can get jr2's Kata, and it installs nothing:\n {2}cp: a control-plane node/);
+  assert.match(text, /jr2 cluster init -l kubernetes\.io\/hostname=<node>/);
+  assert.doesNotMatch(text, /no node has KVM/);
+  assert.deepEqual([asked, installs(k)], [[], 0]);
+  // The other node has no KVM: the refusal after the question names both causes.
+  const two = new FakeKata([{ ...node("cp"), ...CONTROL_PLANE }, node("a")]);
+  two.reads.a = { kvm: "no", kvmWhy: "the node has no /dev/kvm", vsockOk: true };
+  const late = await init(two);
+  assert.equal(late.code, 1);
+  assert.match(late.text, /a: the node has no \/dev\/kvm\n {2}cp: a control-plane node/);
+  const kind = new FakeKata([node("cp", { labels: { "node-role.kubernetes.io/control-plane": "" } })]);
+  assert.equal((await init(kind)).code, 0);
+  assert.equal(installs(kind), 1);
+});
+
+test("a person is not asked for a lower Level while one node can serve a Sandbox: the run names that node first, and exits 0 (ADR-0089)", async () => {
+  const k = new FakeKata([node("a"), node("b")]);
+  k.vsockDials.a = 'jr2.vsock-dial {"kernel":"6.18.56","seccomp":"0","outcome":"connected","why":"reached host"}';
+  const { code, text } = await init(k, { accept: async () => assert.fail("asked for a Level of the whole cluster") });
+  assert.equal(code, 0, text);
+  assert.match(text, /cluster init: b can serve a Sandbox\ncluster init: a can serve none/);
 });
 
 test("a cluster's record that is not valid stops the run before anything is applied", async () => {

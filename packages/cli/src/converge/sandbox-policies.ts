@@ -150,7 +150,7 @@ export async function applySandboxPolicies(
   }
 }
 
-/** Delete the bindings and the policies (`jr2 down --all`), also beside an agent-sandbox of another owner. A delete
+/** Delete the bindings and the policies (`jr2 cluster remove`), also beside an agent-sandbox of another owner. A delete
  * that fails warns. */
 export async function removeSandboxPolicies(
   kube: Pick<KubeAdmin, "deleteObject">,

@@ -58,19 +58,39 @@ test("it reads and records each node, runs the Trials, writes the Proofs and pri
   assert.match(text, /requirements: 1 node, RuntimeClass kata-jr2\n {2}fence {7}proven {7}1 of 1 node/);
 });
 
-test("a node that can serve no Sandbox makes the exit code 1, and the other keeps its Proofs", async () => {
+test("a node that fails beside one that serves is left out and named, and the exit code is 0; it is 1 when no node serves (ADR-0089)", async () => {
   const k = cluster(node("a"), node("b"));
   k.fences.a = BROKEN;
   const { code, text } = await prove(k);
-  assert.equal(code, 1);
+  assert.equal(code, 0, text);
   assert.equal(levels(k).fence, undefined);
   assert.equal(levels(k, 1).fence, "full");
   assert.match(text, /left out: a: fence: .*the public address \(connected\)/);
-  assert.match(text, /cluster prove: a can serve no Sandbox/);
-  assert.doesNotMatch(text, /jr2 cluster accept/, "the Fence has no lower Level");
+  assert.match(
+    text,
+    /cluster prove: b can serve a Sandbox\ncluster prove: a can serve none, and no Sandbox lands there/,
+  );
+  k.fences.b = BROKEN;
+  const none = await prove(k);
+  assert.equal(none.code, 1);
+  assert.match(none.text, /cluster prove: a, b can serve no Sandbox/);
+  assert.doesNotMatch(none.text, /jr2 cluster accept/, "the Fence has no lower Level");
 });
 
-test("a node that no RuntimeClass of the record selects does not count, also when the Trial of a query pod alone ran", async () => {
+test("a lower Level is of the whole cluster, so it is offered only when no node can serve a Sandbox (ADR-0089)", async () => {
+  const k = cluster(node("a"), node("b"));
+  k.vsockDials.a = dialLine({ outcome: "connected", why: "reached host" });
+  const one = await prove(k);
+  assert.equal(one.code, 0, one.text);
+  assert.match(one.text, /cluster prove: a can serve none/);
+  assert.doesNotMatch(one.text, /jr2 cluster accept/);
+  k.vsockDials.b = k.vsockDials.a;
+  const none = await prove(k);
+  assert.equal(none.code, 1);
+  assert.match(none.text, /to accept a lower Level for the whole cluster: jr2 cluster accept node-reach open/);
+});
+
+test("a node that no RuntimeClass of the record selects is left out, and a cluster with no other node can serve no Sandbox, also when a query pod can run there", async () => {
   const bare = node("b");
   bare.metadata.labels = {};
   const k = cluster(node("a"), bare);
@@ -78,7 +98,7 @@ test("a node that no RuntimeClass of the record selects does not count, also whe
   assert.equal(both.code, 0, both.text);
   assert.match(both.text, /left out: b: the node lacks the label/);
   const only = await prove(cluster(bare));
-  assert.equal(only.code, 0, only.text);
+  assert.equal(only.code, 1, only.text);
   assert.match(only.text, /no Trial of a Sandbox ran: no node can run a pod with the RuntimeClass kata-jr2/);
   assert.match(only.text, /query pod {3}proven {7}1 of 1 node/);
   // The node gives no read, so no Trial at all ran.
@@ -285,7 +305,7 @@ test("the Trial of a query pod runs one time on each node, whatever the record n
   assert.match(text, /^ {2}query pod +proven +2 of 2 nodes \(needed by a Query\)$/m);
 });
 
-test("a node that can serve no query pod makes the exit code 1, also when it serves each Sandbox", async () => {
+test("the exit code is 1 when no node can serve a query pod, also when each serves a Sandbox, and 0 when one can", async () => {
   const k = cluster(node("a"), node("b"));
   await prove(k);
   k.dialed = (pod) => (pod.endsWith("-place") ? { verdict: "broken", answered: false, how: "timeout" } : undefined);
@@ -297,6 +317,11 @@ test("a node that can serve no query pod makes the exit code 1, also when it ser
   assert.match(text, /left out for a Query: a: query pod: a pod in the place of the Orchestrator got no answer/);
   assert.match(text, /cluster prove: a, b can serve no query pod/);
   assert.doesNotMatch(text, /can serve no Sandbox/);
+  k.dialed = undefined;
+  k.says["jr2-function-trial"] = { a: "the program died" };
+  const one = await prove(k);
+  assert.equal(one.code, 0, one.text);
+  assert.match(one.text, /cluster prove: b can serve a query pod, and a can serve no query pod/);
 });
 
 test("a node with no node read gets no Trial of a query pod, and one with no result keeps no Proof", async () => {

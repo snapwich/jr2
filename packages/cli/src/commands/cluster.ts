@@ -1,7 +1,7 @@
 // `jr2 cluster …` (ADR-0089, ADR-0085, ADR-0019): what a cluster needs for jr2, apart from any Instance. `init` prepares
 // a cluster (`cluster-init.ts`), `prove` runs the Trials and writes the Proofs (`cluster-prove.ts`), `accept` accepts a
-// lower Level of a Requirement (`cluster-accept.ts`), and `remove` removes the Kata Containers that `init` installed, or
-// takes a RuntimeClass out of the cluster's record (`cluster-remove.ts`).
+// lower Level of a Requirement (`cluster-accept.ts`), and `remove` removes each part of jr2 that belongs to the cluster
+// (`cluster-remove-all.ts`), Kata alone from some nodes, or a RuntimeClass from the cluster's record (`cluster-remove.ts`).
 
 import { pnpmDockerBuild } from "../converge/build.ts";
 import { clusterAccept, acceptedLevelOf } from "../cluster-accept.ts";
@@ -9,9 +9,12 @@ import { runtimeClassFault } from "../converge/cluster-record.ts";
 import { trialImageSource } from "../cluster-images.ts";
 import { clusterInit } from "../cluster-init.ts";
 import { clusterProve } from "../cluster-prove.ts";
-import { clusterForget, clusterRemove } from "../cluster-remove.ts";
-import { KATA_DIRECT_VOLUME_FOLDERS, KATA_DIRECT_VOLUMES, KATA_RUN_FOLDERS } from "../converge/kata-install.ts";
+import { awaitKataPodsGone, clusterForget, kataPodsRefusal, newerKata, removeKata } from "../cluster-remove.ts";
+import { clusterRemove } from "../cluster-remove-all.ts";
+import { KATA_STAYS } from "../converge/kata-install.ts";
 import { isVmm, type Vmm, VMMS } from "../converge/kata-vmm.ts";
+import type { NodeObject } from "../converge/nodes.ts";
+import { sweepImages } from "../converge/sweep.ts";
 import { kubectlAdmin } from "../kube.ts";
 import { activity, confirmOrBail, type Io } from "../output.ts";
 import { commandNamed, parseCommand, renderCommand } from "../command-table.ts";
@@ -162,32 +165,66 @@ async function accept(args: string[], io: Io): Promise<number> {
 async function remove(args: string[], io: Io): Promise<number> {
   const { values, positionals } = parseCommand("cluster remove", args);
   if (positionals.length > 0) return usage(io, "cluster remove", `takes no argument (got ${positionals.join(" ")})`);
-  const selector = selectorOf(values.selector);
+  const { selector } = selectorOf(values.selector);
   const { runtimeClasses } = runtimeClassesOf(values["runtime-class"]);
+  const keepKata = values["keep-kata"] === true;
+  if (keepKata && (selector !== undefined || runtimeClasses !== undefined)) {
+    throw new Error(
+      "--keep-kata is of the removal of the whole cluster: -l removes Kata alone, and --runtime-class removes no runtime, " +
+        "so give neither with it (ADR-0019)",
+    );
+  }
   if (runtimeClasses !== undefined) return await forget(io, values, runtimeClasses);
+  if (selector !== undefined) return await removeFrom(io, values, selector);
   const { kube, context, ctx } = await target(io, values);
-  const where = selector.selector !== undefined ? ` from the nodes that ${selector.selector} selects` : "";
+  return await clusterRemove(kube, {
+    contextName: context,
+    ...ctx,
+    ...registryOf(values["kit-registry"]),
+    keepKata,
+    confirm: async (question) => values.yes === true || (await confirmOrBail(io, question)),
+    sweep: async () => void (await sweepImages({ io, build: io.build ?? pnpmDockerBuild, kube, context, ctx })),
+    log: (line) => activity(io, line),
+  });
+}
+
+/** `jr2 cluster remove -l`: jr2's Kata, from the nodes of the selector, and nothing else of the cluster. An Instance can be
+ * there, so the pods that use Kata on those nodes are the whole guard. */
+async function removeFrom(
+  io: Io,
+  values: { context?: unknown; yes?: unknown; "kit-registry"?: unknown },
+  selector: string,
+): Promise<number> {
+  const { kube, context, ctx } = await target(io, values);
+  const refused = async (why: string): Promise<number> => {
+    activity(io, `refusing: ${why}. Nothing was changed.`);
+    return 1;
+  };
+  const newer = await newerKata(kube, ctx);
+  if (newer !== undefined) return await refused(newer);
+  const nodes = (await kube.listJson<NodeObject>({ kind: "node", selector, ...ctx })).map((n) => n.metadata.name);
+  const using = await awaitKataPodsGone(kube, { nodes, ...ctx });
+  if (using.length > 0) return await refused(kataPodsRefusal(using));
   const ok =
     values.yes === true ||
     (await confirmOrBail(
       io,
-      `remove the Kata Containers that jr2 cluster init installed on context ${context}${where}, by kata-deploy's ` +
-        "cleanup? It takes jr2's Proofs of it off each such node, restarts containerd there, and leaves an empty " +
-        "imports = [] line in its config.toml, the " +
-        "empty folders /opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, " +
-        `${KATA_RUN_FOLDERS}, ${KATA_DIRECT_VOLUMES} with ${KATA_DIRECT_VOLUME_FOLDERS}, and the loaded modules vhost, ` +
-        "vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads (ADR-0085)",
+      `remove the Kata Containers that jr2 cluster init installed on context ${context} from the nodes that ${selector} ` +
+        `selects (${nodes.join(", ") || "none"}), by kata-deploy's cleanup? It takes jr2's Proofs of it off each such node, ` +
+        `and restarts containerd there. ${KATA_STAYS} (ADR-0085)`,
     ));
   if (!ok) {
     activity(io, "cluster remove: aborted — nothing was changed");
     return 1;
   }
-  return await clusterRemove(kube, {
+  const code = await removeKata(kube, {
     ...registryOf(values["kit-registry"]),
-    ...selector,
+    selector,
     ...ctx,
     log: (line) => activity(io, line),
   });
+  if (code === 0) activity(io, "cluster remove: done");
+  return code;
 }
 
 /** `jr2 cluster remove --runtime-class`: the record is of the whole cluster, so the name goes for each node or for none. */

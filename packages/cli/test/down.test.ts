@@ -1,5 +1,5 @@
-// `jr2 down [--all]` (ADR-0019): remove the instance from the cluster. Always confirms; `--all`
-// takes the per-cluster operator too. Foreign namespaces are refused, exactly like `up`. It also
+// `jr2 down` (ADR-0019): remove the instance from the cluster, and nothing that Instances share
+// (`jr2 cluster remove` does that). Always confirms. Foreign namespaces are refused, exactly like `up`. It also
 // sweeps images off the host daemon and, on kind, off every node (ADR-0039) — content addressing
 // means abandoned images pile up invisibly, so the sweep is default. Its scoping is what these
 // tests pin, and the scoping is REACHABILITY: the namespace delete took this instance's roots, so
@@ -15,9 +15,6 @@ import { down } from "../src/commands/down.ts";
 import type { BuildPort, ObservedImage } from "../src/converge/build.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
-import type { NodeObject } from "../src/converge/nodes.ts";
-import type { TrialResult } from "../src/converge/requirements.ts";
-import { recordProofs } from "../src/converge/trials.ts";
 import { linkKit } from "./_kit.ts";
 
 /** The cluster's live roots, as the sweep reads them (ADR-0039) — this is what `down` is left
@@ -33,52 +30,20 @@ type Roots = {
 function mkKube(
   objects: Record<string, Partial<KubeObject>>,
   opts: { context?: string; roots?: Roots } = {},
-): KubeAdmin & { deleted: string[]; applied: string[] } {
+): KubeAdmin & { deleted: string[] } {
   const store = new Map(Object.entries(objects));
   const roots = opts.roots ?? {};
-  let crdGone = false;
   const fake = {
     deleted: [] as string[],
-    applied: [] as string[],
     context: async () => opts.context ?? "kind-test",
     getJson: async <T = KubeObject>(o: { kind: string; name: string; namespace?: string }) =>
       store.get(`${o.namespace ?? ""}/${o.kind.toLowerCase()}/${o.name}`) as T | undefined,
-    // The one apply of `down`: kata-deploy's cleanup Job (`--all`, ADR-0085), which ends at once. `down` writes
-    // nothing else on a node.
-    apply: async (o: { manifest: string }) => {
-      const doc = JSON.parse(o.manifest) as {
-        kind: string;
-        metadata: { name: string };
-        items?: Array<{ metadata: { name: string } }>;
-      };
-      const named =
-        doc.kind === "List"
-          ? `List ${doc.items!.map((i) => i.metadata.name).join(",")}`
-          : `${doc.kind}/${doc.metadata.name}`;
-      assert.ok(["List kata-deploy-cleanup-dispatcher"].includes(named), `down applies nothing else (${named})`);
-      if (named.startsWith("List kata-deploy-cleanup")) {
-        store.set("kube-system/job/kata-deploy-cleanup-dispatcher", {
-          metadata: { name: "kata-deploy-cleanup-dispatcher" },
-          status: { conditions: [{ type: "Complete", status: "True" }] },
-        } as Partial<KubeObject>);
-      }
-      fake.applied.push(o.manifest);
-    },
+    apply: async () => assert.fail("down applies nothing"),
     label: async () => assert.fail("down labels nothing"),
     deleteObject: async (o: { kind: string; name: string; namespace?: string }) => {
       fake.deleted.push(`${o.namespace ?? ""}/${o.kind}/${o.name}`);
-      // The delete of agent-sandbox's CRD takes the resource type with it, and the sweep runs after (see the `--all`
-      // test).
-      if (o.kind === "customresourcedefinition" && o.name === "sandboxes.agents.x-k8s.io") crdGone = true;
     },
-    deleteManifest: async (o: { manifest: string }) => {
-      if (o.manifest.includes('"jr2.dev/kata"')) {
-        return void fake.deleted.push(
-          o.manifest.includes("kata-deploy-install-dispatcher") ? "(kata install)" : "(kata cleanup)",
-        );
-      }
-      fake.deleted.push("(operator manifest)");
-    },
+    deleteManifest: async () => assert.fail("down deletes no manifest"),
     waitRollout: async () => {},
     listJson: async <T>(o: {
       kind: string;
@@ -86,28 +51,9 @@ function mkKube(
       fieldSelector?: string;
       namespace?: string;
     }): Promise<T[]> => {
-      // One object by name (the DaemonSets that `--all` removes), and the NetworkAttachmentDefinitions.
-      if (o.kind === "daemonset" && o.fieldSelector?.startsWith("metadata.name=")) {
-        const one = store.get(`${o.namespace ?? ""}/${o.kind.toLowerCase()}/${o.fieldSelector.slice(14)}`);
-        return (one ? [one] : []) as T[];
-      }
-      if (o.kind === "customresourcedefinition" && o.fieldSelector?.startsWith("metadata.name=")) {
-        const one = store.get(`/customresourcedefinition/${o.fieldSelector.slice(14)}`);
-        return (one ? [one] : []) as T[];
-      }
-      if (o.kind === "network-attachment-definitions.k8s.cni.cncf.io") {
-        return [...store.entries()]
-          .filter(([k]) => k.includes("/network-attachment-definitions.k8s.cni.cncf.io/"))
-          .map(([, v]) => v) as T[];
-      }
-      if (o.kind.startsWith("sandboxes") && crdGone) {
-        throw new Error(
-          'Command failed: kubectl get sandboxes.agents.x-k8s.io\nerror: the server doesn\'t have a resource type "sandboxes"',
-        );
-      }
       if (o.kind === "namespace") {
         // The list of the Instances, wherever it is read, leaves out a Trial's namespace (ADR-0089).
-        assert.ok(["jr2.dev/instance,!jr2.dev/trial", "jr2.dev/trial"].includes(o.selector ?? ""), String(o.selector));
+        assert.equal(o.selector, "jr2.dev/instance,!jr2.dev/trial");
         return (roots.namespaces ?? []).map((name) => ({ metadata: { name } })) as T[];
       }
       if (o.kind === "configmap") {
@@ -228,112 +174,27 @@ test("down always confirms; declining leaves the cluster untouched", async () =>
   assert.deepEqual(kube.deleted, []);
 });
 
-test("down deletes the instance's namespace; --all takes the operator too, BEFORE the sweep", async () => {
+test("down deletes the instance's namespace and nothing that Instances share, and the last one names the command that removes that", async () => {
   const kube = mkKube(ownNs);
   const w = await mkWorld(kube, true);
   assert.equal(await down([], w.io), 0);
   assert.deepEqual(kube.deleted, ["/Namespace/myinst"]);
+  assert.deepEqual(w.confirms, ['remove instance "myinst" from context kind-test (delete namespace "myinst")?']);
+  assert.match(w.err.join(""), /removed\nno other Instance is on kind-test\. .*run jr2 cluster remove/);
 
-  // Order is the mechanism, not a detail: while the operator Deployment stands, its pod is a live
-  // root and the operator image would survive its own uninstall.
-  const kube2 = mkKube(ownNs);
-  const sweep = mkSweep();
-  const w2 = await mkWorld(kube2, true, sweep);
-  assert.equal(await down(["--all"], w2.io), 0);
-  assert.match(
-    w2.confirms.join("\n"),
-    /its CRDs workspaces\.jr2\.dev, commands\.jr2\.dev and functions\.jr2\.dev, which deletes each Workspace, Command and Function object of the cluster/,
-  );
-  assert.deepEqual(kube2.deleted, [
-    "jr2-system/configmap/jr2-cluster",
-    "/Namespace/myinst",
-    "/validatingadmissionpolicybinding/jr2-sandbox-privileged",
-    "/validatingadmissionpolicy/jr2-sandbox-privileged",
-    "/validatingadmissionpolicybinding/jr2-sandbox-created-once",
-    "/validatingadmissionpolicy/jr2-sandbox-created-once",
-    "(operator manifest)",
-    "/validatingadmissionpolicybinding/jr2-operator-boundary",
-    "/validatingadmissionpolicy/jr2-operator-boundary",
-  ]);
-  assert.deepEqual(sweep.listed, ["host", "node test"], "the stores are read only once both roots are gone");
-});
+  // With another Instance there, what they share is in use.
+  const two = await mkWorld(mkKube(ownNs, { roots: { namespaces: ["other"] } }), true);
+  assert.equal(await down([], two.io), 0);
+  assert.doesNotMatch(two.err.join(""), /jr2 cluster remove/);
 
-test("--all removes jr2's agent-sandbox and keeps its CRD while the cluster has a Sandbox of another owner; another owner's agent-sandbox stays (ADR-0019)", async () => {
-  const crd = (annotations?: Record<string, string>) => ({
-    "/customresourcedefinition/sandboxes.agents.x-k8s.io": {
-      metadata: { name: "sandboxes.agents.x-k8s.io", ...(annotations ? { annotations } : {}) },
-    } as Partial<KubeObject>,
-  });
-  const jr2s = crd({ "jr2.dev/agent-sandbox": "v1.0.12" });
-  const removed = [
-    "/namespace/agent-sandbox-system",
-    "/clusterrolebinding/agent-sandbox-controller",
-    "/clusterrole/agent-sandbox-controller",
-  ];
-
-  // No Sandbox of another owner: each part goes, the CRD last.
-  const alone = mkKube({ ...ownNs, ...jr2s });
-  const w = await mkWorld(alone, true);
-  assert.equal(await down(["--all"], w.io), 0);
-  const after = alone.deleted.slice(alone.deleted.indexOf("/validatingadmissionpolicy/jr2-sandbox-created-once") + 1);
-  assert.deepEqual(after, [
-    ...removed,
-    "/customresourcedefinition/sandboxes.agents.x-k8s.io",
-    "(operator manifest)",
-    "/validatingadmissionpolicybinding/jr2-operator-boundary",
-    "/validatingadmissionpolicy/jr2-operator-boundary",
-  ]);
-
-  // A Sandbox in a namespace that is not an Instance's: the CRD and the controller stay, named with the Sandbox.
-  const shared = mkKube(
-    { ...ownNs, ...jr2s },
-    { roots: { sandboxes: [{ metadata: { name: "theirs", namespace: "team" } }] } },
-  );
-  const sw = await mkWorld(shared, true);
-  assert.equal(await down(["--all"], sw.io), 0);
-  assert.ok(
-    removed.every((r) => !shared.deleted.includes(r)),
-    "its controller stays: those Sandboxes end on time",
-  );
-  assert.ok(!shared.deleted.includes("/customresourcedefinition/sandboxes.agents.x-k8s.io"));
-  assert.ok(
-    shared.deleted.includes("/validatingadmissionpolicy/jr2-sandbox-created-once"),
-    "jr2's policies go in each case",
-  );
-  assert.match(
-    sw.err.join(""),
-    /warning: the cluster has Sandboxes of another owner \(team\/theirs\), so jr2 keeps the agent-sandbox that it installed: the CRD sandboxes\.agents\.x-k8s\.io.*and its controller/,
-  );
-
-  // Another owner's agent-sandbox: only jr2's policies go.
-  const foreign = mkKube({ ...ownNs, ...crd() });
-  assert.equal(await down(["--all"], (await mkWorld(foreign, true)).io), 0);
-  assert.ok(foreign.deleted.includes("/validatingadmissionpolicy/jr2-sandbox-created-once"));
-  assert.ok(!foreign.deleted.some((d) => d.includes("agent-sandbox") || d.includes("sandboxes.agents")));
-});
-
-test("--all takes jr2's agent-sandbox CRD, and the sweep still collects", async () => {
-  // The case ADR-0039 cites for collecting kit images at all — the last instance leaves, so the
-  // whole kit generation is unreachable — is also the one that deletes the `sandboxes.agents.x-k8s.io`
-  // CRD that jr2 installed moments before the roots read. `kubectl get sandboxes…` then exits 1, and reading that as
-  // a failed root made `jr2 down --all` sweep NOTHING while narrating a warning and exiting 0.
-  const sweep = mkSweep({
-    host: [image({ id: "sha256:h", tags: ["jr2-harness:0f1e2d3c4b5a"], bytes: 238_000_000 })],
-    node: [image({ id: "sha256:n", tags: ["docker.io/library/jr2-operator:99cc"], bytes: 77_000_000 })],
-  });
-  const kube = mkKube({
-    ...ownNs,
-    "/customresourcedefinition/sandboxes.agents.x-k8s.io": {
-      metadata: { name: "sandboxes.agents.x-k8s.io", annotations: { "jr2.dev/agent-sandbox": "v1.0.12" } },
-    },
-  });
-  const w = await mkWorld(kube, true, sweep);
-
-  assert.equal(await down(["--all"], w.io), 0);
-  assert.ok(kube.deleted.includes("/customresourcedefinition/sandboxes.agents.x-k8s.io"));
-  assert.deepEqual(sweep.removed, ["host jr2-harness:0f1e2d3c4b5a", "node test-control-plane sha256:n"]);
-  assert.match(w.err.join("\n"), /swept 2 image\(s\) \(315\.0 MB\)/);
-  assert.ok(!/sweep failed/.test(w.err.join("\n")), "no CRD means no Sandbox CRs, not an unreadable root");
+  // A list that fails gives no answer, so the line does not come, and the Instance is still removed.
+  const blind = mkKube(ownNs);
+  blind.listJson = async () => {
+    throw new Error("namespaces is forbidden");
+  };
+  const b = await mkWorld(blind, true);
+  assert.equal(await down([], b.io), 0);
+  assert.doesNotMatch(b.err.join(""), /jr2 cluster remove/);
 });
 
 test("down sweeps what this instance's deleted roots stopped naming — and nothing another instance's still do", async () => {
@@ -478,232 +339,4 @@ test("a Sandbox CR another instance parked keeps its image alive across this ins
   const w = await mkWorld(kube, true, sweep);
   assert.equal(await down([], w.io), 0);
   assert.deepEqual(sweep.removed, []);
-});
-
-test("--all removes no Kata: what jr2 cluster init installed stays until jr2 cluster remove (ADR-0019, ADR-0085)", async () => {
-  const { kataManifest } = await import("../src/converge/kata-install.ts");
-  const version = (await kataManifest()).version;
-  const kube = mkKube({
-    ...ownNs,
-    "/runtimeclass/kata-jr2": { metadata: { name: "kata-jr2", annotations: { "jr2.dev/kata": version } } },
-  });
-  const w = await mkWorld(kube, true);
-  assert.equal(await down(["--all"], w.io), 0);
-  assert.ok(!kube.applied.some((m) => m.includes("kata-deploy")), "no cleanup of kata-deploy is applied");
-  assert.ok(!kube.deleted.some((d) => d.includes("kata")), "no object of jr2's Kata is deleted");
-  // The question says that the Kata stays, and names the command that removes it.
-  assert.match(
-    w.confirms.join(""),
-    /The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them/,
-  );
-  // The cluster's record goes too, so the question names what the admin loses (ADR-0089).
-  assert.match(
-    w.confirms.join(""),
-    /jr2-system goes .*jr2 deletes the cluster's record .*each lower Level that its admin accepted/,
-  );
-  assert.doesNotMatch(w.confirms.join(""), /kata-deploy's cleanup/);
-  assert.doesNotMatch(w.err.join(""), /kata/);
-  assert.match(w.err.join(""), /\nremoved\n/);
-});
-
-test("--all refuses while another namespace has the Instance label, names each one, and changes nothing; no flag overrides it (L-1)", async () => {
-  const kube = mkKube(ownNs);
-  const list = kube.listJson.bind(kube);
-  const selectors: Array<string | undefined> = [];
-  kube.listJson = (async (o: Parameters<typeof list>[0]) => {
-    if (o.kind !== "namespace") return list(o);
-    selectors.push(o.selector);
-    return [
-      { metadata: { name: "myinst", labels: { "jr2.dev/instance": "myinst" } } },
-      { metadata: { name: "rt-d-inst", labels: { "jr2.dev/instance": "docker-instance" } } },
-      { metadata: { name: "team-b", labels: { "jr2.dev/instance": "team-b" } } },
-    ];
-  }) as typeof kube.listJson;
-  for (const args of [["--all"], ["--all", "--yes"]]) {
-    const w = await mkWorld(kube, true);
-    assert.equal(await down(args, w.io), 1, args.join(" "));
-    assert.ok(
-      w.err
-        .join("")
-        .includes(
-          "refusing: jr2 down --all removes the operator, its CRDs and jr2's admission policies, which each jr2 " +
-            'Instance on kind-test needs, and other Instances are there: namespace "rt-d-inst" (instance ' +
-            '"docker-instance"), namespace "team-b" (instance "team-b"). Remove each of them first with jr2 down in ' +
-            "its folder, then run jr2 down --all again. To remove this Instance alone, run jr2 down with no --all. " +
-            "Nothing was changed.",
-        ),
-      w.err.join(""),
-    );
-    assert.deepEqual(w.confirms, [], "it refuses before it asks");
-  }
-  assert.equal(kube.deleted.length, 0, "no namespace, no policy, no operator");
-  assert.deepEqual(
-    selectors,
-    ["jr2.dev/instance,!jr2.dev/trial", "jr2.dev/instance,!jr2.dev/trial"],
-    "the Instance label, of each namespace that is not a Trial's",
-  );
-  // A plain `jr2 down` removes this Instance alone, with the others there.
-  const plain = await mkWorld(kube, true);
-  assert.equal(await down([], plain.io), 0);
-  assert.equal(kube.deleted[0], "/Namespace/myinst");
-  assert.ok(!kube.deleted.some((d) => d.includes("validatingadmissionpolicy")));
-
-  // A list that the cluster refuses is a refusal too: --all cannot know that it is the last Instance.
-  const blind = mkKube(ownNs);
-  blind.listJson = (async (o: { kind: string }) => {
-    if (o.kind === "namespace") throw new Error('namespaces is forbidden: User "dev" cannot list resource');
-    return [];
-  }) as typeof blind.listJson;
-  const bw = await mkWorld(blind, true);
-  assert.equal(await down(["--all", "--yes"], bw.io), 1);
-  assert.match(
-    bw.err.join(""),
-    /refusing: jr2 down --all cannot list the namespaces of kind-test \(namespaces is forbidden: .*\), so it cannot know that no other jr2 Instance is there/,
-  );
-  assert.equal(blind.deleted.length, 0);
-});
-
-test("--all deletes each namespace that a stopped command left of a Trial (ADR-0089)", async () => {
-  const kube = mkKube(ownNs);
-  const list = kube.listJson.bind(kube);
-  kube.listJson = (async (o: Parameters<typeof list>[0]) => {
-    if (o.kind !== "namespace") return list(o);
-    return o.selector === "jr2.dev/trial" ? [{ metadata: { name: "jr2-trial-privilege-x" } }] : [];
-  }) as typeof kube.listJson;
-  const w = await mkWorld(kube, true);
-  assert.equal(await down(["--all"], w.io), 0);
-  assert.ok(
-    kube.deleted.some((d) => d.endsWith("/namespace/jr2-trial-privilege-x")),
-    kube.deleted.join(", "),
-  );
-});
-
-test("--all deletes the cluster's record, then takes each Proof off each node, and then does the rest; the question says so; with no --all no node changes (ADR-0089)", async () => {
-  const key = "kernel.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2";
-  /** `order` is what goes, in its order. */
-  const world = async (opts: { patchFails?: boolean } = {}) => {
-    const kube = mkKube(ownNs);
-    const node = (name: string, labels: Record<string, string>) => ({
-      metadata: { name, uid: `u-${name}`, resourceVersion: "1", labels, annotations: {} as Record<string, string> },
-      status: { nodeInfo: { kernelVersion: "6.6.87" } },
-    });
-    const query = "query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod";
-    const nodes = [node("a", { [key]: "own", [query]: "full" }), node("b", {}), node("c", { [key]: "own", pool: "b" })];
-    let record: object | undefined = {
-      metadata: { name: "jr2-cluster", resourceVersion: "1" },
-      data: { version: "1", runtimeClasses: "kata-jr2" },
-    };
-    const order: string[] = [];
-    const [list, remove] = [kube.listJson.bind(kube), kube.deleteObject.bind(kube)];
-    kube.listJson = (async (o: Parameters<typeof list>[0]) => {
-      if (o.kind === "configmap" && o.fieldSelector === "metadata.name=jr2-cluster") return record ? [record] : [];
-      if (o.kind !== "node") return list(o);
-      return structuredClone(
-        nodes.filter((n) => o.fieldSelector === undefined || o.fieldSelector === `metadata.name=${n.metadata.name}`),
-      );
-    }) as typeof kube.listJson;
-    kube.deleteObject = async (o) => {
-      order.push(`${o.kind}/${o.name}`);
-      await remove(o);
-      if (o.kind === "configmap" && o.name === "jr2-cluster" && o.namespace === "jr2-system") {
-        record = undefined;
-      }
-    };
-    kube.patchMeta = async (o) => {
-      if (opts.patchFails) throw new Error("nodes is forbidden");
-      order.push(`node/${o.name}`);
-      const { metadata } = nodes.find((n) => n.metadata.name === o.name)!;
-      for (const part of ["labels", "annotations"] as const) {
-        for (const [k, v] of Object.entries(o[part] ?? {})) {
-          if (v === null) delete metadata[part][k];
-          else metadata[part][k] = v;
-        }
-      }
-      return "patched";
-    };
-    const proofs = () => nodes.flatMap((n) => Object.keys(n.metadata.labels).filter((l) => l.includes(".proof.")));
-    return { kube, nodes, order, proofs, ...(await mkWorld(kube, true)) };
-  };
-  const plain = await world();
-  assert.equal(await down([], plain.io), 0);
-  assert.deepEqual(plain.order, ["Namespace/myinst"]);
-  const all = await world();
-  assert.equal(await down(["--all"], all.io), 0);
-  assert.deepEqual(all.order.slice(0, 4), ["configmap/jr2-cluster", "node/a", "node/c", "Namespace/myinst"]);
-  assert.deepEqual(all.proofs(), []);
-  assert.match(all.confirms.join(""), /jr2 deletes the cluster's record .* and then each Proof on each node/);
-
-  // Another command read the record before `down`, and writes its Proofs when `down` took them, or when `down` ended.
-  for (const when of ["down deletes the Instance", "down ended"]) {
-    const w = await world();
-    let hasRead!: () => void;
-    let mayWrite!: () => void;
-    const read = new Promise<void>((done) => (hasRead = done));
-    const write = new Promise<void>((done) => (mayWrite = done));
-    const list = w.kube.listJson.bind(w.kube);
-    w.kube.listJson = (async (o: Parameters<typeof list>[0]) => {
-      const got = await list(o);
-      if (o.kind === "configmap" && o.fieldSelector === "metadata.name=jr2-cluster") {
-        hasRead();
-        await write;
-      }
-      return got;
-    }) as typeof w.kube.listJson;
-    const other = recordProofs(w.kube, {
-      nodes: w.nodes as unknown as NodeObject[],
-      results: w.nodes.flatMap((n): TrialResult[] => [
-        { node: n.metadata.name, runtimeClass: "kata-jr2", requirement: "kernel", level: "own" },
-        // No record names the Proof of a query pod, so the other command keeps it: `down` takes it at its end.
-        ...(when === "down deletes the Instance"
-          ? [
-              {
-                node: n.metadata.name,
-                runtimeClass: "query_pod",
-                requirement: "query" as const,
-                level: "full" as const,
-              },
-            ]
-          : []),
-      ]),
-      record: { runtimeClasses: ["kata-jr2"], accepted: {} },
-      at: "2026-12-27T10:00:00.000Z",
-    });
-    await read;
-    const remove = w.kube.deleteObject.bind(w.kube);
-    w.kube.deleteObject = async (o) => {
-      if (o.kind === "Namespace" && when === "down deletes the Instance") {
-        mayWrite();
-        await other;
-      }
-      await remove(o);
-    };
-    assert.equal(await down(["--all"], w.io), 0);
-    mayWrite();
-    await other;
-    assert.ok(w.order.filter((o) => o === "node/b").length >= 2, "the other command wrote b, and took its Proof off");
-    assert.deepEqual(w.proofs(), [], when);
-  }
-
-  // The Proofs go at the start, and the last look at the nodes fails: the rest is removed, and the output says what can stay.
-  const late = await world();
-  const listed = late.kube.listJson.bind(late.kube);
-  let nodeLists = 0;
-  late.kube.listJson = (async (o: Parameters<typeof listed>[0]) => {
-    if (o.kind === "node" && o.fieldSelector === undefined && ++nodeLists === 2) throw new Error("no route to host");
-    return listed(o);
-  }) as typeof late.kube.listJson;
-  assert.equal(await down(["--all"], late.io), 1);
-  assert.ok(late.order.includes("Namespace/myinst"));
-  assert.match(
-    late.err.join(""),
-    /could not make sure .*no route to host[^]*kubectl label nodes --all query\.proof\..*\/query_pod-[^]*removed/,
-  );
-
-  // With no right on the nodes: the refusal says that the record went, and the Instance stays, so the next run can do it.
-  const refused = await world({ patchFails: true });
-  await assert.rejects(
-    down(["--all"], refused.io),
-    /cannot write the Proofs of the node a[^]*The cluster's record is deleted[^]*run jr2 down --all again/,
-  );
-  assert.deepEqual(refused.order, ["configmap/jr2-cluster"]);
 });

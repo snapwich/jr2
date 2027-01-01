@@ -77,14 +77,18 @@ what Docker access is on such a kernel.
   of the pod itself count, by the pod's uid. The pod of the Fence's Trial runs on the RuntimeClass of the Sandbox and
   counts the same way, so it proves the runtime and the Fence together (ADR-0084).
 - **`jr2 cluster init` installs Kata, after it asks. `jr2 up` does not.** A person runs `jr2 cluster init` against a
-  cluster whose nodes they may change ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). On each
-  node with KVM that has no Kata with jr2's handler, it applies the kata-deploy 4.3.1 chart, which jr2 renders at its
-  build into a manifest that the CLI ships, with kubectl alone. The render pins each image of the chart to its digest.
-  It keeps the digest that the shipped manifest pins for an image whose repository and tag did not change, and reads
-  each digest from its registry again only when the person who renders asks for it (the chart names `kubectl:latest`).
-  It uses kata-deploy's job mode, with the node list set to the nodes that have KVM, and only the shim of each node's
-  VMM and jr2's custom runtime. Each object of the manifest has the annotation `jr2.dev/kata`, which names its version,
-  so that jr2 knows that it installed them, and jr2 changes only a Kata that has it, after it asks. On the RuntimeClass,
+  cluster whose nodes they may change ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). It
+  leaves out a node with the taint `node-role.kubernetes.io/control-plane`, and names it, unless `-l` selects it: the
+  install restarts containerd under the cluster's API server, and a Sandbox lands there only when its Instance tolerates
+  the taint. The rule is of the install alone: the Trials run on such a node, and one that has jr2's Kata keeps it and
+  gets each update. A control-plane node with no such taint, as on kind, is a node as each other. On each other node
+  with KVM that has no Kata with jr2's handler, it applies the kata-deploy 4.3.1 chart, which jr2 renders at its build
+  into a manifest that the CLI ships, with kubectl alone. The render pins each image of the chart to its digest. It
+  keeps the digest that the shipped manifest pins for an image whose repository and tag did not change, and reads each
+  digest from its registry again only when the person who renders asks for it (the chart names `kubectl:latest`). It
+  uses kata-deploy's job mode, with the node list set to the nodes that have KVM, and only the shim of each node's VMM
+  and jr2's custom runtime. Each object of the manifest has the annotation `jr2.dev/kata`, which names its version, so
+  that jr2 knows that it installed them, and jr2 changes only a Kata that has it, after it asks. On the RuntimeClass,
   the annotation names a version only after an install of that version ended: an install that changes the version
   applies the RuntimeClass with the value `installing <token>`, a token of that install, and puts the version on it
   after its dispatcher Job ended Complete, on the condition that the RuntimeClass still has that value and the
@@ -405,21 +409,22 @@ what Docker access is on such a kernel.
 - **The Briefing does not tell an Agent its Docker access**
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): an Agent finds Docker's socket, and
   `docker info` tells it the rest.
-- **What `jr2 cluster init` installed, its own removal removes** (ADR-0019). The removal applies kata-deploy's cleanup,
-  waits for it, and deletes the objects of the manifest: the files in `/opt/kata`, kata-deploy's entry in containerd's
-  configuration and its drop-in, the module files, the node labels and the node annotation, the RuntimeClass and the
-  RBAC go, and with them the name `kata-jr2` in the cluster's record and its Proofs, and containerd restarts once more
-  on each such node. The cleanup of kata-deploy 4.3.1 leaves these things on each such node: an empty `imports = []`
-  line in containerd's `config.toml` (an empty list imports nothing), the empty folder `/opt/kata`, the modules `vhost`,
-  `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts, the empty `/etc/crio` and `/run/lock` that
-  the install made where they were absent, and the empty lock file `/run/lock/kata-deploy.lock` that the install wrote.
-  The folder `/run/kata` that Kata's runtime made also stays: with QEMU it is empty, and with Cloud Hypervisor it keeps
-  at most one folder of about 12 KiB for each pod that ran, until the node restarts. So does `/run/kata-containers`,
-  with the folders that Kata's runtime keeps for the block-plain emptyDirs (below). On kind, `/run` is a tmpfs, so the
-  parts in `/run` go when the node restarts. A Kata of another owner stays as it is. A step of the removal that fails is
-  a warning that names the step, the cause and what stays. When the cleanup does not end Complete, the objects of the
-  install stay, so that the cluster still reads as jr2's Kata and a later removal runs the cleanup again. `jr2 down`
-  removes no runtime from a node.
+- **`jr2 cluster remove` removes jr2's Kata** (ADR-0019), with the other parts of the cluster, or alone from the nodes
+  of `-l`. It refuses while a pod uses the RuntimeClass `kata-jr2` on one of the nodes. The removal applies
+  kata-deploy's cleanup, waits for it, and deletes the objects of the manifest: the files in `/opt/kata`, kata-deploy's
+  entry in containerd's configuration and its drop-in, the module files, the node labels and the node annotation, the
+  RuntimeClass and the RBAC go, and with them the name `kata-jr2` in the cluster's record and its Proofs, and containerd
+  restarts once more on each such node. The cleanup of kata-deploy 4.3.1 leaves these things on each such node: an empty
+  `imports = []` line in containerd's `config.toml` (an empty list imports nothing), the empty folder `/opt/kata`, the
+  modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts, the empty `/etc/crio` and
+  `/run/lock` that the install made where they were absent, and the empty lock file `/run/lock/kata-deploy.lock` that
+  the install wrote. The folder `/run/kata` that Kata's runtime made also stays: with QEMU it is empty, and with Cloud
+  Hypervisor it keeps at most one folder of about 12 KiB for each pod that ran, until the node restarts. So does
+  `/run/kata-containers`, with the folders that Kata's runtime keeps for the block-plain emptyDirs (below). On kind,
+  `/run` is a tmpfs, so the parts in `/run` go when the node restarts. A Kata of another owner stays as it is. A step of
+  the removal that fails is a warning that names the step, the cause and what stays. When the cleanup does not end
+  Complete, the objects of the install stay, so that the cluster still reads as jr2's Kata and a later removal runs the
+  cleanup again. `jr2 down` removes no runtime from a node.
 
 ## Considered options
 
@@ -446,7 +451,7 @@ what Docker access is on such a kernel.
 - **An admission policy that reads the RuntimeClasses from the cluster's record, as its parameter** (`paramKind`
   ConfigMap, `parameterNotFoundAction: Deny`). Rejected: the list adds nothing that the Proof does not give, because the
   pod must be held to a node with the Proof in each case. And it failed on Kubernetes 1.36.1 (measured on kind,
-  2026-12-26). After the last binding of a policy with a ConfigMap parameter is deleted, as `jr2 down --all` does, a
+  2026-12-26). After the last binding of a policy with a ConfigMap parameter is deleted, as `jr2 cluster remove` does, a
   later binding reads the old content until the API server restarts. A record that a person deleted denies each pod of
   each Instance, and that denial is a text of the API server's that cannot name the record.
 - **Rootless Docker access**, with the daemon in a user namespace of its own, as what an author gets who asks for

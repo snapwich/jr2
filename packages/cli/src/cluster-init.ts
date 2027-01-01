@@ -13,8 +13,9 @@
 //                       accepts nothing, and names `jr2 cluster accept`
 //
 // The command has no Instance: it reads no `jr2.config.ts`, so it cannot know which nodes an Instance's
-// `sandbox.tolerations` let in (ADR-0052). So a tainted pool of Sandbox nodes gets Kata too. A second run with nothing to
-// install asks nothing, and does each other step again.
+// `sandbox.tolerations` let in (ADR-0052). So a tainted pool of Sandbox nodes gets Kata too. A node with the taint of the
+// control plane gets none unless the label selector selects it: the install restarts containerd. It gets its Trials in
+// each case. A second run with nothing to install asks nothing, and does each other step again.
 //
 // When the node record names a node with no KVM, the run reads each node first and plans from that read: KVM can have come
 // to the node after the entry (ADR-0085). A node whose read did not answer is left out of the install and named, never taken
@@ -76,7 +77,12 @@ export type ClusterInitFacts = {
    * (`planKata`). */
   runtime:
     | { named: readonly string[] }
-    | { kata: Pick<KataPlan, "owner" | "current" | "kataNodes" | "noHandler" | "unread" | "noKvm" | "asks"> };
+    | {
+        kata: Pick<
+          KataPlan,
+          "owner" | "current" | "kataNodes" | "noHandler" | "unread" | "noKvm" | "controlPlane" | "asks"
+        >;
+      };
   record: ClusterRecord;
   /** The nodes of jr2's Kata that the label selector leaves out. */
   otherKata: readonly string[];
@@ -135,6 +141,20 @@ export function noKvmLines(nodes: ReadonlyArray<{ node: string; why: string }>):
   ];
 }
 
+/** Why the install leaves a control-plane node out, and the flag that takes it in. */
+const CONTROL_PLANE_LEFT_OUT =
+  "a control-plane node, with its taint. The install restarts containerd, so jr2 installs there only when -l selects " +
+  "the node (ADR-0085)";
+
+/** The refusal of a cluster where only tainted control-plane nodes could get Kata, and no label selector named one. */
+const controlPlaneLines = (kata: Pick<KataPlan, "noKvm" | "controlPlane">): string[] => [
+  "cluster init: no node can get jr2's Kata, and it installs nothing:",
+  ...kata.noKvm.map((n) => `  ${n.node}: ${n.why}`),
+  ...kata.controlPlane.map((n) => `  ${n}: ${CONTROL_PLANE_LEFT_OUT}`),
+  "Name the nodes, such as jr2 cluster init -l kubernetes.io/hostname=<node>, or add a node that is not of the control " +
+    "plane and run the command again.",
+];
+
 /** The plan of the command: what it does, or a refusal. */
 export function clusterInitPlan(facts: ClusterInitFacts): ClusterInitPlan {
   const out = excludedLines(facts.excluded);
@@ -158,7 +178,10 @@ export function clusterInitPlan(facts: ClusterInitFacts): ClusterInitPlan {
       ],
     };
   }
-  const noKvm = kata.noKvm.map((n) => `     left out: ${n.node}: ${n.why}`);
+  const noKvm = [
+    ...kata.noKvm.map((n) => `     left out: ${n.node}: ${n.why}`),
+    ...kata.controlPlane.map((n) => `     left out: ${n}: ${CONTROL_PLANE_LEFT_OUT}`),
+  ];
   let runtime: RuntimeStep;
   let said: string[];
   if (kata.owner === "foreign") {
@@ -175,7 +198,10 @@ export function clusterInitPlan(facts: ClusterInitFacts): ClusterInitPlan {
     said = [`runtime: installs nothing. jr2's Kata is on ${kata.kataNodes.join(", ")}`, ...noKvm];
   } else if (servesWithoutKata(facts.record)) {
     runtime = "none";
-    said = ["runtime: installs nothing. No node has KVM, and the cluster's record names what a Sandbox uses", ...noKvm];
+    const why = kata.controlPlane.length > 0 ? "No node gets jr2's Kata" : "No node has KVM";
+    said = [`runtime: installs nothing. ${why}, and the cluster's record names what a Sandbox uses`, ...noKvm];
+  } else if (kata.controlPlane.length > 0) {
+    return { kind: "refuse", lines: [...controlPlaneLines(kata), ...out] };
   } else {
     return { kind: "refuse", lines: [...noKvmLines(kata.noKvm), ...out] };
   }
@@ -210,7 +236,7 @@ function runPlan(
     ["Trials: runs each Trial on each node, and writes the Proofs on it, as jr2 cluster prove does"],
     [
       facts.person
-        ? "lower Levels: asks for each Requirement that failed and has one"
+        ? "lower Levels: when no node can serve a Sandbox, asks for each Requirement that failed and has one"
         : "lower Levels: accepts none, and names the command for each Requirement that failed and has one",
     ],
   ];
@@ -259,7 +285,8 @@ export async function clusterInit(
 
   // A Kata of another owner with no RuntimeClass kata-jr2 throws its refusal here, before anything is applied.
   // With RuntimeClasses of the admin, jr2 reads nothing of Kata and installs none.
-  let kata = named !== undefined ? undefined : await planKata(kube, { nodes, manifest, ...vmm, ...ctx });
+  const selected = opts.selector !== undefined;
+  let kata = named !== undefined ? undefined : await planKata(kube, { nodes, manifest, selected, ...vmm, ...ctx });
   let reads: Map<string, NodeRead> | undefined;
   /** The nodes whose read answered. Each other one is named here, and gets no install. */
   const answered = (): NodeObject[] => {
@@ -286,7 +313,7 @@ export async function clusterInit(
       await policies();
       return 1;
     }
-    kata = await planKata(kube, { nodes: known, manifest, ...vmm, ...ctx });
+    kata = await planKata(kube, { nodes: known, manifest, selected, ...vmm, ...ctx });
   }
   const otherKata =
     opts.selector === undefined || kata === undefined
@@ -310,9 +337,15 @@ export async function clusterInit(
     return 1;
   }
   if (plan.runtime === "install") {
+    // Each node that the install can change: the ones of an update of jr2's Kata, of a second install and of a first one.
+    const { owner, current, kataNodes, noHandler, unread } = kata!;
+    const of = [...(owner === "jr2" && !current ? kataNodes : noHandler), ...unread];
     const question =
-      `run this plan? It installs Kata Containers ${manifest.version} with jr2's handler on each node with KVM that ` +
-      "step 2 names, and restarts containerd there";
+      `run this plan? It installs Kata Containers ${manifest.version} with jr2's handler on each of these nodes that ` +
+      `has KVM, and restarts containerd there: ${of.join(", ")}. The command reads no Instance` +
+      (selected
+        ? ""
+        : ", so a sandbox.nodeSelector in jr2.config.ts does not limit it. To name other nodes, answer no and use -l");
     if (!(await opts.confirm(question))) {
       opts.log(
         reads
@@ -351,7 +384,12 @@ export async function clusterInit(
     if (!now.some((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true") && !servesWithoutKata(record)) {
       // The plan asked for nodes that no read of jr2's had seen, and the read found no KVM on any.
       const why = (n: NodeObject) => reads!.get(n.metadata.name)?.kvmWhy ?? "no KVM";
-      for (const line of noKvmLines(nodes.map((n) => ({ node: n.metadata.name, why: why(n) })))) opts.log(line);
+      const { controlPlane } = kata;
+      const noKvm = nodes
+        .filter((n) => !controlPlane.includes(n.metadata.name))
+        .map((n) => ({ node: n.metadata.name, why: why(n) }));
+      const refusal = controlPlane.length > 0 ? controlPlaneLines({ noKvm, controlPlane }) : noKvmLines(noKvm);
+      for (const line of refusal) opts.log(line);
       return 1;
     }
   }

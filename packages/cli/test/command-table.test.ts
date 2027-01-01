@@ -160,7 +160,7 @@ test("the help names every entry, and the shared options with the verbs that tak
   assert.match(help, /version \| --version \[--local\] \[--json\]/);
   assert.match(help, /send <runId> --event CANCEL \[--keep\]/);
   assert.match(help, /send <runId> --gate <gate> --event <name> \[--input <json>\]/);
-  assert.match(help, /down \[--all\] \[--yes\]/);
+  assert.match(help, /down \[--yes\]/);
   assert.match(help, /JR2_TOKEN/);
   const namespace = GLOBAL_OPTIONS.find((g) => g.flag?.name === "namespace")!;
   assert.ok(namespace, "-n is a global option");

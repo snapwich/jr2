@@ -1,5 +1,5 @@
 // agent-sandbox, the lifecycle controller (ADR-0001, ADR-0019): the shipped manifest, the read before the question,
-// and what the question lists. `jr2 up`'s use of it is up.test.ts's; `jr2 down --all`'s is down.test.ts's.
+// and what the question lists. `jr2 up`'s use of it is up.test.ts's; `jr2 cluster remove`'s is cluster-remove-all.test.ts's.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

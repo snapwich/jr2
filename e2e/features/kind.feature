@@ -1233,6 +1233,26 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then each node proves that a query pod is closed
 
   @kvm
+  Rule: jr2 cluster remove takes each part of jr2 off a cluster that has no Instance
+    ADR-0019. `jr2 down` removes one Instance. The operator, the admission policies, the cluster's record, the Proofs, the
+    agent-sandbox and Kata belong to the cluster, and they go with `jr2 cluster remove`, from any folder. The scenario
+    installs Kata on the nodes again, so it runs alone.
+
+    @own-instance @alone
+    Scenario: jr2 cluster remove refuses while an Instance is there, then leaves nothing of jr2, and jr2 cluster init makes the cluster ready again
+      Given the kind instance is serving
+      When the cluster's admin runs jr2 cluster remove
+      Then it refuses, names the Instance, and changes nothing
+      When I remove the Instance with jr2 down
+      Then jr2 down says that the parts of the cluster stay, and names jr2 cluster remove
+      When the cluster's admin runs jr2 cluster remove
+      Then it exits with 0, and no object of jr2, no Proof and no Kata is on the cluster
+      When the cluster's admin runs jr2 cluster remove
+      Then it says that the cluster has no part of jr2, and exits with 0
+      When the cluster's admin runs jr2 cluster init
+      Then jr2 cluster init exits with 0, and each node has the Proofs that it had before the removal
+
+  @kvm
   Rule: a node refuses a pod that asks for a Proof that the node does not have, also when the pod names the node
     ADR-0085. jr2's admission policy `jr2-sandbox-privileged` cannot read a node, so it admits the Docker daemon's
     privileged container by the pod's node affinity to the Proof of a kernel of its own. A pod with a `nodeName` goes past

@@ -1,10 +1,10 @@
 ---
 title: Clean up
-description: Remove old images and the objects that nothing holds with jr2 gc, and remove an Instance with jr2 down.
+description: Remove old images with jr2 gc, an Instance with jr2 down, and jr2 from a cluster with jr2 cluster remove.
 ---
 
 Remove the images and the objects that nothing holds, or remove an [Instance](../reference/glossary.md#instance) from
-its cluster.
+its cluster. Then remove the parts that Instances share.
 
 The examples on this page use the [Get started](../get-started/install.md) names: the Instance `my-instance` and the
 kubectl context `kind-jr2`. Your output shows your names, sizes and counts.
@@ -96,6 +96,8 @@ Run `jr2 down` in the Instance folder:
 jr2 down
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance")? [y/N] y
@@ -103,9 +105,11 @@ deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
 swept 12 image(s) (983.2 MB)
 …
 removed
+no other Instance is on kind-jr2. What belongs to the cluster stays there, such as the operator, jr2's admission policies, Kata Containers and the Proofs on the nodes. To remove it too, run jr2 cluster remove (ADR-0019)
 ```
 
-The image counts and sizes depend on your cluster. Your values can be different.
+The image counts and sizes depend on your cluster. Your values can be different. The last line comes only when no other
+Instance is on the cluster.
 
 `jr2 down` asks you to confirm, unless you add `--yes`. Type `y`. Then it deletes the namespace of the Instance and
 waits until the namespace is gone. These things go with the namespace:
@@ -129,58 +133,102 @@ deploy key for git, it is a new key. Register its public key again. See
 To remove the Instance in CI, add `--yes`. To remove it from a different namespace or cluster, add `-n <namespace>` or
 `--context <context>`.
 
-## Remove the shared parts too
+## Remove jr2 from the cluster
 
-The operator is in the namespace `jr2-system`. All the Instances on a cluster share it, with its admission policy
-`jr2-operator-boundary` and its binding. They share the admission policy `jr2-sandbox-privileged` of
-[Docker access](../reference/glossary.md#docker-access) with its binding. And they share agent-sandbox, the lifecycle
-controller of each Sandbox, with jr2's admission policy `jr2-sandbox-created-once`. When you remove the last Instance,
-run `jr2 down --all` in place of `jr2 down`:
+Some parts of jr2 belong to the cluster, and all its Instances share them: the operator, jr2's admission policies, the
+controller agent-sandbox, Kata Containers, the cluster's record and the [Proofs](../reference/glossary.md#proof).
+`jr2 down` removes none of them. [`jr2 cluster remove`](../reference/cli.md#cluster-remove) removes them, when no
+Instance is on the cluster. It reads no Instance folder, so you can run it from any folder. You can also run it when you
+ran [`jr2 cluster init`](../reference/cli.md#cluster-init) and made no Instance:
 
 ```sh
-jr2 down --all
+jr2 cluster remove
 ```
+
+<!-- output: not run -->
 
 ```text
+cluster remove: the plan:
+  1. removes the cluster's record jr2-system/jr2-cluster (the names of its RuntimeClasses and each lower Level that its admin accepted), and each Proof on each node (jr2-control-plane), so each node needs its Trials again (ADR-0089)
+  2. removes the admission policies jr2-operator-boundary, jr2-sandbox-created-once, jr2-sandbox-privileged
 …
-remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator with its CRDs workspaces.jr2.dev, commands.jr2.dev and functions.jr2.dev, which deletes each Workspace, Command and Function object of the cluster; the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policy jr2-sandbox-created-once with its binding, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and the admission policy of the operator jr2-operator-boundary with its binding. The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them. The namespace jr2-system goes with the operator. Before all of that, jr2 deletes the cluster's record (the names of its RuntimeClasses and each lower Level that its admin accepted), and then each Proof on each node, so each node needs its Trials again (ADR-0089))? [y/N] y
+run this plan on context kind-jr2? It removes jr2 from the cluster, and restarts containerd on jr2-control-plane [y/N] y
 deleting the cluster's record (jr2-system/jr2-cluster)
 taking each Proof off each node
-deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
-uninstalling the admission policy of Docker access jr2-sandbox-privileged and its binding
-uninstalling the admission policies jr2-sandbox-created-once and their bindings
-uninstalling agent-sandbox (agent-sandbox-system, the ClusterRole and ClusterRoleBinding agent-sandbox-controller, the CRD sandboxes.agents.x-k8s.io), which jr2 installed
-uninstalling the operator (jr2-system)
-uninstalling the admission policy of the operator jr2-operator-boundary and its binding
-swept 9 image(s) (1.7 GB)
-removed
+…
+cluster remove: done
 ```
 
-The image counts and sizes depend on your cluster. Your values can be different. A plain `jr2 down` removes none of the
-operator, the policies and agent-sandbox. `jr2 down --all` removes the policy of Docker access and its binding in each
-case. When it cannot delete one of them, it writes
-`warning: jr2 could not delete the <kind> jr2-sandbox-privileged (<reason>); delete it with kubectl`.
+The command prints its plan, and asks you one time, unless you add `--yes`. The plan gives each part that it removes,
+and each part that it keeps. It removes these parts:
 
-`jr2 down --all` first deletes the cluster's record: the names of its RuntimeClasses, and each lower
-[Level](../reference/glossary.md#level) that its admin accepted. Then it takes each
-[Proof](../reference/glossary.md#proof) off each node, which needs the right to `patch` nodes. When it cannot write a
-node, it exits with the code 1 and removes nothing else:
-`The cluster's record is deleted, a node can still have a Proof, and nothing else was removed. Fix the cause, then run jr2 down --all again (ADR-0089).`
-When the namespace `jr2-system` is gone, `jr2 down --all` takes the Proof of a query pod off each node again, because a
-jr2 command that ran at the same time can write it back. When it cannot do that, it exits with the code 1, and the
-warning gives the command that takes the Proof off:
-`warning: jr2 could not make sure that the Proof of a query pod is off each node: <reason>`. Then run
-`kubectl label nodes --all query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod-`. Before the next Instance with
-a Sandbox or a [Query](../reference/glossary.md#query), run [`jr2 cluster init`](../reference/cli.md#cluster-init)
-again, and accept each lower Level again.
+- The cluster's record: the names of its RuntimeClasses, and each lower [Level](../reference/glossary.md#level) that its
+  admin accepted. Then each Proof on each node.
+- The admission policies `jr2-operator-boundary`, `jr2-sandbox-privileged` and `jr2-sandbox-created-once`, with their
+  bindings.
+- The operator, with the namespace `jr2-system` and the resource types Workspace, Command and Function.
+- The PriorityClasses `jr2-control` and `jr2-sandbox`, when `jr2 up` made them.
+- The agent-sandbox that jr2 installed.
+- The Kata Containers that `jr2 cluster init` installed. This restarts containerd one time on each node that has it.
+- The images that nothing uses then.
 
-`jr2 down --all` removes no Kata Containers. Kata belongs to the cluster, not to an Instance: `jr2 cluster init`
-installed it. To remove it, run [`jr2 cluster remove`](../reference/cli.md#cluster-remove) after the last Instance is
-gone. It asks first, and then runs the cleanup of kata-deploy on each node where jr2 installed Kata. The cleanup removes
-the files in `/opt/kata`, and the entry and the drop-in of Kata in the configuration of containerd. It also removes the
-files of Kata in `/etc/modules-load.d`, and the node labels and the node annotation of Kata. Then it restarts containerd
-on the node once. Then `jr2 cluster remove` removes the RuntimeClass `kata-jr2` and the other objects of the install,
-the Proofs of `kata-jr2`, and its name in the cluster's record. A Kata that jr2 did not install stays.
+To keep Kata Containers, add `--keep-kata`. Then no containerd restarts, and the next `jr2 cluster init` finds Kata.
+
+Before you deploy an Instance with a Sandbox or a [Query](../reference/glossary.md#query) again, run `jr2 cluster init`,
+and accept each lower Level again.
+
+### When jr2 cluster remove refuses
+
+Each refusal comes before the question, and changes nothing. No flag overrides one. The command exits with the code 1.
+
+- An Instance is on the cluster. The refusal names each one. Run `jr2 down` in the folder of each Instance first:
+  `refusing: jr2 cluster remove removes the operator, its CRDs and jr2's admission policies, which each jr2 Instance on <context> needs, and an Instance is there: namespace "other" (instance "other"). …`
+- Your kubectl user cannot list the namespaces of the cluster, so jr2 cannot know that no Instance is there.
+- A pod uses the RuntimeClass `kata-jr2`, whoever owns the pod. The removal of Kata would take its runtime away. End
+  each pod that the refusal names, or add `--keep-kata`:
+  `refusing: a pod runs on the RuntimeClass kata-jr2, and a removal of Kata takes the runtime away and restarts containerd: <namespace>/<pod> on <node>. …`
+- A part on the cluster is of a newer jr2 than your CLI. The refusal names the version to run, such as
+  `npx @jr2/cli@<version> cluster remove`.
+
+### What jr2 cluster remove keeps
+
+- An operator that the cluster's admin runs, with [`operator.manage: false`](../reference/config.md#operator). Its
+  Deployment has no label `jr2.dev/version`. The resource types, the namespace `jr2-system`, the policy
+  `jr2-operator-boundary` and the PriorityClass `jr2-control` stay with it, because it needs them.
+- A Kata Containers and an agent-sandbox that jr2 did not install.
+- jr2's own agent-sandbox, while the cluster has a Sandbox in a namespace that is not the namespace of an Instance. The
+  removal of the resource type `sandboxes.agents.x-k8s.io` deletes each Sandbox of each owner, with its pod. Without the
+  controller, such a Sandbox is never deleted at its end. A warning names those Sandboxes, and gives the commands that
+  remove agent-sandbox when nothing uses it. The command does the same when it cannot list the Sandboxes.
+
+### When a step fails
+
+Run `jr2 cluster remove` again. It removes what a first run left.
+
+- When it cannot write a node, it exits with the code 1 and removes nothing else. It needs the right to `patch` nodes:
+  `The cluster's record is deleted, a node can still have a Proof, and nothing else was removed. Fix the cause, then run jr2 cluster remove again (ADR-0089).`
+- When the namespace `jr2-system` is gone, the command takes the Proofs off each node again, because a jr2 command that
+  ran at the same time can write the Proof of a query pod back. When it cannot do that, it exits with the code 1, and
+  the warning gives the command that takes the Proof off:
+  `warning: jr2 could not make sure that the Proof of a query pod is off each node: <reason>`. Then run
+  `kubectl label nodes --all query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod-`.
+- When it cannot delete an admission policy, it writes
+  `warning: jr2 could not delete the <kind> <name> (<reason>); delete it with kubectl`.
+
+## Remove Kata Containers from some nodes
+
+To remove only the Kata Containers that jr2 installed, select the nodes with `-l`. An Instance can be on the cluster:
+
+```sh
+jr2 cluster remove -l kubernetes.io/hostname=<node>
+```
+
+The command refuses while a pod on one of those nodes uses `kata-jr2`, and names it. It asks first. Then it takes the
+Proofs of `kata-jr2` off each node, and runs the cleanup of kata-deploy there. The cleanup removes the files in
+`/opt/kata`, and the entry and the drop-in of Kata in the configuration of containerd. It also removes the files of Kata
+in `/etc/modules-load.d`, and the node labels and the node annotation of Kata. Then it restarts containerd on the node
+once. When no node has jr2's Kata, the command also removes the RuntimeClass `kata-jr2`, the other objects of the
+install, and its name in the cluster's record. A Kata that jr2 did not install stays.
 
 To take a RuntimeClass that jr2 did not install, or the entry `no_runtime_class`, out of the cluster's record, with its
 Proofs on each node, name it. This removes no runtime:
@@ -219,52 +267,19 @@ The cleanup of kata-deploy 4.3.1 does not remove all that the install put on a n
 - The kernel module `vsock_diag`. The install did not load it: the read of each node by `jr2 up`, `jr2 cluster init` or
   `jr2 cluster prove` loads it where the kernel has vsock. It stays loaded until the node restarts.
 
-`jr2 down --all` removes jr2's admission policy of agent-sandbox, `jr2-sandbox-created-once`, with its binding, in each
-case. When `jr2 up` installed agent-sandbox, `jr2 down --all` then removes the namespace `agent-sandbox-system`, the
-ClusterRole and the ClusterRoleBinding `agent-sandbox-controller`, and the CustomResourceDefinition
-`sandboxes.agents.x-k8s.io`. That definition goes with each Sandbox of each owner on the cluster, and with its pod. So
-when the cluster has a Sandbox in a namespace that is not the namespace of an Instance, `jr2 down --all` keeps jr2's
-agent-sandbox: the definition and the controller. Without the controller, such a Sandbox is never deleted at its end. It
-writes a warning that names those Sandboxes, and gives the commands that remove agent-sandbox when nothing uses it. It
-does the same when it cannot list the Sandboxes. An agent-sandbox that jr2 did not install stays.
-
-`--all` deletes the Workspace, Command and Function resource types, the Sandbox resource type of the agent-sandbox that
-jr2 installed, and the admission policies that each Instance needs. So `jr2 down --all` refuses while another namespace
-of the cluster has an Instance, and changes nothing. It names each namespace and its Instance:
-
-```text
-refusing: jr2 down --all removes the operator, its CRDs and jr2's admission policies, which each jr2 Instance on kind-jr2 needs, and another Instance is there: namespace "other" (instance "other"). Remove each of them first with jr2 down in its folder, then run jr2 down --all again. To remove this Instance alone, run jr2 down with no --all. Nothing was changed.
-```
-
-No flag overrides the refusal. Remove each other Instance with `jr2 down` in its folder first. When your kubectl user
-cannot list the namespaces of the cluster, `jr2 down --all` refuses too, because it cannot see the other Instances.
-
-`jr2 down --all` removes the operator and the other shared parts only while the namespace of the Instance is on the
-cluster. After a plain `jr2 down`, it refuses with `not deployed here …`. To remove them then, run `jr2 up` again. Then
-run `jr2 down --all`. On kind, you can delete the cluster.
-
-`jr2 down --all` does not remove the two PriorityClasses that `jr2 up` adds, `jr2-control` and `jr2-sandbox`. To remove
-them, run this command:
-
-```sh
-kubectl delete priorityclass jr2-control jr2-sandbox --ignore-not-found
-```
-
-When [`priorityClasses`](../reference/config.md#priorityclasses) names your own class for `control` or `sandbox`,
-`jr2 up` does not add `jr2-control` or `jr2-sandbox` for that tier.
-
 ## Remove the kind cluster
 
-Run `jr2 down` in each Instance folder. For the last one, add `--all`. Then delete the kind cluster:
+Run `jr2 down` in each Instance folder. Then run `jr2 cluster remove`, which removes the images of the Kit from your
+computer. Kata goes with the cluster, so keep it. Then delete the kind cluster:
 
 ```sh
-jr2 down --all
+jr2 down
+jr2 cluster remove --keep-kata
 kind delete cluster --name jr2
 ```
 
-`jr2 down` removes the images of its Instance from your computer. `kind delete cluster` cannot do this, because the
-images are in your docker, not in the cluster. The images that your Dockerfiles name in `FROM` stay, and so does the
-build cache of docker.
+`kind delete cluster` cannot remove the images from your computer, because the images are in your docker, not in the
+cluster. The images that your Dockerfiles name in `FROM` stay, and so does the build cache of docker.
 
 ## Rules
 
@@ -273,8 +288,7 @@ build cache of docker.
 - `jr2 down` with no kubectl context exits with the code 1: `error: no kube context — nothing to remove from`
 - `jr2 down` refuses a namespace that holds no Instance, and exits with the code 1:
   `not deployed here — namespace "<namespace>" on <context> holds no jr2 instance`. Check the context and the namespace.
-  `-n` and `--context` change them. `jr2 down --all` also refuses this way after a plain `jr2 down`, and the operator
-  stays.
+  `-n` and `--context` change them.
 - `jr2 down` refuses a namespace that belongs to a different Instance, and exits with the code 1:
   `refusing: namespace "<namespace>" on <context> belongs to another instance ("<owner>")`
 - When you do not type `y` or `yes`, `jr2 down` changes nothing, and exits with the code 1:
@@ -318,15 +332,14 @@ build cache of docker.
   live root names it.
 - [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): why the Repo
   cache keeps a Repo that a held Assembly binds or that a Custodian asked for in the last 7 days.
-- [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): why `jr2 down` asks you
-  to confirm.
+- [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): why `jr2 down` removes
+  one Instance, and `jr2 cluster remove` the rest.
 - [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md):
-  the agent-sandbox that `jr2 down --all` removes, and its admission policies.
+  the agent-sandbox that `jr2 cluster remove` removes, and its admission policies.
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
-  the Kata Containers that `jr2 cluster remove` removes and `jr2 down --all` keeps, and the admission policy of Docker
-  access.
+  the Kata Containers that `jr2 cluster remove` removes, and the admission policy of Docker access.
 - [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md): the Proofs
-  and the cluster's record, which `jr2 down --all` removes.
+  and the cluster's record, which `jr2 cluster remove` removes.
 - [`jr2 gc`](../reference/cli.md#gc), [`jr2 down`](../reference/cli.md#down),
   [`jr2 cluster remove`](../reference/cli.md#cluster-remove)
 - [Cancel a run](cancel-a-run.md)

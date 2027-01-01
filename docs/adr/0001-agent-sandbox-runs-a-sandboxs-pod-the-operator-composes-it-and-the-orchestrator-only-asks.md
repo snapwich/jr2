@@ -153,7 +153,7 @@ there either. A cluster-scoped request is not matched, and neither is its leader
 namespace), so a policy that fails to load cannot stop the election. The operator's Role in its own namespace gives
 Leases and Events alone, and no right on its ConfigMaps: jr2's record of the nodes and the public half of the capability
 key are there. When `jr2 up` converges the operator, it applies the policy first, and it stops when the cluster refuses
-the policy; `jr2 down --all` removes it after the operator. `jr2 cluster init` applies it too. With
+the policy; `jr2 cluster remove` removes it after the operator. `jr2 cluster init` applies it too. With
 `operator.manage: false`, the cluster's admin runs the operator, and `jr2 up` writes no policy: it reads the policy and
 its binding before its first write, and refuses to converge while one is absent or is not the one that its Kit applies.
 It compares each field that decides what they deny (the match conditions, the match constraints, the validations, the

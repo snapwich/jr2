@@ -496,7 +496,7 @@ export function proofChanges(
  * version than the Trials saw, has no Proof of them: each of its results becomes a failure with that cause. So does each
  * result of a RuntimeClass that the cluster's record does not name now; `record` is what the Trials ran for.
  *
- * A removal (`jr2 cluster remove`, `jr2 down --all`) writes the record and then takes the Proofs off the nodes. This
+ * A removal (`jr2 cluster remove`) writes the record and then takes the Proofs off the nodes. This
  * function writes the nodes and then reads the record. So in each order one of the two sees the other: a name that left
  * the record during the writes is read here, and its Proofs go from each node that was written, also when a write failed.
  * Gives the results as they hold on the nodes now.

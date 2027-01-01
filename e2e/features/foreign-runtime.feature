@@ -25,7 +25,7 @@ Feature: jr2 judges a RuntimeClass that it did not install by what its Trials sh
     @own-instance @alone
     Scenario: with -l, jr2 cluster prove acts on the selected node alone
       When the cluster's admin runs jr2 cluster prove with -l for the node with no such runtime
-      Then no Trial of a Sandbox ran, the Trial of a query pod passed, the command exits with 0, and the Proofs of the other node are as they were, with their time
+      Then no Trial of a Sandbox ran, the Trial of a query pod passed, the command exits with 1 because no selected node can serve a Sandbox, and the Proofs of the other node are as they were, with their time
       When the cluster's admin runs jr2 cluster prove with -l for the node with that runtime
       Then the report has that node alone, and its Proofs have a new time
 
