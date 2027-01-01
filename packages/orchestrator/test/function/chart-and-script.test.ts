@@ -116,7 +116,9 @@ test("a restart of the Orchestrator while a Chart's Script runs: the next one ad
 });
 
 test("a Chart that leaves the state of a Script ends its program", async (t) => {
-  const chart = chartOf("waits", NODE, "", 'after = { "3000" = "late" }')
+  // The Chart leaves the state after a fixed time, and the program must run by then. On a hosted runner with 4 cpus the
+  // program wrote its pid more than 3 s after the start, so the Chart left a state in which nothing ran yet.
+  const chart = chartOf("waits", NODE, "", 'after = { "15000" = "late" }')
     .replace("[states.good]", '[states.late]\ntype = "final"\n[states.good]')
     .replace(/^(end|got) = .*$/gm, "")
     .replace("[output]", '[output]\nend = "over"');
